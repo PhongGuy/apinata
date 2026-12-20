@@ -78,7 +78,8 @@ fn shape(result: &RequestResult, path: &str) -> Value {
     // A transport failure carries no status, so the key is left out rather than null.
     let message = match &result.error {
         Some(RunError::Exec(e)) if !matches!(e, ExecError::Cancelled) => {
-            return json!({ "error": e.to_string() });
+            let text = result.error_for_script().map(str::to_owned);
+            return json!({ "error": text.unwrap_or_else(|| e.to_string()) });
         }
         Some(error) => error.to_string(),
         None => format!("bru.runRequest: request skipped - {path}"),

@@ -573,6 +573,7 @@ mod search;
 mod secret_escapes;
 mod secret_forms;
 mod secret_forms_legacy;
+mod secret_in_errors;
 mod secret_in_url;
 mod secret_names;
 mod secret_rename_move;

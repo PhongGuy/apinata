@@ -9,8 +9,9 @@ use serde_json::{Map, Value};
 
 use crate::cookies::SetCookie;
 use crate::http_version::HttpVersion;
-use crate::resolve::{Warning, redact_url};
+use crate::resolve::Warning;
 use crate::script::ScriptPhase;
+use crate::session_log::Redactor;
 use crate::sse::SseEvent;
 use crate::stream::StreamEnd;
 
@@ -186,7 +187,7 @@ impl fmt::Debug for SentRequest {
         let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
         f.debug_struct("SentRequest")
             .field("method", &self.method)
-            .field("url", &redact_url(&self.url))
+            .field("url", &Redactor::debug_url(&self.url))
             .field("headers", &names)
             .finish()
     }
@@ -204,7 +205,7 @@ impl fmt::Debug for Hop {
         };
         f.debug_struct("Hop")
             .field("method", &self.method)
-            .field("url", &redact_url(&self.url))
+            .field("url", &Redactor::debug_url(&self.url))
             .field("request_headers", &names(&self.request_headers))
             .field("status", &self.status)
             .field("response_headers", &names(&self.response_headers))
@@ -561,7 +562,7 @@ impl fmt::Debug for Response {
             .field("headers", &names)
             .field("body_bytes", &self.body.len())
             .field("response_time", &self.response_time)
-            .field("url", &redact_url(&self.url))
+            .field("url", &Redactor::debug_url(&self.url))
             .field("timeline", &self.timeline)
             .field("size", &self.size)
             .field("encoded_size", &self.encoded_size)

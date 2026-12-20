@@ -6,7 +6,7 @@ use reqwest::header::HeaderMap;
 use sha1::Digest as _;
 use url::Url;
 
-use crate::resolve::redact_url;
+use crate::execute::error_urls::ErrorUrls;
 
 /// The subprotocols offered, preferred first.
 pub(crate) const OFFER: &str = "graphql-transport-ws, graphql-ws";
@@ -34,14 +34,14 @@ pub(crate) fn upgrade_headers(key: &str) -> Vec<(String, String)> {
 }
 
 /// The handshake URL as messages name it: `ws` for `http`, `wss` for `https`, redacted.
-pub(crate) fn ws_url(url: &Url) -> String {
+pub(crate) fn ws_url(urls: &ErrorUrls, url: &Url) -> String {
     let text = url.as_str();
     let ws = match url.scheme() {
         "http" => format!("ws{}", &text[4..]),
         "https" => format!("wss{}", &text[5..]),
         _ => text.to_owned(),
     };
-    redact_url(&ws)
+    urls.show(&ws)
 }
 
 /// RFC 6455's Sec-WebSocket-Accept for `key`: base64(SHA-1(key + 258EAFA5-E914-47DA-95CA-C5AB0DC85B11)).

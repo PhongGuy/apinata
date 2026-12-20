@@ -3,8 +3,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::cancel::CancelHandle;
+use crate::execute::error_urls::ErrorUrls;
 use crate::execute::{ExecError, Executor, SendTag};
-use crate::resolve::{ResolvedRequest, redact_url};
+use crate::resolve::ResolvedRequest;
 use crate::response::Response;
 use crate::stream::StreamEnd;
 
@@ -50,19 +51,16 @@ impl Executor {
         match raw.take() {
             Some(opened) => Ok((response, opened)),
             None => {
+                let shown = ErrorUrls::of(req).show(req.url());
                 let message = match response.stream_end() {
                     Some(StreamEnd::Error(why)) => why.clone(),
                     _ => format!(
                         "WebSocket handshake to {} failed: status {}",
-                        redact_url(req.url()),
+                        shown,
                         response.status()
                     ),
                 };
-                Err(ExecError::handshake(
-                    redact_url(req.url()),
-                    response.status(),
-                    message,
-                ))
+                Err(ExecError::handshake(shown, response.status(), message))
             }
         }
     }

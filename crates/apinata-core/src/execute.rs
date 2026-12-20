@@ -43,7 +43,7 @@ use crate::network::{
 };
 use crate::ntlm;
 use crate::oauth1;
-use crate::resolve::{Body, ResolvedRequest, SendAuth, redact_url};
+use crate::resolve::{Body, ResolvedRequest, SendAuth};
 use crate::response::{HOP_BODY_LIMIT, Hop, Response, SentRequest};
 use crate::session_log::{
     Exchange, Logged, NetworkEntry, Redactor, SendHold, SendSource, SessionLog,
@@ -56,9 +56,12 @@ use crate::ws::upgrade::{Opened, RawUpgrade};
 use crate::wsse;
 
 pub(crate) mod deadline;
+pub(crate) mod error_urls;
 mod mcp_route;
 mod ntlm_flow;
 mod wire_body;
+
+use error_urls::ErrorUrls;
 
 use deadline::Deadline;
 use wire_body::{BodyError, WireBody};
@@ -249,6 +252,8 @@ pub(crate) struct HopBuffer {
     pub(crate) unanswered: Option<SentRequest>,
     /// Set when a log is attached, so the exchange keeps what only the log needs.
     record: bool,
+    /// How this send's errors show a URL.
+    pub(crate) urls: Arc<ErrorUrls>,
 }
 
 impl HopBuffer {
@@ -1081,6 +1086,8 @@ impl Executor {
 
     /// The concrete rule for the hop to `url` and its PAC line: the request rule unchanged outside
     /// PAC; under PAC the target is judged first, then the script's answer becomes Direct or Custom.
+    // One hop needs its rule, its place in the send and how its error names it.
+    #[allow(clippy::too_many_arguments)]
     async fn hop_rule(
         &self,
         rule: &ProxyRule,
@@ -1089,6 +1096,7 @@ impl Executor {
         pac: &mut PacSend,
         deadline: &Deadline,
         overrides: &[ResolvedHostOverride],
+        urls: &ErrorUrls,
     ) -> Result<(ProxyRule, Option<String>), ExecError> {
         let ProxyRule::Pac(source) = rule else {
             return Ok((rule.clone(), None));
@@ -1120,7 +1128,7 @@ impl Executor {
         let (proxy, line) = deadline
             .run(resolve_hop(self.pac_cache, source, &fetch_opts, url, pac))
             .await
-            .ok_or_else(|| ExecError::timeout(redact_url(url.as_str())))?
+            .ok_or_else(|| ExecError::timeout(urls.show(url.as_str())))?
             .map_err(refused)?;
         let rule = match proxy {
             Some(proxy) => ProxyRule::Custom {
@@ -1289,6 +1297,7 @@ impl Executor {
         let log = self.session_log();
         let mut buf = HopBuffer {
             record: log.is_some(),
+            urls: Arc::new(ErrorUrls::of(req)),
             ..HopBuffer::default()
         };
         let mut pac = PacSend::default();
@@ -1410,6 +1419,7 @@ impl Executor {
         raw: Option<&RawUpgrade>,
         grpc: Option<&GrpcLeg>,
     ) -> Result<Response, ExecError> {
+        let urls = Arc::clone(&buf.urls);
         // Read the cookie switches once, so every hop of this send follows one policy. A request
         // can only turn the jar off for itself, never back on.
         let store_cookies = self.store_cookies_enabled() && !req.cookies_disabled();
@@ -1472,8 +1482,8 @@ impl Executor {
             }
             Ok(())
         };
-        let mut url = Url::parse(req.url())
-            .map_err(|e| invalid(format!("{}: {e}", redact_url(req.url()))))?;
+        let mut url =
+            Url::parse(req.url()).map_err(|e| invalid(format!("{}: {e}", urls.show(req.url()))))?;
         // A gRPC call is always a POST to its method's path.
         if let Some(leg) = grpc {
             url.set_path(leg.path());
@@ -1493,7 +1503,7 @@ impl Executor {
         let overrides = sorted_overrides(req.network().host_overrides());
         self.check_insecure_hop(req, &url, 0, &overrides, false)?;
         let (hop_rule, mut pac_line) = self
-            .hop_rule(&rule, &url, 0, pac, &hop_deadline, &overrides)
+            .hop_rule(&rule, &url, 0, pac, &hop_deadline, &overrides, &urls)
             .await?;
         let mut proxy = self.check_route(&hop_rule, &url, 0, &overrides)?;
         self.check_insecure_hop(req, &url, 0, &overrides, proxy.is_some())?;
@@ -1536,7 +1546,7 @@ impl Executor {
         // One WSSE value per send, so every hop carries the same nonce; it replaces a user X-WSSE.
         if let Some(SendAuth::Wsse { username, password }) = req.send_auth() {
             let nonce = wsse::nonce().ok_or_else(|| ExecError::Transport {
-                url: redact_url(url.as_str()),
+                url: urls.show(url.as_str()),
                 message: "the OS random generator failed, so no WSSE nonce".to_owned(),
             })?;
             headers.retain(|(n, _)| !n.eq_ignore_ascii_case("x-wsse"));
@@ -1621,7 +1631,7 @@ impl Executor {
             // reuses one.
             if upgrading {
                 let key = handshake::new_key().ok_or_else(|| ExecError::Transport {
-                    url: redact_url(url.as_str()),
+                    url: urls.show(url.as_str()),
                     message: "could not create a WebSocket key: the OS random generator failed"
                         .to_owned(),
                 })?;
@@ -1675,7 +1685,14 @@ impl Executor {
                 }
             }
             let transport = |e: reqwest::Error| {
-                classify(&url, proxy.as_ref(), followed as usize, e, grpc.is_some())
+                classify(
+                    &url,
+                    proxy.as_ref(),
+                    followed as usize,
+                    e,
+                    grpc.is_some(),
+                    &urls,
+                )
             };
             // A connection lost mid-body keeps the head that arrived; a body that does not
             // decode, or a failure classified as something else, stays as it was.
@@ -1695,7 +1712,7 @@ impl Executor {
                     other => other,
                 },
                 BodyError::Decode(e) => ExecError::transport(
-                    redact_url(url.as_str()),
+                    urls.show(url.as_str()),
                     format!("could not decode the response body: {e}"),
                 ),
             };
@@ -1892,7 +1909,7 @@ impl Executor {
             // The hop's deadline ran out, so the error names it, and the cap when that set it; a
             // saved body's idle window names neither.
             let timed_out = || ExecError::Timeout {
-                url: redact_url(url.as_str()),
+                url: urls.show(url.as_str()),
                 run_wide,
                 limit: timeout,
             };
@@ -2020,7 +2037,7 @@ impl Executor {
             let refused = |why: String| {
                 StreamEnd::Error(format!(
                     "WebSocket handshake to {} failed: {why}",
-                    handshake::ws_url(&url)
+                    handshake::ws_url(&urls, &url)
                 ))
             };
             // A 101 to a subscription is judged once; its verdict names the codec or the refusal.
@@ -2046,7 +2063,7 @@ impl Executor {
                 if let Some(location) = hop_headers.get("location") {
                     why.push_str(&format!(
                         " (Location: {})",
-                        redact_url(&String::from_utf8_lossy(location.as_bytes()))
+                        urls.show(&String::from_utf8_lossy(location.as_bytes()))
                     ));
                 }
                 why
@@ -2160,7 +2177,7 @@ impl Executor {
                     // Created before the socket speaks, so a bad path fails before
                     // `connection_init`; the transcript is saved whatever ends it.
                     let write_fail = |path: &Path, e: std::io::Error| ExecError::Transport {
-                        url: redact_url(url.as_str()),
+                        url: urls.show(url.as_str()),
                         message: format!("could not write {}: {e}", path.display()),
                     };
                     let mut file = match &options.body_file {
@@ -2235,14 +2252,14 @@ impl Executor {
                     .await
                     .map_err(|e| match e {
                         ReadFail::Timeout => timed_out(),
-                        ReadFail::Idle => ExecError::timeout(redact_url(url.as_str())),
+                        ReadFail::Idle => ExecError::timeout(urls.show(url.as_str())),
                         ReadFail::Body(f) => body_fail(f, status, &hop_headers),
                         ReadFail::Stopped => ExecError::Transport {
-                            url: redact_url(url.as_str()),
+                            url: urls.show(url.as_str()),
                             message: "stopped before the whole body was saved".to_owned(),
                         },
                         ReadFail::Write(path, e) => ExecError::Transport {
-                            url: redact_url(url.as_str()),
+                            url: urls.show(url.as_str()),
                             message: format!("could not write {}: {e}", path.display()),
                         },
                     })?
@@ -2301,7 +2318,7 @@ impl Executor {
                 && let Some(SendAuth::Digest { username, password }) = req.send_auth()
             {
                 let cnonce = digest::new_cnonce().ok_or_else(|| ExecError::Transport {
-                    url: redact_url(url.as_str()),
+                    url: urls.show(url.as_str()),
                     message: "the OS random generator failed, so no digest nonce".to_owned(),
                 })?;
                 let uri = &url[url::Position::BeforePath..url::Position::AfterQuery];
@@ -2327,7 +2344,7 @@ impl Executor {
                             file.commit()
                                 .await
                                 .map_err(|(path, e)| ExecError::Transport {
-                                    url: redact_url(url.as_str()),
+                                    url: urls.show(url.as_str()),
                                     message: format!("could not write {}: {e}", path.display()),
                                 })?,
                         )
@@ -2379,6 +2396,7 @@ impl Executor {
                     pac,
                     &hop_deadline,
                     &overrides,
+                    &urls,
                 )
                 .await?;
             proxy = self.check_route(&next_rule, &next, followed as usize, &overrides)?;
@@ -2908,6 +2926,7 @@ fn classify(
     hop: usize,
     error: reqwest::Error,
     grpc: bool,
+    urls: &ErrorUrls,
 ) -> ExecError {
     // Through local-DNS SOCKS the guard resolver refuses the target on the dial, so the
     // refusal names the proxy it went through, as a pre-check refusal of the proxy does.
@@ -2929,7 +2948,7 @@ fn classify(
             },
         };
     }
-    let url = redact_url(url.as_str());
+    let url = urls.show(url.as_str());
     if error.is_timeout() {
         ExecError::timeout(url)
     } else if grpc && refused_h2(&error) {
@@ -3284,7 +3303,8 @@ mod tests {
         let proxy = ResolvedProxy::new("http", "127.0.0.1", "9")
             .expect("proxy")
             .with_credentials("user", "s3cret");
-        let ExecError::Transport { message, .. } = classify(&url, Some(&proxy), 0, error, false)
+        let ExecError::Transport { message, .. } =
+            classify(&url, Some(&proxy), 0, error, false, &ErrorUrls::default())
         else {
             panic!("not a transport error");
         };

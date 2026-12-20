@@ -249,6 +249,11 @@ impl TokenPanel {
             .or_else(|| self.read_error.clone())
     }
 
+    /// The transport text behind the last action's error, which its tooltip shows.
+    pub fn error_detail(&self) -> Option<String> {
+        self.action_error.as_ref().and(self.action_detail.clone())
+    }
+
     /// Whether any read or action is in flight, including the read made at creation.
     pub fn is_busy(&self) -> bool {
         self.read.is_some() || self.action.is_some()
