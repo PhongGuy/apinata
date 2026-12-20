@@ -2598,6 +2598,7 @@ impl ApinataServer {
         let cookies: Vec<String> = (result.set_cookie_lines().iter())
             .map(|line| seen.scrub(line))
             .collect();
+        let left = left_for_the_server(&result);
         let message = match result.error {
             Some(RunError::Resolve(e)) => send::resolve_message(&e, &file, &ctx),
             Some(RunError::Exec(e) | RunError::OAuth2(OAuth2Error::Exec(e))) => {
@@ -2611,7 +2612,7 @@ impl ApinataServer {
         };
         // An error has no `warnings` list, so the row's warnings follow its message; a
         // request that left for the server did carry its expired token.
-        let message = match result.unanswered.is_some() || !result.timeline.is_empty() {
+        let message = match left {
             true => with_sent_warnings(message, &result.warnings, &seen),
             false => with_warnings(message, &result.warnings, &seen),
         };
@@ -3773,6 +3774,18 @@ pub(crate) fn with_warnings(
         .cloned()
         .collect();
     with_sent_warnings(error, &said, seen)
+}
+
+/// Whether a failed send's request reached a server: a hop of it was answered, or it broke
+/// off after the connection was made. A refusal, a failed connect and a timeout, which may
+/// have come before the connection, do not count.
+fn left_for_the_server(result: &apinata_core::RequestResult) -> bool {
+    let broke_off = result.unanswered.is_some()
+        && matches!(
+            result.error,
+            Some(RunError::Exec(ExecError::Transport { .. }))
+        );
+    broke_off || !result.timeline.is_empty()
 }
 
 /// [`with_warnings`] for a request that left for the server, so every warning is true of it.

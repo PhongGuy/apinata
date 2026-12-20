@@ -268,8 +268,12 @@ async fn start(
         let hidden = prepare_grpc_connection(file, ctx)
             .map(|t| t.hidden_values())
             .unwrap_or_default();
-        // Nothing was sent, so only the hidden characters of the request are still true of it.
-        let unsent = apinata_core::unsent_hidden_warnings(file, ctx);
+        // Nothing was sent, so only the hidden characters of the request are still true of it;
+        // a fetch that was cancelled lists none.
+        let unsent = match e {
+            apinata_core::OAuth2Error::Cancelled => Vec::new(),
+            _ => apinata_core::unsent_hidden_warnings(file, ctx),
+        };
         if let Err(e) = out::session_warnings(&unsent, json_lines) {
             return Ok(Started::Listed(write_failed(&e)));
         }

@@ -336,6 +336,17 @@ async fn send_request_leaves_the_expired_token_out_when_the_host_is_refused() {
     let e = server.err("send_request", json!({"path": "r.yml"})).await;
     assert!(e.contains("`api.example.com`"), "{e}");
     assert!(!e.contains("expired"), "{e}");
+    assert!(!e.contains("tok-41c0-SECRET"), "{e}");
+    assert!(!e.contains(CLIENT_SECRET), "{e}");
+}
+
+#[tokio::test]
+async fn send_request_leaves_the_expired_token_out_when_the_connect_fails() {
+    let (server, _idp) = with_expired_token(&format!("{}/r", closed_port())).await;
+    let e = server.err("send_request", json!({"path": "r.yml"})).await;
+    assert!(e.contains("Connection refused"), "{e}");
+    assert!(!e.contains("expired"), "{e}");
+    assert!(!e.contains("tok-41c0-SECRET"), "{e}");
 }
 
 #[tokio::test]
@@ -353,10 +364,25 @@ async fn mcp_call_names_the_warning_when_the_host_header_is_refused() {
 
 #[tokio::test]
 async fn run_folder_names_the_warning_of_the_item_that_refuses_the_run() {
-    let headers = "  headers:\n    - name: Host\n      value: other.test\n    - name: X-Key\n      value: \"a\u{200b}b\"\n";
+    // The marked value is a secret variable's, which the warning names and never shows.
+    let rows = |block: &str| {
+        format!(
+            "  {block}:\n    - name: host\n      value: other.test\n    - name: X-Key\n      value: \"{{{{pin}}}}\"\n"
+        )
+    };
+    let headers = rows("headers");
+    let headers = headers.as_str();
+    let env = "name: dev\nvariables:\n  - name: pin\n    secret: true\n";
+    let warning = "hidden character U+200B in the value of header \"X-Key\", from variable \"pin\"";
     let calls = [("sum", "add", r#"{"a": 1, "b": 2}"#)];
     let items = [
-        grpc_item("grpc://127.0.0.1:9", "/echo.Echo/Unary", true, FRONTED, ""),
+        grpc_item(
+            "grpc://127.0.0.1:9",
+            "/echo.Echo/Unary",
+            true,
+            &rows("metadata"),
+            "",
+        ),
         mcp_item("m", 1, "http://127.0.0.1:9/mcp", headers, &calls, ""),
         format!(
             "info:\n  name: h\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"http://127.0.0.1:9/h\"\n{headers}"
@@ -366,11 +392,24 @@ async fn run_folder_names_the_warning_of_the_item_that_refuses_the_run() {
         let server = TestServer::start(&[
             ("opencollection.yml", ROOT),
             ("echo.proto", crate::grpc_call::ECHO_PROTO),
+            ("environments/dev.yml", env),
             ("i.yml", item),
         ])
         .await;
-        let e = server.err("run_folder", json!({"path": ""})).await;
+        server.set_secret("dev", "pin", &format!("{PIN}\u{200b}"));
+        let asked = json!({"path": "", "environment": "dev"});
+        let e = server.err("run_folder", asked).await;
         assert!(e.contains("differs from the URL's host"), "{e}");
-        assert!(ends_with_warnings(&e, &[IN_KEY]), "{e}");
+        assert!(ends_with_warnings(&e, &[warning]), "{e}");
+        assert!(!e.contains(PIN), "{e}");
+        // One item alone is refused the same way by its own tool.
+        let tool = match item.contains("type: mcp") {
+            true => "mcp_call",
+            false => continue,
+        };
+        let asked = json!({"path": "i.yml", "call": 0, "environment": "dev"});
+        let e = server.err(tool, asked).await;
+        assert!(ends_with_warnings(&e, &[warning]), "{e}");
+        assert!(!e.contains(PIN), "{e}");
     }
 }
