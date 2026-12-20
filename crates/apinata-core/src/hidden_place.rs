@@ -209,12 +209,29 @@ impl<'a> LabelMask<'a> {
             return false;
         }
         let tail = Redactor::fold(label);
-        redactor.needles().iter().any(|form| {
-            let needle = Redactor::fold(form.needle());
-            let mut starts = needle.char_indices().skip(MIN_CHARS);
-            starts.any(|(end, _)| tail.ends_with(&needle[..end]))
-        })
+        let bare: String = tail.chars().filter(|c| !is_filler(*c)).collect();
+        let cut_in = |spelled: &str| {
+            let mut ends = spelled.char_indices().skip(MIN_CHARS);
+            ends.any(|(end, _)| tail.ends_with(&spelled[..end]) || bare.ends_with(&spelled[..end]))
+        };
+        let forms = redactor.needles().iter();
+        let hex = self.values.iter().flat_map(|value| {
+            let spell = |unit: fn(u8) -> String| value.bytes().map(unit).collect::<String>();
+            [
+                spell(|b| format!("{b:02X}")),
+                spell(|b| format!("%{b:02X}")),
+            ]
+        });
+        forms
+            .map(|form| Redactor::fold(form.needle()))
+            .chain(hex)
+            .any(|spelled| cut_in(&spelled))
     }
+}
+
+/// Whether `c` is one a script can put between the characters of a value to hide it.
+fn is_filler(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
 /// The values a row's scripts read, then those of `hides`, what the row hides besides, that
@@ -436,6 +453,8 @@ impl HiddenSink {
             .then(build)
             .flatten();
         match listed {
+            // Two names can mask to one finding, which takes one place of the list.
+            Some(finding) if self.listed.contains(&finding) => {}
             Some(finding) => self.listed.push(finding),
             None => self.omitted = self.omitted.saturating_add(places),
         }
@@ -997,6 +1016,44 @@ mod tests {
             !format!("{finding:?} {finding}").contains("TOPS"),
             "{finding:?}"
         );
+    }
+
+    // The same holds for the spellings a script can give the value before the cut.
+    #[test]
+    fn a_name_cut_inside_an_encoded_secret_is_not_named() {
+        let secret = "TOPSECRET-VALUE-0123456789-abcdefghij-KLMN";
+        let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+        let escaped: String = secret.bytes().map(|b| format!("%{b:02X}")).collect();
+        let spaced: String = secret.chars().flat_map(|c| [c, '\u{200b}']).collect();
+        let secrets = [secret.to_owned()];
+        for spelled in [hex.clone(), hex.to_uppercase(), escaped, spaced] {
+            let name = format!("X{spelled}");
+            let mut finding = sent_header(&name).finding(&LabelMask::new(&[]));
+            finding.mask(&LabelMask::new(&secrets));
+            let HiddenPlace::ScriptSend(inner) = &finding.place else {
+                panic!("{finding:?}");
+            };
+            assert_eq!(**inner, HiddenPlace::HeaderValue(None), "{spelled}");
+        }
+        // A long name that spells no value keeps its start.
+        let mut plain = sent_header(&"n".repeat(200)).finding(&LabelMask::new(&[]));
+        plain.mask(&LabelMask::new(&secrets));
+        assert!(plain.to_string().contains("nnnn"), "{plain}");
+    }
+
+    // Names that read the same once masked take one place of the eight, not one each.
+    #[test]
+    fn names_that_mask_alike_leave_room_for_other_places() {
+        let secrets = ["TOPSECRET".to_owned()];
+        let mask = LabelMask::new(&secrets);
+        let mut sink = HiddenSink::default();
+        for i in 0..8 {
+            sink.note_sent(sent_header(&format!("X-TOPSECRET-{i}")), &mask);
+        }
+        sink.note_sent(sent_header("X-Other"), &mask);
+        let lines = shown(&reported(&sink, &secrets));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].contains("\"X-Other\""), "{lines:?}");
     }
 
     #[test]

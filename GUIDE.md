@@ -2081,7 +2081,7 @@ The script is never told: the object it gets back and the error it catches
 carry no warning, and nothing it does removes one. The row still lists at most 8
 places in all, its own first, and one closing line counts the rest, whatever
 number of requests its scripts sent or ran. A place met again is not counted
-again; the places a request ran in a loop left unlisted are counted once for
+again, as long as the row has met no more than 4096 different places; the places a request ran in a loop left unlisted are counted once for
 that request. A name in a warning is quoted on one line, with a quote or a
 backslash in it escaped and a line break drawn as a replacement character, and
 is cut at 64 characters. A name a script built is left out when it holds a
