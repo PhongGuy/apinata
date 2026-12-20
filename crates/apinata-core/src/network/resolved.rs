@@ -292,6 +292,8 @@ pub struct RequestNetwork {
     pub(crate) proxy: RequestProxy,
     pub(crate) certificate: Option<ResolvedCertificate>,
     pub(crate) secret_in_proxy: bool,
+    /// Whether only the process environment supplied what makes the proxy sensitive.
+    pub(crate) ordinary_proxy: bool,
     pub(crate) host_overrides: Vec<ResolvedHostOverride>,
     /// What the network change check judges this send from; set by every resolve.
     pub(crate) basis: Option<std::sync::Arc<super::check::NetworkBasis>>,
@@ -311,6 +313,13 @@ impl RequestNetwork {
     /// The enabled host overrides, which apply to every hop of the send.
     pub fn host_overrides(&self) -> &[ResolvedHostOverride] {
         &self.host_overrides
+    }
+
+    /// Whether an error must not name the proxy: a secret supplied some of its address.
+    pub(crate) fn hides_proxy(&self) -> bool {
+        self.secret_in_proxy
+            && !self.ordinary_proxy
+            && matches!(self.proxy, RequestProxy::Custom { .. })
     }
 
     /// Whether a sensitive value was substituted into the proxy's protocol, host or port.

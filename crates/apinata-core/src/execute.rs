@@ -250,6 +250,8 @@ pub(crate) struct HopBuffer {
     pub(crate) placed: Vec<String>,
     /// The hop sent and not yet answered; a completed hop clears it.
     pub(crate) unanswered: Option<SentRequest>,
+    /// The URL the last redirect led to.
+    redirected_to: Option<String>,
     /// Set when a log is attached, so the exchange keeps what only the log needs.
     record: bool,
     /// How this send's errors show a URL.
@@ -278,6 +280,8 @@ impl HopBuffer {
 pub(crate) struct FailedSend {
     pub(crate) timeline: Vec<Hop>,
     pub(crate) unanswered: Option<SentRequest>,
+    /// The URL the last redirect led to, raw.
+    pub(crate) redirected_to: Option<String>,
     pub(crate) derived: Vec<String>,
 }
 
@@ -1334,7 +1338,7 @@ impl Executor {
                 _ => Vec::new(),
             };
             values.extend(issued.iter().map(String::as_str));
-            let redactor = Redactor::new(&values);
+            let redactor = Redactor::new(&values).with_urls(req.url_mask());
             let exchange = Exchange {
                 source: tag.source,
                 at,
@@ -1377,6 +1381,7 @@ impl Executor {
             Err(_) => FailedSend {
                 timeline: std::mem::take(&mut buf.hops),
                 unanswered: buf.unanswered.take(),
+                redirected_to: buf.redirected_to.take(),
                 derived: derived_list(std::mem::take(&mut buf.placed), req.derived()),
             },
         };
@@ -2386,6 +2391,8 @@ impl Executor {
             };
 
             followed += 1;
+            // Set before the checks and the proxy lookup, whose failure is this hop's as well.
+            buf.redirected_to = Some(next.to_string());
             hop_deadline = Deadline::after(timeout);
             self.check_insecure_hop(req, &next, followed as usize, &overrides, false)?;
             let (next_rule, next_line) = self
@@ -2948,7 +2955,10 @@ fn classify(
             },
         };
     }
+    let server = url;
     let url = urls.show(url.as_str());
+    // A failed certificate check names the host it expected.
+    let chain = |error| urls.without_server(server, chain(error));
     if error.is_timeout() {
         ExecError::timeout(url)
     } else if grpc && refused_h2(&error) {
@@ -2959,8 +2969,8 @@ fn classify(
     } else if let (true, Some(proxy)) = (error.is_connect(), proxy) {
         ExecError::Proxy {
             url,
-            proxy: proxy.to_string(),
-            message: proxy.redact(&chain(error)),
+            proxy: urls.proxy(proxy),
+            message: urls.without_proxy(proxy, proxy.redact(&chain(error))),
         }
     } else if error.is_connect() {
         let cause = connect_cause(&error);

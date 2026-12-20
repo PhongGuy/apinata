@@ -27,6 +27,8 @@ use super::types::{
     resource_contents_from, resource_from, tool_from,
 };
 use crate::execute::{ExecError, Executor};
+use crate::session_log::Redactor;
+use crate::url_mask::UrlMask;
 
 /// The largest single message the session accepts, as JSON or as one SSE event.
 const MAX_MESSAGE: usize = 16 << 20;
@@ -52,6 +54,8 @@ pub struct McpSession {
     closed: AtomicBool,
     call_timeout: Duration,
     log: Arc<McpLog>,
+    /// The URL parts a transport failure must not name.
+    urls: UrlMask,
     info: McpServerInfo,
     // Declared after the service so the service drops first; dropping it kills a stdio child.
     child: std::sync::Mutex<Option<ChildGuard>>,
@@ -265,6 +269,7 @@ impl McpSession {
                 e,
                 self.closed.load(Ordering::Acquire),
                 &self.log.mask(),
+                &self.urls,
             )),
             Err(_) => Err(McpError::TimedOut {
                 ms: u64::try_from(self.call_timeout.as_millis()).unwrap_or(u64::MAX),
@@ -355,25 +360,27 @@ impl Executor {
             Ok(Ok(service)) => service,
             // A refusal that an HTTP+SSE server would give is probed for that server with
             // whatever is left of the same deadline.
-            Ok(Err(e)) => match classify_connect(&e, url, &log.mask()) {
-                Startup::Failed(err) => return Err(err),
-                Startup::MaybeLegacy(message) => {
-                    let headers = headers.into_iter().collect();
-                    return Err(
-                        match legacy_sse(&client, request.url(), &headers, deadline).await {
-                            Probe::Legacy => McpError::LegacySse {
-                                url: url.to_owned(),
+            Ok(Err(e)) => {
+                match classify_connect(&e, url, &Redactor::new(&hidden), request.url_mask()) {
+                    Startup::Failed(err) => return Err(err),
+                    Startup::MaybeLegacy(message) => {
+                        let headers = headers.into_iter().collect();
+                        return Err(
+                            match legacy_sse(&client, request.url(), &headers, deadline).await {
+                                Probe::Legacy => McpError::LegacySse {
+                                    url: url.to_owned(),
+                                },
+                                Probe::NotLegacy => McpError::Connect {
+                                    url: url.to_owned(),
+                                    message,
+                                    reach: None,
+                                },
+                                Probe::OutOfTime => timed_out(),
                             },
-                            Probe::NotLegacy => McpError::Connect {
-                                url: url.to_owned(),
-                                message,
-                                reach: None,
-                            },
-                            Probe::OutOfTime => timed_out(),
-                        },
-                    );
+                        );
+                    }
                 }
-            },
+            }
         };
         no_cache(&service).await;
         Ok(McpSession::started(service, target, log, None))
@@ -487,6 +494,7 @@ impl McpSession {
             closed: AtomicBool::new(false),
             call_timeout: target.call_timeout(),
             log,
+            urls: (target.request()).map_or_else(UrlMask::default, |r| r.url_mask().clone()),
             info,
             child: std::sync::Mutex::new(child),
             killed: tokio::sync::watch::Sender::new(false),

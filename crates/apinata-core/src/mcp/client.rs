@@ -22,6 +22,7 @@ use super::types::McpError;
 use crate::connect_hint::ReachFailure;
 use crate::execute::connect_cause;
 use crate::session_log::Redactor;
+use crate::url_mask::UrlMask;
 
 /// A transport that records each message in the session log before passing it on.
 pub(crate) struct Logged<T> {
@@ -204,7 +205,12 @@ fn client_chain(e: &HttpError) -> String {
 
 /// Sorts a failed initialize into a named failure or a hint to probe for the older transport.
 /// `url` is the shown URL; every message is masked before it is kept.
-pub(crate) fn classify_connect(e: &ClientInitializeError, url: &str, mask: &Redactor) -> Startup {
+pub(crate) fn classify_connect(
+    e: &ClientInitializeError,
+    url: &str,
+    mask: &Redactor,
+    urls: &UrlMask,
+) -> Startup {
     // rmcp boxes the transport's own error inside `TransportError`; thiserror does not expose it
     // as a source (the field is named `error`), so it is reached by the variant, not the chain.
     let inner = match e {
@@ -215,7 +221,7 @@ pub(crate) fn classify_connect(e: &ClientInitializeError, url: &str, mask: &Reda
     };
     let connect = |text: String| McpError::Connect {
         url: url.to_owned(),
-        message: mask.redact_url(&text),
+        message: mask.redact_message(&text, urls),
         reach: None,
     };
     match inner {
@@ -234,14 +240,14 @@ pub(crate) fn classify_connect(e: &ClientInitializeError, url: &str, mask: &Reda
             "the server refused the credentials (HTTP 401)".to_owned(),
         )),
         Some(StreamableHttpError::UnexpectedServerResponse(text)) if text.starts_with("HTTP 4") => {
-            Startup::MaybeLegacy(mask.redact_url(text))
+            Startup::MaybeLegacy(mask.redact_message(text, urls))
         }
         Some(StreamableHttpError::UnexpectedContentType(_)) => {
-            Startup::MaybeLegacy(mask.redact_url(&inner_text(inner)))
+            Startup::MaybeLegacy(mask.redact_message(&inner_text(inner), urls))
         }
         Some(other) => Startup::Failed(McpError::Connect {
             url: url.to_owned(),
-            message: mask.redact_url(&client_chain(other)),
+            message: mask.redact_message(&client_chain(other), urls),
             reach: reach_failure(other, url).map(|r| r.masked(|text| mask.redact(text))),
         }),
         None => Startup::Failed(connect(e.to_string())),
@@ -268,8 +274,14 @@ fn inner_text(inner: Option<&HttpError>) -> String {
 }
 
 /// Names a failed request. `closed` says whether the session was closed, which turns a dropped
-/// transport into [`McpError::Closed`] instead of a reply that never came; messages are masked.
-pub(crate) fn map_service_error(e: ServiceError, closed: bool, mask: &Redactor) -> McpError {
+/// transport into [`McpError::Closed`] instead of a reply that never came; messages are masked,
+/// and a transport's own also as `urls` says.
+pub(crate) fn map_service_error(
+    e: ServiceError,
+    closed: bool,
+    mask: &Redactor,
+    urls: &UrlMask,
+) -> McpError {
     match e {
         ServiceError::McpError(data) => McpError::Server {
             code: data.code.0,
@@ -284,7 +296,7 @@ pub(crate) fn map_service_error(e: ServiceError, closed: bool, mask: &Redactor) 
             McpError::TooManyPages { max: max_pages }
         }
         other => McpError::Protocol {
-            message: mask.redact(&error_chain(&other)),
+            message: mask.redact_message(&error_chain(&other), urls),
         },
     }
 }

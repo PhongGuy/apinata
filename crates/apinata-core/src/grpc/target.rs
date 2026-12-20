@@ -128,6 +128,7 @@ impl GrpcTarget {
     /// again with them masked.
     pub(crate) fn add_hidden(&mut self, values: &[String]) {
         let written_host = self.prepared.written_host();
+        self.request.add_ordinary(&self.file, &self.vars, values);
         self.request.add_sensitive_values(values, &written_host);
         self.url = shown_url(&self.request);
         for value in values {
@@ -556,7 +557,9 @@ fn rpc_path(method: &str) -> Result<String, ResolveError> {
 
 /// The `grpc` or `grpcs` form of the call URL with every credential hidden.
 fn shown_url(request: &ResolvedRequest) -> String {
-    let mut hidden = Redactor::new(&hidden_values(request)).redact_url(request.url());
+    let mut hidden = Redactor::new(&hidden_values(request))
+        .with_urls(request.url_mask())
+        .redact_url(request.url());
     // Parsing adds a root path the user never wrote; a gRPC URL is shown as its origin then.
     let bare = Url::parse(request.url())
         .is_ok_and(|u| u.path() == "/" && u.query().is_none() && u.fragment().is_none());
