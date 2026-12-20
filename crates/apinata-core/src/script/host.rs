@@ -13,7 +13,7 @@ use crate::assertion::AssertionOutcome;
 use crate::context::VarContext;
 use crate::cookies::SetCookie;
 use crate::execute::{ExecError, Executor};
-use crate::hidden_place::HiddenSink;
+use crate::hidden_place::{HiddenSink, LabelMask, label_secrets};
 use crate::request::RequestFile;
 use crate::resolve::{PreparedRequest, Warning};
 use crate::response::Response;
@@ -222,19 +222,19 @@ impl HostState {
         let read = (earlier.sensitive.lock()).unwrap_or_else(PoisonError::into_inner);
         let found = (earlier.hidden.lock()).unwrap_or_else(PoisonError::into_inner);
         let mut hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
-        hidden.adopt(&found, &read);
+        hidden.adopt(&found, &LabelMask::new(&read));
     }
 
     /// Adds what the scripts' own requests held to `warnings`, the row's, with every label
     /// left out that spells a value a script read so far or one of `hides`, what the row
     /// itself hides.
     pub(crate) fn report_hidden(&self, warnings: &mut Vec<Warning>, hides: &[String]) {
-        let mut secrets = (self.sensitive.lock())
+        let read = (self.sensitive.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        secrets.extend_from_slice(hides);
+        let secrets = label_secrets(&read, hides);
         let hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
-        hidden.report(warnings, &secrets);
+        hidden.report(warnings, &LabelMask::new(&secrets));
     }
 
     /// Records a cookie row a script of `phase` made.

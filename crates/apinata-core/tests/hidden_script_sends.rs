@@ -14,7 +14,19 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// A value no warning, error, console line or Debug output may ever hold.
 pub const PIN: &str = "PIN-7c2a-SECRET";
 
-/// Sends `r.yml` of `files` with scripts on and `pin` holding [`PIN`].
+/// A second secret, whose percent-encoded form differs from it; `pw` holds it.
+pub const PW: &str = "p@ss w0rd";
+
+/// The forms of [`PW`] a script can make of it, none of which may show either.
+pub const PW_FORMS: [&str; 5] = [
+    PW,
+    "p@ss%20w0rd",
+    "p%40ss%20w0rd",
+    "cEBzcyB3MHJk",
+    "704073732077307264",
+];
+
+/// Sends `r.yml` of `files` with scripts on, `pin` holding [`PIN`] and `pw` holding [`PW`].
 pub async fn sent_tree(
     files: &[(&str, &str)],
     opts: RunOptions,
@@ -23,7 +35,9 @@ pub async fn sent_tree(
     let mut all = vec![("opencollection.yml", ROOT)];
     all.extend_from_slice(files);
     let dir = write_tree(&all);
-    let ctx = ContextOptions::new().sensitive_env_var("pin", PIN);
+    let ctx = ContextOptions::new()
+        .sensitive_env_var("pin", PIN)
+        .sensitive_env_var("pw", PW);
     let (result, _ctx) = send_full(dir.path(), "r.yml", opts, ctx, exec).await;
     result
 }
@@ -70,6 +84,12 @@ pub fn assert_no_pin(result: &RequestResult) {
     assert!(!debug.contains(PIN), "{debug}");
     let error = result.error.as_ref().map(ToString::to_string);
     assert!(!error.unwrap_or_default().contains(PIN));
+    for form in PW_FORMS {
+        assert!(
+            !shown.contains(form) && !debug.contains(form),
+            "{form}: {shown} {debug}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -589,5 +609,185 @@ await bru.sendRequest({{ url: "{}/a", headers: {{ [name]: "v\u200b" }} }}).catch
         [of_send(
             "U+200B in the value of header \"X\\\"\u{fffd}hidden character U+202E in the URL\u{fffd}\u{fffd}\\\\\""
         )]
+    );
+}
+
+/// `text` for the value of a script-sent header whose name is left out.
+fn of_unnamed(text: &str) -> String {
+    of_send(&format!(
+        "{text} in the value of a header whose name holds a secret"
+    ))
+}
+
+// A value the script encoded itself is the secret still, whatever the encoding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_label_built_from_an_encoded_secret_is_not_named() {
+    let s = accepting().await;
+    let code = format!(
+        r#"const pw = bru.getEnvVar("pw");
+const k = res.getUrl().split("key=")[1];
+const names = ["X-" + k, "X-" + Buffer.from(pw).toString("base64"), "X-" + Buffer.from(pw).toString("hex")];
+const values = ["v\u200b", "v\u200b\u200b", "v\u200b\u200b\u200b"];
+for (let i = 0; i < 3; i++) {{
+  await bru.sendRequest({{ url: "{}/a", headers: {{ [names[i]]: values[i] }} }}).catch(() => {{}});
+}}
+console.log(names.join(" "));"#,
+        s.uri()
+    );
+    let url = format!("{}/r?key={{{{pw}}}}", s.uri());
+    let result = sent_with(&url, "after-response", &code, on()).await;
+    assert_eq!(
+        lines(&result),
+        [
+            of_unnamed("U+200B"),
+            of_unnamed("U+200B and 1 more"),
+            of_unnamed("U+200B and 2 more"),
+        ]
+    );
+    assert_eq!(
+        result.console[0].text, "X-p@ss%20w0rd X-cEBzcyB3MHJk X-704073732077307264",
+        "the script did build the three forms"
+    );
+    assert_no_pin(&result);
+}
+
+// The request's own header, named by a script after an encoded secret, shares the rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_header_a_script_named_after_an_encoded_secret_is_not_named() {
+    let s = accepting().await;
+    let code = r#"const pw = bru.getEnvVar("pw");
+req.setHeader("X-" + Buffer.from(pw).toString("hex"), "a\u200bb");
+req.setHeader("X-" + Buffer.from(pw).toString("base64"), "a\u200bb\u200b");"#;
+    let result = sent(&s, code).await;
+    assert_eq!(
+        lines(&result),
+        [
+            "hidden character U+200B in the value of a header whose name holds a secret",
+            "hidden character U+200B and 1 more in the value of a header whose name holds a secret",
+        ]
+    );
+    // The names are sent, so the row's request shows them; its warnings must not.
+    let debug = format!("{:?}", result.warnings);
+    for form in PW_FORMS {
+        assert!(!debug.contains(form), "{form}: {debug}");
+    }
+}
+
+// A short value of the `.env` file is in too many names to stand for a secret in one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_short_dotenv_value_leaves_a_label_and_a_path_named() {
+    let s = accepting().await;
+    let code = format!(
+        r#"await bru.sendRequest({{ url: "{}/a", headers: {{ "X-Api-V1": "v\u200b" }} }});
+await bru.runRequest("v1/get");"#,
+        s.uri()
+    );
+    let caller = scripted(
+        "R",
+        &format!("{}/r", s.uri()),
+        &script("before-request", &code),
+        "",
+    );
+    let nested = format!(
+        "info:\n  name: N\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{}/n{}\"\n",
+        s.uri(),
+        '\u{200b}'
+    );
+    let files = [
+        (".env", "PORT=1\nMODE=v1\n"),
+        ("r.yml", caller.as_str()),
+        ("v1/get.yml", nested.as_str()),
+    ];
+    let result = sent_tree(&files, on(), ExecOptions::new()).await;
+    assert_eq!(
+        lines(&result),
+        [
+            of_send("U+200B in the value of header \"X-Api-V1\""),
+            "hidden character U+200B in the URL of request \"v1/get.yml\" that a script ran"
+                .to_owned(),
+        ]
+    );
+}
+
+// Twenty thousand places are far past what the row keeps; each is still counted once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_of_distinct_places_is_listed_as_eight_and_one_count() {
+    let s = accepting().await;
+    let flood = format!(
+        r#"for (let round = 0; round < 2; round++) {{
+  const headers = {{}};
+  for (let i = 0; i < 10000; i++) headers["X-" + round + "-" + i] = "v\u200b";
+  await bru.sendRequest({{ url: "{}/a", headers }}).catch(() => {{}});
+}}"#,
+        s.uri()
+    );
+    let alone = sent(&s, &flood).await;
+    let shown = lines(&alone);
+    assert_eq!(shown.len(), 9, "{shown:?}");
+    assert_eq!(
+        shown[8],
+        "hidden characters in 19992 more places are not listed"
+    );
+    // The same flood three requests down reaches the top row as one count.
+    let hop = |next: &str| format!("await bru.runRequest('{next}');");
+    let url = format!("{}/r", s.uri());
+    let a = scripted("A", &url, &script("before-request", &hop("b")), "");
+    let b = scripted("B", &url, &script("before-request", &hop("c")), "");
+    let c = scripted("C", &url, &script("before-request", &flood), "");
+    let r = scripted("R", &url, &script("before-request", &hop("a")), "");
+    let files = [
+        ("r.yml", r.as_str()),
+        ("a.yml", a.as_str()),
+        ("b.yml", b.as_str()),
+        ("c.yml", c.as_str()),
+    ];
+    let chained = sent_tree(&files, on(), ExecOptions::new()).await;
+    let shown = lines(&chained);
+    assert_eq!(shown.len(), 9, "{shown:?}");
+    assert!(
+        shown[0].ends_with("of a request the scripts of request \"c.yml\" sent"),
+        "{shown:?}"
+    );
+    assert_eq!(
+        shown[8],
+        "hidden characters in 19992 more places are not listed"
+    );
+}
+
+// What the row keeps of a long name is its start: the rest is in no warning and no Debug text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_script_built_name_is_not_kept_whole() {
+    let s = accepting().await;
+    let code = format!(
+        r#"const name = "X-" + "n".repeat(300) + "TAIL";
+const held = "V" + "n".repeat(300) + "TAIL";
+bru.setVar(held, "v\u200b");
+req.setHeader("X-Var", "{{{{" + held + "}}}}");
+await bru.sendRequest({{ url: "{}/a", headers: {{ [name]: "v\u200b" }} }});"#,
+        s.uri()
+    );
+    let result = sent(&s, &code).await;
+    assert_eq!(lines(&result).len(), 2, "{:?}", lines(&result));
+    let debug = format!("{:?}", result.warnings);
+    assert!(!debug.contains("TAIL"), "{debug}");
+    assert!(!debug.contains(&"n".repeat(70)), "{debug}");
+}
+
+// A cut never leaves half of an escaped character behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_label_does_not_end_in_half_an_escape() {
+    let s = accepting().await;
+    let code = format!(
+        r#"const name = "x".repeat(62) + '"' + "y";
+await bru.sendRequest({{ url: "{}/a", headers: {{ [name]: "v\u200b" }} }}).catch(() => {{}});"#,
+        s.uri()
+    );
+    let result = sent(&s, &code).await;
+    let label = format!("{}{}", "x".repeat(62), '\u{2026}');
+    assert_eq!(
+        lines(&result),
+        [of_send(&format!(
+            "U+200B in the value of header \"{label}\""
+        ))]
     );
 }

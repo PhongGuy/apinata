@@ -15,7 +15,7 @@ use super::engine::Installer;
 use super::fs_scope::MAX_FS_BYTES;
 use super::host::HostState;
 use crate::execute::{ExecError, SendTag};
-use crate::hidden_place::{HiddenClass, HiddenPlace, script_send_finding};
+use crate::hidden_place::{LabelMask, SentHit, SentPart};
 use crate::resolve::{ScriptBody, ScriptSend, script_request};
 use crate::response::Response;
 use crate::secret_names::log_values;
@@ -70,13 +70,13 @@ async fn answer(state: &HostState, config: &str) -> String {
 async fn send(state: &HostState, config: &str) -> Result<Value, String> {
     let config: Config =
         serde_json::from_str(config).map_err(|e| format!("invalid request config: {e}"))?;
-    note_hidden(state, &config);
     // Values the script read so far are judged against the host, as an interpolated one would be.
     let sensitive = state
         .sensitive
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
+    note_hidden(state, &config, &sensitive);
     // A zero or unusable timeout means none, as in axios; a huge one is capped as timers are.
     let timeout = config
         .timeout
@@ -127,30 +127,29 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
 }
 
 /// Keeps the hidden characters of the request `config` describes on the send's state, before
-/// anything can refuse it. A text body is checked for direction controls only, bytes never.
-fn note_hidden(state: &HostState, config: &Config) {
-    let url = script_send_finding(|| HiddenPlace::Url, &config.url, HiddenClass::All);
-    let body = (config.body.as_deref())
-        .and_then(|text| script_send_finding(|| HiddenPlace::Body, text, HiddenClass::Direction));
+/// anything can refuse it, with any name that spells one of `read` left out. A body sent as
+/// bytes is not looked at.
+fn note_hidden(state: &HostState, config: &Config, read: &[String]) {
     let headers = config.headers.iter().flat_map(|(name, value)| {
-        let label = || Some(name.clone());
-        let in_name = || HiddenPlace::HeaderName(label());
-        let in_value = || HiddenPlace::HeaderValue(label());
         [
-            script_send_finding(in_name, name, HiddenClass::All),
-            script_send_finding(in_value, value, HiddenClass::All),
+            (SentPart::HeaderName(name), name.as_str()),
+            (SentPart::HeaderValue(name), value.as_str()),
         ]
     });
-    let found: Vec<_> = (url.into_iter().chain(body))
-        .chain(headers.flatten())
-        .collect();
-    // A clean request, the usual one, never takes the lock.
-    if found.is_empty() {
-        return;
-    }
-    let mut sink = state.hidden.lock().unwrap_or_else(PoisonError::into_inner);
-    for finding in found {
-        sink.record(finding);
+    let body = config.body.as_deref().map(|text| (SentPart::Body, text));
+    let parts = std::iter::once((SentPart::Url, config.url.as_str()))
+        .chain(body)
+        .chain(headers);
+    let mask = LabelMask::new(read);
+    // A clean request, the usual one, takes no lock and builds nothing.
+    let mut sink = None;
+    for (part, text) in parts {
+        let Some(hit) = SentHit::of(part, text) else {
+            continue;
+        };
+        let sink =
+            sink.get_or_insert_with(|| state.hidden.lock().unwrap_or_else(PoisonError::into_inner));
+        sink.note_sent(hit, &mask);
     }
 }
 

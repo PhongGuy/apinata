@@ -8,7 +8,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// A secret variable's value, which no tool result may hold.
 const PIN: &str = "PIN-9b3f-SECRET";
 
-const ENV: &str = "name: dev\nvariables:\n  - name: pin\n    secret: true\n";
+const ENV: &str =
+    "name: dev\nvariables:\n  - name: pin\n    secret: true\n  - name: pw\n    secret: true\n";
 
 const OF_SEND: [&str; 4] = [
     "hidden character U+200B in the URL of a request a script sent",
@@ -20,6 +21,28 @@ const OF_RAN: [&str; 2] = [
     "hidden character U+200B in the username of basic auth of request \"nested/n.yml\" that a script ran",
     "hidden character U+200B in the value of form field \"note\" of request \"nested/n.yml\" that a script ran",
 ];
+
+/// A second secret, whose encoded forms a script builds; none may show in any output.
+const PW: &str = "p@ss w0rd";
+const PW_FORMS: [&str; 4] = [PW, "p%40ss%20w0rd", "cEBzcyB3MHJk", "704073732077307264"];
+
+const OF_ENCODED: [&str; 3] = [
+    "hidden character U+200B in the value of a header whose name holds a secret of a request a script sent",
+    "hidden character U+200B and 1 more in the value of a header whose name holds a secret of a request a script sent",
+    "hidden character U+200B and 2 more in the value of a header whose name holds a secret of a request a script sent",
+];
+
+/// A script that names three headers after the percent, base64 and hex forms of `pw`.
+fn encoded(url: &str) -> String {
+    format!(
+        r#"const pw = bru.getEnvVar("pw");
+const names = ["X-" + encodeURIComponent(pw), "X-" + Buffer.from(pw).toString("base64"), "X-" + Buffer.from(pw).toString("hex")];
+const values = ["v\u200b", "v\u200b\u200b", "v\u200b\u200b\u200b"];
+for (let i = 0; i < 3; i++) {{
+  try {{ await bru.sendRequest({{ url: "{url}/s", headers: {{ [names[i]]: values[i] }} }}); }} catch (e) {{}}
+}}"#
+    )
+}
 
 fn scripted(name: &str, seq: u32, url: &str, code: &str) -> String {
     let code: String = code.lines().map(|l| format!("        {l}\n")).collect();
@@ -142,4 +165,32 @@ async fn send_request_names_them_after_the_error_of_a_request_that_could_not_con
         .collect();
     assert!(e.ends_with(&tail), "{e}");
     assert!(!e.contains(PIN), "{e}");
+}
+
+#[tokio::test]
+async fn send_request_never_names_a_header_after_an_encoded_secret() {
+    let s = accepting().await;
+    let code = encoded(&s.uri());
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", ENV),
+        (
+            "enc.yml",
+            &scripted("enc", 1, &format!("{}/r", s.uri()), &code),
+        ),
+    ])
+    .await;
+    server.set_secret("dev", "pw", PW);
+    server.approve_scripts(&[&code]);
+    let r = server
+        .ok(
+            "send_request",
+            json!({"path": "enc.yml", "environment": "dev"}),
+        )
+        .await;
+    assert_eq!(r["warnings"], json!(OF_ENCODED), "{r}");
+    let text = r.to_string();
+    for form in PW_FORMS {
+        assert!(!text.contains(form), "{form}: {text}");
+    }
 }

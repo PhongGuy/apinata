@@ -2026,7 +2026,8 @@ the URL and each header name and value after variables are filled in, and lists
 one warning per place, such as `hidden character U+200B in the value of header
 "X-Token", from variable "token"`. The warning names the place, the code point of
 the first such character and the variable that holds it, never the value; a
-header whose name holds a secret is not named either. A character that reached the
+header whose name holds a secret is not named either, whether the name spells
+the secret as it is, percent-encoded, in base64 or in hex. A character that reached the
 URL through a path parameter is traced to its variable in the same way. A send
 lists at most 8 places, each once, and then one line such as `hidden characters in
 3 more places are not listed`; a header name longer than 64 characters is cut
@@ -2082,8 +2083,12 @@ places in all, its own first, and one closing line counts the rest, whatever
 number of requests its scripts sent or ran. A place met again is not counted
 again; the places a request ran in a loop left unlisted are counted once for
 that request. A name in a warning is quoted on one line, with a quote or a
-backslash in it escaped and a line break drawn as a replacement character. A failed or refused request of a
-script is reported like any other.
+backslash in it escaped and a line break drawn as a replacement character, and
+is cut at 64 characters. A name a script built is left out when it holds a
+value the script read or one the row hides, such as a secret or a value of the
+`.env` file, in any of the forms above; a hidden value shorter than 4
+characters that the script did not read is in too many names to count. A
+failed or refused request of a script is reported like any other.
 
 The places are listed in this order, under the one limit of 8: the URL, auth
 inputs, the body, headers, form fields, then what the scripts sent and ran.

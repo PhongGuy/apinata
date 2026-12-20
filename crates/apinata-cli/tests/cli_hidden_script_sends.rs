@@ -8,7 +8,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// A secret variable's value, which no output may hold.
 const PIN: &str = "PIN-9b3f-SECRET";
 
-const ENV: &str = "name: dev\nvariables:\n  - name: pin\n    secret: true\n";
+const ENV: &str =
+    "name: dev\nvariables:\n  - name: pin\n    secret: true\n  - name: pw\n    secret: true\n";
 
 const OF_SEND: [&str; 4] = [
     "hidden character U+200B in the URL of a request a script sent",
@@ -24,6 +25,28 @@ const OWN: [&str; 2] = [
     "hidden character U+200B in the username of basic auth",
     "hidden character U+200B in the value of form field \"note\"",
 ];
+
+/// A second secret, whose encoded forms a script builds; none may show in any output.
+const PW: &str = "p@ss w0rd";
+const PW_FORMS: [&str; 4] = [PW, "p%40ss%20w0rd", "cEBzcyB3MHJk", "704073732077307264"];
+
+const OF_ENCODED: [&str; 3] = [
+    "hidden character U+200B in the value of a header whose name holds a secret of a request a script sent",
+    "hidden character U+200B and 1 more in the value of a header whose name holds a secret of a request a script sent",
+    "hidden character U+200B and 2 more in the value of a header whose name holds a secret of a request a script sent",
+];
+
+/// A script that names three headers after the percent, base64 and hex forms of `pw`.
+fn encoded(url: &str) -> String {
+    format!(
+        r#"const pw = bru.getEnvVar("pw");
+const names = ["X-" + encodeURIComponent(pw), "X-" + Buffer.from(pw).toString("base64"), "X-" + Buffer.from(pw).toString("hex")];
+const values = ["v\u200b", "v\u200b\u200b", "v\u200b\u200b\u200b"];
+for (let i = 0; i < 3; i++) {{
+  try {{ await bru.sendRequest({{ url: "{url}/s", headers: {{ [names[i]]: values[i] }} }}); }} catch (e) {{}}
+}}"#
+    )
+}
 
 fn scripted(name: &str, seq: u32, url: &str, code: &str) -> String {
     let code: String = code.lines().map(|l| format!("        {l}\n")).collect();
@@ -64,6 +87,8 @@ fn run(dir: &Path, extra: &[&str]) -> std::process::Output {
         .arg(dir)
         .args(["--env", "dev", "--env-var"])
         .arg(format!("pin={PIN}"))
+        .arg("--env-var")
+        .arg(format!("pw={PW}"))
         .args(extra)
         .output()
         .expect("runs")
@@ -162,4 +187,31 @@ fn a_row_that_could_not_connect_keeps_what_its_script_sent() {
     assert_eq!(text.status.code(), Some(2), "{all}");
     assert_eq!(marked(&all), OF_SEND, "{all}");
     assert!(!all.contains(PIN), "{all}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_json_report_never_names_a_header_after_an_encoded_secret() {
+    let s = accepting().await;
+    let dir = collection(&s.uri());
+    for name in ["a.yml", "c.yml", "loop.yml", "nested/n.yml"] {
+        std::fs::remove_file(dir.path().join(name)).expect("removes");
+    }
+    let request = scripted("enc", 1, &format!("{}/r", s.uri()), &encoded(&s.uri()));
+    std::fs::write(dir.path().join("enc.yml"), request).expect("writes");
+    let json = run(dir.path(), &["--format", "json"]);
+    let all = shown(&json);
+    assert_eq!(json.status.code(), Some(0), "{all}");
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    assert_eq!(
+        report["results"][0]["warnings"],
+        serde_json::json!(OF_ENCODED),
+        "{report}"
+    );
+    let text = shown(&run(dir.path(), &[]));
+    for form in PW_FORMS {
+        assert!(
+            !all.contains(form) && !text.contains(form),
+            "{form}: {all} {text}"
+        );
+    }
 }
