@@ -204,15 +204,17 @@ impl<'a> LabelMask<'a> {
         if redactor.holds(label.as_bytes()) {
             return true;
         }
-        // A kept label may end inside a value, of which it then shows the start.
+        // A cut label may end inside a value. Any start of one at its end, however short,
+        // unnames it, since what followed the cut is no longer known.
         if label.chars().count() <= MAX_LABEL_CHARS {
             return false;
         }
         let tail = Redactor::fold(label);
         let bare: String = tail.chars().filter(|c| !is_filler(*c)).collect();
         let cut_in = |spelled: &str| {
-            let mut ends = spelled.char_indices().skip(MIN_CHARS);
-            ends.any(|(end, _)| tail.ends_with(&spelled[..end]) || bare.ends_with(&spelled[..end]))
+            let ends = spelled.char_indices().skip(1).map(|(end, _)| end);
+            ends.chain([spelled.len()])
+                .any(|end| tail.ends_with(&spelled[..end]) || bare.ends_with(&spelled[..end]))
         };
         let forms = redactor.needles().iter();
         let hex = self.values.iter().flat_map(|value| {
@@ -1039,6 +1041,33 @@ mod tests {
         let mut plain = sent_header(&"n".repeat(200)).finding(&LabelMask::new(&[]));
         plain.mask(&LabelMask::new(&secrets));
         assert!(plain.to_string().contains("nnnn"), "{plain}");
+    }
+
+    // No start of a value shows at a cut, however short, in any spelling, and whenever the
+    // value is learnt; the finding the sink holds never grows past the cut.
+    #[test]
+    fn a_name_cut_one_character_into_a_secret_is_not_named() {
+        let secret = "k@y w0rd";
+        let secrets = [secret.to_owned()];
+        let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+        for spelled in [secret, "k%40y%20w0rd", "a0B5IHcwcmQ=", hex.as_str()] {
+            for lead in [62, 63, 64] {
+                let name = format!("{}{spelled}", "n".repeat(lead));
+                let mut sink = HiddenSink::default();
+                sink.note_sent(sent_header(&name), &LabelMask::new(&[]));
+                let kept = format!("{:?}", sink.listed);
+                assert!(kept.len() < 4 * MAX_LABEL_CHARS, "{kept}");
+                let lines = shown(&reported(&sink, &secrets));
+                assert!(
+                    lines[0].contains("whose name holds a secret"),
+                    "{spelled} {lead}: {lines:?}"
+                );
+            }
+        }
+        let mut sink = HiddenSink::default();
+        sink.note_sent(sent_header(&"m".repeat(70)), &LabelMask::new(&[]));
+        let cut = format!("\"{}\u{2026}\"", "m".repeat(63));
+        assert!(shown(&reported(&sink, &secrets))[0].contains(&cut));
     }
 
     // Names that read the same once masked take one place of the eight, not one each.

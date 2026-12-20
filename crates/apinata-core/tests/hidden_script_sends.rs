@@ -37,7 +37,8 @@ pub async fn sent_tree(
     let dir = write_tree(&all);
     let ctx = ContextOptions::new()
         .sensitive_env_var("pin", PIN)
-        .sensitive_env_var("pw", PW);
+        .sensitive_env_var("pw", PW)
+        .sensitive_env_var("k8", K8);
     let (result, _ctx) = send_full(dir.path(), "r.yml", opts, ctx, exec).await;
     result
 }
@@ -790,4 +791,53 @@ await bru.sendRequest({{ url: "{}/a", headers: {{ [name]: "v\u200b" }} }}).catch
             "U+200B in the value of header \"{label}\""
         ))]
     );
+}
+
+/// A secret of eight characters, which a cut can fall inside; `k8` holds it.
+pub const K8: &str = "k@y w0rd";
+
+/// A script that puts each form of [`K8`] at characters 63 and on of a header name, sends,
+/// and only then reads the secret, so the row learns of it after the names were cut.
+pub fn cut_inside(url: &str) -> String {
+    format!(
+        r#"const pad = "n".repeat(62);
+const k = "k@y w0rd";
+const forms = [k, encodeURIComponent(k), Buffer.from(k).toString("base64"), Buffer.from(k).toString("hex")];
+for (let i = 0; i < 4; i++) {{
+  try {{ await bru.sendRequest({{ url: "{url}/s", headers: {{ [pad + forms[i]]: "v" + "\u200b".repeat(i + 1) }} }}); }} catch (e) {{}}
+}}
+try {{ await bru.sendRequest({{ url: "{url}/s", headers: {{ ["m".repeat(70)]: "v\u200b" }} }}); }} catch (e) {{}}
+bru.getEnvVar("k8");"#
+    )
+}
+
+/// What [`cut_inside`] must leave: four unnamed headers and the one that spells no secret.
+pub fn cut_inside_lines() -> Vec<String> {
+    let unnamed = |n: &str| {
+        format!(
+            "hidden character U+200B{n} in the value of a header whose name holds a secret of a request a script sent"
+        )
+    };
+    vec![
+        unnamed(""),
+        unnamed(" and 1 more"),
+        unnamed(" and 2 more"),
+        unnamed(" and 3 more"),
+        format!(
+            "hidden character U+200B in the value of header \"{}\u{2026}\" of a request a script sent",
+            "m".repeat(63)
+        ),
+    ]
+}
+
+// A cut name shows no start of a secret, in any form, even one learnt after the cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_cut_inside_a_secret_shows_none_of_it() {
+    let s = accepting().await;
+    let result = sent(&s, &cut_inside(&s.uri())).await;
+    assert_eq!(lines(&result), cut_inside_lines());
+    let text = format!("{:?} {:?}", lines(&result), result.warnings);
+    for form in ["k@y", "K@Y", "k%40", "a0B5", "6b40", "6B40"] {
+        assert!(!text.contains(form), "{form}: {text}");
+    }
 }

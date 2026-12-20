@@ -8,8 +8,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// A secret variable's value, which no tool result may hold.
 const PIN: &str = "PIN-9b3f-SECRET";
 
-const ENV: &str =
-    "name: dev\nvariables:\n  - name: pin\n    secret: true\n  - name: pw\n    secret: true\n";
+const ENV: &str = "name: dev\nvariables:\n  - name: pin\n    secret: true\n  - name: pw\n    secret: true\n  - name: k8\n    secret: true\n";
 
 const OF_SEND: [&str; 4] = [
     "hidden character U+200B in the URL of a request a script sent",
@@ -191,6 +190,71 @@ async fn send_request_never_names_a_header_after_an_encoded_secret() {
     assert_eq!(r["warnings"], json!(OF_ENCODED), "{r}");
     let text = r.to_string();
     for form in PW_FORMS {
+        assert!(!text.contains(form), "{form}: {text}");
+    }
+}
+
+/// A secret of eight characters, which a cut can fall inside; `k8` holds it.
+const K8: &str = "k@y w0rd";
+
+/// A script that puts each form of [`K8`] at characters 63 and on of a header name, sends,
+/// and only then reads the secret, so the row learns of it after the names were cut.
+fn cut_inside(url: &str) -> String {
+    format!(
+        r#"const pad = "n".repeat(62);
+const k = "k@y w0rd";
+const forms = [k, encodeURIComponent(k), Buffer.from(k).toString("base64"), Buffer.from(k).toString("hex")];
+for (let i = 0; i < 4; i++) {{
+  try {{ await bru.sendRequest({{ url: "{url}/s", headers: {{ [pad + forms[i]]: "v" + "\u200b".repeat(i + 1) }} }}); }} catch (e) {{}}
+}}
+try {{ await bru.sendRequest({{ url: "{url}/s", headers: {{ ["m".repeat(70)]: "v\u200b" }} }}); }} catch (e) {{}}
+bru.getEnvVar("k8");"#
+    )
+}
+
+/// What [`cut_inside`] must leave: four unnamed headers and the one that spells no secret.
+fn cut_inside_lines() -> Vec<String> {
+    let unnamed = |n: &str| {
+        format!(
+            "hidden character U+200B{n} in the value of a header whose name holds a secret of a request a script sent"
+        )
+    };
+    vec![
+        unnamed(""),
+        unnamed(" and 1 more"),
+        unnamed(" and 2 more"),
+        unnamed(" and 3 more"),
+        format!(
+            "hidden character U+200B in the value of header \"{}\u{2026}\" of a request a script sent",
+            "m".repeat(63)
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn send_request_shows_no_start_of_a_secret_a_name_was_cut_inside() {
+    let s = accepting().await;
+    let code = cut_inside(&s.uri());
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", ENV),
+        (
+            "cut.yml",
+            &scripted("cut", 1, &format!("{}/r", s.uri()), &code),
+        ),
+    ])
+    .await;
+    server.set_secret("dev", "k8", K8);
+    server.approve_scripts(&[&code]);
+    let r = server
+        .ok(
+            "send_request",
+            json!({"path": "cut.yml", "environment": "dev"}),
+        )
+        .await;
+    assert_eq!(r["warnings"], json!(cut_inside_lines()), "{r}");
+    let text = r["warnings"].to_string();
+    for form in ["k@y", "K@Y", "k%40", "a0B5", "6b40", "6B40"] {
         assert!(!text.contains(form), "{form}: {text}");
     }
 }

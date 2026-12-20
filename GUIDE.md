@@ -2088,6 +2088,8 @@ is cut at 64 characters. A name a script built is left out when it holds a
 value the script read or one the row hides, such as a secret or a value of the
 `.env` file, in any of the forms above; a hidden value shorter than 4
 characters that the script did not read is in too many names to count. A
+name that was cut is also left out when it ends in the start of such a value,
+however short, since what followed the cut is not kept. A
 failed or refused request of a script is reported like any other.
 
 The places are listed in this order, under the one limit of 8: the URL, auth
