@@ -15,9 +15,10 @@ use tower::{Layer, Service};
 use url::Url;
 
 use super::deadline::Deadline;
+use super::error_urls::ErrorUrls;
 use super::{
     ExecError, Executor, HOP_BODY_LIMIT, Hop, HopBuffer, HttpVersion, NtlmCause, classify, lossy,
-    redact_url, sent_headers,
+    sent_headers,
 };
 use crate::connection::local_addr;
 use crate::cookies::SetCookie;
@@ -200,9 +201,14 @@ fn gone(buf: &HopBuffer, from: usize) -> Duration {
     buf.hops[from..].iter().map(|h| h.elapsed).sum()
 }
 
-fn ntlm_err(url: &Url, cause: NtlmCause, message: impl Into<String>) -> ExecError {
+fn ntlm_err(
+    urls: &ErrorUrls,
+    url: &Url,
+    cause: NtlmCause,
+    message: impl Into<String>,
+) -> ExecError {
     ExecError::Ntlm {
-        url: redact_url(url.as_str()),
+        url: urls.show(url.as_str()),
         cause,
         message: message.into(),
     }
@@ -252,22 +258,26 @@ impl Executor {
             url.scheme() == "http" && proxy.is_some_and(|p| matches!(p.scheme(), "http" | "https"));
         let lost = |server: &'static str| if absolute { PROXY_NOT_KEPT } else { server };
         let base = buf.hops.len();
+        let urls = buf.urls.clone();
+        let urls = &*urls;
         let client = self.build_handshake_client(key)?;
-        let transport = |e: reqwest::Error| classify(url, proxy, followed, e, false);
+        let transport = |e: reqwest::Error| classify(url, proxy, followed, e, false, urls);
         // A later leg that needed a new connection means the pinned one was lost.
         let later = |e: reqwest::Error| {
             if is_second_connect(&e) {
                 ntlm_err(
+                    urls,
                     url,
                     NtlmCause::ConnectionNotKept,
                     lost("the server did not keep the connection"),
                 )
             } else {
-                classify(url, proxy, followed, e, false)
+                classify(url, proxy, followed, e, false, urls)
             }
         };
         let unclonable = || {
             ntlm_err(
+                urls,
                 url,
                 NtlmCause::ChallengeUnusable,
                 "the request cannot be sent again",
@@ -280,7 +290,7 @@ impl Executor {
         // later legs each get a fresh one. Every deadline also covers draining its body, and each
         // is the request's limit, so a stall names it as the final leg's body read does.
         let timed_out = || ExecError::Timeout {
-            url: redact_url(url.as_str()),
+            url: urls.show(url.as_str()),
             run_wide,
             limit: timeout,
         };
@@ -306,6 +316,7 @@ impl Executor {
         }
         if closes(&first) {
             return Err(ntlm_err(
+                urls,
                 url,
                 NtlmCause::ConnectionNotKept,
                 lost("the server closed the connection after the first answer"),
@@ -314,7 +325,7 @@ impl Executor {
         let pinned = local_addr(&first);
         let hop = probe_sent.hop(&first, started, pac, proxy.is_some(), !key.insecure);
         let cookies = leg
-            .run(self.drain(first, url, store_cookies))
+            .run(self.drain(first, url, urls, store_cookies))
             .await
             .ok_or_else(timed_out)??;
         buf.hops.push(Hop {
@@ -334,7 +345,7 @@ impl Executor {
             .await
             .ok_or_else(timed_out)?
             .map_err(later)?;
-        check_pinned(url, pinned, &second, lost(NOT_ONE_CONNECTION))?;
+        check_pinned(urls, url, pinned, &second, lost(NOT_ONE_CONNECTION))?;
         if second.status() != StatusCode::UNAUTHORIZED {
             return Ok(Negotiated {
                 response: second,
@@ -352,16 +363,22 @@ impl Executor {
         }
         let challenge: Vec<&str> = challenge.iter().map(String::as_str).collect();
         let unusable =
-            |e: ntlm::NtlmError| ntlm_err(url, NtlmCause::ChallengeUnusable, e.to_string());
+            |e: ntlm::NtlmError| ntlm_err(urls, url, NtlmCause::ChallengeUnusable, e.to_string());
         let parsed = ntlm::challenge_blob(&challenge)
             .and_then(|blob| ntlm::parse_type2(&blob))
             .map_err(unusable)?;
-        let (client_challenge, filetime) = ntlm::fresh()
-            .ok_or_else(|| ntlm_err(url, NtlmCause::Random, "no random bytes were available"))?;
+        let (client_challenge, filetime) = ntlm::fresh().ok_or_else(|| {
+            ntlm_err(
+                urls,
+                url,
+                NtlmCause::Random,
+                "no random bytes were available",
+            )
+        })?;
         let message = ntlm::type3(&parsed, creds, client_challenge, filetime).map_err(unusable)?;
         let hop = type1_sent.hop(&second, started, pac, proxy.is_some(), !key.insecure);
         let cookies = leg
-            .run(self.drain(second, url, store_cookies))
+            .run(self.drain(second, url, urls, store_cookies))
             .await
             .ok_or_else(timed_out)??;
         buf.hops.push(Hop {
@@ -379,7 +396,7 @@ impl Executor {
             .await
             .ok_or_else(timed_out)?
             .map_err(later)?;
-        check_pinned(url, pinned, &third, lost(NOT_ONE_CONNECTION))?;
+        check_pinned(urls, url, pinned, &third, lost(NOT_ONE_CONNECTION))?;
         // A proxy that quietly switched upstream connections ends the handshake on the same 401
         // as a wrong password, so that case is told apart from a plain rejection.
         let warning = (absolute && third.status() == StatusCode::UNAUTHORIZED)
@@ -400,6 +417,7 @@ impl Executor {
         &self,
         mut res: reqwest::Response,
         url: &Url,
+        urls: &ErrorUrls,
         store_cookies: bool,
     ) -> Result<Vec<SetCookie>, ExecError> {
         let set_cookies =
@@ -413,11 +431,12 @@ impl Executor {
         while let Some(chunk) = res
             .chunk()
             .await
-            .map_err(|e| ntlm_err(url, NtlmCause::ConnectionNotKept, super::chain(e)))?
+            .map_err(|e| ntlm_err(urls, url, NtlmCause::ConnectionNotKept, super::chain(e)))?
         {
             total += chunk.len();
             if total > CHALLENGE_BODY_LIMIT {
                 return Err(ntlm_err(
+                    urls,
                     url,
                     NtlmCause::ChallengeTooLarge,
                     "the server's challenge response is too large",
@@ -438,6 +457,7 @@ fn with_authorization(mut req: reqwest::Request, value: &str) -> reqwest::Reques
 
 /// A leg that arrived from another local address ran on another connection.
 fn check_pinned(
+    urls: &ErrorUrls,
     url: &Url,
     pinned: Option<std::net::SocketAddr>,
     res: &reqwest::Response,
@@ -445,7 +465,7 @@ fn check_pinned(
 ) -> Result<(), ExecError> {
     match (pinned, local_addr(res)) {
         (Some(a), Some(b)) if a == b => Ok(()),
-        _ => Err(ntlm_err(url, NtlmCause::ConnectionNotReused, message)),
+        _ => Err(ntlm_err(urls, url, NtlmCause::ConnectionNotReused, message)),
     }
 }
 

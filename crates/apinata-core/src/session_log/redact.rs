@@ -7,7 +7,10 @@ use crate::secret_names::{
 };
 use crate::shown::{Drawn, Shown};
 use crate::{FormKind, FormPolicy, redact_base64_runs, wire_forms};
+use std::cell::RefCell;
+use std::fmt;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// The placeholder that replaces a redacted value.
 pub(crate) const REDACTED: &str = "[redacted]";
@@ -62,6 +65,20 @@ impl Form {
             }
         }
         (lead, end)
+    }
+}
+
+thread_local! {
+    // The mask of the Debug text being written on this thread, if a masked one is.
+    static DEBUG_MASK: RefCell<Option<Rc<Redactor>>> = const { RefCell::new(None) };
+}
+
+// Puts the previous Debug mask back when the masked text is done.
+struct Restore(Option<Rc<Redactor>>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        DEBUG_MASK.set(self.0.take());
     }
 }
 
@@ -187,26 +204,60 @@ impl Redactor {
         // Collect every occurrence of every form in the original text and in its decoded copy,
         // overlapping ones included, and replace each merged run once, so overlapping values
         // leave no tail and nothing inserted can match again.
+        let spans = (self.spans(text).into_iter()).map(|(start, end)| (start, end, true));
+        self.replaced(text, spans.collect())
+    }
+
+    /// `url` with every form redacted and its userinfo and query values hidden as
+    /// [`redact_url`](crate::resolve::redact_url) hides them. Both are located in the URL as
+    /// written, so no cut splits a secret holding `&` or `=` into pieces no form matches, and
+    /// no masked delimiter keeps a part from being cut.
+    pub(crate) fn cut_url(&self, url: &str) -> String {
+        let cuts = crate::resolve::url_cuts(url);
+        let mut spans: Vec<(usize, usize, bool)> = (cuts.into_iter())
+            .map(|cut| (cut.start, cut.end, false))
+            .collect();
+        if !self.forms.is_empty() {
+            spans.extend((self.spans(url).into_iter()).map(|(start, end)| (start, end, true)));
+        }
+        self.replaced(url, spans)
+    }
+
+    // Every occurrence of every form in `text` and in its decoded copies, overlapping ones
+    // included.
+    fn spans(&self, text: &str) -> Vec<(usize, usize)> {
         let mut spans = self.text_spans(text);
         spans.extend(self.escaped_spans(text.as_bytes()));
         spans.extend(self.listed_spans(text));
         spans.extend(self.percent_text_spans(text));
         spans.extend(self.label_spans(text.as_bytes()));
+        spans
+    }
+
+    // `text` with each merged run of `spans` replaced once: by `[redacted]` when a form is in
+    // the run (the flag), else by the URL cut's mark. Empty spans are dropped.
+    fn replaced(&self, text: &str, mut spans: Vec<(usize, usize, bool)>) -> String {
+        spans.retain(|(start, end, _)| start < end);
         spans.sort_unstable();
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;
         let mut spans = spans.into_iter().peekable();
-        while let Some((start, mut end)) = spans.next() {
+        while let Some((start, mut end, mut form)) = spans.next() {
             // Overlapping spans merge; spans that only touch stay separate placeholders.
-            while let Some(&(next_start, next_end)) = spans.peek() {
+            while let Some(&(next_start, next_end, next_form)) = spans.peek() {
                 if next_start >= end {
                     break;
                 }
                 end = end.max(next_end);
+                form |= next_form;
                 spans.next();
             }
             out.push_str(&text[kept..start]);
-            out.push_str(REDACTED);
+            out.push_str(if form {
+                REDACTED
+            } else {
+                crate::resolve::URL_CUT
+            });
             kept = end;
         }
         out.push_str(&text[kept..]);
@@ -452,6 +503,38 @@ impl Redactor {
     /// value, whose code units may decode to U+FFFD.
     pub(crate) fn has_non_ascii_wide(&self) -> bool {
         self.values.iter().any(|v| !v.is_ascii())
+    }
+
+    /// Writes `shown`'s Debug text with every form redacted, in the layout `f` asks for.
+    /// For a type whose Debug lists names that a secret may have been expanded into.
+    pub(crate) fn fmt_debug(
+        values: &[String],
+        shown: &dyn fmt::Debug,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        if values.iter().all(String::is_empty) {
+            return shown.fmt(f);
+        }
+        let mask = Rc::new(Redactor::new(values));
+        // Nested URLs are masked through `debug_url` before they are cut; the guard puts the
+        // outer mask back, also when a nested Debug panics.
+        let _outer = Restore(DEBUG_MASK.replace(Some(Rc::clone(&mask))));
+        let text = if f.alternate() {
+            format!("{shown:#?}")
+        } else {
+            format!("{shown:?}")
+        };
+        f.write_str(&mask.redact(&text))
+    }
+
+    /// `url` for a Debug text: its userinfo and query values hidden, and every form of the
+    /// enclosing [`Redactor::fmt_debug`] redacted when there is one, as [`Redactor::cut_url`].
+    pub(crate) fn debug_url(url: &str) -> String {
+        let mask = DEBUG_MASK.with_borrow(Clone::clone);
+        match mask {
+            Some(mask) => mask.cut_url(url),
+            None => crate::resolve::redact_url(url),
+        }
     }
 
     /// `url` with its whole userinfo dropped, then redacted. A username alone can be the
