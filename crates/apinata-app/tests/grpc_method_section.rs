@@ -36,7 +36,16 @@ fn fixture_at(
     rel: &str,
     view: impl FnOnce(&mut GrpcView),
 ) -> Fixture {
-    let col = grpc_collection(url);
+    fixture_in(cx, grpc_collection(url), rel, view)
+}
+
+// `fixture_at` over a collection already written.
+fn fixture_in(
+    cx: &mut TestAppContext,
+    col: tempfile::TempDir,
+    rel: &str,
+    view: impl FnOnce(&mut GrpcView),
+) -> Fixture {
     let (state, ws, root) = open_dir(cx, &col);
     let model = cx.new(|_| GrpcModel::new(ws.clone()));
     let inputs = ws.read_with(cx, |w, cx| {
@@ -318,5 +327,24 @@ fn a_failed_load_reads_in_sentence_case(cx: &mut TestAppContext) {
     assert_eq!(
         label(cx, f.win, "grpc-schema-note").as_deref(),
         Some("The server doesn't offer reflection; add the .proto files in collection settings")
+    );
+}
+
+#[gpui_kit::test]
+fn a_failed_load_keeps_the_case_of_the_url_it_starts_with(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let url = format!("http://127.0.0.1:{}/token", dead_port());
+    let col = grpc_collection("grpc://127.0.0.1:1");
+    let auth = format!(
+        "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{url}\"\n    credentials:\n      clientId: app\n"
+    );
+    let item = grpc_item("Reflect", "grpc://127.0.0.1:1", "").replace("  auth: inherit\n", &auth);
+    std::fs::write(col.path().join("r.yml"), item).unwrap();
+    let f = fixture_in(cx, col, "r.yml", |_| {});
+    load_now(cx, &f, "r.yml");
+    let note = label(cx, f.win, "grpc-schema-note").expect("a failure note");
+    assert!(
+        note.starts_with(&format!("{url}: could not connect")),
+        "{note}"
     );
 }

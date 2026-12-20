@@ -38,6 +38,7 @@ use crate::runner_export::{ReportFormat, export_results};
 use crate::runner_model::{
     PlannedRow, RowState, RunCall, RunCookies, RunRow, RunState, RunTarget, RunnerModel,
 };
+use crate::sentence_case::sentence_case;
 use crate::style;
 use crate::ui;
 use crate::workspace::Workspace;
@@ -641,7 +642,7 @@ pub fn row_warning(r: &RequestResult) -> Option<String> {
     ]
     .into_iter()
     .find(|w| r.warnings.contains(w))
-    .map(|w| crate::response_pane::sentence_case(&w.to_string()))
+    .map(|w| sentence_case(&w.to_string()))
 }
 
 /// Finished rows counted by their Result cell.
@@ -946,14 +947,6 @@ pub fn iteration_header(index: usize, row: Option<&[(String, String)]>) -> Strin
 
 fn rows_text(rows: usize) -> String {
     format!("{rows} row{}", if rows == 1 { "" } else { "s" })
-}
-
-// A data file's error as a sentence, for under its field.
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// The Run button's text: "Run", or with the checked count once it is known.
@@ -1290,7 +1283,7 @@ impl Render for RunnerView {
             .label("Keep variable values set by the run")
             .tooltip(KEEP_VARIABLES_TOOLTIP)
             .on_click(move |on: &bool, _, cx| m7.update(cx, |m, cx| m.set_keep_variables(*on, cx)));
-        let data_error = model.data_error().map(sentence);
+        let data_error = model.data_error().map(sentence_case);
         let danger = cx.theme().danger;
         let data = h_flex()
             .min_w_0()

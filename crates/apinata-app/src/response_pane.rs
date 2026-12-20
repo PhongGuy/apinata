@@ -67,6 +67,7 @@ use crate::request_editor::{SendRequest, ShowRequestSettings};
 use crate::save_example;
 use crate::scroll_follow::{FocusFollow, Followed};
 use crate::send_model::{SendModel, SendState};
+use crate::sentence_case::sentence_case;
 use crate::tab_area::{ExportHar, SaveAsExample};
 use crate::tests_view::{tests_badge_text, tests_tone, tests_view};
 use crate::timing_bar::{self, PhaseKind, Phases};
@@ -420,9 +421,9 @@ fn undefined_sentence(name: &str, env: Option<&str>) -> (String, Option<String>)
     (s, Some(name.to_owned()))
 }
 
-// Core's lower-case message as a sentence: a capital first letter and a final stop.
+// Core's lower-case message as a sentence: in sentence case, with a final stop.
 fn as_sentence(text: &str) -> String {
-    let mut out = crate::import_report::failure_text(text);
+    let mut out = sentence_case(text);
     if !out.ends_with(['.', '!', '?']) {
         out.push('.');
     }
@@ -6279,16 +6280,6 @@ pub(crate) fn warning_rows(
             .text_color(muted)
             .child(line)
     })
-}
-
-// `text` with its first letter upper-cased, unless it starts with a camelCase file key such
-// as `encodeUrl`, whose case is part of its name.
-pub(crate) fn sentence_case(text: &str) -> String {
-    let first = text.split([' ', ':']).next().unwrap_or_default();
-    if first.chars().skip(1).any(|c| c.is_ascii_uppercase()) {
-        return text.to_owned();
-    }
-    crate::import_report::failure_text(text)
 }
 
 /// Whether the Tests tab shows "No tests": the request passed and had no check at all to
