@@ -808,7 +808,7 @@ fn a_secret_the_toast_masks_is_not_in_the_log(cx: &mut TestAppContext) {
     ]);
     let (_state, ws, root) = open_dir(cx, &col);
     let dl = cx.new(|_| DownloadModel::new(ws.clone()));
-    init(cx);
+    crate::support::init(cx);
     let (win, view) = cx
         .update(|cx| {
             gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |w, cx| {
