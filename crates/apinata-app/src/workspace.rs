@@ -2801,12 +2801,12 @@ impl Workspace {
                 GitWrite::Discard(path) => discard(&dir, &[path], trash.as_ref(), &options)
                     .map(GitWriteDone::Discarded)
                     .unwrap_or_else(|e| {
-                        GitWriteDone::Failed(crate::sync_text::capitalized(&e.to_string()))
+                        GitWriteDone::Failed(crate::sentence_case::sentence_case(&e.to_string()))
                     }),
                 GitWrite::UndoDiscard(done) => undo_discard(&dir, &done, trash.as_ref(), &options)
                     .map(|()| GitWriteDone::Done)
                     .unwrap_or_else(|e| {
-                        GitWriteDone::Failed(crate::sync_text::capitalized(&e.to_string()))
+                        GitWriteDone::Failed(crate::sentence_case::sentence_case(&e.to_string()))
                     }),
                 GitWrite::Stage(paths) => stage(&dir, &paths, &options)
                     .map(|()| GitWriteDone::Done)
@@ -2822,7 +2822,7 @@ impl Workspace {
                 GitWrite::Init => init_repo(&dir, &options)
                     .map(|_| GitWriteDone::Done)
                     .unwrap_or_else(|e| {
-                        GitWriteDone::Failed(crate::sync_text::capitalized(&e.to_string()))
+                        GitWriteDone::Failed(crate::sentence_case::sentence_case(&e.to_string()))
                     }),
                 GitWrite::CommitAs {
                     name,

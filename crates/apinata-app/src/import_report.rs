@@ -1,6 +1,7 @@
 //! The import report: a summary and the notes an import left, grouped by kind, shown in a
 //! dialog after the import. The export report shows its notes in the same dialog.
 
+use crate::sentence_case::sentence_case;
 use crate::style::{
     DIALOG_FOOTER_GAP, ROW_HEIGHT, SCROLLBAR_GUTTER, SPACE_1, SPACE_2, SPACE_3, resolve,
 };
@@ -76,8 +77,8 @@ pub struct KindNote<'a> {
     pub file: Option<&'a str>,
 }
 
-/// One line per kind of note, in note order, without backticks: its words capitalised unless
-/// they open on a name in backticks, then every place it applies to on a row of its own. Words
+/// One line per kind of note, in note order, without backticks: its words in sentence case
+/// (a name in backticks stays as written), then every place it applies to on a row of its own. Words
 /// after a detail's first ": " outside backticks belong to its one place, so notes that differ
 /// only there share a kind; a name in backticks never splits. A place with a file reads
 /// "<place>, in <file>".
@@ -129,13 +130,9 @@ fn split_place(detail: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// `message` with its first character upper-cased, for an alert; core's errors start lowercase.
+/// `message` in sentence case, for an alert; core's errors start lowercase.
 pub fn failure_text(message: &str) -> String {
-    let mut chars = message.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+    sentence_case(message)
 }
 
 /// An alert line for a failure tied to a file: the error first, then the path in parentheses.

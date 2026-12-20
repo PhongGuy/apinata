@@ -1,6 +1,7 @@
 //! What the branch picker says after a pull or a push: the command line's wording without its
 //! command names, since here the user clicked a button.
 
+use crate::sentence_case::sentence_case;
 use apinata_core::{Pulled, Pushed, SyncError};
 
 /// Git texts that mean the credentials or the host key were refused.
@@ -56,7 +57,7 @@ pub fn pushed(p: &Pushed) -> String {
 
 /// The notice for a sync that failed, with what to do next where there is a next step.
 pub fn failure(error: &SyncError, direction: Direction) -> String {
-    let text = capitalized(&error.to_string());
+    let text = sentence_case(&error.to_string());
     match error {
         SyncError::Diverged { .. } => {
             format!("{text}; merge or rebase in a terminal, then push.")
@@ -89,15 +90,6 @@ pub fn no_upstream(branch: &str, remotes: &[String]) -> String {
             "{branch} has no upstream branch. Publish it to one of {} from a terminal.",
             remotes.join(", ")
         ),
-    }
-}
-
-/// `text` with its first letter in upper case.
-pub(crate) fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

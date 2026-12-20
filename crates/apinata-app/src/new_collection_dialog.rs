@@ -232,7 +232,7 @@ impl NewCollectionView {
             let failed = git.and_then(|options| {
                 apinata_core::init_repo(&root, &options)
                     .err()
-                    .map(|e| crate::sync_text::capitalized(&e.to_string()))
+                    .map(|e| crate::sentence_case::sentence_case(&e.to_string()))
             });
             Ok::<_, String>((root, failed))
         });
