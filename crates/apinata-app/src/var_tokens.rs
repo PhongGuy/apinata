@@ -327,8 +327,9 @@ impl Source {
 }
 
 /// A text field wrapped so its placeholders are tinted and explained on hover. Without
-/// variables, or while it is masked, it is the field alone. Hit testing reads the same bounds the tint uses, and
-/// the hover listeners take only a non-blocking hitbox, so clicks and drags reach the field.
+/// variables, or while it is masked, it is the field alone. Hit testing reads the same bounds
+/// the tint uses, and the hover listeners take only a non-blocking hitbox, so clicks and drags
+/// reach the field.
 #[derive(IntoElement)]
 pub struct VarField {
     id: ElementId,
@@ -403,8 +404,9 @@ impl RenderOnce for VarField {
         *root.style() = self.style;
         // A masked field is the field alone: a tint, a tooltip or a list would describe
         // the text its dots hide.
-        let vars = self.vars.filter(|_| !self.source.masked(cx));
-        let hints = self.hints.filter(|_| !self.source.masked(cx));
+        let shown = !self.source.masked(cx);
+        let vars = self.vars.filter(|_| shown);
+        let hints = self.hints.filter(|_| shown);
         let Some(vars) = vars else {
             let root = match &hints {
                 Some(hint) => {

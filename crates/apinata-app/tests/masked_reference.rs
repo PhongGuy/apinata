@@ -253,6 +253,11 @@ fn a_masked_reference_in_the_oauth2_client_secret_is_clean(cx: &mut TestAppConte
     let secret = s.read_with(cx, |s, cx| {
         s.oauth2().read(cx).input(OAuth2Field::ClientSecret).clone()
     });
+    assert_eq!(
+        seen(cx, win, &ElementId::from(id), &secret).tints,
+        1,
+        "a shown reference is tinted"
+    );
     assert_a_masked_reference_is_clean(cx, win, id, &secret);
 }
 
@@ -323,24 +328,24 @@ fn text_around_a_reference_is_never_tinted(cx: &mut TestAppContext) {
     assert!(!shown.tooltip && !shown.list);
 }
 
-// Typing in a field the eye masked: another reference, an undefined one included, an open
-// `{{`, a literal and the first reference again never bring a tint, a mark or a list back
-// while it stays masked.
+// An undefined reference is marked while shown; masked by the eye its mark goes too, and
+// an open `{{` or a literal typed over it brings no tint, mark or list back.
 #[gpui_kit::test]
-fn typing_in_a_masked_field_brings_nothing_back(cx: &mut TestAppContext) {
-    let (_dir, win, s) = auth(cx, bearer(REFERENCE));
+fn a_masked_undefined_reference_and_typing_over_it_show_nothing(cx: &mut TestAppContext) {
+    let (_dir, win, s) = auth(cx, bearer(OTHER));
     let token = s.read_with(cx, |s, _| s.input(AuthField::Token).clone());
     let id = ElementId::from("auth-token");
+    let shown = seen(cx, win, &id, &token);
+    assert_eq!((shown.masked, shown.tints), (false, 1), "shown and marked");
     press_eye(cx, win, &id);
     assert_eq!(seen(cx, win, &id, &token), Seen::clean(), "masked");
-    for text in [OTHER, "{{zq", REFERENCE] {
+    hover_text(cx, win, &id);
+    assert_eq!(seen(cx, win, &id, &token), Seen::clean(), "hovered");
+    for text in ["{{zq", "zqliteral"] {
         retype(cx, win, &id, text);
-        // The mask rule itself is not judged here, only what a masked frame shows.
-        if token.read_with(cx, |i, _| i.presentation().is_masked()) {
-            assert_eq!(seen(cx, win, &id, &token), Seen::clean(), "typed {text}");
-            hover_text(cx, win, &id);
-            assert_eq!(seen(cx, win, &id, &token), Seen::clean(), "{text} hovered");
-        }
+        assert_eq!(seen(cx, win, &id, &token), Seen::clean(), "typed {text}");
+        hover_text(cx, win, &id);
+        assert_eq!(seen(cx, win, &id, &token), Seen::clean(), "{text} hovered");
     }
 }
 
