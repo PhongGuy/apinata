@@ -2035,7 +2035,11 @@ impl Executor {
                 .and_then(|location| uds::join(&url, location));
             let relative =
                 (hop_headers.get("location").and_then(|l| l.to_str().ok())).is_some_and(|l| {
-                    !l.trim_start().starts_with(['/', '\\']) && Url::parse(l).is_err()
+                    // `http:../y` is relative too, when the hop's own scheme is `http`.
+                    let same = (l.trim_start().split_once(':'))
+                        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(url.scheme()));
+                    let rest = same.map_or(l.trim_start(), |(_, rest)| rest);
+                    !rest.starts_with(['/', '\\']) && (same.is_some() || Url::parse(l).is_err())
                 });
             let stopped_at_limit = target.is_some() && limit > 0 && followed >= limit;
             let next = target.filter(|_| followed < limit);

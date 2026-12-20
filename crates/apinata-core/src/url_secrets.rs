@@ -6,11 +6,11 @@
 
 use std::ops::Range;
 
-use url::Url;
+use url::{Position, Url};
 
 use crate::resolve::host_bounds;
 use crate::secret_names::MIN_CHARS;
-use crate::session_log::{REDACTED, Redactor};
+use crate::session_log::Redactor;
 
 /// Where a request's secrets stand in its parsed URL.
 #[derive(Clone, Default, PartialEq)]
@@ -26,7 +26,7 @@ pub(crate) struct UrlSecrets {
 
 impl UrlSecrets {
     /// Finds each of `values` in `text`, the URL before parsing, and in `url`, what it became.
-    /// The server is not marked for a value in `ordinary`.
+    /// A value in `ordinary` neither marks the server nor hides it.
     pub(crate) fn trace(
         text: &str,
         url: &Url,
@@ -39,6 +39,8 @@ impl UrlSecrets {
             return found;
         };
         let port_span = (host.end + 1).min(end)..end;
+        let folded = Redactor::fold(&text);
+        let encoded = text.contains(['%', '+', '&']);
         let mut masked: Option<Masked<'_>> = None;
         for value in values {
             let bare = parsed_chars(value);
@@ -47,9 +49,20 @@ impl UrlSecrets {
             if bare.is_empty() {
                 continue;
             }
-            let spans: Vec<Range<usize>> = (text.match_indices(bare))
-                .map(|(at, found)| at..at + found.len())
-                .collect();
+            // Most values stand elsewhere in the request, which is told without building a mask.
+            let folded_bare = Redactor::fold(bare);
+            if !encoded && !folded.contains(&folded_bare) {
+                continue;
+            }
+            // The text may hold the value encoded too, as a script or a template wrote it.
+            let mask = Redactor::new(&[value]);
+            let spans = match bare == value {
+                true => mask.text_ranges(&text),
+                false => Redactor::new(&[value.as_str(), bare]).text_ranges(&text),
+            };
+            if spans.is_empty() {
+                continue;
+            }
             // A short value that only happens to occur in the host does not supply it.
             let supplies = |part: &Range<usize>| {
                 let telling = bare.chars().count() >= MIN_CHARS;
@@ -67,14 +80,18 @@ impl UrlSecrets {
             if marks && port.is_some() {
                 found.port.clone_from(&port);
             }
-            if spans.is_empty() || survives(value, spans.len(), url.as_str()) {
+            // As many places in the parsed URL as in the text means that none was rewritten.
+            if mask.text_ranges(url.as_str()).len() >= spans.len() {
                 continue;
             }
             let masked = masked.get_or_insert_with(|| Masked::new(url, values));
-            if in_host && let Some(host) = url.host_str() {
+            if in_host
+                && marks
+                && let Some(host) = url.host_str()
+            {
                 masked.hide(host);
             }
-            if let Some(port) = &port {
+            if marks && let Some(port) = &port {
                 masked.hide_port(port);
             }
             for span in &spans {
@@ -88,28 +105,38 @@ impl UrlSecrets {
     }
 }
 
-/// A parsed URL as it shows with the values known so far masked, and what was added to them.
+/// A parsed URL, the bytes of it that a mask covers, and what was added to the masked values.
 struct Masked<'a> {
     url: &'a Url,
-    values: Vec<String>,
-    shown: String,
+    covered: Vec<bool>,
     left: Vec<String>,
 }
 
 impl<'a> Masked<'a> {
     fn new(url: &'a Url, values: &[String]) -> Masked<'a> {
-        Masked {
+        let mut masked = Masked {
             url,
-            values: values.to_vec(),
-            shown: Redactor::new(values).redact(url.as_str()),
+            covered: vec![false; url.as_str().len()],
             left: Vec::new(),
+        };
+        masked.cover(&Redactor::new(values).text_ranges(url.as_str()));
+        masked
+    }
+
+    fn cover(&mut self, ranges: &[Range<usize>]) {
+        for range in ranges {
+            self.covered[range.clone()].fill(true);
         }
     }
 
+    // Whether any of `range` shows. A mask of another value may cover only part of a piece.
+    fn shows(&self, range: &Range<usize>) -> bool {
+        self.covered[range.clone()].iter().any(|covered| !covered)
+    }
+
     fn add(&mut self, text: &str) {
-        self.values.push(text.to_owned());
+        self.cover(&Redactor::new(&[text]).text_ranges(self.url.as_str()));
         self.left.push(text.to_owned());
-        self.shown = Redactor::new(&self.values).redact(self.url.as_str());
     }
 
     // Masks `text` when it still shows and is long enough not to take unrelated text with it.
@@ -117,17 +144,20 @@ impl<'a> Masked<'a> {
         if text.chars().count() < MIN_CHARS {
             return;
         }
-        let alone = Redactor::new(&[text]).redact(&self.shown);
-        if alone != self.shown {
-            self.add(text);
+        let ranges = Redactor::new(&[text]).text_ranges(self.url.as_str());
+        if ranges.iter().any(|range| self.shows(range)) {
+            self.cover(&ranges);
+            self.left.push(text.to_owned());
         }
     }
 
     // A short port would be found in unrelated numbers, so it is masked along with its host.
     fn hide_port(&mut self, port: &str) {
         if port.len() >= MIN_CHARS {
-            self.hide(port);
-        } else if self.shown.contains(&format!(":{port}"))
+            return self.hide(port);
+        }
+        let at = self.url[..Position::BeforePort].len();
+        if self.shows(&(at..at + port.len()))
             && let Some(host) = self.url.host_str()
         {
             self.add(&format!("{host}:{port}"));
@@ -157,13 +187,14 @@ impl<'a> Masked<'a> {
         if !in_path || path.chars().count() < MIN_CHARS {
             return;
         }
-        let shown = Redactor::new(&self.values)
-            .redact(path)
-            .replace(REDACTED, "");
-        let shown = Redactor::fold(&shown);
+        let from = self.url[..Position::BeforePath].len();
+        let folded = Redactor::fold(path);
         let shows = (text[span.start..path_end].split(['/', '\\']))
             .filter(|part| part.chars().count() < MIN_CHARS && !part.trim_matches('.').is_empty())
-            .any(|part| shown.contains(&Redactor::fold(part)));
+            .any(|part| {
+                (folded.match_indices(&Redactor::fold(part)))
+                    .any(|(at, found)| self.shows(&(from + at..from + at + found.len())))
+            });
         if shows {
             self.add(path);
         }
@@ -180,16 +211,6 @@ fn parsed_chars(text: &str) -> String {
 fn overlap(a: &Range<usize>, b: &Range<usize>) -> Option<Range<usize>> {
     let both = a.start.max(b.start)..a.end.min(b.end);
     (!both.is_empty()).then_some(both)
-}
-
-// Whether `value` stands in `url`, or the mask finds it there, as often as the text held it.
-fn survives(value: &str, times: usize, url: &str) -> bool {
-    url.matches(value).count() >= times
-        || Redactor::new(&[value])
-            .redact(url)
-            .matches(REDACTED)
-            .count()
-            >= times
 }
 
 // `span` less the characters at its edges that complete a percent escape with the text beside
@@ -266,5 +287,34 @@ mod tests {
             (true, true)
         );
         assert_eq!(server("http://h.test/api.test", "api.test"), (false, false));
+    }
+
+    // Another value's mask covering part of a piece does not hide the rest of it.
+    #[test]
+    fn a_piece_that_another_value_splits_is_still_left() {
+        let url = "http://h.test/Zq9k/../Wx7M4Kk7L/x";
+        assert_eq!(trace(url, &["Zq9k/../Wx7M4Kk7L", "4"]).left, ["Wx7M4Kk7L"]);
+        assert_eq!(trace("http://127.1/x", &["127.1", "0"]).left, ["127.0.0.1"]);
+    }
+
+    #[test]
+    fn an_encoded_copy_of_a_secret_does_not_hide_a_rewritten_one() {
+        let left = |text: &str, value: &str| trace(text, &[value]).left;
+        let url = "http://h.test/Zq9k/../Pp5R/x?u=Zq9k%2F..%2FPp5R";
+        assert_eq!(left(url, "Zq9k/../Pp5R"), ["Pp5R"]);
+        let url = "http://h.test/Zq\t9kWx/x?u=Zq%099kWx";
+        assert_eq!(left(url, "Zq\t9kWx"), ["Zq9kWx"]);
+        let url = "http://h.test/Zq%209k/../Pp5R/x";
+        assert_eq!(left(url, "Zq 9k/../Pp5R"), ["Pp5R"]);
+    }
+
+    // A server named by the environment is kept, also when the parser rewrote its URL.
+    #[test]
+    fn an_ordinary_value_never_hides_its_server() {
+        let value = ["https://api.test:443".to_owned()];
+        let text = "https://api.test:443/v1";
+        let url = Url::parse(text).expect("parses");
+        let found = UrlSecrets::trace(text, &url, &value, &value);
+        assert!(found == UrlSecrets::default());
     }
 }

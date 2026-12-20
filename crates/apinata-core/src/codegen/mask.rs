@@ -18,7 +18,7 @@ pub fn generate_masked(
     masks: &[(&str, &str)],
     redacted: &str,
 ) -> String {
-    let masks: Vec<(&str, &str)> = masks
+    let mut masks: Vec<(&str, &str)> = masks
         .iter()
         .copied()
         .filter(|(value, _)| value.chars().count() >= MIN_CHARS)
@@ -26,6 +26,9 @@ pub fn generate_masked(
     if masks.is_empty() {
         return generate(req, target);
     }
+    // The snippet holds the parsed URL, with what parsing left of a secret.
+    let left = &req.url_secrets().left;
+    masks.extend(left.iter().map(|text| (text.as_str(), redacted)));
     let values: Vec<&str> = masks.iter().map(|(value, _)| *value).collect();
     let mut fresh = Sentinels::new(&generate(req, target), &values);
     let sentinels: Vec<String> = masks.iter().map(|_| fresh.next()).collect();

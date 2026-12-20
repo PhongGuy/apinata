@@ -264,6 +264,20 @@ impl Redactor {
         self.replaced(url, spans)
     }
 
+    /// Where [`Redactor::redact`] finds a form in `text`, sorted, with overlapping ranges merged.
+    pub(crate) fn text_ranges(&self, text: &str) -> Vec<Range<usize>> {
+        let mut spans = self.spans(text);
+        spans.sort_unstable();
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for (start, end) in spans {
+            match merged.last_mut() {
+                Some(last) if start < last.end => last.end = last.end.max(end),
+                _ => merged.push(start..end),
+            }
+        }
+        merged
+    }
+
     // Every occurrence of every form in `text` and in its decoded copies, overlapping ones
     // included.
     fn spans(&self, text: &str) -> Vec<(usize, usize)> {

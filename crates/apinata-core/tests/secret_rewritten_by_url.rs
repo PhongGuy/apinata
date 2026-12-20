@@ -272,9 +272,15 @@ async fn text_beside_a_rewritten_secret_is_kept() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_relative_redirect_that_cuts_a_secret_path_leaves_no_piece() {
+    for location in ["../y", "http:../y"] {
+        relative_redirect_leaves_no_piece(location).await;
+    }
+}
+
+async fn relative_redirect_leaves_no_piece(location: &str) {
     let server = MockServer::start().await;
     Mock::given(path("/Zq9kWx/Pp5RrHh/x"))
-        .respond_with(ResponseTemplate::new(302).insert_header("location", "../y"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", location))
         .mount(&server)
         .await;
     // The second hop outlasts the request's timeout, so the error names its URL.
@@ -437,4 +443,18 @@ async fn a_script_still_reads_its_own_server_and_path() {
     let (result, _) = sent(&yaml, "127.1").await;
     let error = result.error.as_ref().expect("the closed port fails");
     assert!(error.connect_cause().is_some(), "{error}");
+}
+
+#[test]
+fn masked_code_holds_no_piece_of_a_rewritten_secret() {
+    let secret = "Zq9kWx/../Pp5RrHh";
+    let yaml = get("http://127.0.0.1:9/{{tok}}/x", "");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &yaml)]);
+    let c = apinata_core::Collection::open(dir.path()).expect("opens");
+    let ctx = apinata_core::VarContext::new(&c, options(secret)).expect("context");
+    let request =
+        apinata_core::resolve(crate::common::request(&c, "r.yml"), &ctx).expect("resolves");
+    let target = "curl".parse().expect("a target");
+    let code = apinata_core::generate_masked(&request, target, &[(secret, "<secret>")], "<secret>");
+    assert!(code.contains("http://127.0.0.1:9/<secret>/x"), "{code}");
 }
