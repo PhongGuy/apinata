@@ -310,6 +310,14 @@ impl Source {
         }
     }
 
+    /// Whether the field draws dots in place of its text; a code editor never does.
+    pub(crate) fn masked(&self, cx: &App) -> bool {
+        match self {
+            Source::Input(s) => s.read(cx).presentation().is_masked(),
+            Source::Editor(_) => false,
+        }
+    }
+
     pub(crate) fn bounds(&self, range: &Range<usize>, cx: &App) -> Option<Bounds<Pixels>> {
         match self {
             Source::Input(s) => s.read(cx).range_to_bounds(range),
@@ -319,8 +327,9 @@ impl Source {
 }
 
 /// A text field wrapped so its placeholders are tinted and explained on hover. Without
-/// variables it is the field alone. Hit testing reads the same bounds the tint uses, and
-/// the hover listeners take only a non-blocking hitbox, so clicks and drags reach the field.
+/// variables, or while it is masked, it is the field alone. Hit testing reads the same bounds
+/// the tint uses, and the hover listeners take only a non-blocking hitbox, so clicks and drags
+/// reach the field.
 #[derive(IntoElement)]
 pub struct VarField {
     id: ElementId,
@@ -393,8 +402,13 @@ impl RenderOnce for VarField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut root = div().id(self.id.clone()).relative();
         *root.style() = self.style;
-        let Some(vars) = self.vars else {
-            let root = match &self.hints {
+        // A masked field is the field alone: a tint, a tooltip or a list would describe
+        // the text its dots hide.
+        let shown = !self.source.masked(cx);
+        let vars = self.vars.filter(|_| shown);
+        let hints = self.hints.filter(|_| shown);
+        let Some(vars) = vars else {
+            let root = match &hints {
                 Some(hint) => {
                     var_complete::attach_hints(root, &self.id, &self.source, hint, window, cx).0
                 }
@@ -443,7 +457,7 @@ impl RenderOnce for VarField {
         }
         let (root, listing) = var_complete::attach(root, &self.id, &self.source, &vars, window, cx);
         // A header list never shows with the variable list: `{{` at the cursor closes it.
-        let (root, hinting) = match &self.hints {
+        let (root, hinting) = match &hints {
             Some(hint) => {
                 var_complete::attach_hints(root, &self.id, &self.source, hint, window, cx)
             }
