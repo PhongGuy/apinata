@@ -200,6 +200,7 @@ pub mod secret_storage;
 pub mod section;
 mod send_failures;
 pub mod send_model;
+pub mod sentence_case;
 pub mod session;
 pub mod set_variable;
 pub mod settings;

@@ -33,8 +33,8 @@ use crate::diff_doc::{self, DiffBody, DiffDoc, DiffRow};
 use crate::diff_rows::{DiffPalette, diff_row};
 use crate::form_drafts;
 use crate::git_status::{GitChange, GitChanges, GitStage, QUIET_NOTE, commit_label};
+use crate::sentence_case::sentence_case;
 use crate::style;
-use crate::sync_text::capitalized;
 use crate::ui::{self, LockButton as _, RingRoom as _, RingSides};
 use crate::workspace::{GitWrite, GitWriteDone, Workspace};
 
@@ -703,7 +703,7 @@ impl ChangesView {
             }
             GitWriteDone::IdentityRefused(text) => {
                 self.notice = Some(Notice::NeedsIdentity {
-                    error: Some(capitalized(&text)),
+                    error: Some(sentence_case(&text)),
                 });
             }
             _ => {}
