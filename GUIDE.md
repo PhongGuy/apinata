@@ -2056,12 +2056,49 @@ The same send checks three more kinds of place:
   zero-width character, a direction mark or a byte order mark is ordinary in body
   text, so a body is not warned about for one.
 
-Not checked: the bytes of a file, whether it is a file body or a file part of a
-multipart body, and the path of a file body; the fields of digest, NTLM, WSSE,
-AWS, Hawk, EdgeGrid, OAuth 1.0 and JWT auth and of an OAuth 2.0 token request;
-requests a script sends itself; and the messages of WebSocket, Socket.IO, gRPC
-and MCP items. The places are listed in this order, under the one limit of 8:
-the URL, auth inputs, the body, headers, form fields.
+The requests a script makes are checked too, and what is found is listed on the
+row of the request whose script made them, after that request's own places:
+
+- **A request a script sends** with `bru.sendRequest`, `axios` or `fetch` is
+  checked in its URL and in each header name and value, and its text body for
+  the nine direction-changing characters: `hidden character U+200B in the URL of
+  a request a script sent`. No variable is named, since the script built the
+  text, and a header whose name holds a value the script read is not named.
+  Such a request has no form fields or auth inputs of its own, so a form-encoded
+  body is checked as text only, and an `Authorization: Basic` header the script
+  encoded itself hides what it holds. A body sent as bytes is not read.
+- **A request a script runs** with `bru.runRequest` is checked like a direct
+  send, in every place listed above, and named by its path: `hidden character
+  U+200B in the URL of request "users/get.yml" that a script ran, from variable
+  "id"`. What that request's own scripts send reads `... of a request the
+  scripts of request "users/get.yml" sent`, and a request run from deeper down
+  is named alone. A path that holds a secret is left out: `... of a request a
+  script ran`. Only the hidden-character warnings of such a request reach the
+  row; its other send-time warnings are not shown.
+
+The script is never told: the object it gets back and the error it catches
+carry no warning, and nothing it does removes one. The row still lists at most 8
+places in all, its own first, and one closing line counts the rest, whatever
+number of requests its scripts sent or ran. A place met again is not counted
+again; the places a request ran in a loop left unlisted are counted once for
+that request. A name in a warning is quoted on one line, with a quote or a
+backslash in it escaped and a line break drawn as a replacement character. A failed or refused request of a
+script is reported like any other.
+
+The places are listed in this order, under the one limit of 8: the URL, auth
+inputs, the body, headers, form fields, then what the scripts sent and ran.
+
+Not checked:
+
+- the bytes of a file, whether it is a file body or a file part of a multipart
+  body, and the path of a file body;
+- the fields of digest, NTLM, WSSE, AWS, Hawk, EdgeGrid, OAuth 1.0 and JWT auth,
+  and the fields of an OAuth 2.0 token request itself (the token URL, client ID,
+  client secret, username, password and scope);
+- the messages of WebSocket and Socket.IO items, the message bodies of gRPC
+  items, and the arguments of MCP calls;
+- a form-encoded body and a hand-encoded `Authorization: Basic` header of a
+  request a script sends, beyond the text and header checks above.
 
 A request that was never sent is checked too. When the host is refused or the
 connect fails, the failed row keeps its warnings. When an OAuth 2.0 token cannot
