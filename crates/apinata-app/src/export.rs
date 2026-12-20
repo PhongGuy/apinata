@@ -4,18 +4,14 @@
 //! collection or of the global set goes to a chosen folder, one file each.
 
 use crate::ui::PushToast as _;
-use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
 use apinata_core::export::{ExportNote, ExportNoteKind};
 use apinata_core::{Collection, GlobalEnvironments, IgnorePolicy, OpenOptions};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Sizable as _, WindowExt as _};
-use gpui_kit::{
-    App, AppContext as _, Entity, IntoElement as _, ParentElement as _, PathPromptOptions,
-    Styled as _, Window,
-};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{App, AppContext as _, Entity, PathPromptOptions, Window};
 
+use crate::notice_log::NoticeAction;
 use crate::ui;
 use crate::workspace::Workspace;
 
@@ -240,47 +236,35 @@ fn exported_toast(
         .id1::<ExportToast>(key)
         .autohide(details.is_none());
     let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    toast.content(move |_, _, cx| {
-        let this = cx.entity();
-        let details = details.clone().map(|(summary, groups)| {
-            let this = this.clone();
-            Button::new("export-details")
-                .solid_ring(cx)
-                .ghost()
-                .small()
-                .label("Show details")
-                .on_click(move |_, window, cx| {
-                    this.update(cx, |n, cx| n.dismiss(window, cx));
-                    crate::import_report::open_report(
-                        "Export report",
-                        REPORT_IDS,
-                        summary.clone(),
-                        groups.clone(),
-                        window,
-                        cx,
-                    );
-                })
-        });
-        let folder = folder.clone();
-        let show = Button::new("export-show-folder")
-            .solid_ring(cx)
-            .ghost()
-            .small()
-            .label("Show in file manager")
-            .on_click(move |_, window, cx| {
-                this.update(cx, |n, cx| n.dismiss(window, cx));
-                if !crate::open_external::open_path(&folder, cx) {
-                    let failure = crate::ui::error_toast("Could not open the file manager");
-                    window.push_toast(failure, cx);
-                }
-            });
-        gpui_kit::component::h_flex()
-            .mt(crate::style::SPACE_2)
-            .gap(crate::style::SPACE_2)
-            .children(details)
-            .child(show)
-            .into_any_element()
-    })
+    let details = details.map(|(summary, groups)| {
+        NoticeAction::new("export-details", "Show details", move |window, cx, _| {
+            crate::import_report::open_report(
+                "Export report",
+                REPORT_IDS,
+                summary.clone(),
+                groups.clone(),
+                window,
+                cx,
+            );
+        })
+        .reusable()
+    });
+    let show = NoticeAction::new(
+        "export-show-folder",
+        "Show in file manager",
+        move |window, cx, _| {
+            if !crate::open_external::open_path(&folder, cx) {
+                let failure = crate::ui::error_toast("Could not open the file manager");
+                window.push_toast(failure, cx);
+            }
+        },
+    )
+    .reusable();
+    toast.actions_below(
+        crate::style::SPACE_2,
+        true,
+        details.into_iter().chain([show]),
+    )
 }
 
 const REPORT_IDS: crate::import_report::ReportIds = crate::import_report::ReportIds {

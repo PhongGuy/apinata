@@ -131,19 +131,10 @@ fn no_notice_sets_the_kits_message() {
     );
 }
 
-// The ways code outside `ui` may name the kit's notification: as the view an action or content
-// closure is handed, and in the import that names it for those.
-const VIEW_ONLY: [&str; 4] = [
-    "Entity<Notification>",
-    "Context<Notification>",
-    "&mut Notification",
-    "notification::Notification;",
-];
-
-// Holding the kit's builder is what would let code set its content over the live text, so
-// outside `ui` nothing returns, stores or takes one by value.
+// Holding the kit's builder is what would let code set its content over the live text, and a
+// drawn one is what an opaque button would need, so outside `ui` nothing names the type at all.
 #[test]
-fn only_ui_holds_the_kits_notification_builder() {
+fn only_ui_names_the_kits_notification() {
     fn walk(dir: &Path, out: &mut Vec<String>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -151,11 +142,7 @@ fn only_ui_holds_the_kits_notification_builder() {
                 walk(&path, out);
             } else if path.extension().is_some_and(|x| x == "rs") && !path.ends_with("src/ui.rs") {
                 for line in fs::read_to_string(&path).unwrap().lines() {
-                    let mut rest = line.to_owned();
-                    for ok in VIEW_ONLY {
-                        rest = rest.replace(ok, "");
-                    }
-                    let held = rest
+                    let held = line
                         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':')
                         .any(|word| {
                             word == "Notification" || word.ends_with("notification::Notification")
@@ -184,4 +171,69 @@ fn only_ui_holds_the_kits_notification_builder() {
         leaks.is_empty(),
         "ui hands out the kit's builder: {leaks:?}"
     );
+}
+
+// The one place a notice is recorded is the one place it is shown, so none bypasses the log,
+// and its buttons are the log's actions: a closure handed the kit's toast could hide one.
+#[test]
+fn every_notice_is_recorded_where_it_is_shown() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = BTreeMap::new();
+    count(&["notice_log::record("], &src, &src, &mut found);
+    assert_eq!(found, BTreeMap::from([("ui.rs".to_owned(), 1)]));
+    let ui = fs::read_to_string(src.join("ui.rs")).unwrap();
+    let push = ui.find("fn push_toast(&mut self, toast: Notice, cx: &mut App) {");
+    let body = &ui[push.expect("the push")..];
+    let body = &body[..body.find("push_notification(").expect("the kit's push")];
+    assert!(body.contains("crate::notice_log::record("), "{body}");
+    assert!(
+        !ui.contains("&mut Notification,"),
+        "a notice hands out the kit's toast"
+    );
+}
+
+// The text of every call of `name` in `source`, up to its closing bracket.
+fn calls<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
+    let call = |at: usize| {
+        let rest = &source[at..];
+        let mut depth = 0;
+        let end = rest.find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            c == ')' && depth == 0
+        });
+        &rest[..end.expect("a closed call")]
+    };
+    source.match_indices(name).map(|(at, _)| call(at)).collect()
+}
+
+// What a toast draws besides its text and its actions is a marker or a layer that watches the
+// pointer: a button there would work in the toast and be missing from the log.
+#[test]
+fn a_notices_extra_content_holds_no_button() {
+    fn walk(dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                // Two ignored arguments tell a notice's content from a popover's or a dialog's.
+                for name in [".content(move |_, _|", ".content(|_, _|", ".action_under("] {
+                    out.extend(calls(&text, name).into_iter().map(str::to_owned));
+                }
+            }
+        }
+    }
+    let mut drawn = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut drawn,
+    );
+    assert_eq!(drawn.len(), 7, "a new one needs a look: {drawn:#?}");
+    for call in drawn {
+        assert!(
+            !call.contains("Button") && !call.contains("on_click"),
+            "give the notice a NoticeAction: {call}"
+        );
+    }
 }

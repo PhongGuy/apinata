@@ -1174,6 +1174,9 @@ impl Workspace {
     /// open list; it stays in recents.
     pub fn close(&mut self, root: &Path, cx: &mut Context<Self>) {
         let root = absolute(root);
+        if let Some(generation) = self.generation(&root) {
+            crate::notice_log::collection_closed(&root, generation, cx);
+        }
         let team = self.entry_mut(&root).and_then(|e| e.team.take());
         self.collections.retain(|c| c.root != root);
         self.tabs.retain(|e| e.root != root);
@@ -3934,6 +3937,12 @@ impl Workspace {
         }
     }
 
+    /// The open generation of the collection at `root`, if it is open; see
+    /// [`CollectionEntry::generation`].
+    pub fn generation(&self, root: &Path) -> Option<u64> {
+        self.entry(root).map(CollectionEntry::generation)
+    }
+
     fn entry(&self, root: &Path) -> Option<&CollectionEntry> {
         let root = absolute(root);
         self.collections.iter().find(|c| c.root == root)
@@ -3958,6 +3967,7 @@ impl Workspace {
         cx.notify();
         if let Some(error) = model.read(cx).open_error().map(str::to_owned) {
             self.collections.retain(|c| c.root != root);
+            crate::notice_log::collection_closed(root, generation, cx);
             self.reveal_pending.take_if(|r| r.as_path() == root);
             self.awaiting.retain(|a| a.root != root);
             self.drafts.retain(|(r, _)| r != root);
