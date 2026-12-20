@@ -148,7 +148,7 @@ fn replace_toast(ix: usize, note: String, failed: bool) -> crate::ui::Notice {
     } else {
         crate::ui::info_toast(note)
     };
-    toast.content(move |_, _, _| {
+    toast.content(move |_, _| {
         div()
             .id(("search-replace-note", ix))
             .test_support()

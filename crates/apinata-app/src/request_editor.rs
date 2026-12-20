@@ -5742,13 +5742,11 @@ fn held_text(undo: bool) -> &'static str {
 fn held_toast(undo: bool) -> crate::ui::Notice {
     struct HeldUndo;
     let text = held_text(undo);
-    ui::info_toast(text)
-        .id::<HeldUndo>()
-        .content(move |_, _, _| {
-            div()
-                .id("undo-held")
-                .aria_label(text)
-                .test_support()
-                .into_any_element()
-        })
+    ui::info_toast(text).id::<HeldUndo>().content(move |_, _| {
+        div()
+            .id("undo-held")
+            .aria_label(text)
+            .test_support()
+            .into_any_element()
+    })
 }

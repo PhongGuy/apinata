@@ -65,6 +65,7 @@ use crate::keymap::{
     ZoomIn, ZoomOut,
 };
 use crate::mock_server::{MOCK_TIP, MockState};
+use crate::notice_log::NoticeAction;
 use crate::palette::{
     ClearRecentCollections, FOLDER_NOT_FOUND, GoToRequest, OpenCommandPalette, OpenRecent,
     OpenRecentCollection, OpenRequest, RecentEntry, RemoveRecent, SwitchTab,
@@ -1145,7 +1146,7 @@ impl Shell {
                     if masked && opened.is_some() {
                         let text = crate::history_palette::DRAFT_MASKED;
                         // An empty marker carries the text, so a test finds this toast by id.
-                        let toast = crate::ui::warning_toast(text).content(move |_, _, _| {
+                        let toast = crate::ui::warning_toast(text).content(move |_, _| {
                             div()
                                 .id("toast-draft-masked")
                                 .test_support()
@@ -1801,7 +1802,7 @@ impl Shell {
                 }
             }
             WorkspaceEvent::SecretRenames { root } => {
-                let note = renamed_secrets_toast(&self.workspace, root);
+                let note = renamed_secrets_toast(&self.workspace, root, cx);
                 window.push_toast(note, cx);
             }
             WorkspaceEvent::TeamReadOnly { root } => {
@@ -4516,27 +4517,30 @@ pub fn close_collection_at(
 
 // The offer after a pull outside team mode: which collection, and Review to open its rows.
 // One toast per collection, so a second pull replaces it rather than stacking.
-fn renamed_secrets_toast(workspace: &Entity<Workspace>, root: &Path) -> crate::ui::Notice {
+fn renamed_secrets_toast(
+    workspace: &Entity<Workspace>,
+    root: &Path,
+    cx: &App,
+) -> crate::ui::Notice {
     struct RenamedSecretsToast;
     let text = format!(
         "Secret variables were renamed in {}. Review to move their stored values.",
         display_name(root)
     );
-    let (workspace, root) = (workspace.clone(), root.to_path_buf());
+    let generation = workspace.read(cx).generation(root);
+    let (weak, at) = (workspace.downgrade(), root.to_path_buf());
+    let review = NoticeAction::new("renamed-secrets-review", "Review", move |window, cx, _| {
+        if let Some(workspace) = weak.upgrade() {
+            crate::renames_dialog::open(&workspace, at.clone(), window, cx);
+        }
+    });
     crate::ui::info_toast(text)
         .id1::<RenamedSecretsToast>(SharedString::from(root.to_string_lossy().into_owned()))
-        .action(move |_, _, cx| {
-            let (workspace, root) = (workspace.clone(), root.clone());
-            let this = cx.entity();
-            Button::new("renamed-secrets-review")
-                .solid_ring(cx)
-                .ghost()
-                .label("Review")
-                .on_click(move |_, window, cx| {
-                    crate::renames_dialog::open(&workspace, root.clone(), window, cx);
-                    this.update(cx, |n, cx| n.dismiss(window, cx));
-                })
-        })
+        .action(
+            review
+                .reusable()
+                .for_collection(workspace, root, generation, cx),
+        )
 }
 
 // The offer's notes as plain grouped lists, newest release first, with the download page

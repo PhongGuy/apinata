@@ -3,14 +3,13 @@
 
 use crate::ui::PushToast as _;
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use apinata_core::import::{ImportReport, ImportedEnvironment, parse_environments};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +24,7 @@ use crate::command::Command;
 use crate::commands::label as command_label;
 use crate::env_color::{env_fill, picker_row, scoped};
 use crate::global_env_editor::open_global_env_editor;
+use crate::notice_log::NoticeAction;
 use crate::shell::NO_COLLECTION_ENV_TIP;
 use crate::style::{ENV_CONTROL_SHOWN_FROM, ENV_CONTROL_WIDTH, resolve};
 use crate::tabs::TabKind;
@@ -422,6 +422,10 @@ impl EnvPicker {
             let variables = envs.iter().flat_map(|e| &e.variables);
             let secrets = variables.clone().filter(|v| v.secret).count();
             let text_counts = (variables.count(), secrets);
+            let generation = (this
+                .read_with(cx, |this, cx| this.workspace.read(cx).generation(&root)))
+            .ok()
+            .flatten();
             // One at a time, so a write that fails stops the rest and keeps what was written.
             let mut merged = ImportReport::default();
             let mut error = None;
@@ -449,7 +453,8 @@ impl EnvPicker {
                 } else if error.is_none() && !merged.environments.is_empty() {
                     let (variables, secrets) = text_counts;
                     let text = imported_text(&merged.environments, variables, secrets);
-                    let toast = imported_toast(this.workspace.clone(), root, &merged, text);
+                    let toast =
+                        imported_toast(&this.workspace, &root, generation, &merged, text, cx);
                     window.push_toast(toast, cx);
                 }
                 if let Some(message) = error {
@@ -704,59 +709,41 @@ struct ImportedToast;
 // The toast a clean import shows instead of a report. Use it selects the environment when one
 // was imported, under the name it was written as; Open shows the environment editor.
 fn imported_toast(
-    workspace: Entity<Workspace>,
-    root: PathBuf,
+    workspace: &Entity<Workspace>,
+    root: &Path,
+    generation: Option<u64>,
     report: &ImportReport,
     text: String,
+    cx: &App,
 ) -> crate::ui::Notice {
-    let single = match report.environments.as_slice() {
-        [one] => Some(one.clone()),
-        _ => None,
-    };
-    let open: Rc<dyn Fn(&mut App)> = {
-        let (workspace, root) = (workspace.clone(), root.clone());
-        Rc::new(move |cx: &mut App| {
-            workspace.update(cx, |w, cx| {
-                w.open_settings(&root, TabKind::Environments, cx);
-            });
-        })
-    };
     let toast = crate::ui::info_toast(text).id::<ImportedToast>();
-    let open_button = move |open: Rc<dyn Fn(&mut App)>, this: Entity<Notification>, cx: &App| {
-        Button::new("env-import-open")
-            .solid_ring(cx)
-            .ghost()
-            .label("Open")
-            .on_click(move |_, window, cx| {
-                open(cx);
-                this.update(cx, |n, cx| n.dismiss(window, cx));
-            })
+    let (weak, at) = (workspace.downgrade(), root.to_path_buf());
+    let open = NoticeAction::new("env-import-open", "Open", move |_, cx, _| {
+        weak.update(cx, |w, cx| {
+            w.open_settings(&at, TabKind::Environments, cx);
+        })
+        .ok();
+    })
+    .reusable()
+    .for_collection(workspace, root, generation, cx);
+    let [name] = report.environments.as_slice() else {
+        return toast.action(open).autohide(true);
     };
-    let Some(name) = single else {
-        return toast
-            .action(move |_, _, cx| open_button(Rc::clone(&open), cx.entity(), cx))
-            .autohide(true);
-    };
-    let use_it = Rc::new(move |cx: &mut App| {
-        workspace.update(cx, |w, cx| {
-            w.select_environment(&root, Some(name.clone()), cx)
-        });
+    let (weak, at, used) = (workspace.downgrade(), root.to_path_buf(), name.clone());
+    let use_it = NoticeAction::new("env-import-use", "Use it", move |_, cx, _| {
+        weak.update(cx, |w, cx| {
+            w.select_environment(&at, Some(used.clone()), cx);
+        })
+        .ok();
     });
+    let (weak, at, name) = (workspace.downgrade(), root.to_path_buf(), name.clone());
+    let use_it = (use_it.reusable())
+        .for_collection(workspace, root, generation, cx)
+        .applies_while(move |cx| {
+            (weak.upgrade()).is_some_and(|w| w.read(cx).environments(&at, cx).contains(&name))
+        });
     toast
-        .content(move |_, _, cx| {
-            let button = open_button(Rc::clone(&open), cx.entity(), cx);
-            h_flex().pt_2().child(button).into_any_element()
-        })
-        .action(move |_, _, cx| {
-            let (use_it, this) = (Rc::clone(&use_it), cx.entity());
-            Button::new("env-import-use")
-                .solid_ring(cx)
-                .ghost()
-                .label("Use it")
-                .on_click(move |_, window, cx| {
-                    use_it(cx);
-                    this.update(cx, |n, cx| n.dismiss(window, cx));
-                })
-        })
+        .action(use_it)
+        .actions_below(gpui_kit::rems(0.5), false, [open])
         .autohide(true)
 }

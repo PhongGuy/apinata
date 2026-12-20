@@ -112,44 +112,41 @@ fn gone_warning(left: &Left) -> String {
 // Numbers each discard's Undo toast, so two discards keep two toasts.
 static DISCARDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-// Shows the Undo toast of a discard of `path`; its button puts the trashed version back, and a
-// failure says why in a toast of its own.
+// Shows the Undo toast of a discard of `path` in the open `generation` of `root`; its button
+// puts the trashed version back, and a failure says why in a toast of its own and leaves the
+// Undo ready, since another tool holding the repository is done soon.
 fn offer_undo(
     workspace: &Entity<Workspace>,
     root: &Path,
+    generation: Option<u64>,
     path: &Path,
     undo: apinata_core::Discarded,
     window: &mut Window,
     cx: &mut App,
 ) {
     let ticket = DISCARDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (workspace, root) = (workspace.clone(), root.to_path_buf());
+    let (weak, at) = (workspace.downgrade(), root.to_path_buf());
     let message = format!("Discarded the changes to {}", path.to_string_lossy());
-    crate::undo_toast::show_discard_undo_toast(
-        message,
-        ticket,
-        move |window, cx| {
-            let op = GitWrite::UndoDiscard(undo.clone());
-            let Some(task) = workspace.update(cx, |w, cx| w.run_git_write(&root, op, cx)) else {
-                return;
-            };
-            window
-                .spawn(cx, async move |cx| {
-                    if let GitWriteDone::Failed(text) = task.await {
-                        cx.update(|window, cx| {
-                            window.push_toast(
-                                crate::ui::info_toast(format!("Undo failed: {text}")),
-                                cx,
-                            )
-                        })
-                        .ok();
-                    }
-                })
-                .detach();
-        },
-        window,
-        cx,
-    );
+    let action = crate::undo_toast::undo_action(move |window, cx, rearm| {
+        let op = GitWrite::UndoDiscard(undo.clone());
+        let task = weak.update(cx, |w, cx| w.run_git_write(&at, op, cx));
+        let Some(task) = task.ok().flatten() else {
+            return rearm.again(cx);
+        };
+        window
+            .spawn(cx, async move |cx| {
+                if let GitWriteDone::Failed(text) = task.await {
+                    cx.update(|window, cx| {
+                        rearm.again(cx);
+                        window.push_toast(crate::ui::info_toast(format!("Undo failed: {text}")), cx)
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+    });
+    let action = action.for_collection(workspace, root, generation, cx);
+    crate::undo_toast::show_discard_undo_toast(message, ticket, action, window, cx);
 }
 
 // Whether the unsaved document `target` is the file at the collection-relative `path`.
@@ -569,6 +566,7 @@ impl ChangesView {
         }
         let root = self.root.clone();
         let workspace = self.workspace.clone();
+        let generation = workspace.read(cx).generation(&root);
         let Some(task) = workspace.update(cx, |w, cx| {
             w.run_git_write(&root, GitWrite::Discard(path.clone()), cx)
         }) else {
@@ -584,8 +582,10 @@ impl ChangesView {
                 _ => None,
             };
             if let Some(undo) = undo {
-                cx.update(|window, cx| offer_undo(&workspace, &root, &path, undo, window, cx))
-                    .ok();
+                cx.update(|window, cx| {
+                    offer_undo(&workspace, &root, generation, &path, undo, window, cx)
+                })
+                .ok();
             }
             this.update(cx, |v, cx| v.finished(done, cx)).ok();
         })

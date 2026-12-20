@@ -1,20 +1,17 @@
 //! The toast that follows a delete into the trash: an Undo button for as long as it shows.
 
-use crate::ui::KeyTooltip as _;
 use crate::ui::PushToast as _;
-use crate::ui::SolidRing as _;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 
+use crate::notice_log::{NoticeAction, Rearm};
 use crate::sidebar::UndoDelete;
 
 /// How long a delete's Undo toast shows, twice the kit's own toast timeout.
@@ -62,9 +59,13 @@ pub fn toast_key(entry: u64) -> ElementId {
     ElementId::from(entry as usize)
 }
 
+/// The action of an Undo toast's button, which calls `run` once.
+pub fn undo_action(run: impl Fn(&mut Window, &mut App, Rearm) + 'static) -> NoticeAction {
+    NoticeAction::new("undo-delete", "Undo", run)
+}
+
 /// Shows a toast saying `message` with an Undo button that calls `on_undo`, for the sidebar's
-/// undo entry `entry`, and closes it after `UNDO_TOAST_TIMEOUT` without the pointer on it. The
-/// entry outlives it, so the key the button's tooltip names can still undo the delete.
+/// undo entry `entry`; see [`show_delete_toast`].
 pub fn show_undo_toast(
     message: impl Into<SharedString>,
     entry: u64,
@@ -72,7 +73,22 @@ pub fn show_undo_toast(
     window: &mut Window,
     cx: &mut App,
 ) {
-    show(message, toast_key(entry), true, on_undo, window, cx);
+    let undo = undo_action(move |window, cx, _| on_undo(window, cx));
+    show_delete_toast(message, entry, undo, window, cx);
+}
+
+/// Shows a toast saying `message` with `undo`'s button, for the sidebar's undo entry `entry`,
+/// and closes it after `UNDO_TOAST_TIMEOUT` without the pointer on it. The entry outlives it,
+/// so the key the button's tooltip names can still undo the delete.
+pub fn show_delete_toast(
+    message: impl Into<SharedString>,
+    entry: u64,
+    undo: NoticeAction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let undo = undo.key_tip(|cx| crate::ui::KeyTip::new("Undo", &UndoDelete, cx));
+    show(message, toast_key(entry), undo, window, cx);
 }
 
 /// Shows the Undo toast of a file's discarded changes, numbered `ticket`; no key undoes it, so
@@ -80,25 +96,24 @@ pub fn show_undo_toast(
 pub fn show_discard_undo_toast(
     message: impl Into<SharedString>,
     ticket: u64,
-    on_undo: impl Fn(&mut Window, &mut App) + 'static,
+    undo: NoticeAction,
     window: &mut Window,
     cx: &mut App,
 ) {
     let key = ElementId::Name(format!("discard-{ticket}").into());
-    show(message, key, false, on_undo, window, cx);
+    show(message, key, undo, window, cx);
 }
 
 fn show(
     message: impl Into<SharedString>,
     key: ElementId,
-    tip: bool,
-    on_undo: impl Fn(&mut Window, &mut App) + 'static,
+    undo: NoticeAction,
     window: &mut Window,
     cx: &mut App,
 ) {
     let hover = Rc::new(Hover::default());
     let watch = Rc::downgrade(&hover);
-    window.push_toast(undo_toast(message, key.clone(), tip, on_undo, hover), cx);
+    window.push_toast(undo_toast(message, key.clone(), undo, hover), cx);
     // The kit's own timeout is fixed at five seconds, so the toast stays up and this timer
     // closes it. A pointer on the toast holds it open, and one that came by restarts the
     // countdown; the toast only holds `hover`, so once it is gone the timer stops.
@@ -126,35 +141,15 @@ fn show(
 fn undo_toast(
     message: impl Into<SharedString>,
     key: ElementId,
-    tip: bool,
-    on_undo: impl Fn(&mut Window, &mut App) + 'static,
+    undo: NoticeAction,
     hover: Rc<Hover>,
 ) -> crate::ui::Notice {
-    let on_undo = Rc::new(on_undo);
-    // Setting an action turns the kit's timer off, which `show_undo_toast` replaces.
+    let over = Rc::clone(&hover);
+    // Setting an action turns the kit's timer off, which `show` replaces.
     crate::ui::info_toast(message)
         .id1::<UndoToast>(key)
         // The toast's text and the Undo button each carry a watch layer: the kit's button
         // spends its own hover listener on its tooltip.
-        .content({
-            let hover = Rc::clone(&hover);
-            move |_, _, _| hover.watch("undo-toast-hover")
-        })
-        .action(move |_, _, cx| {
-            let on_undo = Rc::clone(&on_undo);
-            let this = cx.entity();
-            // Read from the keymap at each render, so a rebound key shows at once.
-            Button::new("undo-delete")
-                .solid_ring(cx)
-                .ghost()
-                .label("Undo")
-                .when(tip, |b| {
-                    b.key_tooltip(crate::ui::KeyTip::new("Undo", &UndoDelete, cx))
-                })
-                .child(hover.watch("undo-button-hover"))
-                .on_click(move |_, window, cx| {
-                    on_undo(window, cx);
-                    this.update(cx, |n, cx| n.dismiss(window, cx));
-                })
-        })
+        .content(move |_, _| hover.watch("undo-toast-hover"))
+        .action_under(undo, move |_, _| over.watch("undo-button-hover"))
 }

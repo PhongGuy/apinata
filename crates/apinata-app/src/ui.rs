@@ -47,6 +47,7 @@ use crate::app::AppState;
 use crate::git_status::GitChange;
 use crate::keymap::SHELL_CONTEXT;
 pub use crate::kv_grid::{KvCell, KvView, kv_view};
+use crate::notice_log::{NoticeAction, SharedAction};
 use crate::style::{
     CHECKBOX_SIZE, DIALOG_CLOSE_INSET, DIALOG_FOOTER_GAP, DIALOG_PADDING, DISABLED_OPACITY, DOT,
     FOCUS_RING_ROOM, FORM_LABEL_LINE_HEIGHT, FORM_LABEL_WIDTH, FORM_STACK_WIDTH, INPUT_HEIGHT,
@@ -2073,9 +2074,16 @@ pub enum ToastKind {
     Error,
 }
 
-// What draws under a toast's text: a button row, or an empty marker a test finds.
-type NoticeExtra =
-    Rc<dyn Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> AnyElement>;
+// What draws under a toast's text: an empty marker a test finds, or a layer that watches the
+// pointer. A button belongs in a `NoticeAction`, or the log would miss it.
+type NoticeExtra = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+// Buttons under a toast's text: the room above them, whether they are small, and what they run.
+struct NoticeRow {
+    top: Rems,
+    small: bool,
+    actions: Vec<SharedAction>,
+}
 
 /// A toast one of the helpers below built. The app draws its text itself, as a live region a
 /// screen reader speaks, since the kit draws a message as plain text no reader can reach.
@@ -2084,6 +2092,9 @@ pub struct Notice {
     text: SharedString,
     kind: Option<ToastKind>,
     extra: Option<NoticeExtra>,
+    row: Option<NoticeRow>,
+    // Every action the toast offers, the main one first, as the log keeps them.
+    actions: Vec<SharedAction>,
 }
 
 impl Notice {
@@ -2094,6 +2105,8 @@ impl Notice {
             text,
             kind,
             extra: None,
+            row: None,
+            actions: Vec::new(),
         }
     }
 
@@ -2110,11 +2123,44 @@ impl Notice {
     }
 
     /// The toast's action button; a toast with one stays up until it is closed.
-    pub fn action(
-        mut self,
-        action: impl Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> Button + 'static,
+    pub fn action(self, action: NoticeAction) -> Self {
+        self.action_button(action, None)
+    }
+
+    /// As [`Notice::action`], with `over` drawn over the button, such as a layer that watches
+    /// the pointer.
+    pub fn action_under(
+        self,
+        action: NoticeAction,
+        over: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
-        self.note = self.note.action(action);
+        self.action_button(action, Some(Rc::new(over)))
+    }
+
+    fn action_button(mut self, action: NoticeAction, over: Option<NoticeExtra>) -> Self {
+        let action = SharedAction::new(action);
+        self.actions.push(action.clone());
+        self.note = self.note.action(move |_, window, cx| {
+            let over = over.as_ref().map(|draw| draw(window, cx));
+            notice_button(&action, cx).children(over)
+        });
+        self
+    }
+
+    /// Draws a row of buttons for `actions` under the toast's text, `top` below it.
+    pub fn actions_below(
+        mut self,
+        top: Rems,
+        small: bool,
+        actions: impl IntoIterator<Item = NoticeAction>,
+    ) -> Self {
+        let actions: Vec<_> = actions.into_iter().map(SharedAction::new).collect();
+        self.actions.extend(actions.iter().cloned());
+        self.row = Some(NoticeRow {
+            top,
+            small,
+            actions,
+        });
         self
     }
 
@@ -2124,30 +2170,26 @@ impl Notice {
         self
     }
 
-    /// Called when the toast closes, however it was closed.
-    pub fn on_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.note = self.note.on_close(on_close);
-        self
-    }
-
-    /// Called when the toast is clicked, which also closes it.
-    pub fn on_click(
-        mut self,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.note = self.note.on_click(on_click);
-        self
-    }
-
     /// Draws `content` under the toast's text; a second call replaces the first.
     pub fn content(
         mut self,
-        content: impl Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> AnyElement
-        + 'static,
+        content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.extra = Some(Rc::new(content));
         self
     }
+}
+
+// The button of `action` in the toast `cx` draws. It stays drawn when the action is spent: only
+// a click asks whether it still applies.
+fn notice_button(action: &SharedAction, cx: &mut Context<Notification>) -> Button {
+    let run = action.clone();
+    Button::new(action.id())
+        .solid_ring(cx)
+        .ghost()
+        .label(action.label())
+        .when_some(action.key_tip(cx), |b, tip| b.key_tooltip(tip))
+        .on_click(move |_, window, cx| run.perform(window, cx))
 }
 
 /// A toast's text as it is drawn and announced: `text` is already marked. An error interrupts
@@ -2178,21 +2220,44 @@ pub trait PushToast {
 
 impl PushToast for Window {
     fn push_toast(&mut self, toast: Notice, cx: &mut App) {
+        use gpui_kit::component::WindowExt as _;
         let Notice {
             note,
             text,
             kind,
             extra,
+            row,
+            actions,
         } = toast;
+        crate::notice_log::record(text.clone(), kind, &actions, cx);
+        let before = self.notifications(cx);
         // The text sits where the kit would draw a message, with the extra right under it.
-        let note = note.content(move |note, window, cx| {
-            let extra = extra.as_ref().map(|draw| draw(note, window, cx));
+        let note = note.content(move |_, window, cx| {
+            let extra = extra.as_ref().map(|draw| draw(window, cx));
+            let row = row.as_ref().map(|row| {
+                let buttons = (row.actions.iter())
+                    .map(|a| notice_button(a, cx).when(row.small, |b| b.small()))
+                    .collect::<Vec<_>>();
+                h_flex().mt(row.top).gap(SPACE_2).children(buttons)
+            });
             v_flex()
                 .child(notice_text(text.clone(), kind))
                 .children(extra)
+                .children(row)
                 .into_any_element()
         });
-        gpui_kit::component::WindowExt::push_notification(self, note, cx);
+        self.push_notification(note, cx);
+        // Told now, since the log may run an action before its toast is first drawn.
+        let now = self.notifications(cx);
+        if let Some(toast) = now.iter().find(|n| !before.contains(n)) {
+            let toast = toast.downgrade();
+            let dismiss: crate::notice_log::Dismiss = Rc::new(move |window, cx| {
+                toast.update(cx, |n, cx| n.dismiss(window, cx)).ok();
+            });
+            for action in &actions {
+                action.shown_by(Rc::clone(&dismiss));
+            }
+        }
     }
 }
 
@@ -2215,7 +2280,7 @@ pub fn kind_toast(kind: ToastKind, message: impl Into<SharedString>) -> Notice {
         ToastKind::Warning => (warning_toast(message), "toast-warning"),
         ToastKind::Error => (error_toast(message), "toast-error"),
     };
-    toast.content(move |_, _, _| div().id(marker).test_support().into_any_element())
+    toast.content(move |_, _| div().id(marker).test_support().into_any_element())
 }
 
 /// `menu` with its check marks at the right end of their rows, where the kit's selects draw
