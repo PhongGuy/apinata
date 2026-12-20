@@ -159,8 +159,8 @@ pub fn prepare_ws(file: &RequestFile, vars: &VarContext) -> Result<WsTarget, Res
     })
 }
 
-/// The URL of `request` with userinfo dropped and every hidden value redacted in whatever form the URL spells
-/// it, then shown as `ws` or `wss`. The rest of the query stays readable.
+/// The URL of `request` with userinfo dropped and every hidden value redacted in whatever form
+/// the URL spells it, then shown as `ws` or `wss`. The rest of the query stays readable.
 pub(crate) fn ws_shown(request: &ResolvedRequest, hidden: &[String]) -> String {
     let mask = Redactor::new(hidden).with_urls(request.url_mask());
     let hidden = mask.redact_url(request.url());

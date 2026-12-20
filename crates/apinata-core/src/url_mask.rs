@@ -56,6 +56,8 @@ struct Hit {
     crosses: bool,
     /// Whether parsing changed a part it stands in.
     rewritten: bool,
+    /// The bytes of the host it supplies, when it stands in only some of an unchanged host.
+    piece: Option<(usize, usize)>,
 }
 
 impl Parts {
@@ -160,7 +162,7 @@ impl UrlMask {
 
     /// The parts of `url`, the request's own or a later hop's, that hold what is left of a
     /// secret and that masking its value would leave showing. `server` asks for any host or port
-    /// a secret supplied too, for a text that otherwise keeps them as written.
+    /// a secret supplied whole too, for a text that otherwise keeps them as written.
     pub(crate) fn parts(&self, url: &str, server: bool) -> Parts {
         let mut hidden = Parts::default();
         let Some((traced, hop)) = self.0.as_ref().zip(Url::parse(url).ok()) else {
@@ -180,13 +182,24 @@ impl UrlMask {
             }
             hidden = next;
         }
-        let supplied = seen.iter().filter(|_| server);
-        supplied.fold(hidden, |all, (parts, _)| {
+        let supplied = (traced.hits.iter().zip(&seen)).filter(|_| server);
+        supplied.fold(hidden, |all, (hit, (parts, _))| {
             all.or(Parts {
+                host: parts.host && hit.piece.is_none(),
                 rest: false,
                 ..*parts
             })
         })
+    }
+
+    /// Where secrets supply some of the host of `url`, counted from the host's start.
+    pub(crate) fn host_pieces(&self, url: &str) -> Vec<Range<usize>> {
+        let hop = Url::parse(url).ok();
+        (self.0.iter())
+            .filter(|t| hop.as_ref().and_then(Url::host_str) == t.first.host_str())
+            .flat_map(|t| t.hits.iter().filter_map(|hit| hit.piece))
+            .map(|(start, end)| start..end)
+            .collect()
     }
 
     /// What to hide in `text`, a URL or a message that names some.
@@ -268,6 +281,8 @@ struct Places {
     tail: Range<usize>,
     server_rewritten: bool,
     rest_rewritten: bool,
+    /// Where the parser drops the `:` of an empty port or adds the `/` of an empty path.
+    seam: Option<usize>,
 }
 
 impl Places {
@@ -301,7 +316,12 @@ impl Places {
                 _ => depth += 1,
             }
         }
+        let seam = match text[host.end..end].len() {
+            1 => Some(host.end),
+            _ => (end == path_end && end < text.len()).then_some(end),
+        };
         Some(Places {
+            seam,
             userinfo: server..host.start,
             tail: (path_end + 1).min(text.len())..text.len(),
             server_rewritten: !same || raw[..cut].contains(tab),
@@ -334,6 +354,9 @@ impl Places {
             let whole = span.start <= part.start && part.end <= span.end;
             supplies && stands(part) && (whole || span.len() >= MIN_CHARS)
         };
+        let (from, to) = (span.start.max(self.host.start), span.end.min(self.host.end));
+        let piece = (telling(&self.host) && !self.server_rewritten && to - from < self.host.len())
+            .then(|| (from - self.host.start, to - self.host.start));
         let from = self.segments.partition_point(|(s, _)| s.end <= span.start);
         let to = self.segments.partition_point(|(s, _)| s.start < span.end);
         let touched = (self.segments.get(from..to).unwrap_or_default().iter())
@@ -358,7 +381,11 @@ impl Places {
                 .is_some_and(|(s, _)| s.end < span.end && s.end + 1 < self.tail.start),
             tail,
             crosses: server && (span.start < self.host.start || rest || host && port),
+            piece,
             rewritten: changed
+                || self
+                    .seam
+                    .is_some_and(|at| span.start <= at && at < span.end)
                 || userinfo
                 || (host || port) && self.server_rewritten
                 || rest && (self.rest_rewritten || self.splits_escape(span)),
@@ -477,6 +504,16 @@ mod tests {
             ),
             ("http://u:pw@h.test/Zq9k/x", "u:pw", "http://h.test/Zq9k/x"),
             (
+                "http://h.test:9?key=Zq9k",
+                "http://h.test:9?key=Zq9k",
+                "http://[redacted]:[redacted]/[redacted]",
+            ),
+            (
+                "http://h.test:/Zq9k/x",
+                "h.test:/Zq9k",
+                "http://[redacted]/[redacted]",
+            ),
+            (
                 "http://h.test/Zq9k%41/x",
                 "Zq9k%4",
                 "http://h.test/[redacted]",
@@ -563,22 +600,42 @@ mod tests {
         assert_eq!((parts.host, parts.port, parts.rest), (false, false, true));
     }
 
-    // A short value found in the host by chance does not make the host a secret.
+    // A short value found in the host by chance is left, and a longer one takes only itself out.
     #[test]
-    fn only_a_value_that_supplies_the_server_hides_it() {
-        let server = |text: &str, value: &str| {
+    fn an_error_hides_what_a_secret_supplied_of_the_server() {
+        for (text, value, want) in [
+            ("http://127.0.0.1:8080/x", "1", "http://127.0.0.1:8080/x"),
+            (
+                "http://127.0.0.1:81/x",
+                "81",
+                "http://127.0.0.1:[redacted]/x",
+            ),
+            (
+                "http://api.test:8080/x",
+                "api.",
+                "http://[redacted]test:8080/x",
+            ),
+            (
+                "http://api.test:8080/x",
+                "test:8080/x",
+                "http://api.[redacted]/[redacted]",
+            ),
+            (
+                "http://h.test/api.test",
+                "api.test",
+                "http://h.test/[redacted]",
+            ),
+            ("http://0x7f.1:81/x", "0x7f", "http://[redacted]:81/x"),
+        ] {
             let (mask, url) = traced(text, &[value]);
             let parts = mask.parts(url.as_str(), true);
-            (parts.host, parts.port)
-        };
-        assert_eq!(server("http://127.0.0.1:8080/x", "1"), (false, false));
-        assert_eq!(server("http://127.0.0.1:81/x", "81"), (false, true));
-        assert_eq!(server("http://api.test:8080/x", "api."), (true, false));
-        assert_eq!(
-            server("http://api.test:8080/x", "test:8080/x"),
-            (true, true)
-        );
-        assert_eq!(server("http://h.test/api.test", "api.test"), (false, false));
+            let shown = Redactor::new(&[value]).cut_url_hiding(
+                url.as_str(),
+                parts,
+                &mask.host_pieces(url.as_str()),
+            );
+            assert_eq!(shown, want, "{text} {value}");
+        }
     }
 
     #[test]

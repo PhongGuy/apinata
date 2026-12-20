@@ -62,17 +62,22 @@ impl ErrorUrls {
         }
         // Built on the first error only, as most sends never name a URL in one.
         let mask = self.mask.get_or_init(|| Redactor::new(&self.values.texts));
-        mask.cut_url_hiding(url, self.values.urls.parts(url, true))
+        let urls = &self.values.urls;
+        mask.cut_url_hiding(url, urls.parts(url, true), &urls.host_pieces(url))
     }
 
     /// `message`, the cause of a failure at `url`, without a host that a secret supplied.
     pub(crate) fn without_server(&self, url: &Url, message: String) -> String {
-        match url.host_str() {
-            Some(host) if self.values.urls.parts(url.as_str(), true).host => {
-                without(&message, host)
-            }
-            _ => message,
+        let (urls, text) = (&self.values.urls, url.as_str());
+        let Some(host) = url.host_str() else {
+            return message;
+        };
+        if urls.parts(text, true).host {
+            return without(&message, host);
         }
+        (urls.host_pieces(text).into_iter())
+            .filter_map(|piece| host.get(piece))
+            .fold(message, |message, piece| without(&message, piece))
     }
 
     /// `proxy` as an error names it.

@@ -204,21 +204,50 @@ async fn a_secret_proxy_host_is_hidden_in_a_proxy_error() {
         assert!(error.contains("[redacted]"), "{error}");
         assert_absent(&shown(&result, &log), &["127.0.0.1"]);
     }
-    // One that only the environment names is ordinary text, and the error is of no use without it.
-    let ctx = ContextOptions::new().process_env([("PROXY_HOST", "127.1")]);
-    let (result, _) = sent_in(
-        &root("{{process.env.PROXY_HOST}}"),
-        &yaml,
-        ctx,
-        ExecOptions::new(),
-    )
-    .await;
-    let error = result
-        .error
-        .as_ref()
-        .expect("the proxy is down")
-        .to_string();
-    assert!(error.contains("127.0.0.1"), "{error}");
+}
+
+// What only the environment supplies is ordinary text, and the error is of no use without it.
+// Another variable with the same value changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_environment_value_never_hides_the_server_or_the_proxy() {
+    let port = dead_port().to_string();
+    let env = || {
+        let vars = [
+            ("HOST", "127.1"),
+            ("OTHER", "127.1"),
+            ("P", &port),
+            ("Q", &port),
+        ];
+        options("127.1.").process_env(vars)
+    };
+    let proxied = |host: &str| {
+        format!(
+            "{ROOT}config:\n  proxy:\n    inherit: false\n    config:\n      protocol: http\n      hostname: \"{host}\"\n      port: \"{{{{process.env.P}}}}\"\n"
+        )
+    };
+    let yaml = get("http://api.test/x", "");
+    for (host, shown) in [("{{process.env.HOST}}", true), ("{{tok}}", false)] {
+        let (result, _) = sent_in(&proxied(host), &yaml, env(), ExecOptions::new()).await;
+        let error = result
+            .error
+            .as_ref()
+            .expect("the proxy is down")
+            .to_string();
+        assert_eq!(error.contains("proxy http://127.0.0.1:"), shown, "{error}");
+    }
+    let read = script("before-request", "bru.getProcessEnv('HOST');");
+    let set = script(
+        "before-request",
+        "req.setUrl(`http://${bru.getProcessEnv('HOST')}:${bru.getProcessEnv('P')}/x`);",
+    );
+    for scripts in ["", &read, &set] {
+        let url = "http://{{process.env.HOST}}:{{process.env.P}}/x";
+        let yaml = scripted("r", url, scripts, "");
+        let (result, _) = sent_in(ROOT, &yaml, env(), ExecOptions::new()).await;
+        let error = result.error.as_ref().expect("refused").to_string();
+        let want = format!("http://127.0.0.1:{port}/x: ");
+        assert!(error.starts_with(&want), "{scripts}: {error}");
+    }
 }
 
 // What parsing leaves of a secret is no secret of its own, so no guard refuses a host over it.
@@ -260,6 +289,21 @@ async fn the_hint_names_the_server_beside_a_hidden_path() {
             assert!(line.contains(&format!(":{port}/[redacted]")), "{line}");
         }
     }
+}
+
+// A secret that only occurs in a host takes itself out of it, not the host's other names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hint_keeps_the_names_beside_a_secret_in_the_host() {
+    let port = dead_port();
+    let yaml = get(&format!("http://admin.localhost:{port}/x"), "");
+    let yaml = yaml.replace(
+        "  method: GET\n",
+        "  method: GET\n  headers:\n    - name: x-user\n      value: \"{{tok}}\"\n",
+    );
+    let (result, _) = sent(&yaml, "admin").await;
+    let error = result.error.as_ref().expect("fails").to_string();
+    let want = format!("http://[redacted].localhost:{port}/x: ");
+    assert!(error.starts_with(&want), "{error}");
 }
 
 #[tokio::test]

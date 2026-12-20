@@ -94,9 +94,9 @@ impl Drop for Restore {
 // What [`Redactor::cut`] redacts besides the parts it cuts: every form, or the given parts and
 // the forms outside the server.
 #[derive(Clone, Copy)]
-enum Forms {
+enum Forms<'a> {
     All,
-    Outside(Parts),
+    Outside(Parts, &'a [Range<usize>]),
 }
 
 impl Redactor {
@@ -242,11 +242,17 @@ impl Redactor {
 
     /// [`Redactor::cut_url`] that hides `parts` whole and leaves the rest of the server as
     /// written, for an error whose reader names the server from its URL.
-    pub(crate) fn cut_url_hiding(&self, url: &str, parts: Parts) -> String {
-        self.cut(url, Forms::Outside(parts))
+    /// `pieces` are ranges of the host to hide too.
+    pub(crate) fn cut_url_hiding(
+        &self,
+        url: &str,
+        parts: Parts,
+        pieces: &[Range<usize>],
+    ) -> String {
+        self.cut(url, Forms::Outside(parts, pieces))
     }
 
-    fn cut(&self, url: &str, forms: Forms) -> String {
+    fn cut(&self, url: &str, forms: Forms<'_>) -> String {
         let cuts = crate::resolve::url_cuts(url);
         let server =
             crate::encode_url::authority_span(url).map(|span| match url[span.clone()].rfind('@') {
@@ -260,7 +266,7 @@ impl Redactor {
         };
         let wanted = |start: usize, end: usize| {
             let kept = match (forms, &server) {
-                (Forms::Outside(_), Some(server)) => within(server, start, end),
+                (Forms::Outside(..), Some(server)) => within(server, start, end),
                 _ => false,
             };
             !kept && !cuts.iter().any(|cut| within(cut, start, end))
@@ -274,7 +280,9 @@ impl Redactor {
                     .map(|(start, end)| (start, end, true)),
             );
         }
-        if let (Forms::Outside(parts), Some(server)) = (forms, &server) {
+        if let (Forms::Outside(parts, pieces), Some(server)) = (forms, &server) {
+            let shifted = |r: &Range<usize>| (server.start + r.start, server.start + r.end, true);
+            spans.extend(pieces.iter().map(shifted));
             spans.extend(
                 parts
                     .spans(url, server.start)
