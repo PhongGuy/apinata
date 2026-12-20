@@ -6,6 +6,7 @@ use crate::secret_names::{
     wide_spans,
 };
 use crate::shown::{Drawn, Shown};
+use crate::url_mask::{Parts, UrlMask};
 use crate::{FormKind, FormPolicy, redact_base64_runs, wire_forms};
 use std::cell::RefCell;
 use std::fmt;
@@ -34,6 +35,8 @@ pub(crate) struct Redactor {
     forms: Vec<Form>,
     /// Each value and its percent-decoded copy, folded, looked for in percent-decoded text.
     decoded: Vec<Vec<u8>>,
+    /// What [`Redactor::redact_url`] hides besides the values.
+    urls: UrlMask,
 }
 
 impl Form {
@@ -73,6 +76,12 @@ thread_local! {
     static DEBUG_MASK: RefCell<Option<Rc<Redactor>>> = const { RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many texts this thread has scanned for forms.
+    pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 // Puts the previous Debug mask back when the masked text is done.
 struct Restore(Option<Rc<Redactor>>);
 
@@ -82,11 +91,12 @@ impl Drop for Restore {
     }
 }
 
-// Which forms [`Redactor::cut`] redacts besides the parts it cuts.
+// What [`Redactor::cut`] redacts besides the parts it cuts: every form, or the given parts and
+// the forms outside the server.
 #[derive(Clone, Copy)]
-enum Forms {
+enum Forms<'a> {
     All,
-    OutsideHost,
+    Outside(Parts, &'a [Range<usize>]),
 }
 
 impl Redactor {
@@ -135,6 +145,7 @@ impl Redactor {
             values,
             forms,
             decoded,
+            urls: UrlMask::default(),
         }
     }
 
@@ -166,12 +177,19 @@ impl Redactor {
         r
     }
 
+    /// This redactor, also hiding in a URL the parts `urls` finds a rewritten secret in.
+    pub(crate) fn with_urls(mut self, urls: &UrlMask) -> Redactor {
+        self.urls = urls.clone();
+        self
+    }
+
     /// A redactor with no values, which changes nothing but credential headers.
     pub(crate) fn none() -> Redactor {
         Redactor {
             values: Vec::new(),
             forms: Vec::new(),
             decoded: Vec::new(),
+            urls: UrlMask::default(),
         }
     }
 
@@ -222,15 +240,21 @@ impl Redactor {
         self.cut(url, Forms::All)
     }
 
-    /// [`Redactor::cut_url`] that leaves the host and port as written, for an error whose
-    /// reader names the server from its URL before masking the text it shows.
-    pub(crate) fn cut_url_keeping_host(&self, url: &str) -> String {
-        self.cut(url, Forms::OutsideHost)
+    /// [`Redactor::cut_url`] that hides `parts` whole and leaves the rest of the server as
+    /// written, for an error whose reader names the server from its URL.
+    /// `pieces` are ranges of the host to hide too.
+    pub(crate) fn cut_url_hiding(
+        &self,
+        url: &str,
+        parts: Parts,
+        pieces: &[Range<usize>],
+    ) -> String {
+        self.cut(url, Forms::Outside(parts, pieces))
     }
 
-    fn cut(&self, url: &str, forms: Forms) -> String {
+    fn cut(&self, url: &str, forms: Forms<'_>) -> String {
         let cuts = crate::resolve::url_cuts(url);
-        let host =
+        let server =
             crate::encode_url::authority_span(url).map(|span| match url[span.clone()].rfind('@') {
                 Some(at) => span.start + at + 1..span.end,
                 None => span,
@@ -241,8 +265,10 @@ impl Redactor {
             part.start <= start && end <= part.end
         };
         let wanted = |start: usize, end: usize| {
-            let kept = matches!(forms, Forms::OutsideHost)
-                && host.as_ref().is_some_and(|h| within(h, start, end));
+            let kept = match (forms, &server) {
+                (Forms::Outside(..), Some(server)) => within(server, start, end),
+                _ => false,
+            };
             !kept && !cuts.iter().any(|cut| within(cut, start, end))
         };
         let mut spans = Vec::new();
@@ -254,13 +280,40 @@ impl Redactor {
                     .map(|(start, end)| (start, end, true)),
             );
         }
+        if let (Forms::Outside(parts, pieces), Some(server)) = (forms, &server) {
+            let shifted = |r: &Range<usize>| (server.start + r.start, server.start + r.end, true);
+            spans.extend(pieces.iter().map(shifted));
+            spans.extend(
+                parts
+                    .spans(url, server.start)
+                    .into_iter()
+                    .map(|r| (r.start, r.end, true)),
+            );
+            keep_slash(&mut spans, server);
+        }
         spans.extend(cuts.iter().map(|cut| (cut.start, cut.end, false)));
         self.replaced(url, spans)
     }
 
-    // Every occurrence of every form in `text` and in its decoded copies, overlapping ones
-    // included.
-    fn spans(&self, text: &str) -> Vec<(usize, usize)> {
+    /// Where [`Redactor::redact`] finds a form in `text`, sorted, with overlapping ranges merged.
+    pub(crate) fn text_ranges(&self, text: &str) -> Vec<Range<usize>> {
+        let mut spans = self.spans(text);
+        spans.sort_unstable();
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for (start, end) in spans {
+            match merged.last_mut() {
+                Some(last) if start < last.end => last.end = last.end.max(end),
+                _ => merged.push(start..end),
+            }
+        }
+        merged
+    }
+
+    /// Every occurrence of every form in `text` and in its decoded copies, overlapping ones
+    /// included.
+    pub(crate) fn spans(&self, text: &str) -> Vec<(usize, usize)> {
+        #[cfg(test)]
+        SCANS.set(SCANS.get() + 1);
         let mut spans = self.text_spans(text);
         spans.extend(self.escaped_spans(text.as_bytes()));
         spans.extend(self.listed_spans(text));
@@ -572,11 +625,51 @@ impl Redactor {
         }
     }
 
+    /// `line`, which tells how the hop to `url` was routed, with the parts of any URL in it and a
+    /// host a secret supplied hidden. The values in it are left to the caller's mask.
+    pub(crate) fn route_line(&self, line: &str, url: &str) -> String {
+        let hidden = self.urls.spans_in(line).into_iter();
+        let line = self.replaced(line, hidden.map(|r| (r.start, r.end, true)).collect());
+        self.urls.without_host(url, line)
+    }
+
     /// `url` with its whole userinfo dropped, then redacted. A username alone can be the
     /// credential (a token sent as the user), so a record of a send keeps none of it.
     pub(crate) fn redact_url(&self, url: &str) -> String {
-        self.redact(&crate::redact_url_userinfo(url))
+        self.redact_beside(&crate::redact_url_userinfo(url), &self.urls)
     }
+
+    /// `message`, a session's failure, redacted as [`Redactor::redact_url`] does a URL, with the
+    /// URL parts and the host that `urls` hides.
+    pub(crate) fn redact_message(&self, message: &str, urls: &UrlMask) -> String {
+        urls.without_own_host(self.redact_beside(&crate::redact_url_userinfo(message), urls))
+    }
+
+    fn redact_beside(&self, text: &str, urls: &UrlMask) -> String {
+        let hidden = urls.spans_in(text);
+        if hidden.is_empty() {
+            return self.redact(text);
+        }
+        let hidden = hidden.into_iter().map(|r| (r.start, r.end));
+        let spans = self.spans(text).into_iter().chain(hidden);
+        self.replaced(text, spans.map(|(start, end)| (start, end, true)).collect())
+    }
+}
+
+// Splits each span that runs from the server at `server` into the path, so the `/` between them
+// still shows where the server ends.
+fn keep_slash(spans: &mut Vec<(usize, usize, bool)>, server: &Range<usize>) {
+    let slash = server.end;
+    for at in 0..spans.len() {
+        let (start, end, form) = spans[at];
+        if server.start <= start && start <= slash && slash < end {
+            spans[at] = (slash + 1, end, form);
+            if start < slash {
+                spans.push((start, slash, form));
+            }
+        }
+    }
+    spans.retain(|(start, end, _)| start < end);
 }
 
 /// Bytes a text spells out as a list, with the text range each byte was read from.

@@ -4449,7 +4449,9 @@ async fn exchange(
     // What the scripts read joins the request's secrets before the guard and the executor judge it.
     // Later phases read a GraphQL object body as it was sent.
     if let Some(state) = &state {
-        resolved.add_sensitive_values(&lock_sensitive(state), &written_host);
+        let read = lock_sensitive(state);
+        resolved.add_ordinary(request, ctx, &read);
+        resolved.add_sensitive_values(&read, &written_host);
         if let Some(http) = state.http() {
             (http.prepared.lock())
                 .unwrap_or_else(PoisonError::into_inner)
@@ -4525,7 +4527,8 @@ async fn exchange(
             if matches!(e, ExecError::Cancelled) {
                 result.outcome = Outcome::Cancelled;
             }
-            result.error_for_script = Some(e.script_text(&resolved));
+            result.error_for_script =
+                Some(e.script_text(&resolved, done.failed.redirected_to.as_deref()));
             result.error = Some(RunError::Exec(e));
             return;
         }

@@ -121,3 +121,71 @@ async fn a_failed_send_tells_the_agent_no_piece_of_a_secret() {
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+// The parser rewrites each of these secrets, so the URL told holds none of them as written.
+#[tokio::test]
+async fn a_failed_send_tells_the_agent_no_secret_that_the_url_parser_rewrote() {
+    let port = dead_port();
+    let path = format!("http://127.0.0.1:{port}/{{{{tok}}}}/x");
+    let cases = [
+        ("tab", path.as_str(), "Zq9k\tWx7Mv\nPp5Rr", "Zq9k"),
+        ("backslash", &path, "Zq9k\\Wx7Mv", "Zq9k"),
+        ("dots", &path, "Zq9k/../Pp5RrHh", "Pp5R"),
+    ];
+    let mut found = Vec::new();
+    for (case, url, secret, mark) in cases {
+        let server = TestServer::start(&[
+            ("opencollection.yml", ROOT),
+            ("environments/dev.yml", DEV),
+            ("api/a.yml", &request("a", 1, url, "")),
+        ])
+        .await;
+        server.set_secret("dev", "tok", secret);
+        for (tool, args) in [
+            (
+                "send_request",
+                json!({"path": "api/a.yml", "environment": "dev"}),
+            ),
+            ("run_folder", json!({"path": "api", "environment": "dev"})),
+        ] {
+            let result = server.call(tool, args).await;
+            let shown = serde_json::to_value(&result)
+                .expect("serialises")
+                .to_string();
+            assert!(
+                shown.contains("Connection refused"),
+                "{case} {tool}: {shown}"
+            );
+            if shown.contains(mark) {
+                found.push(format!("{case} {tool}: {mark:?} shows in:\n{shown}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+// What parsing left of the secret is no secret of its own, so the answer keeps its words.
+#[tokio::test]
+async fn a_rewritten_secret_masks_nothing_in_the_answer() {
+    let api = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_raw("{\"data\": 1}", "application/json"),
+        )
+        .mount(&api)
+        .await;
+    let url = format!("{}/{{{{tok}}}}/metadata", api.uri());
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", DEV),
+        ("api/a.yml", &request("a", 1, &url, "")),
+    ])
+    .await;
+    server.set_secret("dev", "tok", "Zq9kWx/../data");
+    let args = json!({"path": "api/a.yml", "environment": "dev"});
+    let result = server.call("send_request", args).await;
+    let shown = serde_json::to_value(&result)
+        .expect("serialises")
+        .to_string();
+    assert!(shown.contains("data\\\": 1"), "{shown}");
+}

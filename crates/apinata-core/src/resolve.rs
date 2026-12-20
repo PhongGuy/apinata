@@ -49,6 +49,7 @@ use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
 use crate::session_log::Redactor;
 use crate::sigv4::{SigV4, infer_scope};
+use crate::url_mask::{Sent, UrlMask, can_be_cut, url_rest};
 use crate::url_params::table_escape_spots;
 use crate::{HttpVersionPolicy, TlsVerify};
 
@@ -72,6 +73,13 @@ pub struct ResolvedRequest {
     template_host: String,
     /// The URL text as interpolated, before parsing turns a non-ASCII host into punycode.
     url_text: String,
+    /// `url_text` as parsed, before auth adds to its query.
+    parsed_url: Url,
+    /// The sensitive values only the process environment holds, which no one marked secret and
+    /// which often name a server.
+    ordinary: Vec<String>,
+    /// Where the secrets of `url_text` stand in it.
+    url_mask: UrlMask,
     /// The files the body reads, in body order.
     files: Vec<FileRef>,
     /// The root and access every file the request names is read under.
@@ -349,10 +357,18 @@ impl ResolvedRequest {
     }
 
     /// Replaces the URL that is sent, keeping the host checks made for the original; only the
-    /// path and query may differ.
-    pub(crate) fn set_sent_url(&mut self, url: String) {
-        self.url_text.clone_from(&url);
+    /// path and query may differ. `path` is its path before parsing and `hidden` the secrets the
+    /// new parts hold, which are hidden with the values derived for this send.
+    pub(crate) fn set_sent_url(&mut self, url: String, path: &str, hidden: &[String]) {
+        self.derived.extend_from_slice(hidden);
         self.url = url;
+        if let Ok(parsed) = Url::parse(&self.url) {
+            // Against the new URL, which may spell the query anew.
+            self.trace_url();
+            self.url_mask = self.url_mask.with_path(&parsed, path, hidden);
+            self.parsed_url = parsed;
+        }
+        self.url_text.clone_from(&self.url);
     }
 
     /// The final URL, ready to send: interpolated, path params filled, `http://` prepended when
@@ -462,6 +478,7 @@ impl ResolvedRequest {
             }
         }
         mask_hidden(&mut self.warnings, values);
+        self.trace_url();
         if self.template_host == written_host {
             return;
         }
@@ -475,6 +492,55 @@ impl ResolvedRequest {
             self.secret_host = true;
             self.template_host = "<redacted>".to_owned();
         }
+    }
+
+    /// Notes which of `read`, what the scripts of `req` read, are ordinary, before
+    /// [`ResolvedRequest::add_sensitive_values`] joins them.
+    pub(crate) fn add_ordinary(&mut self, req: &RequestFile, ctx: &VarContext, read: &[String]) {
+        self.ordinary.extend(ordinary_values(req, ctx, read));
+    }
+
+    /// Finds where the sensitive values stand in the URL.
+    fn trace_url(&mut self) {
+        let (text, url) = (&self.url_text, &self.parsed_url);
+        let values = &self.sensitive_values;
+        // What auth writes into the query, each with where a server may start to cut it: nobody
+        // cuts at the delimiters of a server.
+        let after_server = |text: &str| match text.contains("://") {
+            true => url_rest(text),
+            false => 0,
+        };
+        let (signed, placed) = match &self.send_auth {
+            Some(SendAuth::OAuth1(signer)) if signer.placement == oauth1::Placement::Query => {
+                let whole = [&signer.consumer_key, &signer.token, &signer.verifier];
+                let callback = (signer.callback.as_str(), after_server(&signer.callback));
+                let mut placed = whole.map(|v| (v.as_str(), 0)).to_vec();
+                placed.push(callback);
+                (true, placed)
+            }
+            _ if self.url != url.as_str() => (false, vec![(&*self.url, url_rest(&self.url))]),
+            _ => (false, Vec::new()),
+        };
+        // Only a value that can be cut is worth looking for.
+        let mut known = (values.iter().chain(&self.auth_secrets).chain(&self.derived))
+            .filter(|v| !placed.is_empty() && can_be_cut(v));
+        let places_cuttable = known.any(|v| {
+            let mask = Redactor::new(&[v]);
+            let cut =
+                |(text, from): &(&str, usize)| mask.text_ranges(text).iter().any(|r| r.end > *from);
+            placed.iter().any(cut)
+        });
+        let sent = Sent {
+            url: &self.url,
+            signed,
+            places_cuttable,
+        };
+        self.url_mask = UrlMask::trace(text, url, &sent, values, &self.ordinary);
+    }
+
+    /// Which parts of this request's URLs hold a secret that masking its value would miss.
+    pub(crate) fn url_mask(&self) -> &UrlMask {
+        &self.url_mask
     }
 
     /// The files the body reads, in body order.
@@ -1045,6 +1111,7 @@ fn resolve_with(
             let _ = url.set_username("");
             let _ = url.set_password(None);
         }
+        let parsed_url = url.clone();
 
         // Interpolated names then fold case-insensitively, as axios's `AxiosHeaders.set` does.
         // Untouched headers take auth afterwards, as today; edited ones already hold it.
@@ -1174,7 +1241,7 @@ fn resolve_with(
             &vars,
         );
         let lookup = (&vars, &generator);
-        let network = resolve_network(ctx, lookup, &names, &url, &mut sensitive_values)?;
+        let network = resolve_network(&req, ctx, lookup, &names, &url, &mut sensitive_values)?;
         let header_problem = first_header_problem(&headers, &written_headers, &sensitive_values);
         let mut hidden = HiddenScan::new(&vars);
         // The URL as written, then each path parameter value that was filled into it.
@@ -1207,7 +1274,8 @@ fn resolve_with(
         check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
         check_hidden_fields(&mut hidden, &body, &written_body);
         warnings.extend(hidden.finish(&sensitive_values));
-        Ok(ResolvedRequest {
+        let ordinary = ordinary_values(&req, ctx, &sensitive_values);
+        let mut request = ResolvedRequest {
             method,
             url,
             headers,
@@ -1219,6 +1287,9 @@ fn resolve_with(
             secret_host,
             template_host: template_host(&with_scheme(template)).to_owned(),
             url_text,
+            parsed_url,
+            ordinary,
+            url_mask: UrlMask::default(),
             files,
             file_scope: ctx.file_scope(),
             network,
@@ -1226,9 +1297,28 @@ fn resolve_with(
             auth_secrets,
             derived,
             graphql,
-        })
+        };
+        request.trace_url();
+        Ok(request)
     })();
     outcome.map_err(|e| e.with_hint(|name| ctx.undefined_hint(&req, name)))
+}
+
+/// The `values` that come from the process environment and from no secret or `.env` file.
+fn ordinary_values(req: &RequestFile, ctx: &VarContext, values: &[String]) -> Vec<String> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<String> = (ctx.process_env().into_iter().flatten())
+        .filter(|(key, _)| !ctx.dotenv_keys().contains(key))
+        .map(|(_, value)| js::to_text(value))
+        .filter(|value| values.contains(value))
+        .collect();
+    if !found.is_empty() {
+        let secret = crate::secret_names::named_values(req, ctx);
+        found.retain(|value| !secret.contains(value));
+    }
+    found
 }
 
 /// The hidden-character warnings a send of `req` would report, for a request that was never
@@ -1468,8 +1558,11 @@ pub(crate) fn token_request(
     }
     let secret_host = secret_reaches_host(url.as_str(), &sensitive_values)
         || secret_in_parsed_host(&url, &sensitive_values);
+    let url_text = with_scheme(template_url.to_owned());
+    let parsed_url = Url::parse(&url_text).unwrap_or_else(|_| url.clone());
     let url = String::from(url);
     let network = resolve_network(
+        req,
         ctx,
         (&vars, &generator),
         &names,
@@ -1479,9 +1572,14 @@ pub(crate) fn token_request(
     // The token fetch is part of the request's own send, so it keeps the request's timeout and
     // certificate check; the host policy still limits a skipped check to loopback.
     let own = settings(req.document().get(&["settings"]), ctx.default_timeout());
-    Ok(ResolvedRequest {
+    let ordinary = ordinary_values(req, ctx, &sensitive_values);
+    let mut request = ResolvedRequest {
         method: "POST".to_owned(),
-        url_text: url.clone(),
+        template_host: template_host(&url_text).to_owned(),
+        url_text,
+        parsed_url,
+        ordinary,
+        url_mask: UrlMask::default(),
         url,
         headers,
         header_problem: None,
@@ -1500,7 +1598,6 @@ pub(crate) fn token_request(
         warnings: Vec::new(),
         sensitive_values,
         secret_host,
-        template_host: template_host(&with_scheme(template_url.to_owned())).to_owned(),
         files: Vec::new(),
         file_scope: ctx.file_scope(),
         network,
@@ -1508,7 +1605,9 @@ pub(crate) fn token_request(
         auth_secrets: Vec::new(),
         derived: Vec::new(),
         graphql: false,
-    })
+    };
+    request.trace_url();
+    Ok(request)
 }
 
 /// Whether the parsed host contains a sensitive value, which catches a percent-encoded secret
@@ -1568,8 +1667,10 @@ pub(crate) fn script_request(
     })?;
     let secret_host = secret_reaches_host(&url_text, &sensitive_values)
         || secret_in_parsed_host(&url, &sensitive_values);
+    let parsed_url = url.clone();
     let url = String::from(url);
     let network = resolve_network(
+        req,
         ctx,
         (&vars, &generator),
         &names,
@@ -1581,7 +1682,8 @@ pub(crate) fn script_request(
         set_header(&mut headers, name, value);
     }
     let header_problem = first_header_problem(&headers, &[], &sensitive_values);
-    Ok(ResolvedRequest {
+    let ordinary = ordinary_values(req, ctx, &sensitive_values);
+    let mut request = ResolvedRequest {
         method: send.method.to_ascii_uppercase(),
         url,
         headers,
@@ -1607,6 +1709,9 @@ pub(crate) fn script_request(
         secret_host,
         // The script's URL is runtime text, so a host holding a secret is never quoted in errors.
         url_text: url_text.clone(),
+        parsed_url,
+        ordinary,
+        url_mask: UrlMask::default(),
         template_host: match secret_host {
             true => "<redacted>".to_owned(),
             false => template_host(&url_text).to_owned(),
@@ -1618,7 +1723,9 @@ pub(crate) fn script_request(
         auth_secrets: Vec::new(),
         derived: Vec::new(),
         graphql: false,
-    })
+    };
+    request.trace_url();
+    Ok(request)
 }
 
 // A bad proxy or host override fails every request of the collection, so its error says where
@@ -1646,6 +1753,7 @@ fn set_in_collection(e: ResolveError) -> ResolveError {
 /// credentials and the passphrase join `sensitive` too late to make the request host look secret.
 /// Only substitutions into the proxy's protocol, host and port mark the proxy.
 fn resolve_network(
+    req: &RequestFile,
     ctx: &VarContext,
     (vars, generator): (&Vars, &RefCell<Generator>),
     names: &BTreeSet<String>,
@@ -1732,11 +1840,11 @@ fn resolve_network(
     let host_overrides =
         resolve_host_overrides(&block.host_overrides, |text| expand(&extras, text))
             .map_err(set_in_collection)?;
+    let address = address.into_values();
+    let ordinary = ordinary_values(req, ctx, &address);
+    let ordinary_proxy = address.iter().all(|value| ordinary.contains(value));
     let secret_in_proxy = !address.is_empty();
-    let found = address
-        .into_values()
-        .into_iter()
-        .chain(extras.into_values());
+    let found = address.into_iter().chain(extras.into_values());
     for value in found.chain(secrets) {
         if !value.is_empty() && !sensitive.contains(&value) {
             sensitive.push(value);
@@ -1746,6 +1854,7 @@ fn resolve_network(
         proxy,
         certificate,
         secret_in_proxy,
+        ordinary_proxy,
         host_overrides,
         basis: Some(std::sync::Arc::new(NetworkBasis::new(
             ctx,
@@ -1769,7 +1878,7 @@ fn url_normal(text: &str) -> String {
 
 /// Where WHATWG finds the host in raw `url`: `(host, authority end)` as byte ranges, mirroring
 /// its special-scheme rule that any run of `/` and `\` follows the colon. `None` with no authority.
-fn host_bounds(url: &str) -> Option<(std::ops::Range<usize>, usize)> {
+pub(crate) fn host_bounds(url: &str) -> Option<(std::ops::Range<usize>, usize)> {
     let colon = url.find(':')?;
     let mut scheme = url[..colon].chars();
     let valid = scheme.next().is_some_and(|c| c.is_ascii_alphabetic())

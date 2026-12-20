@@ -124,3 +124,37 @@ fn a_run_against_a_closed_port_prints_no_piece_of_a_secret() {
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+// The parser rewrites each of these secrets, so the URL shown holds none of them as written.
+#[test]
+fn a_run_prints_no_secret_that_the_url_parser_rewrote() {
+    let port = dead_port();
+    let base = format!("http://127.0.0.1:{port}");
+    let path = format!("{base}/{{{{tok}}}}/x");
+    let host = format!("http://{{{{tok}}}}:{port}/x");
+    let cases = [
+        ("tab", path.as_str(), "Zq9k\tWx7Mv\nPp5Rr", "Zq9k"),
+        ("backslash", &path, "Zq9k\\Wx7Mv", "Zq9k"),
+        ("dots", &path, "Zq9k/../Pp5RrHh", "Pp5R"),
+        ("port", "http://127.0.0.1:{{tok}}/x", "0009", ":9"),
+        ("host", &host, "127.1", "127.0.0.1"),
+    ];
+    let mut found = Vec::new();
+    for (case, url, secret, mark) in cases {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("environments/dev.yml", DEV),
+            ("a.yml", &request("a", 1, url, "")),
+        ]);
+        let secret = format!("tok={secret}");
+        for format in [&[][..], &["--format", "json"][..]] {
+            let extra = [&["--env-var", secret.as_str()][..], format].concat();
+            let shown = run(dir.path(), &extra);
+            assert!(shown.contains("Is the server running?"), "{case}: {shown}");
+            if shown.contains(mark) {
+                found.push(format!("{case} {format:?}: {mark:?} shows in:\n{shown}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
