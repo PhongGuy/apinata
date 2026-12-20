@@ -682,6 +682,7 @@ mod send_stream;
 mod sensitive_runtime_values;
 mod sent_json_note;
 mod session_unknown_kinds;
+mod session_unsent_warnings;
 mod session_warnings;
 mod set_variable;
 mod settings_docs;

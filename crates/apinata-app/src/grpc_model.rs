@@ -6,7 +6,7 @@ use std::path::Path;
 
 use apinata_core::{
     CancelHandle, GrpcMethodType, GrpcSchema, GrpcSchemaError, GrpcService, ItemPath, SchemaSource,
-    SecretMask, prepare_grpc_connection,
+    SecretMask, Warning, prepare_grpc_connection, unsent_hidden_warnings,
 };
 use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
@@ -134,12 +134,16 @@ pub struct GrpcModel {
     waiters: Vec<async_channel::Sender<Result<GrpcSchema, String>>>,
     /// The whole error behind a Failed state's short line, when the line is a summary.
     detail: Option<String>,
+    /// The warnings of the request a Failed load was for, as displayed.
+    warnings: Vec<String>,
 }
 
-/// A failed load: the line to show and, when that line summarises it, the whole masked error.
+/// A failed load: the line to show, when that line summarises it the whole masked error, and
+/// what the request it was for warns of.
 struct LoadFailure {
     message: String,
     detail: Option<String>,
+    warnings: Vec<Warning>,
 }
 
 impl From<String> for LoadFailure {
@@ -147,6 +151,7 @@ impl From<String> for LoadFailure {
         LoadFailure {
             message,
             detail: None,
+            warnings: Vec::new(),
         }
     }
 }
@@ -159,9 +164,16 @@ impl LoadFailure {
             Some(reach) => LoadFailure {
                 message: mask.redact(&reach.to_string()),
                 detail: Some(full),
+                warnings: Vec::new(),
             },
             None => full.into(),
         }
+    }
+
+    /// The failure with `warnings` as those of the request the load was for.
+    fn warned(mut self, warnings: Vec<Warning>) -> LoadFailure {
+        self.warnings = warnings;
+        self
     }
 }
 
@@ -177,6 +189,7 @@ impl GrpcModel {
             loading: None,
             waiters: Vec::new(),
             detail: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -288,6 +301,7 @@ impl GrpcModel {
                 message: URL_CHANGED.to_owned(),
             };
             self.detail = None;
+            self.warnings.clear();
             cx.notify();
             return;
         }
@@ -319,6 +333,14 @@ impl GrpcModel {
         match self.state {
             SchemaState::Failed { .. } => self.detail.as_deref(),
             _ => None,
+        }
+    }
+
+    /// The warnings of the request a Failed load was for, as displayed.
+    pub fn warnings(&self) -> &[String] {
+        match self.state {
+            SchemaState::Failed { .. } => &self.warnings,
+            _ => &[],
         }
     }
 
@@ -390,6 +412,7 @@ impl GrpcModel {
             Ok(None) => SchemaState::None,
             Err(failure) => {
                 self.detail = failure.detail;
+                self.warnings = crate::response_pane::warning_texts(&failure.warnings);
                 SchemaState::Failed {
                     message: failure.message,
                 }
@@ -479,7 +502,9 @@ async fn fetch(
                 let hidden = prepare_grpc_connection(&file, &context)
                     .map(|t| t.hidden_values())
                     .unwrap_or_default();
-                return Err(SecretMask::new(&hidden).redact(&e.to_string()).into());
+                let failure: LoadFailure = SecretMask::new(&hidden).redact(&e.to_string()).into();
+                // Nothing was sent, so only the request's hidden characters are true of it.
+                return Err(failure.warned(unsent_hidden_warnings(&file, &context)));
             }
             let target = prepare_grpc_connection(&file, &context).map_err(|e| e.to_string())?;
             let mask = SecretMask::new(&target.hidden_values());
@@ -487,7 +512,7 @@ async fn fetch(
             exec.grpc_schema(&target, source)
                 .await
                 .map(|s| Some((s, SchemaOrigin::Reflection { url })))
-                .map_err(|e| LoadFailure::of(&e, &mask))
+                .map_err(|e| LoadFailure::of(&e, &mask).warned(target.warnings()))
         })
     });
     Some(
