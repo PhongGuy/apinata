@@ -26,6 +26,7 @@ use crate::body_node::{
     AssertCaretJsonValue, CopyCaretJsonPath, CopyCaretJsonValue, SetCaretJsonVariable,
 };
 use crate::commands::registry;
+use crate::dialog_focus::ReturnTo;
 use crate::export::ShowLastExportReport;
 use crate::keymap::{
     DiscardChanges, OpenCollectionSettings, RedoActive, RunCollection, RunFolder, SaveActive,
@@ -766,7 +767,7 @@ fn show(
         in_repo,
         updates,
     } = views.unwrap_or_default();
-    let target = window.focused(cx).unwrap_or(fallback);
+    let target = ReturnTo::now(fallback, window, cx);
     crate::var_tokens::remember_caret(window, cx);
     // Opened from the tree, the request commands act on its selected request row.
     let opening = Opening {
@@ -873,7 +874,7 @@ pub fn open_tab_switcher(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let target = window.focused(cx).unwrap_or(fallback);
+    let target = ReturnTo::now(fallback, window, cx);
     // The rows are fixed while the switcher is open; the kit filters them by label and keeps
     // each row's index in its group, so a confirmed path names the entry directly.
     let groups: Rc<[Vec<TabSwitchEntry>; 2]> = Rc::new([open, closed]);
@@ -948,7 +949,7 @@ pub fn open_recent_picker(
     cx: &mut App,
 ) {
     let home: Option<Rc<Path>> = home.map(Into::into);
-    let target = window.focused(cx).unwrap_or(fallback);
+    let target = ReturnTo::now(fallback, window, cx);
     let state = cx.new(|cx| CommandState::new(window, cx));
     let picker = Rc::new(RecentPicker {
         entries: RefCell::new(entries),
@@ -1023,7 +1024,7 @@ struct RecentPicker {
     // Counts removals, so the rows are rebuilt after each one.
     removals: Cell<usize>,
     state: Entity<CommandState>,
-    target: FocusHandle,
+    target: ReturnTo,
     on_remove: OnRemoveRecent,
 }
 
@@ -1325,7 +1326,7 @@ fn confirm(
     path: IndexPath,
     requests: &[RequestEntry],
     listed: Listed,
-    target: &FocusHandle,
+    target: &ReturnTo,
     window: &mut Window,
     cx: &mut App,
 ) {

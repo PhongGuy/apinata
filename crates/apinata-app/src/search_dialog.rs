@@ -25,6 +25,7 @@ use gpui_kit::{
 };
 
 use crate::command::Command;
+use crate::dialog_focus::ReturnTo;
 use crate::request_editor::Section;
 use crate::style;
 use crate::workspace::Workspace;
@@ -216,7 +217,7 @@ struct SearchForm {
     selected: usize,
     scroll: ScrollHandle,
     // Where focus goes when the dialog closes on a hit.
-    target: FocusHandle,
+    target: ReturnTo,
     // Replace all's own focus, so locking it can hand focus to the query.
     replace_all_focus: FocusHandle,
     _search: Option<Task<()>>,
@@ -707,7 +708,7 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let target = window.focused(cx).unwrap_or(fallback);
+    let target = ReturnTo::now(fallback, window, cx);
     let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search the collection"));
     let replacement = crate::hidden_tokens::input(window, cx, |s| s.placeholder("Replace with"));
     let form = cx.new(|cx| SearchForm {

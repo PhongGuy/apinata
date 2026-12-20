@@ -4,6 +4,28 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, FocusHandle, Window};
 
+/// Where focus goes as a choice closes a dialog: what held it when the dialog opened, or the
+/// shell when nothing did or that is no longer drawn, such as a row of a sidebar hidden since.
+#[derive(Clone)]
+pub struct ReturnTo {
+    held: Option<FocusHandle>,
+    shell: FocusHandle,
+}
+
+impl ReturnTo {
+    /// Records what holds focus now; call before the dialog opens.
+    pub fn now(shell: FocusHandle, window: &Window, cx: &App) -> Self {
+        let held = window.focused(cx);
+        ReturnTo { held, shell }
+    }
+
+    /// Focuses it, so an action dispatched next reaches the shell.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let drawn = self.held.as_ref().filter(|h| h.is_rendered(window));
+        drawn.unwrap_or(&self.shell).focus(window, cx);
+    }
+}
+
 /// While a dialog is open, puts focus lost inside it on the first Tab stop within the closest
 /// still-drawn ancestor of the lost control, or on that ancestor when it holds no stop; focus
 /// lost behind it goes to the topmost dialog's first Tab stop. Call only from a focus-lost listener.

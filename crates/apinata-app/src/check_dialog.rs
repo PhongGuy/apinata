@@ -18,6 +18,7 @@ use gpui_kit::{
     Window, actions, div,
 };
 
+use crate::dialog_focus::ReturnTo;
 use crate::style;
 use crate::tabs::TabKind;
 use crate::ui::SolidRing as _;
@@ -160,7 +161,7 @@ struct CheckView {
     scroll: ScrollHandle,
     list_focus: FocusHandle,
     // Where focus goes when the dialog closes on a finding.
-    target: FocusHandle,
+    target: ReturnTo,
     _check: Option<Task<()>>,
 }
 
@@ -412,7 +413,7 @@ pub fn open(
     if crate::scratch::refuse(workspace, root, window, cx) {
         return;
     }
-    let target = window.focused(cx).unwrap_or(fallback);
+    let target = ReturnTo::now(fallback, window, cx);
     let view = cx.new(|cx| CheckView {
         workspace: workspace.clone(),
         root: root.to_path_buf(),
