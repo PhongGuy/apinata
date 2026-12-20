@@ -969,3 +969,30 @@ fn a_held_key_does_not_press_a_button_that_got_focus(cx: &mut TestAppContext) {
         assert_eq!(runs.get(), 1, "{key} {reported}: a fresh press");
     }
 }
+
+#[gpui_kit::test]
+fn the_kind_icon_is_centred_on_the_first_line(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    push(cx, s.win, ui::error_toast("Could not save"));
+    push(cx, s.win, ui::info_toast("Copied as curl"));
+    toasts_go(cx, s.win);
+    open(cx, s.win);
+    for zoom in [1.0, 2.0] {
+        cx.update(|cx| {
+            let p = cx.global::<AppState>().settings.clone();
+            p.update(cx, |p, cx| p.update(cx, |s: &mut Settings| s.zoom = zoom));
+        });
+        for _ in 0..3 {
+            frame(cx, s.win);
+        }
+        for text in ["Could not save", "Copied"] {
+            let id = id_of(cx, text);
+            let icon = bounds(cx, s.win, ("notice-icon", id)).center().y;
+            let line = bounds(cx, s.win, ("notice-kind", id)).center().y;
+            assert!(
+                (icon - line).abs() <= px(0.5),
+                "{text} at {zoom}: {icon} and {line}"
+            );
+        }
+    }
+}

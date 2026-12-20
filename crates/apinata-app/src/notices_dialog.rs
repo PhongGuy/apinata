@@ -12,7 +12,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, KeyUpEvent, ParentElement as _, Render, Role, ScrollHandle,
+    IntoElement, KeyDownEvent, KeyUpEvent, ParentElement as _, Rems, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
     Window, actions, div, px,
 };
@@ -39,6 +39,9 @@ pub const NOTICES_ICON: IconName = IconName::Bell;
 
 const TITLE: &str = "Recent notices";
 const EMPTY: &str = "No notices yet";
+
+// The height of a line of a row's heading: its kind, time and count.
+const HEADING_LINE: Rems = style::ui(20.);
 
 /// When a notice was shown: "14:32", with the date before it on another day than `now`'s.
 pub fn time_label(at: &ZonedDateTime, now: &ZonedDateTime) -> String {
@@ -327,8 +330,15 @@ impl NoticesView {
             .flex_wrap()
             .gap_x(style::SPACE_2)
             .text_size(style::TEXT_SMALL)
+            .line_height(HEADING_LINE)
             .text_color(muted)
-            .child(div().text_color(colour).child(word))
+            .child(
+                div()
+                    .id(("notice-kind", id))
+                    .test_support()
+                    .text_color(colour)
+                    .child(word),
+            )
             .child(div().child(row.time.clone()))
             .children(row.repeats.clone().map(|repeats| {
                 div()
@@ -354,7 +364,15 @@ impl NoticesView {
             .when(on, |r| r.bg(active))
             .when(!on, |r| r.hover(move |s| s.bg(hover)))
             .on_click(cx.listener(move |view, _, _, cx| view.select(id, cx)))
-            .child(Icon::new(icon).small().flex_none().text_color(colour))
+            .child(
+                // As tall as the heading's first line, so the icon is centred on it.
+                h_flex().flex_none().h(HEADING_LINE).child(
+                    div()
+                        .id(("notice-icon", id))
+                        .test_support()
+                        .child(Icon::new(icon).small().text_color(colour)),
+                ),
+            )
             .child(
                 v_flex()
                     .flex_1()
