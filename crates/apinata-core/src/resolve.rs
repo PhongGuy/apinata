@@ -1558,7 +1558,13 @@ pub(crate) fn script_request(
         return Err(ResolveError::EmptyUrl);
     }
     let url_text = with_scheme(send.url);
-    let url = parse_url(&url_text)?;
+    // A script may have built the URL from a secret it read, so the error masks those first.
+    let url = parse_url(&url_text).map_err(|err| match err {
+        ResolveError::InvalidUrl { .. } => ResolveError::InvalidUrl {
+            url: Redactor::new(&sensitive_values).cut_url(&url_text),
+        },
+        err => err,
+    })?;
     let secret_host = secret_reaches_host(&url_text, &sensitive_values)
         || secret_in_parsed_host(&url, &sensitive_values);
     let url = String::from(url);

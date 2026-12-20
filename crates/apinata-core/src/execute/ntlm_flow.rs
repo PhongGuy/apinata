@@ -258,7 +258,7 @@ impl Executor {
             url.scheme() == "http" && proxy.is_some_and(|p| matches!(p.scheme(), "http" | "https"));
         let lost = |server: &'static str| if absolute { PROXY_NOT_KEPT } else { server };
         let base = buf.hops.len();
-        let urls = buf.urls.clone();
+        let urls = Arc::clone(&buf.urls);
         let urls = &*urls;
         let client = self.build_handshake_client(key)?;
         let transport = |e: reqwest::Error| classify(url, proxy, followed, e, false, urls);

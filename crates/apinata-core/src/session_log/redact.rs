@@ -208,10 +208,9 @@ impl Redactor {
         self.replaced(text, spans.collect())
     }
 
-    /// `url` with every form redacted and its userinfo and query values hidden as
-    /// [`redact_url`](crate::resolve::redact_url) hides them. Both are located in the URL as
-    /// written, so no cut splits a secret holding `&` or `=` into pieces no form matches, and
-    /// no masked delimiter keeps a part from being cut.
+    /// `url` with every form redacted and its userinfo and query values hidden. Both are
+    /// located in the URL as written, so no cut splits a secret holding `&` or `=` into pieces
+    /// no form matches, and no masked delimiter keeps a part from being cut.
     pub(crate) fn cut_url(&self, url: &str) -> String {
         let cuts = crate::resolve::url_cuts(url);
         let mut spans: Vec<(usize, usize, bool)> = (cuts.into_iter())
@@ -235,9 +234,9 @@ impl Redactor {
     }
 
     // `text` with each merged run of `spans` replaced once: by `[redacted]` when a form is in
-    // the run (the flag), else by the URL cut's mark. Empty spans are dropped.
+    // the run (the flag), else by the URL cut's mark, which an empty query value gets too.
     fn replaced(&self, text: &str, mut spans: Vec<(usize, usize, bool)>) -> String {
-        spans.retain(|(start, end, _)| start < end);
+        spans.retain(|(start, end, form)| start < end || !form);
         spans.sort_unstable();
         let mut out = String::with_capacity(text.len());
         let mut kept = 0;

@@ -14,10 +14,12 @@ pub(crate) struct ErrorUrls {
 }
 
 impl ErrorUrls {
-    /// The mask of what `req` substituted and of its auth's credentials.
+    /// The mask of what `req` substituted, its auth's credentials and what was derived from
+    /// them, which a redirect may echo in its `Location`.
     pub(crate) fn of(req: &ResolvedRequest) -> ErrorUrls {
         let mut values = req.sensitive_values().to_vec();
         values.extend_from_slice(req.auth_secrets());
+        values.extend_from_slice(req.derived());
         ErrorUrls {
             values,
             mask: OnceLock::new(),
@@ -67,6 +69,14 @@ mod tests {
     fn without_secrets_the_url_is_only_cut() {
         let shown = ErrorUrls::default().show("http://u:p@h.test/a?k=v");
         assert_eq!(shown, "http://<redacted>@h.test/a?k=<redacted>");
+    }
+
+    #[test]
+    fn an_empty_query_value_is_cut_with_and_without_secrets() {
+        let url = "http://h.test/a?k=&n=1";
+        let want = "http://h.test/a?k=<redacted>&n=<redacted>";
+        assert_eq!(ErrorUrls::default().show(url), want);
+        assert_eq!(urls(&["zz-absent"]).show(url), want);
     }
 
     // A delimiter that is itself a secret is masked where it stands and still ends its part.

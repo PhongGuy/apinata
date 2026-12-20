@@ -213,7 +213,9 @@ async fn no_piece_of_a_secret_shows_when_a_websocket_cannot_connect() {
     for url in session_urls("ws", crate::common::dead_port()) {
         let it = crate::websocket_session::item_with(ROOT, &url, "", "", secret_options());
         let result = crate::websocket_session::connect(&it, apinata_core::WsOptions::new()).await;
-        let err = result.err().expect("the connect must fail");
+        let Err(err) = result else {
+            panic!("the connect must fail: {url}");
+        };
         found.extend(leaks(
             &format!("{err} {err:?}"),
             &format!("websocket {url}"),
@@ -232,7 +234,9 @@ async fn no_piece_of_a_secret_shows_when_socketio_cannot_connect() {
     for url in session_urls("http", crate::common::dead_port()) {
         let it = crate::socketio_target::sio_item(&url, "", "", secret_options());
         let result = crate::socketio_connect::connect(&it).await;
-        let err = result.err().expect("the connect must fail");
+        let Err(err) = result else {
+            panic!("the connect must fail: {url}");
+        };
         found.extend(leaks(&format!("{err} {err:?}"), &format!("socketio {url}")));
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -245,7 +249,9 @@ async fn no_piece_of_a_secret_shows_when_an_mcp_server_cannot_be_reached() {
     for url in session_urls("http", crate::common::dead_port()) {
         let under = format!("  url: \"{url}\"\n");
         let it = mcp_item(ROOT, "http", &under, "", secret_options());
-        let err = (connect(&it, &mcp_exec()).await.err()).expect("the connect must fail");
+        let Err(err) = connect(&it, &mcp_exec()).await else {
+            panic!("the connect must fail: {url}");
+        };
         let reach = err.reach_failure().map(|r| r.to_string());
         let text = format!("{err} {err:?} {}", reach.unwrap_or_default());
         found.extend(leaks(&text, &format!("mcp {url}")));
@@ -320,6 +326,39 @@ async fn no_piece_of_a_secret_that_ends_the_path_or_the_query_shows() {
             let (result, log) = failed(&format!("{base}/x"), &block, top).await;
             found.extend(all_leaks(&result, &log, &format!("{block} {top:?}")));
         }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_piece_of_a_secret_shows_when_a_script_builds_a_url_that_does_not_parse() {
+    use crate::script_support::{on, script, scripted};
+    let mut found = Vec::new();
+    for url in [
+        "'http://[bad/x?' + tok + '=' + tok",
+        "'http://[bad/' + tok + '/x'",
+        "'http://[bad/x?k=' + tok + '&n=1'",
+    ] {
+        let code = format!(
+            "const tok = bru.getEnvVar('tok');\nawait bru.sendRequest({{ method: 'get', url: {url} }});"
+        );
+        let request = scripted(
+            "r",
+            "http://127.0.0.1:9/x",
+            &script("before-request", &code),
+            "",
+        );
+        let dir = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &request)]);
+        let log = SessionLog::new();
+        let exec = ExecOptions::new().session_log(log.clone());
+        let (result, _) = send_full(dir.path(), "r.yml", on(), secret_options(), exec).await;
+        let text = result.error.as_ref().map(ToString::to_string);
+        assert!(
+            text.is_some_and(|t| t.contains("not a valid URL")),
+            "{url}: {:?}",
+            result.error
+        );
+        found.extend(all_leaks(&result, &log, &format!("script url {url}")));
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }

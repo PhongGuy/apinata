@@ -1086,6 +1086,8 @@ impl Executor {
 
     /// The concrete rule for the hop to `url` and its PAC line: the request rule unchanged outside
     /// PAC; under PAC the target is judged first, then the script's answer becomes Direct or Custom.
+    // One hop needs its rule, its place in the send and how its error names it.
+    #[allow(clippy::too_many_arguments)]
     async fn hop_rule(
         &self,
         rule: &ProxyRule,
@@ -1417,7 +1419,7 @@ impl Executor {
         raw: Option<&RawUpgrade>,
         grpc: Option<&GrpcLeg>,
     ) -> Result<Response, ExecError> {
-        let urls = buf.urls.clone();
+        let urls = Arc::clone(&buf.urls);
         // Read the cookie switches once, so every hop of this send follows one policy. A request
         // can only turn the jar off for itself, never back on.
         let store_cookies = self.store_cookies_enabled() && !req.cookies_disabled();
