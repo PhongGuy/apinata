@@ -2,16 +2,14 @@
 //! other kind, and a toast reports it with an Undo that puts the file back as it was.
 
 use crate::ui::PushToast as _;
-use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use apinata_core::{ConversionPreview, ItemPath, KindConversion, RequestKind};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{App, Entity, Window};
 
 use crate::command::Command;
 use crate::confirm::{Ask, Choice};
+use crate::notice_log::{NoticeAction, Rearm};
 use crate::workspace::Workspace;
 
 /// The id type of a conversion's toast, so a later conversion replaces it.
@@ -115,6 +113,8 @@ fn run(
         expected,
         reply,
     };
+    // Taken before the conversion is sent, so its Undo never reaches a reopened instance.
+    let generation = workspace.read(cx).generation(&root);
     if workspace
         .update(cx, |w, cx| w.send(&root, command, cx))
         .is_none()
@@ -129,7 +129,7 @@ fn run(
             };
             cx.update(|window, cx| {
                 let toast = match result {
-                    Ok(done) => converted(workspace, root, item, done),
+                    Ok(done) => converted(&workspace, root, generation, item, done),
                     Err(message) => crate::ui::error_toast(message),
                 };
                 window.push_toast(toast, cx);
@@ -150,8 +150,9 @@ pub fn other_kind(kind: RequestKind) -> Option<RequestKind> {
 
 // Names the new kind, anything the conversion dropped and anything else it notes; its Undo sends the conversion back.
 fn converted(
-    workspace: Entity<Workspace>,
+    workspace: &Entity<Workspace>,
     root: PathBuf,
+    generation: Option<u64>,
     item: ItemPath,
     done: KindConversion,
 ) -> crate::ui::Notice {
@@ -160,31 +161,35 @@ fn converted(
         .chain(done.notes().iter().cloned())
         .collect::<Vec<_>>()
         .join(" ");
-    let undo = Rc::new(move |window: &mut Window, cx: &mut App| {
-        undo(&workspace, &root, item.clone(), done.clone(), window, cx)
+    let (weak, at) = (workspace.downgrade(), root.clone());
+    let undo = NoticeAction::new("undo-convert", "Undo", move |window, cx, rearm| {
+        if let Some(workspace) = weak.upgrade() {
+            undo(
+                &workspace,
+                &at,
+                item.clone(),
+                done.clone(),
+                rearm,
+                window,
+                cx,
+            );
+        }
     });
     crate::ui::info_toast(message)
         .id::<ConvertToast>()
-        .action(move |_, _, cx| {
-            let (undo, this) = (Rc::clone(&undo), cx.entity());
-            Button::new("undo-convert")
-                .solid_ring(cx)
-                .ghost()
-                .label("Undo")
-                .on_click(move |_, window, cx| {
-                    undo(window, cx);
-                    this.update(cx, |n, cx| n.dismiss(window, cx));
-                })
-        })
+        .action(undo.for_collection(workspace, &root, generation))
         // An action turns the timer off; the Undo is only offered for a few seconds.
         .autohide(true)
 }
 
+// Puts the file back; a refusal toasts why and leaves the Undo ready, since a file that is
+// changed back or a lock that is let go makes it work.
 fn undo(
     workspace: &Entity<Workspace>,
     root: &Path,
     item: ItemPath,
     conversion: KindConversion,
+    rearm: Rearm,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -198,13 +203,16 @@ fn undo(
         .update(cx, |w, cx| w.send(root, command, cx))
         .is_none()
     {
-        return;
+        return rearm.again(cx);
     }
     window
         .spawn(cx, async move |cx| {
             if let Ok(Err(message)) = answer.recv().await {
-                cx.update(|window, cx| window.push_toast(crate::ui::error_toast(message), cx))
-                    .ok();
+                cx.update(|window, cx| {
+                    rearm.again(cx);
+                    window.push_toast(crate::ui::error_toast(message), cx)
+                })
+                .ok();
             }
         })
         .detach();

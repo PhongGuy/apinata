@@ -2090,12 +2090,9 @@ impl Sidebar {
                 self.send_restores(&root, generation, batch.trashed(), cx);
                 continue;
             }
-            let entry = self.push_delete(root, generation, batch.trashed(), cx);
-            let sidebar = cx.weak_entity();
-            let undo = move |_: &mut Window, cx: &mut App| {
-                sidebar.update(cx, |s, cx| s.undo_entry(entry, cx)).ok();
-            };
-            crate::undo_toast::show_undo_toast(batch.trashed_message(), entry, undo, window, cx);
+            let entry = self.push_delete(root.clone(), generation, batch.trashed(), cx);
+            let undo = self.undo_action(entry, &root, generation, cx);
+            crate::undo_toast::show_delete_toast(batch.trashed_message(), entry, undo, window, cx);
         }
     }
 
@@ -2127,12 +2124,30 @@ impl Sidebar {
         for (_, trashed) in by_command {
             let message = batch::removed_message(&trashed);
             let entry = self.push_delete(root.to_path_buf(), generation, trashed, cx);
-            let sidebar = cx.weak_entity();
-            let undo = move |_: &mut Window, cx: &mut App| {
-                sidebar.update(cx, |s, cx| s.undo_entry(entry, cx)).ok();
-            };
-            crate::undo_toast::show_undo_toast(message, entry, undo, window, cx);
+            let undo = self.undo_action(entry, root, generation, cx);
+            crate::undo_toast::show_delete_toast(message, entry, undo, window, cx);
         }
+    }
+
+    // The Undo of the history entry `entry`, offered while the history holds it and the
+    // instance `generation` of `root` is open.
+    fn undo_action(
+        &self,
+        entry: u64,
+        root: &Path,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> crate::notice_log::NoticeAction {
+        let (sidebar, held) = (cx.weak_entity(), cx.weak_entity());
+        crate::undo_toast::undo_action(move |_, cx, _| {
+            sidebar.update(cx, |s, cx| s.undo_entry(entry, cx)).ok();
+        })
+        .for_collection(&self.workspace, root, Some(generation))
+        .applies_while(move |cx| {
+            let ours = |s: &TreeStep| matches!(s, TreeStep::Delete(d) if d.id == entry);
+            held.upgrade()
+                .is_some_and(|s| s.read(cx).history.iter().any(ours))
+        })
     }
 
     // Keeps a finished delete undoable, as the newest tree action.
@@ -4504,7 +4519,7 @@ pub(crate) fn show_unsupported(kind: Unsupported, window: &mut Window, cx: &mut 
     let notice = kind.notice();
     let note = ui::info_toast(notice)
         .id1::<Unsupported>(kind.tag())
-        .content(move |_, _, _| {
+        .content(move |_, _| {
             div()
                 .id("unsupported-note")
                 .test_support()
