@@ -1,4 +1,4 @@
-//! Finds a hidden character in a resolved URL or header and names the variable it came from.
+//! Finds a hidden character in a place of a resolved request and names the variable it came from.
 //! Every place of a send reports through one [`HiddenScan`], which lists a bounded number.
 
 use std::collections::HashSet;
@@ -9,8 +9,8 @@ use crate::interpolate::{Vars, literal_text, lookup, placeholders};
 use crate::js;
 use crate::resolve::Warning;
 
-/// Where in a resolved request a hidden character sits. A header is named as the request
-/// file spells it, or not at all (`None`) when its name holds a secret.
+/// Where in a resolved request a hidden character sits. A header or a form field is named as
+/// the request file spells it, or not at all (`None`) when its name holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HiddenPlace {
@@ -20,13 +20,29 @@ pub enum HiddenPlace {
     HeaderName(Option<String>),
     /// The value of this header.
     HeaderValue(Option<String>),
+    /// The name of this form or multipart field.
+    FieldName(Option<String>),
+    /// The text value of this form or multipart field.
+    FieldValue(Option<String>),
+    /// The path of a file this multipart field sends.
+    FieldFile(Option<String>),
+    /// A text body, or a GraphQL query with its variables.
+    Body,
+    /// An auth input, named by its field from a fixed list and never by what it holds.
+    Auth(&'static str),
 }
 
 impl HiddenPlace {
-    /// Drops a header label that holds any of `secrets`, so the place is named without it.
+    /// Drops a header or field label that holds any of `secrets`, so the place is named
+    /// without it.
     pub(crate) fn mask(&mut self, secrets: &[String]) {
-        let (HiddenPlace::HeaderName(label) | HiddenPlace::HeaderValue(label)) = self else {
-            return;
+        let label = match self {
+            HiddenPlace::HeaderName(label)
+            | HiddenPlace::HeaderValue(label)
+            | HiddenPlace::FieldName(label)
+            | HiddenPlace::FieldValue(label)
+            | HiddenPlace::FieldFile(label) => label,
+            HiddenPlace::Url | HiddenPlace::Body | HiddenPlace::Auth(_) => return,
         };
         let leaks =
             |label: &String| (secrets.iter()).any(|s| !s.is_empty() && label.contains(s.as_str()));
@@ -38,14 +54,19 @@ impl HiddenPlace {
 
 impl fmt::Display for HiddenPlace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (part, label) = match self {
+        let (part, kind, label) = match self {
             HiddenPlace::Url => return f.write_str("the URL"),
-            HiddenPlace::HeaderName(label) => ("name", label),
-            HiddenPlace::HeaderValue(label) => ("value", label),
+            HiddenPlace::Body => return f.write_str("the body"),
+            HiddenPlace::Auth(field) => return write!(f, "the {field}"),
+            HiddenPlace::HeaderName(label) => ("name", "header", label),
+            HiddenPlace::HeaderValue(label) => ("value", "header", label),
+            HiddenPlace::FieldName(label) => ("name", "form field", label),
+            HiddenPlace::FieldValue(label) => ("value", "form field", label),
+            HiddenPlace::FieldFile(label) => ("file path", "form field", label),
         };
         match label {
-            Some(label) => write!(f, "the {part} of header \"{}\"", Shown(label)),
-            None => write!(f, "the {part} of a header whose name holds a secret"),
+            Some(label) => write!(f, "the {part} of {kind} \"{}\"", Shown(label)),
+            None => write!(f, "the {part} of a {kind} whose name holds a secret"),
         }
     }
 }
@@ -89,7 +110,7 @@ pub struct HiddenFinding {
 }
 
 impl HiddenFinding {
-    /// Drops the header label and the variable name when either spells one of `secrets`,
+    /// Drops the place's label and the variable name when either spells one of `secrets`,
     /// which a script can do by naming a header or a variable after a value it read.
     pub(crate) fn mask(&mut self, secrets: &[String]) {
         self.place.mask(secrets);
@@ -120,10 +141,6 @@ pub(crate) enum HiddenClass {
     /// Every character that stands alone, as an editor marks them.
     All,
     /// Only the direction controls, for free text where the others are ordinary.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no free-text place reports yet")
-    )]
     Direction,
 }
 
@@ -204,8 +221,29 @@ fn first_hidden(text: &str, class: HiddenClass) -> Option<(char, usize)> {
     }
     match class {
         HiddenClass::All => counted(hidden_chars(text)),
-        HiddenClass::Direction => counted(text.chars().filter(|c| is_direction_control(*c))),
+        HiddenClass::Direction => counted(direction_controls(text)),
     }
+}
+
+/// The direction controls of `text`, in order. All nine start with the byte `E2`, which
+/// starts nothing shorter, so the text is searched by byte and clean text is never decoded.
+fn direction_controls(text: &str) -> impl Iterator<Item = char> {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let lead = from + bytes.get(from..)?.iter().position(|b| *b == 0xe2)?;
+            from = lead + 1;
+            let candidate = matches!(
+                (bytes.get(lead + 1), bytes.get(lead + 2)),
+                (Some(0x80), Some(0xaa..=0xae)) | (Some(0x81), Some(0xa6..=0xa9))
+            );
+            let found = candidate.then(|| text[lead..].chars().next()).flatten();
+            if let Some(c) = found.filter(|c| is_direction_control(*c)) {
+                return Some(c);
+            }
+        }
+    })
 }
 
 /// The variable whose own text holds `c` standing alone, for the first of the `written` texts
@@ -224,7 +262,13 @@ fn source_variable(c: char, written: &[&str], vars: &Vars) -> Option<String> {
 
 /// Whether the literal text of `text`, its placeholders aside, holds `c` standing alone.
 fn holds_alone(text: &str, c: char) -> bool {
-    hidden_chars(&literal_text(text)).any(|found| found == c)
+    let literal = literal_text(text);
+    // A direction control is a cluster of its own wherever it sits, so a long body that
+    // holds one is searched and not segmented.
+    if is_direction_control(c) {
+        return literal.contains(c);
+    }
+    hidden_chars(&literal).any(|found| found == c)
 }
 
 /// The variable whose own text holds `c` standing alone, reached from the placeholders of
@@ -335,6 +379,77 @@ mod tests {
         scan.check(|| HiddenPlace::Url, text, &[], HiddenClass::Direction);
         let shown: Vec<String> = scan.finish(&[]).iter().map(ToString::to_string).collect();
         assert_eq!(shown, ["hidden character U+202E and 1 more in the URL"]);
+    }
+
+    #[test]
+    fn the_byte_search_finds_exactly_the_direction_controls() {
+        use super::direction_controls;
+        use crate::hidden_char::is_direction_control;
+        // Every scalar value on its own, between two-byte neighbours and at the very end.
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            let wanted: Vec<char> = Some(c)
+                .filter(|c| is_direction_control(*c))
+                .into_iter()
+                .collect();
+            for text in [
+                format!("{c}"),
+                format!("\u{e9}{c}\u{e9}"),
+                format!("\u{2028}{c}"),
+            ] {
+                let found: Vec<char> = direction_controls(&text).collect();
+                assert_eq!(found, wanted, "U+{:04X}", u32::from(c));
+            }
+        }
+        let found: String = direction_controls("\u{202e}a\u{200d}\u{2066}\u{2069}\u{e2}").collect();
+        assert_eq!(found, "\u{202e}\u{2066}\u{2069}");
+        assert_eq!(direction_controls("").next(), None);
+    }
+
+    #[test]
+    fn a_direction_control_stands_alone_next_to_anything() {
+        use super::{hidden_chars, holds_alone};
+        // After a letter, before a combining mark, inside an emoji sequence and a joined word.
+        let around = [
+            ("a", "b"),
+            ("e", "\u{301}"),
+            ("\u{1f468}\u{200d}", "\u{200d}\u{1f469}"),
+            ("\u{0645}\u{06cc}\u{200c}", "\u{062e}"),
+            ("", ""),
+        ];
+        for c in ('\u{202a}'..='\u{202e}').chain('\u{2066}'..='\u{2069}') {
+            for (before, after) in around {
+                let text = format!("{before}{c}{after}");
+                assert!(hidden_chars(&text).any(|found| found == c), "{text:?}");
+                assert!(holds_alone(&text, c), "{text:?}");
+                assert!(!holds_alone(&format!("{before}{after}{{{{v}}}}"), c));
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_label_that_holds_a_secret_is_dropped_and_an_auth_place_has_none() {
+        let secrets = ["TOPSECRET9".to_owned()];
+        for make in [
+            HiddenPlace::FieldName,
+            HiddenPlace::FieldValue,
+            HiddenPlace::FieldFile,
+        ] {
+            let mut place = make(Some("x-TOPSECRET9".to_owned()));
+            place.mask(&secrets);
+            assert_eq!(place, make(None));
+            assert!(
+                place
+                    .to_string()
+                    .ends_with("of a form field whose name holds a secret")
+            );
+            let mut place = make(Some("plain".to_owned()));
+            place.mask(&secrets);
+            assert_eq!(place, make(Some("plain".to_owned())));
+        }
+        let mut place = HiddenPlace::Auth("password of basic auth");
+        place.mask(&secrets);
+        assert_eq!(place.to_string(), "the password of basic auth");
+        assert_eq!(HiddenPlace::Body.to_string(), "the body");
     }
 
     #[test]

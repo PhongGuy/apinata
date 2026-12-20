@@ -2033,8 +2033,35 @@ lists at most 8 places, each once, and then one line such as `hidden characters 
 short in its warning. It is the same line in the
 app's response pane, in `apinata run` output and reports, and in the MCP server's
 `send_request` warnings. The request is still sent exactly as written and the
-exit code does not change. Bodies are not checked, and a joiner or filler that
-does its job, as described above, is not reported.
+exit code does not change. A joiner or filler that does its job, as described
+above, is not reported.
+
+The same send checks three more kinds of place:
+
+- **Auth inputs.** The username and the password of basic auth, and the name and
+  the value of an API key placed in the query, where the encoding would otherwise
+  hide the character: `hidden character U+200B in the password of basic auth, from
+  variable "pw"`. The place is named by its field and never by what the field
+  holds. A bearer token and an API key placed in a header are reported as their
+  header.
+- **Form fields.** Each name and value of a form-urlencoded body, and each name,
+  text value and file path of a multipart body: `hidden character U+200B in the
+  value of form field "note"`, `in the name of form field "note"` or `in the file
+  path of form field "upload"`. A field is named as the request file spells it,
+  cut at 64 characters, and a field whose name holds a secret is not named.
+- **Bodies.** A JSON, text, XML or SPARQL body and a GraphQL query with its
+  variables are checked for the nine direction-changing characters only (U+202A
+  to U+202E and U+2066 to U+2069), also inside string literals: `hidden character
+  U+202E in the body`. Those make text read differently from what is sent. A
+  zero-width character, a direction mark or a byte order mark is ordinary in body
+  text, so a body is not warned about for one.
+
+Not checked: the bytes of a file, whether it is a file body or a file part of a
+multipart body, and the path of a file body; the fields of digest, NTLM, WSSE,
+AWS, Hawk, EdgeGrid, OAuth 1.0 and JWT auth and of an OAuth 2.0 token request;
+requests a script sends itself; and the messages of WebSocket, Socket.IO, gRPC
+and MCP items. The places are listed in this order, under the one limit of 8:
+the URL, auth inputs, the body, headers, form fields.
 
 A request that was never sent is checked too. When the host is refused or the
 connect fails, the failed row keeps its warnings. When an OAuth 2.0 token cannot

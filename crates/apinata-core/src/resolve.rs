@@ -35,7 +35,7 @@ use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
 use crate::item_path::ItemPath;
 use crate::js;
 use crate::jwt_auth;
-use crate::multipart::Part;
+use crate::multipart::{Part, PartValue};
 use crate::network::{
     CertPath, CertificateFiles, CertificateKind, CollectionProxy, NetworkBasis, PacWarning,
     RequestNetwork, RequestProxy, ResolvedCertificate, ResolvedProxy, domain_matches,
@@ -191,7 +191,7 @@ pub enum Warning {
     GrpcMessageHooksNotRun,
     /// An MCP request in a run has its own before-request script, which runs do not run.
     McpPreRequestNotRun,
-    /// The resolved URL or a header holds a hidden or direction-changing character. The
+    /// A place of the resolved request holds a hidden or direction-changing character. The
     /// request is not changed by it. Boxed so every other warning stays small.
     HiddenCharacter(Box<HiddenFinding>),
     /// This many more places hold such a character than the warnings before it list.
@@ -1066,9 +1066,10 @@ fn resolve_with(
             });
             set_header(&mut headers, name, expanded);
         }
-        if let Some(auth) = &auth {
-            apply_auth(auth, &scope, &mut headers, &mut url, untouched)?;
-        }
+        let auth_inputs = match &auth {
+            Some(auth) => apply_auth(auth, &scope, &mut headers, &mut url, untouched)?,
+            None => Vec::new(),
+        };
         let mut auth_warnings = Vec::new();
         let mut profile_secrets = Vec::new();
         let send_auth = match &auth {
@@ -1097,7 +1098,7 @@ fn resolve_with(
         };
         let mut files = Vec::new();
         let graphql = matches!(body, BodySpec::Graphql { .. } | BodySpec::GraphqlData(_));
-        let (body, content_type) = render_body(body, &scope, ctx.root(), &mut files)?;
+        let (body, content_type, written_body) = render_body(body, &scope, ctx.root(), &mut files)?;
         match content_type {
             ContentType::None => {}
             // The default content type yields to any header of that name the user enabled.
@@ -1193,7 +1194,18 @@ fn resolve_with(
             written_url,
             HiddenClass::All,
         );
+        // Single places go before the lists, so a long list cannot crowd them out.
+        for input in &auth_inputs {
+            hidden.check(
+                || HiddenPlace::Auth(input.field),
+                &input.resolved,
+                &[input.written.as_str()],
+                HiddenClass::All,
+            );
+        }
+        check_hidden_body_text(&mut hidden, &body, &written_body);
         check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
+        check_hidden_fields(&mut hidden, &body, &written_body);
         warnings.extend(hidden.finish(&sensitive_values));
         Ok(ResolvedRequest {
             method,
@@ -1332,6 +1344,70 @@ fn check_hidden_headers(
             written_value.as_slice(),
             HiddenClass::All,
         );
+    }
+}
+
+/// Reports a text body to `scan`, for direction controls only: joiners, marks and fillers
+/// are ordinary in free text.
+fn check_hidden_body_text(scan: &mut HiddenScan, body: &Body, written: &WrittenBody) {
+    let (Body::Text(text), WrittenBody::Text(written)) = (body, written) else {
+        return;
+    };
+    let written = [written[0].as_str(), written[1].as_str()];
+    scan.check(|| HiddenPlace::Body, text, &written, HiddenClass::Direction);
+}
+
+/// Reports each form or multipart field to `scan`, in field order: its name, then its text
+/// value or file path. A field is named as the file spells it; a file's bytes are never read.
+fn check_hidden_fields(scan: &mut HiddenScan, body: &Body, written: &WrittenBody) {
+    match (body, written) {
+        (Body::FormUrlEncoded(fields), WrittenBody::Form(written)) => {
+            for ((name, value), (spelled, written_value)) in fields.iter().zip(written) {
+                let label = || Some(spelled.clone());
+                scan.check(
+                    || HiddenPlace::FieldName(label()),
+                    name,
+                    &[spelled.as_str()],
+                    HiddenClass::All,
+                );
+                scan.check(
+                    || HiddenPlace::FieldValue(label()),
+                    value,
+                    &[written_value.as_str()],
+                    HiddenClass::All,
+                );
+            }
+        }
+        (Body::Multipart(parts), WrittenBody::Multipart(written)) => {
+            for (part, written) in parts.iter().zip(written) {
+                let name = part.name();
+                let label = || Some(name.to_owned());
+                // A multipart name is sent as written, so no variable can account for it.
+                scan.check(
+                    || HiddenPlace::FieldName(label()),
+                    name,
+                    &[],
+                    HiddenClass::All,
+                );
+                let written_value = [written.value.as_str()];
+                match (&written.path, part.value()) {
+                    (Some(path), _) => scan.check(
+                        || HiddenPlace::FieldFile(label()),
+                        path,
+                        &written_value,
+                        HiddenClass::All,
+                    ),
+                    (None, PartValue::Text(value)) => scan.check(
+                        || HiddenPlace::FieldValue(label()),
+                        value,
+                        &written_value,
+                        HiddenClass::All,
+                    ),
+                    (None, _) => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2340,21 +2416,41 @@ fn place_asap_token(
     Ok(Some((secrets, signed.token)))
 }
 
+/// An auth input that is sent encoded, kept as resolved and as written so it can be checked
+/// for hidden characters. `field` names it in a warning; its text never appears in one.
+struct AuthInput {
+    field: &'static str,
+    resolved: String,
+    written: String,
+}
+
 /// Applies basic, bearer or apikey auth with its fields interpolated; bearer and header apikey
-/// only when `with_headers`, since otherwise the headers already carry them.
+/// only when `with_headers`, since otherwise the headers already carry them. Returns the
+/// inputs no header shows as typed: basic auth's two and a query apikey's two.
 fn apply_auth(
     auth: &Mapping,
     scope: &Scope,
     headers: &mut Vec<(String, String)>,
     url: &mut Url,
     with_headers: bool,
-) -> Result<(), ResolveError> {
+) -> Result<Vec<AuthInput>, ResolveError> {
     let field = |key: &str| scope.expand(&text(auth.get(key)));
+    let input = |field: &'static str, key: &str| -> Result<AuthInput, ResolveError> {
+        let written = text(auth.get(key));
+        Ok(AuthInput {
+            field,
+            resolved: scope.expand(&written)?,
+            written,
+        })
+    };
     match auth.get("type").and_then(js::yaml_to_string).as_deref() {
         Some("basic") => {
-            let credentials = format!("{}:{}", field("username")?, field("password")?);
+            let username = input("username of basic auth", "username")?;
+            let password = input("password of basic auth", "password")?;
+            let credentials = format!("{}:{}", username.resolved, password.resolved);
             let value = format!("Basic {}", STANDARD.encode(credentials));
             set_header(headers, "Authorization".to_owned(), value);
+            return Ok(vec![username, password]);
         }
         Some("bearer") if with_headers => {
             let value = format!("Bearer {}", field("token")?);
@@ -2364,7 +2460,7 @@ fn apply_auth(
             // Bruno tests the raw key, and axios drops a header whose raw value was empty; a key
             // that interpolates to empty names nothing either.
             if text(auth.get("key")).is_empty() {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let placement = auth.get("placement").and_then(js::yaml_to_string);
             match placement.as_deref() {
@@ -2375,9 +2471,11 @@ fn apply_auth(
                     }
                 }
                 Some("query") => {
-                    let key = field("key")?;
-                    if !key.is_empty() {
-                        set_query_param(url, &key, &field("value")?);
+                    let key = input("API key name", "key")?;
+                    if !key.resolved.is_empty() {
+                        let value = input("API key value", "value")?;
+                        set_query_param(url, &key.resolved, &value.resolved);
+                        return Ok(vec![key, value]);
                     }
                 }
                 _ => {}
@@ -2385,7 +2483,7 @@ fn apply_auth(
         }
         _ => {}
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// The per-hop auth of a digest, awsv4, oauth1, wsse, ntlm, akamai-edgegrid or hawk `auth`, its fields
@@ -2642,6 +2740,26 @@ enum BodySpec {
     GraphqlData(serde_json::Value),
 }
 
+/// What a body was rendered from, kept for the hidden-character check.
+enum WrittenBody {
+    /// Nothing is checked: no body, or a file whose bytes are not read at resolve.
+    None,
+    /// The templates a text body was expanded from; a GraphQL body has two.
+    Text([String; 2]),
+    /// The name and value each form field was expanded from, one pair per field sent.
+    Form(Vec<(String, String)>),
+    /// One entry per multipart part sent.
+    Multipart(Vec<WrittenPart>),
+}
+
+/// What one multipart part was rendered from.
+struct WrittenPart {
+    /// The text value or the file path as written.
+    value: String,
+    /// A file part's path as interpolated, before it is trimmed and joined to the root.
+    path: Option<String>,
+}
+
 /// The `Content-Type` a body asks for.
 enum ContentType {
     None,
@@ -2701,19 +2819,29 @@ fn graphql_spec(body: Option<&Value>) -> BodySpec {
 fn render_graphql(
     data: serde_json::Value,
     scope: &Scope,
-) -> Result<(Body, ContentType), ResolveError> {
+) -> Result<(Body, ContentType, WrittenBody), ResolveError> {
     let content_type = ContentType::Default("application/json");
+    let mut written = [String::new(), String::new()];
     let mut object = match data {
         serde_json::Value::Object(object) => object,
         // Expanded, unlike the reference, so a literal `{{x}}` is never sent.
         serde_json::Value::String(text) => {
-            return Ok((Body::Text(scope.expand(&text)?), content_type));
+            let body = Body::Text(scope.expand(&text)?);
+            written[0] = text;
+            return Ok((body, content_type, WrittenBody::Text(written)));
         }
-        serde_json::Value::Null => return Ok((Body::Text(String::new()), content_type)),
-        other => return Ok((Body::Text(js::stringify(&other)), content_type)),
+        serde_json::Value::Null => {
+            return Ok((Body::Text(String::new()), content_type, WrittenBody::None));
+        }
+        other => {
+            let body = Body::Text(js::stringify(&other));
+            return Ok((body, content_type, WrittenBody::Text(written)));
+        }
     };
+    // Each text is swapped for what it expands to, and the text as written is kept.
     if let Some(serde_json::Value::String(query)) = object.get_mut("query") {
-        *query = scope.expand(query)?;
+        let expanded = scope.expand(query)?;
+        written[0] = std::mem::replace(query, expanded);
     }
     if let Some(serde_json::Value::String(variables)) = object.get("variables") {
         let parsed = serde_json::from_str(&scope.expand(variables)?).map_err(|e| {
@@ -2721,10 +2849,13 @@ fn render_graphql(
                 message: e.to_string(),
             }
         })?;
-        object.insert("variables".to_owned(), parsed);
+        if let Some(serde_json::Value::String(was)) = object.insert("variables".to_owned(), parsed)
+        {
+            written[1] = was;
+        }
     }
     let body = js::stringify(&serde_json::Value::Object(object));
-    Ok((Body::Text(body), content_type))
+    Ok((Body::Text(body), content_type, WrittenBody::Text(written)))
 }
 
 /// The first file entry marked `selected: true`, as its raw path and content type.
@@ -2742,14 +2873,16 @@ fn selected_file(data: Option<&Value>) -> Option<(String, String)> {
 ///
 /// JSON is decommented first, as bruno-cli does, so variable values are never decommented.
 /// Relative multipart and file-mode paths are joined to `root`, and each is recorded in `files`.
+/// What the body was rendered from comes back too, for the hidden-character check.
 fn render_body(
     spec: BodySpec,
     scope: &Scope,
     root: &Path,
     files: &mut Vec<FileRef>,
-) -> Result<(Body, ContentType), ResolveError> {
+) -> Result<(Body, ContentType, WrittenBody), ResolveError> {
+    let unchecked = |body, content_type| Ok((body, content_type, WrittenBody::None));
     match spec {
-        BodySpec::None => Ok((Body::None, ContentType::None)),
+        BodySpec::None => unchecked(Body::None, ContentType::None),
         BodySpec::Text {
             data,
             json,
@@ -2757,29 +2890,39 @@ fn render_body(
         } => {
             let data = if json { decomment(&data) } else { data };
             let body = Body::Text(scope.expand(&data)?);
-            Ok((body, ContentType::Default(content_type)))
+            let written = WrittenBody::Text([data, String::new()]);
+            Ok((body, ContentType::Default(content_type), written))
         }
         BodySpec::Form(rows) => {
             let mut fields = Vec::new();
+            let mut written = Vec::new();
             if let Value::Sequence(rows) = &rows {
                 for row in rows {
                     if js::is_disabled(row) {
                         continue;
                     }
-                    let name = scope.expand(&text(row.get("name")))?;
-                    fields.push((name, scope.expand(&text(row.get("value")))?));
+                    let spelled = text(row.get("name"));
+                    let name = scope.expand(&spelled)?;
+                    let written_value = text(row.get("value"));
+                    fields.push((name, scope.expand(&written_value)?));
+                    written.push((spelled, written_value));
                 }
             }
             let content_type = "application/x-www-form-urlencoded";
             Ok((
                 Body::FormUrlEncoded(fields),
                 ContentType::Default(content_type),
+                WrittenBody::Form(written),
             ))
         }
         BodySpec::Multipart(rows) => {
-            let parts = multipart_parts(&rows, scope, root, files)?;
+            let (parts, written) = multipart_parts(&rows, scope, root, files)?;
             let content_type = ContentType::Default("multipart/form-data");
-            Ok((Body::Multipart(parts), content_type))
+            Ok((
+                Body::Multipart(parts),
+                content_type,
+                WrittenBody::Multipart(written),
+            ))
         }
         // Query and variables expand separately; the variables parse only after expansion.
         BodySpec::Graphql { query, variables } => {
@@ -2787,7 +2930,9 @@ fn render_body(
             render_graphql(data, scope)
         }
         BodySpec::GraphqlData(data) => render_graphql(data, scope),
-        BodySpec::File(None) => Ok((Body::None, ContentType::Default("application/octet-stream"))),
+        BodySpec::File(None) => {
+            unchecked(Body::None, ContentType::Default("application/octet-stream"))
+        }
         // bruno-cli reads the path before interpolation, so only the type is interpolated.
         BodySpec::File(Some((path, content_type))) => {
             let content_type = scope.expand(&content_type)?;
@@ -2804,7 +2949,7 @@ fn render_body(
                     content_type: content_type.clone(),
                 }
             };
-            Ok((body, ContentType::Forced(content_type)))
+            unchecked(body, ContentType::Forced(content_type))
         }
     }
 }
@@ -2812,16 +2957,18 @@ fn render_body(
 /// The parts of a `multipart-form` body. Names and part content types are kept as written;
 /// text values are JavaScript `String(v)`, so a list is one comma-joined part, and each item
 /// of a file value is its own part. Values and paths are interpolated; other types are dropped.
+/// What each part was rendered from comes back beside it.
 fn multipart_parts(
     rows: &Value,
     scope: &Scope,
     root: &Path,
     files: &mut Vec<FileRef>,
-) -> Result<Vec<Part>, ResolveError> {
+) -> Result<(Vec<Part>, Vec<WrittenPart>), ResolveError> {
     let Value::Sequence(rows) = rows else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let mut parts = Vec::new();
+    let mut rendered_from = Vec::new();
     for row in rows {
         if js::is_disabled(row) {
             continue;
@@ -2840,6 +2987,7 @@ fn multipart_parts(
             "text" => {
                 let value = js::yaml_js_string(value).unwrap_or_default();
                 parts.push(typed(Part::text(&name, scope.expand(&value)?)));
+                rendered_from.push(WrittenPart { value, path: None });
             }
             "file" => {
                 // Bruno reads `value || []`: a falsy value means no files, and a truthy scalar,
@@ -2853,22 +3001,26 @@ fn multipart_parts(
                 };
                 for item in items.iter().filter(|item| !item.is_null()) {
                     let written = js::yaml_js_string(item).unwrap_or_default();
-                    let path = scope.expand(&written)?;
-                    let given = PathBuf::from(js::js_trim(&path));
+                    let expanded = scope.expand(&written)?;
+                    let given = PathBuf::from(js::js_trim(&expanded));
                     let path = root.join(&given);
                     files.push(FileRef {
                         path: path.clone(),
                         given,
                         written: PathBuf::from(&written),
                     });
-                    let part = Part::file(&name, path).with_written(written);
+                    let part = Part::file(&name, path).with_written(written.as_str());
                     parts.push(typed(part));
+                    rendered_from.push(WrittenPart {
+                        value: written,
+                        path: Some(expanded),
+                    });
                 }
             }
             _ => {}
         }
     }
-    Ok(parts)
+    Ok((parts, rendered_from))
 }
 
 /// Whether `params` holds an entry of type `path`, enabled or not.
