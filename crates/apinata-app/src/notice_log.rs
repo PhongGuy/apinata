@@ -56,6 +56,7 @@ pub struct NoticeAction {
     label: SharedString,
     key_tip: Option<fn(&App) -> KeyTip>,
     owner: Option<(PathBuf, u64)>,
+    closed: bool,
     once: bool,
     work: Work,
 }
@@ -72,6 +73,7 @@ impl NoticeAction {
             label: label.into(),
             key_tip: None,
             owner: None,
+            closed: false,
             once: true,
             work: Work {
                 applies: Rc::new(|_| true),
@@ -101,7 +103,8 @@ impl NoticeAction {
         generation: Option<u64>,
     ) -> Self {
         let Some(generation) = generation else {
-            return self.applies_while(|_| false);
+            self.closed = true;
+            return self;
         };
         // As the workspace stores it, so the close it reports finds this action.
         let root = crate::workspace::absolute(root);
@@ -155,10 +158,14 @@ impl SharedAction {
             closed: Cell::new(false),
             dismiss: RefCell::default(),
         };
-        Self {
+        let shared = Self {
             face: Rc::new(face),
             slot: Rc::new(RefCell::new(Some(action.work))),
+        };
+        if action.closed {
+            shared.face.close(&shared.slot);
         }
+        shared
     }
 
     pub(crate) fn id(&self) -> &'static str {

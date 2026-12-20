@@ -475,8 +475,23 @@ fn a_notice_that_lands_after_its_collection_closed_holds_nothing(cx: &mut TestAp
     assert_eq!(runs.get(), 0);
 }
 
+#[gpui_kit::test]
+fn an_action_of_a_collection_already_closed_holds_nothing(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    close(cx, &s);
+    let (action, runs, payload) = counted();
+    let action = owned(cx, &s, action);
+    push(cx, &s, ui::info_toast("Discarded").action(action));
+    assert_eq!(state(cx, "test-undo"), Gone);
+    assert!(payload.upgrade().is_none());
+    click(cx, s.win, "test-undo");
+    assert_eq!(runs.get(), 0);
+}
+
+type KeptRearm = Rc<RefCell<Option<Rearm>>>;
+
 // An action that keeps its way back in `rearm` until the test uses it.
-fn failing() -> (NoticeAction, Rc<RefCell<Option<Rearm>>>, Rc<Cell<u32>>) {
+fn failing() -> (NoticeAction, KeptRearm, Rc<Cell<u32>>) {
     let (rearm, runs) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(0)));
     let (slot, count) = (Rc::clone(&rearm), Rc::clone(&runs));
     let action = NoticeAction::new("test-undo", "Undo", move |_, _, rearm| {

@@ -144,14 +144,12 @@ fn undo_toast(
     undo: NoticeAction,
     hover: Rc<Hover>,
 ) -> crate::ui::Notice {
+    let over = Rc::clone(&hover);
     // Setting an action turns the kit's timer off, which `show` replaces.
     crate::ui::info_toast(message)
         .id1::<UndoToast>(key)
         // The toast's text and the Undo button each carry a watch layer: the kit's button
         // spends its own hover listener on its tooltip.
-        .content({
-            let hover = Rc::clone(&hover);
-            move |_, _| hover.watch("undo-toast-hover")
-        })
-        .action_under(undo, move |_, _| hover.watch("undo-button-hover"))
+        .content(move |_, _| hover.watch("undo-toast-hover"))
+        .action_under(undo, move |_, _| over.watch("undo-button-hover"))
 }

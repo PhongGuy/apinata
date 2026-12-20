@@ -191,3 +191,49 @@ fn every_notice_is_recorded_where_it_is_shown() {
         "a notice hands out the kit's toast"
     );
 }
+
+// The text of every call of `name` in `source`, up to its closing bracket.
+fn calls<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
+    let call = |at: usize| {
+        let rest = &source[at..];
+        let mut depth = 0;
+        let end = rest.find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            c == ')' && depth == 0
+        });
+        &rest[..end.expect("a closed call")]
+    };
+    source.match_indices(name).map(|(at, _)| call(at)).collect()
+}
+
+// What a toast draws besides its text and its actions is a marker or a layer that watches the
+// pointer: a button there would work in the toast and be missing from the log.
+#[test]
+fn a_notices_extra_content_holds_no_button() {
+    fn walk(dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                // Two ignored arguments tell a notice's content from a popover's or a dialog's.
+                for name in [".content(move |_, _|", ".content(|_, _|", ".action_under("] {
+                    out.extend(calls(&text, name).into_iter().map(str::to_owned));
+                }
+            }
+        }
+    }
+    let mut drawn = Vec::new();
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut drawn,
+    );
+    assert_eq!(drawn.len(), 7, "a new one needs a look: {drawn:#?}");
+    for call in drawn {
+        assert!(
+            !call.contains("Button") && !call.contains("on_click"),
+            "give the notice a NoticeAction: {call}"
+        );
+    }
+}

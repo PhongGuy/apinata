@@ -2075,7 +2075,7 @@ pub enum ToastKind {
 }
 
 // What draws under a toast's text: an empty marker a test finds, or a layer that watches the
-// pointer. It never sees the kit's notification, so it cannot hold an action the log misses.
+// pointer. A button belongs in a `NoticeAction`, or the log would miss it.
 type NoticeExtra = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 // Buttons under a toast's text: the room above them, whether they are small, and what they run.
