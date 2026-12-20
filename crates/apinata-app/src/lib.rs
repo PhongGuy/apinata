@@ -153,6 +153,7 @@ pub mod network_secrets;
 pub mod network_section;
 pub mod new_collection_dialog;
 pub mod notice_log;
+pub mod notices_dialog;
 pub mod oauth1_editor;
 pub mod oauth2_editor;
 pub mod oauth2_signin;

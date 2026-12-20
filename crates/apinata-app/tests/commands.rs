@@ -149,6 +149,7 @@ const IDS: &[&str] = &[
     "view.focus_previous_control",
     "view.preferences",
     "view.history",
+    "view.notices",
     "view.search_collection",
     "view.check_for_updates",
     "view.open_logs_folder",

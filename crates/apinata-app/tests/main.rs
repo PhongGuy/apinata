@@ -518,6 +518,7 @@ mod new_collection_dialog;
 mod no_direct_notices;
 mod no_eprintln;
 mod notice_log;
+mod notices_dialog;
 mod oauth1_editor;
 mod oauth2_editor;
 mod oauth2_form;
