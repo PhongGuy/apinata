@@ -1115,6 +1115,42 @@ mod tests {
         assert!(line.contains("whose name holds a secret"), "{line}");
     }
 
+    // A name that reaches a sink cut, or passes from one host's sink to the next, is judged
+    // by the same rule; the sink keeps no more of a name than it judges.
+    #[test]
+    fn a_cut_name_is_left_out_through_absorb_and_adopt_when_there_is_a_value() {
+        let secrets = ["other-value".to_owned()];
+        let long = "p".repeat(300);
+        let url = HiddenFinding {
+            place: HiddenPlace::Url,
+            code_point: '\u{200b}',
+            more: 0,
+            variable: None,
+        };
+        let mut ran_long = HiddenSink::default();
+        ran_long.absorb(&long, &[Warning::HiddenCharacter(Box::new(url))]);
+        let named = format!(
+            "of request \"{}\u{2026}\" that a script ran",
+            "p".repeat(63)
+        );
+        assert!(shown(&reported(&ran_long, &[]))[0].ends_with(&named));
+        let line = shown(&reported(&ran_long, &secrets)).remove(0);
+        assert!(
+            line.ends_with("the URL of a request a script ran"),
+            "{line}"
+        );
+
+        let mut earlier = HiddenSink::default();
+        earlier.note_sent(sent_header(&long), &LabelMask::new(&[]));
+        let kept = format!("{:?}", earlier.listed);
+        assert!(kept.contains(&"p".repeat(MAX_KEPT_CHARS + 1)), "{kept}");
+        assert!(!kept.contains(&"p".repeat(MAX_KEPT_CHARS + 2)), "{kept}");
+        let mut later = HiddenSink::default();
+        later.adopt(&earlier, &LabelMask::new(&secrets));
+        let line = shown(&reported(&later, &[])).remove(0);
+        assert!(line.contains("whose name holds a secret"), "{line}");
+    }
+
     #[test]
     fn a_short_hidden_value_that_is_not_ascii_still_counts() {
         let hides = ["\u{e9}1".to_owned(), "v1".to_owned()];
