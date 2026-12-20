@@ -10,7 +10,7 @@ use crate::hidden_char::{display_safe, is_direction_control, standalone_hidden};
 use crate::interpolate::{Vars, literal_text, lookup, placeholders};
 use crate::js;
 use crate::resolve::Warning;
-use crate::secret_names::MIN_CHARS;
+use crate::secret_names::wide_searched;
 use crate::session_log::Redactor;
 
 /// Where in a resolved request a hidden character sits. A header or a form field is named as
@@ -62,27 +62,35 @@ impl HiddenPlace {
     }
 
     /// Drops every label and path that `mask` finds a secret in, so the place is named
-    /// without it.
+    /// without it. A label as long as a finding keeps one may have been cut.
+    #[cfg(test)]
     pub(crate) fn mask(&mut self, mask: &LabelMask) {
+        self.mask_kept(mask, MAX_LABEL_CHARS);
+    }
+
+    /// As [`Self::mask`], for labels that are whole up to `whole` characters.
+    fn mask_kept(&mut self, mask: &LabelMask, whole: usize) {
         let (label, inner) = self.parts_mut();
         if let Some(label) = label
-            && label.as_deref().is_some_and(|label| mask.leaks(label))
+            && label
+                .as_deref()
+                .is_some_and(|label| mask.leaks(label, whole))
         {
             *label = None;
         }
         if let Some(inner) = inner {
-            inner.mask(mask);
+            inner.mask_kept(mask, whole);
         }
     }
 
-    /// Cuts every label and path to what a warning can show of it.
-    fn clip(&mut self) {
+    /// Cuts every label and path to `chars` characters and one more.
+    fn clip(&mut self, chars: usize) {
         let (label, inner) = self.parts_mut();
         if let Some(Some(label)) = label {
-            clip(label);
+            clip(label, chars);
         }
         if let Some(inner) = inner {
-            inner.clip();
+            inner.clip(chars);
         }
     }
 }
@@ -133,18 +141,19 @@ impl fmt::Display for HiddenPlace {
 /// The most characters of a label a warning shows; a longer one ends in an ellipsis.
 const MAX_LABEL_CHARS: usize = 64;
 
-/// Cuts `label` to one character more than a warning shows, which still tells the warning
-/// that there was more. A finding is kept at this length, never at the length a script chose.
-fn clip(label: &mut String) {
-    if let Some((end, _)) = label.char_indices().nth(MAX_LABEL_CHARS + 1) {
+/// The most characters of a name a sink keeps to judge it by once the row's values are known.
+const MAX_KEPT_CHARS: usize = 256;
+
+/// Cuts `label` to one character more than `chars`, which still tells that there was more.
+fn clip(label: &mut String, chars: usize) {
+    if let Some((end, _)) = label.char_indices().nth(chars + 1) {
         label.truncate(end);
         label.shrink_to_fit();
     }
 }
 
 /// A name as a warning quotes it, on one line: hidden characters made visible, a control
-/// drawn as U+FFFD and a quote or backslash escaped, so it can neither end its quotes nor
-/// start a line that reads as another warning. A long name is cut between characters,
+/// drawn as U+FFFD and a quote or backslash escaped. A long name is cut between characters,
 /// never inside an escape, and ends in an ellipsis.
 struct Shown<'a>(&'a str);
 
@@ -195,51 +204,21 @@ impl<'a> LabelMask<'a> {
         }
     }
 
-    /// Whether `label` holds one of the values, or was cut off inside one.
-    fn leaks(&self, label: &str) -> bool {
+    /// Whether `label` holds one of the values. A label longer than `whole` characters was
+    /// cut, so what it held cannot be told: it leaks whenever there is a value to hold.
+    fn leaks(&self, label: &str, whole: usize) -> bool {
         if label.is_empty() || self.values.iter().all(String::is_empty) {
             return false;
         }
         let redactor = self.redactor.get_or_init(|| Redactor::new(self.values));
-        if redactor.holds(label.as_bytes()) {
-            return true;
-        }
-        // A cut label may end inside a value. Any start of one at its end, however short,
-        // unnames it, since what followed the cut is no longer known.
-        if label.chars().count() <= MAX_LABEL_CHARS {
-            return false;
-        }
-        let tail = Redactor::fold(label);
-        let bare: String = tail.chars().filter(|c| !is_filler(*c)).collect();
-        let cut_in = |spelled: &str| {
-            let ends = spelled.char_indices().skip(1).map(|(end, _)| end);
-            ends.chain([spelled.len()])
-                .any(|end| tail.ends_with(&spelled[..end]) || bare.ends_with(&spelled[..end]))
-        };
-        let forms = redactor.needles().iter();
-        let hex = self.values.iter().flat_map(|value| {
-            let spell = |unit: fn(u8) -> String| value.bytes().map(unit).collect::<String>();
-            [
-                spell(|b| format!("{b:02X}")),
-                spell(|b| format!("%{b:02X}")),
-            ]
-        });
-        forms
-            .map(|form| Redactor::fold(form.needle()))
-            .chain(hex)
-            .any(|spelled| cut_in(&spelled))
+        redactor.holds(label.as_bytes()) || label.chars().count() > whole
     }
 }
 
-/// Whether `c` is one a script can put between the characters of a value to hide it.
-fn is_filler(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-}
-
 /// The values a row's scripts read, then those of `hides`, what the row hides besides, that
-/// are long enough to stand for a secret inside a name; a shorter one is in too many names.
+/// can stand for a secret inside a name; a short ASCII one is in too many names.
 pub(crate) fn label_secrets(read: &[String], hides: &[String]) -> Vec<String> {
-    let long = hides.iter().filter(|v| v.chars().count() >= MIN_CHARS);
+    let long = hides.iter().filter(|v| wide_searched(v));
     read.iter().chain(long).cloned().collect()
 }
 
@@ -264,21 +243,22 @@ impl HiddenFinding {
     /// Drops the place's labels and the variable name where `mask` finds a secret, which a
     /// script can put there by naming a header or a variable after a value it read.
     pub(crate) fn mask(&mut self, mask: &LabelMask) {
-        self.place.mask(mask);
-        if self
-            .variable
-            .as_deref()
-            .is_some_and(|name| mask.leaks(name))
-        {
+        self.mask_kept(mask, MAX_LABEL_CHARS);
+    }
+
+    /// As [`Self::mask`], for names that are whole up to `whole` characters.
+    fn mask_kept(&mut self, mask: &LabelMask, whole: usize) {
+        self.place.mask_kept(mask, whole);
+        if (self.variable.as_deref()).is_some_and(|name| mask.leaks(name, whole)) {
             self.variable = None;
         }
     }
 
-    /// Cuts the names the finding holds to what a warning can show of them.
-    fn clip(&mut self) {
-        self.place.clip();
+    /// Cuts the names the finding holds to `chars` characters and one more.
+    fn clip(&mut self, chars: usize) {
+        self.place.clip(chars);
         if let Some(name) = &mut self.variable {
-            clip(name);
+            clip(name, chars);
         }
     }
 }
@@ -352,8 +332,8 @@ impl<'a> HiddenScan<'a> {
         let mut listed = Vec::new();
         let mut omitted = 0;
         for mut finding in self.found {
-            finding.mask(&mask);
-            finding.clip();
+            finding.mask_kept(&mask, usize::MAX);
+            finding.clip(MAX_LABEL_CHARS);
             if seen.contains(&finding) {
                 continue;
             }
@@ -406,9 +386,9 @@ impl<'a> SentHit<'a> {
         })
     }
 
-    /// The finding a row lists for the hit: masked by `mask` on the whole name, then cut.
-    /// Such text is built at run time, so no variable is named.
-    fn finding(&self, mask: &LabelMask) -> HiddenFinding {
+    /// What a sink keeps of the hit: masked by `mask` on the whole name, which is then cut
+    /// to what the sink judges again. Such text is built at run time, so no variable is named.
+    fn kept(&self, mask: &LabelMask) -> Kept {
         let place = match self.part {
             SentPart::Url => HiddenPlace::Url,
             SentPart::Body => HiddenPlace::Body,
@@ -421,9 +401,12 @@ impl<'a> SentHit<'a> {
             more: self.more,
             variable: None,
         };
-        finding.mask(mask);
-        finding.clip();
-        finding
+        finding.mask_kept(mask, usize::MAX);
+        finding.clip(MAX_KEPT_CHARS);
+        Kept {
+            finding,
+            whole: MAX_KEPT_CHARS,
+        }
     }
 }
 
@@ -431,12 +414,30 @@ impl<'a> SentHit<'a> {
 /// only raises the count of the closing warning.
 pub(crate) const MAX_SINK_KEYS: usize = 4096;
 
+/// A finding a sink lists, with the length up to which its names are whole. A name of a
+/// script's own send is kept longer than a warning shows, to be judged when the row ends.
+#[derive(Debug, Clone, PartialEq)]
+struct Kept {
+    finding: HiddenFinding,
+    whole: usize,
+}
+
+impl Kept {
+    /// The finding as a row shows it: masked by `mask`, then cut to a warning's length.
+    fn shown(&self, mask: &LabelMask) -> HiddenFinding {
+        let mut finding = self.finding.clone();
+        finding.mask_kept(mask, self.whole);
+        finding.clip(MAX_LABEL_CHARS);
+        finding
+    }
+}
+
 /// What the scripts of one row found in the requests they sent and ran: the first
 /// [`MAX_HIDDEN_PLACES`] findings, a count of the others, and a bounded set of hashes that
 /// keeps a repeat from counting. Its size does not grow with what a script does.
 #[derive(Default)]
 pub(crate) struct HiddenSink {
-    listed: Vec<HiddenFinding>,
+    listed: Vec<Kept>,
     seen: HashSet<u64>,
     omitted: usize,
 }
@@ -444,7 +445,7 @@ pub(crate) struct HiddenSink {
 impl HiddenSink {
     /// Takes the place `key` stands for as `places` places, unless it is known already. The
     /// finding is only built while the list has room for it.
-    fn note(&mut self, key: u64, places: usize, build: impl FnOnce() -> Option<HiddenFinding>) {
+    fn note(&mut self, key: u64, places: usize, build: impl FnOnce() -> Option<Kept>) {
         if self.seen.contains(&key) {
             return;
         }
@@ -456,8 +457,8 @@ impl HiddenSink {
             .flatten();
         match listed {
             // Two names can mask to one finding, which takes one place of the list.
-            Some(finding) if self.listed.contains(&finding) => {}
-            Some(finding) => self.listed.push(finding),
+            Some(kept) if self.listed.contains(&kept) => {}
+            Some(kept) => self.listed.push(kept),
             None => self.omitted = self.omitted.saturating_add(places),
         }
     }
@@ -465,13 +466,12 @@ impl HiddenSink {
     /// Takes a hit in a request a script sent.
     pub(crate) fn note_sent(&mut self, hit: SentHit<'_>, mask: &LabelMask) {
         let key = hash_of(&("sent", hit.part, hit.code_point, hit.more));
-        self.note(key, 1, || Some(hit.finding(mask)));
+        self.note(key, 1, || Some(hit.kept(mask)));
     }
 
     /// Takes the hidden-character warnings of the row of the request at `path`, which a
-    /// script ran. A finding the row took from a request run deeper keeps that request's
-    /// name, so only the innermost one is named. What the row counted without listing is
-    /// counted once for each count `path` gives.
+    /// script ran. A finding from a request run deeper keeps that request's name. What the
+    /// row counted without listing is counted once for each count `path` gives.
     pub(crate) fn absorb(&mut self, path: &str, warnings: &[Warning]) {
         for warning in warnings {
             match warning {
@@ -489,8 +489,11 @@ impl HiddenSink {
                                 inner: Box::new(finding.place),
                             };
                         }
-                        finding.clip();
-                        Some(finding)
+                        finding.clip(MAX_LABEL_CHARS);
+                        Some(Kept {
+                            finding,
+                            whole: MAX_LABEL_CHARS,
+                        })
                     });
                 }
                 Warning::HiddenCharactersOmitted(count) => {
@@ -505,11 +508,11 @@ impl HiddenSink {
     /// are masked by `mask`, made of what the earlier host's scripts read, which the later
     /// host never learns.
     pub(crate) fn adopt(&mut self, earlier: &HiddenSink, mask: &LabelMask) {
-        for finding in &earlier.listed {
-            let mut finding = finding.clone();
-            finding.mask(mask);
+        for kept in &earlier.listed {
+            let mut kept = kept.clone();
+            kept.finding.mask_kept(mask, kept.whole);
             match self.listed.len() < MAX_HIDDEN_PLACES {
-                true => self.listed.push(finding),
+                true => self.listed.push(kept),
                 false => self.omitted = self.omitted.saturating_add(1),
             }
         }
@@ -529,9 +532,8 @@ impl HiddenSink {
             })
             .collect();
         let mut omitted = self.omitted;
-        for finding in &self.listed {
-            let mut finding = finding.clone();
-            finding.mask(mask);
+        for kept in &self.listed {
+            let finding = kept.shown(mask);
             if seen.contains(&finding) {
                 continue;
             }
@@ -659,8 +661,8 @@ fn variable_behind(c: char, written: &str, vars: &Vars) -> Option<String> {
 mod tests {
     use super::{
         HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, HiddenSink, LabelMask,
-        MAX_HIDDEN_PLACES, MAX_LABEL_CHARS, MAX_SINK_KEYS, SentHit, SentPart, label_secrets,
-        source_variable,
+        MAX_HIDDEN_PLACES, MAX_KEPT_CHARS, MAX_LABEL_CHARS, MAX_SINK_KEYS, SentHit, SentPart,
+        label_secrets, source_variable,
     };
     use crate::interpolate::Vars;
     use crate::resolve::Warning;
@@ -857,7 +859,7 @@ mod tests {
         assert!(SentHit::of(SentPart::Body, "a\u{200b}b").is_none());
         assert!(SentHit::of(SentPart::Url, "a\u{200b}b").is_some());
         let hit = SentHit::of(SentPart::Body, "a\u{202e}b\u{2066}").expect("found");
-        let found = hit.finding(&LabelMask::new(&[]));
+        let found = hit.kept(&LabelMask::new(&[])).shown(&LabelMask::new(&[]));
         assert_eq!((found.code_point, found.more), ('\u{202e}', 1));
         assert_eq!(found.variable, None);
         assert_eq!(
@@ -981,7 +983,9 @@ mod tests {
     #[test]
     fn a_finding_keeps_a_long_name_cut() {
         let name = format!("X-{}TAIL", "n".repeat(300));
-        let finding = sent_header(&name).finding(&LabelMask::new(&[]));
+        let finding = sent_header(&name)
+            .kept(&LabelMask::new(&[]))
+            .shown(&LabelMask::new(&[]));
         let HiddenPlace::ScriptSend(inner) = &finding.place else {
             panic!("{finding:?}");
         };
@@ -1011,7 +1015,9 @@ mod tests {
     fn a_name_cut_inside_a_secret_is_not_named() {
         let secrets = ["TOPSECRET-VALUE".to_owned()];
         let name = format!("{}TOPSECRET-VALUE", "n".repeat(MAX_LABEL_CHARS - 5));
-        let mut finding = sent_header(&name).finding(&LabelMask::new(&[]));
+        let mut finding = sent_header(&name)
+            .kept(&LabelMask::new(&[]))
+            .shown(&LabelMask::new(&[]));
         assert!(format!("{finding:?}").contains("TOPSEC"));
         finding.mask(&LabelMask::new(&secrets));
         assert!(
@@ -1030,17 +1036,15 @@ mod tests {
         let secrets = [secret.to_owned()];
         for spelled in [hex.clone(), hex.to_uppercase(), escaped, spaced] {
             let name = format!("X{spelled}");
-            let mut finding = sent_header(&name).finding(&LabelMask::new(&[]));
+            let mut finding = sent_header(&name)
+                .kept(&LabelMask::new(&[]))
+                .shown(&LabelMask::new(&[]));
             finding.mask(&LabelMask::new(&secrets));
             let HiddenPlace::ScriptSend(inner) = &finding.place else {
                 panic!("{finding:?}");
             };
             assert_eq!(**inner, HiddenPlace::HeaderValue(None), "{spelled}");
         }
-        // A long name that spells no value keeps its start.
-        let mut plain = sent_header(&"n".repeat(200)).finding(&LabelMask::new(&[]));
-        plain.mask(&LabelMask::new(&secrets));
-        assert!(plain.to_string().contains("nnnn"), "{plain}");
     }
 
     // No start of a value shows at a cut, however short, in any spelling, and whenever the
@@ -1068,6 +1072,53 @@ mod tests {
         sink.note_sent(sent_header(&"m".repeat(70)), &LabelMask::new(&[]));
         let cut = format!("\"{}\u{2026}\"", "m".repeat(63));
         assert!(shown(&reported(&sink, &secrets))[0].contains(&cut));
+    }
+
+    /// The one line a row shows for a script-sent header `name`, its values learnt afterwards.
+    fn line_of(name: &str, values: &[String]) -> String {
+        let mut sink = HiddenSink::default();
+        sink.note_sent(sent_header(name), &LabelMask::new(&[]));
+        let kept = format!("{:?}", sink.listed);
+        assert!(kept.len() < 600, "{}", kept.len());
+        let warnings = reported(&sink, values);
+        assert!(format!("{warnings:?}").len() < 250, "{warnings:?}");
+        shown(&warnings).remove(0)
+    }
+
+    // A name is judged whole when the value is learnt, so any spelling found uncut is found.
+    #[test]
+    fn a_long_name_is_judged_whole_against_a_value_learnt_later() {
+        let secrets = ["k@y w0rd".to_owned()];
+        for name in [
+            format!("{}%6B@y w0rd", "n".repeat(57)),
+            format!("{}%6b%40y%20w0rd", "n".repeat(57)),
+            format!("{}6b 40 79 20 77 30 72 64", "n".repeat(50)),
+            format!("{}6b4079207730726{}", "n".repeat(50), "4"),
+        ] {
+            let line = line_of(&name, &secrets);
+            assert!(line.contains("whose name holds a secret"), "{name}: {line}");
+        }
+        let cut = format!("\"{}\u{2026}\"", "m".repeat(63));
+        assert!(line_of(&"m".repeat(70), &secrets).contains(&cut));
+        // An empty value is no secret, and says nothing about a cut name.
+        assert!(line_of(&"m".repeat(70), &[String::new()]).contains(&cut));
+    }
+
+    // Past what the sink keeps of a name, it cannot be judged: it is named only when the
+    // row has nothing to hide.
+    #[test]
+    fn a_name_longer_than_the_sink_keeps_is_named_only_with_nothing_to_hide() {
+        let name = format!("{}k@y", "n".repeat(300));
+        let cut = format!("\"{}\u{2026}\"", "n".repeat(63));
+        assert!(line_of(&name, &[]).contains(&cut));
+        let line = line_of(&name, &["other-value".to_owned()]);
+        assert!(line.contains("whose name holds a secret"), "{line}");
+    }
+
+    #[test]
+    fn a_short_hidden_value_that_is_not_ascii_still_counts() {
+        let hides = ["\u{e9}1".to_owned(), "v1".to_owned()];
+        assert_eq!(label_secrets(&[], &hides), ["\u{e9}1"]);
     }
 
     // Names that read the same once masked take one place of the eight, not one each.

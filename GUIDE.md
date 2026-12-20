@@ -2086,10 +2086,12 @@ that request. A name in a warning is quoted on one line, with a quote or a
 backslash in it escaped and a line break drawn as a replacement character, and
 is cut at 64 characters. A name a script built is left out when it holds a
 value the script read or one the row hides, such as a secret or a value of the
-`.env` file, in any of the forms above; a hidden value shorter than 4
+`.env` file, in any of the forms above; a plain ASCII value shorter than 4
 characters that the script did not read is in too many names to count. A
-name that was cut is also left out when it ends in the start of such a value,
-however short, since what followed the cut is not kept. A
+name a script gave a header it sent is judged whole up to 256 characters, so a
+cut never shows the start of such a value. A longer one, and a name that was
+already cut when a later value is learnt, is left out whenever there is a value
+to hide, since what followed the cut is not kept. A
 failed or refused request of a script is reported like any other.
 
 The places are listed in this order, under the one limit of 8: the URL, auth
