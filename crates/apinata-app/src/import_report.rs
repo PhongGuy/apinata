@@ -77,8 +77,8 @@ pub struct KindNote<'a> {
     pub file: Option<&'a str>,
 }
 
-/// One line per kind of note, in note order, without backticks: its words capitalised unless
-/// they open on a name in backticks, then every place it applies to on a row of its own. Words
+/// One line per kind of note, in note order, without backticks: its words in sentence case
+/// (a name in backticks stays as written), then every place it applies to on a row of its own. Words
 /// after a detail's first ": " outside backticks belong to its one place, so notes that differ
 /// only there share a kind; a name in backticks never splits. A place with a file reads
 /// "<place>, in <file>".

@@ -421,7 +421,7 @@ fn undefined_sentence(name: &str, env: Option<&str>) -> (String, Option<String>)
     (s, Some(name.to_owned()))
 }
 
-// Core's lower-case message as a sentence: a capital first letter and a final stop.
+// Core's lower-case message as a sentence: in sentence case, with a final stop.
 fn as_sentence(text: &str) -> String {
     let mut out = sentence_case(text);
     if !out.ends_with(['.', '!', '?']) {

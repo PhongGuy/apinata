@@ -1,7 +1,7 @@
 //! Turning one of core's lower-case messages into a sentence for display.
 
 /// `text` with its first letter upper-cased, unless its first word is one whose case matters:
-/// a URL, host, path, file name or code-like name. Every message the app capitalises comes here.
+/// a URL, host, path, file name or code-like name. The app's error texts and notes all come here.
 pub fn sentence_case(text: &str) -> String {
     let word = text.split_whitespace().next().unwrap_or_default();
     if case_matters(word.trim_end_matches([':', ';', ',', '.', '!', '?'])) {
