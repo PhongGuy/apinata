@@ -1,0 +1,141 @@
+//! Keeps a held Enter or Space to the dialog it was pressed in: once a dialog opens or closes
+//! under the key, its repeats do nothing until it is let go. Bindings run on every repeat and
+//! X11 reports each as a fresh press, so the press is judged at the window's root.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::base::{Root, RootPlugin, active_focus_trap};
+use gpui_kit::{
+    App, Context, DispatchPhase, Div, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke,
+    MouseDownEvent, Render, Stateful, Styled as _, Subscription, WeakFocusHandle, Window, canvas,
+};
+
+// With nothing focused a release reaches no one, so there a key this long without a repeat
+// counts as let go. Platforms start repeating sooner by default.
+const SILENCE: Duration = Duration::from_secs(1);
+
+/// Guards every window opened after this; calling it again changes nothing.
+pub fn install(cx: &mut App) {
+    Root::register_plugin::<KeyHold>(cx, KeyHold::new);
+}
+
+// The Enter or Space that is down, as far as this window has seen.
+struct Held {
+    key: &'static str,
+    // The dialog on top when it was pressed.
+    dialog: Option<WeakFocusHandle>,
+    // A dialog has opened or closed since, so the key does nothing more.
+    spent: bool,
+    // Nothing held focus at some point since, so its release may have been missed.
+    unseen: bool,
+    at: Instant,
+}
+
+type Slot = Rc<RefCell<Option<Held>>>;
+
+struct KeyHold {
+    held: Slot,
+    _subs: [Subscription; 2],
+}
+
+impl KeyHold {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let held = Slot::default();
+        let me = window.window_handle();
+        let slot = Rc::clone(&held);
+        Self {
+            held,
+            _subs: [
+                cx.intercept_keystrokes(move |event, window, cx| {
+                    if window.window_handle() == me && spent(&slot, &event.keystroke, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+                // A key let go in another window is never reported here.
+                cx.observe_window_activation(window, |hold, _, _| *hold.held.borrow_mut() = None),
+            ],
+        }
+    }
+}
+
+// Takes note of a press and says whether it is the rest of one a dialog already ended.
+fn spent(slot: &Slot, press: &Keystroke, window: &Window, cx: &App) -> bool {
+    // A modifier tapped meanwhile does not stop the held key from repeating.
+    if press.is_modifier_key() {
+        return false;
+    }
+    let mut held = slot.borrow_mut();
+    let key = match press.key.as_str() {
+        "enter" => "enter",
+        "space" => "space",
+        _ => {
+            *held = None;
+            return false;
+        }
+    };
+    // macOS may not report the release of a key pressed with Cmd, so such a press never counts.
+    if press.modifiers.platform {
+        return false;
+    }
+    let dialog = active_focus_trap(window, cx).map(|trap| trap.downgrade());
+    let now = cx.background_executor().now();
+    match held.as_mut() {
+        Some(h) if h.key == key && !(h.unseen && now - h.at >= SILENCE) => {
+            h.spent |= h.dialog != dialog;
+            h.at = now;
+            h.spent
+        }
+        _ => {
+            *held = Some(Held {
+                key,
+                dialog,
+                spent: false,
+                unseen: false,
+                at: now,
+            });
+            false
+        }
+    }
+}
+
+impl RootPlugin for KeyHold {
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            held.unseen |= window.focused(cx).is_none();
+        }
+    }
+
+    // The root surface is above the dialogs in the key tree, so every release passes it first.
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        let slot = Rc::clone(&self.held);
+        surface
+            .interactivity()
+            .capture_key_up(move |event: &KeyUpEvent, _, _| {
+                let mut held = slot.borrow_mut();
+                if held.as_ref().is_some_and(|h| h.key == event.keystroke.key) {
+                    *held = None;
+                }
+            });
+    }
+}
+
+impl Render for KeyHold {
+    // A dialog's backdrop hides the root from the pointer, so a press is watched for window-wide.
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let slot = Rc::clone(&self.held);
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, _| {
+                    if phase == DispatchPhase::Capture {
+                        *slot.borrow_mut() = None;
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}

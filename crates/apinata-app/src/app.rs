@@ -88,6 +88,7 @@ pub fn init_kit(cx: &mut App) {
     // text is English and its own layout does not mirror, so the direction is pinned first.
     gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
     gpui_kit::init(cx);
+    crate::key_hold::install(cx);
 }
 
 /// Loads the files at `paths`, opens the main window and reopens the session's
