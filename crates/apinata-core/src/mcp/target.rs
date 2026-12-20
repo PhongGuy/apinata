@@ -13,8 +13,7 @@ use crate::interpolate::{interpolate_tracked, placeholders};
 use crate::mcp_edit::McpTransport;
 use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{
-    ResolvedRequest, SendAuth, Warning, prepare_unchecked, redact_url, resolve_prepared,
-    session_warnings,
+    ResolvedRequest, SendAuth, Warning, prepare_unchecked, resolve_prepared, session_warnings,
 };
 use crate::session_log::Redactor;
 use crate::ws::target::hidden_values;
@@ -217,7 +216,7 @@ pub(crate) fn prepare_mcp_seeded(
     if !scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) {
         // A sensitive value may sit in the path too, which the query masking does not reach.
         return Err(ResolveError::InvalidUrl {
-            url: mask.redact(&redact_url(request.url())),
+            url: mask.cut_url(request.url()),
         });
     }
     Ok(McpTarget {

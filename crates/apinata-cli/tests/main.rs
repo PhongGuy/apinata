@@ -138,6 +138,7 @@ mod cli_script_web;
 mod cli_scripts;
 mod cli_search;
 mod cli_secret_console;
+mod cli_secret_in_errors;
 mod cli_select;
 mod cli_self_update;
 mod cli_send;

@@ -4,10 +4,11 @@ use reqwest::Client;
 use url::Url;
 
 use super::deadline::Deadline;
+use super::error_urls::ErrorUrls;
 use super::{ExecError, Executor, confine, sorted_overrides};
 use crate::cancel::CancelHandle;
 use crate::network::{ClientKey, PacSend, RequestProxy, load_identity, rule_for, uds};
-use crate::resolve::{ResolvedRequest, redact_url};
+use crate::resolve::ResolvedRequest;
 
 impl Executor {
     /// Runs the first-hop checks of an HTTP send on `req` and builds the client routed by them.
@@ -34,8 +35,9 @@ impl Executor {
         if let Some(problem) = req.header_problem() {
             return Err(invalid(problem.to_owned()));
         }
-        let url = Url::parse(req.url())
-            .map_err(|e| invalid(format!("{}: {e}", redact_url(req.url()))))?;
+        let urls = ErrorUrls::of(req);
+        let url =
+            Url::parse(req.url()).map_err(|e| invalid(format!("{}: {e}", urls.show(req.url()))))?;
         let socket = uds::split(&url).map_err(invalid)?;
         let rule = rule_for(req.network().proxy(), &self.network);
         let deadline = Deadline::after(self.effective_timeout(req));
@@ -50,6 +52,7 @@ impl Executor {
                 &mut PacSend::default(),
                 &deadline,
                 &overrides,
+                &urls,
             )
             .await?;
         let proxy = self.check_route(&hop_rule, &url, 0, &overrides)?;

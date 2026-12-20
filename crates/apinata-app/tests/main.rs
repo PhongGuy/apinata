@@ -668,6 +668,7 @@ mod search_dialog;
 mod secret_field;
 mod secret_forms;
 mod secret_host_redaction;
+mod secret_in_errors;
 mod secret_lock;
 mod section_counts;
 mod section_snapshots;

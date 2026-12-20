@@ -109,6 +109,7 @@ mod scripts;
 mod scripts_run;
 mod scrub_userinfo;
 mod search;
+mod secret_in_errors;
 mod secret_renames;
 mod send_graphql;
 mod send_request;

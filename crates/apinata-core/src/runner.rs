@@ -1204,6 +1204,8 @@ pub struct RequestResult {
     pub unanswered: Option<SentRequest>,
     /// The credentials a send that got no response placed, for redaction.
     failed_derived: Vec<String>,
+    /// A failed send's error as a script that ran this request reads it.
+    error_for_script: Option<String>,
     /// Each post-response variable and what became of it; empty when no response arrived.
     pub post_response_vars: Vec<VarOutcome>,
     /// Each enabled assertion and its verdict, when a response arrived.
@@ -1301,35 +1303,45 @@ pub struct McpCallSummary {
 // The sensitive values a script read are secrets, so Debug shows their count only.
 impl fmt::Debug for RequestResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Redactor::fmt_debug(&self.log_values, &Unmasked(self), f)
+    }
+}
+
+// The result's Debug fields before what the send hid is masked out of them.
+struct Unmasked<'a>(&'a RequestResult);
+
+impl fmt::Debug for Unmasked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Unmasked(this) = *self;
         f.debug_struct("RequestResult")
-            .field("path", &self.path)
-            .field("name", &self.name)
-            .field("outcome", &self.outcome)
-            .field("error", &self.error)
-            .field("last_attempt_error", &self.last_attempt_error)
-            .field("warnings", &self.warnings)
-            .field("response", &self.response)
-            .field("timeline", &self.timeline)
-            .field("unanswered", &self.unanswered)
-            .field("failed_derived", &self.failed_derived.len())
-            .field("post_response_vars", &self.post_response_vars)
-            .field("assertions", &self.assertions)
-            .field("tests", &self.tests)
-            .field("console", &self.console)
-            .field("script_sensitive", &self.script_sensitive.len())
-            .field("log_values", &self.log_values.len())
-            .field("script_refusals", &self.script_refusals)
-            .field("capability_refusals", &self.capability_refusals)
-            .field("script_cookies", &self.script_cookies)
-            .field("iteration", &self.iteration)
-            .field("status_failure", &self.status_failure)
-            .field("body_edited", &self.body_edited)
-            .field("response_scrubbed", &self.response_scrubbed)
-            .field("body_dropped", &self.body_dropped)
-            .field("saved_unmarked", &self.saved_unmarked)
-            .field("grpc", &self.grpc)
-            .field("mcp", &self.mcp)
-            .field("skipped_by", &self.skipped_by)
+            .field("path", &this.path)
+            .field("name", &this.name)
+            .field("outcome", &this.outcome)
+            .field("error", &this.error)
+            .field("last_attempt_error", &this.last_attempt_error)
+            .field("warnings", &this.warnings)
+            .field("response", &this.response)
+            .field("timeline", &this.timeline)
+            .field("unanswered", &this.unanswered)
+            .field("failed_derived", &this.failed_derived.len())
+            .field("post_response_vars", &this.post_response_vars)
+            .field("assertions", &this.assertions)
+            .field("tests", &this.tests)
+            .field("console", &this.console)
+            .field("script_sensitive", &this.script_sensitive.len())
+            .field("log_values", &this.log_values.len())
+            .field("script_refusals", &this.script_refusals)
+            .field("capability_refusals", &this.capability_refusals)
+            .field("script_cookies", &this.script_cookies)
+            .field("iteration", &this.iteration)
+            .field("status_failure", &this.status_failure)
+            .field("body_edited", &this.body_edited)
+            .field("response_scrubbed", &this.response_scrubbed)
+            .field("body_dropped", &this.body_dropped)
+            .field("saved_unmarked", &this.saved_unmarked)
+            .field("grpc", &this.grpc)
+            .field("mcp", &this.mcp)
+            .field("skipped_by", &this.skipped_by)
             .finish()
     }
 }
@@ -4513,6 +4525,7 @@ async fn exchange(
             if matches!(e, ExecError::Cancelled) {
                 result.outcome = Outcome::Cancelled;
             }
+            result.error_for_script = Some(e.script_text(&resolved));
             result.error = Some(RunError::Exec(e));
             return;
         }
@@ -4799,6 +4812,7 @@ impl RequestResult {
             timeline: Vec::new(),
             unanswered: None,
             failed_derived: Vec::new(),
+            error_for_script: None,
             post_response_vars: Vec::new(),
             assertions,
             tests: Vec::new(),
@@ -4863,6 +4877,7 @@ impl RequestResult {
             timeline: Vec::new(),
             unanswered: None,
             failed_derived: Vec::new(),
+            error_for_script: None,
             post_response_vars: Vec::new(),
             assertions: Vec::new(),
             tests: Vec::new(),
@@ -4919,6 +4934,12 @@ impl RequestResult {
         self.response
             .as_ref()
             .map_or(&self.failed_derived, Response::derived_credentials)
+    }
+
+    /// A failed send's error as the script that ran this request reads it: the request's own
+    /// URL named with only its userinfo and query values hidden.
+    pub(crate) fn error_for_script(&self) -> Option<&str> {
+        self.error_for_script.as_deref()
     }
 
     /// `text` with every value the session log hides for this send replaced by `[redacted]`,

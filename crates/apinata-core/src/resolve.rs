@@ -47,6 +47,7 @@ use crate::oauth2::config::TokenConfig;
 use crate::post_response::has_other_actions;
 use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
+use crate::session_log::Redactor;
 use crate::sigv4::{SigV4, infer_scope};
 use crate::url_params::table_escape_spots;
 use crate::{HttpVersionPolicy, TlsVerify};
@@ -1558,7 +1559,13 @@ pub(crate) fn script_request(
         return Err(ResolveError::EmptyUrl);
     }
     let url_text = with_scheme(send.url);
-    let url = parse_url(&url_text)?;
+    // A script may have built the URL from a secret it read, so the error masks those first.
+    let url = parse_url(&url_text).map_err(|err| match err {
+        ResolveError::InvalidUrl { .. } => ResolveError::InvalidUrl {
+            url: Redactor::new(&sensitive_values).cut_url(&url_text),
+        },
+        err => err,
+    })?;
     let secret_host = secret_reaches_host(&url_text, &sensitive_values)
         || secret_in_parsed_host(&url, &sensitive_values);
     let url = String::from(url);
@@ -3180,9 +3187,22 @@ fn is_non_empty(value: Option<&Value>) -> bool {
     }
 }
 
-// Header, query and body values can carry secrets, so Debug shows names and sizes only.
+// Header, query and body values can carry secrets, so Debug shows names and sizes only, and a
+// name may itself come from a secret, so the text is masked as well.
 impl fmt::Debug for ResolvedRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut values = self.sensitive_values.clone();
+        values.extend_from_slice(&self.auth_secrets);
+        Redactor::fmt_debug(&values, &Unmasked(self), f)
+    }
+}
+
+// The request's Debug fields before the names are masked.
+struct Unmasked<'a>(&'a ResolvedRequest);
+
+impl fmt::Debug for Unmasked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Unmasked(this) = *self;
         let names = |pairs: &[(String, String)]| {
             pairs
                 .iter()
@@ -3190,22 +3210,22 @@ impl fmt::Debug for ResolvedRequest {
                 .collect::<Vec<_>>()
         };
         // A sensitive value may sit in the path, which `redact_url` keeps, so hide the whole URL.
-        let url = if self.sensitive_values.is_empty() {
-            redact_url(&self.url)
+        let url = if this.sensitive_values.is_empty() {
+            redact_url(&this.url)
         } else {
             "<redacted>".to_owned()
         };
         f.debug_struct("ResolvedRequest")
-            .field("method", &self.method)
+            .field("method", &this.method)
             .field("url", &url)
-            .field("headers", &names(&self.headers))
-            .field("body", &self.body)
-            .field("settings", &self.settings)
-            .field("warnings", &self.warnings)
-            .field("sensitive_values", &self.sensitive_values.len())
+            .field("headers", &names(&this.headers))
+            .field("body", &this.body)
+            .field("settings", &this.settings)
+            .field("warnings", &this.warnings)
+            .field("sensitive_values", &this.sensitive_values.len())
             .field(
                 "network",
-                &network_summary(&self.network, &self.sensitive_values),
+                &network_summary(&this.network, &this.sensitive_values),
             )
             .finish()
     }
@@ -3250,40 +3270,48 @@ impl fmt::Debug for Body {
 /// `url` with its userinfo, query values and valueless query parts replaced by `<redacted>`,
 /// for Debug output.
 pub(crate) fn redact_url(url: &str) -> String {
-    const REDACTED: &str = "<redacted>";
     let mut out = String::with_capacity(url.len());
-    let mut rest = url;
-    // Userinfo is everything before an `@` inside the authority.
-    if let Some(span) = authority_span(rest) {
-        let (scheme, after) = rest.split_at(span.start);
-        out.push_str(scheme);
-        let authority_end = span.end - span.start;
-        match after[..authority_end].rfind('@') {
-            Some(at) => {
-                out.push_str(REDACTED);
-                rest = &after[at..];
-            }
-            None => rest = after,
-        }
+    let mut kept = 0;
+    for span in url_cuts(url) {
+        out.push_str(&url[kept..span.start]);
+        out.push_str(URL_CUT);
+        kept = span.end;
     }
-    let Some(q) = rest.find('?') else {
-        out.push_str(rest);
-        return out;
-    };
-    out.push_str(&rest[..=q]);
-    let query_end = rest.find('#').filter(|h| *h > q).unwrap_or(rest.len());
-    let params: Vec<String> = rest[q + 1..query_end]
-        .split('&')
-        .map(|param| match param.split_once('=') {
-            Some((name, _)) => format!("{name}={REDACTED}"),
-            // A valueless part may itself be the secret, as in `?s3cret`.
-            None if param.is_empty() => String::new(),
-            None => REDACTED.to_owned(),
-        })
-        .collect();
-    out.push_str(&params.join("&"));
-    out.push_str(&rest[query_end..]);
+    out.push_str(&url[kept..]);
     out
+}
+
+/// What [`redact_url`] writes where it hides a part.
+pub(crate) const URL_CUT: &str = "<redacted>";
+
+/// The parts of `url` that [`redact_url`] hides, in order: the userinfo, each query value and
+/// each valueless query part.
+pub(crate) fn url_cuts(url: &str) -> Vec<std::ops::Range<usize>> {
+    let mut cuts = Vec::new();
+    let mut from = 0;
+    // Userinfo is everything before an `@` inside the authority.
+    if let Some(span) = authority_span(url) {
+        if let Some(at) = url[span.clone()].rfind('@') {
+            cuts.push(span.start..span.start + at);
+        }
+        from = span.end;
+    }
+    let Some(q) = url[from..].find('?').map(|q| from + q) else {
+        return cuts;
+    };
+    let query_end = (url.find('#').filter(|h| *h > q)).unwrap_or(url.len());
+    let mut start = q + 1;
+    for param in url[start..query_end].split('&') {
+        let end = start + param.len();
+        match param.find('=') {
+            Some(eq) => cuts.push(start + eq + 1..end),
+            // A valueless part may itself be the secret, as in `?s3cret`.
+            None if !param.is_empty() => cuts.push(start..end),
+            None => {}
+        }
+        start = end + 1;
+    }
+    cuts
 }
 
 /// Prepends `http://` to a URL without an explicit scheme and applies Bruno's `encodeUrl` when

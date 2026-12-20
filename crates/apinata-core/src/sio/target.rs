@@ -6,6 +6,8 @@ use std::time::Duration;
 use serde_json::Value;
 use url::Url;
 
+use crate::execute::error_urls::ErrorUrls;
+
 use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::request::{RequestFile, RequestKind};
@@ -227,7 +229,7 @@ pub fn prepare_sio(file: &RequestFile, vars: &VarContext) -> Result<SioTarget, R
         None => None,
     };
 
-    let engine = engine_url(request.url(), &path)?;
+    let engine = engine_url(&request, &path)?;
     request.set_sent_url(engine);
     let mut hidden = hidden_values(&request);
     hidden.extend(extra_hidden.iter().cloned());
@@ -245,9 +247,9 @@ pub fn prepare_sio(file: &RequestFile, vars: &VarContext) -> Result<SioTarget, R
 
 /// `url` with `path` as its path and its query kept but for `EIO` and `transport`, then
 /// `EIO=4&transport=websocket`; user pairs keep their written encoding.
-fn engine_url(url: &str, path: &str) -> Result<String, ResolveError> {
-    let mut parsed = Url::parse(url).map_err(|_| ResolveError::InvalidUrl {
-        url: crate::resolve::redact_url(url),
+fn engine_url(request: &ResolvedRequest, path: &str) -> Result<String, ResolveError> {
+    let mut parsed = Url::parse(request.url()).map_err(|_| ResolveError::InvalidUrl {
+        url: ErrorUrls::of(request).show(request.url()),
     })?;
     parsed.set_path(path);
     let kept: Vec<String> = parsed

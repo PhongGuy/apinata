@@ -26,7 +26,7 @@ use crate::grpc::transport::ExecService;
 use crate::loopback::CALLBACK_TIMEOUT;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::request::RequestFile;
-use crate::resolve::{effective_oauth2, redact_url};
+use crate::resolve::effective_oauth2;
 use crate::session_log::Redactor;
 use crate::ws::event::{RING_BYTES, RING_EVENTS};
 
@@ -807,7 +807,7 @@ async fn run<S>(
             };
             shared.record(kind, "OK", 0, true);
         }
-        Err(status) => match transport_failure(&status) {
+        Err(status) => match transport_failure(&status, &shared.mask()) {
             Some(text) => {
                 if let Some(e) = exec_error(&status) {
                     *shared
@@ -872,7 +872,7 @@ where
 
 /// The text of a transport failure under `status`: an executor error's own text, or a lost
 /// connection's with its URL redacted. `None` for a status the server or tonic gave.
-fn transport_failure(status: &tonic::Status) -> Option<String> {
+fn transport_failure(status: &tonic::Status, mask: &Redactor) -> Option<String> {
     if let Some(exec) = exec_error(status) {
         return Some(exec.to_string());
     }
@@ -881,7 +881,7 @@ fn transport_failure(status: &tonic::Status) -> Option<String> {
         if let Some(lost) = e.downcast_ref::<reqwest::Error>() {
             let mut text = format!("the connection was lost: {lost}");
             if let Some(url) = lost.url() {
-                text = text.replace(url.as_str(), &redact_url(url.as_str()));
+                text = text.replace(url.as_str(), &mask.cut_url(url.as_str()));
             }
             return Some(text);
         }

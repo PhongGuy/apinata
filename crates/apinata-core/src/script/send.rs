@@ -121,7 +121,7 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         .await
         .map_err(|e| {
             record_refusal(state, &e);
-            e.to_string()
+            e.script_text(&resolved)
         })?;
     Ok(response_value(&response, raw, bytes, bin))
 }
