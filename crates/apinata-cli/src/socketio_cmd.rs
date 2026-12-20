@@ -115,7 +115,15 @@ fn connect(args: &SioArgs) -> Result<u8, Failure> {
     {
         eprintln!("note: scripts and tests do not run on Socket.IO requests");
     }
-    let sio_target = prepare_sio(&file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
+    let sio_target = match prepare_sio(&file, &target.ctx) {
+        Ok(sio_target) => sio_target,
+        Err(e) => {
+            if let Err(e) = crate::out::unsent_session_warnings(&e, &file, &target.ctx, args.json) {
+                return Ok(crate::out::exit_code_for(&e));
+            }
+            return Err((EXIT_FAILED, e.to_string()));
+        }
+    };
     if let Err(e) = crate::out::session_warnings(&sio_target.warnings(), args.json) {
         return Ok(crate::out::exit_code_for(&e));
     }

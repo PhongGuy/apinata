@@ -181,7 +181,15 @@ fn connect(args: &WsArgs) -> Result<u8, Failure> {
     {
         eprintln!("note: scripts and tests do not run on WebSocket requests");
     }
-    let ws_target = prepare_ws(&file, &target.ctx).map_err(|e| (EXIT_FAILED, e.to_string()))?;
+    let ws_target = match prepare_ws(&file, &target.ctx) {
+        Ok(ws_target) => ws_target,
+        Err(e) => {
+            if let Err(e) = crate::out::unsent_session_warnings(&e, &file, &target.ctx, args.json) {
+                return Ok(crate::out::exit_code_for(&e));
+            }
+            return Err((EXIT_FAILED, e.to_string()));
+        }
+    };
     if let Err(e) = crate::out::session_warnings(&ws_target.warnings(), args.json) {
         return Ok(crate::out::exit_code_for(&e));
     }

@@ -6245,6 +6245,21 @@ pub(crate) fn warning_texts(warnings: &[apinata_core::Warning]) -> Vec<String> {
         .collect()
 }
 
+/// The hidden characters of a session request that did not resolve for want of an OAuth 2.0
+/// token, which is all that is known of it; none for any other error.
+pub(crate) fn no_token_warnings(
+    e: &apinata_core::ResolveError,
+    file: &apinata_core::RequestFile,
+    context: &apinata_core::VarContext,
+) -> Vec<apinata_core::Warning> {
+    match e {
+        apinata_core::ResolveError::OAuth2NoToken { .. } => {
+            apinata_core::unsent_hidden_warnings(file, context)
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// One muted small row per warning line, with id `(prefix, index)` and the line as its label,
 /// so the warnings look the same wherever a result is shown.
 pub(crate) fn warning_rows(

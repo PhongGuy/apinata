@@ -400,8 +400,9 @@ pub(crate) fn prepare(
         let refusal = if file.kind() == RequestKind::Grpc {
             prepare_grpc_connection(file, &ctx).ok().and_then(|target| {
                 redactor.add_values(target.hidden_values());
-                crate::grpc::fronted_metadata(&target)
-                    .map(|value| format!("the Host metadata `{value}` differs from the URL's host"))
+                let value = crate::grpc::fronted_metadata(&target)?;
+                let why = format!("the Host metadata `{value}` differs from the URL's host");
+                Some((why, target.warnings()))
             })
         } else if file.kind() == RequestKind::Mcp {
             let (values, refusal) = mcp_precheck(c, item, file, &ctx, scripted.contains(item));
@@ -414,25 +415,30 @@ pub(crate) fn prepare(
                     redactor.add_basic_auth(resolved.headers());
                     redactor.add_basic_auth(&send::url_basic_auth(resolved.url()));
                     let checked = !scripted.contains(item);
-                    send::fronted(&resolved)
-                        .filter(|_| checked)
-                        .map(|host| format!("the Host header `{host}` differs from the URL's host"))
+                    (send::fronted(&resolved).filter(|_| checked)).map(|host| {
+                        let why = format!("the Host header `{host}` differs from the URL's host");
+                        (why, resolved.warnings().to_vec())
+                    })
                 }
                 Err(_) if scripted.contains(item) => None,
-                Err(_) if has_host_header(c, item, file) => {
-                    Some("the Host header could not be checked before the run".to_owned())
-                }
+                Err(_) if has_host_header(c, item, file) => Some((
+                    "the Host header could not be checked before the run".to_owned(),
+                    Vec::new(),
+                )),
                 Err(_) => None,
             }
         };
         if fronting.is_none()
-            && let Some(why) = refusal
+            && let Some((why, warnings)) = refusal
         {
-            fronting = Some(format!("`{}`: {why}; nothing was sent", item.as_str()));
+            let refused = format!("`{}`: {why}; nothing was sent", item.as_str());
+            fronting = Some((refused, warnings));
         }
         files.insert(item.clone(), file.clone());
     }
-    if let Some(refused) = fronting {
+    // The refused item's warnings follow the refusal, scrubbed of every item's values.
+    if let Some((refused, warnings)) = fronting {
+        let refused = crate::server::with_warnings(refused, &warnings, &redactor);
         return (redactor, Err(refused));
     }
     let run = PreparedRun { plan, ctx, files };
@@ -441,27 +447,34 @@ pub(crate) fn prepare(
 
 /// The pre-connect check of one MCP item: its target's values come back to be remembered,
 /// and an item without a before-connect script (`scripted` false) whose Host header names
-/// another host, or whose Host header cannot be checked, is refused with the reason.
+/// another host, or whose Host header cannot be checked, is refused with the reason and the
+/// warnings of the target it was judged by.
 pub(crate) fn mcp_precheck(
     c: &Collection,
     item: &ItemPath,
     file: &RequestFile,
     ctx: &VarContext,
     scripted: bool,
-) -> (Redactor, Option<String>) {
+) -> (Redactor, Option<(String, Vec<apinata_core::Warning>)>) {
     // Judged by the connect target, as `mcp_guard` judges it again at connect. A before-connect
     // script may change the target, so a scripted item is left to connect.
     match prepare_mcp(file, ctx, c.root()) {
         Ok(target) => {
             let refusal = (target.request().and_then(send::fronted))
                 .filter(|_| !scripted)
-                .map(|host| format!("the Host header `{host}` differs from the URL's host"));
+                .map(|host| {
+                    let why = format!("the Host header `{host}` differs from the URL's host");
+                    (why, target.warnings())
+                });
             (mcp_values(&target), refusal)
         }
         Err(_) if scripted => (Redactor::default(), None),
         Err(_) if has_host_header(c, item, file) => (
             Redactor::default(),
-            Some("the Host header could not be checked before the run".to_owned()),
+            Some((
+                "the Host header could not be checked before the run".to_owned(),
+                Vec::new(),
+            )),
         ),
         Err(_) => (Redactor::default(), None),
     }
