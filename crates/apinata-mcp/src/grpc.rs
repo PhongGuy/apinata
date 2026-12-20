@@ -184,7 +184,11 @@ pub(crate) async fn prepare<C>(
     // scrubbed; auth can change the metadata, so each re-resolved target is checked again.
     let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
     server.learn(target.hidden_values());
-    unfronted(&target).map_err(fail)?;
+    // A refusal with a target at hand names what the target warns of, as a failed send does.
+    let warned = |error: String, target: &GrpcTarget| {
+        crate::server::with_warnings(error, &target.warnings(), &server.seen())
+    };
+    unfronted(&target).map_err(|e| warned(fail(e), &target))?;
     // Argument mistakes are refused before any token fetch or reflection reaches a host.
     let checked = check(&file).map_err(fail)?;
 
@@ -215,19 +219,15 @@ pub(crate) async fn prepare<C>(
     }
     let target = prepare_grpc_connection(&file, &ctx).map_err(resolve_failed)?;
     server.learn(target.hidden_values());
-    unfronted(&target).map_err(fail)?;
+    unfronted(&target).map_err(|e| warned(fail(e), &target))?;
     let schema = tokio::select! {
         biased;
         () = ct.cancelled() => return Err("cancelled; nothing was sent".to_owned()),
         schema = server.exec.grpc_schema(&target, source) => schema,
     }
     .map_err(|e| match e {
-        GrpcSchemaError::Refused(e) => refused(server, &e, item.path),
-        e => crate::server::with_warnings(
-            fail(format!("{e}; {unsent}")),
-            &target.warnings(),
-            &server.seen(),
-        ),
+        GrpcSchemaError::Refused(e) => warned(refused(server, &e, item.path), &target),
+        e => warned(fail(format!("{e}; {unsent}")), &target),
     })?;
     Ok(Prepared {
         ctx,

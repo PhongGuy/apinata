@@ -1798,8 +1798,9 @@ impl ApinataServer {
             })
             .await?;
         self.remember(&values);
-        if let Some(why) = refusal {
-            return Err(format!("`{item}`: {why}; nothing was sent"));
+        if let Some((why, warnings)) = refusal {
+            let refused = format!("`{item}`: {why}; nothing was sent");
+            return Err(with_warnings(refused, &warnings, &self.seen()));
         }
         // The guards register each resolved request's and session's secrets and refuse a
         // fronted `Host` or a local command, as in a run.
@@ -2606,8 +2607,12 @@ impl ApinataServer {
             Some(other) => format!("{other}; nothing was sent"),
             None => "the request was not sent".to_owned(),
         };
-        // An error has no `warnings` list, so the row's warnings follow its message.
-        let message = with_warnings(message, &result.warnings, &seen);
+        // An error has no `warnings` list, so the row's warnings follow its message; a
+        // request that left for the server did carry its expired token.
+        let message = match result.unanswered.is_some() || !result.timeline.is_empty() {
+            true => with_sent_warnings(message, &result.warnings, &seen),
+            false => with_warnings(message, &result.warnings, &seen),
+        };
         Err(std::iter::once(message)
             .chain(cookies)
             .chain(asked)
@@ -3753,7 +3758,8 @@ fn grpc_checked(file: &RequestFile) -> bool {
 }
 
 /// A tool error with the target's send-time warnings after it, since an error has no
-/// `warnings` list and a failed connect is when they explain the most.
+/// `warnings` list and a failed connect is when they explain the most. For a request that
+/// never left; [`with_sent_warnings`] is for one that did.
 pub(crate) fn with_warnings(
     error: String,
     warnings: &[apinata_core::Warning],
@@ -3764,7 +3770,16 @@ pub(crate) fn with_warnings(
         .filter(|w| **w != apinata_core::Warning::OAuth2TokenExpired)
         .cloned()
         .collect();
-    (send_time_warnings(&said, seen).iter())
+    with_sent_warnings(error, &said, seen)
+}
+
+/// [`with_warnings`] for a request that left for the server, so every warning is true of it.
+fn with_sent_warnings(
+    error: String,
+    warnings: &[apinata_core::Warning],
+    seen: &Redactor,
+) -> String {
+    (send_time_warnings(warnings, seen).iter())
         .fold(error, |text, warning| format!("{text}; warning: {warning}"))
 }
 
