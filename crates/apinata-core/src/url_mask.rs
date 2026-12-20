@@ -5,7 +5,6 @@
 //! part it stands in, so it never becomes a value that would also mask unrelated text. No hop is
 //! searched for pieces: past the first URL, a secret that can be cut hides every path.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -34,6 +33,8 @@ struct Traced {
     /// The URL the request was parsed to, and the text of the one it is sent to first.
     first: Url,
     sent: String,
+    /// The text of the one it is sent to when signing writes its query, less what that adds.
+    signed: Option<String>,
     /// The secrets that stand in the server.
     hits: Vec<Hit>,
     /// Whether a secret no longer stands whole after the server, so no URL of the send shows
@@ -41,6 +42,15 @@ struct Traced {
     lost: bool,
     /// Whether one there could be cut by a redirect, so only the first URL shows them.
     splits: bool,
+}
+
+/// The URL a request is sent to, with what its auth writes into the query.
+pub(crate) struct Sent<'a> {
+    pub(crate) url: &'a str,
+    /// Whether the send signs the query, writing it anew.
+    pub(crate) signed: bool,
+    /// Whether auth places a secret there that can be cut.
+    pub(crate) places_cuttable: bool,
 }
 
 /// The parts of a URL to hide. `rest` is everything after the `/` that starts the path.
@@ -66,6 +76,17 @@ struct Hit {
     piece: Option<Range<usize>>,
 }
 
+impl Sent<'_> {
+    /// A URL that auth adds nothing to.
+    pub(crate) fn plain(url: &str) -> Sent<'_> {
+        Sent {
+            url,
+            signed: false,
+            places_cuttable: false,
+        }
+    }
+}
+
 impl Parts {
     /// The ranges of `text` to hide, whose host starts at `from`.
     pub(crate) fn spans(self, text: &str, from: usize) -> Vec<Range<usize>> {
@@ -84,12 +105,11 @@ impl Parts {
 }
 
 impl UrlMask {
-    /// Finds each of `values` in `text`, which was parsed to `url` and is first sent to `sent`,
-    /// which may hold more in its query. A value in `ordinary` never hides the server.
+    /// Finds each of `values` in `text`, which was parsed to `url` and is sent as `sent`. A value in `ordinary` never hides the server.
     pub(crate) fn trace(
         text: &str,
         url: &Url,
-        sent: &str,
+        sent: &Sent<'_>,
         values: &[String],
         ordinary: &[String],
     ) -> UrlMask {
@@ -103,22 +123,30 @@ impl UrlMask {
                 copies.iter().any(|c| own.iter().any(|own| c.contains(own)))
             })
             .collect();
-        let Some(places) = (!found.is_empty())
-            .then(|| Places::new(text, url))
-            .flatten()
-        else {
+        if found.is_empty() && !sent.places_cuttable {
             return UrlMask::default();
-        };
-        // Every text drops the userinfo before it looks for values.
-        let shown = redact_url_userinfo(respelled(url, sent).as_str());
-        let shown_rest = url_rest(&shown);
+        }
         let mut traced = Traced {
             first: url.clone(),
-            sent: sent.to_owned(),
+            sent: sent.url.to_owned(),
+            signed: (sent.signed.then(|| Url::parse(sent.url).ok()).flatten())
+                .map(|url| String::from(unsigned(respell(&url)))),
             hits: Vec::new(),
             lost: false,
-            splits: false,
+            splits: sent.places_cuttable,
         };
+        let places = (!found.is_empty()).then(|| Places::new(text, url));
+        let Some(places) = places.flatten() else {
+            return UrlMask(Some(Arc::new(traced)));
+        };
+        // Auth that adds to the query writes the pairs before it anew.
+        let query = url.query().unwrap_or_default();
+        let kept = !sent.signed
+            && Url::parse(sent.url).is_ok_and(|s| s.query().unwrap_or_default().contains(query));
+        let again = (!kept).then(|| respell(url));
+        // Every text drops the userinfo before it looks for values.
+        let shown = redact_url_userinfo(again.as_ref().unwrap_or(url).as_str());
+        let shown_rest = url_rest(&shown);
         for (value, own) in found {
             let spans = Redactor::new(&[value, &own]).text_ranges(&places.text);
             let written = spans.iter().filter(|s| s.end > places.rest).count();
@@ -128,7 +156,7 @@ impl UrlMask {
                     let left = Redactor::new(&[value]).text_ranges(&shown);
                     left.iter().filter(|s| s.end > shown_rest).count() < written
                 };
-                traced.splits |= value.contains(SPLITTERS);
+                traced.splits |= can_be_cut(value);
             }
             if !ordinary.contains(value) {
                 let hits = spans.iter().map(|span| places.hit(span, own != *value));
@@ -148,7 +176,7 @@ impl UrlMask {
         let mut bare = url.clone();
         bare.set_query(None);
         bare.set_fragment(None);
-        let own = UrlMask::trace(&text, &bare, bare.as_str(), values, values);
+        let own = UrlMask::trace(&text, &bare, &Sent::plain(bare.as_str()), values, values);
         let both = || [self, &own].into_iter().flat_map(|mask| &mask.0);
         let mut hits = self.0.as_ref().map_or_else(Vec::new, |t| t.hits.clone());
         for hit in &mut hits {
@@ -159,6 +187,7 @@ impl UrlMask {
             Arc::new(Traced {
                 first: url.clone(),
                 sent: url.as_str().to_owned(),
+                signed: both().find_map(|t| t.signed.clone()),
                 hits,
                 lost: both().any(|t| t.lost),
                 splits: both().any(|t| t.splits),
@@ -173,8 +202,14 @@ impl UrlMask {
         let Some(traced) = &self.0 else {
             return Parts::default();
         };
-        let is_first =
-            || url == traced.sent || redact_url_userinfo(url) == redact_url_userinfo(&traced.sent);
+        let is_first = || {
+            let url = redact_url_userinfo(url);
+            let is = |sent: &String| url == redact_url_userinfo(sent);
+            is(&traced.sent)
+                || (traced.signed.as_ref().zip(Url::parse(&url).ok())).is_some_and(|(sent, url)| {
+                    *redact_url_userinfo(sent) == *unsigned(url).as_str()
+                })
+        };
         let rest = traced.lost || traced.splits && !is_first();
         let (first, hop) = (&traced.first, Url::parse(url).ok());
         let hop = hop.as_ref();
@@ -246,17 +281,25 @@ impl UrlMask {
 /// query at.
 const SPLITTERS: [char; 7] = ['/', '\\', '?', '#', '&', '=', '%'];
 
-// `url` as `sent` spells it: auth that adds to the query writes the pairs before it anew.
-fn respelled<'a>(url: &'a Url, sent: &str) -> Cow<'a, Url> {
-    let query = url.query().unwrap_or_default();
-    let kept = Url::parse(sent).is_ok_and(|s| s.query().unwrap_or_default().contains(query));
-    if kept {
-        return Cow::Borrowed(url);
-    }
+/// Whether a redirect may leave only a piece of `value`.
+pub(crate) fn can_be_cut(value: &str) -> bool {
+    value.contains(SPLITTERS)
+}
+
+// `url` with its query written anew from the pairs in it.
+fn respell(url: &Url) -> Url {
     let mut again = url.clone();
-    let pairs = url.query_pairs();
-    again.query_pairs_mut().clear().extend_pairs(pairs);
-    Cow::Owned(again)
+    if url.query().is_some() {
+        let pairs = url.query_pairs();
+        again.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    again
+}
+
+// `url` without the query parameters that signing adds at each send.
+fn unsigned(mut url: Url) -> Url {
+    crate::oauth1::strip(&mut url, None, &mut Vec::new());
+    url
 }
 
 // Where the text after the `/` that starts the path of `url` begins.
@@ -329,8 +372,9 @@ struct Places {
     port: Range<usize>,
     /// Where the text after the `/` that starts the path begins.
     rest: usize,
-    /// Whether the parser spells the server otherwise.
-    server_rewritten: bool,
+    /// Whether the parser spells the host, and the port, otherwise.
+    host_rewritten: bool,
+    port_rewritten: bool,
 }
 
 impl Places {
@@ -343,11 +387,9 @@ impl Places {
         let slashes = before.find(':')? + 1;
         let server = before.len() - before[slashes..].trim_start_matches(['/', '\\']).len();
         let parsed = url.port().map(|p| p.to_string()).unwrap_or_default();
-        let same = (url.host_str()).is_some_and(|h| h.eq_ignore_ascii_case(&text[host.clone()]))
-            && parsed == text[port.clone()]
-            // The parser drops the `:` of an empty port.
-            && end != host.end + 1
-            && &text[slashes..server] == "//";
+        let same = (url.host_str()).is_some_and(|h| h.eq_ignore_ascii_case(&text[host.clone()]));
+        // The parser drops a default port and the `:` of an empty one.
+        let same_port = parsed == text[port.clone()] && end != host.end + 1;
         // Where the server ends in `raw`, which still holds the characters the parser drops.
         let dropped = |c: char| matches!(c, '\t' | '\n' | '\r');
         let mut read = raw.char_indices().filter(|(_, c)| !dropped(*c));
@@ -355,7 +397,8 @@ impl Places {
         Some(Places {
             userinfo: server..host.start,
             rest: end + usize::from(text[end..].starts_with(['/', '\\'])),
-            server_rewritten: !same || raw[..cut].contains(dropped),
+            host_rewritten: !same || &text[slashes..server] != "//" || raw[..cut].contains(dropped),
+            port_rewritten: !same_port,
             host,
             port,
             text,
@@ -371,16 +414,20 @@ impl Places {
             stands(part) && (whole || span.len() >= MIN_CHARS)
         };
         let (from, to) = (span.start.max(self.host.start), span.end.min(self.host.end));
-        let piece = (telling(&self.host) && !self.server_rewritten && to - from < self.host.len())
+        let piece = (telling(&self.host) && !self.host_rewritten && to - from < self.host.len())
             .then(|| from - self.host.start..to - self.host.start);
         let (host, port) = (stands(&self.host), stands(&self.port));
+        let colon = span.start <= self.host.end && self.host.end < span.end;
         let rest = span.end > self.rest;
         Hit {
             host: telling(&self.host),
             port: telling(&self.port),
             rest,
             crosses: span.start < self.host.start || rest || host && port,
-            rewritten: changed || stands(&self.userinfo) || self.server_rewritten,
+            rewritten: changed
+                || stands(&self.userinfo)
+                || host && self.host_rewritten
+                || (port || colon) && self.port_rewritten,
             piece,
         }
     }
@@ -394,7 +441,10 @@ mod tests {
     fn traced(text: &str, values: &[&str]) -> (UrlMask, Url) {
         let values: Vec<String> = values.iter().map(|v| (*v).to_owned()).collect();
         let url = Url::parse(text).expect("parses");
-        (UrlMask::trace(text, &url, url.as_str(), &values, &[]), url)
+        (
+            UrlMask::trace(text, &url, &Sent::plain(url.as_str()), &values, &[]),
+            url,
+        )
     }
 
     // The URL as a text that masks the values, then the parts, shows it.
@@ -528,8 +578,8 @@ mod tests {
         let value = ["https://api.test:443/v1".to_owned()];
         let text = "https://api.test:443/v1/x";
         let url = Url::parse(text).expect("parses");
-        let parts =
-            UrlMask::trace(text, &url, url.as_str(), &value, &value).parts(url.as_str(), true);
+        let parts = UrlMask::trace(text, &url, &Sent::plain(url.as_str()), &value, &value)
+            .parts(url.as_str(), true);
         assert_eq!((parts.host, parts.port, parts.rest), (false, false, true));
     }
 
@@ -548,6 +598,7 @@ mod tests {
                 "api.",
                 "http://[redacted]test:8080/x",
             ),
+            ("http://api.test:80/x", "api.", "http://[redacted]test/x"),
             (
                 "http://api.test:8080/x",
                 "test:8080/x",
@@ -587,7 +638,13 @@ mod tests {
         let text = format!("http://h.test/{}", "Zq9k/./".repeat(4000));
         let url = Url::parse(&text).expect("parses");
         SCANS.set(0);
-        let mask = UrlMask::trace(&text, &url, url.as_str(), &["Zq9k/.".to_owned()], &[]);
+        let mask = UrlMask::trace(
+            &text,
+            &url,
+            &Sent::plain(url.as_str()),
+            &["Zq9k/.".to_owned()],
+            &[],
+        );
         assert!(mask.parts(url.as_str(), false).rest);
         assert_eq!(SCANS.get(), 2);
     }

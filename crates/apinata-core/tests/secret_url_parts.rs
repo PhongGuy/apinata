@@ -218,6 +218,50 @@ async fn query_auth_leaves_no_piece_of_a_rewritten_secret() {
     }
 }
 
+// A credential that auth writes into the query can be cut like one written in the URL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_shows_no_piece_of_a_secret_that_query_auth_placed() {
+    let key = "type: apikey\n    key: key\n    value: \"{{tok}}\"";
+    let token = "type: oauth1\n    consumerKey: ck\n    consumerSecret: cs\n    accessToken: \"{{tok}}\"\n    accessTokenSecret: ts\n    signatureMethod: HMAC-SHA1";
+    for auth in [key, token] {
+        let server = redirects(&[("/x", "/en/Zq9kWx/y")], "/en/Zq9kWx/y").await;
+        let top = format!("  auth:\n    {auth}\n    placement: query\n{FOLLOW}");
+        let yaml = get(&format!("{}/x", server.uri()), &top);
+        let (result, log) = sent(&yaml, "Zq9kWx/Pp5R").await;
+        let error = result.error.as_ref().expect("times out").to_string();
+        let want = format!("{}/[redacted]: ", server.uri());
+        assert!(error.starts_with(&want), "{error}");
+        assert_absent(&shown(&result, &log), &["zq9k"]);
+    }
+}
+
+// Signing adds to the query of the first URL, which is still the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signed_first_url_hides_only_the_secret() {
+    let port = dead_port();
+    let auth = "  auth:\n    type: oauth1\n    consumerKey: ck\n    consumerSecret: cs\n    signatureMethod: HMAC-SHA1\n    placement: query\n";
+    for (url, secret, want) in [
+        (
+            "/api/{{tok}}/x",
+            "ab+c/d==",
+            "/api/[redacted]/x?oauth_consumer_key=",
+        ),
+        (
+            "/api/{{tok}}/x?a=b:c",
+            "ab+c/d==",
+            "/api/[redacted]/x?a=<redacted>&oauth_",
+        ),
+        ("/x?{{tok}}", "Zq9kWx&Pp5R&Hh6J", "/[redacted]: "),
+    ] {
+        let yaml = get(&format!("http://127.0.0.1:{port}{url}"), auth);
+        let (result, log) = sent(&yaml, secret).await;
+        let error = result.error.as_ref().expect("refused").to_string();
+        let want = format!("http://127.0.0.1:{port}{want}");
+        assert!(error.starts_with(&want), "{secret}: {error}");
+        assert_absent(&shown(&result, &log), &["zq9k", "pp5r", "c/d"]);
+    }
+}
+
 // Encoding escapes what would split the secret, so it stands whole and only it is hidden.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_encoded_secret_hides_only_itself() {

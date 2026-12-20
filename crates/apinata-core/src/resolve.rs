@@ -49,7 +49,7 @@ use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
 use crate::session_log::Redactor;
 use crate::sigv4::{SigV4, infer_scope};
-use crate::url_mask::UrlMask;
+use crate::url_mask::{Sent, UrlMask, can_be_cut};
 use crate::url_params::table_escape_spots;
 use crate::{HttpVersionPolicy, TlsVerify};
 
@@ -504,7 +504,29 @@ impl ResolvedRequest {
     fn trace_url(&mut self) {
         let (text, url) = (&self.url_text, &self.parsed_url);
         let values = &self.sensitive_values;
-        self.url_mask = UrlMask::trace(text, url, &self.url, values, &self.ordinary);
+        let mut signed = false;
+        // What auth writes into the query. Only a value that can be cut is worth looking for.
+        let places_cuttable = match &self.send_auth {
+            Some(SendAuth::OAuth1(signer)) if signer.placement == oauth1::Placement::Query => {
+                signed = true;
+                let known = |v: &String| self.auth_secrets.contains(v) || values.contains(v);
+                [&signer.consumer_key, &signer.token, &signer.verifier]
+                    .into_iter()
+                    .any(|v| can_be_cut(v) && known(v))
+            }
+            _ if self.url != url.as_str() => {
+                let all = values.iter().chain(&self.auth_secrets).chain(&self.derived);
+                (all.filter(|v| can_be_cut(v)))
+                    .any(|v| !Redactor::new(&[v]).text_ranges(&self.url).is_empty())
+            }
+            _ => false,
+        };
+        let sent = Sent {
+            url: &self.url,
+            signed,
+            places_cuttable,
+        };
+        self.url_mask = UrlMask::trace(text, url, &sent, values, &self.ordinary);
     }
 
     /// Which parts of this request's URLs hold a secret that masking its value would miss.
