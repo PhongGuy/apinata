@@ -2,6 +2,7 @@
 //! quotes shown as code rather than between literal backticks.
 
 use crate::command::HeldSecret;
+use crate::sentence_case::sentence_case;
 use apinata_core::BodySpec;
 use apinata_core::import::{ImportNote, ImportedRequest, NoteKind};
 
@@ -14,7 +15,7 @@ pub struct Part {
     pub code: bool,
 }
 
-/// `note`'s detail as one sentence: capitalised, ending in a full stop, with each
+/// `note`'s detail as one sentence: in sentence case, ending in a full stop, with each
 /// backtick-quoted name as a code part.
 pub fn sentence(note: &ImportNote) -> Vec<Part> {
     let mut parts: Vec<Part> = note
@@ -28,10 +29,7 @@ pub fn sentence(note: &ImportNote) -> Vec<Part> {
         })
         .collect();
     if let Some(first) = parts.first_mut().filter(|p| !p.code) {
-        let mut chars = first.text.chars();
-        if let Some(c) = chars.next() {
-            first.text = c.to_uppercase().chain(chars).collect();
-        }
+        first.text = sentence_case(&first.text);
     }
     let ends = parts
         .last()

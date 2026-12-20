@@ -11,8 +11,8 @@ use gpui_kit::{
 
 use crate::command::Edit;
 use crate::grpc_model::{GrpcModel, SchemaState};
-use crate::response_pane::sentence_case;
 use crate::section::SectionEdit;
+use crate::sentence_case::sentence_case;
 use crate::snapshot::GrpcView;
 use crate::style::{self, SPACE_1, SPACE_2};
 use crate::ui::{IdItem, LockButton as _, SolidRing as _, wrapped_text_tooltip};

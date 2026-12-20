@@ -10,6 +10,7 @@ use apinata_core::{NamedSecret, Response};
 use gpui_kit::{App, AppContext as _, Window};
 
 use crate::export::write_export;
+use crate::sentence_case::sentence_case;
 use crate::ui;
 
 /// Shown on a control that cannot export because the shown response has no request attached.
@@ -49,13 +50,7 @@ pub fn save_sent(
 
 // Core words a refusal as a clause; the toast makes it a sentence.
 fn refused(clause: &str) -> String {
-    let mut chars = clause.chars();
-    let first = chars.next().map(|c| c.to_uppercase().collect::<String>());
-    format!(
-        "{}{}, so nothing was exported",
-        first.unwrap_or_default(),
-        chars.as_str()
-    )
+    format!("{}, so nothing was exported", sentence_case(clause))
 }
 
 /// The save dialog's suggested name: the host of the request, else `exchange`, plus `.har`.
