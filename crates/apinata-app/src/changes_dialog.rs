@@ -145,7 +145,7 @@ fn offer_undo(
             })
             .detach();
     });
-    let action = action.for_collection(workspace, root, generation);
+    let action = action.for_collection(workspace, root, generation, cx);
     crate::undo_toast::show_discard_undo_toast(message, ticket, action, window, cx);
 }
 

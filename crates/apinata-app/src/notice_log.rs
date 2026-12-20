@@ -95,23 +95,25 @@ impl NoticeAction {
     }
 
     /// Ties the action to the open `generation` of the collection at `root`, `None` for one
-    /// that closed already. It lapses for good when that instance closes, reopened or not.
+    /// that closed already. The log drops it when that instance closes; a toast still showing
+    /// keeps it, but never for a reopened instance. The notice is pushed in the same update.
     pub fn for_collection(
         mut self,
         workspace: &Entity<Workspace>,
         root: &Path,
         generation: Option<u64>,
+        cx: &App,
     ) -> Self {
-        let Some(generation) = generation else {
-            self.closed = true;
-            return self;
-        };
         // As the workspace stores it, so the close it reports finds this action.
         let root = crate::workspace::absolute(root);
-        self.owner = Some((root.clone(), generation));
+        self.closed = generation.is_none() || workspace.read(cx).generation(&root) != generation;
+        self.owner = generation.map(|g| (root.clone(), g));
         let workspace = workspace.downgrade();
         self.applies_while(move |cx| {
-            (workspace.upgrade()).is_some_and(|w| w.read(cx).generation(&root) == Some(generation))
+            (workspace.upgrade()).is_some_and(|w| {
+                let open = w.read(cx).generation(&root);
+                open.is_none() || open == generation
+            })
         })
     }
 
@@ -124,7 +126,7 @@ impl NoticeAction {
     }
 }
 
-type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 type Slot = RefCell<Option<Work>>;
 
 // What an action's toast and row both show of it; it holds nothing worth freeing early.
@@ -135,6 +137,7 @@ struct Face {
     owner: Option<(PathBuf, u64)>,
     once: bool,
     state: Cell<ActionState>,
+    // Its collection closed, so only a toast still showing offers it.
     closed: Cell<bool>,
     dismiss: RefCell<Option<Dismiss>>,
 }
@@ -155,17 +158,13 @@ impl SharedAction {
             owner: action.owner,
             once: action.once,
             state: Cell::new(ActionState::Ready),
-            closed: Cell::new(false),
+            closed: Cell::new(action.closed),
             dismiss: RefCell::default(),
         };
-        let shared = Self {
+        Self {
             face: Rc::new(face),
             slot: Rc::new(RefCell::new(Some(action.work))),
-        };
-        if action.closed {
-            shared.face.close(&shared.slot);
         }
-        shared
     }
 
     pub(crate) fn id(&self) -> &'static str {
@@ -180,12 +179,9 @@ impl SharedAction {
         self.face.key_tip.map(|tip| tip(cx))
     }
 
-    /// Notes how to close the toast that draws this action.
-    pub(crate) fn shown_by(&self, dismiss: impl Fn(&mut Window, &mut App) + 'static) {
-        let mut held = self.face.dismiss.borrow_mut();
-        if held.is_none() {
-            *held = Some(Rc::new(dismiss));
-        }
+    /// Notes how to close the toast that offers this action.
+    pub(crate) fn shown_by(&self, dismiss: Dismiss) {
+        *self.face.dismiss.borrow_mut() = Some(dismiss);
     }
 
     /// Closes the toast and, once no view is being updated, runs the action if it still
@@ -229,15 +225,6 @@ impl SharedAction {
 }
 
 impl Face {
-    // Ends the action for good with its collection, dropping what `slot` holds.
-    fn close(&self, slot: &Slot) {
-        self.closed.set(true);
-        slot.borrow_mut().take();
-        if self.state.get() == ActionState::Ready {
-            self.state.set(ActionState::Gone);
-        }
-    }
-
     fn owned_by(&self, root: &Path, generation: u64) -> bool {
         (self.owner.as_ref()).is_some_and(|(r, g)| r == root && *g == generation)
     }
@@ -266,10 +253,11 @@ impl Rearm {
 }
 
 // A row's hold on what its action would run: an older notice's action lives only as long as
-// its toast.
+// its toast, and one whose collection closed is never offered here again.
 enum Hold {
     Kept(Rc<Slot>),
     LetGo(Weak<Slot>),
+    Ended,
 }
 
 /// An action as the log keeps it.
@@ -296,6 +284,9 @@ impl LoggedAction {
 
     /// What it can do now. It reads the app, so it is asked while nothing is being updated.
     pub fn state(&self, cx: &App) -> ActionState {
+        if matches!(self.hold, Hold::Ended) {
+            return ActionState::Gone;
+        }
         let now = self.face.state.get();
         if now != ActionState::Ready {
             return now;
@@ -311,12 +302,21 @@ impl LoggedAction {
         match &self.hold {
             Hold::Kept(slot) => Some(Rc::clone(slot)),
             Hold::LetGo(slot) => slot.upgrade(),
+            Hold::Ended => None,
         }
     }
 
     fn let_go(&mut self) {
         if let Hold::Kept(slot) = &self.hold {
             self.hold = Hold::LetGo(Rc::downgrade(slot));
+        }
+    }
+
+    // Its collection closed. One already used stays so, and a run under way cannot rearm it.
+    fn end(&mut self) {
+        self.face.closed.set(true);
+        if self.face.state.get() == ActionState::Ready {
+            self.hold = Hold::Ended;
         }
     }
 }
@@ -343,10 +343,6 @@ pub struct NoticeRecord {
 pub struct NoticeLog {
     records: VecDeque<NoticeRecord>,
     shown: u64,
-    // Every action a toast or a row still offers, so a close reaches one whose row is gone.
-    live: Vec<(Rc<Face>, Weak<Slot>)>,
-    // The collection instances that closed, for a notice that lands after its own did.
-    closed: Vec<(PathBuf, u64)>,
 }
 
 struct Shown(Entity<NoticeLog>);
@@ -365,13 +361,6 @@ impl NoticeLog {
     }
 
     fn push(&mut self, text: SharedString, kind: Option<ToastKind>, actions: &[SharedAction]) {
-        self.live.retain(|(_, slot)| slot.strong_count() > 0);
-        for SharedAction { face, slot } in actions {
-            if self.closed.iter().any(|(r, g)| face.owned_by(r, *g)) {
-                face.close(slot);
-            }
-            self.live.push((Rc::clone(face), Rc::downgrade(slot)));
-        }
         let (text, cut) = cut_text(text);
         let at = SystemTime::now();
         // Two cut texts may differ in what was cut, so they never count as one notice.
@@ -389,7 +378,10 @@ impl NoticeLog {
         let actions = (actions.iter())
             .map(|a| LoggedAction {
                 face: Rc::clone(&a.face),
-                hold: Hold::Kept(Rc::clone(&a.slot)),
+                hold: match a.face.closed.get() {
+                    true => Hold::Ended,
+                    false => Hold::Kept(Rc::clone(&a.slot)),
+                },
             })
             .collect();
         self.records.push_front(NoticeRecord {
@@ -457,21 +449,14 @@ pub(crate) fn record(
     });
 }
 
-/// Ends every action of the closed `generation` of the collection at `root`, dropping what
-/// each holds; the notices stay.
+/// Ends every kept action of the closed `generation` of the collection at `root`, letting go
+/// of what each holds; the notices stay, and a toast still showing keeps working.
 pub(crate) fn collection_closed(root: &Path, generation: u64, cx: &mut App) {
     log(cx).update(cx, |log, cx| {
-        for (face, slot) in log
-            .live
-            .iter()
-            .filter(|(f, _)| f.owned_by(root, generation))
-        {
-            match slot.upgrade() {
-                Some(slot) => face.close(&slot),
-                None => face.closed.set(true),
-            }
+        let actions = log.records.iter_mut().flat_map(|r| &mut r.actions);
+        for action in actions.filter(|a| a.face.owned_by(root, generation)) {
+            action.end();
         }
-        log.closed.push((root.to_path_buf(), generation));
         cx.notify();
     });
 }

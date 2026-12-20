@@ -2142,7 +2142,7 @@ impl Sidebar {
         crate::undo_toast::undo_action(move |_, cx, _| {
             sidebar.update(cx, |s, cx| s.undo_entry(entry, cx)).ok();
         })
-        .for_collection(&self.workspace, root, Some(generation))
+        .for_collection(&self.workspace, root, Some(generation), cx)
         .applies_while(move |cx| {
             let ours = |s: &TreeStep| matches!(s, TreeStep::Delete(d) if d.id == entry);
             held.upgrade()

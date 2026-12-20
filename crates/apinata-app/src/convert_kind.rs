@@ -129,7 +129,7 @@ fn run(
             };
             cx.update(|window, cx| {
                 let toast = match result {
-                    Ok(done) => converted(&workspace, root, generation, item, done),
+                    Ok(done) => converted(&workspace, root, generation, item, done, cx),
                     Err(message) => crate::ui::error_toast(message),
                 };
                 window.push_toast(toast, cx);
@@ -155,6 +155,7 @@ fn converted(
     generation: Option<u64>,
     item: ItemPath,
     done: KindConversion,
+    cx: &App,
 ) -> crate::ui::Notice {
     let message = std::iter::once(format!("Converted to {}.", done.kind().label()))
         .chain(done.dropped().iter().cloned())
@@ -177,7 +178,7 @@ fn converted(
     });
     crate::ui::info_toast(message)
         .id::<ConvertToast>()
-        .action(undo.for_collection(workspace, &root, generation))
+        .action(undo.for_collection(workspace, &root, generation, cx))
         // An action turns the timer off; the Undo is only offered for a few seconds.
         .autohide(true)
 }

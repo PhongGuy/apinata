@@ -128,7 +128,16 @@ fn reopen(cx: &mut TestAppContext, s: &Started) {
 
 fn owned(cx: &mut TestAppContext, s: &Started, action: NoticeAction) -> NoticeAction {
     let generation = s.ws.read_with(cx, |w, _| w.generation(&s.root));
-    action.for_collection(&s.ws, &s.root, generation)
+    owned_by(cx, s, action, generation)
+}
+
+fn owned_by(
+    cx: &mut TestAppContext,
+    s: &Started,
+    action: NoticeAction,
+    generation: Option<u64>,
+) -> NoticeAction {
+    cx.update(|cx| action.for_collection(&s.ws, &s.root, generation, cx))
 }
 
 #[gpui_kit::test]
@@ -430,9 +439,15 @@ fn an_evicted_notice_drops_what_its_action_held(cx: &mut TestAppContext) {
     assert!(payload.upgrade().is_none());
 }
 
-// Even a toast still showing lets go, and a cleared log reaches it too.
+// Closes every toast, as its timer does.
+fn toasts_go(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    in_window(cx, win, |w, cx| w.clear_notifications(cx));
+    settle(cx, win);
+    assert_eq!(toasts(cx, win), 0);
+}
+
 #[gpui_kit::test]
-fn closing_a_collection_drops_its_actions_and_keeps_the_text(cx: &mut TestAppContext) {
+fn closing_a_collection_ends_its_actions_and_keeps_the_text(cx: &mut TestAppContext) {
     let (s, _col) = app(cx);
     let (first, _, cleared) = counted();
     let first = owned(cx, &s, first);
@@ -444,8 +459,6 @@ fn closing_a_collection_drops_its_actions_and_keeps_the_text(cx: &mut TestAppCon
     let (other, _, kept) = counted();
     push(cx, &s, ui::info_toast("Elsewhere").action(other));
     close(cx, &s);
-    assert!(cleared.upgrade().is_none() && payload.upgrade().is_none());
-    assert!(kept.upgrade().is_some(), "an action of no collection stays");
     let states = read(cx, |r, cx| (r.text.to_string(), r.actions[0].state(cx)));
     assert_eq!(
         states,
@@ -454,38 +467,83 @@ fn closing_a_collection_drops_its_actions_and_keeps_the_text(cx: &mut TestAppCon
             ("Converted 2".to_owned(), Gone)
         ]
     );
+    let record = read(cx, |r, _| r.id)[1];
+    run(cx, s.win, record, "test-undo");
+    assert!(payload.upgrade().is_some(), "its toast still offers it");
+    toasts_go(cx, s.win);
+    assert!(cleared.upgrade().is_none() && payload.upgrade().is_none());
+    assert!(kept.upgrade().is_some(), "an action of no collection stays");
     s.ws.update(cx, |w, cx| w.open(s.root.clone(), cx));
     frame(cx, s.win);
-    let record = read(cx, |r, _| r.id)[1];
     run(cx, s.win, record, "test-undo");
     assert_eq!(runs.get(), 0, "the reopened collection is another instance");
     assert_eq!(read(cx, |r, cx| r.actions[0].state(cx))[1], Gone);
 }
 
 #[gpui_kit::test]
-fn a_notice_that_lands_after_its_collection_closed_holds_nothing(cx: &mut TestAppContext) {
+fn a_toast_still_showing_works_after_its_collection_closed(cx: &mut TestAppContext) {
     let (s, _col) = app(cx);
-    let (action, runs, payload) = counted();
-    let action = owned(cx, &s, action);
-    reopen(cx, &s);
-    push(cx, &s, ui::info_toast("Converted").action(action));
-    assert_eq!(state(cx, "test-undo"), Gone);
-    assert!(payload.upgrade().is_none());
-    click(cx, s.win, "test-undo");
-    assert_eq!(runs.get(), 0);
-}
-
-#[gpui_kit::test]
-fn an_action_of_a_collection_already_closed_holds_nothing(cx: &mut TestAppContext) {
-    let (s, _col) = app(cx);
-    close(cx, &s);
     let (action, runs, payload) = counted();
     let action = owned(cx, &s, action);
     push(cx, &s, ui::info_toast("Discarded").action(action));
-    assert_eq!(state(cx, "test-undo"), Gone);
+    close(cx, &s);
+    run_newest(cx, s.win, "test-undo");
+    assert_eq!(
+        (runs.get(), toasts(cx, s.win)),
+        (0, 1),
+        "the record is done"
+    );
+    double_click(cx, s.win, "test-undo");
+    assert_eq!((runs.get(), state(cx, "test-undo")), (1, Gone));
+    settle(cx, s.win);
+    assert_eq!(toasts(cx, s.win), 0);
     assert!(payload.upgrade().is_none());
-    click(cx, s.win, "test-undo");
-    assert_eq!(runs.get(), 0);
+}
+
+// Work that outlasts its collection shows its notice late, whether that is open again or not.
+#[gpui_kit::test]
+fn a_notice_that_lands_after_its_collection_closed_is_not_kept(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    let generation = s.ws.read_with(cx, |w, _| w.generation(&s.root));
+    close(cx, &s);
+    // The instance it was made for, or none when that was closed already.
+    for of in [generation, None] {
+        let (action, runs, payload) = counted();
+        let action = owned_by(cx, &s, action, of);
+        push(cx, &s, ui::info_toast("Discarded").action(action));
+        assert_eq!(state(cx, "test-undo"), Gone);
+        run_newest(cx, s.win, "test-undo");
+        assert_eq!(runs.get(), 0);
+        click(cx, s.win, "test-undo");
+        assert_eq!(runs.get(), 1, "its toast works");
+        settle(cx, s.win);
+        assert!(payload.upgrade().is_none());
+    }
+    s.ws.update(cx, |w, cx| w.open(s.root.clone(), cx));
+    frame(cx, s.win);
+    for of in [generation, None] {
+        let (action, runs, payload) = counted();
+        let action = owned_by(cx, &s, action, of);
+        push(cx, &s, ui::info_toast("Discarded").action(action));
+        assert_eq!(state(cx, "test-undo"), Gone);
+        click(cx, s.win, "test-undo");
+        settle(cx, s.win);
+        assert_eq!(runs.get(), 0, "the reopened collection is another instance");
+        assert!(payload.upgrade().is_none());
+    }
+}
+
+#[gpui_kit::test]
+fn running_from_the_log_closes_a_toast_not_drawn_yet(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    let (action, runs, _) = counted();
+    in_window(cx, s.win, |w, cx| {
+        w.push_toast(ui::info_toast("Discarded").action(action), cx);
+        let record = notice_log::log(cx).read(cx).records().next().unwrap().id;
+        notice_log::run(record, "test-undo", w, cx);
+    });
+    settle(cx, s.win);
+    assert_eq!((runs.get(), toasts(cx, s.win)), (1, 0));
 }
 
 type KeptRearm = Rc<RefCell<Option<Rearm>>>;
@@ -641,6 +699,44 @@ fn a_reopened_collection_is_not_reached_by_an_old_conversions_undo(cx: &mut Test
     assert_eq!(file(&s), converted);
 }
 
+// Presses the toast's `id` after the collection closed and checks that the record is done and
+// nothing more was said.
+fn press_after_close(cx: &mut TestAppContext, s: &Started, id: &'static str) {
+    settle(cx, s.win);
+    close(cx, s);
+    assert_eq!(state(cx, id), Gone);
+    let said = texts(cx);
+    click(cx, s.win, id);
+    settle(cx, s.win);
+    assert_eq!((texts(cx), toasts(cx, s.win)), (said, 0));
+    assert_eq!(state(cx, id), Gone);
+}
+
+#[gpui_kit::test]
+fn a_closed_collections_conversion_stays(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    convert(cx, &s);
+    let converted = file(&s);
+    press_after_close(cx, &s, "undo-convert");
+    assert_eq!(file(&s), converted);
+}
+
+#[gpui_kit::test]
+fn a_closed_collections_delete_stays(cx: &mut TestAppContext) {
+    use crate::sidebar_trash::{select_and_delete, shell_with_trash};
+    let (h, bin) = shell_with_trash(cx);
+    select_and_delete(cx, &h, "a.yml");
+    settle(cx, h.win);
+    h.ws.update(cx, |w, cx| w.close(&h.root, cx));
+    frame(cx, h.win);
+    assert_eq!(state(cx, "undo-delete"), Gone);
+    click(cx, h.win, "undo-delete");
+    settle(cx, h.win);
+    assert_eq!((bin.len(), toasts(cx, h.win)), (1, 0));
+    assert!(!h.root.join("a.yml").exists());
+    assert_eq!(state(cx, "undo-delete"), Gone);
+}
+
 // Discarding a file's changes.
 
 fn discarded(cx: &mut TestAppContext, sb: &Sandbox) -> (Started, tempfile::TempDir, Vec<u8>) {
@@ -680,6 +776,19 @@ fn a_failed_discard_undo_can_be_tried_again(cx: &mut TestAppContext) {
         std::fs::read(&at).ok().as_ref() == Some(&mine)
     });
     assert_eq!(state(cx, "undo-delete"), Used);
+}
+
+#[gpui_kit::test]
+fn a_discard_is_undone_from_its_toast_after_the_collection_closed(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (s, col, mine) = discarded(cx, &sb);
+    let at = col.path().join("a.yml");
+    assert_ne!(std::fs::read(&at).unwrap(), mine);
+    press_after_close(cx, &s, "undo-delete");
+    wait_for(cx, "the version back", |_| {
+        std::fs::read(&at).ok().as_ref() == Some(&mine)
+    });
+    assert_eq!(state(cx, "undo-delete"), Gone);
 }
 
 #[gpui_kit::test]
@@ -748,6 +857,23 @@ fn the_import_actions_apply_while_the_environment_and_the_collection_do(cx: &mut
 }
 
 #[gpui_kit::test]
+fn an_import_into_a_closed_collection_selects_and_opens_nothing(cx: &mut TestAppContext) {
+    for id in ["env-import-use", "env-import-open"] {
+        let (s, _col) = app(cx);
+        // Two of them, since a reopened collection selects its only one by itself.
+        import_environments(cx, &s, &["base"]);
+        import_environments(cx, &s, &["dev"]);
+        press_after_close(cx, &s, id);
+        assert!(!present(cx, s.win, "env-list"));
+        s.ws.update(cx, |w, cx| w.open(s.root.clone(), cx));
+        frame(cx, s.win);
+        let chosen =
+            s.ws.read_with(cx, |w, cx| w.selected_environment(&s.root, cx));
+        assert_eq!(chosen, None);
+    }
+}
+
+#[gpui_kit::test]
 fn an_exports_buttons_work_again_and_outlive_the_collection(cx: &mut TestAppContext) {
     use apinata_app::open_external::{self, FileOpener};
     let opened: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
@@ -786,6 +912,18 @@ fn review_applies_while_the_collection_is_open(cx: &mut TestAppContext) {
     assert_eq!(state(cx, "renamed-secrets-review"), Ready);
     reopen(cx, &s);
     assert_eq!(state(cx, "renamed-secrets-review"), Gone);
+}
+
+#[gpui_kit::test]
+fn review_of_a_closed_collection_opens_with_nothing_left(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    let root = s.root.clone();
+    s.ws.update(cx, |_, cx| {
+        cx.emit(apinata_app::workspace::WorkspaceEvent::SecretRenames { root })
+    });
+    frame(cx, s.win);
+    press_after_close(cx, &s, "renamed-secrets-review");
+    assert!(present(cx, s.win, "rename-done"));
 }
 
 // The log keeps what the toast said, so what the toast masks is absent from it too.

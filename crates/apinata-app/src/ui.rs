@@ -2183,10 +2183,6 @@ impl Notice {
 // The button of `action` in the toast `cx` draws. It stays drawn when the action is spent: only
 // a click asks whether it still applies.
 fn notice_button(action: &SharedAction, cx: &mut Context<Notification>) -> Button {
-    let toast = cx.entity().downgrade();
-    action.shown_by(move |window, cx| {
-        toast.update(cx, |n, cx| n.dismiss(window, cx)).ok();
-    });
     let run = action.clone();
     Button::new(action.id())
         .solid_ring(cx)
@@ -2224,6 +2220,7 @@ pub trait PushToast {
 
 impl PushToast for Window {
     fn push_toast(&mut self, toast: Notice, cx: &mut App) {
+        use gpui_kit::component::WindowExt as _;
         let Notice {
             note,
             text,
@@ -2233,6 +2230,7 @@ impl PushToast for Window {
             actions,
         } = toast;
         crate::notice_log::record(text.clone(), kind, &actions, cx);
+        let before = self.notifications(cx);
         // The text sits where the kit would draw a message, with the extra right under it.
         let note = note.content(move |_, window, cx| {
             let extra = extra.as_ref().map(|draw| draw(window, cx));
@@ -2248,7 +2246,18 @@ impl PushToast for Window {
                 .children(row)
                 .into_any_element()
         });
-        gpui_kit::component::WindowExt::push_notification(self, note, cx);
+        self.push_notification(note, cx);
+        // Told now, since the log may run an action before its toast is first drawn.
+        let now = self.notifications(cx);
+        if let Some(toast) = now.iter().find(|n| !before.contains(n)) {
+            let toast = toast.downgrade();
+            let dismiss: crate::notice_log::Dismiss = Rc::new(move |window, cx| {
+                toast.update(cx, |n, cx| n.dismiss(window, cx)).ok();
+            });
+            for action in &actions {
+                action.shown_by(Rc::clone(&dismiss));
+            }
+        }
     }
 }
 

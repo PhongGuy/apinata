@@ -453,7 +453,8 @@ impl EnvPicker {
                 } else if error.is_none() && !merged.environments.is_empty() {
                     let (variables, secrets) = text_counts;
                     let text = imported_text(&merged.environments, variables, secrets);
-                    let toast = imported_toast(&this.workspace, &root, generation, &merged, text);
+                    let toast =
+                        imported_toast(&this.workspace, &root, generation, &merged, text, cx);
                     window.push_toast(toast, cx);
                 }
                 if let Some(message) = error {
@@ -713,6 +714,7 @@ fn imported_toast(
     generation: Option<u64>,
     report: &ImportReport,
     text: String,
+    cx: &App,
 ) -> crate::ui::Notice {
     let toast = crate::ui::info_toast(text).id::<ImportedToast>();
     let (weak, at) = (workspace.downgrade(), root.to_path_buf());
@@ -723,7 +725,7 @@ fn imported_toast(
         .ok();
     })
     .reusable()
-    .for_collection(workspace, root, generation);
+    .for_collection(workspace, root, generation, cx);
     let [name] = report.environments.as_slice() else {
         return toast.action(open).autohide(true);
     };
@@ -736,7 +738,7 @@ fn imported_toast(
     });
     let (weak, at, name) = (workspace.downgrade(), root.to_path_buf(), name.clone());
     let use_it = (use_it.reusable())
-        .for_collection(workspace, root, generation)
+        .for_collection(workspace, root, generation, cx)
         .applies_while(move |cx| {
             (weak.upgrade()).is_some_and(|w| w.read(cx).environments(&at, cx).contains(&name))
         });

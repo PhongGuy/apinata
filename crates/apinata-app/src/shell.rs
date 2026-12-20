@@ -4539,7 +4539,7 @@ fn renamed_secrets_toast(
         .action(
             review
                 .reusable()
-                .for_collection(workspace, root, generation),
+                .for_collection(workspace, root, generation, cx),
         )
 }
 
