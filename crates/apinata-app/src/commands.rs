@@ -27,6 +27,7 @@ use crate::keymap::{
     ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole,
     ToggleLineNumbers, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
+use crate::notices_dialog::OpenNotices;
 use crate::palette::{
     ClearRecentCollections, GoToRequest, OpenCommandPalette, OpenRecent, PaletteGroup, SwitchTab,
 };
@@ -1357,6 +1358,16 @@ pub fn registry() -> Vec<Command> {
                 &["ctrl-h"]
             },
         )),
+        found_by(
+            &["notifications"],
+            asks(command(
+                "view.notices",
+                "Recent notices…",
+                View,
+                shell(OpenNotices),
+                &[],
+            )),
+        ),
         asks(command(
             "view.search_collection",
             "Search collection…",

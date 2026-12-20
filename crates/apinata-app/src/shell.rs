@@ -66,6 +66,7 @@ use crate::keymap::{
 };
 use crate::mock_server::{MOCK_TIP, MockState};
 use crate::notice_log::NoticeAction;
+use crate::notices_dialog::{NOTICES_ICON, OpenNotices};
 use crate::palette::{
     ClearRecentCollections, FOLDER_NOT_FOUND, GoToRequest, OpenCommandPalette, OpenRecent,
     OpenRecentCollection, OpenRequest, RecentEntry, RemoveRecent, SwitchTab,
@@ -1085,6 +1086,11 @@ impl Shell {
             let _ = this.update_in(cx, |shell, window, cx| shell.open(root, window, cx));
         })
         .detach();
+    }
+
+    fn open_notices(&mut self, _: &OpenNotices, window: &mut Window, cx: &mut Context<Self>) {
+        let (workspace, sidebar) = (self.workspace.clone(), self.sidebar.clone());
+        crate::notices_dialog::open(&workspace, &sidebar, self.focus.clone(), window, cx);
     }
 
     // The lists are read through the store queue so sends saved just before are in them; a
@@ -2948,6 +2954,16 @@ impl Shell {
                         )
                         .xsmall()
                         .lock(narrow, cx),
+                    )
+                    .right(
+                        icon_button(
+                            "open-notices",
+                            NOTICES_ICON,
+                            commands::label("view.notices"),
+                            Some(&OpenNotices),
+                            cx,
+                        )
+                        .xsmall(),
                     ),
             )
     }
@@ -3739,6 +3755,7 @@ impl Render for Shell {
                     .update(cx, |w, cx| w.open_item(&a.root, a.path.clone(), false, cx));
             }))
             .on_action(cx.listener(Self::open_history))
+            .on_action(cx.listener(Self::open_notices))
             .on_action(cx.listener(|this, _: &OpenCollectionSearch, window, cx| {
                 if let Some(root) = this.workspace.read(cx).current_root() {
                     crate::search_dialog::open(
