@@ -1069,7 +1069,12 @@ async fn open_session(
         Err(apinata_core::ResolveError::McpCommandLine { .. }) => {
             return Some(Err(failed(COMMAND_LINE_HELP.to_owned())));
         }
-        Err(e) => return Some(Err(failed(e.to_string()))),
+        Err(e) => {
+            let unsent = crate::response_pane::no_token_warnings(&e, &prepared.file, &context);
+            this.update(cx, |m, cx| m.keep_warnings(attempt, &unsent, cx))
+                .ok()?;
+            return Some(Err(failed(e.to_string())));
+        }
     };
     this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))
         .ok()?;

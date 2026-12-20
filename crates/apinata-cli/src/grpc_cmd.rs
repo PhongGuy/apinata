@@ -259,6 +259,8 @@ async fn start(
         let e = e.with_hint(|name| ctx.undefined_hint(file, name));
         (EXIT_FAILED, e.to_string())
     };
+    // A listing keeps its one JSON object, so its warnings go to stderr.
+    let json_lines = args.json && !args.list;
     // The token is fetched first so reflection carries it; schema loading never fetches one.
     let how = AuthorizeOptions::new();
     if let Err(e) = (executor.prepare_auth(file, ctx, &how, auth_cancel)).await {
@@ -266,12 +268,20 @@ async fn start(
         let hidden = prepare_grpc_connection(file, ctx)
             .map(|t| t.hidden_values())
             .unwrap_or_default();
+        // Nothing was sent, so only the hidden characters of the request are still true of it;
+        // a fetch that was cancelled lists none.
+        let unsent = match e {
+            apinata_core::OAuth2Error::Cancelled => Vec::new(),
+            _ => apinata_core::unsent_hidden_warnings(file, ctx),
+        };
+        if let Err(e) = out::session_warnings(&unsent, json_lines) {
+            return Ok(Started::Listed(write_failed(&e)));
+        }
         return Err((EXIT_FAILED, SecretMask::new(&hidden).redact(&e.to_string())));
     }
     let grpc_target = prepare_grpc_connection(file, ctx).map_err(failed)?;
-    // Said before the schema loads, so a failed reflection or call still shows them; a
-    // listing keeps its one JSON object, so there they go to stderr.
-    if let Err(e) = out::session_warnings(&grpc_target.warnings(), args.json && !args.list) {
+    // Said before the schema loads, so a failed reflection or call still shows them.
+    if let Err(e) = out::session_warnings(&grpc_target.warnings(), json_lines) {
         return Ok(Started::Listed(write_failed(&e)));
     }
     let mask = SecretMask::new(&grpc_target.hidden_values());

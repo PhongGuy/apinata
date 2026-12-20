@@ -3,7 +3,7 @@
 
 use crate::common::mcp_server::{McpScript, mcp_server};
 use crate::common::{ROOT, TestServer};
-use crate::grpc_call::{MESSAGES, start as grpc_start};
+use crate::grpc_call::{MESSAGES, grpc_item, start as grpc_start};
 use crate::run_folder_mcp::mcp_item;
 use crate::ws_exchange::start as ws_start;
 use serde_json::json;
@@ -232,5 +232,184 @@ async fn run_folder_names_an_mcp_items_session_warning_once() {
     for row in &rows[1..] {
         let listed = &row["warnings"];
         assert!(listed.is_null() || *listed == json!([]), "{report}");
+    }
+}
+
+/// `X-Key` metadata with a zero-width space after a `host` entry naming another host.
+const FRONTED: &str = "  metadata:\n    - name: host\n      value: other.test\n    - name: X-Key\n      value: \"a\u{200b}b\"\n";
+
+#[tokio::test]
+async fn grpc_methods_names_the_warning_when_the_host_metadata_is_refused() {
+    let server = grpc_start("grpc://127.0.0.1:9", "/echo.Echo/Unary", FRONTED, "").await;
+    let e = server.err("grpc_methods", json!({"path": "g.yml"})).await;
+    assert!(e.contains("Host metadata"), "{e}");
+    assert!(ends_with_warnings(&e, &[IN_KEY]), "{e}");
+}
+
+#[tokio::test]
+async fn grpc_call_names_the_warning_when_the_host_metadata_is_refused() {
+    let under = format!("{FRONTED}{MESSAGES}");
+    let server = grpc_start("grpc://127.0.0.1:9", "/echo.Echo/Unary", &under, "").await;
+    let e = server.err("grpc_call", json!({"path": "g.yml"})).await;
+    assert!(e.contains("Host metadata"), "{e}");
+    assert!(ends_with_warnings(&e, &[IN_KEY]), "{e}");
+}
+
+#[tokio::test]
+async fn grpc_methods_names_the_warning_when_the_schema_fetch_is_refused() {
+    // The mark sits in the URL: one in metadata fails the reflection before the host is asked.
+    let url = "grpc://api.example.com:9/a\u{202e}b";
+    let item = grpc_item(url, "/echo.Echo/Unary", false, "", "");
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("g.yml", &item)]).await;
+    let e = server.err("grpc_methods", json!({"path": "g.yml"})).await;
+    assert!(e.contains("`api.example.com`"), "{e}");
+    assert!(ends_with_warnings(&e, &[IN_URL]), "{e}");
+    assert_eq!(server.inbox().pending().expect("inbox").len(), 1);
+}
+
+const EXPIRED: &str = "the OAuth 2.0 token has expired and was sent anyway";
+
+/// A server with an expired token cached that `r.yml`, aimed at `url`, keeps and sends.
+async fn with_expired_token(url: &str) -> (TestServer, MockServer) {
+    let idp = MockServer::start().await;
+    let token = json!({"access_token": "tok-41c0-SECRET", "token_type": "Bearer", "expires_in": 0});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token))
+        .mount(&idp)
+        .await;
+    Mock::given(path("/h"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&idp)
+        .await;
+    let uri = idp.uri();
+    let kept =
+        auth(&uri) + "    settings:\n      autoFetchToken: false\n      autoRefreshToken: false\n";
+    let get = |name: &str, seq: u32, url: &str, auth: &str| {
+        format!(
+            "info:\n  name: {name}\n  type: http\n  seq: {seq}\nhttp:\n  method: GET\n  url: \"{url}\"\n{auth}"
+        )
+    };
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("h.yml", &get("h", 1, &format!("{uri}/h"), &auth(&uri))),
+        ("r.yml", &get("r", 2, url, &kept)),
+    ])
+    .await;
+    // A send through another item caches the token, which has lapsed as it is stored.
+    server.ok("send_request", json!({"path": "h.yml"})).await;
+    (server, idp)
+}
+
+#[tokio::test]
+async fn send_request_names_the_expired_token_of_a_send_that_went_out_unanswered() {
+    // A peer that reads the request and hangs up without answering it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/r", listener.local_addr().expect("addr"));
+    let seen = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt as _;
+        let mut all = Vec::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            all.extend_from_slice(&buf[..n]);
+            if n > 0 {
+                return all;
+            }
+        }
+        all
+    });
+    let (server, _idp) = with_expired_token(&url).await;
+    let e = server.err("send_request", json!({"path": "r.yml"})).await;
+    assert!(ends_with_warnings(&e, &[EXPIRED]), "{e}");
+    assert!(!e.contains("tok-41c0-SECRET"), "{e}");
+    assert!(!e.contains(CLIENT_SECRET), "{e}");
+    let sent = String::from_utf8_lossy(&seen.await.expect("peer")).into_owned();
+    assert!(sent.contains("tok-41c0-SECRET"), "the token went out");
+}
+
+#[tokio::test]
+async fn send_request_leaves_the_expired_token_out_when_the_host_is_refused() {
+    let (server, _idp) = with_expired_token("https://api.example.com/r").await;
+    let e = server.err("send_request", json!({"path": "r.yml"})).await;
+    assert!(e.contains("`api.example.com`"), "{e}");
+    assert!(!e.contains("expired"), "{e}");
+    assert!(!e.contains("tok-41c0-SECRET"), "{e}");
+    assert!(!e.contains(CLIENT_SECRET), "{e}");
+}
+
+#[tokio::test]
+async fn send_request_leaves_the_expired_token_out_when_the_connect_fails() {
+    let (server, _idp) = with_expired_token(&format!("{}/r", closed_port())).await;
+    let e = server.err("send_request", json!({"path": "r.yml"})).await;
+    assert!(e.contains("Connection refused"), "{e}");
+    assert!(!e.contains("expired"), "{e}");
+    assert!(!e.contains("tok-41c0-SECRET"), "{e}");
+}
+
+#[tokio::test]
+async fn mcp_call_names_the_warning_when_the_host_header_is_refused() {
+    let under = "  headers:\n    - name: Host\n      value: other.test\n    - name: X-Key\n      value: \"a\u{200b}b\"\n";
+    let calls = [("sum", "add", r#"{"a": 1, "b": 2}"#)];
+    let m = mcp_item("m", 1, "http://127.0.0.1:9/mcp", under, &calls, "");
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("m.yml", &m)]).await;
+    let e = server
+        .err("mcp_call", json!({"path": "m.yml", "call": 0}))
+        .await;
+    assert!(e.contains("Host header"), "{e}");
+    assert!(ends_with_warnings(&e, &[IN_KEY]), "{e}");
+}
+
+#[tokio::test]
+async fn run_folder_names_the_warning_of_the_item_that_refuses_the_run() {
+    // The marked value is a secret variable's, which the warning names and never shows.
+    let rows = |block: &str| {
+        format!(
+            "  {block}:\n    - name: host\n      value: other.test\n    - name: X-Key\n      value: \"{{{{pin}}}}\"\n"
+        )
+    };
+    let headers = rows("headers");
+    let headers = headers.as_str();
+    let env = "name: dev\nvariables:\n  - name: pin\n    secret: true\n";
+    let warning = "hidden character U+200B in the value of header \"X-Key\", from variable \"pin\"";
+    let calls = [("sum", "add", r#"{"a": 1, "b": 2}"#)];
+    let items = [
+        grpc_item(
+            "grpc://127.0.0.1:9",
+            "/echo.Echo/Unary",
+            true,
+            &rows("metadata"),
+            "",
+        ),
+        mcp_item("m", 1, "http://127.0.0.1:9/mcp", headers, &calls, ""),
+        format!(
+            "info:\n  name: h\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"http://127.0.0.1:9/h\"\n{headers}"
+        ),
+    ];
+    for item in &items {
+        let server = TestServer::start(&[
+            ("opencollection.yml", ROOT),
+            ("echo.proto", crate::grpc_call::ECHO_PROTO),
+            ("environments/dev.yml", env),
+            ("i.yml", item),
+        ])
+        .await;
+        server.set_secret("dev", "pin", &format!("{PIN}\u{200b}"));
+        let asked = json!({"path": "", "environment": "dev"});
+        let e = server.err("run_folder", asked).await;
+        assert!(e.contains("differs from the URL's host"), "{e}");
+        assert!(ends_with_warnings(&e, &[warning]), "{e}");
+        assert!(!e.contains(PIN), "{e}");
+        // One item alone is refused the same way by its own tool.
+        let tool = match item.contains("type: mcp") {
+            true => "mcp_call",
+            false => continue,
+        };
+        let asked = json!({"path": "i.yml", "call": 0, "environment": "dev"});
+        let e = server.err(tool, asked).await;
+        assert!(ends_with_warnings(&e, &[warning]), "{e}");
+        assert!(!e.contains(PIN), "{e}");
     }
 }

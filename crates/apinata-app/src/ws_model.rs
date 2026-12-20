@@ -13,6 +13,7 @@ use gpui_kit::{AsyncApp, Context, Entity, Task, WeakEntity};
 
 use crate::command::{Command, WsPrepared};
 use crate::executor;
+use crate::response_pane::no_token_warnings;
 use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
@@ -585,7 +586,12 @@ async fn open_session(
     let (url, handshake) = if sio {
         let target = match apinata_core::prepare_sio(&prepared.file, &context) {
             Ok(target) => target,
-            Err(e) => return Some(Err(e.to_string().into())),
+            Err(e) => {
+                let unsent = no_token_warnings(&e, &prepared.file, &context);
+                this.update(cx, |m, cx| m.keep_warnings(attempt, &unsent, cx))
+                    .ok()?;
+                return Some(Err(e.to_string().into()));
+            }
         };
         keep_mask(&target.hidden_values(), cx).ok()?;
         this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))
@@ -600,7 +606,12 @@ async fn open_session(
     } else {
         let target = match apinata_core::prepare_ws(&prepared.file, &context) {
             Ok(target) => target,
-            Err(e) => return Some(Err(e.to_string().into())),
+            Err(e) => {
+                let unsent = no_token_warnings(&e, &prepared.file, &context);
+                this.update(cx, |m, cx| m.keep_warnings(attempt, &unsent, cx))
+                    .ok()?;
+                return Some(Err(e.to_string().into()));
+            }
         };
         keep_mask(&target.hidden_values(), cx).ok()?;
         this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))

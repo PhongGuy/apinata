@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::command::Edit;
 use crate::grpc_model::{GrpcModel, SchemaState};
-use crate::response_pane::sentence_case;
+use crate::response_pane::{sentence_case, warning_rows};
 use crate::section::SectionEdit;
 use crate::snapshot::GrpcView;
 use crate::style::{self, SPACE_1, SPACE_2};
@@ -254,6 +254,7 @@ impl Render for GrpcMethodSection {
         };
         let failed = matches!(state, SchemaState::Failed { .. });
         let detail = self.model.read(cx).failure_detail().map(str::to_owned);
+        let warnings = self.model.read(cx).warnings().to_vec();
         let muted = cx.theme().muted_foreground;
         let source_label = view.proto_path.as_deref().unwrap_or(REFLECTION).to_owned();
         let has_method = loaded && self.model.read(cx).method_kind(&view.method).is_some();
@@ -298,6 +299,8 @@ impl Render for GrpcMethodSection {
                 let color = if failed { cx.theme().danger } else { muted };
                 note("grpc-schema-note", text, color, detail)
             }))
+            // Under the failure they belong to, as a failed send lists its own.
+            .children(warning_rows("grpc-schema-warning", warnings, cx))
             .child(
                 v_flex()
                     .gap(SPACE_1)
