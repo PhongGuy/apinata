@@ -7,8 +7,9 @@ use crate::script_support::{ROOT, on, script, scripted, send_full, write_tree};
 use crate::session_log_support::entries;
 use apinata_core::export::{HarExchange, har};
 use apinata_core::{
-    Collection, ContextOptions, ExecOptions, GlobalProxy, NetworkSettings, RequestResult,
-    ResultsReport, SessionLog, VarContext, prepare_grpc, prepare_mcp, prepare_sio, prepare_ws,
+    Collection, ContextOptions, ExecOptions, Executor, GlobalProxy, NetworkSettings, PacSource,
+    RequestResult, ResultsReport, SessionLog, VarContext, WsOptions, prepare_grpc, prepare_mcp,
+    prepare_sio, prepare_ws,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -223,7 +224,8 @@ async fn query_auth_leaves_no_piece_of_a_rewritten_secret() {
 async fn a_redirect_shows_no_piece_of_a_secret_that_query_auth_placed() {
     let key = "type: apikey\n    key: key\n    value: \"{{tok}}\"";
     let token = "type: oauth1\n    consumerKey: ck\n    consumerSecret: cs\n    accessToken: \"{{tok}}\"\n    accessTokenSecret: ts\n    signatureMethod: HMAC-SHA1";
-    for auth in [key, token] {
+    let named = "type: oauth1\n    consumerKey: \"app-{{tok}}\"\n    consumerSecret: cs\n    signatureMethod: HMAC-SHA1";
+    for auth in [key, token, named] {
         let server = redirects(&[("/x", "/en/Zq9kWx/y")], "/en/Zq9kWx/y").await;
         let top = format!("  auth:\n    {auth}\n    placement: query\n{FOLLOW}");
         let yaml = get(&format!("{}/x", server.uri()), &top);
@@ -233,6 +235,45 @@ async fn a_redirect_shows_no_piece_of_a_secret_that_query_auth_placed() {
         assert!(error.starts_with(&want), "{error}");
         assert_absent(&shown(&result, &log), &["zq9k"]);
     }
+}
+
+// The callback is sent too, but a secret that is only its server has nothing to be cut at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_in_a_signed_callback_counts_after_its_server() {
+    for (callback, secret, want) in [
+        ("http://h.test/{{tok}}", "Zq9kWx/Pp5R", "/[redacted]: "),
+        ("{{tok}}/back", "http://h.test", "/en/Zq9kWx/y?"),
+    ] {
+        let server = redirects(&[("/x", "/en/Zq9kWx/y")], "/en/Zq9kWx/y").await;
+        let top = format!(
+            "  auth:\n    type: oauth1\n    consumerKey: ck\n    consumerSecret: cs\n    callbackUrl: \"{callback}\"\n    signatureMethod: HMAC-SHA1\n    placement: query\n{FOLLOW}"
+        );
+        let (result, _) = sent(&get(&format!("{}/x", server.uri()), &top), secret).await;
+        let error = result.error.as_ref().expect("times out").to_string();
+        let want = format!("{}{want}", server.uri());
+        assert!(error.starts_with(&want), "{error}");
+    }
+}
+
+// The server of a base URL ends in no delimiter, so a secret one leaves every path readable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_server_alone_hides_no_later_path() {
+    let server = redirects(&[("/x", "/login")], "/never").await;
+    let auth = "  auth:\n    type: apikey\n    key: key\n    value: k1\n    placement: query\n";
+    let yaml = get("{{tok}}/x", &format!("{auth}{FOLLOW}"));
+    let (_, log) = sent(&yaml, &server.uri()).await;
+    assert_eq!(entries(&log)[0].hops[1].url, "[redacted]/login");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_socketio_server_alone_hides_no_later_path() {
+    let server = redirects(&[("/socket.io/", "/login")], "/never").await;
+    let item = crate::socketio_target::sio_item("{{tok}}", "", "", options(&server.uri()));
+    let target = prepare_sio(&item.file, &item.ctx).expect("resolves");
+    let log = SessionLog::new();
+    let exec = Executor::new(ExecOptions::new().session_log(log.clone())).expect("executor");
+    assert!(exec.connect_sio(&target, WsOptions::new()).await.is_err());
+    assert_eq!(entries(&log)[0].hops[1].url, "[redacted]/login");
 }
 
 // Signing adds to the query of the first URL, which is still the first.
@@ -312,6 +353,26 @@ async fn a_script_is_not_told_that_its_own_url_failed_for_a_later_hop() {
     let scripts = script("before-request", &format!("{code} {check}"));
     let yaml = scripted("r", &format!("{}/z", server.uri()), &scripts, "");
     let (result, _) = sent(&yaml, "Zq9k/../Pp5RrHh").await;
+    assert!(result.response.is_some(), "{:?}", result.error);
+}
+
+// The later hop can also fail before it is sent, while its proxy is looked up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_is_not_told_that_its_own_url_failed_when_a_later_proxy_lookup_did() {
+    let server = redirects(&[("/Pp5RrHh/x", "/Pp5RrHh/y")], "/never").await;
+    let dir = write_tree(&[(
+        "proxy.pac",
+        "function FindProxyForURL(url, host) { while (url.slice(-2) === '/y') {} return 'DIRECT'; }",
+    )]);
+    let file = dir.path().join("proxy.pac");
+    let source = PacSource::parse(file.to_str().expect("utf-8"), None).expect("source");
+    let exec =
+        ExecOptions::new().network(NetworkSettings::new().proxy(GlobalProxy::Pac { source }));
+    let code = "let said = ''; try { await bru.sendRequest({ method: 'get', timeout: 800, url: 'BASE/' + bru.getEnvVar('tok') + '/x' }); } catch (e) { said = String(e.message); } if (!said.includes('timed out') || said.includes('Pp5RrHh')) throw new Error('own URL');"
+        .replace("BASE", &server.uri());
+    let scripts = script("before-request", &code);
+    let yaml = scripted("r", &format!("{}/z", server.uri()), &scripts, "");
+    let (result, _) = sent_in(ROOT, &yaml, options("Zq9k/../Pp5RrHh"), exec).await;
     assert!(result.response.is_some(), "{:?}", result.error);
 }
 

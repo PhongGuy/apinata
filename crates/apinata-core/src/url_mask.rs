@@ -302,8 +302,8 @@ fn unsigned(mut url: Url) -> Url {
     url
 }
 
-// Where the text after the `/` that starts the path of `url` begins.
-fn url_rest(url: &str) -> usize {
+/// Where the text after the `/` that starts the path of `url` begins.
+pub(crate) fn url_rest(url: &str) -> usize {
     (path_start(url, server_start(url)) + 1).min(url.len())
 }
 

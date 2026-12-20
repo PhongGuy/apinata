@@ -2391,6 +2391,8 @@ impl Executor {
             };
 
             followed += 1;
+            // Set before the checks and the proxy lookup, whose failure is this hop's as well.
+            buf.redirected_to = Some(next.to_string());
             hop_deadline = Deadline::after(timeout);
             self.check_insecure_hop(req, &next, followed as usize, &overrides, false)?;
             let (next_rule, next_line) = self
@@ -2446,7 +2448,6 @@ impl Executor {
                 }
             }
             url = next;
-            buf.redirected_to = Some(url.to_string());
         }
     }
 }

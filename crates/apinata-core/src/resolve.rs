@@ -49,7 +49,7 @@ use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
 use crate::session_log::Redactor;
 use crate::sigv4::{SigV4, infer_scope};
-use crate::url_mask::{Sent, UrlMask, can_be_cut};
+use crate::url_mask::{Sent, UrlMask, can_be_cut, url_rest};
 use crate::url_params::table_escape_spots;
 use crate::{HttpVersionPolicy, TlsVerify};
 
@@ -504,23 +504,32 @@ impl ResolvedRequest {
     fn trace_url(&mut self) {
         let (text, url) = (&self.url_text, &self.parsed_url);
         let values = &self.sensitive_values;
-        let mut signed = false;
-        // What auth writes into the query. Only a value that can be cut is worth looking for.
-        let places_cuttable = match &self.send_auth {
-            Some(SendAuth::OAuth1(signer)) if signer.placement == oauth1::Placement::Query => {
-                signed = true;
-                let known = |v: &String| self.auth_secrets.contains(v) || values.contains(v);
-                [&signer.consumer_key, &signer.token, &signer.verifier]
-                    .into_iter()
-                    .any(|v| can_be_cut(v) && known(v))
-            }
-            _ if self.url != url.as_str() => {
-                let all = values.iter().chain(&self.auth_secrets).chain(&self.derived);
-                (all.filter(|v| can_be_cut(v)))
-                    .any(|v| !Redactor::new(&[v]).text_ranges(&self.url).is_empty())
-            }
-            _ => false,
+        // What auth writes into the query, each with where a server may start to cut it: nobody
+        // cuts at the delimiters of a server.
+        let after_server = |text: &str| match text.contains("://") {
+            true => url_rest(text),
+            false => 0,
         };
+        let (signed, placed) = match &self.send_auth {
+            Some(SendAuth::OAuth1(signer)) if signer.placement == oauth1::Placement::Query => {
+                let whole = [&signer.consumer_key, &signer.token, &signer.verifier];
+                let callback = (signer.callback.as_str(), after_server(&signer.callback));
+                let mut placed = whole.map(|v| (v.as_str(), 0)).to_vec();
+                placed.push(callback);
+                (true, placed)
+            }
+            _ if self.url != url.as_str() => (false, vec![(&*self.url, url_rest(&self.url))]),
+            _ => (false, Vec::new()),
+        };
+        // Only a value that can be cut is worth looking for.
+        let mut known = (values.iter().chain(&self.auth_secrets).chain(&self.derived))
+            .filter(|v| !placed.is_empty() && can_be_cut(v));
+        let places_cuttable = known.any(|v| {
+            let mask = Redactor::new(&[v]);
+            let cut =
+                |(text, from): &(&str, usize)| mask.text_ranges(text).iter().any(|r| r.end > *from);
+            placed.iter().any(cut)
+        });
         let sent = Sent {
             url: &self.url,
             signed,
