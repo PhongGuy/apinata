@@ -47,6 +47,7 @@ and a quick start, see the [README](README.md).
 - [Mock server](#mock-server)
 - [Capturing traffic](#capturing-traffic)
 - [Desktop app](#desktop-app)
+  - [Recent notices](#recent-notices)
   - [Logs and diagnostic info](#logs-and-diagnostic-info)
   - [Team workspaces](#team-workspaces)
 - [Importing and exporting](#importing-and-exporting)
@@ -2387,6 +2388,25 @@ place of Ctrl, except Delete line, and lines move with Ctrl+Cmd+Up and Down.
 Inside an editor these keys win over the app's shortcuts on the same chord,
 which still work everywhere else; Save keeps its chord. Emacs search, the mark and Sublime's toggle comment
 are not offered.
+
+### Recent notices
+
+Most notices in the corner close after a few seconds. The bell in the status bar, or
+Recent notices in the command palette, lists the last 100, newest first: the kind, the
+time, the text as the notice showed it and how many times in a row it came. A text longer than
+8 KiB is cut and marked, and very long texts make the list keep fewer. The command has no
+shortcut until you give it one in Preferences.
+
+A row keeps the notice's buttons for as long as they work, so you can still undo a delete
+after its notice has closed. The notice and its row share each button: once used, the
+row says "Undo used", and when it can no longer work, such as after its collection
+was closed, "Undo no longer available". Only the ten newest notices with buttons keep
+them. Undoing a discard or a conversion can be tried again if it fails.
+
+Up, Down, Home and End move through the list and Page Up and Page Down scroll it.
+Enter presses the selected row's first button, Tab reaches its others, and Escape
+closes the list. Clear empties it. The list is kept in memory only: it is never
+saved or logged, and it is empty again when the app restarts.
 
 ### Logs and diagnostic info
 
