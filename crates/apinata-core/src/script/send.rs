@@ -15,6 +15,7 @@ use super::engine::Installer;
 use super::fs_scope::MAX_FS_BYTES;
 use super::host::HostState;
 use crate::execute::{ExecError, SendTag};
+use crate::hidden_place::{HiddenClass, HiddenPlace, script_send_finding};
 use crate::resolve::{ScriptBody, ScriptSend, script_request};
 use crate::response::Response;
 use crate::secret_names::log_values;
@@ -69,6 +70,7 @@ async fn answer(state: &HostState, config: &str) -> String {
 async fn send(state: &HostState, config: &str) -> Result<Value, String> {
     let config: Config =
         serde_json::from_str(config).map_err(|e| format!("invalid request config: {e}"))?;
+    note_hidden(state, &config);
     // Values the script read so far are judged against the host, as an interpolated one would be.
     let sensitive = state
         .sensitive
@@ -122,6 +124,34 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
             e.to_string()
         })?;
     Ok(response_value(&response, raw, bytes, bin))
+}
+
+/// Keeps the hidden characters of the request `config` describes on the send's state, before
+/// anything can refuse it. A text body is checked for direction controls only, bytes never.
+fn note_hidden(state: &HostState, config: &Config) {
+    let url = script_send_finding(|| HiddenPlace::Url, &config.url, HiddenClass::All);
+    let body = (config.body.as_deref())
+        .and_then(|text| script_send_finding(|| HiddenPlace::Body, text, HiddenClass::Direction));
+    let headers = config.headers.iter().flat_map(|(name, value)| {
+        let label = || Some(name.clone());
+        let in_name = || HiddenPlace::HeaderName(label());
+        let in_value = || HiddenPlace::HeaderValue(label());
+        [
+            script_send_finding(in_name, name, HiddenClass::All),
+            script_send_finding(in_value, value, HiddenClass::All),
+        ]
+    });
+    let found: Vec<_> = (url.into_iter().chain(body))
+        .chain(headers.flatten())
+        .collect();
+    // A clean request, the usual one, never takes the lock.
+    if found.is_empty() {
+        return;
+    }
+    let mut sink = state.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+    for finding in found {
+        sink.record(finding);
+    }
 }
 
 /// The response as the script sees it, its body shaped by the config's `raw`, `bytes` and `bin`.

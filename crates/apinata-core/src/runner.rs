@@ -3384,6 +3384,7 @@ async fn finish_mcp(
     let before = row.console.len();
     state.report_refusals(&mut row.script_refusals, &mut row.capability_refusals);
     merge_after_close(row, record);
+    state.report_hidden(&mut row.warnings, &row.log_values);
     if let Some(hold) = &hold {
         stage_console(hold, row, &row.console[before..]);
     }
@@ -4232,6 +4233,7 @@ fn settle(
         result.outcome = Outcome::Errored;
         result.error = Some(RunError::Script { phase, message });
     }
+    let scripts_host = record.state.clone();
     // Expressions read after the last phase, so the shared scope is tainted once more here.
     if let Some(state) = &record.state {
         ctx.runtime_vars().taint(&lock_sensitive(state));
@@ -4282,6 +4284,10 @@ fn settle(
     result
         .log_values
         .extend_from_slice(&result.script_sensitive);
+    // What the scripts' own requests held joins the row last, masked by all the row hides.
+    if let Some(state) = &scripts_host {
+        state.report_hidden(&mut result.warnings, &result.log_values);
+    }
     // Console lines are collected at the send's end, so they all carry one time. The values
     // scripts read join the hold before its guard drops, so every staged item loses them too.
     if let Some(hold) = hold {
