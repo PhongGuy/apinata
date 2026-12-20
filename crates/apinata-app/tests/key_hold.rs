@@ -325,7 +325,7 @@ fn a_release_nothing_saw_costs_one_press_at_most(cx: &mut TestAppContext) {
 // The kit clears focus while an alert closes, so the release of the press that closed it
 // reaches nothing.
 #[gpui_kit::test]
-fn a_tap_that_closes_an_alert_leaves_the_next_press_fresh(cx: &mut TestAppContext) {
+fn a_tap_that_closes_an_alert_leaves_a_press_a_second_later_fresh(cx: &mut TestAppContext) {
     let (win, asked) = asking(cx);
     on_the_button(cx, win);
     cx.update_window(win, |_, w, cx| ui::alert("Failed", "It did.", w, cx))

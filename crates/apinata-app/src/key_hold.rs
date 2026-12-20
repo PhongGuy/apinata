@@ -107,7 +107,8 @@ impl RootPlugin for KeyHold {
         }
     }
 
-    // The root surface is above the dialogs in the key tree, so every release passes it first.
+    // The root surface is above the dialogs in the key tree, so a release passes it first
+    // whenever something holds focus.
     fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
         let slot = Rc::clone(&self.held);
         surface
