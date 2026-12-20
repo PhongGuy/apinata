@@ -1,9 +1,11 @@
 //! Which parts of a send's URLs a secret supplied in a form that masking its value misses.
 //!
 //! Parsing drops tabs, resolves dot segments and rewrites the host and port, and a redirect may
-//! keep only a piece of a path. What is left of a secret then is hidden with the whole URL part
-//! it stands in, so it never becomes a value that would also mask unrelated text.
+//! keep only a piece of a path. What may be left of a secret then is hidden with the whole URL
+//! part it stands in, so it never becomes a value that would also mask unrelated text. No hop is
+//! searched for pieces: past the first URL, a secret that can be cut hides every path.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -11,9 +13,10 @@ use std::sync::Arc;
 use percent_encoding::percent_decode_str;
 use url::{Position, Url};
 
+use crate::redact_url_userinfo;
 use crate::resolve::host_bounds;
 use crate::secret_names::MIN_CHARS;
-use crate::session_log::Redactor;
+use crate::session_log::{REDACTED, Redactor};
 
 /// Where the secrets of one send stand in its URL, asked of every URL the send shows.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -28,9 +31,16 @@ impl fmt::Debug for UrlMask {
 
 #[derive(PartialEq, Eq)]
 struct Traced {
-    /// The URL the request was parsed to.
+    /// The URL the request was parsed to, and the text of the one it is sent to first.
     first: Url,
+    sent: String,
+    /// The secrets that stand in the server.
     hits: Vec<Hit>,
+    /// Whether a secret no longer stands whole after the server, so no URL of the send shows
+    /// its path, query or fragment.
+    lost: bool,
+    /// Whether one there could be cut by a redirect, so only the first URL shows them.
+    splits: bool,
 }
 
 /// The parts of a URL to hide. `rest` is everything after the `/` that starts the path.
@@ -41,38 +51,22 @@ pub(crate) struct Parts {
     pub(crate) rest: bool,
 }
 
-/// One place a secret stands in the URL as written.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// One place a secret stands in the server as written, and what else it reaches.
+#[derive(Clone, PartialEq, Eq)]
 struct Hit {
-    /// The parts it supplies something of; an ordinary value never supplies the server.
-    parts: Parts,
-    /// The first and last segment of the parsed path it may stand in.
-    path: Option<(usize, usize)>,
-    /// Whether it takes the `/` after its last segment.
-    slash: bool,
-    /// Whether it stands in the query or fragment.
-    tail: bool,
+    host: bool,
+    port: bool,
+    /// Whether it runs on into the path.
+    rest: bool,
     /// Whether its value is only found beside an unchanged server.
     crosses: bool,
     /// Whether parsing changed a part it stands in.
     rewritten: bool,
     /// The bytes of the host it supplies, when it stands in only some of an unchanged host.
-    piece: Option<(usize, usize)>,
+    piece: Option<Range<usize>>,
 }
 
 impl Parts {
-    fn or(self, other: Parts) -> Parts {
-        Parts {
-            host: self.host || other.host,
-            port: self.port || other.port,
-            rest: self.rest || other.rest,
-        }
-    }
-
-    fn meets(self, other: Parts) -> bool {
-        self.host && other.host || self.port && other.port || self.rest && other.rest
-    }
-
     /// The ranges of `text` to hide, whose host starts at `from`.
     pub(crate) fn spans(self, text: &str, from: usize) -> Vec<Range<usize>> {
         let slash = path_start(text, from);
@@ -90,9 +84,15 @@ impl Parts {
 }
 
 impl UrlMask {
-    /// Finds each of `values` in `text`, which was parsed to `url`. A value in `ordinary` never
-    /// hides the server.
-    pub(crate) fn trace(text: &str, url: &Url, values: &[String], ordinary: &[String]) -> UrlMask {
+    /// Finds each of `values` in `text`, which was parsed to `url` and is first sent to `sent`,
+    /// which may hold more in its query. A value in `ordinary` never hides the server.
+    pub(crate) fn trace(
+        text: &str,
+        url: &Url,
+        sent: &str,
+        values: &[String],
+        ordinary: &[String],
+    ) -> UrlMask {
         // Most values stand elsewhere in the request, which is told without building a mask.
         let copies = decoded_copies(&parsed_chars(text));
         let found: Vec<(&String, String)> = (values.iter())
@@ -109,35 +109,33 @@ impl UrlMask {
         else {
             return UrlMask::default();
         };
-        let mask = |texts: Vec<&str>| Redactor::new(&texts);
-        let written = || found.iter().map(|(value, _)| value.as_str());
-        let own = found.iter().filter(|(value, own)| own != *value);
-        let all = mask(written().chain(own.map(|(_, own)| own.as_str())).collect());
-        // Each is the same scan again, for the rare send where its answer can differ.
-        let whole = (found.iter().any(|(value, own)| own != *value))
-            .then(|| mask(written().collect()).text_ranges(&places.text));
-        let plain = (found.iter().any(|(value, _)| ordinary.contains(value))).then(|| {
-            let marked = found.iter().filter(|(value, _)| !ordinary.contains(value));
-            let texts = marked.flat_map(|(value, own)| [value.as_str(), own.as_str()]);
-            mask(texts.collect()).text_ranges(&places.text)
-        });
-        let held = |ranges: &Option<Vec<Range<usize>>>, span: &Range<usize>| {
-            ranges.as_ref().is_none_or(|ranges| {
-                let at = ranges.partition_point(|r| r.end < span.end);
-                ranges.get(at).is_some_and(|r| r.start <= span.start)
-            })
+        // Every text drops the userinfo before it looks for values.
+        let shown = redact_url_userinfo(respelled(url, sent).as_str());
+        let shown_rest = url_rest(&shown);
+        let mut traced = Traced {
+            first: url.clone(),
+            sent: sent.to_owned(),
+            hits: Vec::new(),
+            lost: false,
+            splits: false,
         };
-        let hits = (all.spans(&places.text).into_iter())
-            .map(|(start, end)| start..end)
-            .map(|span| places.hit(&span, held(&plain, &span), !held(&whole, &span)));
-        UrlMask::of(url, hits)
-    }
-
-    fn of(first: &Url, hits: impl Iterator<Item = Hit>) -> UrlMask {
-        let mut hits: Vec<Hit> = hits.filter(|hit| hit.parts != Parts::default()).collect();
-        hits.dedup();
-        let first = first.clone();
-        UrlMask((!hits.is_empty()).then(|| Arc::new(Traced { first, hits })))
+        for (value, own) in found {
+            let spans = Redactor::new(&[value, &own]).text_ranges(&places.text);
+            let written = spans.iter().filter(|s| s.end > places.rest).count();
+            if written > 0 {
+                // A secret stands whole where its value is found as often as it was written.
+                traced.lost |= (text != shown || own != *value) && {
+                    let left = Redactor::new(&[value]).text_ranges(&shown);
+                    left.iter().filter(|s| s.end > shown_rest).count() < written
+                };
+                traced.splits |= value.contains(SPLITTERS);
+            }
+            if !ordinary.contains(value) {
+                let hits = spans.iter().map(|span| places.hit(span, own != *value));
+                (traced.hits).extend(hits.filter(|h| h.host || h.port));
+            }
+        }
+        UrlMask(Some(Arc::new(traced)))
     }
 
     /// This mask for `url`, the same URL with another path, which `path` holds as written and
@@ -146,50 +144,72 @@ impl UrlMask {
         // A delimiter in the path is escaped when the path is set, so it ends nothing here.
         let path = path.replace('?', "%3F").replace('#', "%23");
         let text = format!("{}{path}", &url[..Position::BeforePath]);
-        let own = UrlMask::trace(&text, url, values, values);
-        let kept = self.0.iter().flat_map(|t| &t.hits).map(|hit| Hit {
-            path: None,
-            parts: Parts {
-                rest: hit.tail,
-                ..hit.parts
-            },
-            // What stood in the replaced path no longer stands whole.
-            rewritten: hit.rewritten || hit.path.is_some(),
-            ..*hit
-        });
-        UrlMask::of(url, kept.chain(own.0.iter().flat_map(|t| &t.hits).copied()))
+        // Without the query, where the same secret may stand whole.
+        let mut bare = url.clone();
+        bare.set_query(None);
+        bare.set_fragment(None);
+        let own = UrlMask::trace(&text, &bare, bare.as_str(), values, values);
+        let both = || [self, &own].into_iter().flat_map(|mask| &mask.0);
+        let mut hits = self.0.as_ref().map_or_else(Vec::new, |t| t.hits.clone());
+        for hit in &mut hits {
+            // What ran on into the replaced path no longer stands whole.
+            hit.rewritten |= std::mem::take(&mut hit.rest);
+        }
+        UrlMask(both().next().map(|_| {
+            Arc::new(Traced {
+                first: url.clone(),
+                sent: url.as_str().to_owned(),
+                hits,
+                lost: both().any(|t| t.lost),
+                splits: both().any(|t| t.splits),
+            })
+        }))
     }
 
-    /// The parts of `url`, the request's own or a later hop's, that hold what is left of a
+    /// The parts of `url`, the request's own or a later hop's, that may hold what is left of a
     /// secret and that masking its value would leave showing. `server` asks for any host or port
     /// a secret supplied whole too, for a text that otherwise keeps them as written.
     pub(crate) fn parts(&self, url: &str, server: bool) -> Parts {
-        let mut hidden = Parts::default();
-        let Some((traced, hop)) = self.0.as_ref().zip(Url::parse(url).ok()) else {
-            return hidden;
+        let Some(traced) = &self.0 else {
+            return Parts::default();
         };
-        let hop = HopView::new(&traced.first, &hop);
-        let seen: Vec<(Parts, bool)> = (traced.hits.iter())
-            .map(|hit| (hop.shared(hit), hop.holds_whole(hit)))
-            .collect();
-        // A value that loses one part to the mask is no longer found whole in the others.
-        loop {
-            let next = (seen.iter())
-                .filter(|(parts, whole)| !whole || parts.meets(hidden))
-                .fold(hidden, |all, (parts, _)| all.or(*parts));
-            if next == hidden {
-                break;
-            }
-            hidden = next;
+        let is_first =
+            || url == traced.sent || redact_url_userinfo(url) == redact_url_userinfo(&traced.sent);
+        let rest = traced.lost || traced.splits && !is_first();
+        let (first, hop) = (&traced.first, Url::parse(url).ok());
+        let hop = hop.as_ref();
+        let host = hop.is_some_and(|hop| first.host_str() == hop.host_str());
+        let port = hop.is_some_and(|hop| first.port() == hop.port());
+        let same = host && port && hop.is_some_and(|hop| first.scheme() == hop.scheme());
+        let broken = |hit: &Hit| hit.rewritten || hit.crosses && !same || hit.rest && rest;
+        let any = |shows: &dyn Fn(&Hit) -> bool| traced.hits.iter().any(shows);
+        Parts {
+            host: host && any(&|h| h.host && (broken(h) || server && h.piece.is_none())),
+            port: port && any(&|h| h.port && (broken(h) || server)),
+            rest,
         }
-        let supplied = (traced.hits.iter().zip(&seen)).filter(|_| server);
-        supplied.fold(hidden, |all, (hit, (parts, _))| {
-            all.or(Parts {
-                host: parts.host && hit.piece.is_none(),
-                rest: false,
-                ..*parts
-            })
-        })
+    }
+
+    /// `text`, which tells of a connection to `url`, without a host that a secret supplied.
+    pub(crate) fn without_host(&self, url: &str, text: String) -> String {
+        let Some(hop) = self.0.as_ref().and_then(|_| Url::parse(url).ok()) else {
+            return text;
+        };
+        let host = hop.host_str().unwrap_or_default();
+        if self.parts(url, true).host {
+            return without(&text, host);
+        }
+        (self.host_pieces(url).into_iter())
+            .filter_map(|piece| host.get(piece))
+            .fold(text, |text, piece| without(&text, piece))
+    }
+
+    /// `text`, a failure of the send's own connection, without a host that a secret supplied.
+    pub(crate) fn without_own_host(&self, text: String) -> String {
+        match &self.0 {
+            Some(traced) => self.without_host(traced.first.as_str(), text),
+            None => text,
+        }
     }
 
     /// Where secrets supply some of the host of `url`, counted from the host's start.
@@ -197,8 +217,7 @@ impl UrlMask {
         let hop = Url::parse(url).ok();
         (self.0.iter())
             .filter(|t| hop.as_ref().and_then(Url::host_str) == t.first.host_str())
-            .flat_map(|t| t.hits.iter().filter_map(|hit| hit.piece))
-            .map(|(start, end)| start..end)
+            .flat_map(|t| t.hits.iter().filter_map(|hit| hit.piece.clone()))
             .collect()
     }
 
@@ -220,6 +239,38 @@ impl UrlMask {
             spans.extend(found.into_iter().map(|r| start + r.start..start + r.end));
         }
         spans
+    }
+}
+
+/// What a server reads as a delimiter, or as the start of an escaped one, and may cut a path or
+/// query at.
+const SPLITTERS: [char; 7] = ['/', '\\', '?', '#', '&', '=', '%'];
+
+// `url` as `sent` spells it: auth that adds to the query writes the pairs before it anew.
+fn respelled<'a>(url: &'a Url, sent: &str) -> Cow<'a, Url> {
+    let query = url.query().unwrap_or_default();
+    let kept = Url::parse(sent).is_ok_and(|s| s.query().unwrap_or_default().contains(query));
+    if kept {
+        return Cow::Borrowed(url);
+    }
+    let mut again = url.clone();
+    let pairs = url.query_pairs();
+    again.query_pairs_mut().clear().extend_pairs(pairs);
+    Cow::Owned(again)
+}
+
+// Where the text after the `/` that starts the path of `url` begins.
+fn url_rest(url: &str) -> usize {
+    (path_start(url, server_start(url)) + 1).min(url.len())
+}
+
+/// `text` with every copy of `host` hidden. A host too short to be told from other text is left,
+/// as every mask leaves one.
+pub(crate) fn without(text: &str, host: &str) -> String {
+    let host = host.trim_matches(['[', ']', '.']);
+    match host.chars().count() >= MIN_CHARS {
+        true => text.replace(host, REDACTED),
+        false => text.to_owned(),
     }
 }
 
@@ -270,19 +321,16 @@ fn as_parsed(value: &str) -> String {
     (own.split_once("://").and_then(http)).unwrap_or_else(|| own.to_owned())
 }
 
-/// The parts of a URL as the parser read them, and which of them it changed.
+/// The parts of a URL as written, less what the parser drops.
 struct Places {
     text: String,
     userinfo: Range<usize>,
     host: Range<usize>,
     port: Range<usize>,
-    /// Each path segment as written, with its index in the parsed path.
-    segments: Vec<(Range<usize>, usize)>,
-    tail: Range<usize>,
+    /// Where the text after the `/` that starts the path begins.
+    rest: usize,
+    /// Whether the parser spells the server otherwise.
     server_rewritten: bool,
-    rest_rewritten: bool,
-    /// Where the parser drops the `:` of an empty port or adds the `/` of an empty path.
-    seam: Option<usize>,
 }
 
 impl Places {
@@ -297,147 +345,44 @@ impl Places {
         let parsed = url.port().map(|p| p.to_string()).unwrap_or_default();
         let same = (url.host_str()).is_some_and(|h| h.eq_ignore_ascii_case(&text[host.clone()]))
             && parsed == text[port.clone()]
+            // The parser drops the `:` of an empty port.
+            && end != host.end + 1
             && &text[slashes..server] == "//";
-        let path_end = (text[end..].find(['?', '#'])).map_or(text.len(), |at| end + at);
-        let tab = |c: char| matches!(c, '\t' | '\n' | '\r');
         // Where the server ends in `raw`, which still holds the characters the parser drops.
-        let mut read = raw.char_indices().filter(|(_, c)| !tab(*c));
+        let dropped = |c: char| matches!(c, '\t' | '\n' | '\r');
+        let mut read = raw.char_indices().filter(|(_, c)| !dropped(*c));
         let cut = (read.nth(text[..end].chars().count())).map_or(raw.len(), |(at, _)| at);
-        let mut rest_rewritten = raw[cut..].contains(tab) || text[end..path_end].contains('\\');
-        let mut segments = Vec::new();
-        let (mut start, mut depth) = ((end + 1).min(path_end), 0_usize);
-        for segment in text[start..path_end].split(['/', '\\']) {
-            segments.push((start..start + segment.len(), depth));
-            start += segment.len() + 1;
-            // The parser reads an escaped dot as a dot when it resolves a segment.
-            match &*segment.to_ascii_lowercase().replace("%2e", ".") {
-                "." => rest_rewritten = true,
-                ".." => (rest_rewritten, depth) = (true, depth.saturating_sub(1)),
-                _ => depth += 1,
-            }
-        }
-        let seam = match text[host.end..end].len() {
-            1 => Some(host.end),
-            _ => (end == path_end && end < text.len()).then_some(end),
-        };
         Some(Places {
-            seam,
             userinfo: server..host.start,
-            tail: (path_end + 1).min(text.len())..text.len(),
-            server_rewritten: !same || raw[..cut].contains(tab),
-            rest_rewritten,
-            segments,
+            rest: end + usize::from(text[end..].starts_with(['/', '\\'])),
+            server_rewritten: !same || raw[..cut].contains(dropped),
             host,
             port,
             text,
         })
     }
 
-    // Whether the secret at `span` holds part of an escape, which reads as another character.
-    fn splits_escape(&self, span: &Range<usize>) -> bool {
-        let text = self.text.as_bytes();
-        let inside = |at: usize| {
-            (1..3.min(at + 1)).any(|back| {
-                let escape = text.get(at - back..at - back + 3).unwrap_or_default();
-                escape.starts_with(b"%") && escape[1..].iter().all(u8::is_ascii_hexdigit)
-            })
-        };
-        inside(span.start) || inside(span.end)
-    }
-
-    /// What the secret at `span` stands in. `supplies` tells one that may hide the server, and
-    /// `changed` one found only as the parser reads it.
-    fn hit(&self, span: &Range<usize>, supplies: bool, changed: bool) -> Hit {
+    /// What the secret at `span` stands in; `changed` tells one the parser reads otherwise.
+    fn hit(&self, span: &Range<usize>, changed: bool) -> Hit {
         let stands = |part: &Range<usize>| span.start.max(part.start) < span.end.min(part.end);
         // A short value that only happens to occur in the host does not supply it.
         let telling = |part: &Range<usize>| {
             let whole = span.start <= part.start && part.end <= span.end;
-            supplies && stands(part) && (whole || span.len() >= MIN_CHARS)
+            stands(part) && (whole || span.len() >= MIN_CHARS)
         };
         let (from, to) = (span.start.max(self.host.start), span.end.min(self.host.end));
         let piece = (telling(&self.host) && !self.server_rewritten && to - from < self.host.len())
-            .then(|| (from - self.host.start, to - self.host.start));
-        let from = self.segments.partition_point(|(s, _)| s.end <= span.start);
-        let to = self.segments.partition_point(|(s, _)| s.start < span.end);
-        let touched = (self.segments.get(from..to).unwrap_or_default().iter())
-            .filter(|(segment, _)| stands(segment));
-        let path = (touched.clone().map(|(_, at)| *at).min())
-            .zip(touched.clone().map(|(_, at)| *at).max());
-        let tail = stands(&self.tail);
-        let (rest, server) = (path.is_some() || tail, span.start < self.port.end);
-        let (userinfo, host, port) = (
-            stands(&self.userinfo),
-            stands(&self.host),
-            stands(&self.port),
-        );
+            .then(|| from - self.host.start..to - self.host.start);
+        let (host, port) = (stands(&self.host), stands(&self.port));
+        let rest = span.end > self.rest;
         Hit {
-            parts: Parts {
-                host: telling(&self.host),
-                port: telling(&self.port),
-                rest,
-            },
-            path,
-            slash: (touched.clone().next_back())
-                .is_some_and(|(s, _)| s.end < span.end && s.end + 1 < self.tail.start),
-            tail,
-            crosses: server && (span.start < self.host.start || rest || host && port),
+            host: telling(&self.host),
+            port: telling(&self.port),
+            rest,
+            crosses: span.start < self.host.start || rest || host && port,
+            rewritten: changed || stands(&self.userinfo) || self.server_rewritten,
             piece,
-            rewritten: changed
-                || self
-                    .seam
-                    .is_some_and(|at| span.start <= at && at < span.end)
-                || userinfo
-                || (host || port) && self.server_rewritten
-                || rest && (self.rest_rewritten || self.splits_escape(span)),
         }
-    }
-}
-/// A hop's URL beside the request's own.
-struct HopView {
-    same_host: bool,
-    same_port: bool,
-    same_server: bool,
-    /// How many leading path segments both hold, and how many the hop has.
-    shared: usize,
-    segments: usize,
-    /// Whether the hop still has the request's query or fragment.
-    tail: bool,
-}
-
-impl HopView {
-    fn new(first: &Url, hop: &Url) -> HopView {
-        let (ours, theirs) = (first.path().split('/'), hop.path().split('/'));
-        let same_host = first.host_str() == hop.host_str();
-        let same_port = first.port() == hop.port();
-        // Auth may add to the query the request was parsed with.
-        let query = (first.query()).is_some_and(|q| hop.query().is_some_and(|h| h.starts_with(q)));
-        HopView {
-            same_host,
-            same_port,
-            same_server: same_host && same_port && first.scheme() == hop.scheme(),
-            shared: (ours.zip(theirs.clone()).skip(1))
-                .take_while(|(a, b)| a == b)
-                .count(),
-            segments: theirs.count().saturating_sub(1),
-            tail: query || first.fragment().is_some() && first.fragment() == hop.fragment(),
-        }
-    }
-
-    /// The parts of the hop that `hit` still supplies something of.
-    fn shared(&self, hit: &Hit) -> Parts {
-        Parts {
-            host: hit.parts.host && self.same_host,
-            port: hit.parts.port && self.same_port,
-            rest: hit.path.is_some_and(|(first, _)| first < self.shared) || hit.tail && self.tail,
-        }
-    }
-
-    /// Whether the secret of `hit` still stands whole in the hop, where its value is masked.
-    fn holds_whole(&self, hit: &Hit) -> bool {
-        let path = hit.path.is_none_or(|(_, last)| {
-            last < self.shared && !(hit.slash && self.segments <= last + 1)
-        });
-        !hit.rewritten && path && (!hit.crosses || self.same_server) && (!hit.tail || self.tail)
     }
 }
 
@@ -449,7 +394,7 @@ mod tests {
     fn traced(text: &str, values: &[&str]) -> (UrlMask, Url) {
         let values: Vec<String> = values.iter().map(|v| (*v).to_owned()).collect();
         let url = Url::parse(text).expect("parses");
-        (UrlMask::trace(text, &url, &values, &[]), url)
+        (UrlMask::trace(text, &url, url.as_str(), &values, &[]), url)
     }
 
     // The URL as a text that masks the values, then the parts, shows it.
@@ -516,7 +461,7 @@ mod tests {
             (
                 "http://h.test/Zq9k%41/x",
                 "Zq9k%4",
-                "http://h.test/[redacted]",
+                "http://h.test/[redacted]1/x",
             ),
             (
                 "http://h.test/x?a=Zq\t9k",
@@ -534,48 +479,35 @@ mod tests {
     }
 
     #[test]
-    fn a_hop_hides_only_what_it_still_holds() {
+    fn a_later_hop_shows_no_path_beside_a_secret_that_can_be_cut() {
         let cut = ("http://h.test/api/Zq9k/Pp5R/x?k=1", "Zq9k/Pp5R");
-        let dots = (
-            "http://h.test/api/Zq9k/../Pp5R/x?k=Zq9k/../Pp5R",
-            "Zq9k/../Pp5R",
-        );
+        let dots = ("http://h.test/api/Zq9k/../Pp5R/x", "Zq9k/../Pp5R");
+        let plain = ("http://h.test/api/Zq9k/x?k=1", "Zq9k");
         let across = ("http://h.test/Zq9k/x?k=1", "h.test/Zq9k");
+        let server = ("http://h.test:81/x", "h.test:81");
         for ((text, value), hop, want) in [
-            (cut, "http://h.test/api/Zq9k/y", "http://h.test/[redacted]"),
-            (cut, "http://h.test/api/Zq9k", "http://h.test/[redacted]"),
-            (cut, "http://h.test/api/y", "http://h.test/api/y"),
+            (cut, cut.0, "http://h.test/api/[redacted]/x?k=1"),
+            (cut, "http://h.test/en/Zq9k", "http://h.test/[redacted]"),
+            (cut, "http://h.test/login", "http://h.test/[redacted]"),
+            (cut, "https://o.test/y", "https://o.test/[redacted]"),
+            (dots, "http://h.test/api/Pp5R/x", "http://h.test/[redacted]"),
+            (dots, "http://h.test/login", "http://h.test/[redacted]"),
             (
-                cut,
-                "http://h.test/api/Zq9k/Pp5R/y",
-                "http://h.test/api/[redacted]/y",
+                plain,
+                "http://h.test/en/Zq9k?q=Zq9k#Zq9k",
+                "http://h.test/en/[redacted]?q=[redacted]#[redacted]",
             ),
-            (
-                cut,
-                "https://o.test/api/Zq9k/Pp5R",
-                "https://o.test/api/[redacted]",
-            ),
-            (
-                dots,
-                "https://h.test/api/Pp5R/y",
-                "https://h.test/[redacted]",
-            ),
-            (
-                dots,
-                "http://h.test/y?k=Zq9k/../Pp5R",
-                "http://h.test/[redacted]",
-            ),
-            (dots, "http://h.test/y?k=2", "http://h.test/y?k=2"),
-            (across, "http://h.test/Zq9k/y", "http://[redacted]/y"),
-            (across, "http://h.test/y", "http://[redacted]/y"),
-            (across, "http://o.test/Zq9k/y", "http://o.test/[redacted]"),
-            (across, "http://o.test/y", "http://o.test/y"),
+            (plain, "http://o.test/login", "http://o.test/login"),
+            (across, "http://h.test/Zq9k/y", "http://[redacted]"),
+            (across, "http://o.test/y", "http://o.test/[redacted]"),
+            (server, "http://h.test:82/y", "http://[redacted]:82/y"),
+            (server, "http://o.test:81/y", "http://o.test:[redacted]/y"),
         ] {
             assert_eq!(shown(text, &[value], Some(hop)), want, "{value} {hop}");
         }
     }
 
-    // Hiding a part for one secret would break up another that spans it.
+    // Hiding a part for one secret leaves another that spans it hidden too.
     #[test]
     fn a_secret_beside_a_hidden_part_is_hidden_with_it() {
         let text = "http://h.test/Zq9k/../Pp5R/x";
@@ -586,7 +518,7 @@ mod tests {
         let text = "http://127.1:81/Zq9k/x";
         assert_eq!(
             shown(text, &["127.1", "81/Zq9k"], None),
-            "http://[redacted]:[redacted]"
+            "http://[redacted]:[redacted]/x"
         );
     }
 
@@ -596,7 +528,8 @@ mod tests {
         let value = ["https://api.test:443/v1".to_owned()];
         let text = "https://api.test:443/v1/x";
         let url = Url::parse(text).expect("parses");
-        let parts = UrlMask::trace(text, &url, &value, &value).parts(url.as_str(), true);
+        let parts =
+            UrlMask::trace(text, &url, url.as_str(), &value, &value).parts(url.as_str(), true);
         assert_eq!((parts.host, parts.port, parts.rest), (false, false, true));
     }
 
@@ -644,18 +577,18 @@ mod tests {
         let text = format!("error sending request for url ({url}): refused, see http://o.test/x");
         assert_eq!(
             Redactor::none().with_urls(&mask).redact_url(&text),
-            "error sending request for url (http://[redacted]/[redacted]): refused, see http://o.test/x"
+            "error sending request for url (http://[redacted]/[redacted]): refused, see http://o.test/[redacted]"
         );
     }
 
     // The work grows with the URL, not with how often a secret stands in it.
     #[test]
-    fn a_secret_in_every_segment_costs_one_scan() {
+    fn a_secret_in_every_segment_costs_no_more_scans() {
         let text = format!("http://h.test/{}", "Zq9k/./".repeat(4000));
         let url = Url::parse(&text).expect("parses");
         SCANS.set(0);
-        let mask = UrlMask::trace(&text, &url, &["Zq9k".to_owned()], &[]);
+        let mask = UrlMask::trace(&text, &url, url.as_str(), &["Zq9k/.".to_owned()], &[]);
         assert!(mask.parts(url.as_str(), false).rest);
-        assert_eq!(SCANS.get(), 1);
+        assert_eq!(SCANS.get(), 2);
     }
 }

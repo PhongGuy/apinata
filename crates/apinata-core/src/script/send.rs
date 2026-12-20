@@ -115,14 +115,13 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         hold: state.nesting.hold().cloned(),
         ..SendTag::default()
     };
-    let response = state
-        .exec
-        .send_as(&resolved, &state.cancel, &tag)
-        .await
-        .map_err(|e| {
-            record_refusal(state, &e);
-            e.script_text(&resolved)
-        })?;
+    let (sent, _, failed) = (state.exec)
+        .send_as_reporting(&resolved, &state.cancel, &tag)
+        .await;
+    let response = sent.map_err(|e| {
+        record_refusal(state, &e);
+        e.script_text(&resolved, failed.redirected_to.as_deref())
+    })?;
     Ok(response_value(&response, raw, bytes, bin))
 }
 

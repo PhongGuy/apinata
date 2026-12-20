@@ -361,12 +361,14 @@ impl ResolvedRequest {
     /// new parts hold, which are hidden with the values derived for this send.
     pub(crate) fn set_sent_url(&mut self, url: String, path: &str, hidden: &[String]) {
         self.derived.extend_from_slice(hidden);
-        if let Ok(parsed) = Url::parse(&url) {
+        self.url = url;
+        if let Ok(parsed) = Url::parse(&self.url) {
+            // Against the new URL, which may spell the query anew.
+            self.trace_url();
             self.url_mask = self.url_mask.with_path(&parsed, path, hidden);
             self.parsed_url = parsed;
         }
-        self.url_text.clone_from(&url);
-        self.url = url;
+        self.url_text.clone_from(&self.url);
     }
 
     /// The final URL, ready to send: interpolated, path params filled, `http://` prepended when
@@ -501,7 +503,8 @@ impl ResolvedRequest {
     /// Finds where the sensitive values stand in the URL.
     fn trace_url(&mut self) {
         let (text, url) = (&self.url_text, &self.parsed_url);
-        self.url_mask = UrlMask::trace(text, url, &self.sensitive_values, &self.ordinary);
+        let values = &self.sensitive_values;
+        self.url_mask = UrlMask::trace(text, url, &self.url, values, &self.ordinary);
     }
 
     /// Which parts of this request's URLs hold a secret that masking its value would miss.

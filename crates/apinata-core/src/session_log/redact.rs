@@ -625,17 +625,34 @@ impl Redactor {
         }
     }
 
+    /// `line`, which tells how the hop to `url` was routed, with the parts of any URL in it and a
+    /// host a secret supplied hidden. The values in it are left to the caller's mask.
+    pub(crate) fn route_line(&self, line: &str, url: &str) -> String {
+        let hidden = self.urls.spans_in(line).into_iter();
+        let line = self.replaced(line, hidden.map(|r| (r.start, r.end, true)).collect());
+        self.urls.without_host(url, line)
+    }
+
     /// `url` with its whole userinfo dropped, then redacted. A username alone can be the
     /// credential (a token sent as the user), so a record of a send keeps none of it.
     pub(crate) fn redact_url(&self, url: &str) -> String {
-        let url = crate::redact_url_userinfo(url);
-        let hidden = self.urls.spans_in(&url);
+        self.redact_beside(&crate::redact_url_userinfo(url), &self.urls)
+    }
+
+    /// `message`, a session's failure, redacted as [`Redactor::redact_url`] does a URL, with the
+    /// URL parts and the host that `urls` hides.
+    pub(crate) fn redact_message(&self, message: &str, urls: &UrlMask) -> String {
+        urls.without_own_host(self.redact_beside(&crate::redact_url_userinfo(message), urls))
+    }
+
+    fn redact_beside(&self, text: &str, urls: &UrlMask) -> String {
+        let hidden = urls.spans_in(text);
         if hidden.is_empty() {
-            return self.redact(&url);
+            return self.redact(text);
         }
         let hidden = hidden.into_iter().map(|r| (r.start, r.end));
-        let spans = self.spans(&url).into_iter().chain(hidden);
-        self.replaced(&url, spans.map(|(start, end)| (start, end, true)).collect())
+        let spans = self.spans(text).into_iter().chain(hidden);
+        self.replaced(text, spans.map(|(start, end)| (start, end, true)).collect())
     }
 }
 

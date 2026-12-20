@@ -155,15 +155,120 @@ async fn a_redirect_that_keeps_part_of_a_secret_path_hides_the_rest() {
     }
 }
 
-// Only what the secret supplied is hidden, so a hop elsewhere on the server is still named.
+// A secret no redirect can cut is masked where it stands, so the hop is still named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_redirect_away_from_a_secret_path_is_shown() {
-    let server = redirects(&[("/api/Pp5RrHh/x", "/api/login?next=1")], "/api/login").await;
+async fn a_redirect_is_shown_when_its_secret_cannot_be_cut() {
+    let server = redirects(&[("/api/Zq9kWx-7/x", "/en/Zq9kWx-7/y")], "/en/Zq9kWx-7/y").await;
     let url = format!("{}/api/{{{{tok}}}}/x", server.uri());
-    let (result, _) = sent(&get(&url, FOLLOW), "Zq9kWx/../Pp5RrHh").await;
+    let (result, _) = sent(&get(&url, FOLLOW), "Zq9kWx-7").await;
     let error = result.error.as_ref().expect("times out").to_string();
-    let want = format!("{}/api/login?next=<redacted>: ", server.uri());
+    let want = format!("{}/en/[redacted]/y: ", server.uri());
     assert!(error.starts_with(&want), "{error}");
+}
+
+// A hop may hold a piece of the secret anywhere, so no later URL of the send shows its path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_that_moves_a_piece_of_a_secret_shows_no_path() {
+    for (url, secret, from, to) in [
+        (
+            "/{{tok}}/x",
+            "Zq9kWx/Pp5RrHh",
+            "/Zq9kWx/Pp5RrHh/x",
+            "/en/Zq9kWx/y",
+        ),
+        (
+            "/{{tok}}/x",
+            "Aa1/../Pp5RrHh",
+            "/Pp5RrHh/x",
+            "/en/Pp5RrHh/y",
+        ),
+        ("/x?k={{tok}}", "Zq9kWx#Pp5R", "/x", "/y?k=Zq9kWx"),
+        ("/{{tok}}", "Zq9k?a=1#Pp5R", "/Zq9k", "/en/Zq9k"),
+    ] {
+        let last = to.split('?').next().expect("a path");
+        let server = redirects(&[(from, to)], last).await;
+        let yaml = get(&format!("{}{url}", server.uri()), FOLLOW);
+        let (result, log) = sent(&yaml, secret).await;
+        let error = result.error.as_ref().expect("times out").to_string();
+        let want = format!("{}/[redacted]: ", server.uri());
+        assert!(error.starts_with(&want), "{secret}: {error}");
+        assert_absent(&shown(&result, &log), &["zq9k", "pp5r"]);
+    }
+}
+
+// Auth in the query writes the whole query anew, which may respell a secret beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn query_auth_leaves_no_piece_of_a_rewritten_secret() {
+    let port = dead_port();
+    let auth = "  auth:\n    type: apikey\n    key: key\n    value: k1\n    placement: query\n";
+    let url = format!("http://127.0.0.1:{port}/x?f=a:b&t={{{{tok}}}}");
+    for (secret, want) in [
+        ("Zq\t9kWx", "/[redacted]"),
+        ("Zq%39kWx", "/x?f=a%3Ab&t=[redacted]&key=[redacted]"),
+        ("Zq9kWx", "/x?f=a%3Ab&t=[redacted]&key=[redacted]"),
+    ] {
+        let (result, log) = sent(&get(&url, auth), secret).await;
+        let logged = &entries(&log)[0].url;
+        assert_eq!(
+            *logged,
+            format!("http://127.0.0.1:{port}{want}"),
+            "{secret}"
+        );
+        assert_absent(&shown(&result, &log), &["zq9k"]);
+    }
+}
+
+// Encoding escapes what would split the secret, so it stands whole and only it is hidden.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_encoded_secret_hides_only_itself() {
+    let port = dead_port();
+    let on = "settings:\n  encodeUrl: true\n";
+    for (url, secret, want) in [
+        ("/{{tok}}/x", "Zq#9k", "/[redacted]/x"),
+        ("/a\\\\b/{{tok}}/x", "Zq9k", "/a%5Cb/[redacted]/x"),
+        ("/{{tok}}/x", "Zq%39kWx", "/[redacted]/x"),
+    ] {
+        let yaml = get(&format!("http://127.0.0.1:{port}{url}"), on);
+        let (result, log) = sent(&yaml, secret).await;
+        let logged = &entries(&log)[0].url;
+        assert_eq!(
+            *logged,
+            format!("http://127.0.0.1:{port}{want}"),
+            "{secret}"
+        );
+        assert_absent(&shown(&result, &log), &["zq9k"]);
+    }
+}
+
+// The host a row maps is the parsed one, which a rewritten secret supplied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_override_row_names_no_rewritten_secret_host() {
+    let server = data_server().await;
+    let root = format!(
+        "{ROOT}extensions:\n  apinata:\n    hostOverrides:\n      - host: zq9kwx.test\n        address: 127.0.0.1\n"
+    );
+    let yaml = get(
+        &format!("http://{{{{tok}}}}:{}/x", server.address().port()),
+        "",
+    );
+    let exec = ExecOptions::new();
+    let (result, log) = sent_in(&root, &yaml, options("Zq\t9kWx.test"), exec).await;
+    assert!(result.response.is_some(), "{:?}", result.error);
+    let row = entries(&log)[0].hops[0].override_from.clone();
+    assert_eq!(row.as_deref(), Some("[redacted] -> 127.0.0.1"));
+}
+
+// Two hops may both hide their whole path, and the script's own URL is still told apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_is_not_told_that_its_own_url_failed_for_a_later_hop() {
+    let server = redirects(&[("/Pp5RrHh/x", "/Pp5RrHh/y")], "/Pp5RrHh/y").await;
+    let code = "try { await bru.sendRequest({ method: 'get', timeout: 1500, url: 'BASE/' + bru.getEnvVar('tok') + '/x' }); } catch (e) { bru.setVar('said', String(e.message)); }"
+        .replace("BASE", &server.uri());
+    let check = "if (bru.getVar('said').includes('Pp5RrHh')) throw new Error('own URL');";
+    let scripts = script("before-request", &format!("{code} {check}"));
+    let yaml = scripted("r", &format!("{}/z", server.uri()), &scripts, "");
+    let (result, _) = sent(&yaml, "Zq9k/../Pp5RrHh").await;
+    assert!(result.response.is_some(), "{:?}", result.error);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -380,8 +485,44 @@ async fn a_certificate_error_does_not_name_a_secret_host() {
         .proxy(GlobalProxy::Off)
         .ca_file(Some(pki("ca.pem")));
     let exec = ExecOptions::new().network(network);
-    let (result, log) = sent_in(&root, &yaml, options("Zq%39kWx.test"), exec).await;
+    let (result, log) = sent_in(&root, &yaml, options("Zq\t9kWx.test"), exec).await;
     let error = result.error.as_ref().expect("refused").to_string();
     assert!(error.contains("not valid for name"), "{error}");
     assert_absent(&shown(&result, &log), &["zq9kwx"]);
+}
+
+// A port that forwards to `to` until the returned set is dropped, which ends every connection.
+async fn forwarder(to: std::net::SocketAddr) -> (u16, tokio::task::JoinSet<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let port = listener.local_addr().expect("an address").port();
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move {
+        let mut open = tokio::task::JoinSet::new();
+        while let Ok((mut near, _)) = listener.accept().await {
+            open.spawn(async move {
+                let mut far = tokio::net::TcpStream::connect(to).await.expect("connects");
+                let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+            });
+        }
+    });
+    (port, tasks)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_to_a_dead_server_names_no_secret_host() {
+    let server = crate::common::mcp_json::json_server().await;
+    let (port, mut tasks) = forwarder(*server.address()).await;
+    let under = format!("  url: \"http://{{{{tok}}}}:{port}/mcp\"\n");
+    let item = crate::common::mcp::mcp_item(ROOT, "http", &under, "", options("127.1"));
+    let session = crate::common::mcp::open(&item).await;
+    tasks.shutdown().await;
+    let error = session
+        .call_tool("add", "{}")
+        .await
+        .expect_err("the server is gone");
+    let text = format!("{error} {error:?}");
+    assert!(text.contains("http://[redacted]"), "{text}");
+    assert_absent(&text, &["127.0.0.1"]);
 }

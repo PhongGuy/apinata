@@ -250,7 +250,7 @@ async fn text_beside_a_rewritten_secret_is_kept() {
         // Whole in the parsed URL, so its parts are no secret of their own.
         ("/{{tok}}/users", "Zq9k/users", "/[redacted]/users"),
         ("/api/{{tok}}/list", "Zq9k/../Pp5RrHh", "/[redacted]"),
-        ("/a/./{{tok}}/b", "Zq9kWx", "/[redacted]"),
+        ("/a/./{{tok}}/b", "Zq9kWx", "/a/[redacted]/b"),
         ("/items/{{tok}}", "a\tb", "/[redacted]"),
         ("/items/list", "Zq9kWx", "/items/list"),
     ] {

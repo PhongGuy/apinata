@@ -4527,7 +4527,8 @@ async fn exchange(
             if matches!(e, ExecError::Cancelled) {
                 result.outcome = Outcome::Cancelled;
             }
-            result.error_for_script = Some(e.script_text(&resolved));
+            result.error_for_script =
+                Some(e.script_text(&resolved, done.failed.redirected_to.as_deref()));
             result.error = Some(RunError::Exec(e));
             return;
         }

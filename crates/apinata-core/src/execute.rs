@@ -250,6 +250,8 @@ pub(crate) struct HopBuffer {
     pub(crate) placed: Vec<String>,
     /// The hop sent and not yet answered; a completed hop clears it.
     pub(crate) unanswered: Option<SentRequest>,
+    /// The URL the last redirect led to.
+    redirected_to: Option<String>,
     /// Set when a log is attached, so the exchange keeps what only the log needs.
     record: bool,
     /// How this send's errors show a URL.
@@ -278,6 +280,8 @@ impl HopBuffer {
 pub(crate) struct FailedSend {
     pub(crate) timeline: Vec<Hop>,
     pub(crate) unanswered: Option<SentRequest>,
+    /// The URL the last redirect led to, raw.
+    pub(crate) redirected_to: Option<String>,
     pub(crate) derived: Vec<String>,
 }
 
@@ -1377,6 +1381,7 @@ impl Executor {
             Err(_) => FailedSend {
                 timeline: std::mem::take(&mut buf.hops),
                 unanswered: buf.unanswered.take(),
+                redirected_to: buf.redirected_to.take(),
                 derived: derived_list(std::mem::take(&mut buf.placed), req.derived()),
             },
         };
@@ -2441,6 +2446,7 @@ impl Executor {
                 }
             }
             url = next;
+            buf.redirected_to = Some(url.to_string());
         }
     }
 }

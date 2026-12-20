@@ -7,9 +7,8 @@ use url::Url;
 use super::ExecError;
 use crate::network::ResolvedProxy;
 use crate::resolve::{ResolvedRequest, redact_url};
-use crate::secret_names::MIN_CHARS;
 use crate::session_log::{REDACTED, Redactor};
-use crate::url_mask::UrlMask;
+use crate::url_mask::{UrlMask, without};
 
 /// Writes a send's URLs into its errors: every secret of the request masked, and the userinfo
 /// and query values hidden. The server is kept unless a secret supplied it.
@@ -68,16 +67,7 @@ impl ErrorUrls {
 
     /// `message`, the cause of a failure at `url`, without a host that a secret supplied.
     pub(crate) fn without_server(&self, url: &Url, message: String) -> String {
-        let (urls, text) = (&self.values.urls, url.as_str());
-        let Some(host) = url.host_str() else {
-            return message;
-        };
-        if urls.parts(text, true).host {
-            return without(&message, host);
-        }
-        (urls.host_pieces(text).into_iter())
-            .filter_map(|piece| host.get(piece))
-            .fold(message, |message, piece| without(&message, piece))
+        self.values.urls.without_host(url.as_str(), message)
     }
 
     /// `proxy` as an error names it.
@@ -97,20 +87,12 @@ impl ErrorUrls {
     }
 }
 
-// A host too short to be told from other text is left, as every mask leaves one.
-fn without(message: &str, host: &str) -> String {
-    let host = host.trim_matches(['[', ']']);
-    match host.chars().count() >= MIN_CHARS {
-        true => message.replace(host, REDACTED),
-        false => message.to_owned(),
-    }
-}
-
 impl ExecError {
     /// The error's text for a script that sent or ran `req`. A script is trusted with the
     /// values of its request, so the request's own URL is named with only its userinfo and
     /// query values hidden; every other reader gets the masked `Display` text.
-    pub(crate) fn script_text(&self, req: &ResolvedRequest) -> String {
+    /// `redirected_to` is the last URL a redirect led to, which is not the script's own.
+    pub(crate) fn script_text(&self, req: &ResolvedRequest, redirected_to: Option<&str>) -> String {
         let text = self.to_string();
         let (ExecError::Ntlm { url, .. }
         | ExecError::Timeout { url, .. }
@@ -121,9 +103,10 @@ impl ExecError {
         else {
             return text;
         };
-        // A later hop's URL is not the script's own, so it stays masked.
+        // Two hops can be masked alike, so the URL sent to decides.
+        let own = redirected_to.is_none_or(|to| to == req.url());
         match text.strip_prefix(url.as_str()) {
-            Some(rest) if ErrorUrls::of(req).show(req.url()) == *url => {
+            Some(rest) if own && ErrorUrls::of(req).show(req.url()) == *url => {
                 format!("{}{rest}", redact_url(req.url()))
             }
             _ => text,
