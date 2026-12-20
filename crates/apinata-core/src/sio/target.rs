@@ -235,7 +235,7 @@ pub fn prepare_sio(file: &RequestFile, vars: &VarContext) -> Result<SioTarget, R
     hidden.extend(extra_hidden.iter().cloned());
     Ok(SioTarget {
         file: file.clone(),
-        url: ws_shown(request.url(), &hidden),
+        url: ws_shown(&request, &hidden),
         request,
         handshake_timeout,
         namespace,

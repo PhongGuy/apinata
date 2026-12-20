@@ -1329,13 +1329,12 @@ impl Executor {
                 Err(_) => &buf.placed,
             };
             values.extend(placed.iter().map(String::as_str));
-            values.extend(req.derived().iter().map(String::as_str));
             let issued = match &result {
                 Ok(response) if tag.response_tokens => issued_tokens(response.text()),
                 _ => Vec::new(),
             };
             values.extend(issued.iter().map(String::as_str));
-            let redactor = Redactor::new(&values);
+            let redactor = Redactor::new(&values).with_urls(req.url_mask());
             let exchange = Exchange {
                 source: tag.source,
                 at,
@@ -1361,7 +1360,6 @@ impl Executor {
                 Some(hold) => {
                     let own: Vec<String> = (req.sensitive_values().iter())
                         .chain(req.auth_secrets())
-                        .chain(&req.url_secrets().left)
                         .chain(&issued)
                         .cloned()
                         .collect();
@@ -1421,7 +1419,7 @@ impl Executor {
         raw: Option<&RawUpgrade>,
         grpc: Option<&GrpcLeg>,
     ) -> Result<Response, ExecError> {
-        let mut urls = Arc::clone(&buf.urls);
+        let urls = Arc::clone(&buf.urls);
         // Read the cookie switches once, so every hop of this send follows one policy. A request
         // can only turn the jar off for itself, never back on.
         let store_cookies = self.store_cookies_enabled() && !req.cookies_disabled();
@@ -2033,14 +2031,6 @@ impl Executor {
                 .then(|| hop_headers.get("location")?.to_str().ok())
                 .flatten()
                 .and_then(|location| uds::join(&url, location));
-            let relative =
-                (hop_headers.get("location").and_then(|l| l.to_str().ok())).is_some_and(|l| {
-                    // `http:../y` is relative too, when the hop's own scheme is `http`.
-                    let same = (l.trim_start().split_once(':'))
-                        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(url.scheme()));
-                    let rest = same.map_or(l.trim_start(), |(_, rest)| rest);
-                    !rest.starts_with(['/', '\\']) && (same.is_some() || Url::parse(l).is_err())
-                });
             let stopped_at_limit = target.is_some() && limit > 0 && followed >= limit;
             let next = target.filter(|_| followed < limit);
             // A refused handshake names the ws URL and why; it is a response, not an ExecError.
@@ -2345,15 +2335,6 @@ impl Executor {
                 continue;
             }
 
-            // A relative redirect keeps the start of this path, which may hold part of a secret.
-            if let Some(next) = next.as_ref().filter(|_| relative) {
-                let left = req.secrets_left_in(next);
-                if !left.is_empty() {
-                    left.iter().for_each(|text| buf.place(text));
-                    urls = Arc::new(urls.also(left));
-                    buf.urls = Arc::clone(&urls);
-                }
-            }
             let Some(next) = next else {
                 // Renaming is the commit: an error above this line dropped the guard and the
                 // temp file with it.
@@ -2967,7 +2948,10 @@ fn classify(
             },
         };
     }
+    let server = url;
     let url = urls.show(url.as_str());
+    // A failed certificate check names the host it expected.
+    let chain = |error| urls.without_server(server, chain(error));
     if error.is_timeout() {
         ExecError::timeout(url)
     } else if grpc && refused_h2(&error) {
@@ -2978,8 +2962,8 @@ fn classify(
     } else if let (true, Some(proxy)) = (error.is_connect(), proxy) {
         ExecError::Proxy {
             url,
-            proxy: proxy.to_string(),
-            message: proxy.redact(&chain(error)),
+            proxy: urls.proxy(proxy),
+            message: urls.without_proxy(proxy, proxy.redact(&chain(error))),
         }
     } else if error.is_connect() {
         let cause = connect_cause(&error);

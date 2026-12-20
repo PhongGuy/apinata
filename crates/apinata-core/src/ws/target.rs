@@ -150,7 +150,7 @@ pub fn prepare_ws(file: &RequestFile, vars: &VarContext) -> Result<WsTarget, Res
     let request = resolve_prepared(prepared, vars).map_err(hint)?;
     Ok(WsTarget {
         file: file.clone(),
-        url: ws_shown(request.url(), &hidden_values(&request)),
+        url: ws_shown(&request, &hidden_values(&request)),
         protocols: offered(request.headers()),
         handshake_timeout,
         keep_alive: (settings.keep_alive_interval > 0)
@@ -159,10 +159,11 @@ pub fn prepare_ws(file: &RequestFile, vars: &VarContext) -> Result<WsTarget, Res
     })
 }
 
-/// `url` with userinfo dropped and every hidden value redacted in whatever form the URL spells
+/// The URL of `request` with userinfo dropped and every hidden value redacted in whatever form the URL spells
 /// it, then shown as `ws` or `wss`. The rest of the query stays readable.
-pub(crate) fn ws_shown(url: &str, hidden: &[String]) -> String {
-    let hidden = Redactor::new(hidden).redact_url(url);
+pub(crate) fn ws_shown(request: &ResolvedRequest, hidden: &[String]) -> String {
+    let mask = Redactor::new(hidden).with_urls(request.url_mask());
+    let hidden = mask.redact_url(request.url());
     match hidden.split_once(':') {
         Some(("http", rest)) => format!("ws:{rest}"),
         Some(("https", rest)) => format!("wss:{rest}"),

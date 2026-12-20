@@ -12,6 +12,8 @@ mod test_support;
 
 pub(crate) use cap::cap_bytes_of;
 pub(crate) use hold::{HoldGuard, SendHold};
+#[cfg(test)]
+pub(crate) use redact::SCANS;
 pub use redact::SecretMask;
 pub(crate) use retained::Logged;
 pub(crate) use {

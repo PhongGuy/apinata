@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use super::bru::note_read;
 use super::engine::Installer;
 use super::fs_scope::MAX_FS_BYTES;
 use super::host::HostState;
@@ -122,8 +121,6 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         .await
         .map_err(|e| {
             record_refusal(state, &e);
-            // The text names the parsed URL, so what parsing left of a secret is now read too.
-            note_read(state, resolved.url_secrets().left.iter().cloned());
             e.script_text(&resolved)
         })?;
     Ok(response_value(&response, raw, bytes, bin))

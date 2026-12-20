@@ -163,3 +163,29 @@ async fn a_failed_send_tells_the_agent_no_secret_that_the_url_parser_rewrote() {
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+// What parsing left of the secret is no secret of its own, so the answer keeps its words.
+#[tokio::test]
+async fn a_rewritten_secret_masks_nothing_in_the_answer() {
+    let api = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_raw("{\"data\": 1}", "application/json"),
+        )
+        .mount(&api)
+        .await;
+    let url = format!("{}/{{{{tok}}}}/metadata", api.uri());
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", DEV),
+        ("api/a.yml", &request("a", 1, &url, "")),
+    ])
+    .await;
+    server.set_secret("dev", "tok", "Zq9kWx/../data");
+    let args = json!({"path": "api/a.yml", "environment": "dev"});
+    let result = server.call("send_request", args).await;
+    let shown = serde_json::to_value(&result)
+        .expect("serialises")
+        .to_string();
+    assert!(shown.contains("data\\\": 1"), "{shown}");
+}

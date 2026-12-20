@@ -49,8 +49,8 @@ use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
 use crate::session_log::Redactor;
 use crate::sigv4::{SigV4, infer_scope};
+use crate::url_mask::UrlMask;
 use crate::url_params::table_escape_spots;
-use crate::url_secrets::UrlSecrets;
 use crate::{HttpVersionPolicy, TlsVerify};
 
 /// A request with its variables resolved, ready to send.
@@ -78,8 +78,8 @@ pub struct ResolvedRequest {
     /// The sensitive values only the process environment holds, which no one marked secret and
     /// which often name a server.
     ordinary: Vec<String>,
-    /// Where the secrets of `url_text` ended up in `url`.
-    url_secrets: UrlSecrets,
+    /// Where the secrets of `url_text` stand in it.
+    url_mask: UrlMask,
     /// The files the body reads, in body order.
     files: Vec<FileRef>,
     /// The root and access every file the request names is read under.
@@ -362,9 +362,8 @@ impl ResolvedRequest {
     pub(crate) fn set_sent_url(&mut self, url: String, path: &str, hidden: &[String]) {
         self.derived.extend_from_slice(hidden);
         if let Ok(parsed) = Url::parse(&url) {
-            let written = format!("{}{path}", &parsed[..url::Position::BeforePath]);
-            let found = UrlSecrets::trace(&written, &parsed, hidden, &[]);
-            self.derived.extend(found.left);
+            self.url_mask = self.url_mask.with_path(&parsed, path, hidden);
+            self.parsed_url = parsed;
         }
         self.url_text.clone_from(&url);
         self.url = url;
@@ -477,7 +476,7 @@ impl ResolvedRequest {
             }
         }
         mask_hidden(&mut self.warnings, values);
-        self.trace_url_secrets();
+        self.trace_url();
         if self.template_host == written_host {
             return;
         }
@@ -493,31 +492,15 @@ impl ResolvedRequest {
         }
     }
 
-    /// Finds what parsing left of the sensitive values in the URL, and hides it with the values
-    /// derived for this send.
-    fn trace_url_secrets(&mut self) {
-        let found = UrlSecrets::trace(
-            &self.url_text,
-            &self.parsed_url,
-            &self.sensitive_values,
-            &self.ordinary,
-        );
-        for left in &found.left {
-            if !self.derived.contains(left) {
-                self.derived.push(left.clone());
-            }
-        }
-        self.url_secrets = found;
+    /// Finds where the sensitive values stand in the URL.
+    fn trace_url(&mut self) {
+        let (text, url) = (&self.url_text, &self.parsed_url);
+        self.url_mask = UrlMask::trace(text, url, &self.sensitive_values, &self.ordinary);
     }
 
-    /// Where the secrets of the URL's text ended up in the parsed URL.
-    pub(crate) fn url_secrets(&self) -> &UrlSecrets {
-        &self.url_secrets
-    }
-
-    /// What a hop to `url`, resolved against this request's own URL, keeps of its secrets.
-    pub(crate) fn secrets_left_in(&self, url: &Url) -> Vec<String> {
-        UrlSecrets::trace(&self.url_text, url, &self.sensitive_values, &self.ordinary).left
+    /// Which parts of this request's URLs hold a secret that masking its value would miss.
+    pub(crate) fn url_mask(&self) -> &UrlMask {
+        &self.url_mask
     }
 
     /// The files the body reads, in body order.
@@ -1218,7 +1201,7 @@ fn resolve_with(
             &vars,
         );
         let lookup = (&vars, &generator);
-        let network = resolve_network(ctx, lookup, &names, &url, &mut sensitive_values)?;
+        let network = resolve_network(&req, ctx, lookup, &names, &url, &mut sensitive_values)?;
         let header_problem = first_header_problem(&headers, &written_headers, &sensitive_values);
         let mut hidden = HiddenScan::new(&vars);
         // The URL as written, then each path parameter value that was filled into it.
@@ -1266,7 +1249,7 @@ fn resolve_with(
             url_text,
             parsed_url,
             ordinary,
-            url_secrets: UrlSecrets::default(),
+            url_mask: UrlMask::default(),
             files,
             file_scope: ctx.file_scope(),
             network,
@@ -1275,7 +1258,7 @@ fn resolve_with(
             derived,
             graphql,
         };
-        request.trace_url_secrets();
+        request.trace_url();
         Ok(request)
     })();
     outcome.map_err(|e| e.with_hint(|name| ctx.undefined_hint(&req, name)))
@@ -1284,6 +1267,9 @@ fn resolve_with(
 /// The `values` that come from the process environment and from no secret, `.env` file or
 /// tainted variable.
 fn ordinary_values(req: &RequestFile, ctx: &VarContext, values: &[String]) -> Vec<String> {
+    if values.is_empty() {
+        return Vec::new();
+    }
     let mut found: Vec<String> = (ctx.process_env().into_iter().flatten())
         .filter(|(key, _)| !ctx.dotenv_keys().contains(key))
         .map(|(_, value)| js::to_text(value))
@@ -1537,6 +1523,7 @@ pub(crate) fn token_request(
     let parsed_url = Url::parse(&url_text).unwrap_or_else(|_| url.clone());
     let url = String::from(url);
     let network = resolve_network(
+        req,
         ctx,
         (&vars, &generator),
         &names,
@@ -1546,13 +1533,14 @@ pub(crate) fn token_request(
     // The token fetch is part of the request's own send, so it keeps the request's timeout and
     // certificate check; the host policy still limits a skipped check to loopback.
     let own = settings(req.document().get(&["settings"]), ctx.default_timeout());
+    let ordinary = ordinary_values(req, ctx, &sensitive_values);
     let mut request = ResolvedRequest {
         method: "POST".to_owned(),
         template_host: template_host(&url_text).to_owned(),
         url_text,
         parsed_url,
-        ordinary: Vec::new(),
-        url_secrets: UrlSecrets::default(),
+        ordinary,
+        url_mask: UrlMask::default(),
         url,
         headers,
         header_problem: None,
@@ -1579,7 +1567,7 @@ pub(crate) fn token_request(
         derived: Vec::new(),
         graphql: false,
     };
-    request.trace_url_secrets();
+    request.trace_url();
     Ok(request)
 }
 
@@ -1643,6 +1631,7 @@ pub(crate) fn script_request(
     let parsed_url = url.clone();
     let url = String::from(url);
     let network = resolve_network(
+        req,
         ctx,
         (&vars, &generator),
         &names,
@@ -1654,6 +1643,7 @@ pub(crate) fn script_request(
         set_header(&mut headers, name, value);
     }
     let header_problem = first_header_problem(&headers, &[], &sensitive_values);
+    let ordinary = ordinary_values(req, ctx, &sensitive_values);
     let mut request = ResolvedRequest {
         method: send.method.to_ascii_uppercase(),
         url,
@@ -1681,8 +1671,8 @@ pub(crate) fn script_request(
         // The script's URL is runtime text, so a host holding a secret is never quoted in errors.
         url_text: url_text.clone(),
         parsed_url,
-        ordinary: Vec::new(),
-        url_secrets: UrlSecrets::default(),
+        ordinary,
+        url_mask: UrlMask::default(),
         template_host: match secret_host {
             true => "<redacted>".to_owned(),
             false => template_host(&url_text).to_owned(),
@@ -1695,7 +1685,7 @@ pub(crate) fn script_request(
         derived: Vec::new(),
         graphql: false,
     };
-    request.trace_url_secrets();
+    request.trace_url();
     Ok(request)
 }
 
@@ -1724,6 +1714,7 @@ fn set_in_collection(e: ResolveError) -> ResolveError {
 /// credentials and the passphrase join `sensitive` too late to make the request host look secret.
 /// Only substitutions into the proxy's protocol, host and port mark the proxy.
 fn resolve_network(
+    req: &RequestFile,
     ctx: &VarContext,
     (vars, generator): (&Vars, &RefCell<Generator>),
     names: &BTreeSet<String>,
@@ -1810,11 +1801,10 @@ fn resolve_network(
     let host_overrides =
         resolve_host_overrides(&block.host_overrides, |text| expand(&extras, text))
             .map_err(set_in_collection)?;
+    let address = address.into_values();
+    let ordinary_proxy = ordinary_values(req, ctx, &address).len() == address.len();
     let secret_in_proxy = !address.is_empty();
-    let found = address
-        .into_values()
-        .into_iter()
-        .chain(extras.into_values());
+    let found = address.into_iter().chain(extras.into_values());
     for value in found.chain(secrets) {
         if !value.is_empty() && !sensitive.contains(&value) {
             sensitive.push(value);
@@ -1824,6 +1814,7 @@ fn resolve_network(
         proxy,
         certificate,
         secret_in_proxy,
+        ordinary_proxy,
         host_overrides,
         basis: Some(std::sync::Arc::new(NetworkBasis::new(
             ctx,

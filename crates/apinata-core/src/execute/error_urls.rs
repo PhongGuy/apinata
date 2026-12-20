@@ -5,8 +5,11 @@ use std::sync::OnceLock;
 use url::Url;
 
 use super::ExecError;
+use crate::network::ResolvedProxy;
 use crate::resolve::{ResolvedRequest, redact_url};
-use crate::session_log::Redactor;
+use crate::secret_names::MIN_CHARS;
+use crate::session_log::{REDACTED, Redactor};
+use crate::url_mask::UrlMask;
 
 /// Writes a send's URLs into its errors: every secret of the request masked, and the userinfo
 /// and query values hidden. The server is kept unless a secret supplied it.
@@ -16,13 +19,13 @@ pub(crate) struct ErrorUrls {
     mask: OnceLock<Redactor>,
 }
 
-/// What a send's error URLs hide: values wherever they stand, and the host and port a secret
-/// supplied, if any.
-#[derive(Clone, Default)]
+/// What a send's error URLs hide: values wherever they stand, the parts `urls` finds a secret
+/// in, and the custom proxy when a secret names it.
+#[derive(Default)]
 struct Hidden {
     texts: Vec<String>,
-    host: Option<String>,
-    port: Option<String>,
+    urls: UrlMask,
+    proxy: bool,
 }
 
 impl FromIterator<String> for Hidden {
@@ -41,23 +44,12 @@ impl ErrorUrls {
         let texts = (req.sensitive_values().iter())
             .chain(req.auth_secrets())
             .chain(req.derived());
-        let server = req.url_secrets();
         ErrorUrls {
             values: Hidden {
                 texts: texts.cloned().collect(),
-                host: server.host.clone(),
-                port: server.port.clone(),
+                urls: req.url_mask().clone(),
+                proxy: req.network().hides_proxy(),
             },
-            mask: OnceLock::new(),
-        }
-    }
-
-    /// The same URLs with `texts` hidden as well.
-    pub(crate) fn also(&self, texts: Vec<String>) -> ErrorUrls {
-        let mut values = self.values.clone();
-        values.texts.extend(texts);
-        ErrorUrls {
-            values,
             mask: OnceLock::new(),
         }
     }
@@ -70,13 +62,42 @@ impl ErrorUrls {
         }
         // Built on the first error only, as most sends never name a URL in one.
         let mask = self.mask.get_or_init(|| Redactor::new(&self.values.texts));
-        let Hidden { host, port, .. } = &self.values;
-        let supplied = |part: &Option<String>, read: fn(&Url) -> Option<String>| {
-            part.is_some() && Url::parse(url).is_ok_and(|url| read(&url) == *part)
-        };
-        let keep_host = !supplied(host, |url| url.host_str().map(str::to_owned));
-        let keep_port = !supplied(port, |url| url.port().map(|p| p.to_string()));
-        mask.cut_url_keeping(url, keep_host, keep_port)
+        mask.cut_url_hiding(url, self.values.urls.parts(url, true))
+    }
+
+    /// `message`, the cause of a failure at `url`, without a host that a secret supplied.
+    pub(crate) fn without_server(&self, url: &Url, message: String) -> String {
+        match url.host_str() {
+            Some(host) if self.values.urls.parts(url.as_str(), true).host => {
+                without(&message, host)
+            }
+            _ => message,
+        }
+    }
+
+    /// `proxy` as an error names it.
+    pub(crate) fn proxy(&self, proxy: &ResolvedProxy) -> String {
+        match self.values.proxy {
+            true => REDACTED.to_owned(),
+            false => proxy.to_string(),
+        }
+    }
+
+    /// `message`, the cause of a failure at `proxy`, without the host of one a secret names.
+    pub(crate) fn without_proxy(&self, proxy: &ResolvedProxy, message: String) -> String {
+        match self.values.proxy {
+            true => without(&message, proxy.host()),
+            false => message,
+        }
+    }
+}
+
+// A host too short to be told from other text is left, as every mask leaves one.
+fn without(message: &str, host: &str) -> String {
+    let host = host.trim_matches(['[', ']']);
+    match host.chars().count() >= MIN_CHARS {
+        true => message.replace(host, REDACTED),
+        false => message.to_owned(),
     }
 }
 

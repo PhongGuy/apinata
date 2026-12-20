@@ -148,7 +148,7 @@ impl McpTarget {
         }
         let mask = Redactor::new(&self.hidden_values());
         if let Endpoint::Http { request, url } = &mut self.endpoint {
-            *url = mask.redact_url(request.url());
+            *url = mask.with_urls(request.url_mask()).redact_url(request.url());
         }
     }
 
@@ -211,7 +211,7 @@ pub(crate) fn prepare_mcp_seeded(
             kind: per_hop_kind(auth).to_owned(),
         });
     }
-    let mask = Redactor::new(&hidden_values(&request));
+    let mask = Redactor::new(&hidden_values(&request)).with_urls(request.url_mask());
     let scheme = request.url().split_once(':').map(|(s, _)| s);
     if !scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) {
         // A sensitive value may sit in the path too, which the query masking does not reach.

@@ -148,9 +148,9 @@ mod trash_log;
 mod trust;
 #[cfg(feature = "update")]
 pub mod update;
+mod url_mask;
 mod url_params;
 mod url_password;
-mod url_secrets;
 mod utc;
 mod variable_set;
 pub mod watch;

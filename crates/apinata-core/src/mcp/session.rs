@@ -27,6 +27,7 @@ use super::types::{
     resource_contents_from, resource_from, tool_from,
 };
 use crate::execute::{ExecError, Executor};
+use crate::session_log::Redactor;
 
 /// The largest single message the session accepts, as JSON or as one SSE event.
 const MAX_MESSAGE: usize = 16 << 20;
@@ -355,7 +356,11 @@ impl Executor {
             Ok(Ok(service)) => service,
             // A refusal that an HTTP+SSE server would give is probed for that server with
             // whatever is left of the same deadline.
-            Ok(Err(e)) => match classify_connect(&e, url, &log.mask()) {
+            Ok(Err(e)) => match classify_connect(
+                &e,
+                url,
+                &Redactor::new(&hidden).with_urls(request.url_mask()),
+            ) {
                 Startup::Failed(err) => return Err(err),
                 Startup::MaybeLegacy(message) => {
                     let headers = headers.into_iter().collect();
