@@ -128,6 +128,7 @@ impl GrpcTarget {
     /// again with them masked.
     pub(crate) fn add_hidden(&mut self, values: &[String]) {
         let written_host = self.prepared.written_host();
+        self.request.add_ordinary(&self.file, &self.vars, values);
         self.request.add_sensitive_values(values, &written_host);
         self.url = shown_url(&self.request);
         for value in values {

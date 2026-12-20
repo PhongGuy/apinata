@@ -492,6 +492,12 @@ impl ResolvedRequest {
         }
     }
 
+    /// Notes which of `read`, what the scripts of `req` read, are ordinary, before
+    /// [`ResolvedRequest::add_sensitive_values`] joins them.
+    pub(crate) fn add_ordinary(&mut self, req: &RequestFile, ctx: &VarContext, read: &[String]) {
+        self.ordinary.extend(ordinary_values(req, ctx, read));
+    }
+
     /// Finds where the sensitive values stand in the URL.
     fn trace_url(&mut self) {
         let (text, url) = (&self.url_text, &self.parsed_url);
@@ -1234,7 +1240,7 @@ fn resolve_with(
         check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
         check_hidden_fields(&mut hidden, &body, &written_body);
         warnings.extend(hidden.finish(&sensitive_values));
-        let ordinary = ordinary_values(&req, ctx, &sensitive_values, &url_text);
+        let ordinary = ordinary_values(&req, ctx, &sensitive_values);
         let mut request = ResolvedRequest {
             method,
             url,
@@ -1265,17 +1271,14 @@ fn resolve_with(
 }
 
 /// The `values` that come from the process environment and from no secret or `.env` file.
-/// One that stands in `url` counts too, since a script may read it later.
-fn ordinary_values(
-    req: &RequestFile,
-    ctx: &VarContext,
-    values: &[String],
-    url: &str,
-) -> Vec<String> {
+fn ordinary_values(req: &RequestFile, ctx: &VarContext, values: &[String]) -> Vec<String> {
+    if values.is_empty() {
+        return Vec::new();
+    }
     let mut found: Vec<String> = (ctx.process_env().into_iter().flatten())
         .filter(|(key, _)| !ctx.dotenv_keys().contains(key))
         .map(|(_, value)| js::to_text(value))
-        .filter(|value| !value.is_empty() && (values.contains(value) || url.contains(value)))
+        .filter(|value| values.contains(value))
         .collect();
     if !found.is_empty() {
         let secret = crate::secret_names::named_values(req, ctx);
@@ -1535,7 +1538,7 @@ pub(crate) fn token_request(
     // The token fetch is part of the request's own send, so it keeps the request's timeout and
     // certificate check; the host policy still limits a skipped check to loopback.
     let own = settings(req.document().get(&["settings"]), ctx.default_timeout());
-    let ordinary = ordinary_values(req, ctx, &sensitive_values, &url_text);
+    let ordinary = ordinary_values(req, ctx, &sensitive_values);
     let mut request = ResolvedRequest {
         method: "POST".to_owned(),
         template_host: template_host(&url_text).to_owned(),
@@ -1645,7 +1648,7 @@ pub(crate) fn script_request(
         set_header(&mut headers, name, value);
     }
     let header_problem = first_header_problem(&headers, &[], &sensitive_values);
-    let ordinary = ordinary_values(req, ctx, &sensitive_values, &url_text);
+    let ordinary = ordinary_values(req, ctx, &sensitive_values);
     let mut request = ResolvedRequest {
         method: send.method.to_ascii_uppercase(),
         url,
@@ -1804,7 +1807,7 @@ fn resolve_network(
         resolve_host_overrides(&block.host_overrides, |text| expand(&extras, text))
             .map_err(set_in_collection)?;
     let address = address.into_values();
-    let ordinary = ordinary_values(req, ctx, &address, "");
+    let ordinary = ordinary_values(req, ctx, &address);
     let ordinary_proxy = address.iter().all(|value| ordinary.contains(value));
     let secret_in_proxy = !address.is_empty();
     let found = address.into_iter().chain(extras.into_values());
