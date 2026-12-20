@@ -198,8 +198,9 @@ impl NoticesView {
             Some(_) => at.unwrap_or(ids.len().saturating_sub(1)),
             None => 0,
         };
-        // A row pushed along by a new one stays in view, unless it was scrolled away from.
-        if at != self.at && self.in_view(self.at) {
+        // A row pushed along by a new one stays in view, unless it was scrolled away from or is
+        // too tall to fit, where the scroll would lose the reader's place.
+        if at != self.at && self.fits_in_view(self.at) {
             self.scroll.scroll_to_item(at);
         }
         self.selected = ids.get(at).copied();
@@ -207,19 +208,21 @@ impl NoticesView {
         cx.notify();
     }
 
-    fn in_view(&self, ix: usize) -> bool {
+    fn fits_in_view(&self, ix: usize) -> bool {
         let view = self.scroll.bounds();
         let offset = self.scroll.offset().y;
         (self.scroll.bounds_for_item(ix)).is_some_and(|row| {
-            row.bottom() + offset > view.top() && row.top() + offset < view.bottom()
+            row.size.height <= view.size.height
+                && row.bottom() + offset > view.top()
+                && row.top() + offset < view.bottom()
         })
     }
 
-    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let id = self.log.read(cx).records().nth(ix).map(|r| r.id);
-        if id.is_some() {
-            self.selected = id;
-            self.at = ix;
+    // By its number, since a click lands on a drawn row that may have moved in the log.
+    fn select(&mut self, id: u64, cx: &mut Context<Self>) {
+        let at = self.log.read(cx).records().position(|r| r.id == id);
+        if let Some(at) = at {
+            (self.selected, self.at) = (Some(id), at);
             cx.notify();
         }
     }
@@ -241,8 +244,11 @@ impl NoticesView {
             _ => return,
         };
         cx.stop_propagation();
-        self.select(ix, cx);
-        self.scroll.scroll_to_item(ix);
+        let id = self.log.read(cx).records().nth(ix).map(|r| r.id);
+        if let Some(id) = id {
+            self.select(id, cx);
+            self.scroll.scroll_to_item(ix);
+        }
     }
 
     fn page(&mut self, by: f32, cx: &mut Context<Self>) {
@@ -285,7 +291,7 @@ impl NoticesView {
         self.target.focus(window, cx);
     }
 
-    fn row(&self, ix: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let (active, hover, muted) = (theme.list_active, theme.list_hover, theme.muted_foreground);
         let (word, icon, colour) = row.kind(cx);
@@ -320,7 +326,7 @@ impl NoticesView {
             .py(style::SPACE_2)
             .when(on, |r| r.bg(active))
             .when(!on, |r| r.hover(move |s| s.bg(hover)))
-            .on_click(cx.listener(move |view, _, _, cx| view.select(ix, cx)))
+            .on_click(cx.listener(move |view, _, _, cx| view.select(id, cx)))
             .child(Icon::new(icon).small().flex_none().text_color(colour))
             .child(
                 v_flex()
@@ -398,8 +404,8 @@ impl Render for NoticesView {
             log.records().map(|r| Row::of(r, &now, cx)).collect()
         };
         let none = rows.is_empty();
-        let rows: Vec<_> = (rows.iter().enumerate())
-            .map(|(ix, row)| self.row(ix, row, cx).into_any_element())
+        let rows: Vec<_> = (rows.iter())
+            .map(|row| self.row(row, cx).into_any_element())
             .collect();
         let empty = none.then(|| {
             div()

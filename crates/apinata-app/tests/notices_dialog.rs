@@ -23,8 +23,9 @@ use apinata_app::ui::{self, Notice, PushToast as _};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Modifiers, Pixels, Point,
-    TestAppContext, VisualTestContext, Window, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, ElementId, InputEvent as _, Modifiers,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, Window, px,
+    size,
 };
 
 const LIST: &str = "notices-list";
@@ -271,6 +272,7 @@ fn a_masked_secret_is_in_neither_the_list_nor_the_tree(cx: &mut TestAppContext) 
     use apinata_app::body_view::BodyView;
     use apinata_app::download_model::DownloadModel;
     const SECRET: &str = "Zq9kWx7Mv3";
+    crate::support::init(cx);
     http_ready(cx);
     let port = dead_port();
     let url = format!("http://127.0.0.1:{port}/{{{{process.env.APINATA_LIST_TOK}}}}/x");
@@ -738,4 +740,117 @@ fn page_keys_scroll_a_notice_taller_than_the_list(cx: &mut TestAppContext) {
     assert!(after.top() < before.top() && after.top() > before.top() - list.size.height);
     press_key(cx, s.win, "pageup");
     assert_eq!(bounds(cx, s.win, row).top(), before.top());
+}
+
+// The click lands on the row as drawn, though the newer notice has moved it in the log.
+#[gpui_kit::test]
+fn a_click_selects_the_row_it_was_made_on(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    three(cx, s.win);
+    open(cx, s.win);
+    let row = ("notice", id_of(cx, "Second"));
+    let at = bounds(cx, s.win, row).center();
+    cx.update_window(s.win, |_, w, cx| {
+        w.push_toast(ui::info_toast("Fourth"), cx);
+        // In one update, so no frame is drawn between the notice and the click.
+        let down = MouseDownEvent {
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(up.to_platform_input(), cx);
+    })
+    .unwrap();
+    frame(cx, s.win);
+    assert!(selected(cx, s.win, "Second"));
+}
+
+#[gpui_kit::test]
+fn a_new_notice_keeps_the_place_in_a_tall_one(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    push(cx, s.win, ui::error_toast("line\n".repeat(TEXT_CAP / 8)));
+    toasts_go(cx, s.win);
+    open(cx, s.win);
+    let row = ("notice", id_of(cx, "line"));
+    for _ in 0..3 {
+        press_key(cx, s.win, "pagedown");
+    }
+    let before = bounds(cx, s.win, row).top();
+    push(cx, s.win, ui::info_toast("Copied"));
+    let new = ("notice", id_of(cx, "Copied"));
+    let new = bounds(cx, s.win, new);
+    let after = bounds(cx, s.win, row).top();
+    assert!(
+        (after - before - new.size.height).abs() < px(1.),
+        "{before:?} to {after:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_palette_opens_it_and_focus_returns_where_it_was(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    press_in_shell(cx, &s, &key("shift-p"));
+    frame(cx, s.win);
+    in_window(cx, s.win, |w, cx| w.input("recent notices", cx));
+    press_key(cx, s.win, "enter");
+    frame(cx, s.win);
+    assert!(is_open(cx, s.win) && holds_focus(cx, s.win, LIST));
+    press_key(cx, s.win, "escape");
+    let home = s.shell.read_with(cx, gpui_kit::Focusable::focus_handle);
+    let now = cx.update_window(s.win, |_, w, cx| w.focused(cx)).unwrap();
+    assert_eq!(now, Some(home));
+}
+
+#[gpui_kit::test]
+fn an_action_that_opens_a_dialog_leaves_focus_in_it_then_gives_it_back(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    let action = NoticeAction::new("test-details", "Show details", |w, cx, _| {
+        ui::open_dialog(w, cx, |d, _, _| d.title("Details"));
+    });
+    push(cx, s.win, ui::info_toast("Exported").action(action));
+    toasts_go(cx, s.win);
+    tab_to(cx, s.win, "open-notices");
+    platform_press(cx, s.win, "enter");
+    frame(cx, s.win);
+    press_key(cx, s.win, "enter");
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, "notices-dialog"));
+    let open_now = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    };
+    assert!(open_now(cx));
+    press_key(cx, s.win, "escape");
+    assert!(!open_now(cx), "Escape reaches the new dialog");
+    assert!(holds_focus(cx, s.win, "open-notices"));
+}
+
+#[gpui_kit::test]
+fn focus_moves_to_the_rows_other_button_when_the_focused_one_goes(cx: &mut TestAppContext) {
+    let (s, _col) = app(cx);
+    let generation = s.ws.read_with(cx, |w, _| w.generation(&s.root));
+    let gone = counted("test-undo", "Undo").0;
+    let gone = cx.update(|cx| gone.for_collection(&s.ws, &s.root, generation, cx));
+    let stays = counted("test-other", "Show details").0;
+    let row = [gone, stays];
+    push(
+        cx,
+        s.win,
+        ui::info_toast("Two").actions_below(gpui_kit::rems(0.5), true, row),
+    );
+    toasts_go(cx, s.win);
+    let id = id_of(cx, "Two");
+    open(cx, s.win);
+    press_key(cx, s.win, "tab");
+    assert!(holds_focus(cx, s.win, ("test-undo", id)));
+    s.ws.update(cx, |w, cx| w.close(&s.root, cx));
+    frame(cx, s.win);
+    frame(cx, s.win);
+    assert!(holds_focus(cx, s.win, ("test-other", id)));
 }
