@@ -358,6 +358,7 @@ impl ResolvedRequest {
         // faithful only where encoding and dropped credentials did not shape the parsed URL.
         let added = self.url.strip_prefix(self.parsed_url.as_str());
         let text = map(&self.url_text);
+        // A value only the OS environment supplied is shown as other text of the URL is.
         let mapped_all = (self.sensitive_values.iter())
             .filter(|v| !self.ordinary.contains(v) && self.url_text.contains(v.as_str()))
             .all(|v| !text.contains(v.as_str()));

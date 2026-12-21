@@ -5004,8 +5004,8 @@ impl RequestResult {
     /// A header value as the session log shows it: replaced whole for a credential header,
     /// else redacted like [`RequestResult::redact`].
     pub fn redact_header(&self, name: &str, value: &str) -> String {
-        let value = self.url_mask.hide_header(name, value);
-        Redactor::new(&self.log_values).redact_header(name, &value)
+        let r = Redactor::new(&self.log_values).with_urls(&self.url_mask);
+        r.redact_header(name, value)
     }
 
     /// `value`, a header of one of this send's responses: a Location or Content-Location with

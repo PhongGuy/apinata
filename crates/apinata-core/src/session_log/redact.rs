@@ -558,12 +558,13 @@ impl Redactor {
     }
 
     /// A header value, replaced whole for a credential header, masked as a shown response
-    /// header is (a url loses its userinfo) and then redacted.
+    /// header is (a url loses its userinfo, a URL of the send its hidden parts), then redacted.
     pub(crate) fn redact_header(&self, name: &str, value: &str) -> String {
         if crate::is_credential_header(name) {
             REDACTED.to_owned()
         } else {
-            self.redact(&crate::mask_response_header(name, value))
+            let value = self.urls.hide_header(name, value);
+            self.redact(&crate::mask_response_header(name, &value))
         }
     }
 

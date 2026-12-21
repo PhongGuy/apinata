@@ -747,30 +747,44 @@ fn shown_headers(result: &RequestResult) -> String {
     shown.collect::<Vec<_>>().join("\n").to_ascii_lowercase()
 }
 
+// Every response header the session log kept for its hops.
+fn logged_headers(log: &SessionLog) -> String {
+    let entries = entries(log);
+    let pairs = (entries.iter()).flat_map(|e| e.hops.iter().flat_map(|h| &h.response_headers));
+    let lines = pairs.map(|(name, value)| format!("{name}: {value}"));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 // A Location names a URL of the send, so it hides the parts its hop's URL hides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_location_shows_no_piece_of_a_rewritten_secret() {
     let secret = "Zq9kWx/../Pp5RrHh";
     let server = redirect_then_data("/api/Pp5RrHh/x", "/api/Pp5RrHh/x/").await;
     let url = format!("{}/api/{{{{tok}}}}/x", server.uri());
-    let (followed, _) = sent(&get(&url, FOLLOW), secret).await;
+    let (followed, log) = sent(&get(&url, FOLLOW), secret).await;
     let response = followed.response.as_ref().expect("answered");
     assert_eq!(response.timeline().len(), 2);
-    let text = format!("{}\n{response:?}", shown_headers(&followed));
+    let text = format!(
+        "{}\n{response:?}\n{}",
+        shown_headers(&followed),
+        logged_headers(&log)
+    );
     assert!(text.contains("location: /[redacted]"), "{text}");
     assert_absent(&text.to_ascii_lowercase(), &["pp5r"]);
 
     let stay = "settings:\n  followRedirects: false\n";
-    let (stopped, _) = sent(&get(&url, stay), secret).await;
+    let (stopped, log) = sent(&get(&url, stay), secret).await;
     let response = stopped.response.as_ref().expect("answered");
     assert_eq!(response.status(), 302);
     let exchange = sent_exchange(response, SystemTime::now(), &[]).expect("exports");
     let example = ExampleResponse::from_response(response);
+    let head = apinata_core::response_view::head(response, &|t| stopped.redact(t));
     let text = format!(
-        "{}\n{}\n{:?}",
+        "{}\n{}\n{:?}\n{}\n{head}",
         shown_headers(&stopped),
         har(&exchange),
-        example.headers
+        example.headers,
+        logged_headers(&log)
     );
     assert_absent(&text.to_ascii_lowercase(), &["pp5r"]);
 }
