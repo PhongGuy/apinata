@@ -2033,7 +2033,7 @@ the first such character and the variable that holds it, never the value; a
 header whose name holds a secret is not named either, whether the name spells
 the secret as it is, percent-encoded, in base64 or in hex. A plain ASCII value
 shorter than 4 characters is in too many names to count, unless a script read
-it. A character that reached the
+it or the header's name is that value whole. A character that reached the
 URL through a path parameter is traced to its variable in the same way. A send
 lists at most 8 places, each once, and then one line such as `hidden characters in
 3 more places are not listed`; a header name longer than 64 characters is cut

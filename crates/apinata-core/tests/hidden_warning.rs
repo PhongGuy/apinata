@@ -700,3 +700,20 @@ async fn a_short_secret_masks_a_script_header_name_only_when_the_script_read_it(
         ["hidden character U+200B in the value of a header whose name holds a secret"]
     );
 }
+
+// A name that is the whole of a short secret is that secret, not a name it happens to sit in.
+#[test]
+fn a_header_named_by_a_short_secret_whole_is_not_named() {
+    let dir = tree("http://x.test/", &[], &[]);
+    let path = dir.path().join("r.yml");
+    let mut request = std::fs::read_to_string(&path).expect("reads");
+    request.push_str(
+        "  auth:\n    type: apikey\n    key: \"{{k}}\"\n    value: \"a\u{200b}b\"\n    placement: header\n",
+    );
+    std::fs::write(&path, request).expect("writes");
+    let r = resolved_tree(dir, &[("k", "ab")]);
+    assert_eq!(
+        lines(&r),
+        ["hidden character U+200B in the value of a header whose name holds a secret"]
+    );
+}

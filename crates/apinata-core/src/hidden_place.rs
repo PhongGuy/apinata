@@ -1385,6 +1385,7 @@ mod tests {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
         let value = ("sent", "X-A", '\u{200b}', 0_usize);
         assert_eq!(hash_of(&value), hash_of(&value));
+        // A random key equals the fixed one with odds of one in 2^64.
         let fixed = BuildHasherDefault::<DefaultHasher>::default().hash_one(value);
         assert_ne!(hash_of(&value), fixed);
     }

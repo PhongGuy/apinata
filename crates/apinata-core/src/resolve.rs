@@ -1305,7 +1305,7 @@ fn resolve_with(
         // A name is masked by a value only as long as one a script send is masked by; what
         // a script read is masked at any length once it is known.
         let in_names = label_secrets(&[], &sensitive_values);
-        check_hidden_headers(&mut hidden, &headers, &written_headers, &in_names);
+        check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
         check_hidden_fields(&mut hidden, &body, &written_body);
         warnings.extend(hidden.finish(&in_names));
         let ordinary = ordinary_values(&req, ctx, &sensitive_values);
@@ -1450,8 +1450,15 @@ fn check_hidden_headers(
     written: &[WrittenHeader],
     secrets: &[String],
 ) {
+    let in_names = label_secrets(&[], secrets);
     for (name, value) in headers {
-        let (label, entry, masked) = header_label(name, written, secrets);
+        // A short value is in too many names to mask them, but a name that is the whole value
+        // (an API key's header named by a secret) is that value.
+        let (label, entry, masked) = header_label(name, written, &in_names);
+        let whole = secrets
+            .iter()
+            .any(|s| !s.is_empty() && name.eq_ignore_ascii_case(s));
+        let masked = masked || whole;
         // A script may have spelled the name with a secret in it, so the label is judged too.
         let label = || (entry.is_some() || !masked).then(|| label.to_owned());
         let spelled = entry.map(|entry| entry.spelled.as_str());
