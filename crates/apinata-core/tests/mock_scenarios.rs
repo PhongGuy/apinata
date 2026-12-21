@@ -254,3 +254,20 @@ fn saving_the_collection_keeps_the_scenarios() {
     assert!(text.contains("percent: 100"), "{text}");
     assert!(text.contains("window: 60"), "{text}");
 }
+
+#[tokio::test]
+async fn invalid_scenarios_lists_only_the_broken_one_with_the_reason_start_gives() {
+    let two = "  - name: flaky\n    errors: {status: 503, percent: 100}\n  - name: broken\n    errors: {status: 200, percent: 5}\n";
+    let (_d, c, ctx) = open(&root(two));
+    let invalid = apinata_core::mock::invalid_scenarios(&c);
+    assert_eq!(invalid.len(), 1, "{invalid:?}");
+    assert_eq!(invalid[0].name(), "broken");
+    let o = MockOptions::new().port(0).scenario(Some("broken".into()));
+    match start(&c, &ctx, o).await {
+        Err(MockError::InvalidScenario { name, reason, .. }) => {
+            assert_eq!(name, "broken");
+            assert_eq!(invalid[0].reason(), reason);
+        }
+        other => panic!("expected InvalidScenario, got {:?}", other.err()),
+    }
+}
