@@ -578,7 +578,7 @@ the command never exits with that code.
 | `import` | imported (notes go to stderr) | - | - | the import failed |
 | `export` | exported (notes go to stderr) | - | - | the export failed |
 | `convert` | converted, planned (`--dry-run`) or declined | - | - | the conversion failed |
-| `mock` | stopped with Ctrl+C | - | - | the server could not start: usage error, collection does not open, address refused or cannot be bound |
+| `mock` | stopped with Ctrl+C | - | - | the server could not start: usage error, collection does not open, address refused or cannot be bound, or `--scenario` names an unknown or invalid fault scenario |
 | `capture` | stopped with Ctrl+C and the HAR file written | - | - | usage or setup error: an address refused or busy, `--out` exists without `--force`, a bad `--upstream`, or the HAR file could not be written |
 | `mcp` | the client disconnected | - | the stdio transport failed | the server could not start: no collection to serve, a bad option or a setup failure |
 | `update` | up to date, installed, declined or not replaceable | - | `--check` found an update | an error |
@@ -1864,6 +1864,45 @@ in, so secrets cannot leak into a response. Binary bodies are served unchanged.
 
 Random values such as `{{$guid}}`, `{{$randomEmail}}` or `{{$timestamp}}` in an
 example's header values or text body get fresh values on every hit.
+
+### Fault scenarios
+
+A fault scenario (a fault profile) makes the mock slow, flaky or rate limited,
+so a front end can be tried against those cases. Declare them in
+`opencollection.yml`:
+
+```yaml
+extensions:
+  apinata:
+    mockScenarios:
+      - name: flaky
+        latency: {min: 100, max: 800}      # milliseconds, drawn evenly; min = max is fixed
+        errors: {status: 503, percent: 20} # status 400 to 599, percent 0 to 100 (decimals allowed)
+        rateLimit: {limit: 10, window: 60} # requests per window of seconds
+        routes: ["GET /users/:id"]         # optional; leave out to cover every route
+```
+
+Every part is optional. `latency` is at most 300000 ms, and `window` runs from
+1 to 86400 seconds; a scenario with a value outside these limits, an unknown
+key or a repeated name is invalid, reported as a warning at start, and cannot
+be selected. `routes` entries are written as the route list shows them, a
+method and a path template.
+
+`apinata mock ./my-api --scenario flaky` runs every request under `flaky`; a
+request's `x-mock-scenario: <name>` header picks another one for that request.
+A header that names an unknown or invalid scenario gets 400 with the usable
+names. `--seed <N>` makes the random draws repeat from run to run.
+
+Each request goes through the rate limit first, then the error draw, then the
+latency, which is added to `--delay`. Past the limit the answer is 429 with a
+`Retry-After` header in whole seconds until the window ends. An injected error
+replays the route's own example with that status when it has one, and
+otherwise answers a JSON body naming the scenario. The log line ends with what
+the scenario did, for example `[flaky: 503 injected, +420ms]`.
+
+Rate-limit counters live in memory, so restarting the server resets them. The
+desktop app's reload keeps a scenario's counter while its definition is
+unchanged.
 
 Examples are read once at start, so restart the server to pick up edits. Press
 Ctrl+C to stop it. The desktop app's mock server reloads edits on its own (see

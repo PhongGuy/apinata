@@ -10,6 +10,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+
 use crate::{Collection, ContextError, VarContext};
 
 type HitHook = Arc<dyn Fn(&MockHit) + Send + Sync>;
@@ -23,6 +26,8 @@ pub struct MockOptions {
     delay: Duration,
     allow_non_loopback: bool,
     hook: Option<HitHook>,
+    scenario: Option<String>,
+    seed: Option<u64>,
 }
 
 impl Default for MockOptions {
@@ -40,6 +45,8 @@ impl MockOptions {
             delay: Duration::ZERO,
             allow_non_loopback: false,
             hook: None,
+            scenario: None,
+            seed: None,
         }
     }
 
@@ -67,6 +74,18 @@ impl MockOptions {
         self
     }
 
+    /// The fault scenario requests run under unless they name one in `x-mock-scenario`.
+    pub fn scenario(mut self, name: Option<String>) -> Self {
+        self.scenario = name;
+        self
+    }
+
+    /// Seeds the scenarios' random draws, so the same requests get the same faults.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
     /// Calls `f` for every request answered, as it happens.
     pub fn on_hit(mut self, f: impl Fn(&MockHit) + Send + Sync + 'static) -> Self {
         self.hook = Some(Arc::new(f));
@@ -87,6 +106,18 @@ pub enum MockError {
     /// The variable context could not be built.
     #[error(transparent)]
     Context(#[from] ContextError),
+    /// The collection declares no fault scenario by this name.
+    #[error("no mock scenario is named `{0}`")]
+    UnknownScenario(String),
+    /// The fault scenario is declared but breaks a rule.
+    #[error("the mock scenario `{name}` is invalid: {reason}")]
+    #[non_exhaustive]
+    InvalidScenario {
+        /// The scenario's name.
+        name: String,
+        /// The rule it breaks.
+        reason: String,
+    },
 }
 
 /// A running server. Dropping it stops the server.
@@ -120,16 +151,31 @@ impl MockHandle {
         self.log.snapshot()
     }
 
+    /// The names of the usable fault scenarios, in file order.
+    pub fn scenarios(&self) -> Vec<String> {
+        self.shared.faults().names()
+    }
+
+    /// Selects the fault scenario for requests that name none; `None` turns faults off.
+    /// Fails with [`MockError::UnknownScenario`] or [`MockError::InvalidScenario`] and keeps
+    /// the current selection then.
+    pub fn set_scenario(&self, name: Option<&str>) -> Result<(), MockError> {
+        self.shared.faults().select(name)
+    }
+
     /// Forgets every hit so far; later hits are recorded as usual.
     pub fn clear_hits(&self) {
         self.log.clear();
     }
 
-    /// Rebuilds the routes from `collection` and answers from them from now on, on the same
-    /// listener, so clients keep their address. Requests already being answered finish with
-    /// the routes they started with.
+    /// Rebuilds the routes and fault scenarios from `collection` and answers from them from now
+    /// on, on the same listener, so clients keep their address. Requests already being answered
+    /// finish with the routes they started with. A scenario whose definition is unchanged keeps
+    /// its rate-limit counter; a selected scenario that is gone is cleared with a warning.
     pub fn reload(&mut self, collection: &Collection, ctx: &VarContext) {
-        let (table, warnings) = routes::RouteTable::build(collection, ctx);
+        let (table, mut warnings) = routes::RouteTable::build(collection, ctx);
+        let declared = read_scenarios(collection, &mut warnings);
+        warnings.extend(self.shared.faults().replace(declared));
         self.routes = summarize(&table);
         self.warnings = warnings;
         *self.shared.table.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(table);
@@ -164,7 +210,8 @@ impl Drop for MockHandle {
 /// every hit repeats the same values instead.
 ///
 /// The loopback guard runs before anything else is built. Fails with
-/// [`MockError::NonLoopbackBind`] or [`MockError::Bind`].
+/// [`MockError::NonLoopbackBind`], [`MockError::UnknownScenario`],
+/// [`MockError::InvalidScenario`] or [`MockError::Bind`].
 pub async fn start(
     collection: &Collection,
     ctx: &VarContext,
@@ -173,8 +220,14 @@ pub async fn start(
     if !options.allow_non_loopback && !crate::trust::is_loopback(options.ip) {
         return Err(MockError::NonLoopbackBind);
     }
-    let (table, warnings) = routes::RouteTable::build(collection, ctx);
+    let (table, mut warnings) = routes::RouteTable::build(collection, ctx);
     let routes = summarize(&table);
+    let rng = match options.seed {
+        Some(seed) => StdRng::seed_from_u64(seed),
+        None => StdRng::from_os_rng(),
+    };
+    let mut faults = scenario::Faults::new(read_scenarios(collection, &mut warnings), rng);
+    faults.select(options.scenario.as_deref())?;
 
     let want = SocketAddr::new(options.ip, options.port);
     let listener = tokio::net::TcpListener::bind(want)
@@ -191,6 +244,7 @@ pub async fn start(
         delay: options.delay,
         hook: options.hook,
         dynamic: std::sync::RwLock::new(ctx.dynamic_seed()),
+        faults: std::sync::Mutex::new(faults),
     });
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
     Ok(MockHandle {
@@ -201,6 +255,25 @@ pub async fn start(
         shared,
         task: Some(task),
     })
+}
+
+/// The names of the usable fault scenarios `collection` declares, in file order, as
+/// [`MockHandle::scenarios`] would list them.
+pub fn scenario_names(collection: &Collection) -> Vec<String> {
+    scenario::valid_names(&scenario::read(collection.root_document()).0)
+}
+
+/// The declared fault scenarios; nameless and invalid ones add a warning each.
+fn read_scenarios(collection: &Collection, warnings: &mut Vec<String>) -> Vec<scenario::Declared> {
+    let (declared, problems) = scenario::read(collection.root_document());
+    warnings.extend(problems);
+    warnings.extend(declared.iter().filter_map(|d| match d {
+        scenario::Declared::Invalid { name, reason } => {
+            Some(format!("the mock scenario `{name}` is invalid: {reason}"))
+        }
+        scenario::Declared::Valid(_) => None,
+    }));
+    declared
 }
 
 fn summarize(table: &routes::RouteTable) -> Vec<MockRoute> {
@@ -248,6 +321,22 @@ pub struct MockHit {
     pub example: Option<String>,
     /// Whether the example was chosen as the fallback rather than matched.
     pub fallback: bool,
+    /// The fault scenario the request ran under, or `None` when none applied.
+    pub scenario: Option<String>,
+    /// The fault the scenario injected, if any.
+    pub fault: Option<MockFault>,
+    /// Milliseconds of latency the scenario added to the server's own delay.
+    pub delay_ms: u64,
+}
+
+/// A fault a scenario injected in place of the example.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MockFault {
+    /// An error status, replayed from the route's example with that status when it has one.
+    Error,
+    /// A 429 with `Retry-After`, because the scenario's rate limit was reached.
+    RateLimited,
 }
 
 impl MockHit {
@@ -266,19 +355,42 @@ impl MockHit {
             request: hit.map(|(r, _)| r.to_string()),
             example: hit.map(|(_, e)| e.to_string()),
             fallback,
+            scenario: None,
+            fault: None,
+            delay_ms: 0,
         }
     }
 
-    /// A one-line log entry: `<at> <METHOD> <path> -> <status> <request> / <example>`.
+    /// A one-line log entry: `<at> <METHOD> <path> -> <status> <request> / <example>`, then
+    /// the scenario's part in brackets, e.g. `[flaky: 503 injected, +420ms]`.
     pub fn line(&self) -> String {
         let head = format!("{} {} {} -> ", self.at, self.method, self.path);
-        match (&self.request, &self.example) {
+        let line = match (&self.request, &self.example) {
             (Some(r), Some(e)) => {
                 let tail = if self.fallback { " (fallback)" } else { "" };
                 format!("{head}{} {r} / {e}{tail}", self.status)
             }
+            _ if self.fault.is_some() => format!("{head}{}", self.status),
             _ if self.status == 413 => format!("{head}413 (rejected)"),
+            _ if self.status == 400 => format!("{head}400 (unknown scenario)"),
             _ => format!("{head}{} (no match)", self.status),
+        };
+        let Some(name) = &self.scenario else {
+            return line;
+        };
+        let mut parts = Vec::new();
+        match self.fault {
+            Some(MockFault::Error) => parts.push(format!("{} injected", self.status)),
+            Some(MockFault::RateLimited) => parts.push("429 rate limited".to_string()),
+            None => {}
+        }
+        if self.delay_ms > 0 {
+            parts.push(format!("+{}ms", self.delay_ms));
+        }
+        if parts.is_empty() {
+            format!("{line} [{name}]")
+        } else {
+            format!("{line} [{name}: {}]", parts.join(", "))
         }
     }
 }

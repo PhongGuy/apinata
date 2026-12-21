@@ -184,7 +184,50 @@ fn help_lists_the_options_and_exit_codes() {
         .stdout(contains("--delay "))
         .stdout(contains("--allow-non-loopback"))
         .stdout(contains("--global-env-var "))
+        .stdout(contains("--scenario "))
+        .stdout(contains("--seed "))
         .stdout(contains("Exit codes:"));
+}
+
+const SCENARIO_ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: t\nextensions:\n  apinata:\n    mockScenarios:\n      - name: flaky\n        errors: {status: 503, percent: 100}\n      - name: broken\n        latency: {min: 9, max: 1}\n";
+
+#[test]
+fn an_unknown_or_invalid_scenario_exits_3() {
+    let dir = write_tree(&[
+        ("opencollection.yml", SCENARIO_ROOT),
+        ("u.yml", &request("/users")),
+    ]);
+    for (name, said) in [("nope", "nope"), ("broken", "latency")] {
+        apinata()
+            .arg("mock")
+            .arg(dir.path())
+            .args(["--port", "0", "--scenario", name])
+            .timeout(Duration::from_secs(30))
+            .assert()
+            .code(3)
+            .stderr(contains(said))
+            .stderr(contains("flaky"));
+    }
+}
+
+#[test]
+fn a_scenario_injects_its_fault_and_logs_it() {
+    let dir = write_tree(&[
+        ("opencollection.yml", SCENARIO_ROOT),
+        ("u.yml", &request("/users")),
+    ]);
+    let mut mock = Mock::start(&[
+        dir.path().to_str().unwrap(),
+        "--scenario",
+        "flaky",
+        "--seed",
+        "1",
+    ]);
+    let reply = mock.get("/users");
+    assert!(reply.starts_with("HTTP/1.1 503"), "{reply}");
+    let mut line = String::new();
+    mock.out.read_line(&mut line).unwrap();
+    assert!(line.contains("[flaky: 503 injected]"), "{line}");
 }
 
 /// Once the reader of stdout is gone, the mock must keep serving. The port comes from the

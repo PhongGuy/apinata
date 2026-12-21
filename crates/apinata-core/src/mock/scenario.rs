@@ -1,12 +1,14 @@
 //! Fault scenarios: named profiles under `extensions.apinata.mockScenarios` that make the mock
 //! slow, flaky or rate limited, and the pure decision each request runs through.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use rand::Rng;
 use rand::rngs::StdRng;
 use yaml_serde::Value;
 
+use super::MockError;
 use crate::document::Document;
 
 const PATH: [&str; 3] = ["extensions", "apinata", "mockScenarios"];
@@ -139,6 +141,102 @@ pub(crate) fn decide(
     Plan { fault, delay_ms }
 }
 
+/// The server's scenario state: what the collection declares, the default selection, one
+/// rate-limit window per scenario name and the one RNG every draw comes from.
+pub(crate) struct Faults {
+    declared: Vec<Declared>,
+    selected: Option<String>,
+    windows: HashMap<String, Window>,
+    rng: StdRng,
+}
+
+impl Faults {
+    pub fn new(declared: Vec<Declared>, rng: StdRng) -> Faults {
+        Faults {
+            declared,
+            selected: None,
+            windows: HashMap::new(),
+            rng,
+        }
+    }
+
+    /// The valid scenario named `name`, or why it cannot be used.
+    fn find(&self, name: &str) -> Result<&Scenario, MockError> {
+        match self.declared.iter().find(|d| d.name() == name) {
+            Some(Declared::Valid(s)) => Ok(s),
+            Some(Declared::Invalid { name, reason }) => Err(MockError::InvalidScenario {
+                name: name.clone(),
+                reason: reason.clone(),
+            }),
+            None => Err(MockError::UnknownScenario(name.to_string())),
+        }
+    }
+
+    /// Makes `name` the default for requests that name no scenario; `None` clears it.
+    pub fn select(&mut self, name: Option<&str>) -> Result<(), MockError> {
+        if let Some(name) = name {
+            self.find(name)?;
+        }
+        self.selected = name.map(str::to_string);
+        Ok(())
+    }
+
+    /// The valid scenarios' names, in file order.
+    pub fn names(&self) -> Vec<String> {
+        valid_names(&self.declared)
+    }
+
+    /// Swaps in a reloaded declaration. A scenario whose definition is unchanged keeps its
+    /// counter; a selection that is gone or no longer valid is cleared with a warning.
+    pub fn replace(&mut self, declared: Vec<Declared>) -> Option<String> {
+        let old = std::mem::replace(&mut self.declared, declared);
+        let declared = &self.declared;
+        self.windows.retain(|name, _| {
+            let same = |list: &[Declared]| list.iter().find(|d| d.name() == name).cloned();
+            same(&old).is_some_and(|o| Some(o) == same(declared))
+        });
+        let selected = self.selected.clone()?;
+        match self.find(&selected) {
+            Ok(_) => None,
+            Err(e) => {
+                self.selected = None;
+                Some(format!("{e}, so no mock scenario is selected now"))
+            }
+        }
+    }
+
+    /// The plan for one request to the route `method template`: the scenario named by the
+    /// request, else the selected one. `Ok(None)` when no scenario applies to the route; an
+    /// error when the request names a scenario that cannot be used.
+    pub fn plan(
+        &mut self,
+        named: Option<&str>,
+        route: Option<(&str, &str)>,
+        now: Instant,
+    ) -> Result<Option<(String, Plan)>, MockError> {
+        let Some(name) = named.map(str::to_string).or_else(|| self.selected.clone()) else {
+            return Ok(None);
+        };
+        let scenario = self.find(&name)?.clone();
+        if !route.is_some_and(|(m, t)| scenario.covers(m, t)) {
+            return Ok(None);
+        }
+        let window = self.windows.entry(name.clone()).or_default();
+        Ok(Some((name, decide(&scenario, window, now, &mut self.rng))))
+    }
+}
+
+/// The names of the valid scenarios in `declared`, in order.
+pub(crate) fn valid_names(declared: &[Declared]) -> Vec<String> {
+    declared
+        .iter()
+        .filter_map(|d| match d {
+            Declared::Valid(s) => Some(s.name.clone()),
+            Declared::Invalid { .. } => None,
+        })
+        .collect()
+}
+
 /// Every entry under `extensions.apinata.mockScenarios`, in file order. An entry without a
 /// name is left out with a warning; a later entry reusing a name is invalid.
 pub(crate) fn read(doc: &Document) -> (Vec<Declared>, Vec<String>) {
@@ -222,19 +320,16 @@ fn parse_latency(v: &Value) -> Result<Latency, String> {
 }
 
 fn parse_errors(v: &Value) -> Result<Errors, String> {
-    let status = whole(v, "errors", "status")?;
-    if !(400..=599).contains(&status) {
-        return Err("errors.status must be from 400 to 599".to_string());
-    }
+    let status = u16::try_from(whole(v, "errors", "status")?)
+        .ok()
+        .filter(|s| (400..=599).contains(s))
+        .ok_or("errors.status must be from 400 to 599")?;
     let percent = v
         .get("percent")
         .and_then(Value::as_f64)
         .filter(|p| (0.0..=100.0).contains(p))
         .ok_or("errors.percent must be a number from 0 to 100")?;
-    Ok(Errors {
-        status: status as u16,
-        percent,
-    })
+    Ok(Errors { status, percent })
 }
 
 fn parse_rate_limit(v: &Value) -> Result<RateLimit, String> {

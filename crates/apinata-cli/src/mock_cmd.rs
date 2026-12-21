@@ -65,18 +65,32 @@ pub fn run(args: &MockArgs) -> ExitCode {
     };
     runtime.block_on(async {
         // Hit lines ignore write errors: a closed stdout must not stop a server that is still serving.
-        let options = MockOptions::new()
+        let mut options = MockOptions::new()
             .bind(args.bind)
             .port(args.port)
             .delay_ms(args.delay)
+            .scenario(args.scenario.clone())
             .allow_non_loopback(args.allow_non_loopback)
             .on_hit(|hit| {
                 let _ = writeln!(std::io::stdout().lock(), "{}", hit.line());
             });
+        if let Some(seed) = args.seed {
+            options = options.seed(seed);
+        }
         let handle = match mock::start(&target.collection, &target.ctx, options).await {
             Ok(handle) => handle,
             Err(e @ MockError::NonLoopbackBind) => {
                 eprintln!("error: {e}; pass --allow-non-loopback");
+                return ExitCode::from(EXIT_USAGE);
+            }
+            Err(e @ (MockError::UnknownScenario(_) | MockError::InvalidScenario { .. })) => {
+                let names = mock::scenario_names(&target.collection);
+                let offered = if names.is_empty() {
+                    "the collection declares none".to_string()
+                } else {
+                    format!("usable scenarios: {}", names.join(", "))
+                };
+                eprintln!("error: {e}; {offered}");
                 return ExitCode::from(EXIT_USAGE);
             }
             Err(e) => {
