@@ -3,6 +3,7 @@
 mod pick;
 mod respond;
 mod routes;
+mod scenario;
 mod server;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
