@@ -32,7 +32,7 @@ use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
 use crate::hidden_place::{
-    HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, LabelMask, label_secrets,
+    HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, LabelMask, Shown, label_secrets,
 };
 use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
 use crate::item_path::ItemPath;
@@ -163,7 +163,7 @@ struct Settings {
 }
 
 /// Something in the request that Apinata does not honour.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Warning {
     /// The collection, a folder or the request has scripts, which are not executed.
@@ -207,6 +207,16 @@ pub enum Warning {
     HiddenCharacter(Box<HiddenFinding>),
     /// This many more places hold such a character than the warnings before it list.
     HiddenCharactersOmitted(usize),
+    /// A request a script ran gave `warning` when sent. The request is named by its path in
+    /// the collection, or not at all (`None`) when the path holds a secret.
+    RanRequest {
+        /// The path of the request that gave the warning; boxed to keep every warning small.
+        path: Option<Box<str>>,
+        /// The warning, never itself a `RanRequest`.
+        warning: Box<Warning>,
+    },
+    /// This many more warnings of requests a script ran than the warnings before it list.
+    RanRequestWarningsOmitted(usize),
 }
 
 impl fmt::Display for Warning {
@@ -235,6 +245,22 @@ impl fmt::Display for Warning {
                 return write!(
                     f,
                     "hidden characters in {count} more {places} are not listed"
+                );
+            }
+            Warning::RanRequest { path, warning } => {
+                return match path {
+                    Some(path) => write!(f, "from request \"{}\": {warning}", Shown(path)),
+                    None => write!(f, "from a request a script ran: {warning}"),
+                };
+            }
+            Warning::RanRequestWarningsOmitted(count) => {
+                let (warnings, is) = match count {
+                    1 => ("warning", "is"),
+                    _ => ("warnings", "are"),
+                };
+                return write!(
+                    f,
+                    "{count} more {warnings} of requests a script ran {is} not listed"
                 );
             }
             Warning::ScriptsNotRun => "scripts not executed",

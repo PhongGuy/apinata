@@ -178,3 +178,19 @@ fn two_rows_waiting_out_a_retry_at_once_both_say_so(cx: &mut TestAppContext) {
     wait_real(cx, |cx| m.read_with(cx, |m, _| !m.is_running()));
     assert_eq!(m.read_with(cx, |m, _| m.retrying(0)), None);
 }
+
+// A ran request's warning belongs to that request, so it never heads the caller's row.
+#[test]
+fn a_ran_requests_cookie_or_hook_warning_does_not_head_the_row() {
+    let mut r = RequestResult::from_parts(ip("a.yml"), "A", Outcome::Passed, None, Vec::new());
+    r.warnings = [
+        apinata_core::Warning::ParallelCookiesUnseen,
+        apinata_core::Warning::GrpcMessageHooksNotRun,
+    ]
+    .map(|w| apinata_core::Warning::RanRequest {
+        path: Some("t.yml".into()),
+        warning: Box::new(w),
+    })
+    .to_vec();
+    assert_eq!(row_warning(&r), None);
+}

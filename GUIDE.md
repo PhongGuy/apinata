@@ -2095,8 +2095,16 @@ row of the request whose script made them, after that request's own places:
   "id"`. What that request's own scripts send reads `... of a request the
   scripts of request "users/get.yml" sent`, and a request run from deeper down
   is named alone. A path that holds a secret is left out: `... of a request a
-  script ran`. Only the hidden-character warnings of such a request reach the
-  row; its other send-time warnings are not shown.
+  script ran`. Its other warnings reach the row too, after the row's own, each
+  naming the request that gave it: `from request "users/get.yml": encodeUrl:
+  false is not supported; the URL is normalized`. A request run from deeper down
+  is named alone, and a path that holds a secret reads `from a request a script
+  ran: ...`. A proxy auto-config message that holds a value the row hides reads
+  `[redacted]` in place of the message. These warnings have a limit of their own:
+  each is listed once however often the script ran the request, at most 8 are
+  listed, and one closing line such as `1 more warning of requests a script ran
+  is not listed` counts the rest. Only HTTP requests' scripts can run a
+  request, so gRPC and MCP rows never carry these.
 
 The script is never told: the object it gets back and the error it catches
 carry no warning, and nothing it does removes one. The row still lists at most 8

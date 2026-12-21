@@ -255,7 +255,7 @@ async fn a_nested_send_refused_for_its_host_still_reports() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_nested_warning_of_another_kind_stays_off_the_callers_row() {
+async fn a_nested_warning_of_another_kind_follows_the_hidden_character() {
     let s = accepting().await;
     let nested = request(
         "GET",
@@ -270,17 +270,18 @@ async fn a_nested_warning_of_another_kind_stays_off_the_callers_row() {
         "{:?}",
         result.error.as_ref().map(ToString::to_string)
     );
-    assert_eq!(
-        result.warnings.len(),
-        1,
-        "only the hidden character: {:?}",
-        result.warnings
-    );
+    assert_eq!(result.warnings.len(), 2, "{:?}", result.warnings);
     assert!(matches!(result.warnings[0], Warning::HiddenCharacter(_)));
+    assert_eq!(
+        result.warnings[1],
+        Warning::RanRequest {
+            path: Some("n.yml".into()),
+            warning: Box::new(Warning::EncodeUrlIgnored),
+        }
+    );
 }
 
-// The same nested request sent on its own does warn about its setting, so the test above
-// would notice the day that warning starts to travel.
+// The same nested request sent on its own warns about its setting unwrapped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_request_ran_alone_does_warn_about_its_setting() {
     let s = accepting().await;
