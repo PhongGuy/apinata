@@ -564,7 +564,7 @@ impl ResponseStore {
             Some(hop) => (hop.method.clone(), hop.url.clone()),
             None => (String::new(), response.url().to_owned()),
         };
-        let url = kept_url(&url, &secrets);
+        let url = kept_url(&result.hide_url_parts(&url), &secrets);
         let order = index.sends().map(|s| s.order).max().unwrap_or(0) + 1;
         let sends = &mut index.entries[at].sends;
         sends.push(SendMeta {
@@ -1473,7 +1473,7 @@ impl Entry {
             _ => OutcomeTag::Errored,
         };
         let status_text = forms.scrub(response.status_text());
-        let url = kept_url(response.url(), secrets);
+        let url = kept_url(&result.hide_url_parts(response.url()), secrets);
         // Anything an assertion can read that the kept copy changed makes a re-check refuse.
         let scrubbed = masked
             || !masked_headers.is_empty()

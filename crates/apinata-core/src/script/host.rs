@@ -54,6 +54,8 @@ pub(crate) struct HostState {
     pub(crate) capability_refused: Mutex<Vec<CapabilityRefusal>>,
     /// The HTML a script last handed `bru.visualize`.
     pub(crate) visualization: Mutex<Option<String>>,
+    /// Each failed own send's error as the script read it, with the text shown in its place.
+    send_errors: Mutex<Vec<(String, String)>>,
 }
 
 /// The kind of send a script runs around, with the state its request and response objects use.
@@ -124,6 +126,7 @@ impl HostState {
             parallel_refused: Mutex::new(None),
             capability_refused: Mutex::new(Vec::new()),
             visualization: Mutex::new(None),
+            send_errors: Mutex::new(Vec::new()),
         }
     }
 
@@ -171,6 +174,28 @@ impl HostState {
             .unwrap_or_else(PoisonError::into_inner);
         first.get_or_insert_with(|| message.clone());
         message
+    }
+
+    /// Keeps `shown` to stand for `read`, the error a script's own send handed it, wherever an
+    /// error the script let escape repeats it.
+    pub(crate) fn note_send_error(&self, read: &str, shown: String) {
+        if read != shown {
+            let mut kept = self
+                .send_errors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            kept.push((read.to_owned(), shown));
+        }
+    }
+
+    /// `message`, an error a script let escape, with each own send's error it repeats shown as
+    /// the session log shows it: the script alone is trusted with its URLs.
+    pub(crate) fn escaped(&self, message: String) -> String {
+        let kept = self
+            .send_errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (kept.iter()).fold(message, |text, (read, shown)| text.replace(read, shown))
     }
 
     /// The refusal made since the last take, if any.

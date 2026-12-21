@@ -673,6 +673,7 @@ mod secret_forms;
 mod secret_host_redaction;
 mod secret_in_errors;
 mod secret_lock;
+mod secret_url_parts;
 mod section_counts;
 mod section_snapshots;
 mod segment_keys;

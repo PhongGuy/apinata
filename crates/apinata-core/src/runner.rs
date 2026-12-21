@@ -48,10 +48,13 @@ use crate::script::{
     ScriptPhase, TestOutcome, scripts_off_tests,
 };
 use crate::secret_names::log_values;
-use crate::session_log::{ConsoleLine, HoldGuard, Logged, Redactor, SendHold, SendSource};
+use crate::session_log::{
+    ConsoleLine, HoldGuard, Logged, REDACTED, Redactor, SendHold, SendSource,
+};
 use crate::stream::{HiddenValues, StreamEnd, StreamEvent, StreamLimits, StreamOptions};
 use crate::subscription::is_subscription;
 use crate::tags::{TagFilter, normalize};
+use crate::url_mask::{Parts, UrlMask};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -1218,6 +1221,8 @@ pub struct RequestResult {
     script_sensitive: Vec<String>,
     /// Every value the session log hides for this send, the script reads included.
     log_values: Vec<String>,
+    /// The parts of the send's URLs that hold what is left of a rewritten secret.
+    url_mask: UrlMask,
     /// The host policy's refusals of the scripts' own sends.
     script_refusals: Vec<ExecError>,
     /// The scripts' capability refusals, once each, in the order met.
@@ -1303,7 +1308,8 @@ pub struct McpCallSummary {
 // The sensitive values a script read are secrets, so Debug shows their count only.
 impl fmt::Debug for RequestResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Redactor::fmt_debug(&self.log_values, &Unmasked(self), f)
+        let mask = Redactor::new(&self.log_values).with_urls(&self.url_mask);
+        Redactor::fmt_debug_with(mask, &Unmasked(self), f)
     }
 }
 
@@ -4476,6 +4482,7 @@ async fn exchange(
             extra.extend(lock_sensitive(state));
         }
     }
+    result.url_mask = resolved.url_mask().clone();
     let tag = SendTag {
         source,
         extra,
@@ -4822,6 +4829,7 @@ impl RequestResult {
             console: Vec::new(),
             script_sensitive: Vec::new(),
             log_values: Vec::new(),
+            url_mask: UrlMask::default(),
             script_refusals: Vec::new(),
             capability_refusals: Vec::new(),
             script_cookies: Vec::new(),
@@ -4887,6 +4895,7 @@ impl RequestResult {
             console: Vec::new(),
             script_sensitive: Vec::new(),
             log_values: Vec::new(),
+            url_mask: UrlMask::default(),
             script_refusals: Vec::new(),
             capability_refusals: Vec::new(),
             script_cookies: Vec::new(),
@@ -5000,7 +5009,34 @@ impl RequestResult {
 
     /// A URL as the session log shows it: the whole userinfo dropped, then redacted.
     pub fn redact_url(&self, url: &str) -> String {
-        Redactor::new(&self.log_values).redact_url(url)
+        let r = Redactor::new(&self.log_values).with_urls(&self.url_mask);
+        r.redact_url(url)
+    }
+
+    /// The label of `hop`, one of this send's, as [`Hop::label`] words it, with the parts of its
+    /// URL that [`RequestResult::hide_url_parts`] hides written `[redacted]`, then redacted.
+    pub fn hop_label(&self, hop: &Hop) -> String {
+        let parts = self.url_mask.parts(&hop.url, false);
+        let label = match url::Url::parse(&hop.url) {
+            Ok(u) if u.host_str().is_some() && parts != Parts::default() => {
+                let shown =
+                    |hide: bool, text: String| if hide { REDACTED.to_owned() } else { text };
+                let host = shown(parts.host, u.host_str().unwrap_or_default().to_owned());
+                let port = u
+                    .port()
+                    .map(|p| format!(":{}", shown(parts.port, p.to_string())));
+                let path = shown(parts.rest, u.path().trim_start_matches('/').to_owned());
+                format!("{host}{}/{path}", port.unwrap_or_default())
+            }
+            _ => hop.label(),
+        };
+        self.redact(&label)
+    }
+
+    /// `url`, one of this send's, with each part that may hold what is left of a secret that
+    /// URL parsing or a redirect rewrote written `[redacted]`. No value is masked.
+    pub fn hide_url_parts(&self, url: &str) -> String {
+        self.url_mask.hide(url)
     }
 
     /// The console lines with their text redacted as the session log redacts them.

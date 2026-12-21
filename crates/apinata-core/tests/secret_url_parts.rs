@@ -5,14 +5,14 @@ use crate::common::dead_port;
 use crate::network_support::{pki, tls_server};
 use crate::script_support::{ROOT, on, script, scripted, send_full, write_tree};
 use crate::session_log_support::entries;
-use apinata_core::export::{HarExchange, har};
+use apinata_core::export::{HarExchange, har, sent_exchange};
 use apinata_core::{
     Collection, ContextOptions, ExecOptions, Executor, GlobalProxy, NetworkSettings, PacSource,
     RequestResult, ResultsReport, SessionLog, VarContext, WsOptions, prepare_grpc, prepare_mcp,
     prepare_sio, prepare_ws,
 };
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use wiremock::matchers::{any, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -630,4 +630,80 @@ async fn a_tool_call_to_a_dead_server_names_no_secret_host() {
     let text = format!("{error} {error:?}");
     assert!(text.contains("http://[redacted]"), "{text}");
     assert_absent(&text, &["127.0.0.1"]);
+}
+
+// Every URL a result shows of its send hides the parts a rewritten secret stood in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_result_shows_no_piece_of_a_rewritten_secret() {
+    let server = data_server().await;
+    let url = format!("{}/{{{{tok}}}}/x", server.uri());
+    let (result, _) = sent(&get(&url, ""), "Zq9kWx/../Pp5RrHh").await;
+    let response = result.response.as_ref().expect("answered");
+    let hop = &response.timeline()[0];
+    let label = format!("127.0.0.1:{}/[redacted]", server.address().port());
+    assert_eq!(result.hop_label(hop), label);
+    let exchange = sent_exchange(response, SystemTime::now(), &[]).expect("exports");
+    let text = [
+        result.redact_url(response.url()),
+        result.hide_url_parts(&hop.url),
+        format!("{result:?}"),
+        har(&exchange),
+    ];
+    assert_absent(&text.join("\n").to_ascii_lowercase(), &["pp5r"]);
+    assert!(text[1].ends_with("/[redacted]"), "{}", text[1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_result_shows_no_piece_of_a_rewritten_secret() {
+    let server = redirects(&[("/Pp5RrHh/x", "/Pp5RrHh/y")], "/Pp5RrHh/y").await;
+    let url = format!("{}/{{{{tok}}}}/x", server.uri());
+    let (result, _) = sent(&get(&url, FOLLOW), "Zq9kWx/../Pp5RrHh").await;
+    assert!(result.error.is_some(), "{result:?}");
+    let hops = result.timeline.iter();
+    let mut text: Vec<String> = hops
+        .flat_map(|h| [result.hop_label(h), result.redact_url(&h.url)])
+        .collect();
+    text.push(format!("{result:?}"));
+    assert!(text.len() > 2, "{text:?}");
+    assert_absent(&text.join("\n").to_ascii_lowercase(), &["pp5r"]);
+}
+
+// A script trusted with its own URL may still leave the error uncaught, which the result shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_uncaught_script_send_error_shows_no_piece_of_a_rewritten_secret() {
+    let server = data_server().await;
+    let port = dead_port();
+    let code = format!(
+        "await bru.sendRequest({{ method: 'get', url: 'http://127.0.0.1:{port}/' + bru.getEnvVar('tok') + '/x' }});"
+    );
+    for phase in ["before-request", "after-response"] {
+        let scripts = script(phase, &code);
+        let yaml = scripted("r", &format!("{}/z", server.uri()), &scripts, "");
+        let (result, log) = sent(&yaml, "Zq9kWx/../Pp5RrHh").await;
+        let console = result.redacted_console().into_iter().map(|c| c.text);
+        let text = format!(
+            "{}\n{}",
+            shown(&result, &log),
+            console.collect::<Vec<_>>().join("\n")
+        );
+        assert!(
+            text.contains("could not connect") || text.contains("refused"),
+            "{phase}: {text}"
+        );
+        assert_absent(&text.to_ascii_lowercase(), &["pp5r"]);
+    }
+}
+
+#[test]
+fn masked_code_holds_no_piece_of_a_rewritten_secret() {
+    let secret = "Zq9kWx/../Pp5RrHh";
+    let yaml = get("http://127.0.0.1:9/{{tok}}/x", "");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &yaml)]);
+    let c = apinata_core::Collection::open(dir.path()).expect("opens");
+    let ctx = apinata_core::VarContext::new(&c, options(secret)).expect("context");
+    let request =
+        apinata_core::resolve(crate::common::request(&c, "r.yml"), &ctx).expect("resolves");
+    let target = "curl".parse().expect("a target");
+    let code = apinata_core::generate_masked(&request, target, &[(secret, "<secret>")], "<secret>");
+    assert!(code.contains("http://127.0.0.1:9/<secret>/x"), "{code}");
 }

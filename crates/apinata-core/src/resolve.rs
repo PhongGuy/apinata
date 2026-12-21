@@ -49,7 +49,7 @@ use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
 use crate::session_log::Redactor;
 use crate::sigv4::{SigV4, infer_scope};
-use crate::url_mask::{Sent, UrlMask, can_be_cut, url_rest};
+use crate::url_mask::{Parts, Sent, UrlMask, can_be_cut, url_rest};
 use crate::url_params::table_escape_spots;
 use crate::{HttpVersionPolicy, TlsVerify};
 
@@ -337,12 +337,32 @@ impl ResolvedRequest {
         };
         ResolvedRequest {
             method: map(&self.method),
-            url: map(&self.url),
+            url: self.mapped_url(&map),
             url_text: map(&self.url_text),
             headers: pairs(&self.headers),
             body,
             send_auth,
             ..self.clone()
+        }
+    }
+
+    /// The sent URL with `map` applied. A secret that parsing rewrote no longer stands in it, so
+    /// the URL is parsed again from its text as written, with `map` applied there; failing that,
+    /// the parts that hold what is left of the secret are hidden.
+    fn mapped_url(&self, map: &impl Fn(&str) -> String) -> String {
+        let sent = map(&self.url);
+        if self.url_mask.parts(&self.url, false) == Parts::default() {
+            return sent;
+        }
+        // What auth added to the query follows the parsed URL.
+        let added = self.url.strip_prefix(self.parsed_url.as_str());
+        match (parse_url(&map(&self.url_text)), added) {
+            (Ok(again), Some(added))
+                if again.query().is_some() == self.parsed_url.query().is_some() =>
+            {
+                format!("{again}{}", map(added))
+            }
+            _ => self.url_mask.hide(&sent),
         }
     }
 

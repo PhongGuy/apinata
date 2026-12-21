@@ -6472,7 +6472,7 @@ fn set_cookie_cells(r: &RequestResult) -> Vec<SetCookieCells> {
                 Some(h) => {
                     place[h] += 1;
                     // Labelled first, so the mask is not percent-encoded by the URL parser.
-                    (r.redact(&hops[h].label()), (h, place[h] - 1))
+                    (r.hop_label(&hops[h]), (h, place[h] - 1))
                 }
                 None => {
                     scripted += 1;

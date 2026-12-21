@@ -603,7 +603,17 @@ impl Redactor {
         if values.iter().all(String::is_empty) {
             return shown.fmt(f);
         }
-        let mask = Rc::new(Redactor::new(values));
+        Redactor::fmt_debug_with(Redactor::new(values), shown, f)
+    }
+
+    /// [`Redactor::fmt_debug`] with `mask`, which also hides the URL parts its [`UrlMask`] finds
+    /// in every URL of the text.
+    pub(crate) fn fmt_debug_with(
+        mask: Redactor,
+        shown: &dyn fmt::Debug,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        let mask = Rc::new(mask);
         // Nested URLs are masked through `debug_url` before they are cut; the guard puts the
         // outer mask back, also when a nested Debug panics.
         let _outer = Restore(DEBUG_MASK.replace(Some(Rc::clone(&mask))));
@@ -612,7 +622,7 @@ impl Redactor {
         } else {
             format!("{shown:?}")
         };
-        f.write_str(&mask.redact(&text))
+        f.write_str(&mask.redact_beside(&text, &mask.urls))
     }
 
     /// `url` for a Debug text: its userinfo and query values hidden, and every form of the

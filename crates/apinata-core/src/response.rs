@@ -14,6 +14,7 @@ use crate::script::ScriptPhase;
 use crate::session_log::Redactor;
 use crate::sse::SseEvent;
 use crate::stream::StreamEnd;
+use crate::url_mask::UrlMask;
 
 /// An HTTP response: status, headers, body and timing, built with the `with_*` methods.
 #[derive(Clone, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub struct Response {
     stopped_at_redirect_limit: bool,
     /// A call's trailing metadata, names lowercased; `None` for HTTP, which has none to read.
     trailers: Option<Vec<(String, String)>>,
+    /// The parts of the send's URLs that hold what is left of a rewritten secret.
+    url_mask: UrlMask,
 }
 
 /// Where a [`Response::set_cookies`] or [`crate::RequestResult::set_cookies`] row came from.
@@ -247,6 +250,7 @@ impl Response {
             redirects_followed: 0,
             stopped_at_redirect_limit: false,
             trailers: None,
+            url_mask: UrlMask::default(),
         }
     }
 
@@ -276,6 +280,16 @@ impl Response {
     /// Adds a warning about this send.
     pub(crate) fn with_warning(mut self, warning: Warning) -> Response {
         self.warnings.push(warning);
+        self
+    }
+
+    /// The parts of the send's URLs to hide, found when the request was resolved.
+    pub(crate) fn url_mask(&self) -> &UrlMask {
+        &self.url_mask
+    }
+
+    pub(crate) fn with_url_mask(mut self, mask: UrlMask) -> Response {
+        self.url_mask = mask;
         self
     }
 

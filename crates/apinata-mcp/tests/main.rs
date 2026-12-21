@@ -111,6 +111,7 @@ mod scrub_userinfo;
 mod search;
 mod secret_in_errors;
 mod secret_renames;
+mod secret_url_parts;
 mod send_graphql;
 mod send_request;
 mod send_set_cookies;

@@ -463,7 +463,7 @@ pub(crate) fn send_result(
         status: response.status(),
         status_text: response.status_text().to_owned(),
         duration_ms: u64::try_from(response.response_time().as_millis()).unwrap_or(u64::MAX),
-        url: shown_url(response.url(), redactor),
+        url: shown_url(&r.hide_url_parts(response.url()), redactor),
         request_headers: headers(sent),
         response_headers: headers(redact::response_headers(response.headers())),
         body: body(response, max_body, filter, redactor),
@@ -479,7 +479,7 @@ pub(crate) fn send_result(
             .iter()
             .map(|hop| HopDoc {
                 method: hop.method.clone(),
-                url: shown_url(&hop.url, redactor),
+                url: shown_url(&r.hide_url_parts(&hop.url), redactor),
                 status: hop.status,
                 version: hop.version().map(|v| v.to_string()),
                 remote_addr: hop.remote_addr().map(|a| a.to_string()),

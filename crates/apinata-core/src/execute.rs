@@ -2358,7 +2358,8 @@ impl Executor {
                 };
                 let mut response = Response::new(status.as_u16())
                     .with_status_text(status.canonical_reason().unwrap_or(""))
-                    .with_url(url.as_str());
+                    .with_url(url.as_str())
+                    .with_url_mask(req.url_mask().clone());
                 for (name, value) in &hop_headers {
                     response = response.with_header(name, lossy_value(value));
                 }

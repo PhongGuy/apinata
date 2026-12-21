@@ -578,15 +578,21 @@ impl Record {
             }
             self.parallel_refused.get_or_insert((phase, message));
         }
+        let failure = run.failure.map(|failure| match failure {
+            Failure::Thrown { message } => Failure::Thrown {
+                message: state.escaped(message),
+            },
+            other => other,
+        });
         // A thrown error or a hit limit also reaches the console as an error of its phase.
-        if let Some(Failure::Thrown { message } | Failure::Limit { message }) = &run.failure {
+        if let Some(Failure::Thrown { message } | Failure::Limit { message }) = &failure {
             self.console.push(ConsoleEntry {
                 phase,
                 level: ConsoleLevel::Error,
                 text: message.clone(),
             });
         }
-        match run.failure {
+        match failure {
             None => PhaseEnd::Ran,
             Some(Failure::Cancelled) => PhaseEnd::Cancelled,
             Some(

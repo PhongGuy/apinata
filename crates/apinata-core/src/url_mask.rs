@@ -225,6 +225,16 @@ impl UrlMask {
         }
     }
 
+    /// `url`, one of the send's, with the parts [`UrlMask::parts`] finds written `[redacted]`.
+    pub(crate) fn hide(&self, url: &str) -> String {
+        let spans = self.parts(url, false).spans(url, server_start(url));
+        let mut out = url.to_owned();
+        for span in spans.into_iter().rev() {
+            out.replace_range(span, REDACTED);
+        }
+        out
+    }
+
     /// `text`, which tells of a connection to `url`, without a host that a secret supplied.
     pub(crate) fn without_host(&self, url: &str, text: String) -> String {
         let Some(hop) = self.0.as_ref().and_then(|_| Url::parse(url).ok()) else {
