@@ -2073,7 +2073,7 @@ The same send checks four more kinds of place:
 An MCP tool call checks its arguments in the same way as a body, for the nine
 direction-changing characters only, after variables are filled in: `hidden
 character U+202E in the tool arguments, from variable "note"`. The warning is on
-the call's row in `apinata run` and `apinata mcp call` output and reports, and in
+the call's row in `apinata run` and `apinata mcp-call` output and reports, and in
 the MCP server's results.
 
 The requests a script makes are checked too, and what is found is listed on the
