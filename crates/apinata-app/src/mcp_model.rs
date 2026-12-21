@@ -197,6 +197,8 @@ pub struct McpModel {
     last_call: Option<McpCallOutcome>,
     /// The last call's checks, replaced and cleared together with `last_call`.
     last_checks: Option<McpChecks>,
+    /// The last prompt get's argument warnings as displayed, replaced and cleared with `last_call`.
+    last_prompt_warnings: Vec<String>,
     /// The window holding the open consent question, closed when the attempt is dropped.
     asking: Option<(AnyWindowHandle, Question)>,
     notice: Option<String>,
@@ -235,6 +237,7 @@ impl McpModel {
             settling: None,
             last_call: None,
             last_checks: None,
+            last_prompt_warnings: Vec::new(),
             asking: None,
             notice: None,
             warnings: Vec::new(),
@@ -392,6 +395,11 @@ impl McpModel {
     /// The checks the last call ran, when it was a tool call that reached them.
     pub fn last_checks(&self) -> Option<&McpChecks> {
         self.last_checks.as_ref()
+    }
+
+    /// The hidden characters the last prompt get's arguments carried, as displayed.
+    pub fn last_prompt_warnings(&self) -> &[String] {
+        &self.last_prompt_warnings
     }
 
     /// Calls the selected tool with its draft; false, doing nothing, unless Open with a
@@ -569,10 +577,15 @@ impl McpModel {
             hidden: self.hidden.clone(),
         };
         let task = cx.spawn(async move |this, cx| {
-            let Some(outcome) = run_prompt(&this, job, cx).await else {
+            let Some((outcome, warnings)) = run_prompt(&this, job, cx).await else {
                 return;
             };
-            let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, None, cx));
+            let _ = this.update(cx, |m, cx| {
+                m.finish_call(attempt, outcome, None, cx);
+                if attempt == m.attempt {
+                    m.last_prompt_warnings = warnings;
+                }
+            });
         });
         self.calling = Some((busy, task));
         cx.notify();
@@ -589,6 +602,7 @@ impl McpModel {
         drop(task);
         self.last_call = Some(McpCallOutcome::Cancelled { subject });
         self.last_checks = None;
+        self.last_prompt_warnings.clear();
         self.settle(cx);
         cx.notify();
         true
@@ -638,6 +652,7 @@ impl McpModel {
         self.settle(cx);
         self.last_call = Some(outcome);
         self.last_checks = checks;
+        self.last_prompt_warnings.clear();
         // An after-call script may have changed cookies through `bru.sendRequest`.
         executor::jar_changed(cx);
         cx.notify();
@@ -665,6 +680,7 @@ impl McpModel {
         self.warnings.clear();
         self.last_call = None;
         self.last_checks = None;
+        self.last_prompt_warnings.clear();
         self.log.restart();
         self.phase = McpPhase::Connecting;
         self.root = Some(root.to_path_buf());
@@ -1299,12 +1315,13 @@ struct PromptJob {
 }
 
 /// Resolves the argument drafts against the item's current variables, then gets the prompt on
-/// the tokio runtime, masking as `run_call` does. `None` when the model went away meanwhile.
+/// the tokio runtime, masking as `run_call` does, with the arguments' warnings as displayed.
+/// `None` when the model went away meanwhile.
 async fn run_prompt(
     this: &WeakEntity<McpModel>,
     job: PromptJob,
     cx: &mut AsyncApp,
-) -> Option<McpCallOutcome> {
+) -> Option<(McpCallOutcome, Vec<String>)> {
     let PromptJob {
         root,
         item,
@@ -1319,24 +1336,30 @@ async fn run_prompt(
     };
     let (file, context) = match resolve(this, &root, item, cx).await? {
         Ok(resolved) => resolved,
-        Err(message) => return Some(failed(message, &derived_secrets(&hidden))),
+        Err(message) => return Some((failed(message, &derived_secrets(&hidden)), Vec::new())),
     };
     let call = match apinata_core::mcp_prompt(&file, &context, &name, &args) {
         Ok(call) => call,
-        Err(e) => return Some(failed(e.to_string(), &derived_secrets(&hidden))),
+        Err(e) => return Some((failed(e.to_string(), &derived_secrets(&hidden)), Vec::new())),
     };
+    let warnings = crate::response_pane::warning_texts(call.warnings());
     hidden.extend(call.hidden().iter().cloned());
     let secrets = derived_secrets(&hidden);
     let work =
         cx.update(|cx| tokio_bridge::spawn(cx, async move { session.get_prompt(&call).await }));
+    // Only an answered get shows warnings, so a failed one keeps none.
     Some(match work.await {
-        Ok(Ok(result)) => McpCallOutcome::Done {
-            subject: subject.clone(),
-            is_error: false,
-            blocks: prompt_blocks(&result, &secrets),
-        },
-        Ok(Err(e)) => failed(e.to_string(), &secrets),
-        Err(e) => failed(e.to_string(), &secrets),
+        Ok(Ok(result)) => {
+            let blocks = prompt_blocks(&result, &secrets);
+            let done = McpCallOutcome::Done {
+                subject: subject.clone(),
+                is_error: false,
+                blocks,
+            };
+            (done, warnings)
+        }
+        Ok(Err(e)) => (failed(e.to_string(), &secrets), Vec::new()),
+        Err(e) => (failed(e.to_string(), &secrets), Vec::new()),
     })
 }
 
