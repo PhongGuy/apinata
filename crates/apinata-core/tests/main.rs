@@ -476,6 +476,7 @@ mod prompt_resolve;
 mod prompt_runner;
 mod protobuf_config;
 mod query_mismatch;
+mod ran_request_warnings;
 mod redaction_baseline;
 mod reload_drafts;
 mod reload_drafts_config;

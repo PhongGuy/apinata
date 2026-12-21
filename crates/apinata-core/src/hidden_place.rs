@@ -10,8 +10,10 @@ use std::sync::OnceLock;
 use crate::hidden_char::{display_safe, is_direction_control, standalone_hidden};
 use crate::interpolate::{Vars, literal_text, lookup, placeholders};
 use crate::js;
+use crate::network::PacWarning;
 use crate::resolve::Warning;
 use crate::secret_names::wide_searched;
+use crate::secret_scrub::SCRUBBED;
 use crate::session_log::Redactor;
 
 /// Where in a resolved request a hidden character sits. A header or a form field is named as
@@ -173,7 +175,7 @@ fn clip(label: &mut String, chars: usize) {
 /// A name as a warning quotes it, on one line: hidden characters made visible, a control
 /// drawn as U+FFFD and a quote or backslash escaped. A long name is cut between characters,
 /// never inside an escape, and ends in an ellipsis.
-struct Shown<'a>(&'a str);
+pub(crate) struct Shown<'a>(pub(crate) &'a str);
 
 impl fmt::Display for Shown<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -306,6 +308,9 @@ pub(crate) enum HiddenClass {
 
 /// The most places one send lists; the rest are counted in one closing warning.
 pub(crate) const MAX_HIDDEN_PLACES: usize = 8;
+
+/// The most warnings of ran requests one row lists, apart from its hidden-character places.
+pub(crate) const MAX_RAN_WARNINGS: usize = 8;
 
 /// Collects the hidden-character findings of one send. A place is only built once its text
 /// holds such a character, so a clean send allocates nothing here.
@@ -451,13 +456,16 @@ impl Kept {
 }
 
 /// What the scripts of one row found in the requests they sent and ran: the first
-/// [`MAX_HIDDEN_PLACES`] findings, a count of the others, and a bounded set of hashes that
-/// keeps a repeat from counting. Its size does not grow with what a script does.
+/// [`MAX_HIDDEN_PLACES`] findings and [`MAX_RAN_WARNINGS`] other warnings of ran requests,
+/// a count of the others of each, and a bounded set of hashes that keeps a repeat from
+/// counting. Its size does not grow with what a script does.
 #[derive(Default)]
 pub(crate) struct HiddenSink {
     listed: Vec<Kept>,
     seen: HashSet<u64>,
     omitted: usize,
+    ran: Vec<Warning>,
+    ran_omitted: usize,
 }
 
 impl HiddenSink {
@@ -481,16 +489,33 @@ impl HiddenSink {
         }
     }
 
+    /// Takes the warning `key` stands for as `count` warnings, unless it is known already,
+    /// listing it while the ran warnings have room. One warning can arrive under two keys
+    /// (wrapped here and lifted from deeper), so it is built even when the list is full.
+    fn note_ran(&mut self, key: u64, count: usize, build: impl FnOnce() -> Option<Warning>) {
+        if self.seen.contains(&key) {
+            return;
+        }
+        if self.seen.len() < MAX_SINK_KEYS {
+            self.seen.insert(key);
+        }
+        match build() {
+            Some(warning) if self.ran.contains(&warning) => {}
+            Some(warning) if self.ran.len() < MAX_RAN_WARNINGS => self.ran.push(warning),
+            _ => self.ran_omitted = self.ran_omitted.saturating_add(count),
+        }
+    }
+
     /// Takes a hit in a request a script sent.
     pub(crate) fn note_sent(&mut self, hit: SentHit<'_>, mask: &LabelMask) {
         let key = hash_of(&("sent", hit.part, hit.code_point, hit.more));
         self.note(key, 1, || Some(hit.kept(mask)));
     }
 
-    /// Takes the hidden-character warnings of the row of the request at `path`, which a
-    /// script ran. A finding from a request run deeper keeps that request's name. What the
-    /// row counted without listing is counted once for each row of `path` that listed other
-    /// places or gave another count.
+    /// Takes the warnings of the row of the request at `path`, which a script ran. A warning
+    /// from a request run deeper keeps that request's name. What the row counted without
+    /// listing is counted once for each row of `path` that listed other warnings or gave
+    /// another count.
     pub(crate) fn absorb(&mut self, path: &str, warnings: &[Warning]) {
         // What the row lists tells one run from another, so only a repeated row is one set.
         let listed: Vec<&HiddenFinding> = (warnings.iter())
@@ -498,6 +523,10 @@ impl HiddenSink {
                 Warning::HiddenCharacter(finding) => Some(finding.as_ref()),
                 _ => None,
             })
+            .collect();
+        let ran: Vec<&Warning> = (warnings.iter())
+            .filter(|warning| !is_hidden(warning))
+            .filter(|warning| !matches!(warning, Warning::RanRequestWarningsOmitted(_)))
             .collect();
         for warning in warnings {
             match warning {
@@ -527,7 +556,24 @@ impl HiddenSink {
                         None
                     });
                 }
-                _ => {}
+                Warning::RanRequestWarningsOmitted(count) => {
+                    let key = hash_of(&("ran-unlisted", path, &ran, count));
+                    self.note_ran(key, *count, || None);
+                }
+                // Lifted from deeper, it already names the request that gave it.
+                Warning::RanRequest { .. } => {
+                    let key = hash_of(&("ran-warn", warning));
+                    self.note_ran(key, 1, || Some(ran_clipped(warning.clone())));
+                }
+                _ => {
+                    let key = hash_of(&("ran-warn", path, warning));
+                    self.note_ran(key, 1, || {
+                        Some(ran_clipped(Warning::RanRequest {
+                            path: Some(path.into()),
+                            warning: Box::new(warning.clone()),
+                        }))
+                    });
+                }
             }
         }
     }
@@ -548,9 +594,20 @@ impl HiddenSink {
                 false => self.omitted = self.omitted.saturating_add(1),
             }
         }
+        for warning in &earlier.ran {
+            let warning = ran_masked(warning, mask);
+            if self.ran.contains(&warning) {
+                continue;
+            }
+            match self.ran.len() < MAX_RAN_WARNINGS {
+                true => self.ran.push(warning),
+                false => self.ran_omitted = self.ran_omitted.saturating_add(1),
+            }
+        }
         let room = MAX_SINK_KEYS.saturating_sub(self.seen.len());
         self.seen.extend(earlier.seen.iter().take(room));
         self.omitted = self.omitted.saturating_add(earlier.omitted);
+        self.ran_omitted = self.ran_omitted.saturating_add(earlier.ran_omitted);
     }
 
     /// Adds what the sink holds to `warnings`, the row's own: each finding masked by `mask`,
@@ -576,18 +633,99 @@ impl HiddenSink {
             }
             seen.insert(finding);
         }
+        if omitted > 0 {
+            let counted = warnings.iter_mut().find_map(|warning| match warning {
+                Warning::HiddenCharactersOmitted(count) => Some(count),
+                _ => None,
+            });
+            match counted {
+                Some(count) => *count = count.saturating_add(omitted),
+                None => warnings.push(Warning::HiddenCharactersOmitted(omitted)),
+            }
+        }
+        self.report_ran(warnings, mask);
+    }
+
+    /// As [`Self::report`], for the other warnings of ran requests and their own count.
+    fn report_ran(&self, warnings: &mut Vec<Warning>, mask: &LabelMask) {
+        let mut listed = (warnings.iter())
+            .filter(|warning| matches!(warning, Warning::RanRequest { .. }))
+            .count();
+        let mut omitted = self.ran_omitted;
+        for warning in &self.ran {
+            let warning = ran_masked(warning, mask);
+            if warnings.contains(&warning) {
+                continue;
+            }
+            if listed < MAX_RAN_WARNINGS {
+                warnings.push(warning);
+                listed += 1;
+            } else {
+                omitted = omitted.saturating_add(1);
+            }
+        }
         if omitted == 0 {
             return;
         }
         let counted = warnings.iter_mut().find_map(|warning| match warning {
-            Warning::HiddenCharactersOmitted(count) => Some(count),
+            Warning::RanRequestWarningsOmitted(count) => Some(count),
             _ => None,
         });
         match counted {
             Some(count) => *count = count.saturating_add(omitted),
-            None => warnings.push(Warning::HiddenCharactersOmitted(omitted)),
+            None => warnings.push(Warning::RanRequestWarningsOmitted(omitted)),
         }
     }
+}
+
+fn is_hidden(warning: &Warning) -> bool {
+    matches!(
+        warning,
+        Warning::HiddenCharacter(_) | Warning::HiddenCharactersOmitted(_)
+    )
+}
+
+/// `warning`, a [`Warning::RanRequest`], with its path cut to what a warning shows and one
+/// character more, which still tells that it was cut.
+fn ran_clipped(mut warning: Warning) -> Warning {
+    if let Warning::RanRequest {
+        path: Some(path), ..
+    } = &mut warning
+    {
+        let mut cut = path.to_string();
+        clip(&mut cut, MAX_LABEL_CHARS);
+        *path = cut.into();
+    }
+    warning
+}
+
+/// `warning`, a [`Warning::RanRequest`], with its path dropped where `mask` finds a secret in
+/// it, and a proxy auto-config text, the only free text a warning carries, redacted whole.
+fn ran_masked(warning: &Warning, mask: &LabelMask) -> Warning {
+    let mut warning = warning.clone();
+    let Warning::RanRequest {
+        path,
+        warning: inner,
+    } = &mut warning
+    else {
+        return warning;
+    };
+    if path
+        .as_deref()
+        .is_some_and(|p| mask.leaks(p, MAX_LABEL_CHARS))
+    {
+        *path = None;
+    }
+    if let Warning::ProxyAutoConfig(
+        PacWarning::Fetch { message: text }
+        | PacWarning::Script { message: text }
+        | PacWarning::Answer { answer: text },
+    ) = inner.as_mut()
+        && mask.leaks(text, usize::MAX)
+    {
+        *text = SCRUBBED.to_owned();
+    }
+    warning
 }
 
 /// A 64-bit hash of `value`, the same for equal values throughout the process. The key is
@@ -695,8 +833,8 @@ fn variable_behind(c: char, written: &str, vars: &Vars) -> Option<String> {
 mod tests {
     use super::{
         HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, HiddenSink, LabelMask,
-        MAX_HIDDEN_PLACES, MAX_KEPT_CHARS, MAX_LABEL_CHARS, MAX_SINK_KEYS, SentHit, SentPart,
-        label_secrets, source_variable,
+        MAX_HIDDEN_PLACES, MAX_KEPT_CHARS, MAX_LABEL_CHARS, MAX_RAN_WARNINGS, MAX_SINK_KEYS,
+        SentHit, SentPart, label_secrets, source_variable,
     };
     use crate::interpolate::Vars;
     use crate::resolve::Warning;
@@ -1388,6 +1526,7 @@ mod tests {
                 "hidden character U+200B in the URL of request \"a.yml\" that a script ran, from variable \"id\"",
                 "hidden character U+200B in the body of request \"deep/b.yml\" that a script ran, from variable \"id\"",
                 "hidden characters in 4 more places are not listed",
+                "from request \"a.yml\": encodeUrl: false is not supported; the URL is normalized",
             ]
         );
         // The same count from another request is four more places.
@@ -1496,6 +1635,194 @@ mod tests {
         assert_eq!(
             reported(&later, &[])[8],
             Warning::HiddenCharactersOmitted(2)
+        );
+    }
+
+    fn ran_warning(path: Option<&str>, warning: Warning) -> Warning {
+        Warning::RanRequest {
+            path: path.map(Into::into),
+            warning: Box::new(warning),
+        }
+    }
+
+    #[test]
+    fn a_warning_repeated_across_a_loop_is_reported_once_and_attributed() {
+        let mut sink = HiddenSink::default();
+        for _ in 0..200 {
+            sink.absorb("a.yml", &[Warning::EncodeUrlIgnored]);
+        }
+        let warnings = reported(&sink, &[]);
+        assert_eq!(
+            warnings,
+            [ran_warning(Some("a.yml"), Warning::EncodeUrlIgnored)]
+        );
+        assert_eq!(
+            warnings[0].to_string(),
+            "from request \"a.yml\": encodeUrl: false is not supported; the URL is normalized"
+        );
+    }
+
+    #[test]
+    fn nine_kinds_list_eight_and_count_the_ninth() {
+        let kinds = [
+            Warning::ScriptsNotRun,
+            Warning::ActionsNotRun,
+            Warning::EncodeUrlIgnored,
+            Warning::UrlCredentialsDropped,
+            Warning::OAuth2TokenExpired,
+            Warning::AwsV4Unsigned,
+            Warning::AwsProfileUnavailable,
+            Warning::NtlmProxyUnauthorized,
+            Warning::McpPreRequestNotRun,
+        ];
+        let mut sink = HiddenSink::default();
+        sink.absorb("a.yml", &kinds);
+        let warnings = reported(&sink, &[]);
+        assert_eq!(warnings.len(), MAX_RAN_WARNINGS + 1, "{warnings:?}");
+        assert_eq!(warnings[8], Warning::RanRequestWarningsOmitted(1));
+        assert_eq!(
+            warnings[8].to_string(),
+            "1 more warning of requests a script ran is not listed"
+        );
+    }
+
+    // The ran warnings have their own budget, so hidden findings never crowd them out.
+    #[test]
+    fn hidden_findings_and_ran_warnings_are_capped_apart() {
+        let mut sink = HiddenSink::default();
+        for i in 0..10 {
+            sink.note_sent(sent_header(&format!("X-{i}")), &LabelMask::new(&[]));
+        }
+        sink.absorb("a.yml", &[Warning::EncodeUrlIgnored]);
+        let warnings = reported(&sink, &[]);
+        assert!(warnings.contains(&ran_warning(Some("a.yml"), Warning::EncodeUrlIgnored)));
+        assert!(warnings.contains(&Warning::HiddenCharactersOmitted(2)));
+    }
+
+    #[test]
+    fn a_warning_lifted_from_deeper_keeps_its_request_and_one_wrapper() {
+        let deeper = ran_warning(Some("inner.yml"), Warning::OAuth2TokenExpired);
+        let mut sink = HiddenSink::default();
+        sink.absorb("outer.yml", std::slice::from_ref(&deeper));
+        sink.absorb("other.yml", std::slice::from_ref(&deeper));
+        assert_eq!(reported(&sink, &[]), [deeper]);
+    }
+
+    // One count per run that counted, not one per repeat of the same run.
+    #[test]
+    fn a_deeper_count_is_counted_once_per_distinct_run() {
+        let row = |kind: Warning| {
+            [
+                ran_warning(Some("in.yml"), kind),
+                Warning::RanRequestWarningsOmitted(3),
+            ]
+        };
+        let mut sink = HiddenSink::default();
+        for _ in 0..5 {
+            sink.absorb("a.yml", &row(Warning::EncodeUrlIgnored));
+        }
+        sink.absorb("a.yml", &row(Warning::ActionsNotRun));
+        assert_eq!(
+            reported(&sink, &[]).last(),
+            Some(&Warning::RanRequestWarningsOmitted(6))
+        );
+    }
+
+    #[test]
+    fn adopting_carries_the_ran_warnings_and_their_count() {
+        let mut earlier = HiddenSink::default();
+        earlier.absorb(
+            "a.yml",
+            &[
+                Warning::EncodeUrlIgnored,
+                Warning::RanRequestWarningsOmitted(2),
+            ],
+        );
+        let mut later = HiddenSink::default();
+        later.absorb("a.yml", &[Warning::EncodeUrlIgnored]);
+        later.adopt(&earlier, &LabelMask::new(&[]));
+        assert_eq!(
+            reported(&later, &[]),
+            [
+                ran_warning(Some("a.yml"), Warning::EncodeUrlIgnored),
+                Warning::RanRequestWarningsOmitted(2),
+            ]
+        );
+    }
+
+    // The row's own list comes first; what it holds already is not listed twice, and its
+    // closing count takes the sink's.
+    #[test]
+    fn reporting_skips_what_the_row_holds_and_fixes_its_count() {
+        let mut sink = HiddenSink::default();
+        sink.absorb(
+            "a.yml",
+            &[
+                Warning::EncodeUrlIgnored,
+                Warning::RanRequestWarningsOmitted(1),
+            ],
+        );
+        let mut warnings = vec![
+            ran_warning(Some("a.yml"), Warning::EncodeUrlIgnored),
+            Warning::RanRequestWarningsOmitted(4),
+        ];
+        sink.report(&mut warnings, &LabelMask::new(&[]));
+        assert_eq!(
+            warnings,
+            [
+                ran_warning(Some("a.yml"), Warning::EncodeUrlIgnored),
+                Warning::RanRequestWarningsOmitted(5),
+            ]
+        );
+    }
+
+    // A full list still knows a warning it lists, whichever key it arrives under.
+    #[test]
+    fn a_full_list_does_not_count_a_warning_it_lists() {
+        let kinds = [
+            Warning::ScriptsNotRun,
+            Warning::ActionsNotRun,
+            Warning::EncodeUrlIgnored,
+            Warning::UrlCredentialsDropped,
+            Warning::OAuth2TokenExpired,
+            Warning::AwsV4Unsigned,
+            Warning::AwsProfileUnavailable,
+            Warning::NtlmProxyUnauthorized,
+        ];
+        let mut sink = HiddenSink::default();
+        sink.absorb("a.yml", &kinds);
+        sink.absorb(
+            "b.yml",
+            &[ran_warning(Some("a.yml"), Warning::ScriptsNotRun)],
+        );
+        assert_eq!(reported(&sink, &[]).len(), MAX_RAN_WARNINGS);
+    }
+
+    #[test]
+    fn a_proxy_message_holding_a_secret_is_redacted() {
+        use crate::network::PacWarning;
+        let secrets = ["TOPSECRET".to_owned()];
+        let mut sink = HiddenSink::default();
+        sink.absorb(
+            "a/TOPSECRET.yml",
+            &[
+                Warning::ProxyAutoConfig(PacWarning::Script {
+                    message: "bad TOPSECRET".to_owned(),
+                }),
+                Warning::ProxyAutoConfig(PacWarning::Answer {
+                    answer: "PROXY ok".to_owned(),
+                }),
+            ],
+        );
+        let lines = shown(&reported(&sink, &secrets));
+        assert_eq!(
+            lines,
+            [
+                "from a request a script ran: proxy auto-config script failed: [redacted]; \
+                 connected directly",
+                "from a request a script ran: proxy auto-config answered \"PROXY ok\", which \
+                 is not a usable proxy; connected directly",
+            ]
         );
     }
 }

@@ -32,7 +32,7 @@ use fetch::{FetchFailure, fetch};
 pub(crate) const EVAL_WAIT: Duration = Duration::from_millis(2_250);
 
 /// Why a hop went direct instead of where PAC would have sent it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PacWarning {
     /// The PAC file could not be fetched; the message names the redacted source.

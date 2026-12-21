@@ -6,7 +6,7 @@ use crate::common::mcp::{http_block, mcp_yaml, run_items};
 use crate::common::mcp_server::{McpScript, mcp_server};
 use crate::grpc_run::{item, tree};
 use crate::hidden_script_sends::{PIN, accepting};
-use crate::script_support::{on, script};
+use crate::script_support::{console, on, script};
 
 use apinata_core::{
     CancelHandle, ContextOptions, ExecOptions, McpPlan, PlanOptions, RequestResult, RunReport,
@@ -108,6 +108,32 @@ async fn a_grpc_hooks_send_is_reported_on_its_row() {
     assert_eq!(lines(&report), [vec![MASKED.to_owned()]]);
     let debug = format!("{:?}", report.results);
     assert!(!debug.contains(PIN), "{debug}");
+}
+
+// gRPC and MCP scripts get a `bru.runRequest` that refuses, so only an HTTP row lifts a ran
+// request's warnings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_and_mcp_scripts_cannot_run_a_request() {
+    let probe = "try { await bru.runRequest('m'); } catch (e) { console.log(e.message); }";
+    let ran = |w: &apinata_core::Warning| matches!(w, apinata_core::Warning::RanRequest { .. });
+    let report = mcp_run(&scripts(&[("mcp:before-connect", probe), ("tests", probe)])).await;
+    let shown: Vec<String> = report.results.iter().flat_map(|r| console(r)).collect();
+    let refused = "log:bru.runRequest is not supported in MCP scripts";
+    assert_eq!(shown, [refused; 3]);
+    assert!(!report.results.iter().any(|r| r.warnings.iter().any(ran)));
+
+    let grpc = grpc_server().await;
+    let hooks = scripts(&[("grpc:before-call-start", probe), ("tests", probe)]);
+    let msg = "{\"text\":\"hi\"}";
+    let dir = tree(&[(
+        "g.yml",
+        item("g", 1, &grpc.url(false), "/echo.Echo/Unary", &[msg], &hooks),
+    )]);
+    let report = run_grpc_with(dir.path(), ContextOptions::new(), ExecOptions::new()).await;
+    let shown: Vec<String> = report.results.iter().flat_map(|r| console(r)).collect();
+    let refused = "log:bru.runRequest is not supported in gRPC scripts";
+    assert_eq!(shown, [refused; 2]);
+    assert!(!report.results.iter().any(|r| r.warnings.iter().any(ran)));
 }
 
 /// Runs the gRPC items of `dir` with scripts on, under `ctx`.
