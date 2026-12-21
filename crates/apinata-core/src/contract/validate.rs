@@ -483,6 +483,12 @@ impl<'a> Eval<'a> {
             }
             let next = at.member(&["additionalProperties"], name);
             let result = if *value == Value::Bool(false) {
+                // Each rejected member costs a visit, so a huge body stops at the budget.
+                self.visits += 1;
+                if self.visits > self.bounds.visits {
+                    results.push(Tri::unknown(BUDGET, &next.schema_path));
+                    break;
+                }
                 let path = next.schema_path.clone();
                 sink.push(next.failure(path, "property is not allowed here"));
                 Tri::Fail
@@ -802,6 +808,9 @@ fn multiple_of(value: &Value, body: &Value, at: &Place, sink: &mut Vec<SchemaFai
         _ => match (n.as_f64(), step.as_f64()) {
             (Some(x), Some(m)) => {
                 let q = x / m;
+                if !q.is_finite() {
+                    return Tri::unknown(UNSUPPORTED, &at.keyword("multipleOf"));
+                }
                 (q - q.round()).abs() < 1e-9
             }
             _ => return Tri::unknown(UNSUPPORTED, &at.keyword("multipleOf")),
@@ -1768,5 +1777,28 @@ mod tests {
                 assert!(!reason.contains(needle), "{reason}");
             }
         }
+    }
+
+    #[test]
+    fn rejected_extra_members_are_charged_against_the_budget() {
+        let schemas = json!({"S": {"additionalProperties": false}});
+        let extra: Map<String, Value> = (0..1000).map(|i| (format!("k{i}"), json!(i))).collect();
+        let tight = EvalBounds {
+            visits: 10,
+            depth: 400,
+        };
+        let r = run_with(Version::V31, schemas, "S", Value::Object(extra), tight);
+        assert!(r.failures.len() < 10, "{} failures", r.failures.len());
+        assert!(r.visits <= 11, "{} visits", r.visits);
+        assert_eq!(r.verdict(), ContractVerdict::Fail);
+    }
+
+    #[test]
+    fn a_step_too_small_to_divide_by_is_skipped() {
+        let v = verdict(json!({"multipleOf": 5e-324}), json!(1.5));
+        assert_eq!(
+            skipped_reason(&v),
+            Some("a keyword this check does not support")
+        );
     }
 }
