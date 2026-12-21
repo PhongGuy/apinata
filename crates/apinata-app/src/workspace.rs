@@ -157,7 +157,7 @@ pub enum WorkspaceEvent {
         /// Why, for display.
         message: String,
     },
-    /// A reload of the running mock of the collection at `root` dropped the selected fault
+    /// A reload or start of the mock of the collection at `root` dropped the chosen fault
     /// scenario, so the server now runs without one.
     MockScenarioCleared {
         /// The collection's root.
@@ -5113,8 +5113,10 @@ impl Workspace {
             Ok(mock_server::Started { handle, dropped }) => {
                 let port = handle.addr().port();
                 if self.mocks.finish(root, id, handle) {
+                    // A choice made while it was starting is applied now; one core refuses,
+                    // like one the start had to drop, leaves the server without a scenario.
+                    let dropped = dropped.or_else(|| self.mocks.apply_chosen(root));
                     if let Some(message) = dropped {
-                        // Core already runs without it; the choice follows.
                         let _ = self.mocks.choose_scenario(root, None);
                         let root = root.to_path_buf();
                         cx.emit(WorkspaceEvent::MockScenarioCleared { root, message });

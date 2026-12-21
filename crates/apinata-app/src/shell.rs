@@ -3267,10 +3267,11 @@ impl Shell {
         let choice = |id: SharedString, label: String, name: Option<String>, cx: &App| {
             let (workspace, root) = (workspace.clone(), root.to_path_buf());
             let on = chosen == name;
+            let label = ui::display_safe(label);
             Button::new(id)
                 .solid_ring(cx)
                 .xsmall()
-                .label(ui::display_safe(label.clone()))
+                .label(label.clone())
                 .accessibility_label(label)
                 .toggle(on, cx)
                 .on_click(move |_, window, cx| {

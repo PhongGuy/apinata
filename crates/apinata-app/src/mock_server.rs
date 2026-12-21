@@ -138,8 +138,8 @@ pub struct Scenarios {
 // The tail core adds to a warning when a reload clears the selected scenario.
 const CLEARED_TAIL: &str = ", so no mock scenario is selected now";
 
-// Core reports an invalid scenario only as a warning, "the mock scenario `name` is invalid:
-// reason", so the refused ones are read back from that text.
+// Core's `read_scenarios` reports an invalid scenario only as a warning, "the mock scenario
+// `name` is invalid: reason", so the refused ones are read back from that text.
 fn invalid_scenarios(warnings: &[String]) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
     for w in warnings.iter().filter(|w| !w.ends_with(CLEARED_TAIL)) {
@@ -283,6 +283,19 @@ impl MockServers {
             None => self.chosen.remove(root),
         };
         Ok(())
+    }
+
+    /// Selects `root`'s chosen scenario on its running server, as a choice made while it was
+    /// starting has not reached it. Returns core's refusal, with the note that the server runs
+    /// without one, when it cannot be used.
+    pub fn apply_chosen(&mut self, root: &Path) -> Option<String> {
+        let Some(Slot::On { handle, .. }) = self.slots.get(root) else {
+            return None;
+        };
+        let name = self.chosen.get(root)?;
+        let refused = handle.set_scenario(Some(name)).err()?;
+        let _ = handle.set_scenario(None);
+        Some(format!("{refused}{CLEARED_TAIL}"))
     }
 
     /// Forgets `root`'s chosen scenario once its running server no longer offers it, as after

@@ -198,3 +198,82 @@ fn a_reload_that_drops_the_selected_scenario_clears_it_with_a_warning(cx: &mut T
     assert!(label(cx, s.win, "mock-scenario-1").is_none());
     assert!(get(addr, "/users").ends_with("fine"));
 }
+
+// A GET naming the fault scenario `name` in `x-mock-scenario`.
+fn get_under(addr: SocketAddr, path: &str, name: &str) -> String {
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nx-mock-scenario: {name}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    reply
+}
+
+#[gpui_kit::test]
+fn a_call_naming_an_unusable_scenario_shows_as_refused(cx: &mut TestAppContext) {
+    let col = with_scenarios();
+    let (s, addr) = serving(cx, &col);
+    assert!(get_under(addr, "/users", "broken").starts_with("HTTP/1.1 400"));
+    wait_real(cx, |cx| hits(cx, &s).len() == 1);
+    let row = label(cx, s.win, "mock-hit-0").unwrap();
+    assert!(
+        row.ends_with("GET /users · unknown scenario `broken`"),
+        "{row}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_start_whose_chosen_scenario_is_gone_runs_without_it_on_a_free_port(cx: &mut TestAppContext) {
+    let col = with_scenarios();
+    let (s, addr) = serving(cx, &col);
+    let seen = events(cx, &s.ws);
+    click(cx, s.win, "mock-scenario-1");
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| w.set_mock(&root, false, cx));
+    wait_real(cx, |_| std::net::TcpListener::bind(addr).is_ok());
+    // The remembered port is taken and the chosen scenario removed while the mock is off.
+    let _held = std::net::TcpListener::bind(addr).unwrap();
+    let kept = format!("{ROOT}extensions:\n  apinata:\n    mockScenarios:\n      - name: tagged\n");
+    std::fs::write(col.path().join("opencollection.yml"), kept).unwrap();
+    s.ws.update(cx, |w, cx| w.set_mock(&root, true, cx));
+    let moved = running(cx, &s.ws, &s.root);
+    assert_ne!(moved.port(), addr.port());
+    let cleared = (seen.borrow().iter())
+        .find_map(|e| match e {
+            WorkspaceEvent::MockScenarioCleared { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .expect("a cleared notice");
+    assert!(cleared.contains("`flaky`"), "{cleared}");
+    let moves = (seen.borrow().iter())
+        .filter(|e| matches!(e, WorkspaceEvent::MockMoved { .. }))
+        .count();
+    assert_eq!(moves, 1);
+    assert_eq!(s.ws.read_with(cx, |w, _| w.mock_scenario(&s.root)), None);
+    assert!(get(moved, "/users").ends_with("fine"));
+}
+
+#[gpui_kit::test]
+fn a_scenario_chosen_while_the_mock_starts_applies_once_it_runs(cx: &mut TestAppContext) {
+    let col = with_scenarios();
+    cx.executor().allow_parking();
+    cx.update(apinata_app::tokio_bridge::init);
+    let s = started(cx, &col);
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| {
+        w.set_mock(&root, true, cx);
+        assert_eq!(w.mock_state(&root), MockState::Starting);
+        w.set_mock_scenario(&root, Some("flaky"), cx).unwrap();
+    });
+    let addr = running(cx, &s.ws, &s.root);
+    assert!(get(addr, "/users").starts_with("HTTP/1.1 503"));
+    assert_eq!(
+        s.ws.read_with(cx, |w, _| w.mock_scenario(&s.root))
+            .as_deref(),
+        Some("flaky")
+    );
+}
