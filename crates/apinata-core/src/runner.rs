@@ -34,7 +34,8 @@ use crate::post_response::{VarOutcome, apply_post_response_vars_with};
 use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{
-    ResolvedRequest, Warning, hidden_of_unsent, hidden_of_unsent_file, prepare, resolve_prepared,
+    ResolvedRequest, Warning, hidden_of_unsent, hidden_of_unsent_file, mask_hidden, prepare,
+    resolve_prepared,
 };
 use crate::response::{CookieOrigin, Hop, Response, SentRequest};
 use crate::retry::{Retry, RetryHook, send_with_retries};
@@ -3090,6 +3091,9 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
             }
         };
         extra.extend_from_slice(outgoing.hidden());
+        let mut found = outgoing.warnings().to_vec();
+        mask_hidden(&mut found, &extra);
+        result.warnings.extend(found);
         if !live.tools.iter().any(|t| t.name == outgoing.tool()) {
             result.outcome = Outcome::Failed;
             result.error = Some(RunError::Mcp {
@@ -3306,6 +3310,9 @@ pub async fn check_mcp_call(
     }
     let hold = nesting.hold.clone();
     hidden.extend_from_slice(outgoing.hidden());
+    let mut found = outgoing.warnings().to_vec();
+    mask_hidden(&mut found, &hidden);
+    result.warnings.extend(found);
     let mut record = Record::default();
     let judge = McpJudge {
         request,

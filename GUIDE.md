@@ -2043,7 +2043,7 @@ app's response pane, in `apinata run` output and reports, and in the MCP server'
 exit code does not change. A joiner or filler that does its job, as described
 above, is not reported.
 
-The same send checks three more kinds of place:
+The same send checks four more kinds of place:
 
 - **Auth inputs.** The username and the password of basic auth, and the name and
   the value of an API key placed in the query, where the encoding would otherwise
@@ -2051,6 +2051,15 @@ The same send checks three more kinds of place:
   variable "pw"`. The place is named by its field and never by what the field
   holds. A bearer token and an API key placed in a header are reported as their
   header.
+- **OAuth 2 settings.** The token URL, the refresh URL, the client id, the scope,
+  the username, the client secret, the password, and each name and value of an
+  additional parameter (such as `audience`): `hidden character U+200B in the
+  client id of OAuth 2, from variable "cid"` or `in the value of OAuth 2 parameter
+  "audience"`. The client secret and the password are named by their field only,
+  and a parameter whose name holds a secret is not named. Every send that uses the
+  auth reports them, also one that never went out because its token could not be
+  fetched, where a hidden character in the client id is a likely cause of an
+  `invalid_client` answer.
 - **Form fields.** Each name and value of a form-urlencoded body, and each name,
   text value and file path of a multipart body: `hidden character U+200B in the
   value of form field "note"`, `in the name of form field "note"` or `in the file
@@ -2062,6 +2071,12 @@ The same send checks three more kinds of place:
   U+202E in the body`. Those make text read differently from what is sent. A
   zero-width character, a direction mark or a byte order mark is ordinary in body
   text, so a body is not warned about for one.
+
+An MCP tool call checks its arguments in the same way as a body, for the nine
+direction-changing characters only, after variables are filled in: `hidden
+character U+202E in the tool arguments, from variable "note"`. The warning is on
+the call's row in `apinata run` and `apinata mcp-call` output and reports, and in
+the MCP server's results.
 
 The requests a script makes are checked too, and what is found is listed on the
 row of the request whose script made them, after that request's own places:
