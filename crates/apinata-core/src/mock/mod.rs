@@ -263,6 +263,38 @@ pub fn scenario_names(collection: &Collection) -> Vec<String> {
     scenario::valid_names(&scenario::read(collection.root_document()).0)
 }
 
+/// The fault scenarios `collection` declares that break a rule, in file order, each with the
+/// reason [`MockError::InvalidScenario`] gives when one is selected.
+pub fn invalid_scenarios(collection: &Collection) -> Vec<InvalidScenario> {
+    let declared = scenario::read(collection.root_document()).0;
+    (declared.into_iter())
+        .filter_map(|d| match d {
+            scenario::Declared::Invalid { name, reason } => Some(InvalidScenario { name, reason }),
+            scenario::Declared::Valid(_) => None,
+        })
+        .collect()
+}
+
+/// A declared fault scenario that cannot be selected because it breaks a rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InvalidScenario {
+    name: String,
+    reason: String,
+}
+
+impl InvalidScenario {
+    /// The scenario's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The rule it breaks.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
 /// The declared fault scenarios; nameless and invalid ones add a warning each.
 fn read_scenarios(collection: &Collection, warnings: &mut Vec<String>) -> Vec<scenario::Declared> {
     let (declared, problems) = scenario::read(collection.root_document());

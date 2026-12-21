@@ -499,6 +499,7 @@ mod menu_focus;
 mod menu_hints;
 mod menu_room;
 mod message_cards_vim;
+mod mock_scenarios;
 mod mock_toggle;
 mod name_hints;
 mod narrow_assertions;

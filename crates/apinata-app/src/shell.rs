@@ -1876,6 +1876,11 @@ impl Shell {
                 window.push_toast(ui::kind_toast(ui::ToastKind::Error, text), cx);
                 cx.notify();
             }
+            WorkspaceEvent::MockScenarioCleared { root, message } => {
+                let text = format!("{}: {message}", display_name(root));
+                window.push_toast(ui::kind_toast(ui::ToastKind::Warning, text), cx);
+                cx.notify();
+            }
             WorkspaceEvent::MockMoved { root, from, to } => {
                 let name = display_name(root);
                 let text = format!(
@@ -3221,6 +3226,7 @@ impl Shell {
                             .aria_label(heading.clone())
                             .child(heading),
                     )
+                    .children(Self::mock_scenario_picker(&workspace, &root, cx))
                     .children(how_to)
                     .children(lines.into_iter().enumerate().map(|(ix, line)| {
                         div()
@@ -3241,6 +3247,71 @@ impl Shell {
                     ))
                     .child(Self::mock_received(&workspace, &root, cx))
             })
+    }
+
+    // The fault scenarios the running mock offers, as pressed-or-not buttons with "None" first;
+    // choosing one switches the server at once and later starts keep it. A declared scenario
+    // that breaks a rule is listed under them with why it cannot be chosen. Nothing shows for a
+    // collection that declares none.
+    fn mock_scenario_picker(
+        workspace: &Entity<Workspace>,
+        root: &Path,
+        cx: &App,
+    ) -> Option<impl IntoElement> {
+        let scenarios = workspace.read(cx).mock_scenarios(root)?;
+        let chosen = workspace.read(cx).mock_scenario(root);
+        if scenarios.usable.is_empty() && scenarios.invalid.is_empty() && chosen.is_none() {
+            return None;
+        }
+        use crate::ui::ChooseButton as _;
+        let choice = |id: SharedString, label: String, name: Option<String>, cx: &App| {
+            let (workspace, root) = (workspace.clone(), root.to_path_buf());
+            let on = chosen == name;
+            let label = ui::display_safe(label);
+            Button::new(id)
+                .solid_ring(cx)
+                .xsmall()
+                .label(label.clone())
+                .accessibility_label(label)
+                .toggle(on, cx)
+                .on_click(move |_, window, cx| {
+                    let picked = workspace
+                        .update(cx, |w, cx| w.set_mock_scenario(&root, name.as_deref(), cx));
+                    if let Err(why) = picked {
+                        window.push_toast(ui::kind_toast(ui::ToastKind::Error, why), cx);
+                    }
+                })
+        };
+        let muted = cx.theme().muted_foreground;
+        let buttons = (scenarios.usable.iter().enumerate()).map(|(ix, name)| {
+            let id = SharedString::from(format!("mock-scenario-{ix}"));
+            choice(id, name.clone(), Some(name.clone()), cx)
+        });
+        let refused = (scenarios.invalid.iter().enumerate()).map(|(ix, (name, reason))| {
+            let text = ui::display_safe(format!("{name} can't be chosen: {reason}"));
+            div()
+                .id(SharedString::from(format!("mock-scenario-invalid-{ix}")))
+                .test_support()
+                .aria_label(text.clone())
+                .text_color(muted)
+                .child(text)
+        });
+        Some(
+            v_flex()
+                .id("mock-scenarios")
+                .test_support()
+                .aria_label("Fault scenario")
+                .gap(style::SPACE_1)
+                .child(div().child("Fault scenario"))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(style::SPACE_1)
+                        .child(choice("mock-scenario-none".into(), "None".into(), None, cx))
+                        .children(buttons),
+                )
+                .children(refused),
+        )
     }
 
     // The calls the running mock answered, newest first and read from core on every draw, so
