@@ -606,6 +606,11 @@ impl Redactor {
         Redactor::fmt_debug_with(Redactor::new(values), shown, f)
     }
 
+    /// Whether a [`Redactor::fmt_debug`] is writing, whose mask then covers every nested text.
+    pub(crate) fn in_debug() -> bool {
+        DEBUG_MASK.with_borrow(Option::is_some)
+    }
+
     /// [`Redactor::fmt_debug`] with `mask`, which also hides the URL parts its [`UrlMask`] finds
     /// in every URL of the text.
     pub(crate) fn fmt_debug_with(

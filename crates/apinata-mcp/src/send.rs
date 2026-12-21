@@ -186,6 +186,13 @@ pub(crate) struct CookieDoc {
     pub reason: Option<String>,
 }
 
+/// The response's headers, each URL one names with the parts a rewritten secret stands in hidden.
+fn shown_headers(r: &RequestResult, response: &Response) -> Vec<(String, String)> {
+    (response.headers().iter())
+        .map(|(name, value)| (name.clone(), r.hide_header_url_parts(name, value)))
+        .collect()
+}
+
 /// A sent url as the agent may see it: no userinfo, and no known secret.
 fn shown_url(url: &str, redactor: &Redactor) -> String {
     redactor.scrub(&apinata_core::redact_url_userinfo(url))
@@ -465,7 +472,7 @@ pub(crate) fn send_result(
         duration_ms: u64::try_from(response.response_time().as_millis()).unwrap_or(u64::MAX),
         url: shown_url(&r.hide_url_parts(response.url()), redactor),
         request_headers: headers(sent),
-        response_headers: headers(redact::response_headers(response.headers())),
+        response_headers: headers(redact::response_headers(&shown_headers(r, response))),
         body: body(response, max_body, filter, redactor),
         assertions: r
             .assertions

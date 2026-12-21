@@ -7,9 +7,9 @@ use crate::script_support::{ROOT, on, script, scripted, send_full, write_tree};
 use crate::session_log_support::entries;
 use apinata_core::export::{HarExchange, har, sent_exchange};
 use apinata_core::{
-    Collection, ContextOptions, ExecOptions, Executor, GlobalProxy, NetworkSettings, PacSource,
-    RequestResult, ResultsReport, SessionLog, VarContext, WsOptions, prepare_grpc, prepare_mcp,
-    prepare_sio, prepare_ws,
+    Collection, ContextOptions, ExampleResponse, ExecOptions, Executor, GlobalProxy,
+    NetworkSettings, PacSource, RequestResult, ResultsReport, SessionLog, VarContext, WsOptions,
+    prepare_grpc, prepare_mcp, prepare_sio, prepare_ws,
 };
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -722,4 +722,71 @@ fn masked_code_hides_the_parts_of_a_rewritten_secret_it_was_not_given() {
     let masks = [("another-value", "<other>")];
     let code = apinata_core::generate_masked(&request, target, &masks, "<secret>");
     assert_absent(&code.to_ascii_lowercase(), &["pp5r"]);
+}
+
+// A redirect that answers, so the response holds a later hop.
+async fn redirect_then_data(from: &str, to: &str) -> MockServer {
+    let server = MockServer::start().await;
+    let moved = ResponseTemplate::new(302).insert_header("location", to);
+    Mock::given(path(from))
+        .respond_with(moved)
+        .mount(&server)
+        .await;
+    let data = ResponseTemplate::new(200).set_body_raw("{\"data\": 1}", "application/json");
+    Mock::given(any()).respond_with(data).mount(&server).await;
+    server
+}
+
+// What every shown header of `result`'s hops and response says, masked as the result masks it.
+fn shown_headers(result: &RequestResult) -> String {
+    let response = result.response.as_ref();
+    let hops = response.map_or(&result.timeline[..], |r| r.timeline());
+    let pairs = hops.iter().flat_map(|h| &h.response_headers);
+    let pairs = pairs.chain(response.map_or(&[][..], |r| r.headers()));
+    let shown = pairs.map(|(n, v)| format!("{n}: {}", result.redact_header(n, v)));
+    shown.collect::<Vec<_>>().join("\n").to_ascii_lowercase()
+}
+
+// A Location names a URL of the send, so it hides the parts its hop's URL hides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_location_shows_no_piece_of_a_rewritten_secret() {
+    let secret = "Zq9kWx/../Pp5RrHh";
+    let server = redirect_then_data("/api/Pp5RrHh/x", "/api/Pp5RrHh/x/").await;
+    let url = format!("{}/api/{{{{tok}}}}/x", server.uri());
+    let (followed, _) = sent(&get(&url, FOLLOW), secret).await;
+    let response = followed.response.as_ref().expect("answered");
+    assert_eq!(response.timeline().len(), 2);
+    let text = format!("{}\n{response:?}", shown_headers(&followed));
+    assert!(text.contains("location: /[redacted]"), "{text}");
+    assert_absent(&text.to_ascii_lowercase(), &["pp5r"]);
+
+    let stay = "settings:\n  followRedirects: false\n";
+    let (stopped, _) = sent(&get(&url, stay), secret).await;
+    let response = stopped.response.as_ref().expect("answered");
+    assert_eq!(response.status(), 302);
+    let exchange = sent_exchange(response, SystemTime::now(), &[]).expect("exports");
+    let example = ExampleResponse::from_response(response);
+    let text = format!(
+        "{}\n{}\n{:?}",
+        shown_headers(&stopped),
+        har(&exchange),
+        example.headers
+    );
+    assert_absent(&text.to_ascii_lowercase(), &["pp5r"]);
+}
+
+// Masked code generation is given one secret, and still hides what is left of another.
+#[test]
+fn masked_code_hides_a_second_rewritten_secret() {
+    let yaml = get("http://127.0.0.1:9/{{tok}}/{{two}}/x", "");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &yaml)]);
+    let c = apinata_core::Collection::open(dir.path()).expect("opens");
+    let options = options("Zq9kWx/../Pp5RrHh").sensitive_env_var("two", "Ab3dEf/../Gh7JkLm");
+    let ctx = apinata_core::VarContext::new(&c, options).expect("context");
+    let request =
+        apinata_core::resolve(crate::common::request(&c, "r.yml"), &ctx).expect("resolves");
+    let target = "curl".parse().expect("a target");
+    let masks = [("Zq9kWx/../Pp5RrHh", "<secret>")];
+    let code = apinata_core::generate_masked(&request, target, &masks, "<secret>");
+    assert_absent(&code.to_ascii_lowercase(), &["gh7j", "pp5r"]);
 }

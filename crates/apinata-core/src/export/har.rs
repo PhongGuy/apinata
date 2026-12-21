@@ -37,6 +37,9 @@ pub fn sent_exchange(
     let started = ended.checked_sub(response.response_time()).unwrap_or(ended);
     let mut exchange = HarExchange::from_response(response, started);
     exchange.url = response.url_mask().hide(&exchange.url);
+    for (name, value) in &mut exchange.response_headers {
+        *value = response.url_mask().hide_header(name, value);
+    }
     if exchange.binary_body_holds_secret(secrets) {
         return Err(HarRefusal::BinarySecret);
     }

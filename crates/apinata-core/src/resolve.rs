@@ -358,7 +358,11 @@ impl ResolvedRequest {
         // faithful only where encoding and dropped credentials did not shape the parsed URL.
         let added = self.url.strip_prefix(self.parsed_url.as_str());
         let text = map(&self.url_text);
+        let mapped_all = (self.sensitive_values.iter())
+            .filter(|v| !self.ordinary.contains(v) && self.url_text.contains(v.as_str()))
+            .all(|v| !text.contains(v.as_str()));
         let faithful = text != self.url_text
+            && mapped_all
             && parse_url(&self.url_text).is_ok_and(|url| url == self.parsed_url);
         match (parse_url(&text).ok().filter(|_| faithful), added) {
             (Some(again), Some(added))
