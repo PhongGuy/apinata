@@ -472,8 +472,16 @@ impl HiddenSink {
 
     /// Takes the hidden-character warnings of the row of the request at `path`, which a
     /// script ran. A finding from a request run deeper keeps that request's name. What the
-    /// row counted without listing is counted once for each count `path` gives.
+    /// row counted without listing is counted once for each row of `path` that listed other
+    /// places or gave another count.
     pub(crate) fn absorb(&mut self, path: &str, warnings: &[Warning]) {
+        // What the row lists tells one run from another, so only a repeated row is one set.
+        let listed: Vec<&HiddenFinding> = (warnings.iter())
+            .filter_map(|warning| match warning {
+                Warning::HiddenCharacter(finding) => Some(finding.as_ref()),
+                _ => None,
+            })
+            .collect();
         for warning in warnings {
             match warning {
                 Warning::HiddenCharacter(finding) => {
@@ -498,7 +506,9 @@ impl HiddenSink {
                     });
                 }
                 Warning::HiddenCharactersOmitted(count) => {
-                    self.note(hash_of(&("unlisted", path, count)), *count, || None);
+                    self.note(hash_of(&("unlisted", path, &listed, count)), *count, || {
+                        None
+                    });
                 }
                 _ => {}
             }
@@ -1338,6 +1348,29 @@ mod tests {
         assert_eq!(hash_of(&value), hash_of(&value));
         let fixed = BuildHasherDefault::<DefaultHasher>::default().hash_one(value);
         assert_ne!(hash_of(&value), fixed);
+    }
+
+    // Run twice with different data, a request leaves out two sets of places, even when
+    // both counts are the same; the same row seen again is still one set.
+    #[test]
+    fn two_runs_of_a_request_that_found_different_places_count_both_left_out() {
+        let finding = |code_point| HiddenFinding {
+            place: HiddenPlace::Url,
+            code_point,
+            more: 0,
+            variable: None,
+        };
+        let row = |code_point| {
+            [
+                Warning::HiddenCharacter(Box::new(finding(code_point))),
+                Warning::HiddenCharactersOmitted(4),
+            ]
+        };
+        let mut sink = HiddenSink::default();
+        sink.absorb("a.yml", &row('\u{200b}'));
+        sink.absorb("a.yml", &row('\u{202e}'));
+        sink.absorb("a.yml", &row('\u{202e}'));
+        assert_eq!(sink.omitted, 8);
     }
 
     #[test]
