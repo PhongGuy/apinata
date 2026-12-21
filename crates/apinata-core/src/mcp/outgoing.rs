@@ -8,7 +8,7 @@ use crate::error::ResolveError;
 use crate::hidden_place::{HiddenClass, HiddenPlace};
 use crate::js;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::{Warning, expand_text, expand_text_checked};
+use crate::resolve::{Warning, expand_text_checked, mask_hidden};
 
 // Debug shows sizes only, since the arguments may hold expanded secrets.
 impl fmt::Debug for McpOutgoing {
@@ -134,6 +134,7 @@ pub struct McpPromptCall {
     name: String,
     args: Vec<(String, String)>,
     hidden: Vec<String>,
+    warnings: Vec<Warning>,
 }
 
 // Debug shows sizes only, since the argument values may hold expanded secrets.
@@ -143,6 +144,7 @@ impl fmt::Debug for McpPromptCall {
             .field("name", &self.name)
             .field("args", &self.args.len())
             .field("hidden", &self.hidden.len())
+            .field("warnings", &self.warnings)
             .finish()
     }
 }
@@ -162,6 +164,11 @@ impl McpPromptCall {
     pub fn hidden(&self) -> &[String] {
         &self.hidden
     }
+
+    /// The hidden direction controls the argument values carry, with no secret named.
+    pub fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
 }
 
 /// Expands each argument value of prompt `name`.
@@ -178,16 +185,28 @@ pub fn mcp_prompt(
         return Err(ResolveError::NotMcp { kind: file.kind() });
     }
     let mut hidden = Vec::new();
+    let mut warnings = Vec::new();
     let mut expanded = Vec::with_capacity(args.len());
     for (key, raw) in args {
-        let (value, found) = expand_text(file, vars, raw)?;
+        // Values are free text, so only a direction control is worth a warning.
+        let (value, found, warned) = expand_text_checked(
+            file,
+            vars,
+            raw,
+            HiddenPlace::PromptArguments,
+            HiddenClass::Direction,
+        )?;
         hidden.extend(found);
+        warnings.extend(warned);
         expanded.push((key.clone(), value));
     }
+    // Masking against every argument's secrets also lists a finding shared by two once.
+    mask_hidden(&mut warnings, &hidden);
     Ok(McpPromptCall {
         name: name.to_owned(),
         args: expanded,
         hidden,
+        warnings,
     })
 }
 

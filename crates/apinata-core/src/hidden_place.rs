@@ -43,6 +43,8 @@ pub enum HiddenPlace {
     TokenParamValue(Option<String>),
     /// The JSON arguments of an MCP tool call.
     ToolArguments,
+    /// The argument values of an MCP prompt get.
+    PromptArguments,
     /// A message a session sent: its text, its Socket.IO arguments or its gRPC JSON.
     Message,
     /// The name of a Socket.IO event a session emitted.
@@ -74,6 +76,7 @@ impl HiddenPlace {
             | HiddenPlace::Body
             | HiddenPlace::Auth(_)
             | HiddenPlace::ToolArguments
+            | HiddenPlace::PromptArguments
             | HiddenPlace::Message
             | HiddenPlace::EventName => (None, None),
             HiddenPlace::ScriptSend(inner) => (None, Some(inner)),
@@ -121,6 +124,7 @@ impl fmt::Display for HiddenPlace {
             HiddenPlace::Url => return f.write_str("the URL"),
             HiddenPlace::Body => return f.write_str("the body"),
             HiddenPlace::ToolArguments => return f.write_str("the tool arguments"),
+            HiddenPlace::PromptArguments => return f.write_str("the prompt arguments"),
             HiddenPlace::Message => return f.write_str("the message"),
             HiddenPlace::EventName => return f.write_str("the event name"),
             HiddenPlace::Auth(field) => return write!(f, "the {field}"),

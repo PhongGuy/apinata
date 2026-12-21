@@ -307,6 +307,7 @@ mod grpc_walkers;
 mod grpc_well_known;
 mod grpc_wire;
 mod hidden_places;
+mod hidden_prompt_args;
 mod hidden_ran_requests;
 mod hidden_script_sends;
 mod hidden_script_sends_sessions;
