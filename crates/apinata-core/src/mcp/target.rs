@@ -80,7 +80,10 @@ impl McpTarget {
     /// send reports it; never that scripts or actions did not run. Empty for stdio.
     pub fn warnings(&self) -> Vec<Warning> {
         match &self.endpoint {
-            Endpoint::Http { request, .. } => session_warnings(request, &self.hidden_values()),
+            // What the scripts read masks at any length; the request's own values by length.
+            Endpoint::Http { request, .. } => {
+                session_warnings(request, &self.added, &self.hidden_values())
+            }
             Endpoint::Stdio(_) => Vec::new(),
         }
     }

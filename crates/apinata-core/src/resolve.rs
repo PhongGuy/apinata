@@ -1535,15 +1535,20 @@ fn check_hidden_fields(scan: &mut HiddenScan, body: &Body, written: &WrittenBody
     }
 }
 
-/// The send-time warnings a session kind reports for `request`, masked against `hidden`.
+/// The send-time warnings a session kind reports for `request`, masked against `read`, what
+/// scripts read, and `hidden`, whose short ASCII values do not count.
 /// Which scripts and actions run is each session kind's own matter, and the HTTP wording
 /// would be untrue for them, so those two warnings are left out.
-pub(crate) fn session_warnings(request: &ResolvedRequest, hidden: &[String]) -> Vec<Warning> {
+pub(crate) fn session_warnings(
+    request: &ResolvedRequest,
+    read: &[String],
+    hidden: &[String],
+) -> Vec<Warning> {
     let mut warnings: Vec<Warning> = (request.warnings.iter())
         .filter(|w| !matches!(w, Warning::ScriptsNotRun | Warning::ActionsNotRun))
         .cloned()
         .collect();
-    mask_hidden(&mut warnings, &label_secrets(&[], hidden));
+    mask_hidden(&mut warnings, &label_secrets(read, hidden));
     warnings
 }
 

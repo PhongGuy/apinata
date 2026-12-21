@@ -121,3 +121,34 @@ async fn run_grpc_with(dir: &std::path::Path, ctx: ContextOptions, exec: ExecOpt
     let exec = std::sync::Arc::new(Executor::new(exec).expect("client"));
     run(plan, ctx, exec, on(), CancelHandle::new(), Box::new(|_| {})).await
 }
+
+// A short value a before-connect script read is kept out of the item's own warnings, as at
+// any length, even though a short value it did not read is not.
+#[tokio::test]
+async fn a_short_value_a_before_connect_script_read_does_not_name_a_variable() {
+    let server = mcp_server(McpScript::default()).await;
+    let code = r#"const pin = bru.getEnvVar("pin");
+bru.setVar(pin, "a\u200bb");
+bru.setVar("v", "{{" + pin + "}}");"#;
+    let top = scripts(&[("mcp:before-connect", code)]);
+    let block = format!(
+        "{}  headers:\n    - name: X-T\n      value: \"{{{{v}}}}\"\n",
+        http_block(&server.url)
+    );
+    let m = mcp_yaml("m", 1, &block, &[SUM], &top);
+    let plan = PlanOptions::new().mcp(McpPlan::new());
+    let ctx = ContextOptions::new().sensitive_env_var("pin", "Ke");
+    let report = run_items(
+        &[("m.yml", m)],
+        &plan,
+        on(),
+        ctx,
+        ExecOptions::new(),
+        CancelHandle::new(),
+    )
+    .await;
+    assert_eq!(
+        lines(&report)[0],
+        ["hidden character U+200B in the value of header \"X-T\""]
+    );
+}
