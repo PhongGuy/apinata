@@ -216,6 +216,12 @@ impl Exercise {
     }
 }
 
+/// The shared root plus one fault scenario that always injects an error with some latency.
+const SCENARIO_ROOT: &str = concat!(
+    "opencollection: \"1.0.0\"\ninfo:\n  name: shop\nextensions:\n  apinata:\n    mockScenarios:\n",
+    "      - name: flaky\n        errors: {status: 503, percent: 100}\n        latency: {min: 1, max: 2}\n",
+);
+
 const DEV: &str = "name: dev\nvariables:\n  - name: base\n    value: http://api.test/v1\n  - name: token\n    secret: true\n";
 
 const SPEC: &str = r#"{"openapi":"3.0.0","info":{"title":"Petstore","version":"1"},
@@ -301,7 +307,7 @@ async fn every_tool_result_matches_its_output_schema() {
     let mut files: Vec<(&str, &str)> = MOCK_ITEMS
         .iter()
         .copied()
-        .filter(|(rel, _)| *rel != "environments/dev.yml")
+        .filter(|(rel, _)| !matches!(*rel, "environments/dev.yml" | "opencollection.yml"))
         .collect();
     let a = request("a", 1, "GET", "http://127.0.0.1:9/a");
     let plain = request("p", 6, "GET", &format!("{}/plain", up.uri()));
@@ -318,6 +324,7 @@ async fn every_tool_result_matches_its_output_schema() {
         "info:\n  name: s\n  type: graphql\n  seq: 8\ngraphql:\n  method: POST\n  url: \"http://127.0.0.1:{refuser}/graphql\"\n  body:\n    query: \"subscription {{ tick }}\"\n"
     );
     files.extend([
+        ("opencollection.yml", SCENARIO_ROOT),
         ("environments/dev.yml", DEV),
         ("r.yml", target.as_str()),
         ("o.yml", oauth.as_str()),
@@ -415,6 +422,18 @@ async fn every_tool_result_matches_its_output_schema() {
     ex.run(&server, "mock_hits", json!({})).await;
     http_get(port_of(started["url"].as_str().expect("url")), "/ping").await;
     ex.run(&server, "mock_hits", json!({})).await;
+    ex.run(&server, "mock_stop", json!({})).await;
+    // Again under a scenario, so a hit carries its scenario and fault.
+    let started = ex
+        .run(
+            &server,
+            "mock_start",
+            json!({"env": "dev", "scenario": "flaky", "seed": 1}),
+        )
+        .await;
+    http_get(port_of(started["url"].as_str().expect("url")), "/ping").await;
+    let log = ex.run(&server, "mock_hits", json!({})).await;
+    assert_eq!(log["hits"][0]["fault"]["kind"], "error", "{log}");
     ex.run(&server, "mock_stop", json!({})).await;
 
     // A forward capture: filed, approved as the app does, then started.

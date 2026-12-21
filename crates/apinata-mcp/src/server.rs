@@ -10,7 +10,7 @@ use apinata_core::capture::{self as core_capture, CaptureEvent, CaptureOptions};
 use apinata_core::import::{
     FetchError, SourceFetch, SpecLocation, default_import_name, fetch_source,
 };
-use apinata_core::mock::{self as core_mock, MockHandle, MockOptions};
+use apinata_core::mock::{self as core_mock, MockError, MockHandle, MockOptions};
 use apinata_core::{
     ApprovalInbox, AuthorizeOptions, CancelFlag, CancelHandle, CaptureRequest, Collection,
     CookieJar, EnvOverlay, ExecError, ExecOptions, ExecutionMode, Executor, Filing, GitOptions,
@@ -812,8 +812,10 @@ impl ApinataServer {
 
     #[tool(
         description = "Start a mock server on 127.0.0.1 that answers with the collection's \
-                       saved response examples, and return its URL and routes. Only one mock \
-                       runs at a time; stop it with `mock_stop`.",
+                       saved response examples, and return its URL, routes and usable fault \
+                       scenarios. `scenario` makes every request slow, flaky or rate limited \
+                       as the collection's scenario of that name says. Only one mock runs at \
+                       a time; stop it with `mock_stop`.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -857,27 +859,43 @@ impl ApinataServer {
         if let Some(ms) = args.delay_ms {
             mock_options = mock_options.delay_ms(ms);
         }
+        mock_options = mock_options.scenario(args.scenario);
+        if let Some(seed) = args.seed {
+            mock_options = mock_options.seed(seed);
+        }
         // Route paths and warnings quote resolved URLs, so register every secret before reporting.
         let mut secrets = Redactor::default();
         secrets.add_values(ctx.secret_values());
         self.remember(&secrets);
         let guard = self.collection.lock().await;
-        let handle = core_mock::start(&guard, &ctx, mock_options)
-            .await
-            .map_err(|e| e.to_string())?;
+        let handle = match core_mock::start(&guard, &ctx, mock_options).await {
+            Ok(handle) => handle,
+            // A bad scenario name comes back with the names that would work.
+            Err(e @ (MockError::UnknownScenario(_) | MockError::InvalidScenario { .. })) => {
+                let names = core_mock::scenario_names(&guard);
+                return Err(if names.is_empty() {
+                    format!("{e}; the collection declares none")
+                } else {
+                    format!("{e}; usable scenarios: {}", names.join(", "))
+                });
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         drop(guard);
         let started = MockStarted {
             url: format!("http://{}", handle.addr()),
             routes: handle.routes().iter().map(Into::into).collect(),
             warnings: handle.warnings().to_vec(),
+            scenarios: handle.scenarios(),
         };
         *slot = Some(handle);
         Ok(Json(started))
     }
 
     #[tool(
-        description = "List the requests the running mock server has answered, oldest first. \
-                       Pass the previous result's `next` as `since` to see only newer ones.",
+        description = "List the requests the running mock server has answered, oldest first, \
+                       each with the fault scenario it ran under and the fault injected. Pass \
+                       the previous result's `next` as `since` to see only newer ones.",
         annotations(read_only_hint = true)
     )]
     async fn mock_hits(
