@@ -369,6 +369,7 @@ impl Render for CheckView {
                                 .role(Role::ListBox)
                                 .aria_label("Findings")
                                 .track_focus(&self.list_focus)
+                                .key_context(crate::ui::DIALOG_LIST_CONTEXT)
                                 .on_key_down(cx.listener(Self::step))
                                 // Enter opens the selected finding instead of closing the dialog.
                                 .on_action(cx.listener(|view, _: &Confirm, window, cx| {

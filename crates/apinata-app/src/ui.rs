@@ -4004,6 +4004,10 @@ where
 /// focused button or checkbox takes it natively instead of the dialog's own Confirm.
 pub const DIALOG_FOOTER_CONTEXT: &str = "DialogFooter";
 
+/// The key context of a focusable list inside a dialog, where Enter is the dialog's Confirm again,
+/// so the list's own Confirm handler sees it before the dialog does.
+pub const DIALOG_LIST_CONTEXT: &str = "DialogList";
+
 /// The key context of a [`dialog_select`], where Enter on the kit select inside opens it.
 pub const DIALOG_SELECT_CONTEXT: &str = "DialogSelect";
 
