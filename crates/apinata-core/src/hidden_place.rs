@@ -4,7 +4,8 @@
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
+use std::hash::{BuildHasher, Hash, RandomState};
+use std::sync::OnceLock;
 
 use crate::hidden_char::{display_safe, is_direction_control, standalone_hidden};
 use crate::interpolate::{Vars, literal_text, lookup, placeholders};
@@ -488,8 +489,16 @@ impl HiddenSink {
 
     /// Takes the hidden-character warnings of the row of the request at `path`, which a
     /// script ran. A finding from a request run deeper keeps that request's name. What the
-    /// row counted without listing is counted once for each count `path` gives.
+    /// row counted without listing is counted once for each row of `path` that listed other
+    /// places or gave another count.
     pub(crate) fn absorb(&mut self, path: &str, warnings: &[Warning]) {
+        // What the row lists tells one run from another, so only a repeated row is one set.
+        let listed: Vec<&HiddenFinding> = (warnings.iter())
+            .filter_map(|warning| match warning {
+                Warning::HiddenCharacter(finding) => Some(finding.as_ref()),
+                _ => None,
+            })
+            .collect();
         for warning in warnings {
             match warning {
                 Warning::HiddenCharacter(finding) => {
@@ -514,7 +523,9 @@ impl HiddenSink {
                     });
                 }
                 Warning::HiddenCharactersOmitted(count) => {
-                    self.note(hash_of(&("unlisted", path, count)), *count, || None);
+                    self.note(hash_of(&("unlisted", path, &listed, count)), *count, || {
+                        None
+                    });
                 }
                 _ => {}
             }
@@ -528,6 +539,10 @@ impl HiddenSink {
         for kept in &earlier.listed {
             let mut kept = kept.clone();
             kept.finding.mask_kept(mask, kept.whole);
+            // Places the earlier reads mask alike take one line, as in `note`.
+            if self.listed.contains(&kept) {
+                continue;
+            }
             match self.listed.len() < MAX_HIDDEN_PLACES {
                 true => self.listed.push(kept),
                 false => self.omitted = self.omitted.saturating_add(1),
@@ -575,9 +590,11 @@ impl HiddenSink {
     }
 }
 
-/// A 64-bit hash of `value`, the same for equal values throughout the process.
+/// A 64-bit hash of `value`, the same for equal values throughout the process. The key is
+/// drawn once per process, so no name can be built to collide with another.
 fn hash_of(value: &impl Hash) -> u64 {
-    BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+    KEY.get_or_init(RandomState::new).hash_one(value)
 }
 
 /// The hidden characters of `text` that stand alone, in order.
@@ -1027,20 +1044,37 @@ mod tests {
         assert!(!format!("{warnings:?}").contains("TAIL"));
     }
 
-    // Kept cut, a name can end inside a secret, of which it would show the start.
+    /// How many characters the label of `finding`'s innermost place keeps; `None` when it
+    /// has none.
+    fn label_chars(finding: &HiddenFinding) -> Option<usize> {
+        let mut place = &finding.place;
+        loop {
+            match place {
+                HiddenPlace::ScriptSend(inner) | HiddenPlace::RanRequest { inner, .. } => {
+                    place = inner;
+                }
+                HiddenPlace::HeaderName(label)
+                | HiddenPlace::HeaderValue(label)
+                | HiddenPlace::FieldName(label)
+                | HiddenPlace::FieldValue(label)
+                | HiddenPlace::FieldFile(label) => {
+                    return label.as_ref().map(|l| l.chars().count());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    // A warning would cut such a name inside the secret and show its start. The name is
+    // judged whole, so it is left out for the secret and shown, cut, for any other value.
     #[test]
     fn a_name_cut_inside_a_secret_is_not_named() {
-        let secrets = ["TOPSECRET-VALUE".to_owned()];
         let name = format!("{}TOPSECRET-VALUE", "n".repeat(MAX_LABEL_CHARS - 5));
-        let mut finding = sent_header(&name)
-            .kept(&LabelMask::new(&[]))
-            .shown(&LabelMask::new(&[]));
-        assert!(format!("{finding:?}").contains("TOPSEC"));
-        finding.mask(&LabelMask::new(&secrets));
-        assert!(
-            !format!("{finding:?} {finding}").contains("TOPS"),
-            "{finding:?}"
-        );
+        let line = line_of(&name, &["TOPSECRET-VALUE".to_owned()]);
+        assert!(line.contains("whose name holds a secret"), "{line}");
+        assert!(!line.contains("TOPS"), "{line}");
+        let other = line_of(&name, &["other-value".to_owned()]);
+        assert!(other.contains("nTOPS\u{2026}\""), "{other}");
     }
 
     // The same holds for the spellings a script can give the value before the cut.
@@ -1050,22 +1084,20 @@ mod tests {
         let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
         let escaped: String = secret.bytes().map(|b| format!("%{b:02X}")).collect();
         let spaced: String = secret.chars().flat_map(|c| [c, '\u{200b}']).collect();
-        let secrets = [secret.to_owned()];
         for spelled in [hex.clone(), hex.to_uppercase(), escaped, spaced] {
             let name = format!("X{spelled}");
-            let mut finding = sent_header(&name)
-                .kept(&LabelMask::new(&[]))
-                .shown(&LabelMask::new(&[]));
-            finding.mask(&LabelMask::new(&secrets));
-            let HiddenPlace::ScriptSend(inner) = &finding.place else {
-                panic!("{finding:?}");
-            };
-            assert_eq!(**inner, HiddenPlace::HeaderValue(None), "{spelled}");
+            let line = line_of(&name, &[secret.to_owned()]);
+            assert!(
+                line.contains("whose name holds a secret"),
+                "{spelled}: {line}"
+            );
+            let other = line_of(&name, &["other-value".to_owned()]);
+            assert!(other.contains("\u{2026}\""), "{spelled}: {other}");
         }
     }
 
     // No start of a value shows at a cut, however short, in any spelling, and whenever the
-    // value is learnt; the finding the sink holds never grows past the cut.
+    // value is learnt; the sink keeps such a name whole, to judge it.
     #[test]
     fn a_name_cut_one_character_into_a_secret_is_not_named() {
         let secret = "k@y w0rd";
@@ -1076,8 +1108,8 @@ mod tests {
                 let name = format!("{}{spelled}", "n".repeat(lead));
                 let mut sink = HiddenSink::default();
                 sink.note_sent(sent_header(&name), &LabelMask::new(&[]));
-                let kept = format!("{:?}", sink.listed);
-                assert!(kept.len() < 4 * MAX_LABEL_CHARS, "{kept}");
+                let kept = label_chars(&sink.listed[0].finding);
+                assert_eq!(kept, Some(name.chars().count()), "{name}");
                 let lines = shown(&reported(&sink, &secrets));
                 assert!(
                     lines[0].contains("whose name holds a secret"),
@@ -1092,13 +1124,22 @@ mod tests {
     }
 
     /// The one line a row shows for a script-sent header `name`, its values learnt afterwards.
+    /// The sink keeps the name to its own bound and the row's warning to a warning's.
     fn line_of(name: &str, values: &[String]) -> String {
         let mut sink = HiddenSink::default();
         sink.note_sent(sent_header(name), &LabelMask::new(&[]));
-        let kept = format!("{:?}", sink.listed);
-        assert!(kept.len() < 600, "{}", kept.len());
+        let whole = name.chars().count();
+        let kept = label_chars(&sink.listed[0].finding);
+        assert_eq!(kept, Some(whole.min(MAX_KEPT_CHARS + 1)), "{name}");
         let warnings = reported(&sink, values);
-        assert!(format!("{warnings:?}").len() < 250, "{warnings:?}");
+        let Warning::HiddenCharacter(finding) = &warnings[0] else {
+            panic!("{warnings:?}");
+        };
+        let named = label_chars(finding);
+        assert!(
+            named.is_none_or(|n| n == whole.min(MAX_LABEL_CHARS + 1)),
+            "{warnings:?}"
+        );
         shown(&warnings).remove(0)
     }
 
@@ -1166,6 +1207,21 @@ mod tests {
         later.adopt(&earlier, &LabelMask::new(&secrets));
         let line = shown(&reported(&later, &[])).remove(0);
         assert!(line.contains("whose name holds a secret"), "{line}");
+    }
+
+    // Redacting such a value changes nothing, which must not read as the name not holding it.
+    #[test]
+    fn a_secret_spelled_as_the_redaction_marker_is_found_in_a_name() {
+        let secrets = ["[redacted]".to_owned()];
+        let mut place = HiddenPlace::HeaderName(Some("X-[redacted]".to_owned()));
+        place.mask(&LabelMask::new(&secrets));
+        assert_eq!(place, HiddenPlace::HeaderName(None));
+        let mut plain = HiddenPlace::HeaderName(Some("X-redacted".to_owned()));
+        plain.mask(&LabelMask::new(&secrets));
+        assert_eq!(
+            plain,
+            HiddenPlace::HeaderName(Some("X-redacted".to_owned()))
+        );
     }
 
     #[test]
@@ -1339,6 +1395,41 @@ mod tests {
         assert_eq!(reported(&sink, &[])[2], Warning::HiddenCharactersOmitted(8));
     }
 
+    // Names built to collide under a known key could hide a place, so the key is the process's own.
+    #[test]
+    fn the_sink_hashes_with_a_key_of_its_own_process() {
+        use super::hash_of;
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let value = ("sent", "X-A", '\u{200b}', 0_usize);
+        assert_eq!(hash_of(&value), hash_of(&value));
+        // A random key equals the fixed one with odds of one in 2^64.
+        let fixed = BuildHasherDefault::<DefaultHasher>::default().hash_one(value);
+        assert_ne!(hash_of(&value), fixed);
+    }
+
+    // Run twice with different data, a request leaves out two sets of places, even when
+    // both counts are the same; the same row seen again is still one set.
+    #[test]
+    fn two_runs_of_a_request_that_found_different_places_count_both_left_out() {
+        let finding = |code_point| HiddenFinding {
+            place: HiddenPlace::Url,
+            code_point,
+            more: 0,
+            variable: None,
+        };
+        let row = |code_point| {
+            [
+                Warning::HiddenCharacter(Box::new(finding(code_point))),
+                Warning::HiddenCharactersOmitted(4),
+            ]
+        };
+        let mut sink = HiddenSink::default();
+        sink.absorb("a.yml", &row('\u{200b}'));
+        sink.absorb("a.yml", &row('\u{202e}'));
+        sink.absorb("a.yml", &row('\u{202e}'));
+        assert_eq!(sink.omitted, 8);
+    }
+
     #[test]
     fn a_label_is_quoted_on_one_line() {
         let place = HiddenPlace::HeaderName(Some("a\"b\nc\\d\te\u{202e}".to_owned()));
@@ -1368,6 +1459,26 @@ mod tests {
         let mut later = HiddenSink::default();
         later.adopt(&earlier, &LabelMask::new(&read));
         assert!(!format!("{:?}", later.listed).contains("TOPSECRET"));
+    }
+
+    // Two places that mask alike only once the earlier reads are known take one line, so
+    // the line left free still lists a later place.
+    #[test]
+    fn places_that_mask_alike_when_adopted_take_one_line() {
+        let none = LabelMask::new(&[]);
+        let mut earlier = HiddenSink::default();
+        earlier.note_sent(sent_header("X-TOPSECRET-a"), &none);
+        earlier.note_sent(sent_header("X-TOPSECRET-b"), &none);
+        for i in 0..6 {
+            earlier.note_sent(sent_header(&format!("X-{i}")), &none);
+        }
+        let read = ["TOPSECRET".to_owned()];
+        let mut later = HiddenSink::default();
+        later.adopt(&earlier, &LabelMask::new(&read));
+        later.note_sent(sent_header("X-Late"), &none);
+        let lines = shown(&reported(&later, &read));
+        assert_eq!(lines.len(), MAX_HIDDEN_PLACES, "{lines:?}");
+        assert!(lines[7].contains("\"X-Late\""), "{lines:?}");
     }
 
     #[test]

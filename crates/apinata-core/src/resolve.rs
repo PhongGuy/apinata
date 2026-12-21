@@ -31,7 +31,9 @@ use crate::error::ResolveError;
 use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
-use crate::hidden_place::{HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, LabelMask};
+use crate::hidden_place::{
+    HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, LabelMask, label_secrets,
+};
 use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
 use crate::item_path::ItemPath;
 use crate::js;
@@ -1307,12 +1309,15 @@ fn resolve_with(
             check_hidden_token_fields(&mut hidden, fields);
         }
         check_hidden_body_text(&mut hidden, &body, &written_body);
+        // A name is masked by a value only as long as one a script send is masked by; what
+        // a script read is masked at any length once it is known.
+        let in_names = label_secrets(&[], &sensitive_values);
         check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
         check_hidden_fields(&mut hidden, &body, &written_body);
         if let Some(fields) = &token_fields {
             check_hidden_token_params(&mut hidden, fields);
         }
-        warnings.extend(hidden.finish(&sensitive_values));
+        warnings.extend(hidden.finish(&in_names));
         let ordinary = ordinary_values(&req, ctx, &sensitive_values);
         let mut request = ResolvedRequest {
             method,
@@ -1399,7 +1404,7 @@ pub(crate) fn hidden_of_unsent(
         })
         .cloned()
         .collect();
-    mask_hidden(&mut found, &resolved.auth_secrets);
+    mask_hidden(&mut found, &label_secrets(&[], &resolved.auth_secrets));
     mask_hidden(&mut found, read);
     found
 }
@@ -1455,8 +1460,15 @@ fn check_hidden_headers(
     written: &[WrittenHeader],
     secrets: &[String],
 ) {
+    let in_names = label_secrets(&[], secrets);
     for (name, value) in headers {
-        let (label, entry, masked) = header_label(name, written, secrets);
+        // A short value is in too many names to mask them, but a name that is the whole value
+        // (an API key's header named by a secret) is that value.
+        let (label, entry, masked) = header_label(name, written, &in_names);
+        let whole = secrets
+            .iter()
+            .any(|s| !s.is_empty() && name.eq_ignore_ascii_case(s));
+        let masked = masked || whole;
         // A script may have spelled the name with a secret in it, so the label is judged too.
         let label = || (entry.is_some() || !masked).then(|| label.to_owned());
         let spelled = entry.map(|entry| entry.spelled.as_str());
@@ -1602,15 +1614,20 @@ fn check_hidden_fields(scan: &mut HiddenScan, body: &Body, written: &WrittenBody
     }
 }
 
-/// The send-time warnings a session kind reports for `request`, masked against `hidden`.
+/// The send-time warnings a session kind reports for `request`, masked against `read`, what
+/// scripts read, and `hidden`, whose short ASCII values do not count.
 /// Which scripts and actions run is each session kind's own matter, and the HTTP wording
 /// would be untrue for them, so those two warnings are left out.
-pub(crate) fn session_warnings(request: &ResolvedRequest, hidden: &[String]) -> Vec<Warning> {
+pub(crate) fn session_warnings(
+    request: &ResolvedRequest,
+    read: &[String],
+    hidden: &[String],
+) -> Vec<Warning> {
     let mut warnings: Vec<Warning> = (request.warnings.iter())
         .filter(|w| !matches!(w, Warning::ScriptsNotRun | Warning::ActionsNotRun))
         .cloned()
         .collect();
-    mask_hidden(&mut warnings, hidden);
+    mask_hidden(&mut warnings, &label_secrets(read, hidden));
     warnings
 }
 
