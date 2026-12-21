@@ -594,7 +594,7 @@ impl Shell {
         let mut shell = Shell {
             workspace,
             split,
-            sidebar_applied: (px(0.), px(0.), false),
+            sidebar_applied: (px(0.), px(0.), true),
             sidebar,
             tab_area,
             autosave,
@@ -662,6 +662,22 @@ impl Shell {
             self.focus.focus(window, cx);
             crate::focus_redraw::after_draw_move(window, cx);
             return;
+        }
+        // A dialog playing its exit drops focus and hands it back only once the exit ends, maybe
+        // to a control gone since; then nothing would notice. So the shell looks again after it.
+        let target = window.focus_lost_restore_target(cx);
+        if window.focused(cx).is_none() && target.is_some_and(|t| !self.focus.contains(&t, window))
+        {
+            let wait = *gpui_kit::component::dialog::ANIMATION_DURATION * 2;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if window.focused(cx).is_none_or(|f| !f.is_rendered(window)) {
+                        this.take_stranded_focus(window, cx);
+                    }
+                });
+            })
+            .detach();
         }
         // A closing dialog can hand focus back to a control gone from the window. Once the tab
         // area has had its say, the shell takes what is left. Focus dropped on purpose, on a
@@ -877,12 +893,17 @@ impl Shell {
         self.prompt_open(window, cx);
     }
 
-    // A hidden panel leaves the rendered tree, and focus inside it would drop to the window
-    // root, above the shell's key context. Focus outside the tab area moves to the active tab,
-    // else to the shell; the sidebar's tree keeps its focus handle private, so this is the test.
+    // Hiding it by hand also moves focus from elsewhere in the window to the active tab, else to
+    // the shell, unless a menu or popover holds the keys.
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_auto_hidden = false;
-        self.set_sidebar(!self.sidebar_visible, window, cx);
+        self.set_sidebar(!self.sidebar_visible, cx);
+        if !self.sidebar_visible
+            && !self.tab_area.focus_handle(cx).contains_focused(window, cx)
+            && !popup_focused(window)
+        {
+            self.hand_back_focus(window, cx);
+        }
     }
 
     // The dock polls only while shown, and focus inside a closing dock moves to the active tab,
@@ -935,7 +956,7 @@ impl Shell {
         cx.notify();
     }
 
-    // Focus leaving a dock part that is no longer drawn goes to the active tab, else the shell.
+    // Focus leaving a part that is no longer drawn goes to the active tab, else the shell.
     fn hand_back_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.tab_area.read(cx).active_focus(cx);
         target
@@ -951,7 +972,7 @@ impl Shell {
             .update(cx, |w, cx| w.show_collection(root, cx));
         self.sidebar_auto_hidden = false;
         if !self.sidebar_visible {
-            self.set_sidebar(true, window, cx);
+            self.set_sidebar(true, cx);
         }
         self.sidebar
             .update(cx, |s, cx| s.reveal_root(root, window, cx));
@@ -962,21 +983,28 @@ impl Shell {
     fn focus_filter(&mut self, a: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_auto_hidden = false;
         if !self.sidebar_visible {
-            self.set_sidebar(true, window, cx);
+            self.set_sidebar(true, cx);
         }
         self.sidebar
             .update(cx, |s, cx| s.focus_filter(a, window, cx));
     }
 
-    fn set_sidebar(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_sidebar(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.sidebar_visible = visible;
-        if !self.sidebar_visible && !self.tab_area.focus_handle(cx).contains_focused(window, cx) {
-            let target = self.tab_area.read(cx).active_focus(cx);
-            target
-                .unwrap_or_else(|| self.focus.clone())
-                .focus(window, cx);
-        }
         cx.notify();
+    }
+
+    // Runs once a frame without the sidebar is drawn. Focus that went with it would leave the
+    // app's keys dead, so it moves on; focus on anything still drawn, a dialog or menu above all,
+    // stays. The shell's own handle shows no ring, so it counts as nothing.
+    fn leave_hidden_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let held = window.focused(cx);
+        if held.is_none_or(|f| f == self.focus || !f.is_rendered(window)) {
+            self.hand_back_focus(window, cx);
+        }
     }
 
     // Open request editors observe the settings, so they re-split on this write. While the
@@ -1829,7 +1857,7 @@ impl Shell {
             WorkspaceEvent::RevealFolder { root, folder } => {
                 self.sidebar_auto_hidden = false;
                 if !self.sidebar_visible {
-                    self.set_sidebar(true, window, cx);
+                    self.set_sidebar(true, cx);
                 }
                 let (root, folder) = (root.clone(), folder.clone());
                 self.sidebar
@@ -3454,7 +3482,7 @@ impl Render for Shell {
         let shown = preferred.max(sidebar_range.start).min(cap);
         // Resizes and zoom changes both re-render, so a crossing of the auto-hide width is
         // caught here and applied to this very frame; only the focus move out of a hidden
-        // sidebar waits until after the draw. Only an auto-hidden sidebar comes back.
+        // sidebar, below, waits until after the draw. Only an auto-hidden sidebar comes back.
         let narrow =
             window.viewport_size().width < style::resolve(style::SIDEBAR_AUTO_HIDE_BELOW, window);
         if narrow != self.narrow {
@@ -3462,9 +3490,6 @@ impl Render for Shell {
             if narrow && self.sidebar_visible {
                 self.sidebar_auto_hidden = true;
                 self.sidebar_visible = false;
-                cx.defer_in(window, |this, window, cx| {
-                    this.set_sidebar(false, window, cx)
-                });
             } else if !narrow && self.sidebar_auto_hidden {
                 self.sidebar_auto_hidden = false;
                 self.sidebar_visible = true;
@@ -3485,6 +3510,9 @@ impl Render for Shell {
         cx.set_global(crate::request_editor::TabAreaRoom(viewport - beside));
         let applied = (shown, viewport, self.sidebar_visible);
         if applied != self.sidebar_applied {
+            if self.sidebar_applied.2 && !self.sidebar_visible {
+                cx.defer_in(window, Self::leave_hidden_sidebar);
+            }
             self.sidebar_applied = applied;
             self.split.update(cx, |s, _| s.clear());
         }
@@ -4179,6 +4207,11 @@ pub fn collection_row(ix: usize, name: SharedString, busy: bool) -> impl IntoEle
     } else {
         row
     }
+}
+
+// Whether a menu or popover holds the keys, told by the key contexts the kit draws them under.
+fn popup_focused(window: &Window) -> bool {
+    (window.context_stack().iter()).any(|c| c.contains("PopupMenu") || c.contains("PopoverContent"))
 }
 
 // The kit's buttons take no focus on a press, so Changes opened by a click would record, and

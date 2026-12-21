@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 use jiff::ZonedDateTime;
 
+use crate::dialog_focus::ReturnTo;
 use crate::last_response::{local, saved_date};
 use crate::notice_log::{self, ActionState, LoggedAction, NoticeLog, NoticeRecord};
 use crate::scroll_follow::{FocusFollow, Followed};
@@ -144,7 +145,7 @@ pub struct NoticesView {
     follow: FocusFollow,
     list_focus: FocusHandle,
     // Where focus goes as an action closes the dialog.
-    target: FocusHandle,
+    target: ReturnTo,
     // The Enter or Space that is down, until it is let go.
     down: Option<SharedString>,
     _observing: [Subscription; 4],
@@ -159,7 +160,7 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let target = window.focused(cx).unwrap_or(fallback);
+    let target = ReturnTo::now(fallback, window, cx);
     let log = notice_log::log(cx);
     let newest = log.read(cx).records().next().map(|r| r.id);
     let view = cx.new(|cx| NoticesView {
