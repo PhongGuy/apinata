@@ -2292,6 +2292,14 @@ first, each with the example it got; choosing a call opens that example. The
 server picks up saved edits by itself, and Stop mock server (or the Mock
 button again) stops it.
 
+When the collection declares [fault scenarios](#fault-scenarios), the same
+panel shows a Fault scenario row: None and one button per scenario. Choosing
+one applies it to the running server at once and to later starts, and each
+received call then ends with what the scenario did, for example
+`[flaky: 503 injected, +420ms]`. A scenario that breaks a rule is listed under
+the row with the reason and cannot be chosen. If an edit removes the chosen
+scenario, the server goes back to None and a notice says so.
+
 Capture traffic, in a collection's sidebar menu or the command palette, opens
 a Capture tab that runs the same recording proxy as
 [`apinata capture`](#capturing-traffic). Listen address and Port say where it

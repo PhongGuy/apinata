@@ -157,6 +157,14 @@ pub enum WorkspaceEvent {
         /// Why, for display.
         message: String,
     },
+    /// A reload of the running mock of the collection at `root` dropped the selected fault
+    /// scenario, so the server now runs without one.
+    MockScenarioCleared {
+        /// The collection's root.
+        root: PathBuf,
+        /// Core's warning, for a notice.
+        message: String,
+    },
     /// The mock server of the collection at `root` found port `from` in use and runs on `to`.
     MockMoved {
         /// The collection's root.
@@ -4980,6 +4988,29 @@ impl Workspace {
         self.open_example(root, item, index, true, cx)
     }
 
+    /// The fault scenario chosen for the mock server of `root`, or `None`.
+    pub fn mock_scenario(&self, root: &Path) -> Option<String> {
+        self.mocks.scenario(&absolute(root))
+    }
+
+    /// The fault scenarios the running mock server of `root` offers.
+    pub fn mock_scenarios(&self, root: &Path) -> Option<mock_server::Scenarios> {
+        self.mocks.scenarios(&absolute(root))
+    }
+
+    /// Chooses the fault scenario `name`, or none, for the mock server of `root`: a running
+    /// server switches at once and a later start uses it. Fails with core's reason.
+    pub fn set_mock_scenario(
+        &mut self,
+        root: &Path,
+        name: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let chosen = self.mocks.choose_scenario(&absolute(root), name);
+        cx.notify();
+        chosen
+    }
+
     /// Test-only: how many mock rebuilds have started.
     #[doc(hidden)]
     pub fn mock_rebuilds(&self) -> u64 {
@@ -5029,6 +5060,7 @@ impl Workspace {
             None => (self.remembered_port(&root, cx).unwrap_or(0), true),
         };
         let stopped = self.mocks.stopped(&root);
+        let scenario = self.mocks.scenario(&root);
         let seen = self.snapshot(&root, cx);
         let key = root.clone();
         // Each answered call redraws whoever shows the hits; the channel closes, ending the
@@ -5051,8 +5083,10 @@ impl Workspace {
                 }
                 let started = match source {
                     Ok(source) => {
-                        cx.update(|cx| mock_server::start(source, port, fallback, hit, cx))
-                            .await
+                        cx.update(|cx| {
+                            mock_server::start(source, port, fallback, scenario, hit, cx)
+                        })
+                        .await
                     }
                     Err(e) => Err(e),
                 };
@@ -5072,13 +5106,19 @@ impl Workspace {
         root: &Path,
         id: u64,
         wanted: Option<u16>,
-        started: Result<apinata_core::mock::MockHandle, String>,
+        started: Result<mock_server::Started, String>,
         cx: &mut Context<Self>,
     ) {
         match started {
-            Ok(handle) => {
+            Ok(mock_server::Started { handle, dropped }) => {
                 let port = handle.addr().port();
                 if self.mocks.finish(root, id, handle) {
+                    if let Some(message) = dropped {
+                        // Core already runs without it; the choice follows.
+                        let _ = self.mocks.choose_scenario(root, None);
+                        let root = root.to_path_buf();
+                        cx.emit(WorkspaceEvent::MockScenarioCleared { root, message });
+                    }
                     self.save_mock(root, Some(port), cx);
                     if let Some(from) = wanted.filter(|&from| from != port) {
                         let root = root.to_path_buf();
@@ -5124,7 +5164,12 @@ impl Workspace {
             // A source that fails to build keeps the routes the server already has.
             let source = source.recv().await.ok().and_then(Result::ok);
             this.update(cx, |w, cx| {
-                if w.mocks.reloaded(&key, source.as_ref()) {
+                let again = w.mocks.reloaded(&key, source.as_ref());
+                if let Some(message) = w.mocks.drop_lost_scenario(&key) {
+                    let root = key.clone();
+                    cx.emit(WorkspaceEvent::MockScenarioCleared { root, message });
+                }
+                if again {
                     w.reload_mock(&key, cx);
                 }
                 cx.notify();

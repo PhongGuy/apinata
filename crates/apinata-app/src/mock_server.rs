@@ -93,13 +93,74 @@ pub fn hit_time(at: &str) -> String {
     )
 }
 
-/// One received call as "time METHOD path · example", the example being "no match" for a miss.
-/// The time is core's UTC stamp shown in local time. The line is as drawn: a path is the
-/// caller's and a name the file's, so hidden characters are marked.
+/// One received call as "time METHOD path · example", the example being "no match" for a miss
+/// and the status for an injected fault, then the fault scenario's part as core's log line
+/// writes it, such as `[flaky: 503 injected, +420ms]`. The time is core's UTC stamp shown in
+/// local time. The line is as drawn: a path is the caller's and a name the file's, so hidden
+/// characters are marked.
 pub fn received_line(hit: &mock::MockHit) -> String {
     let time = hit_time(&hit.at);
-    let answer = hit.example.as_deref().unwrap_or("no match");
-    crate::ui::display_safe(format!("{time} {} {} · {answer}", hit.method, hit.path))
+    let answer = match (&hit.example, &hit.scenario) {
+        (Some(example), _) => example.clone(),
+        (None, _) if hit.fault.is_some() => hit.status.to_string(),
+        // Core refuses a call naming a scenario it cannot run with 400 and no example.
+        (None, Some(name)) if hit.status == 400 => format!("unknown scenario `{name}`"),
+        (None, _) => "no match".to_owned(),
+    };
+    let part = scenario_part(hit);
+    crate::ui::display_safe(format!(
+        "{time} {} {} · {answer}{part}",
+        hit.method, hit.path
+    ))
+}
+
+// The bracket core's line ends with when a scenario applied, so both logs read the same.
+fn scenario_part(hit: &mock::MockHit) -> String {
+    let Some(name) = &hit.scenario else {
+        return String::new();
+    };
+    let line = hit.line();
+    (line.rfind(&format!(" [{name}")))
+        .filter(|_| line.ends_with(']'))
+        .map_or_else(String::new, |at| line[at..].to_owned())
+}
+
+/// The fault scenarios a running mock offers: the usable ones in file order, and the declared
+/// ones it refused, each with why.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scenarios {
+    /// The names that can be selected.
+    pub usable: Vec<String>,
+    /// `(name, reason)` for each declared scenario that breaks a rule.
+    pub invalid: Vec<(String, String)>,
+}
+
+// The tail core adds to a warning when a reload clears the selected scenario.
+const CLEARED_TAIL: &str = ", so no mock scenario is selected now";
+
+// Core reports an invalid scenario only as a warning, "the mock scenario `name` is invalid:
+// reason", so the refused ones are read back from that text.
+fn invalid_scenarios(warnings: &[String]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for w in warnings.iter().filter(|w| !w.ends_with(CLEARED_TAIL)) {
+        let parsed = (w.strip_prefix("the mock scenario `"))
+            .and_then(|rest| rest.split_once("` is invalid: "));
+        if let Some((name, reason)) = parsed
+            && !found.iter().any(|(seen, _)| seen == name)
+        {
+            found.push((name.to_owned(), reason.to_owned()));
+        }
+    }
+    found
+}
+
+/// A started server and, when the scenario chosen for it could not be used, core's reason with
+/// the note that it runs without one.
+pub struct Started {
+    /// The running server.
+    pub handle: MockHandle,
+    /// Why the chosen scenario was dropped, if it was.
+    pub dropped: Option<String>,
 }
 
 /// The mock command's label in the palette and the collection menu: what choosing it does.
@@ -149,6 +210,8 @@ pub struct MockServers {
     next: u64,
     port: Option<u16>,
     rebuilds: u64,
+    // The fault scenario chosen per collection; it outlives a stop so the next start uses it.
+    chosen: HashMap<PathBuf, String>,
 }
 
 impl MockServers {
@@ -191,6 +254,53 @@ impl MockServers {
             Some(Slot::On { handle, .. }) => Some(handle.hits()),
             _ => None,
         }
+    }
+
+    /// The fault scenarios `root`'s running server offers.
+    pub fn scenarios(&self, root: &Path) -> Option<Scenarios> {
+        match self.slots.get(root) {
+            Some(Slot::On { handle, .. }) => Some(Scenarios {
+                usable: handle.scenarios(),
+                invalid: invalid_scenarios(handle.warnings()),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The fault scenario chosen for `root`, used by its running server and its next start.
+    pub fn scenario(&self, root: &Path) -> Option<String> {
+        self.chosen.get(root).cloned()
+    }
+
+    /// Chooses `name` for `root`, or no scenario. A running server switches at once and keeps
+    /// its current choice when it refuses `name`, giving core's reason.
+    pub fn choose_scenario(&mut self, root: &Path, name: Option<&str>) -> Result<(), String> {
+        if let Some(Slot::On { handle, .. }) = self.slots.get(root) {
+            handle.set_scenario(name).map_err(|e| e.to_string())?;
+        }
+        match name {
+            Some(name) => self.chosen.insert(root.to_path_buf(), name.to_owned()),
+            None => self.chosen.remove(root),
+        };
+        Ok(())
+    }
+
+    /// Forgets `root`'s chosen scenario once its running server no longer offers it, as after
+    /// a reload that removed it, and returns core's warning saying so.
+    pub fn drop_lost_scenario(&mut self, root: &Path) -> Option<String> {
+        let Some(Slot::On { handle, .. }) = self.slots.get(root) else {
+            return None;
+        };
+        let name = self.chosen.get(root)?;
+        if handle.scenarios().contains(name) {
+            return None;
+        }
+        let warning = (handle.warnings().iter())
+            .find(|w| w.ends_with(CLEARED_TAIL) && w.contains(&format!("`{name}`")))
+            .cloned()
+            .unwrap_or_else(|| format!("the mock scenario `{name}` is gone{CLEARED_TAIL}"));
+        self.chosen.remove(root);
+        Some(warning)
     }
 
     /// Empties `root`'s running server's record of the calls it answered.
@@ -374,36 +484,53 @@ fn saved_part(r: &RequestView) -> (Vec<&str>, u64) {
     (names, r.reloaded)
 }
 
-/// Starts core's mock over `source` on 127.0.0.1:`port`, on the tokio runtime. With
-/// `fallback`, a port that cannot be bound gives way to a free one. Every answered call
-/// signals `hits`; a full channel already holds a signal, so a burst coalesces into one.
+/// Starts core's mock over `source` on 127.0.0.1:`port` under the fault `scenario`, on the
+/// tokio runtime. With `fallback`, a port that cannot be bound gives way to a free one. A
+/// scenario the files no longer offer is dropped with core's reason rather than failing the
+/// start. Every answered call signals `hits`; a full channel already holds a signal, so a
+/// burst coalesces into one.
 pub fn start(
     source: MockSource,
     port: u16,
     fallback: bool,
+    scenario: Option<String>,
     hits: async_channel::Sender<()>,
     cx: &App,
-) -> Task<Result<MockHandle, String>> {
+) -> Task<Result<Started, String>> {
     if !tokio_bridge::is_running(cx) {
         return Task::ready(Err("the background runtime is not running".into()));
     }
-    let options = move |port| {
+    let options = move |port, scenario: Option<String>| {
         let hits = hits.clone();
         MockOptions::new()
             .bind(IpAddr::V4(Ipv4Addr::LOCALHOST))
             .port(port)
+            .scenario(scenario)
             .on_hit(move |_| {
                 let _ = hits.try_send(());
             })
     };
     let job = tokio_bridge::spawn(cx, async move {
         let (collection, context) = (&source.collection, &source.context);
-        match mock::start(collection, context, options(port)).await {
+        let mut dropped = None;
+        let mut scenario = scenario;
+        let first = match mock::start(collection, context, options(port, scenario.clone())).await {
+            Err(
+                e @ (mock::MockError::UnknownScenario(_) | mock::MockError::InvalidScenario { .. }),
+            ) => {
+                dropped = Some(format!("{e}{CLEARED_TAIL}"));
+                scenario = None;
+                mock::start(collection, context, options(port, None)).await
+            }
+            started => started,
+        };
+        match first {
             Err(mock::MockError::Bind(_)) if fallback && port != 0 => {
-                mock::start(collection, context, options(0)).await
+                mock::start(collection, context, options(0, scenario)).await
             }
             started => started,
         }
+        .map(|handle| Started { handle, dropped })
         .map_err(|e| e.to_string())
     });
     cx.background_spawn(async move { job.await.map_err(|e| e.to_string()).and_then(|r| r) })
