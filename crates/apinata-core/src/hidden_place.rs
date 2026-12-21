@@ -490,7 +490,8 @@ impl HiddenSink {
     }
 
     /// Takes the warning `key` stands for as `count` warnings, unless it is known already,
-    /// listing it while the ran warnings have room.
+    /// listing it while the ran warnings have room. One warning can arrive under two keys
+    /// (wrapped here and lifted from deeper), so it is built even when the list is full.
     fn note_ran(&mut self, key: u64, count: usize, build: impl FnOnce() -> Option<Warning>) {
         if self.seen.contains(&key) {
             return;
@@ -498,11 +499,10 @@ impl HiddenSink {
         if self.seen.len() < MAX_SINK_KEYS {
             self.seen.insert(key);
         }
-        let listed = (self.ran.len() < MAX_RAN_WARNINGS).then(build).flatten();
-        match listed {
+        match build() {
             Some(warning) if self.ran.contains(&warning) => {}
-            Some(warning) => self.ran.push(warning),
-            None => self.ran_omitted = self.ran_omitted.saturating_add(count),
+            Some(warning) if self.ran.len() < MAX_RAN_WARNINGS => self.ran.push(warning),
+            _ => self.ran_omitted = self.ran_omitted.saturating_add(count),
         }
     }
 
@@ -1703,8 +1703,8 @@ mod tests {
     fn a_warning_lifted_from_deeper_keeps_its_request_and_one_wrapper() {
         let deeper = ran_warning(Some("inner.yml"), Warning::OAuth2TokenExpired);
         let mut sink = HiddenSink::default();
-        sink.absorb("outer.yml", &[deeper.clone()]);
-        sink.absorb("other.yml", &[deeper.clone()]);
+        sink.absorb("outer.yml", std::slice::from_ref(&deeper));
+        sink.absorb("other.yml", std::slice::from_ref(&deeper));
         assert_eq!(reported(&sink, &[]), [deeper]);
     }
 
@@ -1774,6 +1774,28 @@ mod tests {
                 Warning::RanRequestWarningsOmitted(5),
             ]
         );
+    }
+
+    // A full list still knows a warning it lists, whichever key it arrives under.
+    #[test]
+    fn a_full_list_does_not_count_a_warning_it_lists() {
+        let kinds = [
+            Warning::ScriptsNotRun,
+            Warning::ActionsNotRun,
+            Warning::EncodeUrlIgnored,
+            Warning::UrlCredentialsDropped,
+            Warning::OAuth2TokenExpired,
+            Warning::AwsV4Unsigned,
+            Warning::AwsProfileUnavailable,
+            Warning::NtlmProxyUnauthorized,
+        ];
+        let mut sink = HiddenSink::default();
+        sink.absorb("a.yml", &kinds);
+        sink.absorb(
+            "b.yml",
+            &[ran_warning(Some("a.yml"), Warning::ScriptsNotRun)],
+        );
+        assert_eq!(reported(&sink, &[]).len(), MAX_RAN_WARNINGS);
     }
 
     #[test]

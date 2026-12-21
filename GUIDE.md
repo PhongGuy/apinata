@@ -2099,8 +2099,9 @@ row of the request whose script made them, after that request's own places:
   naming the request that gave it: `from request "users/get.yml": encodeUrl:
   false is not supported; the URL is normalized`. A request run from deeper down
   is named alone, and a path that holds a secret reads `from a request a script
-  ran: ...`. A proxy auto-config message that holds a value the row hides reads
-  `[redacted]` in place of the message. These warnings have a limit of their own:
+  ran: ...`. A proxy auto-config message that holds a value the scripts read, or
+  one the row hides other than a plain ASCII value shorter than 4 characters,
+  reads `[redacted]` in place of the message. These warnings have a limit of their own:
   each is listed once however often the script ran the request, at most 8 are
   listed, and one closing line such as `1 more warning of requests a script ran
   is not listed` counts the rest. Only HTTP requests' scripts can run a
