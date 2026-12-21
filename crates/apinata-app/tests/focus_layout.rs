@@ -297,6 +297,7 @@ fn a_form_entered_after_the_sidebar_hid_hands_focus_on(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn a_dialog_opened_by_a_button_since_hidden_hands_focus_on(cx: &mut TestAppContext) {
     for still in [true, false] {
+        let what = format!("still {still}");
         let (_col, s) = wide(cx);
         cx.update(|cx| cx.set_reduce_motion(still));
         focus_url(cx, &s);
@@ -307,8 +308,36 @@ fn a_dialog_opened_by_a_button_since_hidden_hands_focus_on(cx: &mut TestAppConte
         hide(cx, &s, Hide::Narrow);
         keys(cx, &s, "escape");
         after_exit(cx, &s);
-        lands(cx, &s, &format!("still {still}"));
+        lands(cx, &s, &what);
     }
+}
+
+// A dialog with no control holds focus itself, so its loss on Escape has nothing above it to
+// return to.
+#[gpui_kit::test]
+fn a_dialog_holding_focus_itself_hands_focus_on_after_its_exit(cx: &mut TestAppContext) {
+    let (_col, s) = wide(cx);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    focus_tree(cx, &s);
+    (cx.update_window(s.win, |_, w, cx| {
+        use gpui_kit::ParentElement as _;
+        w.open_dialog(cx, |d, _, _| d.close_button(false).child("note"));
+    }))
+    .unwrap();
+    settle(cx, &s);
+    entered(cx, &s);
+    let leaf = cx.update_window(s.win, |_, w, _| {
+        w.context_stack().last().map(|c| format!("{c:?}"))
+    });
+    assert_eq!(
+        leaf.unwrap().as_deref(),
+        Some("Dialog"),
+        "the dialog holds focus"
+    );
+    hide(cx, &s, Hide::Narrow);
+    keys(cx, &s, "escape");
+    after_exit(cx, &s);
+    lands(cx, &s, "after the exit");
 }
 
 #[gpui_kit::test]
