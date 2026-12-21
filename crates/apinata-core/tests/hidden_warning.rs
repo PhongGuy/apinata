@@ -641,3 +641,62 @@ async fn headers_a_script_named_after_a_secret_are_listed_once() {
         ["hidden character U+200B in the value of a header whose name holds a secret"]
     );
 }
+
+// A short value is in too many names to stand for a secret in one, as for a script's own send.
+#[test]
+fn a_short_secret_leaves_a_header_name_named() {
+    let r = resolved(
+        "http://x.test/{{pin}}",
+        &[("X-Key", "a\u{200b}b")],
+        &[],
+        &[("pin", "Ke")],
+    );
+    assert_eq!(
+        lines(&r),
+        ["hidden character U+200B in the value of header \"X-Key\""]
+    );
+}
+
+/// The hidden-character lines of a send whose before-request script is `code`, with the
+/// short secret `pin` in the URL.
+async fn short_pin_lines(code: &str) -> Vec<String> {
+    let s = script_support::ok_server().await;
+    let dir = script_support::write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "r.yml",
+            &script_support::scripted(
+                "R",
+                &format!("{}/r/{{{{pin}}}}", s.uri()),
+                &script_support::script("before-request", code),
+                "",
+            ),
+        ),
+    ]);
+    let (result, _ctx) = script_support::send_full(
+        dir.path(),
+        "r.yml",
+        script_support::on(),
+        ContextOptions::new().sensitive_env_var("pin", "Ke"),
+        ExecOptions::new(),
+    )
+    .await;
+    assert!(result.error.is_none(), "{:?}", result.error);
+    result.warnings.iter().map(ToString::to_string).collect()
+}
+
+// A script's header holding a short secret it never read is named; one it read is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_short_secret_masks_a_script_header_name_only_when_the_script_read_it() {
+    let unread = short_pin_lines("req.setHeader(\"X-Key\", \"a\\u200bb\");").await;
+    assert_eq!(
+        unread,
+        ["hidden character U+200B in the value of header \"X-Key\""]
+    );
+    let read =
+        short_pin_lines("req.setHeader(\"X-\" + bru.getEnvVar(\"pin\"), \"a\\u200bb\");").await;
+    assert_eq!(
+        read,
+        ["hidden character U+200B in the value of a header whose name holds a secret"]
+    );
+}

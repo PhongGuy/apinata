@@ -30,7 +30,9 @@ use crate::error::ResolveError;
 use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
-use crate::hidden_place::{HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, LabelMask};
+use crate::hidden_place::{
+    HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, LabelMask, label_secrets,
+};
 use crate::interpolate::{Tracker, Vars, interpolate, interpolate_tracked};
 use crate::item_path::ItemPath;
 use crate::js;
@@ -1300,9 +1302,12 @@ fn resolve_with(
             );
         }
         check_hidden_body_text(&mut hidden, &body, &written_body);
-        check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
+        // A name is masked by a value only as long as one a script send is masked by; what
+        // a script read is masked at any length once it is known.
+        let in_names = label_secrets(&[], &sensitive_values);
+        check_hidden_headers(&mut hidden, &headers, &written_headers, &in_names);
         check_hidden_fields(&mut hidden, &body, &written_body);
-        warnings.extend(hidden.finish(&sensitive_values));
+        warnings.extend(hidden.finish(&in_names));
         let ordinary = ordinary_values(&req, ctx, &sensitive_values);
         let mut request = ResolvedRequest {
             method,
@@ -1389,7 +1394,7 @@ pub(crate) fn hidden_of_unsent(
         })
         .cloned()
         .collect();
-    mask_hidden(&mut found, &resolved.auth_secrets);
+    mask_hidden(&mut found, &label_secrets(&[], &resolved.auth_secrets));
     mask_hidden(&mut found, read);
     found
 }
@@ -1538,7 +1543,7 @@ pub(crate) fn session_warnings(request: &ResolvedRequest, hidden: &[String]) -> 
         .filter(|w| !matches!(w, Warning::ScriptsNotRun | Warning::ActionsNotRun))
         .cloned()
         .collect();
-    mask_hidden(&mut warnings, hidden);
+    mask_hidden(&mut warnings, &label_secrets(&[], hidden));
     warnings
 }
 
