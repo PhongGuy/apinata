@@ -261,12 +261,17 @@ pub(crate) struct HopBuffer {
 impl HopBuffer {
     /// The hops completed so far and the values they hide, for a stream's start to report.
     fn so_far(&self, req: &ResolvedRequest) -> (Vec<Hop>, HiddenValues) {
-        let mut values = req.sensitive_values().to_vec();
-        values.extend(derived_list(self.placed.clone(), req.derived()));
         (
             self.hops.clone(),
-            HiddenValues(values, req.url_mask().clone()),
+            HiddenValues(self.hidden(req), req.url_mask().clone()),
         )
+    }
+
+    /// The values this send hides: the request's sensitive ones and what it placed or derived.
+    fn hidden(&self, req: &ResolvedRequest) -> Vec<String> {
+        let mut values = req.sensitive_values().to_vec();
+        values.extend(derived_list(self.placed.clone(), req.derived()));
+        values
     }
 
     /// Keeps a credential this send placed on the wire, for its entry's redactor.
@@ -2362,7 +2367,8 @@ impl Executor {
                 let mut response = Response::new(status.as_u16())
                     .with_status_text(status.canonical_reason().unwrap_or(""))
                     .with_url(url.as_str())
-                    .with_url_mask(req.url_mask().clone());
+                    .with_url_mask(req.url_mask().clone())
+                    .with_hidden_values(buf.hidden(req));
                 for (name, value) in &hop_headers {
                     response = response.with_header(name, lossy_value(value));
                 }
