@@ -20,7 +20,10 @@ use crate::log_feed::omitted_label;
 use crate::response_pane::warning_rows;
 use crate::style;
 use crate::ui::SolidRing as _;
-use crate::ws_log_view::{Pretty, capped, expanded_body, hold_header, log_change, splice_ends};
+use crate::ws_log_view::{
+    Pretty, capped, expanded_body, hold_header, log_change, row_warnings, splice_ends,
+    warned_marker,
+};
 
 /// Where the list last stood against the log: the attempt and the log's `(appended, evicted)`.
 type Synced = (u64, (u64, u64));
@@ -126,7 +129,10 @@ impl GrpcLogView {
             GrpcEventKind::Error => theme.danger,
             _ => muted,
         };
-        let name = format!("{} {} {}", row.marker, row.label, row.preview);
+        let mut name = format!("{} {} {}", row.marker, row.label, row.preview);
+        if !row.warnings.is_empty() {
+            name.push_str(", with warnings");
+        }
         let line = h_flex()
             .size_full()
             .min_w_0()
@@ -164,6 +170,7 @@ impl GrpcLogView {
                         .child("cut"),
                 )
             })
+            .children(warned_marker("grpc-row-warned", ix, row.warnings.len(), cx))
             .child(div().flex_none().text_color(muted).child(row.size));
         let pane = view.clone();
         let button = Button::new(("grpc-row", ix))
@@ -181,6 +188,7 @@ impl GrpcLogView {
             .border_color(border)
             .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
             .children(body.map(|pretty| {
+                let warnings = row_warnings("grpc-row-warnings", ix, row.warnings, muted);
                 expanded_body(
                     ("grpc-row-body", "grpc-row-cap"),
                     ix,
@@ -188,6 +196,7 @@ impl GrpcLogView {
                     muted,
                     mono.clone(),
                 )
+                .children(warnings)
             }));
         Some(element.into_any_element())
     }

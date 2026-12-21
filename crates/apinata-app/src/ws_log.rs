@@ -6,6 +6,7 @@ use apinata_core::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind};
 
 use crate::body_text::{beautify_json, format_size};
 use crate::log_feed::clock_label;
+use crate::response_pane::warning_texts;
 use crate::ui;
 
 /// Events the tab keeps.
@@ -215,6 +216,8 @@ pub struct WsRow {
     /// Whether the row reports a failure: an error, a refused connect, a missing ack, or an error
     /// disconnect.
     pub error: bool,
+    /// The warnings a sent message or emitted event carried, one display line each.
+    pub warnings: Vec<String>,
 }
 
 impl WsRow {
@@ -223,6 +226,7 @@ impl WsRow {
     pub(crate) fn display_safe(mut self) -> WsRow {
         self.label = ui::display_safe(self.label);
         self.preview = ui::display_safe(self.preview);
+        self.warnings = self.warnings.into_iter().map(ui::display_safe).collect();
         self
     }
 }
@@ -264,6 +268,12 @@ pub fn ws_row(event: &WsEvent) -> WsRow {
         size,
         truncated: event.truncated,
         error,
+        warnings: match &event.kind {
+            WsEventKind::Sent { warnings, .. } | WsEventKind::Emitted { warnings, .. } => {
+                warning_texts(warnings)
+            }
+            _ => Vec::new(),
+        },
     }
     .display_safe()
 }

@@ -645,6 +645,23 @@ pub fn row_warning(r: &RequestResult) -> Option<String> {
     .map(|w| sentence_case(&w.to_string()))
 }
 
+/// A gRPC row's hidden-character warnings as displayed. Opening a gRPC row shows the call's
+/// log rather than its result, so the row itself lists them.
+pub fn row_hidden(r: &RequestResult) -> Vec<String> {
+    if r.grpc.is_none() {
+        return Vec::new();
+    }
+    let hidden = (r.warnings.iter()).filter(|w| {
+        matches!(
+            w,
+            Warning::HiddenCharacter(_) | Warning::HiddenCharactersOmitted(_)
+        )
+    });
+    hidden
+        .map(|w| ui::display_safe(sentence_case(&w.to_string())))
+        .collect()
+}
+
 /// Finished rows counted by their Result cell.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tally {
@@ -1852,6 +1869,12 @@ impl Render for RunnerView {
                 ),
                 _ => (None, None, None, None, None, None, None, None),
             };
+            // A gRPC row's hidden characters, one line each and read out whole; every detail
+            // cell below draws its text line by line.
+            let hidden = match &row.state {
+                RowState::Done(r) => Some(row_hidden(r).join("\n")).filter(|t| !t.is_empty()),
+                _ => None,
+            };
             // The whole chain behind a short reach line stays readable on hover.
             let detail = match &row.state {
                 RowState::Done(r) => failure_detail(r),
@@ -1930,6 +1953,7 @@ impl Render for RunnerView {
                                 ("run-checks", checks),
                                 ("run-counts", counts),
                                 ("run-warning", warning),
+                                ("run-hidden", hidden),
                             ]
                             .into_iter()
                             .filter_map(|(id, text)| Some((id, text?)))
@@ -1950,7 +1974,11 @@ impl Render for RunnerView {
                                                 full,
                                             ))
                                         })
-                                        .child(text),
+                                        .children(
+                                            (text.split('\n'))
+                                                .map(|line| div().child(line.to_owned()))
+                                                .collect::<Vec<_>>(),
+                                        ),
                                 )
                             }),
                         ),

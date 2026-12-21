@@ -351,3 +351,55 @@ fn the_composer_marks_hidden_characters(cx: &mut TestAppContext) {
     let (win, _model, _c, _s) = pane(cx);
     assert_marks_hidden(cx, win, "ws-composer");
 }
+
+fn warned_sent(seq: u64, warnings: Vec<apinata_core::Warning>) -> WsEvent {
+    ev(
+        seq,
+        WsDirection::Outgoing,
+        WsEventKind::Sent {
+            title: None,
+            message_type: "text".into(),
+            warnings,
+        },
+        "hi",
+        false,
+    )
+}
+
+// A sent message's warnings mark its row, and their lines show once the row is opened.
+#[gpui_kit::test]
+fn a_warned_sent_row_is_marked_and_lists_its_warnings_when_opened(cx: &mut TestAppContext) {
+    let (win, model, _c, _s) = empty_pane(cx);
+    let warnings = vec![
+        apinata_core::Warning::ScriptsNotRun,
+        apinata_core::Warning::HiddenCharactersOmitted(2),
+    ];
+    let batch = WsBatch::new(
+        vec![warned_sent(0, warnings), warned_sent(1, Vec::new())],
+        0,
+    );
+    model.update(cx, |m, cx| m.absorb(&batch, cx));
+    assert_eq!(
+        text(cx, win, ("ws-row-warned", 0usize)).as_deref(),
+        Some("2 warnings")
+    );
+    let name = text(cx, win, ("ws-row", 0usize)).unwrap_or_default();
+    assert!(name.ends_with(", with warnings"), "{name}");
+    let clean = text(cx, win, ("ws-row", 1usize)).unwrap_or_default();
+    assert!(!clean.contains("warnings"), "{clean}");
+    assert!(!shown(cx, win, ("ws-row-warned", 1usize)), "a clean row");
+    assert!(!shown(cx, win, ("ws-row-warnings", 0usize)));
+    click(cx, win, ("ws-row", 0usize));
+    assert_eq!(
+        text(cx, win, ("ws-row-body", 0usize)).as_deref(),
+        Some("hi")
+    );
+    let want = "Scripts not executed\nHidden characters in 2 more places are not listed";
+    assert_eq!(
+        text(cx, win, ("ws-row-warnings", 0usize)).as_deref(),
+        Some(want)
+    );
+    click(cx, win, ("ws-row", 1usize));
+    assert!(shown(cx, win, ("ws-row-body", 1usize)));
+    assert!(!shown(cx, win, ("ws-row-warnings", 1usize)));
+}
