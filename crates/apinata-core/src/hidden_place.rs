@@ -1168,6 +1168,21 @@ mod tests {
         assert!(line.contains("whose name holds a secret"), "{line}");
     }
 
+    // Redacting such a value changes nothing, which must not read as the name not holding it.
+    #[test]
+    fn a_secret_spelled_as_the_redaction_marker_is_found_in_a_name() {
+        let secrets = ["[redacted]".to_owned()];
+        let mut place = HiddenPlace::HeaderName(Some("X-[redacted]".to_owned()));
+        place.mask(&LabelMask::new(&secrets));
+        assert_eq!(place, HiddenPlace::HeaderName(None));
+        let mut plain = HiddenPlace::HeaderName(Some("X-redacted".to_owned()));
+        plain.mask(&LabelMask::new(&secrets));
+        assert_eq!(
+            plain,
+            HiddenPlace::HeaderName(Some("X-redacted".to_owned()))
+        );
+    }
+
     #[test]
     fn a_short_hidden_value_that_is_not_ascii_still_counts() {
         let hides = ["\u{e9}1".to_owned(), "v1".to_owned()];

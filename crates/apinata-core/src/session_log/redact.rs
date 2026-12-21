@@ -572,8 +572,17 @@ impl Redactor {
     /// replacement inside the bytes could hide.
     pub(crate) fn holds(&self, bytes: &[u8]) -> bool {
         let lossy = String::from_utf8_lossy(bytes);
-        if self.redact(&lossy) != lossy {
-            return true;
+        // A match is judged by its span, not by a change, since a value spelled as the
+        // marker redacts to itself; the replacement still finds whole base64 runs.
+        if !self.forms.is_empty() {
+            let spans: Vec<(usize, usize, bool)> = (self.spans(&lossy).into_iter())
+                .map(|(start, end)| (start, end, true))
+                .collect();
+            if spans.iter().any(|(start, end, _)| start < end)
+                || self.replaced(&lossy, spans) != lossy
+            {
+                return true;
+            }
         }
         self.values.iter().any(|v| {
             [false, true]
