@@ -4,6 +4,7 @@ mod index;
 #[cfg(test)]
 mod measure;
 mod report;
+mod validate;
 
 pub use report::{
     ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, SchemaFailure,
