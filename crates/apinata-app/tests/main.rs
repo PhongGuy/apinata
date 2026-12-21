@@ -309,6 +309,7 @@ mod files;
 mod find_cancel;
 mod find_options;
 mod focus_commands;
+mod focus_layout;
 mod focus_modality;
 mod focus_not_filter;
 mod focus_redraw;

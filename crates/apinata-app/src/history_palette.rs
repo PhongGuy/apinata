@@ -22,6 +22,7 @@ use gpui_kit::{
     div, relative, rems,
 };
 
+use crate::dialog_focus::ReturnTo;
 use crate::last_response::{KeptSend, RecentFailure, RecentSend, age_of};
 use crate::palette::{RowsKey, request_entries};
 use crate::response_pane::UNVERIFIED_LINE;
@@ -473,7 +474,7 @@ pub fn open_history(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let target = window.focused(cx).unwrap_or(fallback);
+    let target = ReturnTo::now(fallback, window, cx);
     // The dialog builder runs every frame, so the rows are shared, and the state outlives it
     // so the query and highlight persist. The search runs once per query change, with the
     // kit's own filter off; Enter asks it for the current query too, since a key can land
@@ -592,7 +593,7 @@ fn empty_message(id: &'static str, message: &'static str, cx: &App) -> impl Into
 
 // As in the command palette: close first so the dialog restores its focus record, focus
 // `target` so the fallback wins, then dispatch from there a defer later.
-fn confirm(e: &HistoryEntry, target: &FocusHandle, window: &mut Window, cx: &mut App) {
+fn confirm(e: &HistoryEntry, target: &ReturnTo, window: &mut Window, cx: &mut App) {
     // A failure kept no response, so its row opens the request alone.
     let action: Box<dyn Action> = match e.reason {
         Some(_) => Box::new(OpenHistoryFailure {
