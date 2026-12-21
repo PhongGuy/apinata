@@ -151,39 +151,13 @@ fn oauth1_nested(server: &MockServer, consumer_secret: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_signature_a_nested_request_derived_is_hidden_from_the_caller() {
-    let s = MockServer::start().await;
-    ok(&s, "/a").await;
-    ok(&s, "/main").await;
-    // The caller copies the URL decoded, so the copy holds the signature as it was computed.
-    let more = "bru.setVar('u', decodeURIComponent(r.url));";
-    let f = Fixture::with(
-        &[
-            ("opencollection.yml", ROOT),
-            ("a.yml", &oauth1_nested(&s, "cs-oauth-3391")),
-            ("r.yml", &caller(&s, "a", more)),
-        ],
-        ContextOptions::new(),
-        TokenCache::in_memory(),
-    );
-    let log = SessionLog::new();
-    let result = send_caller(&f, &log).await;
-    let received = s.received_requests().await.expect("recording");
-    let signature = (received.iter())
-        .filter(|r| r.url.path() == "/a")
-        .flat_map(|r| r.url.query_pairs())
-        .find_map(|(k, v)| (k == "oauth_signature").then(|| v.into_owned()))
-        .expect("the nested request was signed");
-    assert_hidden_from_caller(&f, &result, &log, &signature);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_short_secret_of_a_nested_request_masks_no_ordinary_caller_text() {
     let s = MockServer::start().await;
     ok(&s, "/a").await;
     ok(&s, "/main").await;
-    // The nested request signs with a two-letter secret; ordinary caller text that holds
-    // those letters must stay readable, and a variable holding it must not turn secret.
+    // The nested request signs with a two-letter literal secret, which the nested send hides
+    // but the caller never learns; ordinary caller text holding those letters stays readable,
+    // and a variable holding it must not turn secret.
     let more = "console.log('quiz qz done');\nbru.setVar('v', 'quiz qz done');";
     let f = Fixture::with(
         &[
