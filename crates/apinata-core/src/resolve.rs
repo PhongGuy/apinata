@@ -22,7 +22,8 @@ use crate::edit::omitted_names;
 use crate::edit::settings::{read_disable_cookies, read_http_version, read_verify};
 use crate::edit::{
     AsapSpec, AuthSpec, EdgeGridSpec, HawkSpec, JwtAlgorithm, JwtPlacement, JwtSpec, OAuth1KeyKind,
-    OAuth1Placement, OAuth1SignatureMethod, OAuth1Spec, OAuth2Spec, TokenPlacement, TokenSource,
+    OAuth1Placement, OAuth1SignatureMethod, OAuth1Spec, OAuth2Spec, OAuth2Stage, TokenPlacement,
+    TokenSource,
 };
 use crate::edit::{Param, ParamKind};
 use crate::encode_url::{authority_span, encode_url};
@@ -1510,11 +1511,14 @@ fn check_hidden_token_fields(scan: &mut HiddenScan, fields: &TokenFields) {
     }
 }
 
-/// Reports each additional parameter of an OAuth 2 token request to `scan`, named as it is
-/// sent; `finish` drops a name that holds a secret.
+/// Reports each additional parameter of an OAuth 2 token or refresh request to `scan`, named
+/// as it is sent; `finish` drops a name that holds a secret. Those of the authorization
+/// request go to the browser, not in a token request.
 fn check_hidden_token_params(scan: &mut HiddenScan, fields: &TokenFields) {
     let TokenFields { spec, cfg } = fields;
-    for (param, at) in cfg.params.iter().zip(&cfg.param_sources) {
+    let sent = (cfg.params.iter().zip(&cfg.param_sources))
+        .filter(|(param, _)| param.stage != OAuth2Stage::Authorization);
+    for (param, at) in sent {
         let Some(written) = spec.params.get(*at) else {
             continue;
         };
@@ -3684,6 +3688,16 @@ pub(crate) fn expand_text(
     ctx: &VarContext,
     text: &str,
 ) -> Result<(String, Vec<String>), ResolveError> {
+    let (expanded, scope) = expand_in_scope(req, ctx, text)?;
+    Ok((expanded, scope.tracker.into_values()))
+}
+
+/// `text` expanded as `req` would see it, with the scope that expanded it.
+fn expand_in_scope(
+    req: &RequestFile,
+    ctx: &VarContext,
+    text: &str,
+) -> Result<(String, Scope), ResolveError> {
     let (vars, sensitive) = ctx.lookup_for(req);
     let scope = Scope {
         vars,
@@ -3693,7 +3707,7 @@ pub(crate) fn expand_text(
     let expanded = scope
         .expand(text)
         .map_err(|e| e.with_hint(|name| ctx.undefined_hint(req, name)))?;
-    Ok((expanded, scope.tracker.into_values()))
+    Ok((expanded, scope))
 }
 
 /// [`expand_text`], with the hidden characters of `class` in the expanded text reported as
@@ -3705,15 +3719,7 @@ pub(crate) fn expand_text_checked(
     place: HiddenPlace,
     class: HiddenClass,
 ) -> Result<(String, Vec<String>, Vec<Warning>), ResolveError> {
-    let (vars, sensitive) = ctx.lookup_for(req);
-    let scope = Scope {
-        vars,
-        tracker: ctx.tracker(sensitive),
-        generator: RefCell::new(ctx.generator()),
-    };
-    let expanded = scope
-        .expand(text)
-        .map_err(|e| e.with_hint(|name| ctx.undefined_hint(req, name)))?;
+    let (expanded, scope) = expand_in_scope(req, ctx, text)?;
     let Scope { vars, tracker, .. } = scope;
     let hidden = tracker.into_values();
     let mut scan = HiddenScan::new(&vars);

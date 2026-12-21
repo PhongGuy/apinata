@@ -108,7 +108,7 @@ impl HiddenPlace {
 
 impl fmt::Display for HiddenPlace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (part, kind, label) = match self {
+        let (part, article, kind, label) = match self {
             HiddenPlace::Url => return f.write_str("the URL"),
             HiddenPlace::Body => return f.write_str("the body"),
             HiddenPlace::ToolArguments => return f.write_str("the tool arguments"),
@@ -137,23 +137,20 @@ impl fmt::Display for HiddenPlace {
                     (None, inner) => write!(f, "{inner} of a request a script ran"),
                 };
             }
-            HiddenPlace::HeaderName(label) => ("name", "header", label),
-            HiddenPlace::HeaderValue(label) => ("value", "header", label),
-            HiddenPlace::FieldName(label) => ("name", "form field", label),
-            HiddenPlace::FieldValue(label) => ("value", "form field", label),
-            HiddenPlace::FieldFile(label) => ("file path", "form field", label),
-            HiddenPlace::TokenParamName(label) => ("name", "OAuth 2 parameter", label),
-            HiddenPlace::TokenParamValue(label) => ("value", "OAuth 2 parameter", label),
+            HiddenPlace::HeaderName(label) => ("name", "a", "header", label),
+            HiddenPlace::HeaderValue(label) => ("value", "a", "header", label),
+            HiddenPlace::FieldName(label) => ("name", "a", "form field", label),
+            HiddenPlace::FieldValue(label) => ("value", "a", "form field", label),
+            HiddenPlace::FieldFile(label) => ("file path", "a", "form field", label),
+            HiddenPlace::TokenParamName(label) => ("name", "an", "OAuth 2 parameter", label),
+            HiddenPlace::TokenParamValue(label) => ("value", "an", "OAuth 2 parameter", label),
         };
         match label {
             Some(label) => write!(f, "the {part} of {kind} \"{}\"", Shown(label)),
-            None => {
-                let article = if kind.starts_with('O') { "an" } else { "a" };
-                write!(
-                    f,
-                    "the {part} of {article} {kind} whose name holds a secret"
-                )
-            }
+            None => write!(
+                f,
+                "the {part} of {article} {kind} whose name holds a secret"
+            ),
         }
     }
 }

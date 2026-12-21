@@ -265,3 +265,57 @@ async fn a_zero_width_space_in_tool_arguments_does_not_warn_on_a_checked_call() 
     let result = check_noted(&noted_item("\u{200b}")).await;
     assert_eq!(result.warnings, []);
 }
+
+#[tokio::test]
+async fn a_token_url_with_no_refresh_url_warns_once() {
+    let s = provider(401).await;
+    let options = ContextOptions::new().env_var("tail", "\u{200b}");
+    let fx = fixture(
+        &request(&s.uri(), "app", CLIENT_SECRET, "").replace("/token\"", "/token{{tail}}\""),
+        options,
+    );
+    let result = send(&fx).await;
+    assert_eq!(
+        lines(&result.warnings),
+        ["hidden character U+200B in the token URL of OAuth 2, from variable \"tail\""]
+    );
+}
+
+#[tokio::test]
+async fn a_password_is_named_by_its_field_only() {
+    let s = provider(401).await;
+    let options = ContextOptions::new()
+        .env_var("user", "me\u{200b}")
+        .sensitive_env_var("pw", format!("{PIN}\u{2060}"));
+    let auth = request(&s.uri(), "app", CLIENT_SECRET, "").replace(
+        "flow: client_credentials\n",
+        "flow: resource_owner_password_credentials\n    resourceOwner:\n      username: \"{{user}}\"\n      password: \"{{pw}}\"\n",
+    );
+    let fx = fixture(&auth, options);
+    let result = send(&fx).await;
+    assert_eq!(
+        lines(&result.warnings),
+        [
+            "hidden character U+200B in the username of OAuth 2, from variable \"user\"",
+            "hidden character U+2060 in the password of OAuth 2, from variable \"pw\"",
+        ]
+    );
+    assert_absent(&result, PIN);
+}
+
+#[tokio::test]
+async fn a_parameter_of_the_authorization_request_is_not_checked() {
+    let s = provider(401).await;
+    let options = ContextOptions::new().env_var("aud", "api\u{202e}");
+    let auth = request(&s.uri(), "app", CLIENT_SECRET, "").replace(
+        "flow: client_credentials\n",
+        &format!(
+            "flow: authorization_code\n    authorizationUrl: \"{}/authorize\"\n",
+            s.uri()
+        ),
+    ) + "    additionalParameters:\n      authorizationRequest:\n        - name: audience\n          placement: query\n          value: \"{{aud}}\"\n";
+    let fx = fixture(&auth, options);
+    let result = send(&fx).await;
+    assert!(result.error.is_some());
+    assert_eq!(result.warnings, []);
+}
