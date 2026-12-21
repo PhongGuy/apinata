@@ -254,3 +254,25 @@ fn a_zero_width_space_in_an_argument_shows_no_warning(cx: &mut TestAppContext) {
     get_with_topic(cx, &s, &m, "x\u{200b}y");
     assert_eq!(warning(cx, &s, 0), None);
 }
+
+#[gpui_kit::test]
+fn a_later_clean_get_clears_the_warning(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab, m) = on_prompts(cx);
+    get_with_topic(cx, &s, &m, "x\u{202e}y");
+    assert!(warning(cx, &s, 0).is_some());
+    m.update(cx, |m, cx| {
+        m.set_prompt_arg("summarise", "topic", "plain".into(), cx)
+    });
+    let before = m.read_with(cx, |m, _| m.last_call().cloned());
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("mcp-get", cx))
+        .unwrap();
+    cx.run_until_parked();
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| {
+            !m.is_calling() && m.last_call().cloned() != before
+        })
+    });
+    assert_eq!(warning(cx, &s, 0), None);
+    assert!(m.read_with(cx, |m, _| m.last_prompt_warnings().is_empty()));
+}

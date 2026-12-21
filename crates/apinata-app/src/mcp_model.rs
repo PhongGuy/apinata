@@ -1347,16 +1347,20 @@ async fn run_prompt(
     let secrets = derived_secrets(&hidden);
     let work =
         cx.update(|cx| tokio_bridge::spawn(cx, async move { session.get_prompt(&call).await }));
-    let outcome = match work.await {
-        Ok(Ok(result)) => McpCallOutcome::Done {
-            subject: subject.clone(),
-            is_error: false,
-            blocks: prompt_blocks(&result, &secrets),
-        },
-        Ok(Err(e)) => failed(e.to_string(), &secrets),
-        Err(e) => failed(e.to_string(), &secrets),
-    };
-    Some((outcome, warnings))
+    // Only an answered get shows warnings, so a failed one keeps none.
+    Some(match work.await {
+        Ok(Ok(result)) => {
+            let blocks = prompt_blocks(&result, &secrets);
+            let done = McpCallOutcome::Done {
+                subject: subject.clone(),
+                is_error: false,
+                blocks,
+            };
+            (done, warnings)
+        }
+        Ok(Err(e)) => (failed(e.to_string(), &secrets), Vec::new()),
+        Err(e) => (failed(e.to_string(), &secrets), Vec::new()),
+    })
 }
 
 /// A Failed outcome for `subject` with `message` masked.
