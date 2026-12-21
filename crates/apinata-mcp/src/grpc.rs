@@ -544,6 +544,9 @@ pub(crate) struct GrpcEventDoc {
     /// The status message, on `trailers`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The hidden characters a sent message held, on `sent` when there are any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// One metadata entry; a repeated name is a separate entry.
@@ -643,6 +646,7 @@ impl<'a> Collector<'a> {
             status: None,
             status_name: None,
             message: None,
+            warnings: Vec::new(),
         };
         doc.kind = match &event.kind {
             GrpcEventKind::Connecting => "connecting",
@@ -650,8 +654,11 @@ impl<'a> Collector<'a> {
                 doc.metadata = Some(self.metadata(metadata));
                 "headers"
             }
-            GrpcEventKind::Sent { index } => {
+            GrpcEventKind::Sent { index, warnings } => {
                 doc.index = Some(*index);
+                doc.warnings = (warnings.iter())
+                    .map(|w| self.redactor.scrub(&w.to_string()))
+                    .collect();
                 "sent"
             }
             GrpcEventKind::Received => "received",

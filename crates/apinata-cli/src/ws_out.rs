@@ -1,7 +1,7 @@
 //! The `apinata ws` transcript: each event of a WebSocket session as one stamped line. Only
 //! counters are kept, so a long session costs no memory here.
 
-use apinata_core::{ClosedBy, WsBatch, WsDirection, WsEvent, WsEventKind};
+use apinata_core::{ClosedBy, Warning, WsBatch, WsDirection, WsEvent, WsEventKind};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use std::time::SystemTime;
@@ -115,6 +115,7 @@ fn json_line(event: &WsEvent) -> String {
         WsEventKind::Sent {
             title,
             message_type,
+            ..
         } => (
             "sent",
             json!({ "title": shown_title(title.as_deref()), "message_type": message_type }),
@@ -137,6 +138,7 @@ fn json_line(event: &WsEvent) -> String {
             title,
             event,
             ack_id,
+            ..
         } => (
             "emitted",
             json!({ "title": shown_title(title.as_deref()), "event": event, "ack_id": ack_id }),
@@ -166,7 +168,33 @@ fn json_line(event: &WsEvent) -> String {
     if let (Value::Object(line), Value::Object(extra)) = (&mut line, extra) {
         line.extend(extra);
     }
+    with_warnings_json(&mut line, sent_warnings(&event.kind));
     line.to_string()
+}
+
+/// The hidden-character warnings a sent message or emitted event carries.
+fn sent_warnings(kind: &WsEventKind) -> &[Warning] {
+    match kind {
+        WsEventKind::Sent { warnings, .. } | WsEventKind::Emitted { warnings, .. } => warnings,
+        _ => &[],
+    }
+}
+
+/// Adds `warnings` to an event's JSON under `warnings`, left out when there are none.
+pub(crate) fn with_warnings_json(line: &mut Value, warnings: &[Warning]) {
+    if !warnings.is_empty() {
+        let shown: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+        line["warnings"] = Value::from(shown);
+    }
+}
+
+/// `line` with one indented `!` line under it per warning.
+pub(crate) fn with_warning_lines(mut line: String, warnings: &[Warning]) -> String {
+    for warning in warnings {
+        line.push_str("\n  ! ");
+        line.push_str(&escape(&warning.to_string()));
+    }
+    line
 }
 
 /// One event as `stamp marker text`, with a cut payload marked by its wire size.
@@ -193,6 +221,7 @@ fn text_line(event: &WsEvent) -> String {
             title,
             event,
             ack_id,
+            ..
         } => {
             let mut line = match shown_title(title.as_deref()) {
                 Some(t) => format!("> [{}] {} {data}", escape(t), event_name(event)),
@@ -229,7 +258,8 @@ fn text_line(event: &WsEvent) -> String {
     } else {
         String::new()
     };
-    format!("{} {body}{cut}", stamp(event.at))
+    let line = format!("{} {body}{cut}", stamp(event.at));
+    with_warning_lines(line, sent_warnings(&event.kind))
 }
 
 /// A Socket.IO event name, JSON-quoted so spaces and control characters stay unambiguous.

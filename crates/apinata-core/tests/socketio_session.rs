@@ -62,7 +62,8 @@ async fn emits_echo_ack_binary_and_ack_requests_against_a_real_server() {
         WsEventKind::Emitted {
             title: None,
             event: "echo".to_owned(),
-            ack_id: None
+            ack_id: None,
+            warnings: Vec::new(),
         }
     );
     assert_eq!(named(&events, "echoed").expect("echoed").data, "[\"hi\"]");
@@ -187,7 +188,8 @@ async fn emit_from_reads_the_given_draft_and_logs_its_refusal() {
         WsEventKind::Emitted {
             title: Some("greet".to_owned()),
             event: "echo".to_owned(),
-            ack_id: None
+            ack_id: None,
+            warnings: Vec::new(),
         }
     );
     assert_eq!(

@@ -375,6 +375,7 @@ async fn emit<S: AsyncRead + AsyncWrite + Unpin>(
         title: outgoing.title().map(str::to_owned),
         event: outgoing.event().to_owned(),
         ack_id: id,
+        warnings: shared.message_warnings(outgoing.found()),
     };
     let data = outgoing.args().to_owned();
     let seq = shared.record(WsDirection::Outgoing, kind, data, size);
@@ -1042,7 +1043,8 @@ mod tests {
                 &WsEventKind::Emitted {
                     title: None,
                     event: "chat message".to_owned(),
-                    ack_id: None
+                    ack_id: None,
+                    warnings: Vec::new(),
                 },
                 WsDirection::Outgoing,
                 "[\"hi\",{\"room\":1}]",
@@ -1064,6 +1066,7 @@ mod tests {
                 title: Some("greet".to_owned()),
                 event: "hello".to_owned(),
                 ack_id: Some(0),
+                warnings: Vec::new(),
             }
         );
     }

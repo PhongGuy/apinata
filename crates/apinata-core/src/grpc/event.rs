@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::time::SystemTime;
 
+use crate::resolve::Warning;
 use crate::ws::event::{DISPLAY_CAP, EVENT_OVERHEAD};
 
 /// What happened.
@@ -20,6 +21,8 @@ pub enum GrpcEventKind {
     Sent {
         /// The message's position in the call, counting from 0.
         index: u64,
+        /// The hidden characters the message held that the call had not reported yet.
+        warnings: Vec<Warning>,
     },
     /// A message arrived; `data` holds its JSON.
     Received,
@@ -235,7 +238,15 @@ mod tests {
             Some(0)
         );
         assert_eq!(
-            push(&mut log, GrpcEventKind::Sent { index: 0 }, "{}", false),
+            push(
+                &mut log,
+                GrpcEventKind::Sent {
+                    index: 0,
+                    warnings: Vec::new()
+                },
+                "{}",
+                false
+            ),
             Some(1)
         );
         assert_eq!(

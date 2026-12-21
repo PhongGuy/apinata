@@ -26,6 +26,7 @@ fn emitted(seq: u64, title: Option<&str>, event: &str, ack_id: Option<u64>) -> W
         title: title.map(str::to_owned),
         event: event.to_owned(),
         ack_id,
+        warnings: Vec::new(),
     };
     ev(seq, WsDirection::Outgoing, kind, "[1]")
 }
@@ -134,6 +135,7 @@ fn only_an_error_reads_as_error() {
         WsEventKind::Sent {
             title: None,
             message_type: "text".into(),
+            warnings: Vec::new(),
         },
         WsEventKind::Received { binary: false },
         WsEventKind::Closed {
@@ -149,6 +151,7 @@ fn only_an_error_reads_as_error() {
             title: None,
             event: "e".into(),
             ack_id: None,
+            warnings: Vec::new(),
         },
         WsEventKind::Event {
             event: "e".into(),

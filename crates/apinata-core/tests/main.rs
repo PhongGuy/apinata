@@ -310,6 +310,7 @@ mod hidden_places;
 mod hidden_ran_requests;
 mod hidden_script_sends;
 mod hidden_script_sends_sessions;
+mod hidden_session_messages;
 mod hidden_token_and_tool;
 mod hidden_warning;
 mod hidden_warning_unsent;

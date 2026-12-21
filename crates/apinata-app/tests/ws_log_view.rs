@@ -85,6 +85,7 @@ fn pane(
             WsEventKind::Sent {
                 title: Some("hello".into()),
                 message_type: "json".into(),
+                warnings: Vec::new(),
             },
             "{\"a\":1}",
             false,

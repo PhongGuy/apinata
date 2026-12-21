@@ -42,6 +42,7 @@ fn emitted(all: &[WsEvent]) -> Vec<(Option<String>, String, Option<u64>)> {
                 title,
                 event,
                 ack_id,
+                ..
             } => Some((title.clone(), event.clone(), *ack_id)),
             _ => None,
         })

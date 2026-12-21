@@ -3745,6 +3745,34 @@ pub(crate) fn expand_text_checked(
     Ok((expanded, hidden, warnings))
 }
 
+/// [`expand_text`], with the unmasked findings of `class` in the expanded text at `place`,
+/// for a session to mask with every value it has learnt by the time the message is sent.
+pub(crate) fn expand_text_found(
+    req: &RequestFile,
+    ctx: &VarContext,
+    text: &str,
+    place: HiddenPlace,
+    class: HiddenClass,
+) -> Result<(String, Vec<String>, Vec<HiddenFinding>), ResolveError> {
+    let (expanded, scope) = expand_in_scope(req, ctx, text)?;
+    let mut scan = HiddenScan::new(&scope.vars);
+    scan.check(|| place, &expanded, &[text], class);
+    Ok((expanded, scope.tracker.into_values(), scan.into_found()))
+}
+
+/// The findings of `class` in `text` at `place`, for text with no variables to name.
+#[cfg(test)]
+pub(crate) fn hidden_found(
+    text: &str,
+    place: HiddenPlace,
+    class: HiddenClass,
+) -> Vec<HiddenFinding> {
+    let vars = Vars::new();
+    let mut scan = HiddenScan::new(&vars);
+    scan.check(|| place, text, &[text], class);
+    scan.into_found()
+}
+
 /// Port of Bruno's `hasExplicitScheme`: a WHATWG scheme followed by `://`, so `localhost:8080`
 /// has none.
 fn has_explicit_scheme(url: &str) -> bool {

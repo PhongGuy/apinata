@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fmt::Write;
 use std::time::SystemTime;
 
+use crate::resolve::Warning;
 use crate::session_log::{REDACTED, Redactor};
 
 /// Which side an event belongs to.
@@ -105,6 +106,8 @@ pub enum WsEventKind {
         title: Option<String>,
         /// The message's declared type, such as `text` or `json`.
         message_type: String,
+        /// The hidden characters the message held that the session had not reported yet.
+        warnings: Vec<Warning>,
     },
     /// A message arrived.
     Received {
@@ -140,6 +143,8 @@ pub enum WsEventKind {
         event: String,
         /// The id the server is asked to acknowledge with, if any.
         ack_id: Option<u64>,
+        /// The hidden characters the event held that the session had not reported yet.
+        warnings: Vec<Warning>,
     },
     /// An event arrived; `data` is its arguments as JSON.
     Event {
@@ -564,6 +569,7 @@ mod tests {
             title: Some("t".repeat(5)),
             event: "e".repeat(7),
             ack_id: None,
+            warnings: Vec::new(),
         };
         assert_eq!(bytes(emitted, ""), EVENT_OVERHEAD + 12);
         let refused = WsEventKind::ConnectError {

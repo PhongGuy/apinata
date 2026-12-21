@@ -41,6 +41,10 @@ pub enum HiddenPlace {
     TokenParamValue(Option<String>),
     /// The JSON arguments of an MCP tool call.
     ToolArguments,
+    /// A message a session sent: its text, its Socket.IO arguments or its gRPC JSON.
+    Message,
+    /// The name of a Socket.IO event a session emitted.
+    EventName,
     /// A place of a request a script sent itself, which has no file to name a variable from.
     ScriptSend(Box<HiddenPlace>),
     /// A place of a request a script ran from the collection, named by its path in it or
@@ -67,7 +71,9 @@ impl HiddenPlace {
             HiddenPlace::Url
             | HiddenPlace::Body
             | HiddenPlace::Auth(_)
-            | HiddenPlace::ToolArguments => (None, None),
+            | HiddenPlace::ToolArguments
+            | HiddenPlace::Message
+            | HiddenPlace::EventName => (None, None),
             HiddenPlace::ScriptSend(inner) => (None, Some(inner)),
             HiddenPlace::RanRequest { path, inner } => (Some(path), Some(inner)),
         }
@@ -113,6 +119,8 @@ impl fmt::Display for HiddenPlace {
             HiddenPlace::Url => return f.write_str("the URL"),
             HiddenPlace::Body => return f.write_str("the body"),
             HiddenPlace::ToolArguments => return f.write_str("the tool arguments"),
+            HiddenPlace::Message => return f.write_str("the message"),
+            HiddenPlace::EventName => return f.write_str("the event name"),
             HiddenPlace::Auth(field) => return write!(f, "the {field}"),
             HiddenPlace::ScriptSend(inner) => {
                 return write!(f, "{inner} of a request a script sent");
@@ -342,6 +350,11 @@ impl<'a> HiddenScan<'a> {
         });
     }
 
+    /// The findings as checked, unmasked, for a session to mask once it knows every value.
+    pub(crate) fn into_found(self) -> Vec<HiddenFinding> {
+        self.found
+    }
+
     /// The warnings of the send, in the order checked: each finding masked against `secrets`,
     /// repeats dropped, the first [`MAX_HIDDEN_PLACES`] listed and the rest counted.
     pub(crate) fn finish(self, secrets: &[String]) -> Vec<Warning> {
@@ -463,13 +476,17 @@ pub(crate) struct HiddenSink {
 impl HiddenSink {
     /// Takes the place `key` stands for as `places` places, unless it is known already. The
     /// finding is only built while the list has room for it.
-    fn note(&mut self, key: u64, places: usize, build: impl FnOnce() -> Option<Kept>) {
+    fn note(&mut self, key: u64, places: usize, build: impl FnOnce() -> Option<Kept>) -> Noted {
         if self.seen.contains(&key) {
-            return;
+            return Noted::Known;
         }
-        if self.seen.len() < MAX_SINK_KEYS {
-            self.seen.insert(key);
-        }
+        let noted = match self.seen.len() < MAX_SINK_KEYS {
+            true => {
+                self.seen.insert(key);
+                Noted::New
+            }
+            false => Noted::Untold,
+        };
         let listed = (self.listed.len() < MAX_HIDDEN_PLACES)
             .then(build)
             .flatten();
@@ -479,6 +496,46 @@ impl HiddenSink {
             Some(kept) => self.listed.push(kept),
             None => self.omitted = self.omitted.saturating_add(places),
         }
+        noted
+    }
+
+    /// Takes the findings of one message a session sent and returns the warnings it shows:
+    /// each masked against `secrets`, only those new to the session listed, at most
+    /// [`MAX_HIDDEN_PLACES`], and those it can no longer tell apart counted in one line.
+    pub(crate) fn note_message(
+        &mut self,
+        found: &[HiddenFinding],
+        secrets: &[String],
+    ) -> Vec<Warning> {
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let mask = LabelMask::new(secrets);
+        let mut listed = Vec::new();
+        let mut omitted = 0usize;
+        for finding in found {
+            let mut finding = finding.clone();
+            finding.mask_kept(&mask, usize::MAX);
+            finding.clip(MAX_LABEL_CHARS);
+            let key = hash_of(&("message", &finding));
+            let kept = || {
+                Some(Kept {
+                    finding: finding.clone(),
+                    whole: MAX_LABEL_CHARS,
+                })
+            };
+            match self.note(key, 1, kept) {
+                Noted::Known => {}
+                Noted::New if listed.len() < MAX_HIDDEN_PLACES => {
+                    listed.push(Warning::HiddenCharacter(Box::new(finding)));
+                }
+                Noted::New | Noted::Untold => omitted += 1,
+            }
+        }
+        if omitted > 0 {
+            listed.push(Warning::HiddenCharactersOmitted(omitted));
+        }
+        listed
     }
 
     /// Takes a hit in a request a script sent.
@@ -588,6 +645,13 @@ impl HiddenSink {
             None => warnings.push(Warning::HiddenCharactersOmitted(omitted)),
         }
     }
+}
+
+/// What a sink made of a place: known already, new to it, or new past what it can tell apart.
+enum Noted {
+    Known,
+    New,
+    Untold,
 }
 
 /// A 64-bit hash of `value`, the same for equal values throughout the process. The key is
@@ -1497,5 +1561,34 @@ mod tests {
             reported(&later, &[])[8],
             Warning::HiddenCharactersOmitted(2)
         );
+    }
+
+    fn message_finding(more: usize) -> HiddenFinding {
+        HiddenFinding {
+            place: HiddenPlace::Message,
+            code_point: '\u{202e}',
+            more,
+            variable: None,
+        }
+    }
+
+    // Past the keys a session can tell apart, a message shows one counted line and the
+    // session's own summary stays bounded.
+    #[test]
+    fn a_message_past_the_key_cap_gets_a_single_omitted_line() {
+        let mut sink = HiddenSink::default();
+        for more in 0..MAX_SINK_KEYS {
+            let warnings = sink.note_message(&[message_finding(more)], &[]);
+            assert_eq!(warnings.len(), 1, "{more}");
+        }
+        assert!(sink.note_message(&[message_finding(0)], &[]).is_empty());
+        let past = [
+            message_finding(MAX_SINK_KEYS),
+            message_finding(MAX_SINK_KEYS + 1),
+        ];
+        let warnings = sink.note_message(&past, &[]);
+        assert_eq!(warnings, [Warning::HiddenCharactersOmitted(2)]);
+        assert_eq!(sink.seen.len(), MAX_SINK_KEYS);
+        assert_eq!(sink.listed.len(), MAX_HIDDEN_PLACES);
     }
 }

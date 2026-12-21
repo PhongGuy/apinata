@@ -84,7 +84,10 @@ fn restart_reads_from_zero_and_clear_keeps_the_cursor() {
 fn rows_mark_direction_and_name_the_status() {
     let sent = grpc_row(&ev(
         1,
-        GrpcEventKind::Sent { index: 0 },
+        GrpcEventKind::Sent {
+            index: 0,
+            warnings: Vec::new(),
+        },
         "{\"text\":\"hi\"}",
     ));
     assert_eq!((sent.marker, sent.label.as_str()), ("↑", ""));
@@ -119,7 +122,14 @@ fn rows_mark_direction_and_name_the_status() {
 
 #[test]
 fn expanded_pretty_prints_messages_and_lists_metadata() {
-    let sent = ev(1, GrpcEventKind::Sent { index: 0 }, "{\"a\":1}");
+    let sent = ev(
+        1,
+        GrpcEventKind::Sent {
+            index: 0,
+            warnings: Vec::new(),
+        },
+        "{\"a\":1}",
+    );
     assert_eq!(grpc_expanded(&sent), "{\n  \"a\": 1\n}");
     let trailers = GrpcEventKind::Trailers {
         status: 0,
