@@ -120,7 +120,9 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         .await;
     let response = sent.map_err(|e| {
         record_refusal(state, &e);
-        e.script_text(&resolved, failed.redirected_to.as_deref())
+        let read = e.script_text(&resolved, failed.redirected_to.as_deref());
+        state.note_send_error(&read, e.to_string());
+        read
     })?;
     Ok(response_value(&response, raw, bytes, bin))
 }

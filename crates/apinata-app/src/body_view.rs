@@ -2403,9 +2403,11 @@ impl BodyView {
             return "response.bin".to_string();
         };
         let response = result.response.as_ref();
+        // A URL that hides a part of itself offers no name.
         let url = response
             .and_then(|r| r.timeline().last())
-            .map(|hop| hop.url.as_str());
+            .map(|hop| hop.url.as_str())
+            .filter(|url| result.hide_url_parts(url) == *url);
         let headers = response.map_or(&[][..], |r| r.headers());
         save_name(url, &result.name, headers)
     }

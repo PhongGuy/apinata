@@ -222,7 +222,7 @@ impl CookieRow {
             CookieOutcome::Rejected(CookieRejection::Unparseable | CookieRejection::NotUtf8)
         );
         CookieRow {
-            hop: origin.hop().map(|h| result.redact(&h.label())),
+            hop: origin.hop().map(|h| result.hop_label(h)),
             script: origin.hop().is_none(),
             phase: origin.phase().map(crate::ScriptPhase::as_str),
             name: (!unparsed).then(|| result.redact(&c.name)),

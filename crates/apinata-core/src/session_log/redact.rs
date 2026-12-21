@@ -558,12 +558,13 @@ impl Redactor {
     }
 
     /// A header value, replaced whole for a credential header, masked as a shown response
-    /// header is (a url loses its userinfo) and then redacted.
+    /// header is (a url loses its userinfo, a URL of the send its hidden parts), then redacted.
     pub(crate) fn redact_header(&self, name: &str, value: &str) -> String {
         if crate::is_credential_header(name) {
             REDACTED.to_owned()
         } else {
-            self.redact(&crate::mask_response_header(name, value))
+            let value = self.urls.hide_header(name, value);
+            self.redact(&crate::mask_response_header(name, &value))
         }
     }
 
@@ -603,7 +604,22 @@ impl Redactor {
         if values.iter().all(String::is_empty) {
             return shown.fmt(f);
         }
-        let mask = Rc::new(Redactor::new(values));
+        Redactor::fmt_debug_with(Redactor::new(values), shown, f)
+    }
+
+    /// Whether a [`Redactor::fmt_debug`] is writing, whose mask then covers every nested text.
+    pub(crate) fn in_debug() -> bool {
+        DEBUG_MASK.with_borrow(Option::is_some)
+    }
+
+    /// [`Redactor::fmt_debug`] with `mask`, which also hides the URL parts its [`UrlMask`] finds
+    /// in every URL of the text.
+    pub(crate) fn fmt_debug_with(
+        mask: Redactor,
+        shown: &dyn fmt::Debug,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        let mask = Rc::new(mask);
         // Nested URLs are masked through `debug_url` before they are cut; the guard puts the
         // outer mask back, also when a nested Debug panics.
         let _outer = Restore(DEBUG_MASK.replace(Some(Rc::clone(&mask))));
@@ -612,7 +628,7 @@ impl Redactor {
         } else {
             format!("{shown:?}")
         };
-        f.write_str(&mask.redact(&text))
+        f.write_str(&mask.redact_beside(&text, &mask.urls))
     }
 
     /// `url` for a Debug text: its userinfo and query values hidden, and every form of the

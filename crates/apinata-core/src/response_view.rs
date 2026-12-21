@@ -21,7 +21,8 @@ pub fn status_line(response: &Response) -> String {
 pub fn head(response: &Response, redact: &dyn Fn(&str) -> String) -> String {
     let mut out = format!("{}\n", status_line(response));
     for (name, value) in response.headers() {
-        let value = crate::mask_response_header(name, value);
+        let value = response.url_mask().hide_header(name, value);
+        let value = crate::mask_response_header(name, &value);
         out.push_str(&redact(&format!("{name}: {value}")));
         out.push('\n');
     }

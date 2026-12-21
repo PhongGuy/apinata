@@ -150,7 +150,10 @@ pub fn side_of_response(
             };
             HeaderValue {
                 name: name.clone(),
-                shown: scrub(&apinata_core::mask_response_header(name, value)),
+                shown: scrub(&apinata_core::mask_response_header(
+                    name,
+                    &response.hide_header_url_parts(name, value),
+                )),
                 raw,
                 digest,
             }

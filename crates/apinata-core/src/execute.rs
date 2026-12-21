@@ -263,7 +263,10 @@ impl HopBuffer {
     fn so_far(&self, req: &ResolvedRequest) -> (Vec<Hop>, HiddenValues) {
         let mut values = req.sensitive_values().to_vec();
         values.extend(derived_list(self.placed.clone(), req.derived()));
-        (self.hops.clone(), HiddenValues(values))
+        (
+            self.hops.clone(),
+            HiddenValues(values, req.url_mask().clone()),
+        )
     }
 
     /// Keeps a credential this send placed on the wire, for its entry's redactor.
@@ -2358,7 +2361,8 @@ impl Executor {
                 };
                 let mut response = Response::new(status.as_u16())
                     .with_status_text(status.canonical_reason().unwrap_or(""))
-                    .with_url(url.as_str());
+                    .with_url(url.as_str())
+                    .with_url_mask(req.url_mask().clone());
                 for (name, value) in &hop_headers {
                     response = response.with_header(name, lossy_value(value));
                 }

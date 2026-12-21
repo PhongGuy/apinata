@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::url_mask::UrlMask;
+
 /// Bounds that end a stream on their own; each is off until set.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -67,11 +69,11 @@ pub enum StreamEvent {
     },
 }
 
-/// The values a send hides wherever its hops are shown. Opaque, and its `Debug` shows only
+/// The values a send hides wherever its hops are shown, and the parts of its URLs. Opaque, and its `Debug` shows only
 /// how many there are.
 #[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct HiddenValues(pub(crate) Vec<String>);
+pub struct HiddenValues(pub(crate) Vec<String>, pub(crate) UrlMask);
 
 impl fmt::Debug for HiddenValues {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

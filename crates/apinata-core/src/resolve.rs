@@ -49,7 +49,7 @@ use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
 use crate::session_log::Redactor;
 use crate::sigv4::{SigV4, infer_scope};
-use crate::url_mask::{Sent, UrlMask, can_be_cut, url_rest};
+use crate::url_mask::{Parts, Sent, UrlMask, can_be_cut, url_rest};
 use crate::url_params::table_escape_spots;
 use crate::{HttpVersionPolicy, TlsVerify};
 
@@ -337,12 +337,41 @@ impl ResolvedRequest {
         };
         ResolvedRequest {
             method: map(&self.method),
-            url: map(&self.url),
+            url: self.mapped_url(&map),
             url_text: map(&self.url_text),
             headers: pairs(&self.headers),
             body,
             send_auth,
             ..self.clone()
+        }
+    }
+
+    /// The sent URL with `map` applied. A secret that parsing rewrote no longer stands in it, so
+    /// the URL is parsed again from its text as written, with `map` applied there; failing that,
+    /// the parts that hold what is left of the secret are hidden.
+    fn mapped_url(&self, map: &impl Fn(&str) -> String) -> String {
+        let sent = map(&self.url);
+        if self.url_mask.parts(&self.url, false) == Parts::default() {
+            return sent;
+        }
+        // What auth added to the query follows the parsed URL. Parsing the text again is
+        // faithful only where encoding and dropped credentials did not shape the parsed URL.
+        let added = self.url.strip_prefix(self.parsed_url.as_str());
+        let text = map(&self.url_text);
+        // A value only the OS environment supplied is shown as other text of the URL is.
+        let mapped_all = (self.sensitive_values.iter())
+            .filter(|v| !self.ordinary.contains(v) && self.url_text.contains(v.as_str()))
+            .all(|v| !text.contains(v.as_str()));
+        let faithful = text != self.url_text
+            && mapped_all
+            && parse_url(&self.url_text).is_ok_and(|url| url == self.parsed_url);
+        match (parse_url(&text).ok().filter(|_| faithful), added) {
+            (Some(again), Some(added))
+                if again.query().is_some() == self.parsed_url.query().is_some() =>
+            {
+                format!("{again}{}", map(added))
+            }
+            _ => self.url_mask.hide(&sent),
         }
     }
 

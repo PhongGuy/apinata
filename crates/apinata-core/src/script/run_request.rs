@@ -53,6 +53,9 @@ async fn answer(state: &HostState, path: &str, deadline: Option<Instant>) -> Val
             drop(hidden);
             if let Some(RunError::Exec(e)) = &result.error {
                 record_refusal(state, e);
+                if let Some(read) = result.error_for_script() {
+                    state.note_send_error(read, e.to_string());
+                }
             }
             for e in result.script_refusals() {
                 record_refusal(state, e);

@@ -376,7 +376,9 @@ impl ExampleResponse {
         let mut example = ExampleResponse {
             status: Some(response.status()),
             status_text: (!status_text.is_empty()).then(|| status_text.to_owned()),
-            headers: response.headers().to_vec(),
+            headers: (response.headers().iter())
+                .map(|(name, value)| (name.clone(), response.url_mask().hide_header(name, value)))
+                .collect(),
             body: None,
         };
         if body.kind != ExampleBodyKind::Binary && body.data.as_bytes() != bytes {

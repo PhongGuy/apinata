@@ -222,3 +222,57 @@ async fn the_start_carries_the_redirect_hop_masked_as_the_result_masks_it() {
         .expect("authorization was sent");
     assert!(!sent.redact_header(&auth.0, &auth.1).contains(SECRET));
 }
+
+// The start of a stream hides what is left of a rewritten secret in its hops' URLs and Locations.
+#[tokio::test]
+async fn the_start_hides_the_parts_of_a_rewritten_secret() {
+    let redirect = "HTTP/1.1 302 Found\r\nlocation: /Pp5RrHh/s\r\ncontent-length: 0\r\n\
+                    connection: close\r\n\r\n";
+    let s = crate::common::sse_server::routed_sse_server(
+        vec![(
+            "/Pp5RrHh/x",
+            Script::raw_head(redirect.to_owned(), vec![Step::Abort]),
+        )],
+        Script::sse(vec![event("one"), Step::Finish]),
+    )
+    .await;
+    let a = format!(
+        "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"{}/{{{{tok}}}}/x\"\n",
+        s.url("").trim_end_matches('/')
+    );
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &a)]);
+    let c = Collection::open(dir.path()).unwrap();
+    let plan = c.plan(dir.path()).unwrap();
+    let options = ContextOptions::new().sensitive_env_var("tok", "Zq9kWx/../Pp5RrHh");
+    let ctx = VarContext::new(&c, options).unwrap();
+    let exec = Arc::new(Executor::new(ExecOptions::new()).unwrap());
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&starts);
+    run(
+        plan,
+        ctx,
+        exec,
+        RunOptions::new().stream(StreamLimits::new()),
+        CancelHandle::new(),
+        Box::new(move |e| {
+            if let RunEvent::ResponseStarted { sent, .. } = e {
+                sink.lock().unwrap().push(sent);
+            }
+        }),
+    )
+    .await;
+    let starts = starts.lock().unwrap();
+    let [sent] = starts.as_slice() else {
+        panic!("starts: {}", starts.len());
+    };
+    let [hop] = sent.timeline.as_slice() else {
+        panic!("hops: {:?}", sent.timeline.len());
+    };
+    let location = (hop.response_headers.iter()).find(|(n, _)| n == "location");
+    let (name, value) = location.expect("a location");
+    let shown = [
+        sent.redact_url(&hop.url),
+        sent.hide_header_url_parts(name, value),
+    ];
+    assert!(!shown.join(" ").contains("Pp5R"), "{shown:?}");
+}

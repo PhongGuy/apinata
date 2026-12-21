@@ -225,6 +225,35 @@ impl UrlMask {
         }
     }
 
+    /// `url`, one of the send's, with the parts [`UrlMask::parts`] finds written `[redacted]`.
+    pub(crate) fn hide(&self, url: &str) -> String {
+        let spans = self.parts(url, false).spans(url, server_start(url));
+        let mut out = url.to_owned();
+        for span in spans.into_iter().rev() {
+            out.replace_range(span, REDACTED);
+        }
+        out
+    }
+
+    /// `value`, a header of a response to one of the send's URLs. A Location or Content-Location
+    /// names another URL of the send, whose parts this mask hides there too.
+    pub(crate) fn hide_header(&self, name: &str, value: &str) -> String {
+        let names_url = ["location", "content-location"].map(|n| name.eq_ignore_ascii_case(n));
+        let Some(traced) = self.0.as_ref().filter(|_| names_url.contains(&true)) else {
+            return value.to_owned();
+        };
+        if Url::parse(value).is_ok() {
+            return self.hide(value);
+        }
+        // A relative reference names a later URL, whose rest shows only when no secret can be cut.
+        match (traced.lost || traced.splits, value.strip_prefix('/')) {
+            (false, _) | (_, Some("")) => value.to_owned(),
+            (true, Some(_)) => format!("/{REDACTED}"),
+            (true, None) if value.is_empty() => String::new(),
+            (true, None) => REDACTED.to_owned(),
+        }
+    }
+
     /// `text`, which tells of a connection to `url`, without a host that a secret supplied.
     pub(crate) fn without_host(&self, url: &str, text: String) -> String {
         let Some(hop) = self.0.as_ref().and_then(|_| Url::parse(url).ok()) else {

@@ -14,6 +14,7 @@ use crate::script::ScriptPhase;
 use crate::session_log::Redactor;
 use crate::sse::SseEvent;
 use crate::stream::StreamEnd;
+use crate::url_mask::UrlMask;
 
 /// An HTTP response: status, headers, body and timing, built with the `with_*` methods.
 #[derive(Clone, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub struct Response {
     stopped_at_redirect_limit: bool,
     /// A call's trailing metadata, names lowercased; `None` for HTTP, which has none to read.
     trailers: Option<Vec<(String, String)>>,
+    /// The parts of the send's URLs that hold what is left of a rewritten secret.
+    url_mask: UrlMask,
 }
 
 /// Where a [`Response::set_cookies`] or [`crate::RequestResult::set_cookies`] row came from.
@@ -247,6 +250,7 @@ impl Response {
             redirects_followed: 0,
             stopped_at_redirect_limit: false,
             trailers: None,
+            url_mask: UrlMask::default(),
         }
     }
 
@@ -276,6 +280,22 @@ impl Response {
     /// Adds a warning about this send.
     pub(crate) fn with_warning(mut self, warning: Warning) -> Response {
         self.warnings.push(warning);
+        self
+    }
+
+    /// The parts of the send's URLs to hide, found when the request was resolved.
+    pub(crate) fn url_mask(&self) -> &UrlMask {
+        &self.url_mask
+    }
+
+    /// `value`, a header of this response: a Location or Content-Location with the parts of
+    /// the URL it names that hold what is left of a rewritten secret written `[redacted]`.
+    pub fn hide_header_url_parts(&self, name: &str, value: &str) -> String {
+        self.url_mask.hide_header(name, value)
+    }
+
+    pub(crate) fn with_url_mask(mut self, mask: UrlMask) -> Response {
+        self.url_mask = mask;
         self
     }
 
@@ -555,25 +575,43 @@ impl Response {
 // the redacted URL, header names and body sizes only, as ResolvedRequest's Debug does.
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        if self.url_mask == UrlMask::default() || Redactor::in_debug() {
+            return Fields(self).fmt(f);
+        }
+        // Every URL in the text, its hops' included, hides the parts the send's mask finds.
+        Redactor::fmt_debug_with(
+            Redactor::new::<&str>(&[]).with_urls(&self.url_mask),
+            &Fields(self),
+            f,
+        )
+    }
+}
+
+// The response's Debug fields before the send's URL parts are hidden in them.
+struct Fields<'a>(&'a Response);
+
+impl fmt::Debug for Fields<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Fields(this) = *self;
+        let names: Vec<&str> = this.headers.iter().map(|(name, _)| name.as_str()).collect();
         f.debug_struct("Response")
-            .field("status", &self.status)
-            .field("status_text", &self.status_text)
+            .field("status", &this.status)
+            .field("status_text", &this.status_text)
             .field("headers", &names)
-            .field("body_bytes", &self.body.len())
-            .field("response_time", &self.response_time)
-            .field("url", &Redactor::debug_url(&self.url))
-            .field("timeline", &self.timeline)
-            .field("size", &self.size)
-            .field("encoded_size", &self.encoded_size)
-            .field("truncated", &self.truncated)
-            .field("stream_end", &self.stream_end)
-            .field("body_file", &self.body_file)
-            .field("derived_credentials", &self.derived.len())
-            .field("script_cookies", &self.scripted)
-            .field("warnings", &self.warnings)
-            .field("redirects_followed", &self.redirects_followed)
-            .field("stopped_at_redirect_limit", &self.stopped_at_redirect_limit)
+            .field("body_bytes", &this.body.len())
+            .field("response_time", &this.response_time)
+            .field("url", &Redactor::debug_url(&this.url))
+            .field("timeline", &this.timeline)
+            .field("size", &this.size)
+            .field("encoded_size", &this.encoded_size)
+            .field("truncated", &this.truncated)
+            .field("stream_end", &this.stream_end)
+            .field("body_file", &this.body_file)
+            .field("derived_credentials", &this.derived.len())
+            .field("script_cookies", &this.scripted)
+            .field("warnings", &this.warnings)
+            .field("redirects_followed", &this.redirects_followed)
+            .field("stopped_at_redirect_limit", &this.stopped_at_redirect_limit)
             .finish()
     }
 }
