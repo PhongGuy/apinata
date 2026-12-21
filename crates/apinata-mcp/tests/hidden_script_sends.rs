@@ -258,3 +258,30 @@ async fn send_request_shows_no_start_of_a_secret_a_name_was_cut_inside() {
         assert!(!text.contains(form), "{form}: {text}");
     }
 }
+
+// The other warnings of a request a script ran follow the caller's own, once each.
+#[tokio::test]
+async fn send_request_lists_a_ran_requests_other_warnings_once() {
+    let s = accepting().await;
+    let code = "for (let i = 0; i < 200; i++) await bru.runRequest('t');";
+    let url = s.uri().replacen("http://", "http://acct:pw-55@", 1);
+    let target = format!(
+        "info:\n  name: t\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{url}/users/:id\"\n  params:\n    - name: id\n      value: \"7\"\n      type: path\nsettings:\n  encodeUrl: false\n"
+    );
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("r.yml", &scripted("r", 1, &format!("{}/r", s.uri()), code)),
+        ("t.yml", &target),
+    ])
+    .await;
+    server.approve_scripts(&[code]);
+    let r = server.ok("send_request", json!({"path": "r.yml"})).await;
+    assert_eq!(
+        r["warnings"],
+        json!([
+            "from request \"t.yml\": encodeUrl: false is not supported; the URL is normalized",
+            "from request \"t.yml\": credentials in the URL were not sent because the request has path params",
+        ]),
+        "{r}"
+    );
+}

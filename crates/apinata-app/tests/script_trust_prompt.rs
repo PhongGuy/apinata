@@ -517,6 +517,19 @@ fn refresh_approvals(cx: &mut TestAppContext) {
 }
 
 fn blocked_notice(cx: &mut TestAppContext) -> (Started, AnyWindowHandle, tempfile::TempDir) {
+    let (s, win, col, _model) = blocked_pane(cx);
+    (s, win, col)
+}
+
+/// As [`blocked_notice`], with the model the pane shows.
+fn blocked_pane(
+    cx: &mut TestAppContext,
+) -> (
+    Started,
+    AnyWindowHandle,
+    tempfile::TempDir,
+    gpui_kit::Entity<apinata_app::send_model::SendModel>,
+) {
     http_ready(cx);
     let server = mock_server(cx, wiremock::ResponseTemplate::new(200));
     let a = format!(
@@ -543,7 +556,23 @@ fn blocked_notice(cx: &mut TestAppContext) -> (Started, AnyWindowHandle, tempfil
     refresh_approvals(cx);
     model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx));
     finished(cx, &model);
-    (s, win, col)
+    (s, win, col, model)
+}
+
+// "Scripts not executed" from a request a script ran is that request's, so it offers no
+// "Ask again" of its own.
+#[gpui_kit::test]
+fn a_ran_requests_not_executed_notice_offers_no_ask_again(cx: &mut TestAppContext) {
+    let (_s, win, _col, model) = blocked_pane(cx);
+    assert!(present(cx, win, "response-warning-ask-again"));
+    let mut r = (*finished(cx, &model)).clone();
+    r.warnings = vec![apinata_core::Warning::RanRequest {
+        path: Some("t.yml".into()),
+        warning: Box::new(apinata_core::Warning::ScriptsNotRun),
+    }];
+    model.update(cx, |m, cx| m.show(std::sync::Arc::new(r), cx));
+    frame(cx, win);
+    assert!(!present(cx, win, "response-warning-ask-again"));
 }
 
 #[gpui_kit::test]
