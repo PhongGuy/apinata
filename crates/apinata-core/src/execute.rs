@@ -263,7 +263,10 @@ impl HopBuffer {
     fn so_far(&self, req: &ResolvedRequest) -> (Vec<Hop>, HiddenValues) {
         let mut values = req.sensitive_values().to_vec();
         values.extend(derived_list(self.placed.clone(), req.derived()));
-        (self.hops.clone(), HiddenValues(values))
+        (
+            self.hops.clone(),
+            HiddenValues(values, req.url_mask().clone()),
+        )
     }
 
     /// Keeps a credential this send placed on the wire, for its entry's redactor.

@@ -288,6 +288,12 @@ impl Response {
         &self.url_mask
     }
 
+    /// `value`, a header of this response: a Location or Content-Location with the parts of
+    /// the URL it names that hold what is left of a rewritten secret written `[redacted]`.
+    pub fn hide_header_url_parts(&self, name: &str, value: &str) -> String {
+        self.url_mask.hide_header(name, value)
+    }
+
     pub(crate) fn with_url_mask(mut self, mask: UrlMask) -> Response {
         self.url_mask = mask;
         self

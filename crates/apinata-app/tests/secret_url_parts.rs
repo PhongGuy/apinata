@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use apinata_app::body_view::BodyView;
+use apinata_app::compare_source::side_of_response;
 use apinata_app::last_response::{Limits, ResponseStore};
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, RequestResult, RunOptions,
@@ -21,8 +22,11 @@ fn sent(cx: &mut TestAppContext, base: &str) -> RequestResult {
 }
 
 fn sent_to(cx: &mut TestAppContext, url: &str, secret: &str) -> RequestResult {
-    let file = request("a", url);
-    let dir = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &file)]);
+    sent_file(cx, &request("a", url), secret)
+}
+
+fn sent_file(cx: &mut TestAppContext, file: &str, secret: &str) -> RequestResult {
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("a.yml", file)]);
     let c = Collection::open(dir.path()).expect("opens");
     let options = ContextOptions::new().sensitive_env_var("token", secret);
     let ctx = VarContext::new(&c, options).unwrap();
@@ -95,4 +99,36 @@ fn the_save_dialog_suggests_no_piece_of_a_rewritten_secret(cx: &mut TestAppConte
     cx.run_until_parked();
     let name = view.read_with(cx, |v, _| v.save_suggestion());
     assert!(!name.contains("Pp5R"), "{name}");
+}
+
+// A redirect the send did not follow keeps its Location, which names a URL of the send.
+#[gpui_kit::test]
+fn a_kept_and_a_compared_location_hide_a_rewritten_secret(cx: &mut TestAppContext) {
+    cx.update(apinata_app::tokio_bridge::init);
+    let moved = ResponseTemplate::new(302).insert_header("location", "/api/Pp5RrHh/x/");
+    let server = mock_server(cx, moved);
+    let url = format!("{}/api/{{{{token}}}}/x", server.uri());
+    let file = format!(
+        "{}settings:\n  followRedirects: false\n",
+        request("a", &url)
+    );
+    let stopped = sent_file(cx, &file, "Zq9kWx/../Pp5RrHh");
+    let response = stopped.response.as_ref().expect("answered");
+    assert_eq!(response.status(), 302);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ResponseStore::new(dir.path().join("responses"));
+    let (root, item) = (dir.path(), ip("a.yml"));
+    store
+        .save_redacted(root, &item, &stopped, &[], UNIX_EPOCH, Limits::default())
+        .unwrap();
+    let text = kept(&store);
+    assert!(!text.contains("Pp5R"), "{text}");
+    let back = store.load(root, &item).expect("kept");
+    let headers = back.result.response.as_ref().expect("a response").headers();
+    assert!(!format!("{headers:?}").contains("Pp5R"), "{headers:?}");
+
+    let side = side_of_response(response, &[], &[], None, None);
+    let shown: Vec<&str> = side.headers.iter().map(|h| h.shown.as_str()).collect();
+    assert!(!format!("{shown:?}").contains("Pp5R"), "{shown:?}");
 }

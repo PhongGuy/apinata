@@ -1447,7 +1447,8 @@ impl Entry {
         // kept copy also takes core's response mask, the one rule examples and reports share.
         let headers: Vec<(String, String)> = (response.headers().iter())
             .map(|(name, value)| {
-                let kept = apinata_core::mask_response_header(name, &forms.scrub(value));
+                let value = result.hide_header_url_parts(name, value);
+                let kept = apinata_core::mask_response_header(name, &forms.scrub(&value));
                 (name.clone(), kept)
             })
             .collect();

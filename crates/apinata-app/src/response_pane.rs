@@ -5657,10 +5657,17 @@ impl ResponsePane {
                 None => note.into_any_element(),
             };
         }
-        let pairs: Vec<(String, String)> = (self.send.read(cx).live())
+        let send = self.send.read(cx);
+        let hide = |name: &str, value: &str| match send.live_sent() {
+            Some(sent) => sent.hide_header_url_parts(name, value),
+            None => value.to_owned(),
+        };
+        let pairs: Vec<(String, String)> = (send.live())
             .map(|l| {
                 (l.headers().iter())
-                    .map(|(name, value)| (name.clone(), mask_response_header(name, value)))
+                    .map(|(name, value)| {
+                        (name.clone(), mask_response_header(name, &hide(name, value)))
+                    })
                     .collect()
             })
             .unwrap_or_default();

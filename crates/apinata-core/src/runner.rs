@@ -4873,6 +4873,7 @@ impl RequestResult {
         sent.timeline = timeline;
         sent.log_values = log_values(request, ctx);
         sent.log_values.extend(hidden.0);
+        sent.url_mask = hidden.1;
         sent
     }
 
