@@ -2946,8 +2946,8 @@ draws. Its result lists the usable scenario names, and an unknown or invalid
 name is an error that lists them. A request can still pick another scenario
 with its `x-mock-scenario` header; to change the default, stop the mock and
 start it again. Each `mock_hits` entry carries the `scenario` it ran under and
-the `fault`: its `kind` (`error`, `rate_limited`, or null when the scenario
-only added latency) and the `delay_ms` it added.
+the `fault`: its `kind` (`error`, `rate_limited`, `other`, or null when the
+scenario only added latency) and the `delay_ms` it added.
 The agent can record another app's traffic the way `apinata capture` does.
 `capture_start` names the hosts the proxy may reach, a time limit of 1 to 60
 minutes (10 by default) and, for a reverse proxy, the `upstream` URL. The first

@@ -29,7 +29,8 @@ pub(crate) struct MockStarted {
     /// The base URL the mock answers on, such as `http://127.0.0.1:4010`.
     pub url: String,
     pub routes: Vec<MockRouteDoc>,
-    /// Requests left out of the route table, and invalid fault scenarios, and why.
+    /// Requests left out of the route table and fault scenarios that cannot be used, each
+    /// with the reason.
     pub warnings: Vec<String>,
     /// The fault scenarios `scenario` or the `x-mock-scenario` header may name. To switch
     /// the default, stop the mock and start it again with another `scenario`.
