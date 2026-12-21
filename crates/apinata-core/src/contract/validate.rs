@@ -274,9 +274,33 @@ impl<'a> Eval<'a> {
                 "$ref" if has_ref => self.reference(schema, body, at, sink),
                 "type" => self.types(map, value, body, at, sink),
                 "nullable" if self.version == Version::V30 => Tri::Pass,
-                "required" => self.required(value, body, at, sink),
+                "required" => self.required(map, value, body, at, sink),
                 "properties" => self.properties(value, body, at, sink),
-                "items" => self.items(value, body, at, sink),
+                "additionalProperties" => self.additional(map, value, body, at, sink),
+                "prefixItems" => self.prefix_items(value, body, at, sink),
+                "items" => self.items(map, value, body, at, sink),
+                "enum" => match value.as_array() {
+                    Some(allowed) if allowed.iter().any(|v| json_equal(v, body)) => Tri::Pass,
+                    Some(_) => fail(sink, at, "enum", "value is not one of the allowed values"),
+                    None => Tri::unknown(UNSUPPORTED, &at.keyword("enum")),
+                },
+                "const" if json_equal(value, body) => Tri::Pass,
+                "const" => fail(sink, at, "const", "value is not the required constant"),
+                "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => {
+                    self.bound(map, key, value, body, at, sink)
+                }
+                "multipleOf" => multiple_of(value, body, at, sink),
+                "minLength" | "maxLength" => {
+                    let size = body.as_str().map(|s| s.chars().count());
+                    count(key, value, size, at, sink)
+                }
+                "minItems" | "maxItems" => {
+                    count(key, value, body.as_array().map(Vec::len), at, sink)
+                }
+                "minProperties" | "maxProperties" => {
+                    count(key, value, body.as_object().map(Map::len), at, sink)
+                }
+                "uniqueItems" => self.unique_items(value, body, at, sink),
                 "allOf" => self.all_of(value, body, at, sink),
                 "anyOf" => self.any_of(value, body, at, sink),
                 "oneOf" => self.one_of(value, body, at, sink),
@@ -367,8 +391,10 @@ impl<'a> Eval<'a> {
     }
 
     /// `required`: each missing name fails at its own entry, so no reason names a property.
+    /// In 3.0 a property whose schema is `writeOnly: true` is not required in a response.
     fn required(
         &mut self,
+        map: &'a Map<String, Value>,
         value: &Value,
         body: &Value,
         at: &Place,
@@ -385,7 +411,7 @@ impl<'a> Eval<'a> {
             let Some(name) = name.as_str() else {
                 return Tri::unknown(UNSUPPORTED, &at.keyword("required"));
             };
-            if !object.contains_key(name) {
+            if !object.contains_key(name) && !self.write_only(map, name) {
                 let path = at.schema(&["required", &i.to_string()]).schema_path;
                 sink.push(at.failure(path, "required property is missing"));
                 result = Tri::Fail;
@@ -417,26 +443,193 @@ impl<'a> Eval<'a> {
         all(results)
     }
 
-    /// `items` as one schema for every element; the tuple form is not supported.
-    fn items(
+    /// Whether 3.0 exempts the property `name` of `map` from `required` as write-only.
+    fn write_only(&mut self, map: &'a Map<String, Value>, name: &str) -> bool {
+        if self.version != Version::V30 {
+            return false;
+        }
+        let Some(schema) = map.get("properties").and_then(|p| p.get(name)) else {
+            return false;
+        };
+        let target = self.resolver.target(schema, "");
+        target.value.get("writeOnly") == Some(&Value::Bool(true))
+    }
+
+    /// `additionalProperties`: a boolean or schema for members not named in this object's own
+    /// `properties`; beside `patternProperties` it is not checked.
+    fn additional(
+        &mut self,
+        map: &Map<String, Value>,
+        value: &'a Value,
+        body: &Value,
+        at: &Place,
+        sink: &mut Vec<SchemaFailure>,
+    ) -> Tri {
+        if map.contains_key("patternProperties") {
+            let reason = "`additionalProperties` is not checked beside `patternProperties`";
+            return Tri::unknown(reason, &at.keyword("additionalProperties"));
+        }
+        if !value.is_object() && !value.is_boolean() {
+            return Tri::unknown(UNSUPPORTED, &at.keyword("additionalProperties"));
+        }
+        let Some(object) = body.as_object() else {
+            return Tri::Pass;
+        };
+        let named = map.get("properties").and_then(Value::as_object);
+        let mut results = Vec::new();
+        for (name, member) in object {
+            if named.is_some_and(|n| n.contains_key(name)) {
+                continue;
+            }
+            let next = at.member(&["additionalProperties"], name);
+            let result = if *value == Value::Bool(false) {
+                let path = next.schema_path.clone();
+                sink.push(next.failure(path, "property is not allowed here"));
+                Tri::Fail
+            } else {
+                self.visit(value, member, &next, sink)
+            };
+            results.push(result);
+        }
+        all(results)
+    }
+
+    /// `prefixItems`: one schema per leading element.
+    fn prefix_items(
         &mut self,
         value: &'a Value,
         body: &Value,
         at: &Place,
         sink: &mut Vec<SchemaFailure>,
     ) -> Tri {
+        let Some(schemas) = value.as_array() else {
+            return Tri::unknown(UNSUPPORTED, &at.keyword("prefixItems"));
+        };
+        let Some(elements) = body.as_array() else {
+            return Tri::Pass;
+        };
+        let mut results = Vec::with_capacity(schemas.len());
+        for (i, (schema, element)) in schemas.iter().zip(elements).enumerate() {
+            let i = i.to_string();
+            let next = at.member(&["prefixItems", &i], &i);
+            results.push(self.visit(schema, element, &next, sink));
+        }
+        all(results)
+    }
+
+    /// `items` as one schema for every element after any `prefixItems`; the array form is not
+    /// checked.
+    fn items(
+        &mut self,
+        map: &Map<String, Value>,
+        value: &'a Value,
+        body: &Value,
+        at: &Place,
+        sink: &mut Vec<SchemaFailure>,
+    ) -> Tri {
+        if value.is_array() {
+            return Tri::unknown("`items` in array form is not checked", &at.keyword("items"));
+        }
         if !value.is_object() && !value.is_boolean() {
             return Tri::unknown(UNSUPPORTED, &at.keyword("items"));
         }
         let Some(elements) = body.as_array() else {
             return Tri::Pass;
         };
+        let skip = map
+            .get("prefixItems")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
         let mut results = Vec::with_capacity(elements.len());
-        for (i, element) in elements.iter().enumerate() {
+        for (i, element) in elements.iter().enumerate().skip(skip) {
             let next = at.member(&["items"], &i.to_string());
             results.push(self.visit(value, element, &next, sink));
         }
         all(results)
+    }
+
+    /// One numeric bound. 3.0 writes exclusivity as a boolean beside `minimum`/`maximum`, 3.1
+    /// and 3.2 as a number of its own; the other form is Unknown.
+    fn bound(
+        &mut self,
+        map: &Map<String, Value>,
+        key: &str,
+        value: &Value,
+        body: &Value,
+        at: &Place,
+        sink: &mut Vec<SchemaFailure>,
+    ) -> Tri {
+        let v30 = self.version == Version::V30;
+        let exclusive_key = key.starts_with("exclusive");
+        if exclusive_key && value.is_boolean() != v30 {
+            let reason = format!("`{key}` is written in a form this version does not use");
+            return Tri::unknown(reason, &at.keyword(key));
+        }
+        if exclusive_key && v30 {
+            // The boolean only modifies its sibling, which carries the check.
+            return Tri::Pass;
+        }
+        let Value::Number(limit) = value else {
+            return Tri::unknown(UNSUPPORTED, &at.keyword(key));
+        };
+        let Value::Number(n) = body else {
+            return Tri::Pass;
+        };
+        let lower = matches!(key, "minimum" | "exclusiveMinimum");
+        let exclusive = exclusive_key
+            || (v30 && {
+                let flag = if lower {
+                    "exclusiveMinimum"
+                } else {
+                    "exclusiveMaximum"
+                };
+                map.get(flag) == Some(&Value::Bool(true))
+            });
+        let ok = match (number_cmp(n, limit), lower, exclusive) {
+            (None, ..) => return Tri::unknown(UNSUPPORTED, &at.keyword(key)),
+            (Some(o), true, false) => o.is_ge(),
+            (Some(o), true, true) => o.is_gt(),
+            (Some(o), false, false) => o.is_le(),
+            (Some(o), false, true) => o.is_lt(),
+        };
+        if ok {
+            return Tri::Pass;
+        }
+        let reason = if lower {
+            "number is below the minimum"
+        } else {
+            "number is above the maximum"
+        };
+        fail(sink, at, key, reason)
+    }
+
+    /// `uniqueItems`: every pair compared as JSON, each comparison charged as one visit, and
+    /// one failure for the whole array.
+    fn unique_items(
+        &mut self,
+        value: &Value,
+        body: &Value,
+        at: &Place,
+        sink: &mut Vec<SchemaFailure>,
+    ) -> Tri {
+        let Value::Bool(unique) = value else {
+            return Tri::unknown(UNSUPPORTED, &at.keyword("uniqueItems"));
+        };
+        let Some(elements) = body.as_array().filter(|_| *unique) else {
+            return Tri::Pass;
+        };
+        for (i, a) in elements.iter().enumerate() {
+            for b in &elements[i + 1..] {
+                self.visits += 1;
+                if self.visits > self.bounds.visits {
+                    return Tri::unknown(BUDGET, &at.keyword("uniqueItems"));
+                }
+                if json_equal(a, b) {
+                    return fail(sink, at, "uniqueItems", "array items are not unique");
+                }
+            }
+        }
+        Tri::Pass
     }
 
     fn all_of(
@@ -555,6 +748,104 @@ fn kind_of(value: &Value) -> &'static str {
         Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
         Value::Number(n) if n.as_f64().is_some_and(|f| f.fract() == 0.0) => "integer",
         Value::Number(_) => "number",
+    }
+}
+
+/// Record one failure at the keyword `key` of this place.
+fn fail(sink: &mut Vec<SchemaFailure>, at: &Place, key: &str, reason: &str) -> Tri {
+    sink.push(at.failure(at.keyword(key), reason));
+    Tri::Fail
+}
+
+/// A `min*`/`max*` keyword over `size`, the string length, array length or member count of
+/// the body, or `None` when the body is not of that kind.
+fn count(
+    key: &str,
+    value: &Value,
+    size: Option<usize>,
+    at: &Place,
+    sink: &mut Vec<SchemaFailure>,
+) -> Tri {
+    let Some(limit) = value.as_u64() else {
+        return Tri::unknown(UNSUPPORTED, &at.keyword(key));
+    };
+    let Some(size) = size else {
+        return Tri::Pass;
+    };
+    let size = size as u64;
+    let lower = key.starts_with("min");
+    if (lower && size >= limit) || (!lower && size <= limit) {
+        return Tri::Pass;
+    }
+    let reason = match (key, lower) {
+        ("minLength", _) => "string is shorter than allowed",
+        ("maxLength", _) => "string is longer than allowed",
+        ("minItems", _) => "array has fewer items than allowed",
+        ("maxItems", _) => "array has more items than allowed",
+        (_, true) => "object has fewer properties than allowed",
+        (_, false) => "object has more properties than allowed",
+    };
+    fail(sink, at, key, reason)
+}
+
+/// `multipleOf`: an exact remainder for two integers, else a quotient within 1e-9 of whole.
+fn multiple_of(value: &Value, body: &Value, at: &Place, sink: &mut Vec<SchemaFailure>) -> Tri {
+    let step = match value {
+        Value::Number(step) if step.as_f64().is_some_and(|f| f > 0.0) => step,
+        _ => return Tri::unknown(UNSUPPORTED, &at.keyword("multipleOf")),
+    };
+    let Value::Number(n) = body else {
+        return Tri::Pass;
+    };
+    let whole = match (exact(n), exact(step)) {
+        (Some(x), Some(m)) => x % m == 0,
+        _ => match (n.as_f64(), step.as_f64()) {
+            (Some(x), Some(m)) => {
+                let q = x / m;
+                (q - q.round()).abs() < 1e-9
+            }
+            _ => return Tri::unknown(UNSUPPORTED, &at.keyword("multipleOf")),
+        },
+    };
+    if whole {
+        return Tri::Pass;
+    }
+    fail(
+        sink,
+        at,
+        "multipleOf",
+        "number is not a multiple of the required step",
+    )
+}
+
+/// A number written as an integer, widened so every `i64` and `u64` fits.
+fn exact(n: &serde_json::Number) -> Option<i128> {
+    n.as_i64()
+        .map(i128::from)
+        .or_else(|| n.as_u64().map(i128::from))
+}
+
+/// Exact for two integers, by `f64` otherwise.
+fn number_cmp(a: &serde_json::Number, b: &serde_json::Number) -> Option<std::cmp::Ordering> {
+    match (exact(a), exact(b)) {
+        (Some(x), Some(y)) => Some(x.cmp(&y)),
+        _ => a.as_f64()?.partial_cmp(&b.as_f64()?),
+    }
+}
+
+/// JSON equality: numbers by value, so `1` equals `1.0`, and objects regardless of key order.
+fn json_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => number_cmp(x, y).is_some_and(|o| o.is_eq()),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| json_equal(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| json_equal(v, w)))
+        }
+        _ => a == b,
     }
 }
 
@@ -1073,7 +1364,7 @@ mod tests {
             (json!({"type": ["string", 1]}), json!("a"), "type"),
             (json!({"required": "a"}), json!({}), "required"),
             (json!({"required": ["a", 1]}), json!({"a": 1}), "required"),
-            (json!({"items": [{"type": "integer"}]}), json!([1]), "items"),
+            (json!({"items": 5}), json!([1]), "items"),
             (json!({"allOf": {"type": "string"}}), json!("a"), "allOf"),
             (json!({"anyOf": 1}), json!("a"), "anyOf"),
             (json!({"oneOf": "x"}), json!("a"), "oneOf"),
@@ -1087,6 +1378,395 @@ mod tests {
                 },
                 "{schema}"
             );
+        }
+    }
+
+    #[test]
+    fn enum_and_const_compare_as_json() {
+        assert_eq!(
+            verdict(json!({"enum": [1, "a"]}), json!(1.0)),
+            ContractVerdict::Pass
+        );
+        assert_eq!(
+            verdict(
+                json!({"const": {"a": [1], "b": 2}}),
+                json!({"b": 2, "a": [1.0]})
+            ),
+            ContractVerdict::Pass
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"enum": ["a", "b"]}}),
+            "S",
+            json!("c"),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/enum",
+                "value is not one of the allowed values"
+            )]
+        );
+        let r = run(Version::V31, json!({"S": {"const": 3}}), "S", json!(4));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/const",
+                "value is not the required constant"
+            )]
+        );
+    }
+
+    #[test]
+    fn additional_properties_judge_names_outside_properties() {
+        let closed = json!({"S": {"properties": {"a": {}}, "additionalProperties": false}});
+        let r = run(Version::V31, closed, "S", json!({"a": 1, "b": 2}));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "/b",
+                "/components/schemas/S/additionalProperties",
+                "property is not allowed here"
+            )]
+        );
+        let typed = json!({"S": {"additionalProperties": {"type": "integer"}}});
+        let r = run(Version::V31, typed, "S", json!({"x": "s"}));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "/x",
+                "/components/schemas/S/additionalProperties/type",
+                "expected integer, found string"
+            )]
+        );
+        let beside = verdict(
+            json!({"patternProperties": {"^a": {}}, "additionalProperties": false}),
+            json!({"b": 1}),
+        );
+        assert!(skipped_reason(&beside).is_some(), "{beside:?}");
+    }
+
+    #[test]
+    fn additional_properties_beside_all_of_rejects_other_branches_names() {
+        let schemas = json!({"S": {"allOf": [{"properties": {"a": {}}}], "properties": {"b": {}}, "additionalProperties": false}});
+        let r = run(Version::V31, schemas, "S", json!({"a": 1, "b": 2}));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "/a",
+                "/components/schemas/S/additionalProperties",
+                "property is not allowed here"
+            )]
+        );
+    }
+
+    #[test]
+    fn prefix_items_then_items_and_the_array_form_is_skipped() {
+        let tuple = json!({"S": {"prefixItems": [{"type": "integer"}, {"type": "string"}], "items": {"type": "boolean"}}});
+        assert_eq!(
+            run(Version::V31, tuple.clone(), "S", json!([1, "a", true])).verdict(),
+            ContractVerdict::Pass
+        );
+        let r = run(Version::V31, tuple.clone(), "S", json!([1, "a", 3]));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "/2",
+                "/components/schemas/S/items/type",
+                "expected boolean, found integer"
+            )]
+        );
+        let r = run(Version::V31, tuple, "S", json!(["a"]));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "/0",
+                "/components/schemas/S/prefixItems/0/type",
+                "expected integer, found string"
+            )]
+        );
+        let v = verdict(json!({"items": [{"type": "integer"}]}), json!([1]));
+        assert_eq!(
+            skipped_reason(&v),
+            Some("`items` in array form is not checked")
+        );
+    }
+
+    #[test]
+    fn bounds_follow_each_versions_exclusive_form() {
+        let r = run(Version::V30, json!({"S": {"minimum": 3}}), "S", json!(2));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/minimum",
+                "number is below the minimum"
+            )]
+        );
+        assert_eq!(
+            run(Version::V30, json!({"S": {"minimum": 3}}), "S", json!(3)).verdict(),
+            ContractVerdict::Pass
+        );
+        let ex30 = json!({"S": {"minimum": 3, "exclusiveMinimum": true, "maximum": 9, "exclusiveMaximum": true}});
+        assert_eq!(
+            run(Version::V30, ex30.clone(), "S", json!(3)).verdict(),
+            ContractVerdict::Fail
+        );
+        assert_eq!(
+            run(Version::V30, ex30.clone(), "S", json!(9)).verdict(),
+            ContractVerdict::Fail
+        );
+        assert_eq!(
+            run(Version::V30, ex30, "S", json!(4)).verdict(),
+            ContractVerdict::Pass
+        );
+        let ex31 = json!({"S": {"exclusiveMinimum": 3, "exclusiveMaximum": 9}});
+        let r = run(Version::V31, ex31.clone(), "S", json!(3));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/exclusiveMinimum",
+                "number is below the minimum"
+            )]
+        );
+        let r = run(Version::V31, ex31, "S", json!(9));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/exclusiveMaximum",
+                "number is above the maximum"
+            )]
+        );
+        let wrong = run(
+            Version::V31,
+            json!({"S": {"minimum": 1, "exclusiveMinimum": true}}),
+            "S",
+            json!(5),
+        )
+        .verdict();
+        assert_eq!(
+            skipped_reason(&wrong),
+            Some("`exclusiveMinimum` is written in a form this version does not use")
+        );
+        assert_eq!(
+            verdict(json!({"minimum": 3}), json!("a string")),
+            ContractVerdict::Pass
+        );
+    }
+
+    #[test]
+    fn multiple_of_handles_integers_and_decimals() {
+        assert_eq!(
+            verdict(json!({"multipleOf": 3}), json!(9)),
+            ContractVerdict::Pass
+        );
+        assert_eq!(
+            verdict(json!({"multipleOf": 3}), json!(10)),
+            ContractVerdict::Fail
+        );
+        assert_eq!(
+            verdict(json!({"multipleOf": 0.1}), json!(0.3)),
+            ContractVerdict::Pass
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"multipleOf": 0.1}}),
+            "S",
+            json!(0.35),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/multipleOf",
+                "number is not a multiple of the required step"
+            )]
+        );
+    }
+
+    #[test]
+    fn lengths_count_code_points_and_counts_bound_arrays_and_objects() {
+        assert_eq!(
+            verdict(json!({"maxLength": 2}), json!("é漢")),
+            ContractVerdict::Pass
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"maxLength": 2}}),
+            "S",
+            json!("abc"),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/maxLength",
+                "string is longer than allowed"
+            )]
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"minLength": 2}}),
+            "S",
+            json!("a"),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/minLength",
+                "string is shorter than allowed"
+            )]
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"minItems": 2, "maxItems": 3}}),
+            "S",
+            json!([1]),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/minItems",
+                "array has fewer items than allowed"
+            )]
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"maxItems": 1}}),
+            "S",
+            json!([1, 2]),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/maxItems",
+                "array has more items than allowed"
+            )]
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"minProperties": 1}}),
+            "S",
+            json!({}),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/minProperties",
+                "object has fewer properties than allowed"
+            )]
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"maxProperties": 1}}),
+            "S",
+            json!({"a": 1, "b": 2}),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/maxProperties",
+                "object has more properties than allowed"
+            )]
+        );
+    }
+
+    #[test]
+    fn unique_items_uses_json_equality_and_is_charged_per_comparison() {
+        assert_eq!(
+            verdict(json!({"uniqueItems": true}), json!([1, 2])),
+            ContractVerdict::Pass
+        );
+        let r = run(
+            Version::V31,
+            json!({"S": {"uniqueItems": true}}),
+            "S",
+            json!([1, 1.0, 1]),
+        );
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/uniqueItems",
+                "array items are not unique"
+            )]
+        );
+        assert_eq!(
+            verdict(
+                json!({"uniqueItems": true}),
+                json!([{"a": 1, "b": 2}, {"b": 2, "a": 1}])
+            ),
+            ContractVerdict::Fail
+        );
+        let distinct = Value::Array((0..20).map(Value::from).collect());
+        let tight = EvalBounds {
+            visits: 50,
+            depth: 400,
+        };
+        let r = run_with(
+            Version::V31,
+            json!({"S": {"uniqueItems": true}}),
+            "S",
+            distinct,
+            tight,
+        );
+        assert_eq!(
+            skipped_reason(&r.verdict()),
+            Some("the body is too large to check in full")
+        );
+    }
+
+    #[test]
+    fn a_write_only_property_is_not_required_in_a_3_0_response() {
+        let schemas = json!({
+            "S": {"type": "object", "required": ["id", "secret", "token"], "properties": {
+                "id": {"type": "integer"},
+                "secret": {"type": "string", "writeOnly": true},
+                "token": {"$ref": "#/components/schemas/Token"}
+            }},
+            "Token": {"type": "string", "writeOnly": true}
+        });
+        assert_eq!(
+            run(Version::V30, schemas.clone(), "S", json!({"id": 1})).verdict(),
+            ContractVerdict::Pass
+        );
+        let r = run(Version::V31, schemas, "S", json!({"id": 1}));
+        assert_eq!(r.failures.len(), 2, "{r:?}");
+    }
+
+    #[test]
+    fn reasons_never_quote_the_body_or_the_description() {
+        let schemas = json!({"S": {"type": "object", "required": ["DESCKEY1"], "properties": {
+            "DESCKEY2": {"enum": ["DESCVAL1"]},
+            "DESCKEY3": {"const": "DESCVAL2"},
+            "DESCKEY4": {"type": "string", "maxLength": 1},
+            "DESCKEY5": {"type": "integer", "minimum": 7777},
+            "DESCKEY6": {"type": "array", "uniqueItems": true},
+            "DESCKEY7": {"type": "object", "additionalProperties": false},
+            "DESCKEY8": {"anyOf": [{"type": "integer"}, {"type": "boolean"}]},
+            "DESCKEY9": {"type": "string", "pattern": "DESCVAL3"}
+        }}});
+        let body = json!({"DESCKEY2": "BODYVAL1", "DESCKEY3": "BODYVAL2", "DESCKEY4": "BODYVAL3",
+            "DESCKEY5": 1234, "DESCKEY6": ["BODYVAL4", "BODYVAL4"], "DESCKEY7": {"BODYKEY1": 1},
+            "DESCKEY8": "BODYVAL5", "DESCKEY9": "BODYVAL6"});
+        let r = run(Version::V31, schemas, "S", body);
+        assert_eq!(r.failures.len(), 8, "{r:?}");
+        let skipped = verdict(json!({"type": "string", "DESCKEYX": 1}), json!("BODYVAL7"));
+        let mut reasons: Vec<String> = r.failures.iter().map(|f| f.reason.clone()).collect();
+        reasons.extend(skipped_reason(&skipped).map(str::to_owned));
+        for reason in &reasons {
+            for needle in ["DESC", "BODY", "7777", "1234"] {
+                assert!(!reason.contains(needle), "{reason}");
+            }
         }
     }
 }
