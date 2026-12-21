@@ -5025,7 +5025,8 @@ impl RequestResult {
                 let port = u
                     .port()
                     .map(|p| format!(":{}", shown(parts.port, p.to_string())));
-                let path = shown(parts.rest, u.path().trim_start_matches('/').to_owned());
+                let path = u.path().strip_prefix('/').unwrap_or(u.path());
+                let path = shown(parts.rest && !path.is_empty(), path.to_owned());
                 format!("{host}{}/{path}", port.unwrap_or_default())
             }
             _ => hop.label(),

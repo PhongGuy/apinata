@@ -576,7 +576,7 @@ impl fmt::Debug for Response {
             .field("headers", &names)
             .field("body_bytes", &self.body.len())
             .field("response_time", &self.response_time)
-            .field("url", &Redactor::debug_url(&self.url))
+            .field("url", &self.url_mask.hide(&Redactor::debug_url(&self.url)))
             .field("timeline", &self.timeline)
             .field("size", &self.size)
             .field("encoded_size", &self.encoded_size)

@@ -707,3 +707,19 @@ fn masked_code_holds_no_piece_of_a_rewritten_secret() {
     let code = apinata_core::generate_masked(&request, target, &[(secret, "<secret>")], "<secret>");
     assert!(code.contains("http://127.0.0.1:9/<secret>/x"), "{code}");
 }
+
+// A secret the caller does not mask still hides the parts that hold what is left of it.
+#[test]
+fn masked_code_hides_the_parts_of_a_rewritten_secret_it_was_not_given() {
+    let secret = "Zq9kWx/../Pp5RrHh";
+    let yaml = get("http://127.0.0.1:9/{{tok}}/x", "");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("r.yml", &yaml)]);
+    let c = apinata_core::Collection::open(dir.path()).expect("opens");
+    let ctx = apinata_core::VarContext::new(&c, options(secret)).expect("context");
+    let request =
+        apinata_core::resolve(crate::common::request(&c, "r.yml"), &ctx).expect("resolves");
+    let target = "curl".parse().expect("a target");
+    let masks = [("another-value", "<other>")];
+    let code = apinata_core::generate_masked(&request, target, &masks, "<secret>");
+    assert_absent(&code.to_ascii_lowercase(), &["pp5r"]);
+}

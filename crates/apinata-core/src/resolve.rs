@@ -354,10 +354,14 @@ impl ResolvedRequest {
         if self.url_mask.parts(&self.url, false) == Parts::default() {
             return sent;
         }
-        // What auth added to the query follows the parsed URL.
+        // What auth added to the query follows the parsed URL. Parsing the text again is
+        // faithful only where encoding and dropped credentials did not shape the parsed URL.
         let added = self.url.strip_prefix(self.parsed_url.as_str());
-        match (parse_url(&map(&self.url_text)), added) {
-            (Ok(again), Some(added))
+        let text = map(&self.url_text);
+        let faithful = text != self.url_text
+            && parse_url(&self.url_text).is_ok_and(|url| url == self.parsed_url);
+        match (parse_url(&text).ok().filter(|_| faithful), added) {
+            (Some(again), Some(added))
                 if again.query().is_some() == self.parsed_url.query().is_some() =>
             {
                 format!("{again}{}", map(added))
