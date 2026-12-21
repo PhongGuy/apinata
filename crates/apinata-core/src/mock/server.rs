@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -13,8 +13,9 @@ use tokio::task::JoinSet;
 
 use super::pick::{Candidate, Overrides, Pick, parse_query, pick};
 use super::respond::{HitLog, fill_params, miss_body};
-use super::routes::{RouteTable, path_segments};
-use super::{HitHook, MockHit};
+use super::routes::{Entry, Route, RouteTable, path_segments};
+use super::scenario::{Fault, Faults, Plan};
+use super::{HitHook, MockFault, MockHit};
 use crate::dynamic::{self, Generator};
 
 /// Largest request body read before answering 413.
@@ -28,6 +29,13 @@ pub(super) struct Shared {
     pub hook: Option<HitHook>,
     /// The context's fixed seed and clock for `{{$name}}` values, so a seeded run repeats.
     pub dynamic: std::sync::RwLock<Option<(u64, SystemTime)>>,
+    pub faults: std::sync::Mutex<Faults>,
+}
+
+impl Shared {
+    pub fn faults(&self) -> std::sync::MutexGuard<'_, Faults> {
+        self.faults.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// One generator per hit, so every `{{$name}}` in its headers and body shares one clock.
@@ -68,6 +76,14 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
+fn json_value(status: u16, body: &serde_json::Value) -> Response<Full<Bytes>> {
+    json_response(
+        status,
+        serde_json::to_vec_pretty(body).unwrap_or_default(),
+        false,
+    )
+}
+
 fn json_response(status: u16, body: Vec<u8>, close: bool) -> Response<Full<Bytes>> {
     let mut builder = Response::builder()
         .status(status)
@@ -104,6 +120,10 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse().ok()),
     };
+    let named = req
+        .headers()
+        .get("x-mock-scenario")
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_string());
 
     // The body is never used, only bounded: an oversized one is refused and the connection
     // closed so the client sees the 413 instead of a hang.
@@ -140,65 +160,150 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
         },
     };
 
-    if !shared.delay.is_zero() {
-        tokio::time::sleep(shared.delay).await;
-    }
-
-    match picked {
-        Pick::Hit { entry, fallback } => {
-            let p = &entry.prepared;
-            // Path params fill `{{name}}` and known `{{$name}}` get random values; no other
-            // variable is ever resolved.
-            let decoded = path_segments(&path);
-            let params: Vec<(&str, &str)> = route
-                .iter()
-                .flat_map(|r| &r.segments)
-                .zip(&decoded)
-                .filter(|(t, _)| t.len() > 1 && t.starts_with(':'))
-                .map(|(t, v)| (&t[1..], v.as_str()))
-                .collect();
-            // Random values are drawn before path params go in, so a value sent in the path
-            // is never expanded.
-            let mut generator = hit_generator(shared);
-            let mut fill = |raw: &str| fill_params(&dynamic::mock(raw, &mut generator), &params);
-            let mut builder = Response::builder().status(p.status);
-            for (name, raw) in &p.headers {
-                // A substituted value that is not a valid header keeps the recorded text.
-                let filled = fill(raw);
-                let value = if http::HeaderValue::from_bytes(filled.as_bytes()).is_ok() {
-                    filled
-                } else {
-                    raw.clone()
-                };
-                builder = builder.header(name.as_str(), value);
-            }
-            let body = match std::str::from_utf8(&p.body) {
-                Ok(text) if !p.binary => fill(text).into_bytes(),
-                _ => p.body.clone(),
-            };
-            let mut response = builder
-                .body(Full::new(Bytes::from(body)))
-                .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
-            if let Some(reason) = p
-                .reason
-                .as_deref()
-                .and_then(|r| ReasonPhrase::try_from(r.as_bytes()).ok())
-            {
-                response.extensions_mut().insert(reason);
-            }
-            let hit = MockHit::new(
-                &method,
-                &path,
-                p.status,
-                Some((&entry.request, &entry.example.name)),
-                fallback,
-            );
+    // The scenario is decided before anything is answered; one the request names but the
+    // collection cannot run is refused rather than ignored.
+    let template = route.map(|r| format!("/{}", r.segments.join("/")));
+    let decided = shared.faults().plan(
+        named.as_deref(),
+        route
+            .zip(template.as_deref())
+            .map(|(r, t)| (r.method.as_str(), t)),
+        Instant::now(),
+    );
+    let planned = match decided {
+        Ok(planned) => planned,
+        Err(e) => {
+            let mut hit = MockHit::new(&method, &path, 400, None, false);
+            hit.scenario = named;
             record(shared, hit);
-            response
+            let body = serde_json::json!({
+                "error": e.to_string(),
+                "scenarios": shared.faults().names(),
+            });
+            return json_value(400, &body);
         }
-        Pick::Miss { candidates } => {
-            record(shared, MockHit::new(&method, &path, 404, None, false));
-            json_response(404, miss_body(&method, &path, &candidates), false)
+    };
+    let (scenario, plan) = match planned {
+        Some((name, plan)) => (Some(name), plan),
+        None => (
+            None,
+            Plan {
+                fault: None,
+                delay_ms: 0,
+            },
+        ),
+    };
+
+    let (response, mut hit) = match (plan.fault, &scenario) {
+        (Some(Fault::RateLimited { retry_after_secs }), Some(name)) => {
+            let body =
+                serde_json::json!({"error": "rate limited by mock scenario", "scenario": name});
+            let mut response = json_value(429, &body);
+            if let Ok(value) = http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+                response.headers_mut().insert("retry-after", value);
+            }
+            (response, MockHit::new(&method, &path, 429, None, false))
         }
+        (Some(Fault::Error(status)), Some(name)) => {
+            // The route's own example with that status reads more like the real API.
+            let saved = route
+                .into_iter()
+                .flat_map(|r| &r.entries)
+                .find(|e| e.prepared.status == status);
+            match saved {
+                Some(entry) => serve(shared, entry, route, &method, &path, false),
+                None => {
+                    let body = serde_json::json!({
+                        "error": "injected by mock scenario",
+                        "scenario": name,
+                        "status": status,
+                    });
+                    (
+                        json_value(status, &body),
+                        MockHit::new(&method, &path, status, None, false),
+                    )
+                }
+            }
+        }
+        _ => match picked {
+            Pick::Hit { entry, fallback } => serve(shared, entry, route, &method, &path, fallback),
+            Pick::Miss { candidates } => (
+                json_response(404, miss_body(&method, &path, &candidates), false),
+                MockHit::new(&method, &path, 404, None, false),
+            ),
+        },
+    };
+    hit.fault = plan.fault.map(|f| match f {
+        Fault::Error(_) => MockFault::Error,
+        Fault::RateLimited { .. } => MockFault::RateLimited,
+    });
+    hit.delay_ms = plan.delay_ms;
+    hit.scenario = scenario;
+    // Logged when decided, so a client that gives up during the delay still shows in the log.
+    record(shared, hit);
+
+    let delay = shared.delay + Duration::from_millis(plan.delay_ms);
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
     }
+    response
+}
+
+/// Replays `entry` with its path params and `{{$name}}` values filled.
+fn serve(
+    shared: &Shared,
+    entry: &Entry,
+    route: Option<&Route>,
+    method: &str,
+    path: &str,
+    fallback: bool,
+) -> (Response<Full<Bytes>>, MockHit) {
+    let p = &entry.prepared;
+    // Path params fill `{{name}}` and known `{{$name}}` get random values; no other
+    // variable is ever resolved.
+    let decoded = path_segments(path);
+    let params: Vec<(&str, &str)> = route
+        .iter()
+        .flat_map(|r| &r.segments)
+        .zip(&decoded)
+        .filter(|(t, _)| t.len() > 1 && t.starts_with(':'))
+        .map(|(t, v)| (&t[1..], v.as_str()))
+        .collect();
+    // Random values are drawn before path params go in, so a value sent in the path
+    // is never expanded.
+    let mut generator = hit_generator(shared);
+    let mut fill = |raw: &str| fill_params(&dynamic::mock(raw, &mut generator), &params);
+    let mut builder = Response::builder().status(p.status);
+    for (name, raw) in &p.headers {
+        // A substituted value that is not a valid header keeps the recorded text.
+        let filled = fill(raw);
+        let value = if http::HeaderValue::from_bytes(filled.as_bytes()).is_ok() {
+            filled
+        } else {
+            raw.clone()
+        };
+        builder = builder.header(name.as_str(), value);
+    }
+    let body = match std::str::from_utf8(&p.body) {
+        Ok(text) if !p.binary => fill(text).into_bytes(),
+        _ => p.body.clone(),
+    };
+    let mut response = builder
+        .body(Full::new(Bytes::from(body)))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+    if let Some(reason) = p
+        .reason
+        .as_deref()
+        .and_then(|r| ReasonPhrase::try_from(r.as_bytes()).ok())
+    {
+        response.extensions_mut().insert(reason);
+    }
+    let hit = MockHit::new(
+        method,
+        path,
+        p.status,
+        Some((&entry.request, &entry.example.name)),
+        fallback,
+    );
+    (response, hit)
 }

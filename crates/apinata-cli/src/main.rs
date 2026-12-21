@@ -192,7 +192,7 @@ enum Command {
     /// serving without the log.
     #[command(after_help = "Exit codes:\n  \
         0  stopped by ctrl-c\n  \
-        3  the server could not start (usage, collection or bind error)")]
+        3  the server could not start (usage, collection, bind error, or an unknown or invalid --scenario)")]
     Mock(MockArgs),
     /// Record traffic through a local proxy into a HAR file, with credentials redacted.
     ///
@@ -1524,6 +1524,13 @@ pub struct MockArgs {
     /// Wait this many milliseconds before every reply.
     #[arg(long, default_value_t = 0, value_name = "MS")]
     pub delay: u64,
+    /// Run every request under this fault scenario from the collection's `mockScenarios`;
+    /// a request's `x-mock-scenario` header picks another.
+    #[arg(long, value_name = "NAME")]
+    pub scenario: Option<String>,
+    /// Seed the scenarios' random draws, so a run repeats the same faults and latencies.
+    #[arg(long, value_name = "N")]
+    pub seed: Option<u64>,
 }
 
 #[derive(clap::Args)]
