@@ -792,7 +792,7 @@ mod tests {
     fn debug_hides_names_a_secret_of_the_send_spells() {
         let url = format!("https://x.test/{NAME}/a?{NAME}=1");
         let res = Response::new(200)
-            .with_header(&format!("x-{NAME}"), "v")
+            .with_header(format!("x-{NAME}"), "v")
             .with_url(&url)
             .with_timeline(vec![hop_to(&url)])
             .with_hidden_values(vec![NAME.to_owned()]);
