@@ -59,8 +59,20 @@ async fn a_client_stream_sends_each_message_then_half_closes() {
             "Trailers"
         ]
     );
-    assert_eq!(events[1].kind, GrpcEventKind::Sent { index: 0 });
-    assert_eq!(events[2].kind, GrpcEventKind::Sent { index: 1 });
+    assert_eq!(
+        events[1].kind,
+        GrpcEventKind::Sent {
+            index: 0,
+            warnings: Vec::new()
+        }
+    );
+    assert_eq!(
+        events[2].kind,
+        GrpcEventKind::Sent {
+            index: 1,
+            warnings: Vec::new()
+        }
+    );
     assert_eq!(events[4].data, "{\"text\":\"hi,n\"}");
 }
 

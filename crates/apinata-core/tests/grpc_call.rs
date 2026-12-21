@@ -88,7 +88,13 @@ async fn a_unary_call_logs_its_exchange_and_ok_trailers() {
         "{}",
         events[0].data
     );
-    assert_eq!(events[1].kind, GrpcEventKind::Sent { index: 0 });
+    assert_eq!(
+        events[1].kind,
+        GrpcEventKind::Sent {
+            index: 0,
+            warnings: Vec::new()
+        }
+    );
     assert_eq!(events[1].data, "{\"text\":\"hi\"}");
     match &events[2].kind {
         GrpcEventKind::Headers { metadata } => {

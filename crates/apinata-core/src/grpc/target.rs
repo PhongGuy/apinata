@@ -10,6 +10,7 @@ use url::Url;
 use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::grpc_edit::GrpcMethodType;
+use crate::hidden_place::HiddenFinding;
 use crate::js;
 use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{
@@ -18,7 +19,7 @@ use crate::resolve::{
 };
 use crate::secret_names::MIN_CHARS;
 use crate::session_log::Redactor;
-use crate::ws::target::hidden_values;
+use crate::ws::target::{expand_message, hidden_values};
 
 /// Standard base64 that reads a `-bin` value with or without its padding.
 const BIN: GeneralPurpose = GeneralPurpose::new(
@@ -262,6 +263,7 @@ pub struct GrpcOutgoing {
     title: String,
     json: String,
     hidden: Vec<String>,
+    found: Vec<HiddenFinding>,
 }
 
 impl GrpcOutgoing {
@@ -283,6 +285,11 @@ impl GrpcOutgoing {
     /// The sensitive values expanded into the message, for the call's log to mask.
     pub(crate) fn hidden(&self) -> &[String] {
         &self.hidden
+    }
+
+    /// The direction controls the JSON holds, not yet masked.
+    pub(crate) fn found(&self) -> &[HiddenFinding] {
+        &self.found
     }
 }
 
@@ -327,7 +334,7 @@ fn outgoing(
     title: String,
     raw: &str,
 ) -> Result<GrpcOutgoing, ResolveError> {
-    let (text, hidden) = expand_text(file, vars, raw)?;
+    let (text, hidden, found) = expand_message(file, vars, raw)?;
     // The check runs on the expanded text, and its error carries only the title, so a secret
     // that breaks the JSON never reaches the message.
     let json = if js::js_trim(&text).is_empty() {
@@ -342,6 +349,7 @@ fn outgoing(
         title,
         json,
         hidden,
+        found,
     })
 }
 

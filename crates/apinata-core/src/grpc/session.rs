@@ -23,10 +23,11 @@ use crate::grpc::target::{
     GrpcMetadataValue, GrpcOutgoing, GrpcTarget, grpc_message, outgoing_text,
 };
 use crate::grpc::transport::ExecService;
+use crate::hidden_place::{HiddenFinding, HiddenSink, LabelMask, label_secrets};
 use crate::loopback::CALLBACK_TIMEOUT;
 use crate::oauth2::{AuthorizeOptions, OAuth2Error};
 use crate::request::RequestFile;
-use crate::resolve::effective_oauth2;
+use crate::resolve::{Warning, effective_oauth2};
 use crate::session_log::Redactor;
 use crate::ws::event::{RING_BYTES, RING_EVENTS};
 
@@ -192,6 +193,8 @@ struct Shared {
     status: Mutex<Option<(i32, String)>>,
     /// The masked text of the latest logged `Error` event.
     last_error: Mutex<Option<String>>,
+    /// The hidden characters the call's messages held, so each is reported once.
+    reported: Mutex<HiddenSink>,
 }
 
 impl Shared {
@@ -207,7 +210,26 @@ impl Shared {
             received: AtomicU64::new(0),
             status: Mutex::new(None),
             last_error: Mutex::new(None),
+            reported: Mutex::new(HiddenSink::default()),
         })
+    }
+
+    /// Every value learnt so far that can stand for a secret inside a name.
+    fn label_secrets(&self) -> Vec<String> {
+        let hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+        label_secrets(&[], &hidden)
+    }
+
+    /// The warnings a sent message shows for `found`: masked against every value learnt so
+    /// far, and only what the call has not reported before.
+    fn message_warnings(&self, found: &[HiddenFinding]) -> Vec<Warning> {
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let secrets = self.label_secrets();
+        (self.reported.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .note_message(found, &secrets)
     }
 
     /// Adds `values` (empties skipped, duplicates ignored) to what every later event is masked with.
@@ -549,7 +571,8 @@ impl GrpcSession {
             }
         };
         // Sent is logged before the message is queued, so it always precedes the reply.
-        let kind = GrpcEventKind::Sent { index };
+        let warnings = self.shared.message_warnings(message.found());
+        let kind = GrpcEventKind::Sent { index, warnings };
         let size = encoded.encoded_len() as u64;
         let seq = self
             .shared
@@ -679,6 +702,15 @@ impl GrpcSession {
         (self.shared.hidden.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Adds what the call's messages held to `warnings`, a row's own, masked against every
+    /// value the call hides and kept to a row's bound.
+    pub(crate) fn hidden_warnings(&self, warnings: &mut Vec<Warning>) {
+        let secrets = self.shared.label_secrets();
+        (self.shared.reported.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .report(warnings, &LabelMask::new(&secrets));
     }
 
     /// The masked text of the latest `Error` event, when one was logged.

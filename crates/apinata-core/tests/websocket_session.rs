@@ -274,6 +274,7 @@ async fn a_saved_message_is_sent_and_its_echo_logged_after_the_opening_events() 
     let sent = WsEventKind::Sent {
         title: Some("first".to_owned()),
         message_type: "text".to_owned(),
+        warnings: Vec::new(),
     };
     assert_eq!(
         (&events[2].kind, events[2].data.as_str(), events[2].size),

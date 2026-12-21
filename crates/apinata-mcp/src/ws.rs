@@ -211,6 +211,9 @@ pub(crate) struct WsEventDoc {
     /// Who ended the connection, on `closed`: `client`, `server` or `dropped`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// The hidden characters a sent message held, on `sent` when there are any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// The close that ended the socket.
@@ -314,6 +317,7 @@ impl<'a> Collector<'a> {
             code: None,
             reason: None,
             by: None,
+            warnings: Vec::new(),
         };
         doc.kind = match &event.kind {
             WsEventKind::Connecting => "connecting",
@@ -327,9 +331,13 @@ impl<'a> Collector<'a> {
             WsEventKind::Sent {
                 title,
                 message_type,
+                warnings,
             } => {
                 doc.title = title.clone().filter(|t| !t.is_empty());
                 doc.message_type = Some(message_type.clone());
+                doc.warnings = (warnings.iter())
+                    .map(|w| self.redactor.scrub(&w.to_string()))
+                    .collect();
                 "sent"
             }
             WsEventKind::Received { binary } => {
@@ -379,6 +387,7 @@ mod tests {
             code: None,
             reason: None,
             by: None,
+            warnings: Vec::new(),
         }
     }
 

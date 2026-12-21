@@ -10,9 +10,11 @@ use crate::execute::error_urls::ErrorUrls;
 
 use crate::context::VarContext;
 use crate::error::ResolveError;
+use crate::hidden_place::{HiddenClass, HiddenFinding, HiddenPlace};
 use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{
-    ResolvedRequest, Warning, expand_text, prepare_unchecked, resolve_prepared, session_warnings,
+    ResolvedRequest, Warning, expand_text, expand_text_found, prepare_unchecked, resolve_prepared,
+    session_warnings,
 };
 use crate::ws::target::{hidden_values, ws_shown};
 
@@ -135,6 +137,7 @@ pub struct SioOutgoing {
     args: String,
     ack: bool,
     hidden: Vec<String>,
+    found: Vec<HiddenFinding>,
 }
 
 // The arguments and hidden values may be secrets, so Debug shows only the arguments' length.
@@ -177,6 +180,11 @@ impl SioOutgoing {
     /// The sensitive values the emit took, to scrub from anything shown.
     pub(crate) fn hidden(&self) -> &[String] {
         &self.hidden
+    }
+
+    /// The hidden characters the event name and arguments hold, not yet masked.
+    pub(crate) fn found(&self) -> &[HiddenFinding] {
+        &self.found
     }
 }
 
@@ -323,15 +331,30 @@ pub fn sio_emit(
         event: written_event.clone(),
         reason,
     };
-    let (event, mut hidden) = expand_text(file, vars, &written_event)?;
+    // A name is matched exactly, so any hidden character in it counts; the arguments are
+    // free text, where only a direction control misleads.
+    let (event, mut hidden, mut found) = expand_text_found(
+        file,
+        vars,
+        &written_event,
+        HiddenPlace::EventName,
+        HiddenClass::All,
+    )?;
     if event.is_empty() {
         return Err(invalid("the event name is empty".to_owned()));
     }
     if RESERVED.contains(&event.as_str()) {
         return Err(invalid(format!("`{event}` is reserved by Socket.IO")));
     }
-    let (text, more) = expand_text(file, vars, &written_args)?;
+    let (text, more, in_args) = expand_text_found(
+        file,
+        vars,
+        &written_args,
+        HiddenPlace::Message,
+        HiddenClass::Direction,
+    )?;
     hidden.extend(more);
+    found.extend(in_args);
     let text = text.trim();
     let values = if text.is_empty() {
         Vec::new()
@@ -351,5 +374,6 @@ pub fn sio_emit(
         args,
         ack,
         hidden,
+        found,
     })
 }

@@ -15,8 +15,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::context::VarContext;
 use crate::error::ResolveError;
+use crate::hidden_place::{HiddenFinding, HiddenSink, label_secrets};
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::expand_text;
+use crate::resolve::Warning;
 use crate::session_log::Redactor;
 use crate::sio::target::{EmitSource, SioOutgoing, sio_emit};
 use crate::subscription::socket::{close, drain};
@@ -24,7 +25,7 @@ use crate::ws::event::{
     ClosedBy, EventRing, NAME_CAP, PREVIEW_CAP, RING_BYTES, RING_EVENTS, WsBatch, WsDirection,
     WsEventKind, WsState, cut, hex_preview,
 };
-use crate::ws::target::{WsOutgoing, ws_message};
+use crate::ws::target::{WsOutgoing, expand_message, ws_message};
 
 /// The largest incoming message or frame a session accepts.
 const MAX_INCOMING: usize = 16 << 20;
@@ -123,6 +124,8 @@ pub(crate) struct Shared {
     hidden: Mutex<Vec<String>>,
     /// The mask built from `hidden`, swapped whole so masking never holds a lock.
     mask: Mutex<Arc<Redactor>>,
+    /// The hidden characters the session's messages held, so each is reported once.
+    reported: Mutex<HiddenSink>,
 }
 
 impl Shared {
@@ -134,7 +137,22 @@ impl Shared {
             version: watch::Sender::new(0),
             hidden: Mutex::new(Vec::new()),
             mask: Mutex::new(Arc::new(Redactor::none())),
+            reported: Mutex::new(HiddenSink::default()),
         })
+    }
+
+    /// The warnings a sent message shows for `found`: masked against every value learnt so
+    /// far, and only what the session has not reported before.
+    pub(crate) fn message_warnings(&self, found: &[HiddenFinding]) -> Vec<Warning> {
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let hidden = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
+        let secrets = label_secrets(&[], &hidden);
+        drop(hidden);
+        (self.reported.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .note_message(found, &secrets)
     }
 
     /// Adds `values` (empties skipped, duplicates ignored) to what every later event is masked with.
@@ -207,10 +225,12 @@ impl Shared {
                 title,
                 event,
                 ack_id,
+                warnings,
             } => WsEventKind::Emitted {
                 title: title.map(|t| cut(&mask.redact(&t), NAME_CAP)),
                 event: cut(&mask.redact(&event), NAME_CAP),
                 ack_id,
+                warnings,
             },
             // The preview comes from the masked data, never from what the caller passed.
             WsEventKind::Event {
@@ -340,8 +360,9 @@ impl WsSession {
     /// Resolves `text` against the session's item and sends it as an untitled `text` message.
     pub async fn send_text(&self, text: String, vars: &VarContext) -> Result<u64, WsError> {
         self.refuse_raw()?;
-        let resolved = expand_text(&self.file, vars, &text)
-            .map(|(data, hidden)| WsOutgoing::new(None, "text".to_owned(), data, hidden));
+        let resolved = expand_message(&self.file, vars, &text).map(|(data, hidden, found)| {
+            WsOutgoing::checked(None, "text".to_owned(), data, hidden, found)
+        });
         self.send_resolved(resolved, vars).await
     }
 
@@ -522,6 +543,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                             let kind = WsEventKind::Sent {
                                 title: outgoing.title().map(str::to_owned),
                                 message_type: outgoing.message_type().to_owned(),
+                                warnings: shared.message_warnings(outgoing.found()),
                             };
                             let size = outgoing.data().len() as u64;
                             let data = outgoing.data().to_owned();
@@ -921,6 +943,7 @@ mod tests {
         let sent = WsEventKind::Sent {
             title: Some("m".to_owned()),
             message_type: "text".to_owned(),
+            warnings: Vec::new(),
         };
         assert_eq!(
             (
@@ -1949,6 +1972,7 @@ mod tests {
             title: Some(long.clone()),
             event: "e".to_owned(),
             ack_id: None,
+            warnings: Vec::new(),
         };
         shared
             .record(WsDirection::Outgoing, emitted, "[]".to_owned(), 2)
@@ -1963,6 +1987,7 @@ mod tests {
                 title: Some(want),
                 event: "e".to_owned(),
                 ack_id: None,
+                warnings: Vec::new(),
             }
         );
     }
@@ -1986,6 +2011,7 @@ mod tests {
             title: Some("t s3cret-token".to_owned()),
             event: "e s3cret-token".to_owned(),
             ack_id: Some(3),
+            warnings: Vec::new(),
         };
         shared
             .record(WsDirection::Outgoing, emitted, "[]".to_owned(), 2)
@@ -2030,6 +2056,7 @@ mod tests {
                 title: Some("t [redacted]".to_owned()),
                 event: "e [redacted]".to_owned(),
                 ack_id: Some(3),
+                warnings: Vec::new(),
             }
         );
         let WsEventKind::ConnectError { message } = &events[2].kind else {

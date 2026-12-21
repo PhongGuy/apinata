@@ -80,7 +80,10 @@ fn call() -> Vec<GrpcEvent> {
         ),
         ev(
             1,
-            GrpcEventKind::Sent { index: 0 },
+            GrpcEventKind::Sent {
+                index: 0,
+                warnings: Vec::new(),
+            },
             "{\"text\":\"hi\"}",
             false,
         ),

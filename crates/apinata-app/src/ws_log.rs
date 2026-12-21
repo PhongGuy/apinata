@@ -283,6 +283,7 @@ fn label(event: &WsEvent) -> String {
         WsEventKind::Sent {
             title,
             message_type,
+            ..
         } => title.clone().unwrap_or_else(|| message_type.clone()),
         WsEventKind::Received { binary: true } => "binary".to_owned(),
         WsEventKind::Received { binary: false } => String::new(),
@@ -314,6 +315,7 @@ fn label(event: &WsEvent) -> String {
             title,
             event,
             ack_id,
+            ..
         } => {
             let name = emitted_name(title.as_deref(), event);
             match ack_id {
