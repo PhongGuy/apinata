@@ -1024,4 +1024,69 @@ mod tests {
             Some("the body or schema nests too deeply to check")
         );
     }
+
+    #[test]
+    fn a_ref_chain_past_the_cap_is_skipped() {
+        let mut schemas = Map::new();
+        for i in 1..=Resolver::MAX_CHAIN + 1 {
+            let next = format!("#/components/schemas/s{}", i + 1);
+            schemas.insert(format!("s{i}"), json!({"$ref": next}));
+        }
+        schemas.insert(
+            format!("s{}", Resolver::MAX_CHAIN + 2),
+            json!({"type": "string"}),
+        );
+        for version in [Version::V30, Version::V31] {
+            let r = run(version, Value::Object(schemas.clone()), "s1", json!(1));
+            assert!(r.failures.is_empty(), "{r:?}");
+            assert_eq!(
+                r.verdict(),
+                ContractVerdict::Skipped {
+                    reason: "a `$ref` chain is too long to follow".into(),
+                    schema_path: Some(format!("/components/schemas/s{}", Resolver::MAX_CHAIN + 1)),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_3_0_ref_cycle_ends_skipped() {
+        let schemas = json!({
+            "A": {"$ref": "#/components/schemas/B"},
+            "B": {"$ref": "#/components/schemas/A"}
+        });
+        let r = run(Version::V30, schemas, "A", json!({}));
+        assert!(r.failures.is_empty(), "{r:?}");
+        assert_eq!(
+            r.verdict(),
+            ContractVerdict::Skipped {
+                reason: "the schema refers back to itself at the same place in the body".into(),
+                schema_path: Some("/components/schemas/A".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn malformed_keyword_values_are_skipped_as_unsupported() {
+        let cases = [
+            (json!({"type": "integr"}), json!(1), "type"),
+            (json!({"type": ["string", 1]}), json!("a"), "type"),
+            (json!({"required": "a"}), json!({}), "required"),
+            (json!({"required": ["a", 1]}), json!({"a": 1}), "required"),
+            (json!({"items": [{"type": "integer"}]}), json!([1]), "items"),
+            (json!({"allOf": {"type": "string"}}), json!("a"), "allOf"),
+            (json!({"anyOf": 1}), json!("a"), "anyOf"),
+            (json!({"oneOf": "x"}), json!("a"), "oneOf"),
+        ];
+        for (schema, body, keyword) in cases {
+            assert_eq!(
+                verdict(schema.clone(), body),
+                ContractVerdict::Skipped {
+                    reason: "a keyword this check does not support".into(),
+                    schema_path: Some(format!("/components/schemas/S/{keyword}")),
+                },
+                "{schema}"
+            );
+        }
+    }
 }
