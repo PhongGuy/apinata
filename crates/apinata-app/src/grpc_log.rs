@@ -5,6 +5,7 @@ use apinata_core::{GrpcBatch, GrpcEvent, GrpcEventKind};
 use crate::body_text::{beautify_json, format_size};
 use crate::live_stream::preview;
 use crate::log_feed::clock_label;
+use crate::response_pane::warning_texts;
 use crate::tab_log::{TabEvent, TabLog};
 use crate::ws_log::WsRow;
 
@@ -58,6 +59,10 @@ pub fn grpc_row(event: &GrpcEvent) -> WsRow {
         size,
         truncated: event.truncated,
         error: false,
+        warnings: match &event.kind {
+            GrpcEventKind::Sent { warnings, .. } => warning_texts(warnings),
+            _ => Vec::new(),
+        },
     }
     .display_safe()
 }

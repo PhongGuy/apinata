@@ -163,3 +163,33 @@ fn a_row_marks_hidden_characters_in_its_preview() {
     assert_eq!(grpc_row(&event).preview, "a\u{fffd}b");
     assert_eq!(event.data, "a\u{202e}b", "the stored event stays raw");
 }
+
+#[test]
+fn a_sent_row_carries_its_warnings_and_a_clean_one_none() {
+    let sent = ev(
+        1,
+        GrpcEventKind::Sent {
+            index: 0,
+            warnings: vec![apinata_core::Warning::HiddenCharactersOmitted(1)],
+        },
+        "{}",
+    );
+    assert_eq!(
+        grpc_row(&sent).warnings,
+        ["Hidden characters in 1 more place are not listed"]
+    );
+    let clean = ev(
+        2,
+        GrpcEventKind::Sent {
+            index: 1,
+            warnings: Vec::new(),
+        },
+        "{}",
+    );
+    assert!(grpc_row(&clean).warnings.is_empty());
+    assert!(
+        grpc_row(&ev(3, GrpcEventKind::Received, "{}"))
+            .warnings
+            .is_empty()
+    );
+}

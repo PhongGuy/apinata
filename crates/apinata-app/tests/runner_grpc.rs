@@ -6,7 +6,8 @@ use crate::support::*;
 use apinata_app::response_pane::test_source;
 use apinata_app::runner_model::{RowState, RunState, RunnerModel};
 use apinata_app::runner_view::{
-    failure_detail, failure_reason, result_word, row_counts, row_status, row_time, row_warning,
+    failure_detail, failure_reason, result_word, row_counts, row_hidden, row_status, row_time,
+    row_warning,
 };
 use apinata_core::{Outcome, RequestResult, ScriptPhase, Verdict};
 use gpui_kit::{AppContext as _, TestAppContext};
@@ -188,4 +189,54 @@ fn hook_entries_name_their_hook() {
         test_source(ScriptPhase::AfterCallEnd),
         "After-call-end hook"
     );
+}
+
+// The opened row shows the call's log, not its result, so the row lists the message warnings.
+#[gpui_kit::test]
+fn a_grpc_row_lists_the_hidden_characters_its_messages_held(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let g = grpc_echo(cx);
+    let item = echo_item(
+        "Unary",
+        &g.url(false),
+        "Unary",
+        "unary",
+        PROTO,
+        &["{\"text\":\"h\u{202e}i\"}"],
+    );
+    let rows = run_all(
+        cx,
+        &[
+            ("opencollection.yml", ROOT),
+            (PROTO, ECHO_PROTO),
+            ("unary.yml", &item),
+        ],
+    );
+    assert_eq!(
+        row_hidden(&rows[0]),
+        ["Hidden character U+202E in the message"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_clean_grpc_row_lists_no_hidden_characters(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let g = grpc_echo(cx);
+    let item = echo_item(
+        "Unary",
+        &g.url(false),
+        "Unary",
+        "unary",
+        PROTO,
+        &["{\"text\":\"hi\"}"],
+    );
+    let rows = run_all(
+        cx,
+        &[
+            ("opencollection.yml", ROOT),
+            (PROTO, ECHO_PROTO),
+            ("unary.yml", &item),
+        ],
+    );
+    assert!(row_hidden(&rows[0]).is_empty());
 }

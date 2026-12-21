@@ -964,7 +964,35 @@ fn a_grpc_row_shows_its_status_time_counts_and_warning(cx: &mut TestAppContext) 
         Some("1 sent, 1 received")
     );
     assert_eq!(label(cx, &s, ("run-warning", ix)), None);
+    assert_eq!(label(cx, &s, ("run-hidden", ix)), None);
     assert_eq!(label(cx, &s, ("run-outcome", ix)).as_deref(), Some("OK"));
+}
+
+#[gpui_kit::test]
+fn a_grpc_row_shows_the_hidden_characters_its_message_held(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let g = grpc_echo(cx);
+    let p = "protos/echo.proto";
+    let item = echo_item(
+        "Unary",
+        &g.url(false),
+        "Unary",
+        "unary",
+        p,
+        &["{\"text\":\"h\u{202e}i\"}"],
+    );
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (p, ECHO_PROTO),
+        ("unary.yml", &item),
+    ]);
+    let s = started(cx, &col);
+    let (_, model) = run_to_end(cx, &s, ItemPath::root());
+    let (ix, _) = done_row(cx, &model, "unary.yml");
+    assert_eq!(
+        label(cx, &s, ("run-hidden", ix)).as_deref(),
+        Some("Hidden character U+202E in the message")
+    );
 }
 
 #[gpui_kit::test]

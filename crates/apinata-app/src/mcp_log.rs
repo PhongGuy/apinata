@@ -47,6 +47,7 @@ pub fn mcp_row(event: &McpEvent) -> WsRow {
         size,
         truncated: event.truncated,
         error: false,
+        warnings: Vec::new(),
     }
     .display_safe()
 }

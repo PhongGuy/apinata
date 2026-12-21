@@ -2074,9 +2074,28 @@ The same send checks four more kinds of place:
 
 An MCP tool call checks its arguments in the same way as a body, for the nine
 direction-changing characters only, after variables are filled in: `hidden
-character U+202E in the tool arguments, from variable "note"`. The warning is on
-the call's row in `apinata run` and `apinata mcp-call` output and reports, and in
-the MCP server's results.
+character U+202E in the tool arguments, from variable "note"`. The warning is
+under the call's result in the app's MCP tab, on the call's row in `apinata run`
+and `apinata mcp-call` output and reports, and in the MCP server's results.
+
+The messages of a WebSocket, Socket.IO or gRPC session are checked when sent,
+whether saved in the item or typed, after variables are filled in. A Socket.IO
+event name is checked for every hidden character, and the text of a message, the arguments of
+an event and the JSON of a gRPC message for the nine direction-changing
+characters only: `hidden character U+202E in the message, from variable
+"note"` or `hidden character U+200B in the event name`. The warning belongs to
+the message that held the character. In the app the message's row in the tab's
+log carries a warning mark, and opening the row lists the warnings under its
+text; `apinata ws`, `socketio` and `grpc` print each as an indented `! ` line
+under the sent line, or with `--json` as a `warnings` list on the sent event,
+and the MCP server's `ws_exchange` and `grpc_call` list them on the sent event.
+A gRPC row in a run, in the app's runner and in `apinata run`, lists what its
+messages held among the row's own warnings. Each problem is reported once per
+session: sending the same message again does not repeat it, while a message
+with a new problem warns again. A message lists at most 8 places and one line
+that counts the rest, and once a session has met 4096 different problems a
+message with a new one gets only that counting line. The metadata of a gRPC
+call is its item's headers, checked when it connects.
 
 The requests a script makes are checked too, and what is found is listed on the
 row of the request whose script made them, after that request's own places:
@@ -2131,11 +2150,7 @@ Not checked:
 
 - the bytes of a file, whether it is a file body or a file part of a multipart
   body, and the path of a file body;
-- the fields of digest, NTLM, WSSE, AWS, Hawk, EdgeGrid, OAuth 1.0 and JWT auth,
-  and the fields of an OAuth 2.0 token request itself (the token URL, client ID,
-  client secret, username, password and scope);
-- the messages of WebSocket and Socket.IO items, the message bodies of gRPC
-  items, and the arguments of MCP calls;
+- the fields of digest, NTLM, WSSE, AWS, Hawk, EdgeGrid, OAuth 1.0 and JWT auth;
 - a form-encoded body and a hand-encoded `Authorization: Basic` header of a
   request a script sends, beyond the text and header checks above.
 
