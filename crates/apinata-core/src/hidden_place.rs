@@ -512,6 +512,10 @@ impl HiddenSink {
         for kept in &earlier.listed {
             let mut kept = kept.clone();
             kept.finding.mask_kept(mask, kept.whole);
+            // Places the earlier reads mask alike take one line, as in `note`.
+            if self.listed.contains(&kept) {
+                continue;
+            }
             match self.listed.len() < MAX_HIDDEN_PLACES {
                 true => self.listed.push(kept),
                 false => self.omitted = self.omitted.saturating_add(1),
@@ -1365,6 +1369,26 @@ mod tests {
         let mut later = HiddenSink::default();
         later.adopt(&earlier, &LabelMask::new(&read));
         assert!(!format!("{:?}", later.listed).contains("TOPSECRET"));
+    }
+
+    // Two places that mask alike only once the earlier reads are known take one line, so
+    // the line left free still lists a later place.
+    #[test]
+    fn places_that_mask_alike_when_adopted_take_one_line() {
+        let none = LabelMask::new(&[]);
+        let mut earlier = HiddenSink::default();
+        earlier.note_sent(sent_header("X-TOPSECRET-a"), &none);
+        earlier.note_sent(sent_header("X-TOPSECRET-b"), &none);
+        for i in 0..6 {
+            earlier.note_sent(sent_header(&format!("X-{i}")), &none);
+        }
+        let read = ["TOPSECRET".to_owned()];
+        let mut later = HiddenSink::default();
+        later.adopt(&earlier, &LabelMask::new(&read));
+        later.note_sent(sent_header("X-Late"), &none);
+        let lines = shown(&reported(&later, &read));
+        assert_eq!(lines.len(), MAX_HIDDEN_PLACES, "{lines:?}");
+        assert!(lines[7].contains("\"X-Late\""), "{lines:?}");
     }
 
     #[test]
