@@ -173,7 +173,9 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
     let planned = match decided {
         Ok(planned) => planned,
         Err(e) => {
-            record(shared, MockHit::new(&method, &path, 400, None, false));
+            let mut hit = MockHit::new(&method, &path, 400, None, false);
+            hit.scenario = named;
+            record(shared, hit);
             let body = serde_json::json!({
                 "error": e.to_string(),
                 "scenarios": shared.faults().names(),

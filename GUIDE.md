@@ -1890,8 +1890,8 @@ method and a path template.
 
 `apinata mock ./my-api --scenario flaky` runs every request under `flaky`; a
 request's `x-mock-scenario: <name>` header picks another one for that request.
-A header that names an unknown or invalid scenario gets 400 with the usable
-names. `--seed <N>` makes the random draws repeat from run to run.
+A header that names an unknown or invalid scenario, or is empty, gets 400 with
+the usable names. `--seed <N>` makes the random draws repeat from run to run.
 
 Each request goes through the rate limit first, then the error draw, then the
 latency, which is added to `--delay`. Past the limit the answer is 429 with a
@@ -1902,7 +1902,8 @@ the scenario did, for example `[flaky: 503 injected, +420ms]`.
 
 Rate-limit counters live in memory, so restarting the server resets them. The
 desktop app's reload keeps a scenario's counter while its definition is
-unchanged.
+unchanged; if the reload removes the selected scenario, the selection is cleared
+with a warning.
 
 Examples are read once at start, so restart the server to pick up edits. Press
 Ctrl+C to stop it. The desktop app's mock server reloads edits on its own (see

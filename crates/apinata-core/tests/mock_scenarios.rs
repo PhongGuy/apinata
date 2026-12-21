@@ -143,7 +143,11 @@ async fn an_unknown_header_value_gets_a_logged_400_listing_the_valid_names() {
     assert!(!text.contains("broken"), "{text}");
     let hit = h.hits().pop().unwrap();
     assert_eq!(hit.status, 400);
-    assert!(hit.line().contains("unknown scenario"), "{}", hit.line());
+    assert!(
+        hit.line().ends_with("400 (unknown scenario `nope`)"),
+        "{}",
+        hit.line()
+    );
 }
 
 #[tokio::test]

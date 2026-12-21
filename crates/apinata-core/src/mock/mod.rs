@@ -321,7 +321,8 @@ pub struct MockHit {
     pub example: Option<String>,
     /// Whether the example was chosen as the fallback rather than matched.
     pub fallback: bool,
-    /// The fault scenario the request ran under, or `None` when none applied.
+    /// The fault scenario the request ran under, or `None` when none applied. On a refused
+    /// 400 it is the unusable name the request gave.
     pub scenario: Option<String>,
     /// The fault the scenario injected, if any.
     pub fault: Option<MockFault>,
@@ -372,7 +373,10 @@ impl MockHit {
             }
             _ if self.fault.is_some() => format!("{head}{}", self.status),
             _ if self.status == 413 => format!("{head}413 (rejected)"),
-            _ if self.status == 400 => format!("{head}400 (unknown scenario)"),
+            _ if self.status == 400 => {
+                let name = self.scenario.as_deref().unwrap_or_default();
+                return format!("{head}400 (unknown scenario `{name}`)");
+            }
             _ => format!("{head}{} (no match)", self.status),
         };
         let Some(name) = &self.scenario else {
