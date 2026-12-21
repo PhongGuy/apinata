@@ -230,8 +230,9 @@ fn a_command_typed_after_the_sidebar_hid_still_runs(cx: &mut TestAppContext) {
 // What held focus went with the sidebar, so the open tab takes it however the dialog ends.
 #[gpui_kit::test]
 fn a_dialog_opened_over_a_tree_since_hidden_returns_to_the_open_tab(cx: &mut TestAppContext) {
-    for run in [false, true] {
+    for (run, still) in [(false, true), (true, true), (false, false), (true, false)] {
         let (_col, s) = wide(cx);
+        cx.update(|cx| cx.set_reduce_motion(still));
         focus_url(cx, &s);
         focus_tree(cx, &s);
         keys(cx, &s, &key("shift-p"));
@@ -242,7 +243,58 @@ fn a_dialog_opened_over_a_tree_since_hidden_returns_to_the_open_tab(cx: &mut Tes
         } else {
             escape_closes(cx, &s, "escape");
         }
-        assert!(holds(cx, &s, "url"), "run {run}");
+        assert!(holds(cx, &s, "url"), "run {run}, still {still}");
+    }
+}
+
+// Lets a closing dialog play its exit and the kit's later focus restore run.
+fn after_exit(cx: &mut TestAppContext, s: &Started) {
+    for _ in 0..8 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        settle(cx, s);
+    }
+    assert!(!dialog_open(cx, s));
+}
+
+// Enter in a form closes through the kit's animated close, which restores focus only later;
+// saving re-keys the draft's tab, so focus lands on its URL either way.
+#[gpui_kit::test]
+fn a_form_entered_after_the_sidebar_hid_hands_focus_on(cx: &mut TestAppContext) {
+    for hidden in [true, false] {
+        let (_col, s) = wide(cx);
+        cx.update(|cx| cx.set_reduce_motion(false));
+        new_draft_at(cx, &s, apinata_core::ItemPath::root());
+        settle(cx, &s);
+        focus_tree(cx, &s);
+        keys(cx, &s, &key("s"));
+        assert!(present(cx, s.win, "save-draft-dialog"));
+        if hidden {
+            hide(cx, &s, Hide::Narrow);
+        }
+        cx.update_window(s.win, |_, w, cx| w.input("named", cx))
+            .unwrap();
+        keys(cx, &s, "enter");
+        after_exit(cx, &s);
+        lands(cx, &s, &format!("hidden {hidden}"));
+        assert!(holds(cx, &s, "url"), "hidden {hidden}");
+    }
+}
+
+// A button's own handle goes with the button, so the closing dialog has nothing to return to.
+#[gpui_kit::test]
+fn a_dialog_opened_by_a_button_since_hidden_hands_focus_on(cx: &mut TestAppContext) {
+    for still in [true, false] {
+        let (_col, s) = wide(cx);
+        cx.update(|cx| cx.set_reduce_motion(still));
+        focus_url(cx, &s);
+        tab_to(cx, s.win, "sidebar-history");
+        keys(cx, &s, &key(","));
+        assert!(dialog_open(cx, &s), "Preferences opens");
+        hide(cx, &s, Hide::Narrow);
+        keys(cx, &s, "escape");
+        after_exit(cx, &s);
+        lands(cx, &s, &format!("still {still}"));
     }
 }
 
