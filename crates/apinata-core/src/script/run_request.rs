@@ -16,6 +16,7 @@ use super::host::HostState;
 use super::send::record_refusal;
 use crate::execute::ExecError;
 use crate::runner::{RequestResult, RunError, run_nested};
+use crate::secret_names::MIN_CHARS;
 
 const RUN_REQUEST_JS: &str = include_str!("run_request.js");
 
@@ -38,15 +39,20 @@ pub(crate) fn installer(state: Arc<HostState>, deadline: Option<Instant>) -> Ins
 
 /// The object the script's promise resolves to: the response's shape when one arrived,
 /// `{error}` for a send that failed without one, otherwise `{message}` naming why none did.
-/// What the nested run's scripts read stays sensitive for the caller, and its host-policy
-/// and capability refusals are recorded on the caller.
+/// What the nested run's scripts read or it hid stays sensitive for the caller, and its
+/// host-policy and capability refusals are recorded on the caller.
 async fn answer(state: &HostState, path: &str, deadline: Option<Instant>) -> Value {
     if state.parallel() {
         return json!({ "message": state.refuse_in("bru.runRequest", "parallel") });
     }
     match run_nested(state, path, deadline).await {
         Ok(result) => {
-            note_read(state, result.script_sensitive_values().iter().cloned());
+            // What the nested send hid joins what the caller read, so a URL or echo it hands
+            // back masks a credential the nested request placed itself. Short values stay out,
+            // or ordinary text holding their letters would turn secret.
+            let hid = (result.hidden_values().iter()).filter(|v| v.chars().count() >= MIN_CHARS);
+            let read = result.script_sensitive_values().iter();
+            note_read(state, read.chain(hid).cloned());
             // The row keeps what the request held; the script is handed none of it.
             let mut hidden = state.hidden.lock().unwrap_or_else(PoisonError::into_inner);
             hidden.absorb(&result.path.to_string(), &result.warnings);

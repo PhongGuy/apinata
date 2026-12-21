@@ -561,6 +561,7 @@ mod script_req_graphql;
 mod script_req_res;
 mod script_run_request;
 mod script_run_request_paths;
+mod script_run_request_secrets;
 mod script_run_request_shared;
 mod script_runner;
 mod script_send;
