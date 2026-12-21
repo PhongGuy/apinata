@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::SystemTime;
 
 use crate::resolve::Warning;
-use crate::ws::event::{DISPLAY_CAP, EVENT_OVERHEAD};
+use crate::ws::event::{DISPLAY_CAP, EVENT_OVERHEAD, warnings_bytes};
 
 /// What happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +143,7 @@ fn event_bytes(event: &GrpcEvent) -> usize {
     let metadata: usize = metadata.iter().map(|(n, v)| n.len() + v.len()).sum();
     let message = match &event.kind {
         GrpcEventKind::Trailers { message, .. } => message.len(),
+        GrpcEventKind::Sent { warnings, .. } => warnings_bytes(warnings),
         _ => 0,
     };
     event.data.len() + EVENT_OVERHEAD + metadata + message

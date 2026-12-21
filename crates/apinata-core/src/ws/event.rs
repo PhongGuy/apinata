@@ -281,9 +281,13 @@ fn event_bytes(event: &WsEvent) -> usize {
         WsEventKind::Opened { headers, .. } => headers.iter().map(|(n, v)| n.len() + v.len()).sum(),
         WsEventKind::Connected { sid } => sid.len(),
         WsEventKind::ConnectError { message } => message.len(),
-        WsEventKind::Emitted { title, event, .. } => {
-            title.as_ref().map_or(0, String::len) + event.len()
-        }
+        WsEventKind::Sent { warnings, .. } => warnings_bytes(warnings),
+        WsEventKind::Emitted {
+            title,
+            event,
+            warnings,
+            ..
+        } => title.as_ref().map_or(0, String::len) + event.len() + warnings_bytes(warnings),
         WsEventKind::Event {
             event,
             args_preview,
@@ -292,6 +296,11 @@ fn event_bytes(event: &WsEvent) -> usize {
         _ => 0,
     };
     event.data.len() + EVENT_OVERHEAD + headers
+}
+
+/// The bytes a sent message's warnings hold, counted as shown.
+pub(crate) fn warnings_bytes(warnings: &[Warning]) -> usize {
+    warnings.iter().map(|w| w.to_string().len()).sum()
 }
 
 impl EventRing {
