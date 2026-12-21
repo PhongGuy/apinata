@@ -669,6 +669,22 @@ impl Shell {
             crate::focus_redraw::after_draw_move(window, cx);
             return;
         }
+        // A dialog playing its exit drops focus and hands it back only once the exit ends, maybe
+        // to a control gone since; then nothing would notice. So the shell looks again after it.
+        let target = window.focus_lost_restore_target(cx);
+        if window.focused(cx).is_none() && target.is_some_and(|t| !self.focus.contains(&t, window))
+        {
+            let wait = *gpui_kit::component::dialog::ANIMATION_DURATION * 2;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if window.focused(cx).is_none_or(|f| !f.is_rendered(window)) {
+                        this.take_stranded_focus(window, cx);
+                    }
+                });
+            })
+            .detach();
+        }
         // A closing dialog can hand focus back to a control gone from the window. Once the tab
         // area has had its say, the shell takes what is left. Focus dropped on purpose, on a
         // spot that takes none, stays dropped.

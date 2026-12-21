@@ -237,6 +237,7 @@ fn a_dialog_opened_over_a_tree_since_hidden_returns_to_the_open_tab(cx: &mut Tes
         focus_tree(cx, &s);
         keys(cx, &s, &key("shift-p"));
         assert!(dialog_open(cx, &s));
+        entered(cx, &s);
         hide(cx, &s, Hide::Narrow);
         if run {
             toggle_theme_by_typing(cx, &s, "run");
@@ -245,6 +246,13 @@ fn a_dialog_opened_over_a_tree_since_hidden_returns_to_the_open_tab(cx: &mut Tes
         }
         assert!(holds(cx, &s, "url"), "run {run}, still {still}");
     }
+}
+
+// Lets an opening dialog finish its entrance on the test clock, so its close plays an exit.
+fn entered(cx: &mut TestAppContext, s: &Started) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    settle(cx, s);
 }
 
 // Lets a closing dialog play its exit and the kit's later focus restore run.
@@ -257,8 +265,7 @@ fn after_exit(cx: &mut TestAppContext, s: &Started) {
     assert!(!dialog_open(cx, s));
 }
 
-// Enter in a form closes through the kit's animated close, which restores focus only later;
-// saving re-keys the draft's tab, so focus lands on its URL either way.
+// Enter in a form closes through the kit's animated close, which restores focus only later.
 #[gpui_kit::test]
 fn a_form_entered_after_the_sidebar_hid_hands_focus_on(cx: &mut TestAppContext) {
     for hidden in [true, false] {
@@ -269,6 +276,7 @@ fn a_form_entered_after_the_sidebar_hid_hands_focus_on(cx: &mut TestAppContext) 
         focus_tree(cx, &s);
         keys(cx, &s, &key("s"));
         assert!(present(cx, s.win, "save-draft-dialog"));
+        entered(cx, &s);
         if hidden {
             hide(cx, &s, Hide::Narrow);
         }
@@ -277,7 +285,11 @@ fn a_form_entered_after_the_sidebar_hid_hands_focus_on(cx: &mut TestAppContext) 
         keys(cx, &s, "enter");
         after_exit(cx, &s);
         lands(cx, &s, &format!("hidden {hidden}"));
-        assert!(holds(cx, &s, "url"), "hidden {hidden}");
+        assert_eq!(
+            holds(cx, &s, "sidebar-tree"),
+            !hidden,
+            "a drawn opener wins"
+        );
     }
 }
 
@@ -291,6 +303,7 @@ fn a_dialog_opened_by_a_button_since_hidden_hands_focus_on(cx: &mut TestAppConte
         tab_to(cx, s.win, "sidebar-history");
         keys(cx, &s, &key(","));
         assert!(dialog_open(cx, &s), "Preferences opens");
+        entered(cx, &s);
         hide(cx, &s, Hide::Narrow);
         keys(cx, &s, "escape");
         after_exit(cx, &s);
