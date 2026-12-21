@@ -2849,7 +2849,7 @@ Sending, examples and exports:
 - `export_har`: the last exchange of a request as HAR, with secrets and credentials replaced by `[redacted]`.
 - `export_openapi` and `export_postman`: the whole collection as OpenAPI 3.1 or Postman v2.1 text, without secret values.
 - `graphql_schema`, `graphql_format` and `graphql_validate`: fetch a GraphQL schema, and format or check a query.
-- `mock_start`, `mock_hits` and `mock_stop`: run the mock server on `127.0.0.1`, read what it answered, stop it.
+- `mock_start`, `mock_hits` and `mock_stop`: run the mock server on `127.0.0.1`, optionally under a fault scenario (`scenario`, `seed`), read what it answered, stop it.
 - `capture_start`, `capture_read`, `capture_stop` and `capture_import`: record an app's traffic through a proxy on `127.0.0.1` after you approve it, read it, stop it, and add the recording as requests.
 
 Session state:
@@ -2940,6 +2940,14 @@ collection's saved examples with `mock_start`, read what it was asked with
 `mock_hits`, and stop it with `mock_stop`. The mock always listens on
 `127.0.0.1`, only one runs per session, and it stops when the session ends.
 Starting it needs no approval because nothing leaves your machine.
+`mock_start` takes the same choices as `apinata mock`: `delay_ms`, a
+[fault scenario](#fault-scenarios) as `scenario` and a `seed` for its random
+draws. Its result lists the usable scenario names, and an unknown or invalid
+name is an error that lists them. A request can still pick another scenario
+with its `x-mock-scenario` header; to change the default, stop the mock and
+start it again. Each `mock_hits` entry carries the `scenario` it ran under and
+the `fault`: its `kind` (`error`, `rate_limited`, `other`, or null when the
+scenario only added latency) and the `delay_ms` it added.
 The agent can record another app's traffic the way `apinata capture` does.
 `capture_start` names the hosts the proxy may reach, a time limit of 1 to 60
 minutes (10 by default) and, for a reverse proxy, the `upstream` URL. The first

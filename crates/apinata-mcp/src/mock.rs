@@ -1,7 +1,7 @@
 //! Argument and result types for the mock tools. Core's mock types stay out of the tool
 //! schemas; each is copied into a plain document here.
 
-use apinata_core::mock::{MockHit, MockRoute};
+use apinata_core::mock::{MockFault, MockHit, MockRoute};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,12 @@ pub(crate) struct MockStartArgs {
     pub port: Option<u16>,
     /// Milliseconds to wait before every response.
     pub delay_ms: Option<u64>,
+    /// The fault scenario every request runs under, one of the names the collection declares
+    /// in `extensions.apinata.mockScenarios`; a request's `x-mock-scenario` header picks
+    /// another. No faults when absent.
+    pub scenario: Option<String>,
+    /// Seeds the scenarios' random draws, so the same requests get the same faults.
+    pub seed: Option<u64>,
 }
 
 /// What `mock_start` returns.
@@ -23,8 +29,12 @@ pub(crate) struct MockStarted {
     /// The base URL the mock answers on, such as `http://127.0.0.1:4010`.
     pub url: String,
     pub routes: Vec<MockRouteDoc>,
-    /// Requests left out of the route table, and why.
+    /// Requests left out of the route table and fault scenarios that cannot be used, each
+    /// with the reason.
     pub warnings: Vec<String>,
+    /// The fault scenarios `scenario` or the `x-mock-scenario` header may name. To switch
+    /// the default, stop the mock and start it again with another `scenario`.
+    pub scenarios: Vec<String>,
 }
 
 /// One route the mock serves.
@@ -85,10 +95,52 @@ pub(crate) struct MockHitDoc {
     pub example: Option<String>,
     /// Whether the example was the fallback rather than a match.
     pub fallback: bool,
+    /// The fault scenario the request ran under, or null. On a 400 refusal it is the
+    /// unusable name the request's `x-mock-scenario` header gave.
+    pub scenario: Option<String>,
+    /// What the scenario did to the request, or null when it did nothing.
+    pub fault: Option<MockFaultDoc>,
+}
+
+/// What a fault scenario did to one request.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct MockFaultDoc {
+    /// The fault injected in place of the example, or null when the scenario only added latency.
+    pub kind: Option<MockFaultKind>,
+    /// Milliseconds of latency the scenario added to `delay_ms`.
+    pub delay_ms: u64,
+}
+
+/// A fault a scenario injected.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MockFaultKind {
+    /// The scenario's error status.
+    Error,
+    /// A 429 with `Retry-After`: the scenario's rate limit was reached.
+    RateLimited,
+    /// A fault this server cannot name.
+    Other,
+}
+
+impl MockFaultDoc {
+    /// The scenario's part of `hit`, or `None` when it neither injected a fault nor waited.
+    fn of(hit: &MockHit) -> Option<Self> {
+        let kind = hit.fault.map(|fault| match fault {
+            MockFault::Error => MockFaultKind::Error,
+            MockFault::RateLimited => MockFaultKind::RateLimited,
+            _ => MockFaultKind::Other,
+        });
+        (kind.is_some() || hit.delay_ms > 0).then_some(MockFaultDoc {
+            kind,
+            delay_ms: hit.delay_ms,
+        })
+    }
 }
 
 impl From<MockHit> for MockHitDoc {
     fn from(hit: MockHit) -> Self {
+        let fault = MockFaultDoc::of(&hit);
         MockHitDoc {
             at: hit.at,
             method: hit.method,
@@ -97,6 +149,8 @@ impl From<MockHit> for MockHitDoc {
             request: hit.request,
             example: hit.example,
             fallback: hit.fallback,
+            scenario: hit.scenario,
+            fault,
         }
     }
 }

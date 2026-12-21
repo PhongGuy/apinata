@@ -209,6 +209,7 @@ const BY_TOOL: &[(&str, &[(&str, Class)])] = &[
         "mcp_call",
         &[("call", Free(SELECTS)), ("tool", Limited(Name))],
     ),
+    ("mock_start", &[("scenario", Free(SELECTS))]),
     ("rename_example", &[("example", Free(SELECTS))]),
     (
         "replace",
