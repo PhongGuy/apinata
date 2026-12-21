@@ -23,7 +23,7 @@ pub struct LogFolder(pub PathBuf);
 impl Global for LogFolder {}
 
 /// The gpui-kit version the app is built on; a test keeps it equal to the root pin.
-pub const KIT_VERSION: &str = "1.0.0";
+pub const KIT_VERSION: &str = "1.1.0";
 
 /// The facts shown in the diagnostics text, gathered from the running app or given by a test.
 #[derive(Debug, Clone, PartialEq)]

@@ -389,6 +389,7 @@ fn today() -> Vec<Triple> {
             "ResponseBody > Input",
         ),
         ("enter".into(), "zed::NoAction", "DialogFooter"),
+        ("enter".into(), "ui::Confirm", "DialogList"),
         (
             "enter".into(),
             "dialog_select::OpenSelect",

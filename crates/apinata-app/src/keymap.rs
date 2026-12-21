@@ -29,8 +29,8 @@ use crate::sidebar::{
     KEY_CONTEXT as SIDEBAR, LeaveTree, OpenRowMenu, OpenSelected, PreviewSelected, RunSelected,
 };
 use crate::ui::{
-    ActivateSegment, DIALOG_FOOTER_CONTEXT, DIALOG_SELECT_CONTEXT, NextSegment, OpenSelect,
-    PrevSegment, SEGMENTED_CONTEXT,
+    ActivateSegment, DIALOG_FOOTER_CONTEXT, DIALOG_LIST_CONTEXT, DIALOG_SELECT_CONTEXT,
+    NextSegment, OpenSelect, PrevSegment, SEGMENTED_CONTEXT,
 };
 use crate::vim::{EnterNormal, INSERT_PREDICATE};
 
@@ -227,6 +227,13 @@ pub fn fixed_bindings() -> Vec<KeyBinding> {
         // A focused footer button or checkbox takes Enter natively, outranking the dialog's
         // `enter -> Confirm`, which would otherwise answer the default instead.
         KeyBinding::new("enter", NoAction, Some(DIALOG_FOOTER_CONTEXT)),
+        // The kit unbinds Enter in a dialog's content and confirms on the dialog itself, past
+        // any list inside; a focused dialog list binds it again so its Confirm handler runs.
+        KeyBinding::new(
+            "enter",
+            SelectConfirm { secondary: false },
+            Some(DIALOG_LIST_CONTEXT),
+        ),
         // A kit select in a dialog opens on Enter; its own Confirm would reach the dialog too.
         KeyBinding::new(
             "enter",

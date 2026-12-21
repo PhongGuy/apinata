@@ -445,6 +445,7 @@ impl KeyboardPrefs {
                 .id("prefs-keyboard-list")
                 .test_support()
                 .track_focus(&list)
+                .key_context(crate::ui::DIALOG_LIST_CONTEXT)
                 .role(Role::ListBox)
                 .aria_label("Shortcuts")
                 .on_key_down(on_key)
