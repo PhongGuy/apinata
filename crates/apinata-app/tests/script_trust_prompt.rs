@@ -822,7 +822,7 @@ fn the_assertion_question_keeps_its_buttons_inside_a_narrow_dialog_at_150_percen
             }
         })
         .unwrap();
-        cx.simulate_keystrokes(s.win, "enter");
+        platform_press(cx, s.win, "enter");
         cx.run_until_parked();
         assert_eq!(
             rx.try_recv().ok(),

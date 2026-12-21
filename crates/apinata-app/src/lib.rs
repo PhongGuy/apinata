@@ -115,6 +115,7 @@ pub mod inherited_headers_section;
 pub mod inherited_section;
 pub mod input_rest;
 pub mod jwt_editor;
+mod key_hold;
 pub mod keyboard_prefs;
 pub mod keymap;
 pub mod kv_bulk;
