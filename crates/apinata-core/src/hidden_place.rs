@@ -4,7 +4,8 @@
 use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
+use std::hash::{BuildHasher, Hash, RandomState};
+use std::sync::OnceLock;
 
 use crate::hidden_char::{display_safe, is_direction_control, standalone_hidden};
 use crate::interpolate::{Vars, literal_text, lookup, placeholders};
@@ -558,9 +559,11 @@ impl HiddenSink {
     }
 }
 
-/// A 64-bit hash of `value`, the same for equal values throughout the process.
+/// A 64-bit hash of `value`, the same for equal values throughout the process. The key is
+/// drawn once per process, so no name can be built to collide with another.
 fn hash_of(value: &impl Hash) -> u64 {
-    BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+    KEY.get_or_init(RandomState::new).hash_one(value)
 }
 
 /// The hidden characters of `text` that stand alone, in order.
@@ -1320,6 +1323,17 @@ mod tests {
         // The same count from another request is four more places.
         sink.absorb("c.yml", &row[3..]);
         assert_eq!(reported(&sink, &[])[2], Warning::HiddenCharactersOmitted(8));
+    }
+
+    // Names built to collide under a known key could hide a place, so the key is the process's own.
+    #[test]
+    fn the_sink_hashes_with_a_key_of_its_own_process() {
+        use super::hash_of;
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let value = ("sent", "X-A", '\u{200b}', 0_usize);
+        assert_eq!(hash_of(&value), hash_of(&value));
+        let fixed = BuildHasherDefault::<DefaultHasher>::default().hash_one(value);
+        assert_ne!(hash_of(&value), fixed);
     }
 
     #[test]
