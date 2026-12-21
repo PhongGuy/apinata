@@ -382,11 +382,14 @@ impl McpOutputView {
             }
             McpCallOutcome::Cancelled { .. } => ("Cancelled", None, false),
         };
-        // Only an answered tool call was checked, and its warnings read as HTTP's do.
+        // An answered tool call shows its checks' warnings as HTTP's do, a prompt its arguments'.
         let warnings = match outcome {
-            McpCallOutcome::Done { .. } => (self.model.read(cx).last_checks())
-                .map(|checks| warning_lines(&checks.result))
-                .unwrap_or_default(),
+            McpCallOutcome::Done { .. } => {
+                let m = self.model.read(cx);
+                (m.last_checks())
+                    .map(|checks| warning_lines(&checks.result))
+                    .unwrap_or_else(|| m.last_prompt_warnings().to_vec())
+            }
             _ => Vec::new(),
         };
         let max = style::EDITOR_HEIGHT.to_pixels(window.rem_size());

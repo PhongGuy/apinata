@@ -2116,7 +2116,10 @@ An MCP tool call checks its arguments in the same way as a body, for the nine
 direction-changing characters only, after variables are filled in: `hidden
 character U+202E in the tool arguments, from variable "note"`. The warning is
 under the call's result in the app's MCP tab, on the call's row in `apinata run`
-and `apinata mcp-call` output and reports, and in the MCP server's results.
+and `apinata mcp-call` output and reports, and in the MCP server's results. A
+prompt you get from the app's MCP tab checks its argument values the same way:
+`hidden character U+202E in the prompt arguments, from variable "note"`, shown
+under the prompt's result.
 
 The messages of a WebSocket, Socket.IO or gRPC session are checked when sent,
 whether saved in the item or typed, after variables are filled in. A Socket.IO

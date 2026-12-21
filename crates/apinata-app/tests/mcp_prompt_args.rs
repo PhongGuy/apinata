@@ -207,3 +207,50 @@ fn an_argument_marks_hidden_characters(cx: &mut TestAppContext) {
     let (_server, _col, s, _tab, _m) = on_prompts(cx);
     assert_marks_hidden(cx, s.win, ("mcp-prompt-arg", 0usize));
 }
+
+// The result warning row `ix`'s text, when one shows.
+fn warning(cx: &mut TestAppContext, s: &Started, ix: usize) -> Option<String> {
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, _| {
+        w.try_find(("mcp-result-warning", ix))
+            .and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+// Gets the selected prompt with `topic` as its draft and waits for the answer.
+fn get_with_topic(cx: &mut TestAppContext, s: &Started, m: &Entity<McpModel>, topic: &str) {
+    m.update(cx, |m, cx| {
+        m.set_prompt_arg("summarise", "topic", topic.into(), cx)
+    });
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("mcp-get", cx))
+        .unwrap();
+    cx.run_until_parked();
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| m.last_call().is_some() && !m.is_calling())
+    });
+    let outcome = m.read_with(cx, |m, _| m.last_call().cloned());
+    assert!(
+        matches!(outcome, Some(McpCallOutcome::Done { .. })),
+        "{outcome:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_direction_override_in_an_argument_shows_under_the_result(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab, m) = on_prompts(cx);
+    get_with_topic(cx, &s, &m, "x\u{202e}y");
+    assert_eq!(
+        warning(cx, &s, 0).as_deref(),
+        Some("Hidden character U+202E in the prompt arguments")
+    );
+    assert_eq!(warning(cx, &s, 1), None);
+}
+
+#[gpui_kit::test]
+fn a_zero_width_space_in_an_argument_shows_no_warning(cx: &mut TestAppContext) {
+    let (_server, _col, s, _tab, m) = on_prompts(cx);
+    get_with_topic(cx, &s, &m, "x\u{200b}y");
+    assert_eq!(warning(cx, &s, 0), None);
+}
