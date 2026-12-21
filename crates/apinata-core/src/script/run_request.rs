@@ -79,7 +79,7 @@ fn shape(result: &RequestResult, path: &str) -> Value {
             "dataBuffer": STANDARD.encode(response.body()),
             "size": response.size(),
             "duration": response.response_time().as_millis() as u64,
-            "url": response.url(),
+            "url": result.url_for_script(),
         });
     }
     // A transport failure carries no status, so the key is left out rather than null.
