@@ -3,6 +3,7 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -43,6 +44,8 @@ pub struct Response {
     trailers: Option<Vec<(String, String)>>,
     /// The parts of the send's URLs that hold what is left of a rewritten secret.
     url_mask: UrlMask,
+    /// Every value the send hid, so Debug masks a name or path a secret spelled.
+    hidden: Arc<[String]>,
 }
 
 /// Where a [`Response::set_cookies`] or [`crate::RequestResult::set_cookies`] row came from.
@@ -187,12 +190,81 @@ pub struct SentRequest {
 // Like Hop's Debug: the redacted URL and header names only.
 impl fmt::Debug for SentRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
         f.debug_struct("SentRequest")
             .field("method", &self.method)
-            .field("url", &Redactor::debug_url(&self.url))
-            .field("headers", &names)
+            .field("url", &hop_url(&self.url))
+            .field("headers", &HeaderNames::of(&self.headers))
             .finish()
+    }
+}
+
+// A hop or sent request knows none of its send's secrets, so formatted on its own it shows only
+// its URL's origin and a header count; under a Response's or result's mask it shows the names.
+enum HeaderNames<'a> {
+    Names(&'a [(String, String)]),
+    Count(usize),
+}
+
+impl HeaderNames<'_> {
+    fn of(headers: &[(String, String)]) -> HeaderNames<'_> {
+        if Redactor::in_debug() {
+            HeaderNames::Names(headers)
+        } else {
+            HeaderNames::Count(headers.len())
+        }
+    }
+}
+
+impl fmt::Debug for HeaderNames<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HeaderNames::Names(headers) => f
+                .debug_list()
+                .entries(headers.iter().map(|(name, _)| name))
+                .finish(),
+            HeaderNames::Count(n) => n.fmt(f),
+        }
+    }
+}
+
+// A hop's cookies name what its response headers did, so alone they show as a count too.
+enum CookieRows<'a> {
+    Rows(&'a [SetCookie]),
+    Count(usize),
+}
+
+impl CookieRows<'_> {
+    fn of(cookies: &[SetCookie]) -> CookieRows<'_> {
+        if Redactor::in_debug() {
+            CookieRows::Rows(cookies)
+        } else {
+            CookieRows::Count(cookies.len())
+        }
+    }
+}
+
+impl fmt::Debug for CookieRows<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CookieRows::Rows(cookies) => cookies.fmt(f),
+            CookieRows::Count(n) => n.fmt(f),
+        }
+    }
+}
+
+/// `url` as a hop's Debug shows it: masked by the enclosing Debug's mask, or reduced to
+/// `scheme://host/[redacted]` when there is none.
+fn hop_url(url: &str) -> String {
+    if Redactor::in_debug() {
+        return Redactor::debug_url(url);
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return "[redacted]".to_owned();
+    };
+    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    match parsed.host_str() {
+        Some(host) => format!("{}://{host}{port}/[redacted]", parsed.scheme()),
+        None => format!("{}:[redacted]", parsed.scheme()),
     }
 }
 
@@ -203,15 +275,12 @@ pub const HOP_BODY_LIMIT: usize = 64 * 1024;
 // bodies carry secrets.
 impl fmt::Debug for Hop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names = |headers: &[(String, String)]| -> Vec<String> {
-            headers.iter().map(|(name, _)| name.clone()).collect()
-        };
         f.debug_struct("Hop")
             .field("method", &self.method)
-            .field("url", &Redactor::debug_url(&self.url))
-            .field("request_headers", &names(&self.request_headers))
+            .field("url", &hop_url(&self.url))
+            .field("request_headers", &HeaderNames::of(&self.request_headers))
             .field("status", &self.status)
-            .field("response_headers", &names(&self.response_headers))
+            .field("response_headers", &HeaderNames::of(&self.response_headers))
             .field("elapsed", &self.elapsed)
             .field("request_body_size", &self.request_body_size)
             .field("pac", &self.pac)
@@ -222,7 +291,7 @@ impl fmt::Debug for Hop {
             .field("response_header_size", &self.response_header_size)
             .field("via_proxy", &self.via_proxy)
             .field("override_from", &self.override_from)
-            .field("cookies", &self.cookies)
+            .field("cookies", &CookieRows::of(&self.cookies))
             .finish()
     }
 }
@@ -251,6 +320,7 @@ impl Response {
             stopped_at_redirect_limit: false,
             trailers: None,
             url_mask: UrlMask::default(),
+            hidden: Arc::from([]),
         }
     }
 
@@ -296,6 +366,12 @@ impl Response {
 
     pub(crate) fn with_url_mask(mut self, mask: UrlMask) -> Response {
         self.url_mask = mask;
+        self
+    }
+
+    /// Records the values the send hid, for Debug to mask.
+    pub(crate) fn with_hidden_values(mut self, values: Vec<String>) -> Response {
+        self.hidden = values.into();
         self
     }
 
@@ -575,12 +651,13 @@ impl Response {
 // the redacted URL, header names and body sizes only, as ResolvedRequest's Debug does.
 impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.url_mask == UrlMask::default() || Redactor::in_debug() {
+        if Redactor::in_debug() {
             return Fields(self).fmt(f);
         }
-        // Every URL in the text, its hops' included, hides the parts the send's mask finds.
+        // Every text, its hops' included, hides the values the send hid and the URL parts its
+        // mask finds; a response rebuilt from kept parts holds no values and masks URLs only.
         Redactor::fmt_debug_with(
-            Redactor::new::<&str>(&[]).with_urls(&self.url_mask),
+            Redactor::new(&self.hidden).with_urls(&self.url_mask),
             &Fields(self),
             f,
         )
@@ -676,6 +753,81 @@ mod tests {
         assert!(!shown.contains("SECRET"), "{shown}");
         assert!(shown.contains("set-cookie"), "{shown}");
         assert!(shown.contains("https://x.test/a?api_key="), "{shown}");
+    }
+
+    const NAME: &str = "hush1234name";
+
+    fn hop_to(url: &str) -> Hop {
+        Hop {
+            method: "GET".to_owned(),
+            url: url.to_owned(),
+            request_headers: vec![(format!("x-{NAME}"), "v".to_owned())],
+            status: 200,
+            response_headers: vec![(format!("x-{NAME}-back"), "v".to_owned())],
+            elapsed: Duration::ZERO,
+            request_body: Vec::new(),
+            request_body_size: 0,
+            pac: None,
+            timing: None,
+            cookies: vec![SetCookie {
+                name: format!("c-{NAME}"),
+                value: "v".to_owned(),
+                domain: None,
+                path: Some(format!("/{NAME}/")),
+                secure: false,
+                http_only: false,
+                outcome: crate::cookies::CookieOutcome::Stored,
+            }],
+            version: None,
+            remote_addr: None,
+            local_addr: None,
+            tls: None,
+            response_header_size: 0,
+            via_proxy: false,
+            override_from: None,
+        }
+    }
+
+    #[test]
+    fn debug_hides_names_a_secret_of_the_send_spells() {
+        let url = format!("https://x.test/{NAME}/a?{NAME}=1");
+        let res = Response::new(200)
+            .with_header(format!("x-{NAME}"), "v")
+            .with_url(&url)
+            .with_timeline(vec![hop_to(&url)])
+            .with_hidden_values(vec![NAME.to_owned()]);
+        let shown = format!("{res:?}");
+        assert!(!shown.contains(NAME), "{shown}");
+        assert!(shown.contains("https://x.test/"), "{shown}");
+    }
+
+    #[test]
+    fn a_hop_or_sent_request_alone_shows_no_header_name_or_path() {
+        let url = format!("https://x.test:8443/{NAME}/a?{NAME}=1");
+        let hop = format!("{:?}", hop_to(&url));
+        let sent = SentRequest {
+            method: "GET".to_owned(),
+            url: url.clone(),
+            headers: vec![(format!("x-{NAME}"), "v".to_owned())],
+        };
+        let sent = format!("{sent:?}");
+        for shown in [&hop, &sent] {
+            assert!(!shown.contains(NAME), "{shown}");
+            assert!(shown.contains("https://x.test:8443/[redacted]"), "{shown}");
+        }
+        assert!(hop.contains("request_headers: 1"), "{hop}");
+        assert!(hop.contains("cookies: 1"), "{hop}");
+        assert!(sent.contains("headers: 1"), "{sent}");
+    }
+
+    #[test]
+    fn a_hop_inside_a_response_keeps_its_header_names() {
+        let res = Response::new(200)
+            .with_url("https://x.test/a")
+            .with_timeline(vec![hop_to("https://x.test/a")]);
+        let shown = format!("{res:?}");
+        assert!(shown.contains(&format!("x-{NAME}")), "{shown}");
+        assert!(shown.contains(&format!("c-{NAME}")), "{shown}");
     }
 
     #[test]
