@@ -562,3 +562,165 @@ async fn a_secret_a_folder_variable_shadows_is_still_redacted_from_the_log() {
     assert_eq!(entries(&log).len(), 1);
     assert_absent(&log, SECRET);
 }
+
+/// Request `o.yml`, OAuth 1 signed in the query, sent to `url`.
+fn query_signed(url: &str) -> String {
+    let auth = "  auth:\n    type: oauth1\n    consumerKey: ck\n    consumerSecret: cs-oauth-3391\n    accessToken: tk-oauth-1180\n    accessTokenSecret: ts-oauth-7713\n    signatureMethod: HMAC-SHA1\n    placement: query\n";
+    format!(
+        "info:\n  name: O\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{url}\"\n{auth}"
+    )
+}
+
+/// A collection whose `r.yml` runs `code` before its send to `main`, beside `o.yml`.
+fn caller(main: &str, nested: &str, code: &str) -> tempfile::TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("o.yml", nested),
+        (
+            "r.yml",
+            &scripted("R", main, &script("before-request", code), ""),
+        ),
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_nested_signature_never_reaches_the_callers_console_or_variables() {
+    let s = MockServer::start().await;
+    route(&s, "/o", ResponseTemplate::new(200)).await;
+    route(&s, "/main", ResponseTemplate::new(200)).await;
+    let code = "const r = await bru.runRequest('o');\nconsole.log(r.url);\nbru.setVar('u', decodeURIComponent(r.url));";
+    let dir = caller(
+        &format!("{}/main", s.uri()),
+        &query_signed(&format!("{}/o", s.uri())),
+        code,
+    );
+    let log = SessionLog::new();
+    let (result, ctx) = send_full(
+        dir.path(),
+        "r.yml",
+        on(),
+        ContextOptions::new(),
+        ExecOptions::new().session_log(log.clone()),
+    )
+    .await;
+    // The signature as the server received it, raw and as written in the query.
+    let received = s.received_requests().await.expect("recorded");
+    let sent = received
+        .iter()
+        .find(|r| r.url.path() == "/o")
+        .expect("nested send");
+    let signature = (sent.url.query_pairs())
+        .find(|(k, _)| k == "oauth_signature")
+        .map(|(_, v)| v.into_owned())
+        .expect("signed in the query");
+    let written = (sent.url.query().unwrap_or_default().split('&'))
+        .find_map(|p| p.strip_prefix("oauth_signature="))
+        .expect("written")
+        .to_owned();
+    assert_absent(&log, &signature);
+    for form in [&signature, &written] {
+        assert!(
+            result
+                .console
+                .iter()
+                .all(|c| !c.text.contains(form.as_str()))
+        );
+        let u = ctx.runtime_vars().entries();
+        let u = u.iter().find(|v| v.name() == "u").expect("u is set");
+        assert!(!u.value().unwrap_or_default().contains(form.as_str()));
+    }
+    let texts: Vec<String> = lines(&log).iter().map(|l| l.text.clone()).collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].starts_with(&format!("{}/o?", s.uri())),
+        "{texts:?}"
+    );
+    assert!(texts[0].contains("oauth_signature=[redacted]"), "{texts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_nested_url_without_auth_reaches_the_caller_as_sent() {
+    let s = MockServer::start().await;
+    route(&s, "/p", ResponseTemplate::new(200)).await;
+    route(&s, "/main", ResponseTemplate::new(200)).await;
+    let nested = format!(
+        "info:\n  name: P\n  type: http\n  seq: 2\nhttp:\n  method: GET\n  url: \"{}/p?q={{{{v}}}}&z=1\"\n",
+        s.uri()
+    );
+    let code = "const r = await bru.runRequest('o');\nconsole.log(r.url);";
+    let dir = caller(&format!("{}/main", s.uri()), &nested, code);
+    let (result, _) = send_full(
+        dir.path(),
+        "r.yml",
+        on(),
+        ContextOptions::new().env_var("v", "plain-value-12"),
+        ExecOptions::new(),
+    )
+    .await;
+    let logged: Vec<&str> = result.console.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(logged, [format!("{}/p?q=plain-value-12&z=1", s.uri())]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_of_signed_sends_leaves_the_last_url_readable() {
+    let s = MockServer::start().await;
+    route(&s, "/o", ResponseTemplate::new(200)).await;
+    route(&s, "/main", ResponseTemplate::new(200)).await;
+    let code = "let r;\nfor (let i = 0; i < 1100; i++) { r = await bru.runRequest('o'); }\nconsole.log(r.url);";
+    let dir = caller(
+        &format!("{}/main", s.uri()),
+        &query_signed(&format!("{}/o", s.uri())),
+        code,
+    );
+    let log = SessionLog::new();
+    send_full(
+        dir.path(),
+        "r.yml",
+        RunOptions::new().scripts(
+            ScriptOptions::new()
+                .enabled(true)
+                .timeout(Duration::from_secs(600)),
+        ),
+        ContextOptions::new(),
+        ExecOptions::new().session_log(log.clone()),
+    )
+    .await;
+    let texts: Vec<String> = lines(&log).iter().map(|l| l.text.clone()).collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].starts_with(&format!("{}/o?", s.uri())),
+        "{texts:?}"
+    );
+    assert!(texts[0].contains("oauth_signature=[redacted]"), "{texts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_signed_nested_send_hands_the_caller_no_signature() {
+    let closed = crate::common::dead_port();
+    let code = "const r = await bru.runRequest('o');\nconsole.log(JSON.stringify(r));";
+    let dir = caller(
+        &format!("http://127.0.0.1:{closed}/main"),
+        &query_signed(&format!("http://127.0.0.1:{closed}/o")),
+        code,
+    );
+    let (result, _) = send_full(
+        dir.path(),
+        "r.yml",
+        on(),
+        ContextOptions::new(),
+        ExecOptions::new(),
+    )
+    .await;
+    let logged: Vec<&str> = result.console.iter().map(|c| c.text.as_str()).collect();
+    // The error names the URL with every query value hidden, the signature among them.
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(
+        logged[0].contains("oauth_signature=<redacted>"),
+        "{logged:?}"
+    );
+    assert_eq!(
+        logged[0].matches("oauth_signature=").count(),
+        1,
+        "{logged:?}"
+    );
+}
