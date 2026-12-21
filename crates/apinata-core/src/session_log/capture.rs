@@ -76,15 +76,17 @@ impl LoggedHop {
         let (response_headers, response_folded) = logged_headers(r, &hop.response_headers);
         // A fallback line quotes the script's error, which may echo the URL, so it is capped and
         // redacted like an error.
-        let (pac, pac_cut) = match hop.pac.as_deref().map(|line| logged_error(r, line)) {
-            Some((line, cut)) => (Some(line), cut),
-            None => (None, None),
-        };
-        let (override_from, override_cut) =
-            match hop.override_from().map(|line| logged_error(r, line)) {
+        let (pac, pac_cut) =
+            match (hop.pac.as_deref()).map(|line| logged_error(r, &r.route_line(line, &hop.url))) {
                 Some((line, cut)) => (Some(line), cut),
                 None => (None, None),
             };
+        let (override_from, override_cut) = match (hop.override_from())
+            .map(|line| logged_error(r, &r.route_line(line, &hop.url)))
+        {
+            Some((line, cut)) => (Some(line), cut),
+            None => (None, None),
+        };
         LoggedHop {
             method,
             url,

@@ -2,6 +2,7 @@
 
 use crate::execute::{ConnectCause, ExecError};
 use crate::runner::RunError;
+use crate::session_log::REDACTED;
 
 /// A connect failure in plain words: a short title and one sentence naming the host and, where
 /// the cause is known, the likely fix. Built from the failed URL and the [`ConnectCause`].
@@ -260,6 +261,7 @@ fn host(url: &str) -> String {
     url::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
+        .or_else(|| masked_server(url).map(|(host, _)| host.to_owned()))
         .unwrap_or_else(|| url.to_owned())
 }
 
@@ -268,5 +270,29 @@ fn host_port(url: &str) -> String {
     url::Url::parse(url)
         .ok()
         .and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port_or_known_default()?)))
+        .or_else(|| {
+            let (host, port) = masked_server(url)?;
+            let scheme = url.split_once(':')?.0;
+            let port = port.map(str::to_owned).or_else(|| {
+                let plain = url::Url::parse(&format!("{scheme}://h")).ok()?;
+                plain.port_or_known_default().map(|p| p.to_string())
+            });
+            Some(port.map_or_else(|| host.to_owned(), |port| format!("{host}:{port}")))
+        })
         .unwrap_or_else(|| url.to_owned())
+}
+
+// The host and port of a URL whose server holds a mask, which no URL parser reads.
+fn masked_server(url: &str) -> Option<(&str, Option<&str>)> {
+    let authority = &url[crate::encode_url::authority_span(url)?];
+    let server = authority.rsplit_once('@').map_or(authority, |(_, s)| s);
+    if !server.contains(REDACTED) {
+        return None;
+    }
+    Some(match server.rsplit_once(':') {
+        Some((host, port)) if port.ends_with(REDACTED) || port.parse::<u16>().is_ok() => {
+            (host, Some(port))
+        }
+        _ => (server, None),
+    })
 }

@@ -295,12 +295,16 @@ pub fn derived_secrets(values: &[String]) -> Vec<NamedSecret> {
 /// Every rendered sensitive-variable candidate, every rendered `.env` value, and the runtime
 /// store's tainted values: what a log entry of `req` must not show, short ones included.
 pub(crate) fn log_values(req: &RequestFile, ctx: &VarContext) -> Vec<String> {
-    let mut values: Vec<String> = logged_candidates(req, ctx)
-        .into_iter()
-        .map(|(_, text)| text)
-        .collect();
+    let mut values = named_values(req, ctx);
     values.extend(ctx.runtime_vars().tainted());
     values
+}
+
+/// [`log_values`] less the runtime store's, which also marks an ordinary environment value that
+/// a script read.
+pub(crate) fn named_values(req: &RequestFile, ctx: &VarContext) -> Vec<String> {
+    let named = logged_candidates(req, ctx).into_iter();
+    named.map(|(_, text)| text).collect()
 }
 
 // The candidates less the OS environment: its values reach an exchange only by substitution

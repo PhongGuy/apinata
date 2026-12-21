@@ -2,39 +2,88 @@
 
 use std::sync::OnceLock;
 
-use super::ExecError;
-use crate::resolve::{ResolvedRequest, redact_url};
-use crate::session_log::Redactor;
+use url::Url;
 
-/// Writes a send's URLs into its errors: every secret of the request outside the host masked,
-/// and the userinfo and query values hidden.
+use super::ExecError;
+use crate::network::ResolvedProxy;
+use crate::resolve::{ResolvedRequest, redact_url};
+use crate::session_log::{REDACTED, Redactor};
+use crate::url_mask::{UrlMask, without};
+
+/// Writes a send's URLs into its errors: every secret of the request masked, and the userinfo
+/// and query values hidden. The server is kept unless a secret supplied it.
 #[derive(Default)]
 pub(crate) struct ErrorUrls {
-    values: Vec<String>,
+    values: Hidden,
     mask: OnceLock<Redactor>,
+}
+
+/// What a send's error URLs hide: values wherever they stand, the parts `urls` finds a secret
+/// in, and the custom proxy when a secret names it.
+#[derive(Default)]
+struct Hidden {
+    texts: Vec<String>,
+    urls: UrlMask,
+    proxy: bool,
+}
+
+impl FromIterator<String> for Hidden {
+    fn from_iter<I: IntoIterator<Item = String>>(texts: I) -> Hidden {
+        Hidden {
+            texts: texts.into_iter().collect(),
+            ..Hidden::default()
+        }
+    }
 }
 
 impl ErrorUrls {
     /// The mask of what `req` substituted, its auth's credentials and what was derived from
     /// them, which a redirect may echo in its `Location`.
     pub(crate) fn of(req: &ResolvedRequest) -> ErrorUrls {
-        let mut values = req.sensitive_values().to_vec();
-        values.extend_from_slice(req.auth_secrets());
-        values.extend_from_slice(req.derived());
+        let texts = (req.sensitive_values().iter())
+            .chain(req.auth_secrets())
+            .chain(req.derived());
         ErrorUrls {
-            values,
+            values: Hidden {
+                texts: texts.cloned().collect(),
+                urls: req.url_mask().clone(),
+                proxy: req.network().hides_proxy(),
+            },
             mask: OnceLock::new(),
         }
     }
 
-    /// `url` as an error names it. The host and port stay as written, since readers of the
-    /// error name the server from its URL.
+    /// `url` as an error names it. The host and port stay as written unless a secret supplied
+    /// them, since readers of the error name the server from its URL.
     pub(crate) fn show(&self, url: &str) -> String {
-        if self.values.is_empty() {
+        if self.values.texts.is_empty() {
             return redact_url(url);
         }
         // Built on the first error only, as most sends never name a URL in one.
-        (self.mask.get_or_init(|| Redactor::new(&self.values))).cut_url_keeping_host(url)
+        let mask = self.mask.get_or_init(|| Redactor::new(&self.values.texts));
+        let urls = &self.values.urls;
+        mask.cut_url_hiding(url, urls.parts(url, true), &urls.host_pieces(url))
+    }
+
+    /// `message`, the cause of a failure at `url`, without a host that a secret supplied.
+    pub(crate) fn without_server(&self, url: &Url, message: String) -> String {
+        self.values.urls.without_host(url.as_str(), message)
+    }
+
+    /// `proxy` as an error names it.
+    pub(crate) fn proxy(&self, proxy: &ResolvedProxy) -> String {
+        match self.values.proxy {
+            true => REDACTED.to_owned(),
+            false => proxy.to_string(),
+        }
+    }
+
+    /// `message`, the cause of a failure at `proxy`, without the host of one a secret names.
+    pub(crate) fn without_proxy(&self, proxy: &ResolvedProxy, message: String) -> String {
+        match self.values.proxy {
+            true => without(&message, proxy.host()),
+            false => message,
+        }
     }
 }
 
@@ -42,7 +91,8 @@ impl ExecError {
     /// The error's text for a script that sent or ran `req`. A script is trusted with the
     /// values of its request, so the request's own URL is named with only its userinfo and
     /// query values hidden; every other reader gets the masked `Display` text.
-    pub(crate) fn script_text(&self, req: &ResolvedRequest) -> String {
+    /// `redirected_to` is the last URL a redirect led to, which is not the script's own.
+    pub(crate) fn script_text(&self, req: &ResolvedRequest, redirected_to: Option<&str>) -> String {
         let text = self.to_string();
         let (ExecError::Ntlm { url, .. }
         | ExecError::Timeout { url, .. }
@@ -53,9 +103,10 @@ impl ExecError {
         else {
             return text;
         };
-        // A later hop's URL is not the script's own, so it stays masked.
+        // Two hops can be masked alike, so the URL sent to decides.
+        let own = redirected_to.is_none_or(|to| to == req.url());
         match text.strip_prefix(url.as_str()) {
-            Some(rest) if ErrorUrls::of(req).show(req.url()) == *url => {
+            Some(rest) if own && ErrorUrls::of(req).show(req.url()) == *url => {
                 format!("{}{rest}", redact_url(req.url()))
             }
             _ => text,
