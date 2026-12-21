@@ -5,9 +5,10 @@ use std::fmt;
 
 use crate::context::VarContext;
 use crate::error::ResolveError;
+use crate::hidden_place::{HiddenClass, HiddenPlace};
 use crate::js;
 use crate::request::{RequestFile, RequestKind};
-use crate::resolve::expand_text;
+use crate::resolve::{Warning, expand_text, expand_text_checked};
 
 // Debug shows sizes only, since the arguments may hold expanded secrets.
 impl fmt::Debug for McpOutgoing {
@@ -16,6 +17,7 @@ impl fmt::Debug for McpOutgoing {
             .field("tool", &self.tool)
             .field("args_bytes", &self.args_json.len())
             .field("hidden", &self.hidden.len())
+            .field("warnings", &self.warnings)
             .finish()
     }
 }
@@ -27,6 +29,7 @@ pub struct McpOutgoing {
     tool: String,
     args_json: String,
     hidden: Vec<String>,
+    warnings: Vec<Warning>,
 }
 
 impl McpOutgoing {
@@ -44,6 +47,11 @@ impl McpOutgoing {
     /// output to mask.
     pub fn hidden(&self) -> &[String] {
         &self.hidden
+    }
+
+    /// The hidden direction controls the arguments carry, with no secret named.
+    pub fn warnings(&self) -> &[Warning] {
+        &self.warnings
     }
 }
 
@@ -92,7 +100,14 @@ fn outgoing(
     tool: String,
     raw: &str,
 ) -> Result<McpOutgoing, ResolveError> {
-    let (text, hidden) = expand_text(file, vars, raw)?;
+    // Arguments are free JSON text, so only a direction control is worth a warning.
+    let (text, hidden, warnings) = expand_text_checked(
+        file,
+        vars,
+        raw,
+        HiddenPlace::ToolArguments,
+        HiddenClass::Direction,
+    )?;
     // The check runs on the expanded text and its error carries only the title, so a secret
     // that breaks the JSON never reaches the message.
     let args_json = if js::js_trim(&text).is_empty() {
@@ -108,6 +123,7 @@ fn outgoing(
         tool,
         args_json,
         hidden,
+        warnings,
     })
 }
 
