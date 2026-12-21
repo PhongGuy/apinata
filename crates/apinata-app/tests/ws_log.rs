@@ -86,6 +86,7 @@ fn rows_show_direction_time_size_and_kind() {
         WsEventKind::Sent {
             title: Some("hello".into()),
             message_type: "text".into(),
+            warnings: Vec::new(),
         },
         "hi",
     );
@@ -103,6 +104,7 @@ fn rows_show_direction_time_size_and_kind() {
     sent.kind = WsEventKind::Sent {
         title: None,
         message_type: "text".into(),
+        warnings: Vec::new(),
     };
     assert_eq!(ws_row(&sent).label, "text");
     let bin = ev(
@@ -229,6 +231,7 @@ fn a_row_marks_hidden_characters_in_its_label_and_preview() {
         WsEventKind::Sent {
             title: Some("pi\u{202e}ng".to_owned()),
             message_type: "text".to_owned(),
+            warnings: Vec::new(),
         },
         "a\u{202e}b\u{200b}c",
     );

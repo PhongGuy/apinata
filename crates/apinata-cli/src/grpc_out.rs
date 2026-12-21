@@ -4,11 +4,13 @@
 
 use std::time::SystemTime;
 
-use apinata_core::{GrpcBatch, GrpcEvent, GrpcEventKind, GrpcService, grpc_status_name};
+use apinata_core::{GrpcBatch, GrpcEvent, GrpcEventKind, GrpcService, Warning, grpc_status_name};
 use serde_json::{Value, json};
 
 use crate::out::try_write;
-use crate::ws_out::{escape, eviction_line, stamp, utc_millis};
+use crate::ws_out::{
+    escape, eviction_line, stamp, utc_millis, with_warning_lines, with_warnings_json,
+};
 
 /// Prints the command's output as text lines, or as JSON when `json` is set, and counts what
 /// a call's events said.
@@ -112,7 +114,7 @@ pub(crate) fn json_line(event: &GrpcEvent) -> String {
         GrpcEventKind::Headers { metadata } => {
             ("headers", json!({ "metadata": metadata_json(metadata) }))
         }
-        GrpcEventKind::Sent { index } => ("sent", json!({ "index": index })),
+        GrpcEventKind::Sent { index, .. } => ("sent", json!({ "index": index })),
         GrpcEventKind::Received => ("received", json!({})),
         GrpcEventKind::Trailers {
             status,
@@ -133,7 +135,16 @@ pub(crate) fn json_line(event: &GrpcEvent) -> String {
     if let (Value::Object(line), Value::Object(extra)) = (&mut line, extra) {
         line.extend(extra);
     }
+    with_warnings_json(&mut line, sent_warnings(&event.kind));
     line.to_string()
+}
+
+/// The hidden-character warnings a sent message carries.
+fn sent_warnings(kind: &GrpcEventKind) -> &[Warning] {
+    match kind {
+        GrpcEventKind::Sent { warnings, .. } => warnings,
+        _ => &[],
+    }
 }
 
 /// Metadata as `[{"name": .., "value": ..}]`, keeping repeated names apart.
@@ -162,7 +173,8 @@ fn text_line(event: &GrpcEvent) -> String {
     } else {
         String::new()
     };
-    format!("{} {body}{cut}", stamp(event.at))
+    let line = format!("{} {body}{cut}", stamp(event.at));
+    with_warning_lines(line, sent_warnings(&event.kind))
 }
 
 /// Metadata as `name: value, name: value`, escaped to stay on one line.

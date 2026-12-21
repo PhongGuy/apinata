@@ -211,3 +211,100 @@ async fn run_reports_the_warning_on_grpc_and_mcp_rows() {
         assert_eq!(report["results"][0]["warnings"], serde_json::json!([]));
     }
 }
+
+const RLO: &str = "rlo=\u{202e}";
+const IN_MESSAGE: &str = "hidden character U+202E in the message, from variable \"rlo\"";
+
+/// The `!` lines of `stdout` that sit under an event line, indented.
+fn under_events(stdout: &str) -> Vec<&str> {
+    (stdout.lines())
+        .filter_map(|line| line.strip_prefix("  ! "))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_prints_a_message_warning_under_its_sent_line() {
+    let echo = || Script::open(Then::Echo);
+    let args = |extra: &[&'static str]| {
+        let base = ["--no-messages", "--count", "1", "--env-var", RLO];
+        [base.as_slice(), extra].concat()
+    };
+    let p = peer(echo()).await;
+    let dir = ws_collection(&p.ws("/ws"), "", "");
+    let text = ws(&dir, &args(&["--text", "a{{rlo}}b"])).await;
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert_eq!(under_events(&text.stdout), [IN_MESSAGE], "{}", text.stdout);
+    assert!(marked(&text.stderr).is_empty(), "{}", text.stderr);
+
+    let p = peer(echo()).await;
+    let dir = ws_collection(&p.ws("/ws"), "", "");
+    let json = ws(&dir, &args(&["--json", "--text", "a{{rlo}}b"])).await;
+    assert_eq!(json.code, 0, "{}", json.stderr);
+    assert_eq!(json_warnings(&json.stdout), [IN_MESSAGE], "{}", json.stdout);
+
+    // A clean message keeps the line as it was, with no warnings key.
+    let p = peer(echo()).await;
+    let dir = ws_collection(&p.ws("/ws"), "", "");
+    let clean = ws(
+        &dir,
+        &args(&["--json", "--text", "a{{zw}}b", "--env-var", ZW]),
+    )
+    .await;
+    assert_eq!(clean.code, 0, "{}", clean.stderr);
+    assert!(!clean.stdout.contains("\"warnings\""), "{}", clean.stdout);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn socketio_prints_event_name_and_args_warnings_under_their_lines() {
+    let server = sio_server().await;
+    let dir = sio_collection(&server.http(), "");
+    let args = |extra: &[&'static str]| {
+        let base = [
+            "--no-messages",
+            "--idle",
+            "200",
+            "--env-var",
+            RLO,
+            "--env-var",
+            ZW,
+            "--emit",
+            "ec{{zw}}ho=[]",
+            "--emit",
+            "echo=[\"{{rlo}}\"]",
+        ];
+        [base.as_slice(), extra].concat()
+    };
+    let in_name = "hidden character U+200B in the event name, from variable \"zw\"";
+    let text = sio(&dir, &args(&[])).await;
+    assert_eq!(
+        under_events(&text.stdout),
+        [in_name, IN_MESSAGE],
+        "{}",
+        text.stdout
+    );
+    let json = sio(&dir, &args(&["--json"])).await;
+    assert_eq!(
+        json_warnings(&json.stdout),
+        [in_name, IN_MESSAGE],
+        "{}",
+        json.stdout
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_prints_a_message_warning_under_its_sent_line() {
+    let s = grpc_server().await;
+    let under = messages(&[("m", "{\"text\":\"a{{rlo}}\"}")]);
+    let dir = grpc_collection(&s.url(false), "/echo.Echo/Unary", &under, "");
+    let text = grpc(&dir, &["--env-var", RLO]).await;
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert_eq!(under_events(&text.stdout), [IN_MESSAGE], "{}", text.stdout);
+    let json = grpc(&dir, &["--json", "--env-var", RLO]).await;
+    assert_eq!(json.code, 0, "{}", json.stderr);
+    assert_eq!(json_warnings(&json.stdout), [IN_MESSAGE], "{}", json.stdout);
+
+    let (code, report) = run_json(dir.path(), &["--env-var", RLO]);
+    assert_eq!(code, 0, "{report}");
+    let row = &report["results"][0];
+    assert_eq!(row["warnings"], serde_json::json!([IN_MESSAGE]), "{row}");
+}

@@ -5,9 +5,13 @@ use std::time::Duration;
 
 use crate::context::VarContext;
 use crate::error::ResolveError;
+use crate::hidden_place::{HiddenClass, HiddenFinding, HiddenPlace};
 use crate::request::{RequestFile, RequestKind};
+#[cfg(test)]
+use crate::resolve::hidden_found;
 use crate::resolve::{
-    ResolvedRequest, Warning, expand_text, prepare_unchecked, resolve_prepared, session_warnings,
+    ResolvedRequest, Warning, expand_text_found, prepare_unchecked, resolve_prepared,
+    session_warnings,
 };
 use crate::session_log::Redactor;
 use crate::subscription::handshake::offered;
@@ -79,6 +83,7 @@ pub struct WsOutgoing {
     message_type: String,
     data: String,
     hidden: Vec<String>,
+    found: Vec<HiddenFinding>,
 }
 
 // The payload and hidden values may be secrets, so Debug shows only the payload length.
@@ -108,24 +113,44 @@ impl WsOutgoing {
         &self.data
     }
 
-    /// An outgoing message with these parts.
+    /// An outgoing message with these parts, its direction controls found with no variable
+    /// to name. Every message the crate sends is built through [`Self::checked`].
+    #[cfg(test)]
     pub(crate) fn new(
         title: Option<String>,
         message_type: String,
         data: String,
         hidden: Vec<String>,
     ) -> WsOutgoing {
+        let found = hidden_found(&data, HiddenPlace::Message, HiddenClass::Direction);
+        WsOutgoing::checked(title, message_type, data, hidden, found)
+    }
+
+    /// An outgoing message whose findings were made as it was expanded.
+    pub(crate) fn checked(
+        title: Option<String>,
+        message_type: String,
+        data: String,
+        hidden: Vec<String>,
+        found: Vec<HiddenFinding>,
+    ) -> WsOutgoing {
         WsOutgoing {
             title,
             message_type,
             data,
             hidden,
+            found,
         }
     }
 
     /// The sensitive values the data took, to scrub from anything shown.
     pub(crate) fn hidden(&self) -> &[String] {
         &self.hidden
+    }
+
+    /// The hidden characters the data holds, not yet masked.
+    pub(crate) fn found(&self) -> &[HiddenFinding] {
+        &self.found
     }
 }
 
@@ -194,9 +219,31 @@ pub fn ws_message(
         .into_iter()
         .nth(index)
         .ok_or(ResolveError::NoMessage { index })?;
-    let (data, hidden) = expand_text(file, vars, &message.data)?;
+    let (data, hidden, found) = expand_message(file, vars, &message.data)?;
     let title = (!message.title.is_empty()).then_some(message.title);
-    Ok(WsOutgoing::new(title, message.message_type, data, hidden))
+    Ok(WsOutgoing::checked(
+        title,
+        message.message_type,
+        data,
+        hidden,
+        found,
+    ))
+}
+
+/// Expands a message's `text`, finding its direction controls; joiners and the like are
+/// ordinary in free text.
+pub(crate) fn expand_message(
+    file: &RequestFile,
+    vars: &VarContext,
+    text: &str,
+) -> Result<(String, Vec<String>, Vec<HiddenFinding>), ResolveError> {
+    expand_text_found(
+        file,
+        vars,
+        text,
+        HiddenPlace::Message,
+        HiddenClass::Direction,
+    )
 }
 
 #[cfg(test)]

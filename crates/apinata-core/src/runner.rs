@@ -3739,6 +3739,7 @@ async fn call_grpc(
     });
     // The session holds what the authorized call sent, so a token fetched for it is hidden too.
     result.log_values = session.hidden_values();
+    session.hidden_warnings(&mut result.warnings);
     if interrupted {
         cancelled(result);
     } else if let Some(e) = error {

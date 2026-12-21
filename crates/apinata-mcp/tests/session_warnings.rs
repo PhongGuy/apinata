@@ -121,3 +121,45 @@ async fn a_failed_connect_or_call_names_the_warning_after_its_error() {
     assert!(e.contains("non-ASCII"), "{e}");
     assert!(e.ends_with(&format!("; warning: {WARNING}")), "{e}");
 }
+
+const IN_MESSAGE: &str = "hidden character U+202E in the message, from variable \"rlo\"";
+
+/// The `warnings` of each `sent` event of a tool result, an absent key read as none.
+fn sent_warnings(r: &Value) -> Vec<Value> {
+    (r["events"].as_array().expect("events").iter())
+        .filter(|e| e["kind"] == "sent")
+        .map(|e| e.get("warnings").cloned().unwrap_or(json!([])))
+        .collect()
+}
+
+#[tokio::test]
+async fn ws_exchange_lists_a_message_warning_on_its_sent_event() {
+    let p = peer(Script::open(Then::Echo)).await;
+    let server = ws_start(&p.ws("/ws"), "", "").await;
+    let args = json!({
+        "path": "w.yml",
+        "vars": {"rlo": "\u{202e}"},
+        "messages": [],
+        "text": ["a{{rlo}}b", "a{{rlo}}b", "plain"],
+        "until": {"count": 3},
+    });
+    let r = server.ok("ws_exchange", args).await;
+    assert_eq!(
+        sent_warnings(&r),
+        [json!([IN_MESSAGE]), json!([]), json!([])],
+        "{r}"
+    );
+}
+
+#[tokio::test]
+async fn grpc_call_lists_a_message_warning_on_its_sent_event() {
+    let s = grpc_server().await;
+    let server = grpc_start(&s.url(false), "/echo.Echo/Unary", MESSAGES, "").await;
+    let args = json!({
+        "path": "g.yml",
+        "vars": {"rlo": "\u{202e}"},
+        "data": ["{\"text\":\"a{{rlo}}\"}"],
+    });
+    let r = server.ok("grpc_call", args).await;
+    assert_eq!(sent_warnings(&r), [json!([IN_MESSAGE])], "{r}");
+}
