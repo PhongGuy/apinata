@@ -135,24 +135,15 @@ pub struct Scenarios {
     pub invalid: Vec<(String, String)>,
 }
 
+/// `(name, reason)` for each fault scenario `collection` declares that breaks a rule.
+pub fn refused_scenarios(collection: &apinata_core::Collection) -> Vec<(String, String)> {
+    (mock::invalid_scenarios(collection).iter())
+        .map(|s| (s.name().to_owned(), s.reason().to_owned()))
+        .collect()
+}
+
 // The tail core adds to a warning when a reload clears the selected scenario.
 const CLEARED_TAIL: &str = ", so no mock scenario is selected now";
-
-// Core's `read_scenarios` reports an invalid scenario only as a warning, "the mock scenario
-// `name` is invalid: reason", so the refused ones are read back from that text.
-fn invalid_scenarios(warnings: &[String]) -> Vec<(String, String)> {
-    let mut found: Vec<(String, String)> = Vec::new();
-    for w in warnings.iter().filter(|w| !w.ends_with(CLEARED_TAIL)) {
-        let parsed = (w.strip_prefix("the mock scenario `"))
-            .and_then(|rest| rest.split_once("` is invalid: "));
-        if let Some((name, reason)) = parsed
-            && !found.iter().any(|(seen, _)| seen == name)
-        {
-            found.push((name.to_owned(), reason.to_owned()));
-        }
-    }
-    found
-}
 
 /// The mock command's label in the palette and the collection menu: what choosing it does.
 pub fn command_label(on: bool) -> &'static str {
@@ -203,6 +194,8 @@ pub struct MockServers {
     rebuilds: u64,
     // The fault scenario chosen per collection; it outlives a stop so the next start uses it.
     chosen: HashMap<PathBuf, String>,
+    // The declared scenarios each running server refused, read from the files it serves.
+    invalid: HashMap<PathBuf, Vec<(String, String)>>,
 }
 
 impl MockServers {
@@ -252,10 +245,16 @@ impl MockServers {
         match self.slots.get(root) {
             Some(Slot::On { handle, .. }) => Some(Scenarios {
                 usable: handle.scenarios(),
-                invalid: invalid_scenarios(handle.warnings()),
+                invalid: self.invalid.get(root).cloned().unwrap_or_default(),
             }),
             _ => None,
         }
+    }
+
+    /// Records the declared scenarios `root`'s server refused, as read from the files it
+    /// started from.
+    pub fn set_refused(&mut self, root: &Path, refused: Vec<(String, String)>) {
+        self.invalid.insert(root.to_path_buf(), refused);
     }
 
     /// The fault scenario chosen for `root`, used by its running server and its next start.
@@ -362,7 +361,11 @@ impl MockServers {
             return false;
         };
         match source {
-            Some(source) => handle.reload(&source.collection, &source.context),
+            Some(source) => {
+                handle.reload(&source.collection, &source.context);
+                let refused = refused_scenarios(&source.collection);
+                self.invalid.insert(root.to_path_buf(), refused);
+            }
             // The routes are still the old ones, so the next snapshot must rebuild them.
             None => {
                 self.seen.remove(root);
@@ -433,6 +436,7 @@ impl MockServers {
     /// the next start of `root` waits for that through [`MockServers::stopped`].
     pub fn stop(&mut self, root: &Path, cx: &App) {
         self.seen.remove(root);
+        self.invalid.remove(root);
         match self.slots.remove(root) {
             Some(Slot::On { handle, .. }) if tokio_bridge::is_running(cx) => {
                 let stop = tokio_bridge::spawn(cx, handle.stop());

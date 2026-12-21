@@ -5083,10 +5083,12 @@ impl Workspace {
                 }
                 let started = match source {
                     Ok(source) => {
+                        let refused = mock_server::refused_scenarios(&source.collection);
                         cx.update(|cx| {
                             mock_server::start(source, port, fallback, scenario, hit, cx)
                         })
                         .await
+                        .map(|handle| (handle, refused))
                     }
                     Err(e) => Err(e),
                 };
@@ -5106,13 +5108,14 @@ impl Workspace {
         root: &Path,
         id: u64,
         wanted: Option<u16>,
-        started: Result<apinata_core::mock::MockHandle, String>,
+        started: Result<(apinata_core::mock::MockHandle, Vec<(String, String)>), String>,
         cx: &mut Context<Self>,
     ) {
         match started {
-            Ok(handle) => {
+            Ok((handle, refused)) => {
                 let port = handle.addr().port();
                 if self.mocks.finish(root, id, handle) {
+                    self.mocks.set_refused(root, refused);
                     // The choice as it stands now, which may have changed while it started; one
                     // core refuses leaves the server without a scenario.
                     if let Some(message) = self.mocks.apply_chosen(root) {
