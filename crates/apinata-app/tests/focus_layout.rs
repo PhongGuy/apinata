@@ -321,7 +321,7 @@ fn a_dialog_holding_focus_itself_hands_focus_on_after_its_exit(cx: &mut TestAppC
     focus_tree(cx, &s);
     (cx.update_window(s.win, |_, w, cx| {
         use gpui_kit::ParentElement as _;
-        w.open_dialog(cx, |d, _, _| d.close_button(false).child("note"));
+        apinata_app::ui::open_dialog(w, cx, |d, _, _| d.close_button(false).child("note"));
     }))
     .unwrap();
     settle(cx, &s);
