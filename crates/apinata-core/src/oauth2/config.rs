@@ -31,6 +31,8 @@ pub(crate) struct TokenConfig {
     pub(crate) auto_fetch: bool,
     pub(crate) auto_refresh: bool,
     pub(crate) params: Vec<OAuth2Param>,
+    /// The index in the spec's params of each of `params`, to find the text it was written as.
+    pub(crate) param_sources: Vec<usize>,
     pub(crate) secrets: Vec<String>,
 }
 
@@ -85,6 +87,7 @@ impl TokenConfig {
             auto_fetch: spec.auto_fetch,
             auto_refresh: spec.auto_refresh,
             params: Vec::new(),
+            param_sources: Vec::new(),
             secrets: Vec::new(),
         };
         if cfg.is_interactive() {
@@ -104,16 +107,15 @@ impl TokenConfig {
             cfg.username = expand(&spec.username)?;
             cfg.password = expand(&spec.password)?;
         }
-        for param in spec
-            .params
-            .iter()
-            .filter(|p| flow.stages().contains(&p.stage))
+        for (at, param) in
+            (spec.params.iter().enumerate()).filter(|(_, p)| flow.stages().contains(&p.stage))
         {
             let name = expand(&param.name)?;
             if !name.is_empty() {
                 let value = expand(&param.value)?;
                 cfg.params
                     .push(OAuth2Param::new(param.stage, name, value, param.placement));
+                cfg.param_sources.push(at);
             }
         }
 

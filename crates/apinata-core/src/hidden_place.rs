@@ -34,6 +34,12 @@ pub enum HiddenPlace {
     Body,
     /// An auth input, named by its field from a fixed list and never by what it holds.
     Auth(&'static str),
+    /// The name of this additional parameter of an OAuth 2 token request.
+    TokenParamName(Option<String>),
+    /// The value of this additional parameter of an OAuth 2 token request.
+    TokenParamValue(Option<String>),
+    /// The JSON arguments of an MCP tool call.
+    ToolArguments,
     /// A place of a request a script sent itself, which has no file to name a variable from.
     ScriptSend(Box<HiddenPlace>),
     /// A place of a request a script ran from the collection, named by its path in it or
@@ -54,8 +60,13 @@ impl HiddenPlace {
             | HiddenPlace::HeaderValue(label)
             | HiddenPlace::FieldName(label)
             | HiddenPlace::FieldValue(label)
-            | HiddenPlace::FieldFile(label) => (Some(label), None),
-            HiddenPlace::Url | HiddenPlace::Body | HiddenPlace::Auth(_) => (None, None),
+            | HiddenPlace::FieldFile(label)
+            | HiddenPlace::TokenParamName(label)
+            | HiddenPlace::TokenParamValue(label) => (Some(label), None),
+            HiddenPlace::Url
+            | HiddenPlace::Body
+            | HiddenPlace::Auth(_)
+            | HiddenPlace::ToolArguments => (None, None),
             HiddenPlace::ScriptSend(inner) => (None, Some(inner)),
             HiddenPlace::RanRequest { path, inner } => (Some(path), Some(inner)),
         }
@@ -100,6 +111,7 @@ impl fmt::Display for HiddenPlace {
         let (part, kind, label) = match self {
             HiddenPlace::Url => return f.write_str("the URL"),
             HiddenPlace::Body => return f.write_str("the body"),
+            HiddenPlace::ToolArguments => return f.write_str("the tool arguments"),
             HiddenPlace::Auth(field) => return write!(f, "the {field}"),
             HiddenPlace::ScriptSend(inner) => {
                 return write!(f, "{inner} of a request a script sent");
@@ -130,10 +142,18 @@ impl fmt::Display for HiddenPlace {
             HiddenPlace::FieldName(label) => ("name", "form field", label),
             HiddenPlace::FieldValue(label) => ("value", "form field", label),
             HiddenPlace::FieldFile(label) => ("file path", "form field", label),
+            HiddenPlace::TokenParamName(label) => ("name", "OAuth 2 parameter", label),
+            HiddenPlace::TokenParamValue(label) => ("value", "OAuth 2 parameter", label),
         };
         match label {
             Some(label) => write!(f, "the {part} of {kind} \"{}\"", Shown(label)),
-            None => write!(f, "the {part} of a {kind} whose name holds a secret"),
+            None => {
+                let article = if kind.starts_with('O') { "an" } else { "a" };
+                write!(
+                    f,
+                    "the {part} of {article} {kind} whose name holds a secret"
+                )
+            }
         }
     }
 }

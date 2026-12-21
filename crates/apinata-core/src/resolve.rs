@@ -1227,12 +1227,15 @@ fn resolve_with(
             }
         }
         let mut derived = Vec::new();
+        let mut token_fields = None;
         if let Some(PlacedToken {
             secrets,
             expired,
             token,
+            fields,
         }) = placed
         {
+            token_fields = Some(fields);
             derived.extend(token);
             if expired {
                 warnings.push(Warning::OAuth2TokenExpired);
@@ -1299,9 +1302,15 @@ fn resolve_with(
                 HiddenClass::All,
             );
         }
+        if let Some(fields) = &token_fields {
+            check_hidden_token_fields(&mut hidden, fields);
+        }
         check_hidden_body_text(&mut hidden, &body, &written_body);
         check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
         check_hidden_fields(&mut hidden, &body, &written_body);
+        if let Some(fields) = &token_fields {
+            check_hidden_token_params(&mut hidden, fields);
+        }
         warnings.extend(hidden.finish(&sensitive_values));
         let ordinary = ordinary_values(&req, ctx, &sensitive_values);
         let mut request = ResolvedRequest {
@@ -1466,6 +1475,65 @@ fn check_hidden_headers(
     }
 }
 
+/// Reports the single fields of an OAuth 2 token request to `scan`, each named by a fixed
+/// phrase. A refresh URL left to default to the token URL is not reported twice.
+fn check_hidden_token_fields(scan: &mut HiddenScan, fields: &TokenFields) {
+    let TokenFields { spec, cfg } = fields;
+    let refresh = match cfg.refresh_url == cfg.token_url {
+        true => "",
+        false => cfg.refresh_url.as_str(),
+    };
+    let single = [
+        (
+            "token URL of OAuth 2",
+            cfg.token_url.as_str(),
+            &spec.access_token_url,
+        ),
+        ("refresh URL of OAuth 2", refresh, &spec.refresh_token_url),
+        ("client id of OAuth 2", &cfg.client_id, &spec.client_id),
+        ("scope of OAuth 2", &cfg.scope, &spec.scope),
+        ("username of OAuth 2", &cfg.username, &spec.username),
+        (
+            "client secret of OAuth 2",
+            &cfg.client_secret,
+            &spec.client_secret,
+        ),
+        ("password of OAuth 2", &cfg.password, &spec.password),
+    ];
+    for (field, resolved, written) in single {
+        scan.check(
+            || HiddenPlace::Auth(field),
+            resolved,
+            &[written.as_str()],
+            HiddenClass::All,
+        );
+    }
+}
+
+/// Reports each additional parameter of an OAuth 2 token request to `scan`, named as it is
+/// sent; `finish` drops a name that holds a secret.
+fn check_hidden_token_params(scan: &mut HiddenScan, fields: &TokenFields) {
+    let TokenFields { spec, cfg } = fields;
+    for (param, at) in cfg.params.iter().zip(&cfg.param_sources) {
+        let Some(written) = spec.params.get(*at) else {
+            continue;
+        };
+        let label = || Some(param.name.clone());
+        scan.check(
+            || HiddenPlace::TokenParamName(label()),
+            &param.name,
+            &[written.name.as_str()],
+            HiddenClass::All,
+        );
+        scan.check(
+            || HiddenPlace::TokenParamValue(label()),
+            &param.value,
+            &[written.value.as_str()],
+            HiddenClass::All,
+        );
+    }
+}
+
 /// Reports a text body to `scan`, for direction controls only: joiners, marks and fillers
 /// are ordinary in free text.
 fn check_hidden_body_text(scan: &mut HiddenScan, body: &Body, written: &WrittenBody) {
@@ -1544,7 +1612,7 @@ pub(crate) fn session_warnings(request: &ResolvedRequest, hidden: &[String]) -> 
 
 /// Masks each hidden character warning against `secrets`; see `HiddenFinding::mask`. Two
 /// that read the same once masked are listed once.
-fn mask_hidden(warnings: &mut Vec<Warning>, secrets: &[String]) {
+pub(crate) fn mask_hidden(warnings: &mut Vec<Warning>, secrets: &[String]) {
     let secrets = LabelMask::new(secrets);
     let mut at = 0;
     while at < warnings.len() {
@@ -2324,6 +2392,14 @@ struct PlacedToken {
     expired: bool,
     /// The token placed; `None` when placement was skipped.
     token: Option<String>,
+    /// The settings as written and as expanded, to check for hidden characters.
+    fields: Box<TokenFields>,
+}
+
+/// An oauth2 auth's settings as the file wrote them and as a token request sends them.
+struct TokenFields {
+    spec: OAuth2Spec,
+    cfg: TokenConfig,
 }
 
 /// Puts the cached token of an oauth2 `auth` in the header or query parameter its settings
@@ -2345,18 +2421,20 @@ fn place_oauth2_token(
             kind: "oauth2".to_owned(),
         });
     };
-    let cfg = TokenConfig::new(&spec, req, ctx).map_err(|e| match e {
+    let mut cfg = TokenConfig::new(&spec, req, ctx).map_err(|e| match e {
         OAuth2Error::Resolve(e) => e,
         OAuth2Error::MissingField { field } => ResolveError::OAuth2MissingField { field },
         _ => ResolveError::UnsupportedAuth {
             kind: "oauth2".to_owned(),
         },
     })?;
+    let secrets = std::mem::take(&mut cfg.secrets);
     if mode == TokenMode::Skip {
         return Ok(Some(PlacedToken {
-            secrets: cfg.secrets,
+            secrets,
             expired: false,
             token: None,
+            fields: Box::new(TokenFields { spec, cfg }),
         }));
     }
     let no_token = || ResolveError::OAuth2NoToken {
@@ -2386,12 +2464,13 @@ fn place_oauth2_token(
         }
     }
     let expired = entry.has_lapsed(SystemTime::now());
-    let mut secrets = cfg.secrets;
+    let mut secrets = secrets;
     secrets.push(token.clone());
     Ok(Some(PlacedToken {
         secrets,
         expired,
         token: Some(token),
+        fields: Box::new(TokenFields { spec, cfg }),
     }))
 }
 
@@ -3615,6 +3694,32 @@ pub(crate) fn expand_text(
         .expand(text)
         .map_err(|e| e.with_hint(|name| ctx.undefined_hint(req, name)))?;
     Ok((expanded, scope.tracker.into_values()))
+}
+
+/// [`expand_text`], with the hidden characters of `class` in the expanded text reported as
+/// warnings at `place`, masked against the sensitive values taken.
+pub(crate) fn expand_text_checked(
+    req: &RequestFile,
+    ctx: &VarContext,
+    text: &str,
+    place: HiddenPlace,
+    class: HiddenClass,
+) -> Result<(String, Vec<String>, Vec<Warning>), ResolveError> {
+    let (vars, sensitive) = ctx.lookup_for(req);
+    let scope = Scope {
+        vars,
+        tracker: ctx.tracker(sensitive),
+        generator: RefCell::new(ctx.generator()),
+    };
+    let expanded = scope
+        .expand(text)
+        .map_err(|e| e.with_hint(|name| ctx.undefined_hint(req, name)))?;
+    let Scope { vars, tracker, .. } = scope;
+    let hidden = tracker.into_values();
+    let mut scan = HiddenScan::new(&vars);
+    scan.check(|| place, &expanded, &[text], class);
+    let warnings = scan.finish(&hidden);
+    Ok((expanded, hidden, warnings))
 }
 
 /// Port of Bruno's `hasExplicitScheme`: a WHATWG scheme followed by `://`, so `localhost:8080`
