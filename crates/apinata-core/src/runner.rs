@@ -4957,14 +4957,17 @@ impl RequestResult {
 
     /// The final URL as the script that ran this request reads it; `None` with no response.
     /// Every form of a value computed for this one send (an OAuth 1 signature in the query)
-    /// is masked, so it never enters the script; only this send's values are scanned.
+    /// is masked, so it never enters the script; only this send's values are scanned. A value
+    /// the caller already learns as sensitive (a placed OAuth 2 token) stays, as it is tainted.
     pub(crate) fn url_for_script(&self) -> Option<String> {
         let response = self.response.as_ref()?;
-        let derived = response.derived_credentials();
-        if derived.is_empty() {
+        let fresh: Vec<&String> = (response.derived_credentials().iter())
+            .filter(|v| !self.script_sensitive.contains(v))
+            .collect();
+        if fresh.is_empty() {
             return Some(response.url().to_owned());
         }
-        Some(Redactor::new(derived).redact(response.url()))
+        Some(Redactor::new(&fresh).redact(response.url()))
     }
 
     /// `text` with every value the session log hides for this send replaced by `[redacted]`,
@@ -5151,6 +5154,20 @@ mod tests {
         assert_eq!(
             shown,
             "http://127.0.0.1:9/p?a=1&oauth_signature=[redacted]&b=[redacted]"
+        );
+    }
+
+    #[test]
+    fn a_derived_value_the_caller_learns_as_sensitive_stays_in_the_url() {
+        let url = "http://127.0.0.1:9/p?access=tok-placed-1&oauth_signature=sig-fresh-2";
+        let response = Response::new(200)
+            .with_url(url)
+            .with_derived_credentials(vec!["tok-placed-1".to_owned(), "sig-fresh-2".to_owned()]);
+        let mut result = answered(response);
+        result.script_sensitive = vec!["tok-placed-1".to_owned()];
+        assert_eq!(
+            result.url_for_script().as_deref(),
+            Some("http://127.0.0.1:9/p?access=tok-placed-1&oauth_signature=[redacted]")
         );
     }
 
