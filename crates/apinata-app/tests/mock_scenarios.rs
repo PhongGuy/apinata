@@ -277,3 +277,19 @@ fn a_scenario_chosen_while_the_mock_starts_applies_once_it_runs(cx: &mut TestApp
         Some("flaky")
     );
 }
+
+#[gpui_kit::test]
+fn none_chosen_while_the_mock_restarts_turns_the_scenario_off(cx: &mut TestAppContext) {
+    let col = with_scenarios();
+    let (s, _addr) = serving(cx, &col);
+    click(cx, s.win, "mock-scenario-1");
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| {
+        w.set_mock(&root, false, cx);
+        w.set_mock(&root, true, cx);
+        assert_eq!(w.mock_state(&root), MockState::Starting);
+        w.set_mock_scenario(&root, None, cx).unwrap();
+    });
+    let addr = running(cx, &s.ws, &s.root);
+    assert!(get(addr, "/users").ends_with("fine"));
+}

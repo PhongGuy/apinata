@@ -154,15 +154,6 @@ fn invalid_scenarios(warnings: &[String]) -> Vec<(String, String)> {
     found
 }
 
-/// A started server and, when the scenario chosen for it could not be used, core's reason with
-/// the note that it runs without one.
-pub struct Started {
-    /// The running server.
-    pub handle: MockHandle,
-    /// Why the chosen scenario was dropped, if it was.
-    pub dropped: Option<String>,
-}
-
 /// The mock command's label in the palette and the collection menu: what choosing it does.
 pub fn command_label(on: bool) -> &'static str {
     if on {
@@ -285,15 +276,15 @@ impl MockServers {
         Ok(())
     }
 
-    /// Selects `root`'s chosen scenario on its running server, as a choice made while it was
-    /// starting has not reached it. Returns core's refusal, with the note that the server runs
-    /// without one, when it cannot be used.
+    /// Selects `root`'s chosen scenario, or none, on its newly running server, which started
+    /// under the choice of that moment. Returns core's refusal, with the note that the server
+    /// runs without one, when the choice cannot be used.
     pub fn apply_chosen(&mut self, root: &Path) -> Option<String> {
         let Some(Slot::On { handle, .. }) = self.slots.get(root) else {
             return None;
         };
-        let name = self.chosen.get(root)?;
-        let refused = handle.set_scenario(Some(name)).err()?;
+        let name = self.chosen.get(root);
+        let refused = handle.set_scenario(name.map(String::as_str)).err()?;
         let _ = handle.set_scenario(None);
         Some(format!("{refused}{CLEARED_TAIL}"))
     }
@@ -499,8 +490,8 @@ fn saved_part(r: &RequestView) -> (Vec<&str>, u64) {
 
 /// Starts core's mock over `source` on 127.0.0.1:`port` under the fault `scenario`, on the
 /// tokio runtime. With `fallback`, a port that cannot be bound gives way to a free one. A
-/// scenario the files no longer offer is dropped with core's reason rather than failing the
-/// start. Every answered call signals `hits`; a full channel already holds a signal, so a
+/// scenario the files no longer offer is left out rather than failing the start;
+/// [`MockServers::apply_chosen`] reports it. Every answered call signals `hits`; a full channel already holds a signal, so a
 /// burst coalesces into one.
 pub fn start(
     source: MockSource,
@@ -509,7 +500,7 @@ pub fn start(
     scenario: Option<String>,
     hits: async_channel::Sender<()>,
     cx: &App,
-) -> Task<Result<Started, String>> {
+) -> Task<Result<MockHandle, String>> {
     if !tokio_bridge::is_running(cx) {
         return Task::ready(Err("the background runtime is not running".into()));
     }
@@ -525,13 +516,9 @@ pub fn start(
     };
     let job = tokio_bridge::spawn(cx, async move {
         let (collection, context) = (&source.collection, &source.context);
-        let mut dropped = None;
         let mut scenario = scenario;
         let first = match mock::start(collection, context, options(port, scenario.clone())).await {
-            Err(
-                e @ (mock::MockError::UnknownScenario(_) | mock::MockError::InvalidScenario { .. }),
-            ) => {
-                dropped = Some(format!("{e}{CLEARED_TAIL}"));
+            Err(mock::MockError::UnknownScenario(_) | mock::MockError::InvalidScenario { .. }) => {
                 scenario = None;
                 mock::start(collection, context, options(port, None)).await
             }
@@ -543,7 +530,6 @@ pub fn start(
             }
             started => started,
         }
-        .map(|handle| Started { handle, dropped })
         .map_err(|e| e.to_string())
     });
     cx.background_spawn(async move { job.await.map_err(|e| e.to_string()).and_then(|r| r) })
