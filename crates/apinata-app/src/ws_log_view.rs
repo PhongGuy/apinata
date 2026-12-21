@@ -5,9 +5,10 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use apinata_core::{WsDirection, WsEvent};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -221,7 +222,10 @@ impl WsLogView {
         };
         // A failure row marks itself in the danger tone; its preview keeps the direction's.
         let mark = if row.error { theme.danger } else { tone };
-        let name = format!("{} {} {}", row.marker, row.label, row.preview);
+        let mut name = format!("{} {} {}", row.marker, row.label, row.preview);
+        if !row.warnings.is_empty() {
+            name.push_str(", with warnings");
+        }
         let line = h_flex()
             .size_full()
             .min_w_0()
@@ -259,6 +263,12 @@ impl WsLogView {
                         .child("cut"),
                 )
             })
+            .children(warned_marker(
+                "ws-row-warned",
+                shown_ix,
+                row.warnings.len(),
+                cx,
+            ))
             .child(div().flex_none().text_color(muted).child(row.size));
         let pane = view.clone();
         let button = Button::new(("ws-row", shown_ix))
@@ -276,7 +286,9 @@ impl WsLogView {
             .border_color(border)
             .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
             .children(body.map(|pretty| {
+                let warnings = row_warnings("ws-row-warnings", shown_ix, row.warnings, muted);
                 expanded_body(("ws-row-body", "ws-row-cap"), shown_ix, pretty, muted, mono)
+                    .children(warnings)
             }));
         Some(element.into_any_element())
     }
@@ -511,6 +523,55 @@ pub(crate) fn capped(full: String) -> Pretty {
     }
 }
 
+/// The mark beside a row's size when its message carried warnings, with id `(id, ix)`;
+/// none for a clean row.
+pub(crate) fn warned_marker(
+    id: &'static str,
+    ix: usize,
+    count: usize,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    let label = match count {
+        0 => return None,
+        1 => "1 warning".to_owned(),
+        n => format!("{n} warnings"),
+    };
+    Some(
+        div()
+            .id((id, ix))
+            .test_support()
+            .flex_none()
+            .aria_label(label)
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .xsmall()
+                    .text_color(cx.theme().warning),
+            ),
+    )
+}
+
+/// An opened row's warning lines, one muted line each and all of them as the label of id
+/// `(id, ix)`; none for a clean row.
+pub(crate) fn row_warnings(
+    id: &'static str,
+    ix: usize,
+    lines: Vec<String>,
+    muted: Hsla,
+) -> Option<impl IntoElement> {
+    if lines.is_empty() {
+        return None;
+    }
+    Some(
+        v_flex()
+            .id((id, ix))
+            .test_support()
+            .w_full()
+            .text_color(muted)
+            .aria_label(lines.join("\n"))
+            .children(lines.into_iter().map(|line| div().child(line))),
+    )
+}
+
 /// The text under an expanded log row, with ids `(ids.0, ix)` for the text and `(ids.1, ix)` for
 /// the cap note.
 pub(crate) fn expanded_body(
@@ -519,7 +580,7 @@ pub(crate) fn expanded_body(
     pretty: Pretty,
     muted: Hsla,
     mono: SharedString,
-) -> impl IntoElement {
+) -> gpui_kit::Div {
     v_flex()
         .w_full()
         .px_2()

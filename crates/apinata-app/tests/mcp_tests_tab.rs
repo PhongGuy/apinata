@@ -245,3 +245,25 @@ fn a_call_without_warnings_shows_no_warning_row(cx: &mut TestAppContext) {
     done(cx, &t.model);
     assert_eq!(label(cx, t.s.win, ("mcp-result-warning", 0usize)), None);
 }
+
+// A hidden character in the typed tool arguments shows as the call's own warning.
+#[gpui_kit::test]
+fn a_hidden_character_in_the_tool_arguments_shows_under_the_result(cx: &mut TestAppContext) {
+    let t = stdio_tab(cx, &checks(), true);
+    let root = t.s.root.clone();
+    let args = "{\"a\": 2, \"b\": 3, \"note\": \"x\u{202e}y\"}";
+    assert!(t.model.update(cx, |m, cx| m.run_saved(
+        &root,
+        ip("local.yml"),
+        "add",
+        args,
+        Some(0),
+        cx
+    )));
+    done(cx, &t.model);
+    assert_eq!(
+        label(cx, t.s.win, ("mcp-result-warning", 0usize)).as_deref(),
+        Some("Hidden character U+202E in the tool arguments")
+    );
+    assert_eq!(label(cx, t.s.win, ("mcp-result-warning", 1usize)), None);
+}

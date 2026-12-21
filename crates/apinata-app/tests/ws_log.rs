@@ -251,3 +251,44 @@ fn a_row_marks_hidden_characters_in_its_label_and_preview() {
         "search still reads the raw data"
     );
 }
+
+#[test]
+fn a_sent_or_emitted_row_carries_its_warnings_and_a_clean_one_none() {
+    let warned = vec![apinata_core::Warning::HiddenCharactersOmitted(2)];
+    let line = "Hidden characters in 2 more places are not listed";
+    let sent = ev(
+        0,
+        WsDirection::Outgoing,
+        WsEventKind::Sent {
+            title: None,
+            message_type: "text".to_owned(),
+            warnings: warned.clone(),
+        },
+        "hi",
+    );
+    assert_eq!(ws_row(&sent).warnings, [line]);
+    let emitted = ev(
+        1,
+        WsDirection::Outgoing,
+        WsEventKind::Emitted {
+            title: None,
+            event: "e".to_owned(),
+            ack_id: None,
+            warnings: warned,
+        },
+        "[1]",
+    );
+    assert_eq!(ws_row(&emitted).warnings, [line]);
+    let clean = ev(
+        2,
+        WsDirection::Outgoing,
+        WsEventKind::Sent {
+            title: None,
+            message_type: "text".to_owned(),
+            warnings: Vec::new(),
+        },
+        "hi",
+    );
+    assert!(ws_row(&clean).warnings.is_empty());
+    assert!(ws_row(&got(3, "x")).warnings.is_empty());
+}

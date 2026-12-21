@@ -227,3 +227,31 @@ fn a_reader_scrolled_up_stays_on_the_same_row_as_old_events_drop(cx: &mut TestAp
         assert!(!shown(cx, win, ("grpc-row", last)), "not thrown to the end");
     }
 }
+
+// A sent message's warnings mark its row, and their lines show once the row is opened.
+#[gpui_kit::test]
+fn a_warned_sent_row_is_marked_and_lists_its_warnings_when_opened(cx: &mut TestAppContext) {
+    let mut events = call();
+    events[1].kind = GrpcEventKind::Sent {
+        index: 0,
+        warnings: vec![apinata_core::Warning::HiddenCharactersOmitted(3)],
+    };
+    let (win, _m, _c, _s) = pane(cx, events, 0);
+    assert!(shown(cx, win, ("grpc-row-warned", 1usize)));
+    assert!(!shown(cx, win, ("grpc-row-warned", 2usize)), "a clean row");
+    assert!(!shown(cx, win, ("grpc-row-warnings", 1usize)));
+    click(cx, win, ("grpc-row", 1usize));
+    assert_eq!(
+        text(cx, win, ("grpc-row-warnings", 1usize)).as_deref(),
+        Some("Hidden characters in 3 more places are not listed")
+    );
+}
+
+#[gpui_kit::test]
+fn a_clean_sent_row_has_no_marker_and_no_warnings_when_opened(cx: &mut TestAppContext) {
+    let (win, _m, _c, _s) = pane(cx, call(), 0);
+    assert!(!shown(cx, win, ("grpc-row-warned", 1usize)));
+    click(cx, win, ("grpc-row", 1usize));
+    assert!(shown(cx, win, ("grpc-row-body", 1usize)));
+    assert!(!shown(cx, win, ("grpc-row-warnings", 1usize)));
+}
