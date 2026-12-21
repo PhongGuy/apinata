@@ -237,7 +237,10 @@ fn a_warned_sent_row_is_marked_and_lists_its_warnings_when_opened(cx: &mut TestA
         warnings: vec![apinata_core::Warning::HiddenCharactersOmitted(3)],
     };
     let (win, _m, _c, _s) = pane(cx, events, 0);
-    assert!(shown(cx, win, ("grpc-row-warned", 1usize)));
+    assert_eq!(
+        text(cx, win, ("grpc-row-warned", 1usize)).as_deref(),
+        Some("1 warning")
+    );
     assert!(!shown(cx, win, ("grpc-row-warned", 2usize)), "a clean row");
     assert!(!shown(cx, win, ("grpc-row-warnings", 1usize)));
     click(cx, win, ("grpc-row", 1usize));

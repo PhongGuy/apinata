@@ -379,7 +379,14 @@ fn a_warned_sent_row_is_marked_and_lists_its_warnings_when_opened(cx: &mut TestA
         0,
     );
     model.update(cx, |m, cx| m.absorb(&batch, cx));
-    assert!(shown(cx, win, ("ws-row-warned", 0usize)));
+    assert_eq!(
+        text(cx, win, ("ws-row-warned", 0usize)).as_deref(),
+        Some("2 warnings")
+    );
+    let name = text(cx, win, ("ws-row", 0usize)).unwrap_or_default();
+    assert!(name.ends_with(", with warnings"), "{name}");
+    let clean = text(cx, win, ("ws-row", 1usize)).unwrap_or_default();
+    assert!(!clean.contains("warnings"), "{clean}");
     assert!(!shown(cx, win, ("ws-row-warned", 1usize)), "a clean row");
     assert!(!shown(cx, win, ("ws-row-warnings", 0usize)));
     click(cx, win, ("ws-row", 0usize));

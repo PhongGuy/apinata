@@ -1869,7 +1869,8 @@ impl Render for RunnerView {
                 ),
                 _ => (None, None, None, None, None, None, None, None),
             };
-            // One detail line, a line per warning, read out whole.
+            // A gRPC row's hidden characters, one line each and read out whole; every detail
+            // cell below draws its text line by line.
             let hidden = match &row.state {
                 RowState::Done(r) => Some(row_hidden(r).join("\n")).filter(|t| !t.is_empty()),
                 _ => None,

@@ -2078,9 +2078,9 @@ character U+202E in the tool arguments, from variable "note"`. The warning is
 under the call's result in the app's MCP tab, on the call's row in `apinata run`
 and `apinata mcp-call` output and reports, and in the MCP server's results.
 
-The messages of a WebSocket, Socket.IO or gRPC session are checked as they are
-sent, saved or typed, after variables are filled in. A Socket.IO event name is
-checked for every hidden character, and the text of a message, the arguments of
+The messages of a WebSocket, Socket.IO or gRPC session are checked when sent,
+whether saved in the item or typed, after variables are filled in. A Socket.IO
+event name is checked for every hidden character, and the text of a message, the arguments of
 an event and the JSON of a gRPC message for the nine direction-changing
 characters only: `hidden character U+202E in the message, from variable
 "note"` or `hidden character U+200B in the event name`. The warning belongs to
