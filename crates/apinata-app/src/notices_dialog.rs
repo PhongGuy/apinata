@@ -148,17 +148,15 @@ pub struct NoticesView {
     target: ReturnTo,
     // The Enter or Space that is down, until it is let go.
     down: Option<SharedString>,
-    _observing: [Subscription; 3],
+    _observing: [Subscription; 4],
 }
 
 /// Opens the Recent notices dialog over `window`. Focus goes back to what holds it now, or to
-/// `fallback`. `enter_down` says the Enter that asked for it is still down, so its repeats run
-/// nothing.
+/// `fallback`.
 pub fn open(
     workspace: &Entity<Workspace>,
     sidebar: &Entity<Sidebar>,
     fallback: FocusHandle,
-    enter_down: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -172,13 +170,15 @@ pub fn open(
         follow: FocusFollow::default(),
         list_focus: cx.focus_handle().tab_stop(true),
         target,
-        down: enter_down.then(|| "enter".into()),
+        down: None,
         // What an action needs may go while the list is open: its collection, its environment
         // or its place in the tree's undo history.
         _observing: [
             cx.observe(&log, |v: &mut NoticesView, _, cx| v.keep_selection(cx)),
             cx.observe(workspace, |_, _, cx| cx.notify()),
             cx.observe(sidebar, |_, _, cx| cx.notify()),
+            // A key let go in another window is never reported here.
+            cx.observe_window_activation(window, |v: &mut NoticesView, _, _| v.down = None),
         ],
         log,
     });

@@ -123,14 +123,14 @@ fn bounds(
     .unwrap()
 }
 
-fn toasts_go(cx: &mut TestAppContext, win: AnyWindowHandle) {
+pub(crate) fn toasts_go(cx: &mut TestAppContext, win: AnyWindowHandle) {
     in_window(cx, win, |w, cx| w.clear_notifications(cx));
     cx.executor().advance_clock(Duration::from_secs(1));
     frame(cx, win);
 }
 
 // A run-once action counting its runs.
-fn counted(id: &'static str, label: &'static str) -> (NoticeAction, Rc<Cell<u32>>) {
+pub(crate) fn counted(id: &'static str, label: &'static str) -> (NoticeAction, Rc<Cell<u32>>) {
     let runs = Rc::new(Cell::new(0));
     let count = Rc::clone(&runs);
     let action = NoticeAction::new(id, label, move |_, _, _| count.set(count.get() + 1));
@@ -859,7 +859,7 @@ fn focus_moves_to_the_rows_other_button_when_the_focused_one_goes(cx: &mut TestA
 
 // A key going down as the platform reports it. X11 reports a repeat as one more fresh press,
 // so `held` is what the platform says, not whether the key was already down.
-fn key_down(cx: &mut TestAppContext, win: AnyWindowHandle, key: &str, held: bool) {
+pub(crate) fn key_down(cx: &mut TestAppContext, win: AnyWindowHandle, key: &str, held: bool) {
     let down = KeyDownEvent {
         keystroke: Keystroke::parse_with_os(key, apinata_app::shortcuts::HOST_OS).unwrap(),
         is_held: held,
@@ -872,7 +872,7 @@ fn key_down(cx: &mut TestAppContext, win: AnyWindowHandle, key: &str, held: bool
     frame(cx, win);
 }
 
-fn key_up(cx: &mut TestAppContext, win: AnyWindowHandle, key: &str) {
+pub(crate) fn key_up(cx: &mut TestAppContext, win: AnyWindowHandle, key: &str) {
     let keystroke = Keystroke::parse_with_os(key, apinata_app::shortcuts::HOST_OS).unwrap();
     let up = KeyUpEvent { keystroke };
     cx.update_window(win, |_, w, cx| w.dispatch_event(up.to_platform_input(), cx))
