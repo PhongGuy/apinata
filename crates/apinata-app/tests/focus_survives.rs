@@ -176,7 +176,11 @@ fn an_action_close_rings_its_opener(cx: &mut TestAppContext) {
     press_drawn(cx, s.win, "enter");
     after_close(cx, s.win);
     assert!(!dialog_open(cx, s.win), "Enter answers the prompt");
-    assert!(!s.root.join("a.yml").exists(), "Enter deletes");
+    // There is no trash here, so the delete is permanent and Enter takes the default, Cancel.
+    assert!(
+        s.root.join("a.yml").exists(),
+        "Enter cancels a permanent delete"
+    );
     assert!(
         ring_on(cx, s.win, "sidebar-tree"),
         "the tree shows its ring"

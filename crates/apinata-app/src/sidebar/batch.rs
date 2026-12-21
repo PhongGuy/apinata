@@ -331,7 +331,7 @@ fn bulk_detail(items: Tally, unpicked: Tally, dirty: bool) -> Option<String> {
 }
 
 /// The prompt for deleting one row. `permanent` says the delete cannot be undone, as it is
-/// when there is no trash.
+/// when there is no trash, and makes Cancel the default so a stray Enter keeps the files.
 pub fn single_delete_ask(name: &str, folder: bool, permanent: bool) -> Ask {
     let inside = folder.then_some("Everything inside it is deleted too.");
     let mut ask = delete_ask(format!("Delete \"{name}\"?"), inside);
@@ -340,17 +340,20 @@ pub fn single_delete_ask(name: &str, folder: bool, permanent: bool) -> Ask {
             Some(text) => format!("{text} This is permanent.").into(),
             None => "This is permanent.".into(),
         });
+        ask.default = ask.cancel;
     }
     ask
 }
 
-/// `bulk_delete_ask` for when there is no trash: the detail ends by saying it is permanent.
+/// `bulk_delete_ask` for when there is no trash: the detail ends by saying it is permanent,
+/// and Cancel is the default.
 pub fn permanent_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
     let mut ask = bulk_delete_ask(items, unpicked, dirty);
     ask.detail = Some(match bulk_detail(items, unpicked, dirty) {
         Some(text) => format!("{text} This is permanent.").into(),
         None => "This is permanent.".into(),
     });
+    ask.default = ask.cancel;
     ask
 }
 

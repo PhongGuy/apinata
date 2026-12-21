@@ -482,6 +482,34 @@ fn the_permanent_prompts_say_so_and_the_trash_prompts_do_not() {
     assert!(!says(bulk_delete_ask(t(1, 1), t(0, 1), true)));
 }
 
+#[test]
+fn a_permanent_delete_defaults_to_cancel_and_a_trash_delete_to_delete() {
+    use apinata_app::sidebar::batch::{bulk_delete_ask, permanent_delete_ask, single_delete_ask};
+    let default_label = |ask: apinata_app::confirm::Ask| ask.choices[ask.default].label.to_string();
+    let t = |folders, requests| apinata_app::sidebar::multi::Tally {
+        folders,
+        requests,
+        others: 0,
+    };
+    assert_eq!(default_label(single_delete_ask("a", false, true)), "Cancel");
+    assert_eq!(default_label(single_delete_ask("f", true, true)), "Cancel");
+    assert_eq!(
+        default_label(permanent_delete_ask(t(1, 2), t(0, 1), true)),
+        "Cancel"
+    );
+    assert_eq!(
+        default_label(single_delete_ask("a", false, false)),
+        "Delete"
+    );
+    assert_eq!(
+        default_label(bulk_delete_ask(t(1, 1), t(0, 1), false)),
+        "Delete"
+    );
+    // Escape still cancels either way.
+    let ask = permanent_delete_ask(t(0, 2), t(0, 0), false);
+    assert_eq!(ask.choices[ask.cancel].label.to_string(), "Cancel");
+}
+
 #[gpui_kit::test]
 fn a_bulk_undo_gives_every_item_its_old_number_back(cx: &mut TestAppContext) {
     let numbered = |name: &str, seq: u32| {
