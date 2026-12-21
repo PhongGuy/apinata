@@ -140,6 +140,11 @@ source under MIT or Apache-2.0.
   the same kind of facts. See
   [Logs and diagnostic info](GUIDE.md#logs-and-diagnostic-info).
 
+- **Notices you can go back to.** Recent notices, from the bell or the command
+  palette, keeps what the app told you, with its Undo while it still applies.
+  Notices are read out by screen readers, and the layout stays left to right
+  under any system language.
+
 - **Mock server and code generation.** `apinata mock` serves your saved
   examples, with fresh random values such as `{{$guid}}` on every hit, as does
   the app's Mock button in the status bar, and `apinata gen`

@@ -1967,6 +1967,9 @@ Ctrl+Enter sends the open request from anywhere in its tab, and cancels it while
 it runs. Enter in the URL field sends it too, but leaves a running request alone;
 when the variable list is open, Enter picks the variable instead.
 
+Holding Enter or Space while a dialog opens or closes does not answer it: let go
+and press again.
+
 A hidden or direction-changing character in what you edit, such as a zero-width
 space or a right-to-left override, is shown where it sits and named by its code
 point (`U+202E`), so a pasted value cannot read differently from what is sent.
@@ -2183,6 +2186,11 @@ file. Once the file loads again, for example after you fix it in another editor,
 the tab turns into the request's own tab, and a request tab whose file breaks on
 disk turns into the read-only tab instead of closing. A tab with unsaved edits keeps
 its banner. A folder that cannot be read is listed too, with Show in file manager.
+
+Delete in the sidebar moves the selected items to the system trash, and Undo on
+the notice that follows, or in Recent notices, puts them back. Where there is no
+trash, the question first says the delete is permanent, and Cancel is its
+default, so a stray Enter keeps the files.
 
 A request's sidebar menu has Copy path, which copies the file's full path, and
 Copy relative path, which copies its path from the collection folder. The
