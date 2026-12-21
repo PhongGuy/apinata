@@ -1027,20 +1027,37 @@ mod tests {
         assert!(!format!("{warnings:?}").contains("TAIL"));
     }
 
-    // Kept cut, a name can end inside a secret, of which it would show the start.
+    /// How many characters the label of `finding`'s innermost place keeps; `None` when it
+    /// has none.
+    fn label_chars(finding: &HiddenFinding) -> Option<usize> {
+        let mut place = &finding.place;
+        loop {
+            match place {
+                HiddenPlace::ScriptSend(inner) | HiddenPlace::RanRequest { inner, .. } => {
+                    place = inner;
+                }
+                HiddenPlace::HeaderName(label)
+                | HiddenPlace::HeaderValue(label)
+                | HiddenPlace::FieldName(label)
+                | HiddenPlace::FieldValue(label)
+                | HiddenPlace::FieldFile(label) => {
+                    return label.as_ref().map(|l| l.chars().count());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    // A warning would cut such a name inside the secret and show its start. The name is
+    // judged whole, so it is left out for the secret and shown, cut, for any other value.
     #[test]
     fn a_name_cut_inside_a_secret_is_not_named() {
-        let secrets = ["TOPSECRET-VALUE".to_owned()];
         let name = format!("{}TOPSECRET-VALUE", "n".repeat(MAX_LABEL_CHARS - 5));
-        let mut finding = sent_header(&name)
-            .kept(&LabelMask::new(&[]))
-            .shown(&LabelMask::new(&[]));
-        assert!(format!("{finding:?}").contains("TOPSEC"));
-        finding.mask(&LabelMask::new(&secrets));
-        assert!(
-            !format!("{finding:?} {finding}").contains("TOPS"),
-            "{finding:?}"
-        );
+        let line = line_of(&name, &["TOPSECRET-VALUE".to_owned()]);
+        assert!(line.contains("whose name holds a secret"), "{line}");
+        assert!(!line.contains("TOPS"), "{line}");
+        let other = line_of(&name, &["other-value".to_owned()]);
+        assert!(other.contains("nTOPS\u{2026}\""), "{other}");
     }
 
     // The same holds for the spellings a script can give the value before the cut.
@@ -1050,22 +1067,20 @@ mod tests {
         let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
         let escaped: String = secret.bytes().map(|b| format!("%{b:02X}")).collect();
         let spaced: String = secret.chars().flat_map(|c| [c, '\u{200b}']).collect();
-        let secrets = [secret.to_owned()];
         for spelled in [hex.clone(), hex.to_uppercase(), escaped, spaced] {
             let name = format!("X{spelled}");
-            let mut finding = sent_header(&name)
-                .kept(&LabelMask::new(&[]))
-                .shown(&LabelMask::new(&[]));
-            finding.mask(&LabelMask::new(&secrets));
-            let HiddenPlace::ScriptSend(inner) = &finding.place else {
-                panic!("{finding:?}");
-            };
-            assert_eq!(**inner, HiddenPlace::HeaderValue(None), "{spelled}");
+            let line = line_of(&name, &[secret.to_owned()]);
+            assert!(
+                line.contains("whose name holds a secret"),
+                "{spelled}: {line}"
+            );
+            let other = line_of(&name, &["other-value".to_owned()]);
+            assert!(other.contains("\u{2026}\""), "{spelled}: {other}");
         }
     }
 
     // No start of a value shows at a cut, however short, in any spelling, and whenever the
-    // value is learnt; the finding the sink holds never grows past the cut.
+    // value is learnt; the sink keeps such a name whole, to judge it.
     #[test]
     fn a_name_cut_one_character_into_a_secret_is_not_named() {
         let secret = "k@y w0rd";
@@ -1076,8 +1091,8 @@ mod tests {
                 let name = format!("{}{spelled}", "n".repeat(lead));
                 let mut sink = HiddenSink::default();
                 sink.note_sent(sent_header(&name), &LabelMask::new(&[]));
-                let kept = format!("{:?}", sink.listed);
-                assert!(kept.len() < 4 * MAX_LABEL_CHARS, "{kept}");
+                let kept = label_chars(&sink.listed[0].finding);
+                assert_eq!(kept, Some(name.chars().count()), "{name}");
                 let lines = shown(&reported(&sink, &secrets));
                 assert!(
                     lines[0].contains("whose name holds a secret"),
@@ -1092,13 +1107,22 @@ mod tests {
     }
 
     /// The one line a row shows for a script-sent header `name`, its values learnt afterwards.
+    /// The sink keeps the name to its own bound and the row's warning to a warning's.
     fn line_of(name: &str, values: &[String]) -> String {
         let mut sink = HiddenSink::default();
         sink.note_sent(sent_header(name), &LabelMask::new(&[]));
-        let kept = format!("{:?}", sink.listed);
-        assert!(kept.len() < 600, "{}", kept.len());
+        let whole = name.chars().count();
+        let kept = label_chars(&sink.listed[0].finding);
+        assert_eq!(kept, Some(whole.min(MAX_KEPT_CHARS + 1)), "{name}");
         let warnings = reported(&sink, values);
-        assert!(format!("{warnings:?}").len() < 250, "{warnings:?}");
+        let Warning::HiddenCharacter(finding) = &warnings[0] else {
+            panic!("{warnings:?}");
+        };
+        let named = label_chars(finding);
+        assert!(
+            named.is_none_or(|n| n == whole.min(MAX_LABEL_CHARS + 1)),
+            "{warnings:?}"
+        );
         shown(&warnings).remove(0)
     }
 
