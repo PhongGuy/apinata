@@ -1209,6 +1209,7 @@ impl ChangesView {
             .id("changes-files")
             .test_support()
             .track_focus(&self.list_focus)
+            .key_context(crate::ui::DIALOG_LIST_CONTEXT)
             .on_key_down(cx.listener(Self::step))
             // Enter in the focused list stages like Space instead of reaching the dialog's
             // Confirm; the bulk button in the header takes its own Enter first.
