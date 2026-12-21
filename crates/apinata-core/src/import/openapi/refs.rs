@@ -20,11 +20,23 @@ pub(crate) enum RefKind {
     Schema,
 }
 
+/// Why a `$ref` was not followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cut {
+    External,
+    Anchor,
+    Missing,
+    Cycle,
+    TooLong,
+}
+
 /// A value with its `$ref` chain followed. `followed` lists each hop as a canonical pointer and
 /// is empty both for a value without a `$ref` and for a ref that was cut to `{}`.
 pub(crate) struct Resolved<'v> {
     pub(crate) value: Cow<'v, Value>,
     pub(crate) followed: Vec<String>,
+    /// Why the chain was cut to `{}`; `None` when it was followed or there was no `$ref`.
+    pub(crate) cut: Option<Cut>,
 }
 
 /// Follows local JSON pointers within one document, collecting notes about refs it cut.
@@ -66,7 +78,7 @@ impl<'a> Resolver<'a> {
     where
         'a: 'v,
     {
-        self.follow(value, kind, source, true)
+        self.follow(value, kind, source, true, usize::MAX)
     }
 
     /// `resolve` for a Reference Object without its siblings laid over the target, so the
@@ -75,7 +87,17 @@ impl<'a> Resolver<'a> {
     where
         'a: 'v,
     {
-        self.follow(value, RefKind::Object, source, false)
+        self.follow(value, RefKind::Object, source, false, usize::MAX)
+    }
+
+    /// Follow only `value`'s own `$ref`, with no siblings laid over the target: the target
+    /// (which may itself hold a `$ref`) borrowed, its pointer in `followed`; `value` itself
+    /// when it has no `$ref`; `{}` with `cut` set when the ref cannot be followed.
+    pub(crate) fn hop<'v>(&mut self, value: &'v Value, source: &str) -> Resolved<'v>
+    where
+        'a: 'v,
+    {
+        self.follow(value, RefKind::Object, source, false, 1)
     }
 
     fn follow<'v>(
@@ -84,6 +106,7 @@ impl<'a> Resolver<'a> {
         kind: RefKind,
         source: &str,
         merge: bool,
+        max_hops: usize,
     ) -> Resolved<'v>
     where
         'a: 'v,
@@ -95,9 +118,13 @@ impl<'a> Resolver<'a> {
         // Each hop is checked against the chain cap, the walk stack and this chain before it
         // is taken, so a cycle is cut at its first repeat.
         while let Some(target) = ref_of(current) {
+            if followed.len() >= max_hops {
+                break;
+            }
             if followed.len() >= Self::MAX_CHAIN {
                 return self.cut(
                     source,
+                    Cut::TooLong,
                     NoteKind::Converted,
                     format!(
                         "`$ref` chain at `{target}` is longer than {} hops; replaced with an empty object",
@@ -108,6 +135,7 @@ impl<'a> Resolver<'a> {
             let Some(fragment) = target.strip_prefix('#') else {
                 return self.cut(
                     source,
+                    Cut::External,
                     NoteKind::Dropped,
                     format!("external `$ref` `{target}` is not followed"),
                 );
@@ -115,6 +143,7 @@ impl<'a> Resolver<'a> {
             if !fragment.is_empty() && !fragment.starts_with('/') {
                 return self.cut(
                     source,
+                    Cut::Anchor,
                     NoteKind::Dropped,
                     format!("anchor `$ref` `{target}` is not followed"),
                 );
@@ -124,6 +153,7 @@ impl<'a> Resolver<'a> {
             if self.stack.contains(&pointer) || followed.contains(&pointer) {
                 return self.cut(
                     source,
+                    Cut::Cycle,
                     NoteKind::Converted,
                     format!(
                         "`$ref` `{target}` refers back to itself; replaced with an empty object"
@@ -133,6 +163,7 @@ impl<'a> Resolver<'a> {
             let Some(next) = walk(self.root, &segments) else {
                 return self.cut(
                     source,
+                    Cut::Missing,
                     NoteKind::Dropped,
                     format!("`$ref` `{target}` points at nothing and is not followed"),
                 );
@@ -154,7 +185,11 @@ impl<'a> Resolver<'a> {
         } else {
             Cow::Borrowed(current)
         };
-        Resolved { value, followed }
+        Resolved {
+            value,
+            followed,
+            cut: None,
+        }
     }
 
     /// Lay the applicable siblings over `target`, innermost hop first so the outermost wins.
@@ -209,11 +244,12 @@ impl<'a> Resolver<'a> {
         std::mem::take(&mut self.copied)
     }
 
-    fn cut<'v>(&mut self, source: &str, kind: NoteKind, detail: String) -> Resolved<'v> {
+    fn cut<'v>(&mut self, source: &str, why: Cut, kind: NoteKind, detail: String) -> Resolved<'v> {
         self.note(source, kind, detail);
         Resolved {
             value: Cow::Owned(Value::Object(Map::new())),
             followed: Vec::new(),
+            cut: Some(why),
         }
     }
 
@@ -509,6 +545,85 @@ mod tests {
             assert!(matches!(s.value, Cow::Owned(_)));
             let want = json!({"type": "object", "description": "sibling", "properties": {"id": {"type": "integer"}}, "nullable": true});
             assert_eq!(*s.value, want);
+        }
+    }
+
+    #[test]
+    fn each_cut_says_why() {
+        let root = doc();
+        let mut r = Resolver::new(&root, Version::V31);
+        let cases = [
+            ("other.yaml#/Pet", Cut::External),
+            ("#pet-anchor", Cut::Anchor),
+            ("#/components/schemas/Nope", Cut::Missing),
+            ("#/components/schemas/Self", Cut::Cycle),
+        ];
+        for (target, want) in cases {
+            let input = reference(target);
+            assert_eq!(
+                r.resolve(&input, RefKind::Schema, "s").cut,
+                Some(want),
+                "{target}"
+            );
+            assert_eq!(r.target(&input, "s").cut, Some(want), "{target}");
+        }
+        let fine = reference("#/components/schemas/Alias");
+        assert_eq!(r.resolve(&fine, RefKind::Schema, "s").cut, None);
+        let plain = json!({"type": "string"});
+        assert_eq!(r.resolve(&plain, RefKind::Schema, "s").cut, None);
+    }
+
+    #[test]
+    fn a_chain_past_the_cap_is_cut_as_too_long() {
+        let mut schemas = serde_json::Map::new();
+        for i in 1..=Resolver::MAX_CHAIN + 1 {
+            schemas.insert(
+                format!("s{i}"),
+                reference(&format!("#/components/schemas/s{}", i + 1)),
+            );
+        }
+        schemas.insert(
+            format!("s{}", Resolver::MAX_CHAIN + 2),
+            json!({"type": "string"}),
+        );
+        let root = json!({"components": {"schemas": schemas}});
+        let mut r = Resolver::new(&root, Version::V30);
+        let over = reference("#/components/schemas/s1");
+        assert_eq!(
+            r.resolve(&over, RefKind::Schema, "s").cut,
+            Some(Cut::TooLong)
+        );
+    }
+
+    #[test]
+    fn a_hop_follows_one_ref_without_siblings() {
+        let root = doc();
+        let mut r = Resolver::new(&root, Version::V31);
+        let alias = json!({"$ref": "#/components/schemas/Alias", "description": "sibling"});
+        let got = r.hop(&alias, "s");
+        assert_eq!(*got.value, root["components"]["schemas"]["Alias"]);
+        assert!(matches!(got.value, Cow::Borrowed(_)));
+        assert_eq!(got.followed, ["#/components/schemas/Alias"]);
+        assert_eq!(got.cut, None);
+
+        let plain = json!({"type": "string"});
+        let got = r.hop(&plain, "s");
+        assert_eq!(*got.value, plain);
+        assert!(got.followed.is_empty());
+
+        let looped = root["components"]["schemas"]["Self"].clone();
+        let got = r.hop(&looped, "s");
+        assert_eq!(got.followed, ["#/components/schemas/Self"]);
+        assert_eq!(got.cut, None, "one hop never meets its own repeat");
+
+        for (target, want) in [
+            ("other.yaml#/Pet", Cut::External),
+            ("#/list/7", Cut::Missing),
+        ] {
+            let input = reference(target);
+            let got = r.hop(&input, "s");
+            assert_eq!(got.cut, Some(want), "{target}");
+            assert_eq!(*got.value, json!({}), "{target}");
         }
     }
 }
