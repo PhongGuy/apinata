@@ -227,6 +227,31 @@ impl fmt::Debug for HeaderNames<'_> {
     }
 }
 
+// A hop's cookies name what its response headers did, so alone they show as a count too.
+enum CookieRows<'a> {
+    Rows(&'a [SetCookie]),
+    Count(usize),
+}
+
+impl CookieRows<'_> {
+    fn of(cookies: &[SetCookie]) -> CookieRows<'_> {
+        if Redactor::in_debug() {
+            CookieRows::Rows(cookies)
+        } else {
+            CookieRows::Count(cookies.len())
+        }
+    }
+}
+
+impl fmt::Debug for CookieRows<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CookieRows::Rows(cookies) => cookies.fmt(f),
+            CookieRows::Count(n) => n.fmt(f),
+        }
+    }
+}
+
 /// `url` as a hop's Debug shows it: masked by the enclosing Debug's mask, or reduced to
 /// `scheme://host/[redacted]` when there is none.
 fn hop_url(url: &str) -> String {
@@ -266,7 +291,7 @@ impl fmt::Debug for Hop {
             .field("response_header_size", &self.response_header_size)
             .field("via_proxy", &self.via_proxy)
             .field("override_from", &self.override_from)
-            .field("cookies", &self.cookies)
+            .field("cookies", &CookieRows::of(&self.cookies))
             .finish()
     }
 }
@@ -744,7 +769,15 @@ mod tests {
             request_body_size: 0,
             pac: None,
             timing: None,
-            cookies: Vec::new(),
+            cookies: vec![SetCookie {
+                name: format!("c-{NAME}"),
+                value: "v".to_owned(),
+                domain: None,
+                path: Some(format!("/{NAME}/")),
+                secure: false,
+                http_only: false,
+                outcome: crate::cookies::CookieOutcome::Stored,
+            }],
             version: None,
             remote_addr: None,
             local_addr: None,
@@ -783,6 +816,7 @@ mod tests {
             assert!(shown.contains("https://x.test:8443/[redacted]"), "{shown}");
         }
         assert!(hop.contains("request_headers: 1"), "{hop}");
+        assert!(hop.contains("cookies: 1"), "{hop}");
         assert!(sent.contains("headers: 1"), "{sent}");
     }
 
@@ -793,6 +827,7 @@ mod tests {
             .with_timeline(vec![hop_to("https://x.test/a")]);
         let shown = format!("{res:?}");
         assert!(shown.contains(&format!("x-{NAME}")), "{shown}");
+        assert!(shown.contains(&format!("c-{NAME}")), "{shown}");
     }
 
     #[test]
