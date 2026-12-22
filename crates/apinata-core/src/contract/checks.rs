@@ -21,7 +21,16 @@ pub(crate) fn run(
         .pointer(op_pointer)
         .and_then(|op| op.get("responses"))
         .and_then(Value::as_object);
-    let Some((code, raw)) = responses.and_then(|r| declared(r, response.status())) else {
+    // A description silent about responses says nothing to break; only a declared map fails.
+    let Some(responses) = responses else {
+        let reason = "the description declares no responses for this operation";
+        return vec![skipped(
+            ContractCheckKind::Status,
+            reason,
+            Some(op_pointer.to_owned()),
+        )];
+    };
+    let Some((code, raw)) = declared(responses, response.status()) else {
         let failure = failure(
             format!("{op_pointer}/responses"),
             "status is not declared for this operation",

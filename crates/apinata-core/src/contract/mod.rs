@@ -77,7 +77,8 @@ impl Contract {
         }
     }
 
-    /// Read the file (under `scope`) or fetch the link (with `fetch`), then `parse`.
+    /// Read the file (under `scope`) or fetch the link (with `fetch`), then `parse`. A link is
+    /// fetched under `fetch`'s own host policy, so callers gate links themselves.
     pub async fn load(
         c: &Collection,
         location: &SpecLocation,

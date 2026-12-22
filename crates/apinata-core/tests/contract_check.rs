@@ -399,3 +399,27 @@ fn a_referenced_required_header_fails_at_its_target() {
     assert_eq!(verdicts(&report), [(Status, "pass"), (Headers, "skipped")]);
     assert_eq!(skip_reason(&report, Headers), "a `$ref` points at nothing");
 }
+
+#[test]
+fn an_operation_without_responses_skips_the_status_never_fails_it() {
+    for responses in [None, Some(serde_json::json!("none"))] {
+        let mut op = serde_json::json!({});
+        if let Some(r) = responses {
+            op["responses"] = r;
+        }
+        let doc = serde_json::json!({"openapi": "3.1.0", "info": {"title": "p", "version": "1"},
+            "paths": {"/r": {"get": op}}});
+        let report = check(
+            &contract_in(ROOT, &doc),
+            "r.yml",
+            "GET",
+            "{{baseUrl}}/r",
+            &json(200, "{}"),
+        );
+        assert_eq!(verdicts(&report), [(Status, "skipped")]);
+        assert_eq!(
+            skip_reason(&report, Status),
+            "the description declares no responses for this operation"
+        );
+    }
+}
