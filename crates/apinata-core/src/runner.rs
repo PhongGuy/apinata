@@ -5,6 +5,7 @@ use crate::cancel::CancelHandle;
 use crate::collection::{Collection, Folder};
 use crate::connect_hint::ReachFailure;
 use crate::context::VarContext;
+use crate::contract::{Contract, ContractReport, ContractVerdict};
 use crate::cookies::{CookieJar, JarJournal, SetCookie};
 use crate::dynamic::draw_seed;
 use crate::error::{FileError, ResolveError, UndefinedHint};
@@ -722,6 +723,7 @@ pub struct RunOptions {
     retry: Retry,
     on_retry: Option<RetryHook>,
     fail_on_status: Option<StatusRule>,
+    contract: Option<Contract>,
     /// Set by a parallel run on its sends, so their scripts refuse shared-state calls.
     parallel: bool,
     /// Set by a load run on its users' sends, so their scripts refuse a credential reset.
@@ -824,6 +826,7 @@ impl fmt::Debug for RunOptions {
             .field("retry_unsafe", &self.retry.unsafe_methods)
             .field("on_retry", &self.on_retry.is_some())
             .field("fail_on_status", &self.fail_on_status)
+            .field("contract", &self.contract.is_some())
             .field("parallel", &self.parallel)
             .field("load", &self.load)
             .field("hold", &self.hold.is_some())
@@ -922,6 +925,12 @@ impl RunOptions {
     /// `None` (the default) judges by checks alone.
     pub fn fail_on_status(mut self, rule: Option<StatusRule>) -> RunOptions {
         self.fail_on_status = rule;
+        self
+    }
+
+    /// Check each answered HTTP request against `contract`; `None` (the default) checks nothing.
+    pub fn contract(mut self, contract: Option<Contract>) -> RunOptions {
+        self.contract = contract;
         self
     }
 
@@ -1236,6 +1245,9 @@ pub struct RequestResult {
     pub status_failure: Option<u16>,
     /// The rule `status_failure` matched.
     pub(crate) status_rule: Option<StatusRule>,
+    /// What the contract check found; `None` when the run had no contract, the request is
+    /// not an HTTP request, or no response arrived.
+    pub contract: Option<ContractReport>,
     /// How many times the request was sent; more than one when retries were on.
     attempts: u32,
     /// Set only when a cancel came during the pause before a retry and the attempt before it
@@ -1342,6 +1354,7 @@ impl fmt::Debug for Unmasked<'_> {
             .field("script_cookies", &this.script_cookies)
             .field("iteration", &this.iteration)
             .field("status_failure", &this.status_failure)
+            .field("contract", &this.contract)
             .field("body_edited", &this.body_edited)
             .field("response_scrubbed", &this.response_scrubbed)
             .field("body_dropped", &this.body_dropped)
@@ -1384,6 +1397,12 @@ pub struct Summary {
     pub failed_tests: usize,
     /// Script tests skipped, script-error entries not counted.
     pub skipped_tests: usize,
+    /// Contract checks that passed, across every result.
+    pub contract_passed: usize,
+    /// Contract checks that failed, across every result.
+    pub contract_failed: usize,
+    /// Contract checks skipped, across every result.
+    pub contract_skipped: usize,
     /// Why the run ended before every planned request was sent; `None` when it ran to the end.
     pub stop: Option<RunStop>,
 }
@@ -4082,6 +4101,7 @@ impl Nesting {
             retry: Retry::default(),
             on_retry: None,
             fail_on_status: None,
+            contract: None,
             parallel: opts.parallel,
             load: opts.load,
             hold: None,
@@ -4560,6 +4580,13 @@ async fn exchange(
         apply_post_response_vars_with(request, &response, ctx, scripted.as_ref());
     // Kept in the result before the later phases, so a cancel there still reports it.
     result.response = Some(response);
+    // Checked here, on the final reply as received: before any script can edit the body.
+    if let (Some(contract), Some(response)) = (&opts.contract, &result.response)
+        && request.kind() == RequestKind::Http
+    {
+        result.contract =
+            Some(contract.check(&result.path, request.url(), request.method(), response));
+    }
     match &state {
         Some(state) => {
             let phase = ScriptPhase::PostResponse;
@@ -4609,7 +4636,7 @@ async fn exchange(
         result.status_failure = Some(response.status());
         result.status_rule = Some(rule);
     }
-    result.outcome = if failed || result.status_failure.is_some() {
+    result.outcome = if failed || result.status_failure.is_some() || result.contract_failed() {
         Outcome::Failed
     } else {
         Outcome::Passed
@@ -4730,6 +4757,13 @@ impl Summary {
                 Verdict::Skipped { .. } => self.skipped_tests += 1,
             }
         }
+        for check in result.contract.iter().flat_map(|c| &c.checks) {
+            match check.verdict {
+                ContractVerdict::Pass => self.contract_passed += 1,
+                ContractVerdict::Fail => self.contract_failed += 1,
+                ContractVerdict::Skipped { .. } => self.contract_skipped += 1,
+            }
+        }
     }
 }
 
@@ -4764,15 +4798,28 @@ impl RequestResult {
         !matches!(self.outcome, Outcome::Skipped | Outcome::Cancelled)
     }
 
+    /// Whether a contract check failed.
+    pub fn contract_failed(&self) -> bool {
+        self.contract_checks()
+            .any(|v| matches!(v, ContractVerdict::Fail))
+    }
+
+    // The verdict of each contract check; none when the request was not checked.
+    fn contract_checks(&self) -> impl Iterator<Item = &ContractVerdict> {
+        self.contract
+            .iter()
+            .flat_map(|c| c.checks.iter().map(|check| &check.verdict))
+    }
+
     /// How many times the request was sent: one unless retries were on and the send was retried.
     pub fn attempts(&self) -> u32 {
         self.attempts
     }
 
-    /// Whether the request failed in a way worth re-running: it errored, an assertion or a
-    /// script test failed (script-error entries are not tests, but they fail the request, so
-    /// its outcome is `Failed`). A pass with only skipped checks is not a failure, and a request
-    /// that was never sent or was cancelled is not one either.
+    /// Whether the request failed in a way worth re-running: it errored, an assertion, a
+    /// contract check or a script test failed (script-error entries are not tests, but they
+    /// fail the request, so its outcome is `Failed`). A pass with only skipped checks is not a
+    /// failure, and a request that was never sent or was cancelled is not one either.
     pub fn is_failure(&self) -> bool {
         matches!(self.outcome, Outcome::Errored | Outcome::Failed)
             || self
@@ -4783,10 +4830,12 @@ impl RequestResult {
                 .tests
                 .iter()
                 .any(|t| !t.script_error && matches!(t.verdict, Verdict::Fail { .. }))
+            || self.contract_failed()
     }
 
-    /// Whether no check reached a verdict: no assertion and no script test has a `Pass` or
-    /// `Fail` verdict (none at all, or every one `Skipped`); script-error entries are not tests.
+    /// Whether no check reached a verdict: no assertion, script test or contract check has a
+    /// `Pass` or `Fail` verdict (none at all, or every one `Skipped`); script-error entries are
+    /// not tests.
     pub fn is_untested(&self) -> bool {
         let decided = |v: &Verdict| matches!(v, Verdict::Pass | Verdict::Fail { .. });
         !self.assertions.iter().any(|a| decided(a.verdict()))
@@ -4794,22 +4843,29 @@ impl RequestResult {
                 .tests
                 .iter()
                 .any(|t| !t.script_error && decided(&t.verdict))
+            && !self
+                .contract_checks()
+                .any(|v| matches!(v, ContractVerdict::Pass | ContractVerdict::Fail))
     }
 
-    /// Whether the request passed only because every check was skipped: at least one assertion
-    /// or script test exists, none reached a verdict. A passed request with no checks at all is
-    /// not unverified.
+    /// Whether the request passed only because every check was skipped: at least one assertion,
+    /// script test or contract check exists, none reached a verdict. A passed request with no
+    /// checks at all is not unverified.
     pub fn is_unverified(&self) -> bool {
-        let has_checks = !self.assertions.is_empty() || self.tests.iter().any(|t| !t.script_error);
+        let has_checks = !self.assertions.is_empty()
+            || self.tests.iter().any(|t| !t.script_error)
+            || self.contract_checks().next().is_some();
         self.outcome == Outcome::Passed && has_checks && self.is_untested()
     }
 
-    /// Whether the request passed with no check at all: no assertion and no script test
-    /// (script-error entries are not tests). Disjoint from [`Self::is_unverified`].
+    /// Whether the request passed with no check at all: no assertion, no script test
+    /// (script-error entries are not tests) and no contract check. Disjoint from
+    /// [`Self::is_unverified`].
     pub fn has_no_checks(&self) -> bool {
         self.outcome == Outcome::Passed
             && self.assertions.is_empty()
             && self.tests.iter().all(|t| t.script_error)
+            && self.contract_checks().next().is_none()
     }
 
     /// A result rebuilt from kept parts: no error and no warnings.
@@ -4844,6 +4900,7 @@ impl RequestResult {
             iteration: None,
             status_failure: None,
             status_rule: None,
+            contract: None,
             attempts: 1,
             last_attempt_error: None,
             control: RunnerControl::default(),
@@ -4911,6 +4968,7 @@ impl RequestResult {
             iteration: None,
             status_failure: None,
             status_rule: None,
+            contract: None,
             attempts: 1,
             last_attempt_error: None,
             control: RunnerControl::default(),

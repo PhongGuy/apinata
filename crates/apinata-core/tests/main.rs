@@ -515,6 +515,7 @@ mod restore_parts;
 mod run_isolation;
 mod runner_body_files;
 mod runner_choose;
+mod runner_contract;
 mod runner_fail_on_status;
 mod runner_failed;
 mod runner_grpc_plan;
