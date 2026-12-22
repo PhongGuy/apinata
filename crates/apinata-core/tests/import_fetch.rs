@@ -1,6 +1,6 @@
 //! Fetching an import source from a URL, against local wiremock and raw TCP servers.
 
-use crate::network_support::{http_proxy, pki, tls_server};
+use crate::network_support::{http_proxy, pac_path, pki, tls_server};
 use apinata_core::MemoryStore;
 use apinata_core::import::{
     CollectionOptions, FetchError, SourceFetch, default_import_name, fetch_source,
@@ -438,10 +438,11 @@ async fn the_host_policy_judges_the_proxy_too() {
 // it stands in for a remote PAC host while every byte stays on this machine.
 const AWAY: &str = "0.0.0.0";
 
-/// A server whose `/proxy.pac` answers `DIRECT`, expecting `hits` fetches.
-async fn pac_server(hits: u64) -> MockServer {
+/// A server and the fresh path at which it answers `DIRECT`, expecting `hits` fetches.
+async fn pac_server(hits: u64) -> (MockServer, String) {
     let server = MockServer::start().await;
-    Mock::given(path("/proxy.pac"))
+    let route = pac_path();
+    Mock::given(path(&route))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_string("function FindProxyForURL(url, host) { return \"DIRECT\"; }"),
@@ -449,7 +450,7 @@ async fn pac_server(hits: u64) -> MockServer {
         .expect(hits)
         .mount(&server)
         .await;
-    server
+    (server, route)
 }
 
 fn pac_at(url: &str) -> GlobalProxy {
@@ -461,8 +462,8 @@ fn pac_at(url: &str) -> GlobalProxy {
 #[tokio::test]
 async fn an_untrusted_pac_host_is_refused_before_its_file_is_fetched() {
     let origin = origin().await;
-    let pac = pac_server(0).await;
-    let away = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let (pac, route) = pac_server(0).await;
+    let away = format!("http://{AWAY}:{}{route}", pac.address().port());
     let o = through(pac_at(&away)).host_policy(|_| false);
     let got = fetch_source(&format!("{}/spec", origin.uri()), &o).await;
     assert_eq!(
@@ -485,11 +486,12 @@ async fn an_untrusted_pac_host_is_refused_before_its_file_is_fetched() {
 #[tokio::test]
 async fn a_pac_download_redirected_to_an_untrusted_host_is_refused() {
     let origin = origin().await;
-    let pac = pac_server(0).await;
-    let away = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let (pac, route) = pac_server(0).await;
+    let away = format!("http://{AWAY}:{}{route}", pac.address().port());
     let first = MockServer::start().await;
-    redirect(&first, "/start.pac", &away).await;
-    let o = through(pac_at(&format!("{}/start.pac", first.uri()))).host_policy(|_| false);
+    let start = pac_path();
+    redirect(&first, &start, &away).await;
+    let o = through(pac_at(&format!("{}{start}", first.uri()))).host_policy(|_| false);
     let got = fetch_source(&format!("{}/spec", origin.uri()), &o).await;
     assert_eq!(
         got,
@@ -564,37 +566,28 @@ async fn an_admitted_proxy_carries_the_fetch_and_a_redirect_elsewhere_is_still_r
     assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
 }
 
-/// A PAC file served by `pac` that sends everything through `proxy` at `host`.
-async fn pac_naming(host: &str, proxy: &MockServer) -> MockServer {
+/// A PAC server and the fresh path of its file, which sends everything through `proxy` at
+/// `host`.
+async fn pac_naming(host: &str, proxy: &MockServer) -> (MockServer, String) {
     let port = proxy.address().port();
     let script =
         format!("function FindProxyForURL(url, host) {{ return \"PROXY {host}:{port}\"; }}");
-    serving(
-        "/proxy.pac",
-        ResponseTemplate::new(200).set_body_string(script),
-    )
-    .await
+    let route = pac_path();
+    let server = serving(&route, ResponseTemplate::new(200).set_body_string(script)).await;
+    (server, route)
 }
 
 #[tokio::test]
 async fn an_admitted_pac_proxy_carries_the_fetch_and_a_redirect_elsewhere_is_still_refused() {
     let proxy = forward_proxy(ResponseTemplate::new(200).set_body_string("spec")).await;
-    let pac = pac_naming("127.0.0.1", &proxy).await;
-    let got = fetch_source(
-        LINK,
-        &admitting(pac_at(&format!("{}/proxy.pac", pac.uri()))),
-    )
-    .await;
+    let (pac, route) = pac_naming("127.0.0.1", &proxy).await;
+    let got = fetch_source(LINK, &admitting(pac_at(&format!("{}{route}", pac.uri())))).await;
     assert_eq!(got, Ok(b"spec".to_vec()));
     assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
 
     let proxy = forward_proxy(found("http://other.test/openapi.json")).await;
-    let pac = pac_naming("127.0.0.1", &proxy).await;
-    let got = fetch_source(
-        LINK,
-        &admitting(pac_at(&format!("{}/proxy.pac", pac.uri()))),
-    )
-    .await;
+    let (pac, route) = pac_naming("127.0.0.1", &proxy).await;
+    let got = fetch_source(LINK, &admitting(pac_at(&format!("{}{route}", pac.uri())))).await;
     let refused = FetchError::HostNotAllowed {
         host: "other.test".into(),
         hop: 1,
@@ -631,8 +624,8 @@ async fn a_proxy_the_policy_refuses_is_reached_only_when_admitted() {
 #[tokio::test]
 async fn a_pac_host_the_policy_refuses_is_fetched_only_when_admitted() {
     let proxy = forward_proxy(ResponseTemplate::new(200).set_body_string("spec")).await;
-    let pac = pac_naming(AWAY, &proxy).await;
-    let source = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let (pac, route) = pac_naming(AWAY, &proxy).await;
+    let source = format!("http://{AWAY}:{}{route}", pac.address().port());
     let unasked = through(pac_at(&source)).host_policy(|host| host == "api.test");
     let refused = FetchError::PacNotAllowed {
         host: AWAY.into(),
@@ -732,4 +725,52 @@ async fn the_default_fetch_ignores_the_system_proxy_environment() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(proxy.seen.lines().is_empty());
+}
+
+/// A PAC server on exactly `listener`'s port, its file at a fresh path naming `proxy`.
+async fn pac_on(listener: std::net::TcpListener, proxy: &MockServer) -> (MockServer, String) {
+    let server = MockServer::builder().listener(listener).start().await;
+    let port = proxy.address().port();
+    let script =
+        format!("function FindProxyForURL(url, host) {{ return \"PROXY 127.0.0.1:{port}\"; }}");
+    let route = pac_path();
+    Mock::given(path(&route))
+        .respond_with(ResponseTemplate::new(200).set_body_string(script))
+        .mount(&server)
+        .await;
+    (server, route)
+}
+
+/// Binds `port` again once the dropped server that held it has let go.
+async fn rebind(port: u16) -> std::net::TcpListener {
+    for _ in 0..100 {
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            return listener;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("port {port} never came free");
+}
+
+// A dropped PAC server's port goes to the next server; at a reused path the cached script would
+// answer for the new one, so a fresh path must make the new server's script the one used.
+#[tokio::test]
+async fn a_pac_server_on_a_reused_port_is_fetched_at_its_fresh_path() {
+    let first = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = first.local_addr().expect("addr").port();
+    let old_proxy = forward_proxy(ResponseTemplate::new(200).set_body_string("old")).await;
+    let (old, old_route) = pac_on(first, &old_proxy).await;
+    let old_source = format!("http://127.0.0.1:{port}{old_route}");
+    let got = fetch_source(LINK, &through(pac_at(&old_source))).await;
+    assert_eq!(got, Ok(b"old".to_vec()));
+    drop(old);
+
+    let new_proxy = forward_proxy(ResponseTemplate::new(200).set_body_string("new")).await;
+    let (new, new_route) = pac_on(rebind(port).await, &new_proxy).await;
+    assert_eq!(new.address().port(), port);
+    assert_ne!(new_route, old_route);
+    let new_source = format!("http://127.0.0.1:{port}{new_route}");
+    let got = fetch_source(LINK, &through(pac_at(&new_source))).await;
+    assert_eq!(got, Ok(b"new".to_vec()));
+    assert_eq!(new.received_requests().await.expect("recording").len(), 1);
 }

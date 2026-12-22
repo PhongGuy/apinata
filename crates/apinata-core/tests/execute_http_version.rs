@@ -1,6 +1,7 @@
 //! The HTTP version policy: its spellings and the ALPN protocols each policy offers over TLS.
 
 use crate::common;
+use crate::network_support::pac_path;
 
 use apinata_core::{
     ExecOptions, Executor, GlobalProxy, HttpVersion, HttpVersionPolicy, NetworkSettings, PacSource,
@@ -137,8 +138,8 @@ async fn the_pac_fetch_offers_only_http1_under_auto() {
         .respond_with(ResponseTemplate::new(200))
         .mount(&target)
         .await;
-    let source =
-        PacSource::parse(&format!("https://127.0.0.1:{port}/proxy.pac"), None).expect("pac source");
+    let source = PacSource::parse(&format!("https://127.0.0.1:{port}{}", pac_path()), None)
+        .expect("pac source");
     let exec = Executor::new(
         ExecOptions::new()
             .http_version(HttpVersionPolicy::Auto)
