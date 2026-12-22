@@ -52,7 +52,7 @@ pub fn link_gate(host: &str, answer: Option<bool>, typed: bool, by_person: bool)
 /// Whether `host`, as the URL parser writes it, is `localhost` or a loopback address. The
 /// address is parsed, never matched by prefix, so a name such as `127.0.0.1.example.com` and
 /// anything that does not parse count as another host.
-fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     if host == "localhost" {
         return true;
     }
@@ -260,14 +260,7 @@ async fn run_load(
     let Some(fetch) = ready else {
         return Err(fetch_error("the app's network is not ready"));
     };
-    // Typing the link was the person's say for its host, kept for later sessions.
-    if typed && let Some(path) = trust {
-        let (root, host) = (root.to_path_buf(), host.clone());
-        cx.background_spawn(async move {
-            let _ = ScriptTrust::update(path, |t| t.set_contract_fetch(&root, &host, Some(true)));
-        })
-        .await;
-    }
+    // A typed link allows its host for later sessions only once a save writes it.
     let fetch = description_fetch(fetch, &link);
     let fetched = tokio_bridge::spawn(cx, async move { fetch_source(&link, &fetch).await }).await;
     let bytes = match fetched {
