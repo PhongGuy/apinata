@@ -25,7 +25,7 @@ type Host = Entity<SectionHost<ContractSection>>;
 // tests that fetch them send every request to a loopback stand-in.
 const HALF: &str = "http://specs.example.inv";
 const HALF_HOST: &str = "specs.example.inv";
-const WHOLE: &str = "http://specs.example.invalid/openapi.json";
+pub const WHOLE: &str = "http://specs.example.invalid/openapi.json";
 
 // Only stored, shown and compared in the tests that use them: no load of them is carried out.
 const FILE_LINK: &str = "https://specs.example.invalid/openapi.json";
@@ -79,7 +79,7 @@ fn editor(
 }
 
 /// The collection's settings open on the Contract section, with the section itself.
-fn contract_editor(
+pub fn contract_editor(
     cx: &mut TestAppContext,
     ws: &Entity<apinata_app::workspace::Workspace>,
     root: &std::path::Path,
@@ -95,7 +95,7 @@ fn contract_editor(
     (win, section)
 }
 
-fn press_fetch_again(cx: &mut TestAppContext, win: AnyWindowHandle) {
+pub fn press_fetch_again(cx: &mut TestAppContext, win: AnyWindowHandle) {
     frame(cx, win);
     cx.update_window(win, |_, w, cx| {
         w.within("config-contract").click("contract-refetch", cx)
@@ -104,13 +104,13 @@ fn press_fetch_again(cx: &mut TestAppContext, win: AnyWindowHandle) {
 }
 
 /// Enter in the focused field, which commits what it holds.
-fn press_enter(cx: &mut TestAppContext, win: AnyWindowHandle) {
+pub fn press_enter(cx: &mut TestAppContext, win: AnyWindowHandle) {
     cx.update_window(win, |_, w, cx| w.press("enter", cx))
         .unwrap();
     frame(cx, win);
 }
 
-fn status(cx: &mut TestAppContext, section: &Entity<ContractSection>) -> Option<String> {
+pub fn status(cx: &mut TestAppContext, section: &Entity<ContractSection>) -> Option<String> {
     section.read_with(cx, |s, _| s.status().map(str::to_owned))
 }
 
@@ -468,17 +468,19 @@ fn a_link_typed_into_the_setting_is_fetched_without_the_question(cx: &mut TestAp
     finished(cx, &a.model);
     assert!(!consent::asked(cx, &a), "a typed link is not asked about");
     assert_eq!(served(cx, &a.specs), ["/typed.json"]);
+    // Nothing is kept for later sessions until the link is saved.
     let kept = ScriptTrust::load(&a.trust)
         .ok()
         .and_then(|t| t.contract_fetch(&a.s.root, "typed.example.invalid"));
-    assert_eq!(kept, Some(true));
-    // The say was for that host only: the file's own host has no answer.
+    assert_eq!(kept, None, "an unsaved typed link allows nothing for good");
     assert_eq!(consent::kept(&a), None);
 }
 
 /// The real app over a collection checked against its own file, with the settings open on
 /// the Contract section. A fetch of any link is answered with the description.
-fn typing_app(cx: &mut TestAppContext) -> (consent::App, AnyWindowHandle, Entity<ContractSection>) {
+pub fn typing_app(
+    cx: &mut TestAppContext,
+) -> (consent::App, AnyWindowHandle, Entity<ContractSection>) {
     let description = ResponseTemplate::new(200).set_body_string(SPEC);
     let a = consent::app_over(cx, GOOD, description, ON);
     let (win, section) = contract_editor(cx, &a.s.ws, &a.s.root);
@@ -524,7 +526,7 @@ fn a_send_started_while_a_link_is_half_typed_fetches_nothing_for_it(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_committed_link_is_fetched_unasked_and_only_its_host_is_allowed(cx: &mut TestAppContext) {
+fn a_committed_link_is_fetched_unasked_and_no_host_is_kept_unsaved(cx: &mut TestAppContext) {
     let (a, win, _section) = typing_app(cx);
     replace_input(cx, win, Some("config-contract"), "contract-source", HALF);
     cx.run_until_parked();
@@ -538,8 +540,8 @@ fn a_committed_link_is_fetched_unasked_and_only_its_host_is_allowed(cx: &mut Tes
     let whole = (consent::HOST.to_owned(), "/openapi.json".to_owned());
     assert_eq!(
         reached(cx, &a),
-        (vec![whole], None, Some(true)),
-        "only the committed link is fetched, and only its host is allowed"
+        (vec![whole], None, None),
+        "only the committed link is fetched, and no host is kept before a save"
     );
     assert!(
         result.contract.is_some(),
@@ -557,7 +559,7 @@ fn fetch_again_commits_the_link_in_the_field_before_it_fetches(cx: &mut TestAppC
     assert_eq!(status(cx, &section).as_deref(), Some("Description loaded"));
     assert!(!consent::asked(cx, &a), "a typed link is not asked about");
     let whole = (consent::HOST.to_owned(), "/openapi.json".to_owned());
-    assert_eq!(reached(cx, &a), (vec![whole], None, Some(true)));
+    assert_eq!(reached(cx, &a), (vec![whole], None, None));
 }
 
 #[gpui_kit::test]
@@ -641,7 +643,7 @@ fn spaced_app(cx: &mut TestAppContext) -> (consent::App, AnyWindowHandle, Entity
 }
 
 /// The Contract setting the collection holds, and whether the collection has unsaved edits.
-fn held(
+pub fn held(
     cx: &mut TestAppContext,
     ws: &Entity<apinata_app::workspace::Workspace>,
     root: &std::path::Path,
@@ -658,7 +660,7 @@ fn held(
 }
 
 /// Waits for the question or a fetch of the description, whichever comes first.
-fn asked_or_fetched(cx: &mut TestAppContext, a: &consent::App) {
+pub fn asked_or_fetched(cx: &mut TestAppContext, a: &consent::App) {
     wait_real(cx, |cx| {
         consent::asked(cx, a) || !consent::fetched(cx, a).is_empty()
     });
