@@ -124,10 +124,18 @@ impl BasePaths {
         }
     }
 
-    /// Keep the path of `url`: after its authority when absolute, without query or fragment.
+    /// Keep the path of `url`: after its authority when absolute or protocol-relative,
+    /// without query or fragment. The authority ends at the first `/`, `?` or `#`.
     fn add(&mut self, url: String) {
-        let path = match url.split_once("://") {
-            Some((_, rest)) => rest.find('/').map_or("", |at| &rest[at..]),
+        let authority = url
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .or_else(|| url.strip_prefix("//"));
+        let path = match authority {
+            Some(rest) => match rest.find(['/', '?', '#']) {
+                Some(at) if rest[at..].starts_with('/') => &rest[at..],
+                _ => "",
+            },
             None => url.as_str(),
         };
         let path = path.split(['?', '#']).next().unwrap_or("");
@@ -229,6 +237,21 @@ mod tests {
         let index = OperationIndex::build(&doc, Version::Swagger2);
         let bases: Vec<String> = index.base_paths().iter().map(|b| b.join("/")).collect();
         assert_eq!(bases, ["x/{open", "api/v1"]);
+    }
+
+    #[test]
+    fn a_server_path_starts_only_where_its_authority_ends() {
+        let servers = [
+            "https://api.test?x=/y",
+            "https://api.test#/frag",
+            "//cdn.test/v3",
+            "https://api.test/v4?x=/z",
+        ];
+        let servers: Vec<Value> = servers.iter().map(|url| json!({"url": url})).collect();
+        let doc = json!({"openapi": "3.0.3", "servers": servers});
+        let index = OperationIndex::build(&doc, Version::V30);
+        let bases: Vec<String> = index.base_paths().iter().map(|b| b.join("/")).collect();
+        assert_eq!(bases, ["v3", "v4"]);
     }
 
     #[test]
