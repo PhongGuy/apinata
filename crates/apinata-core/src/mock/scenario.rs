@@ -499,6 +499,37 @@ mod tests {
         assert_eq!(run(9), run(9));
     }
 
+    /// The faults and delays an errors-and-latency scenario draws from seed 11, as a string.
+    fn drawn(s: &Scenario) -> String {
+        let mut rng = StdRng::seed_from_u64(11);
+        let mut w = Window::default();
+        let now = Instant::now();
+        (0..24)
+            .map(|_| {
+                let plan = decide(s, &mut w, now, &mut rng);
+                let mark = if plan.fault.is_some() { 'E' } else { '.' };
+                format!("{mark}{} ", plan.delay_ms)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_errors_only_seed_draws_what_it_drew_before_disconnects_existed() {
+        let s = Scenario {
+            latency: Some(Latency { min: 0, max: 1000 }),
+            errors: Some(Errors {
+                status: 502,
+                percent: 30.0,
+            }),
+            ..scenario()
+        };
+        assert_eq!(
+            drawn(&s),
+            "E762 .191 .842 .916 .897 E886 .941 .796 .793 .459 E743 .963 E801 .166 .453 .969 \
+             E773 .551 .516 .162 E548 E435 .624 E945 "
+        );
+    }
+
     #[test]
     fn a_routes_list_limits_the_scenario_to_those_routes() {
         let s = Scenario {
