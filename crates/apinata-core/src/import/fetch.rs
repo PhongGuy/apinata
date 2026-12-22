@@ -18,6 +18,7 @@ use crate::network::{
     FetchOptions, GlobalProxy, NetworkSettings, PAC_CACHE, PacSend, ProxyRule, RequestProxy,
     SystemProxy, apply_rule, read_ca, resolve_hop, route, rule_for,
 };
+use crate::trust::normalize_host;
 use hyper_util::client::proxy::matcher::Matcher;
 
 /// How a source is fetched.
@@ -39,6 +40,7 @@ pub struct SourceFetch {
     host_policy: Option<HostPolicy>,
     proxy: GlobalProxy,
     force_no_proxy: bool,
+    admit_proxy: bool,
 }
 
 impl Default for SourceFetch {
@@ -53,6 +55,7 @@ impl Default for SourceFetch {
             host_policy: None,
             proxy: GlobalProxy::Off,
             force_no_proxy: false,
+            admit_proxy: false,
         }
     }
 }
@@ -69,6 +72,7 @@ impl std::fmt::Debug for SourceFetch {
             .field("host_policy", &self.host_policy.is_some())
             .field("proxy", &self.proxy)
             .field("force_no_proxy", &self.force_no_proxy)
+            .field("admit_proxy", &self.admit_proxy)
             .finish()
     }
 }
@@ -102,6 +106,27 @@ impl SourceFetch {
     pub fn host_policy(mut self, policy: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
         self.host_policy = Some(Arc::new(policy));
         self
+    }
+
+    /// Under a host policy, also admit the proxy and PAC file host that the network settings
+    /// pick for each hop. Targets and redirects are still judged by the policy alone.
+    #[must_use]
+    pub fn admit_configured_proxy(mut self) -> Self {
+        self.admit_proxy = true;
+        self
+    }
+}
+
+/// The policy for reaching `address`, a hop's proxy or the PAC file: `base`, plus that one
+/// host when the fetch admits the configured proxy. Never the policy a target is judged by.
+fn hop_policy(opts: &SourceFetch, base: &HostPolicy, address: &Url) -> HostPolicy {
+    let admitted = address.host_str().and_then(normalize_host);
+    match admitted.filter(|_| opts.admit_proxy) {
+        Some(admitted) => {
+            let base = Arc::clone(base);
+            Arc::new(move |host: &str| host == admitted || base(host))
+        }
+        None => Arc::clone(base),
     }
 }
 
@@ -223,13 +248,15 @@ async fn follow(
                 };
                 let mut fetch_opts =
                     FetchOptions::new(opts.insecure, opts.ca_file.clone(), opts.keep_default_roots);
-                if let Some(policy) = &opts.host_policy {
+                if let Some(base) = &opts.host_policy {
+                    let mut policy = Arc::clone(base);
                     if let Ok(pac_url) = Url::parse(source.as_str())
                         && pac_url.scheme() != "file"
                     {
-                        judge(&pac_url, policy).map_err(pac_refused)?;
+                        policy = hop_policy(opts, base, &pac_url);
+                        judge(&pac_url, &policy).map_err(pac_refused)?;
                     }
-                    fetch_opts = fetch_opts.gated(Arc::clone(policy), Arc::new(SystemLookup));
+                    fetch_opts = fetch_opts.gated(policy, Arc::new(SystemLookup));
                 }
                 let (proxy, _line) = resolve_hop(
                     &PAC_CACHE,
@@ -250,11 +277,16 @@ async fn follow(
             }
             other => other.clone(),
         };
-        // A proxy is judged by its own address, so a bypassed hop never asks about it.
-        if let (Some(policy), Some(proxy)) = (&opts.host_policy, route(&rule, &system, &url)) {
-            judge(&proxy.address(), policy).map_err(refused)?;
+        // A proxy is judged by its own address, so a bypassed hop never asks about it. The
+        // policy that passed it is the one this hop's connection resolves names under.
+        let mut connect_policy = opts.host_policy.clone();
+        if let (Some(base), Some(proxy)) = (&opts.host_policy, route(&rule, &system, &url)) {
+            let address = proxy.address();
+            let policy = hop_policy(opts, base, &address);
+            judge(&address, &policy).map_err(refused)?;
+            connect_policy = Some(policy);
         }
-        let client = client(opts, &rule, &system)?;
+        let client = client(opts, connect_policy, &rule, &system)?;
         let response = client
             .get(url.clone())
             .header(
@@ -360,18 +392,19 @@ fn transport_words(error: &reqwest::Error, host: &str) -> String {
 }
 
 /// A one-off client for one hop: routed by `rule`, no cookie store, no automatic redirects, the
-/// system roots plus any CA file, and the guard resolver only when a host policy is set.
+/// system roots plus any CA file, and the guard resolver only under a `policy`.
 fn client(
     opts: &SourceFetch,
+    policy: Option<HostPolicy>,
     rule: &ProxyRule,
     system: &Arc<SystemProxy>,
 ) -> Result<Client, FetchError> {
     let mut builder = Client::builder()
         .redirect(Policy::none())
         .tls_danger_accept_invalid_certs(opts.insecure);
-    if let Some(policy) = &opts.host_policy {
+    if let Some(policy) = policy {
         builder = builder.dns_resolver(Arc::new(Guard {
-            policy: Arc::clone(policy),
+            policy,
             lookup: Arc::new(SystemLookup),
         }));
     }
@@ -407,4 +440,29 @@ pub fn default_import_name(url: &str) -> Option<String> {
         })
         .filter(|s| !s.is_empty());
     from_path.or_else(|| url.host_str().map(str::to_owned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).expect("url")
+    }
+
+    // Judged as strings only: nothing here connects or looks a name up.
+    #[test]
+    fn a_hop_policy_admits_the_proxy_only_under_the_opt_in() {
+        let base: HostPolicy = Arc::new(|host: &str| host == "api.test");
+        let proxy = url("http://Proxy.Corp:3128/");
+        let plain = SourceFetch::default();
+        let refused = judge(&proxy, &hop_policy(&plain, &base, &proxy)).expect_err("not admitted");
+        assert_eq!(refused.host, "proxy.corp");
+
+        let admitting = hop_policy(&plain.admit_configured_proxy(), &base, &proxy);
+        assert!(judge(&proxy, &admitting).is_ok());
+        assert!(judge(&url("http://api.test/"), &admitting).is_ok());
+        let refused = judge(&url("http://other.test/"), &admitting).expect_err("only the proxy");
+        assert_eq!(refused.host, "other.test");
+    }
 }

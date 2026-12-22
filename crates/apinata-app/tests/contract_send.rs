@@ -370,3 +370,12 @@ fn the_fetch_is_bounded_in_time_and_size() {
     assert_eq!(fetch.timeout, FETCH_TIMEOUT);
     assert_eq!(fetch.max_bytes, 64 << 20);
 }
+
+#[test]
+fn the_fetch_admits_the_configured_proxy() {
+    let fetch = description_fetch(SourceFetch::default(), "http://127.0.0.1:9/openapi.json");
+    let shown = format!("{fetch:?}");
+    assert!(shown.contains("admit_proxy: true"), "{shown}");
+    let plain = format!("{:?}", SourceFetch::default());
+    assert!(plain.contains("admit_proxy: false"), "{plain}");
+}
