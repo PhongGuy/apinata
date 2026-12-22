@@ -158,6 +158,7 @@ fn the_counts_and_lines_are_the_rows_words(cx: &mut TestAppContext) {
         &ip("a.yml"),
         PETS,
         "http://127.0.0.1:9/pets",
+        apinata_core::contract::WrittenPathFit::Exact,
         "GET",
         &response,
     ));

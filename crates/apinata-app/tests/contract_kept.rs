@@ -22,6 +22,7 @@ fn checked(url: &str, body: &str) -> RequestResult {
         &ip("a.yml"),
         url,
         "http://127.0.0.1:9/pets",
+        apinata_core::contract::WrittenPathFit::Exact,
         "GET",
         &response,
     );

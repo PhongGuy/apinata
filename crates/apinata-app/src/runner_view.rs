@@ -2569,7 +2569,14 @@ mod tests {
         let response = apinata_core::Response::new(200)
             .with_header("Content-Type", "application/json")
             .with_text_body(body);
-        let report = contract.check(&path, url, sent, "GET", &response);
+        let report = contract.check(
+            &path,
+            url,
+            sent,
+            apinata_core::contract::WrittenPathFit::Exact,
+            "GET",
+            &response,
+        );
         let mut r = RequestResult::from_parts(path, "a", outcome, Some(response), Vec::new());
         r.contract = Some(report);
         r
