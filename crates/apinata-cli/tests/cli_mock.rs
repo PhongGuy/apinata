@@ -353,6 +353,11 @@ fn max_connections_flag_defaults_to_1024_and_is_passed_through() {
         .success()
         .stdout(contains("--max-connections <N>"))
         .stdout(contains("[default: 1024]"));
+    apinata()
+        .args(["mock", "--max-connections", "0"])
+        .assert()
+        .failure()
+        .stderr(contains("--max-connections"));
 
     let dir = write_tree(&[("opencollection.yml", ROOT), ("u.yml", &request("/users"))]);
     let child = common::apinata_std()

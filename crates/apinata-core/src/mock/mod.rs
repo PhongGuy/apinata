@@ -7,6 +7,9 @@ mod routes;
 mod scenario;
 mod server;
 
+#[cfg(test)]
+mod limits_tests;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +36,9 @@ pub struct MockOptions {
     scenario: Option<String>,
     seed: Option<u64>,
     max_connections: usize,
+    /// The head and body waits; only tests shorten them.
+    head_wait: Duration,
+    body_wait: Duration,
 }
 
 impl Default for MockOptions {
@@ -53,6 +59,8 @@ impl MockOptions {
             scenario: None,
             seed: None,
             max_connections: DEFAULT_MAX_CONNECTIONS,
+            head_wait: server::HEAD_WAIT,
+            body_wait: server::BODY_WAIT,
         }
     }
 
@@ -93,9 +101,17 @@ impl MockOptions {
     }
 
     /// How many connections may be open at once; one more is accepted and closed at once,
-    /// and counted in [`MockHandle::refused_connections`]. At least 1.
+    /// and counted in [`MockHandle::refused_connections`]. Clamped to at least 1.
     pub fn max_connections(mut self, n: usize) -> Self {
-        self.max_connections = n.max(1);
+        self.max_connections = n.clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
+        self
+    }
+
+    /// Shortens the head and body waits, so a test sees them run out in real time.
+    #[cfg(test)]
+    pub(crate) fn waits(mut self, head: Duration, body: Duration) -> Self {
+        self.head_wait = head;
+        self.body_wait = body;
         self
     }
 
@@ -267,6 +283,8 @@ pub async fn start(
         faults: std::sync::Mutex::new(faults),
         slots: Arc::new(tokio::sync::Semaphore::new(options.max_connections)),
         max_connections: options.max_connections,
+        head_wait: options.head_wait,
+        body_wait: options.body_wait,
         refused: std::sync::atomic::AtomicU64::new(0),
     });
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));

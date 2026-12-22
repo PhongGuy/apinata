@@ -23,10 +23,10 @@ use crate::dynamic::{self, Generator};
 const MAX_BODY: usize = 1024 * 1024;
 
 /// How long a connection may take to send a request head, idle keep-alive included.
-const HEAD_WAIT: Duration = Duration::from_secs(30);
+pub(super) const HEAD_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a request body may take to arrive in full.
-const BODY_WAIT: Duration = Duration::from_secs(30);
+pub(super) const BODY_WAIT: Duration = Duration::from_secs(30);
 
 /// The least time between two warnings that connections are being refused.
 const REFUSED_WARN_EVERY: Duration = Duration::from_secs(10);
@@ -43,6 +43,8 @@ pub(super) struct Shared {
     /// One permit per connection open at once.
     pub slots: Arc<tokio::sync::Semaphore>,
     pub max_connections: usize,
+    pub head_wait: Duration,
+    pub body_wait: Duration,
     /// Connections closed unanswered because no slot was free.
     pub refused: std::sync::atomic::AtomicU64,
 }
@@ -92,6 +94,7 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                 let shared = Arc::clone(&shared);
                 conns.spawn(async move {
                     let _slot = slot;
+                    let head_wait = shared.head_wait;
                     let conn = ConnFault::new();
                     let io = hyper_util::rt::TokioIo::new(FaultIo::new(stream, Arc::clone(&conn)));
                     let deadline = Arc::clone(&conn);
@@ -105,7 +108,7 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                     // one is parsed, so it ends idle keep-alives without cutting scenario delays.
                     let serving = hyper::server::conn::http1::Builder::new()
                         .timer(hyper_util::rt::TokioTimer::new())
-                        .header_read_timeout(HEAD_WAIT)
+                        .header_read_timeout(head_wait)
                         .serve_connection(io, service);
                     // A cut the client never reads is given up on: leaving here drops the
                     // connection with whatever was not flushed.
@@ -182,8 +185,11 @@ async fn handle(
 
     // The body is never used, only bounded in size and time: an oversized or stalled one is
     // refused and the connection closed so the client sees why instead of a hang.
-    let collected =
-        tokio::time::timeout(BODY_WAIT, Limited::new(req.into_body(), MAX_BODY).collect()).await;
+    let collected = tokio::time::timeout(
+        shared.body_wait,
+        Limited::new(req.into_body(), MAX_BODY).collect(),
+    )
+    .await;
     match collected {
         Ok(Ok(_)) => {}
         Ok(Err(_)) => {

@@ -2117,7 +2117,7 @@ Ctrl+C to stop it. The desktop app's mock server reloads edits on its own (see
 ### Connection limits and timeouts
 
 The server keeps at most 1024 connections open at once; `--max-connections <N>`
-changes that for `apinata mock`, while the desktop app and `mock_start` always
+(at least 1) changes that for `apinata mock`, while the desktop app and `mock_start` always
 use 1024. A connection past the limit is accepted and closed at once without an
 answer, so the client sees the connection closed or reset right away rather
 than a hang. On stop, `apinata mock` prints `N connections refused at the limit

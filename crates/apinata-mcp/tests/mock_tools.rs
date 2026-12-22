@@ -241,6 +241,7 @@ async fn a_secret_in_a_route_path_is_masked_in_the_result_but_still_served() {
 
 #[tokio::test]
 async fn hits_count_the_connections_refused_at_the_limit() {
+    // `mock_start` always uses the default limit, which these few requests never reach.
     let server = TestServer::start(MOCK_ITEMS).await;
     let started = server.ok("mock_start", json!({"env": "dev"})).await;
     http_get(port_of(started["url"].as_str().unwrap()), "/ping").await;

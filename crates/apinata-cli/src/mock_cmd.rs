@@ -138,7 +138,7 @@ pub fn run(args: &MockArgs) -> ExitCode {
         if refused > 0 {
             eprintln!(
                 "{refused} connections refused at the limit of {}",
-                args.max_connections.max(1)
+                args.max_connections
             );
         }
         ExitCode::SUCCESS

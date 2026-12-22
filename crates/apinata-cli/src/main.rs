@@ -1533,7 +1533,12 @@ pub struct MockArgs {
     #[arg(long, value_name = "N")]
     pub seed: Option<u64>,
     /// Keep at most this many connections open at once; one more is closed unanswered.
-    #[arg(long, value_name = "N", default_value_t = apinata_core::mock::DEFAULT_MAX_CONNECTIONS)]
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = apinata_core::mock::DEFAULT_MAX_CONNECTIONS,
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..)
+    )]
     pub max_connections: usize,
 }
 
