@@ -124,8 +124,25 @@ pub(crate) fn json_hidden_suffix(
 ) -> String {
     json_hidden_within(full, parsed, e, secrets)
         .and_then(|h| hidden_name(h.code_point))
-        .map(|name| format!(", which is {name}"))
+        .map(|name| format!("{SUFFIX_LEAD}{name}"))
         .unwrap_or_default()
+}
+
+/// What joins a parser's message to the character [`json_hidden_suffix`] names.
+const SUFFIX_LEAD: &str = ", which is ";
+
+/// `message` without the ending [`json_hidden_suffix`] may have given it.
+pub(crate) fn without_json_hidden_suffix(message: &str) -> &str {
+    match message.rsplit_once(SUFFIX_LEAD) {
+        Some((parser, name))
+            if ["hidden character U+", "non-ASCII space U+"]
+                .iter()
+                .any(|kind| name.starts_with(kind)) =>
+        {
+            parser
+        }
+        _ => message,
+    }
 }
 
 /// A note for an invalid URL that holds a hidden character in its scheme, host or port, else
@@ -279,6 +296,16 @@ mod tests {
         );
         let secret = ["\u{200b}".to_owned()];
         assert_eq!(json_hidden_suffix(text, 0..text.len(), &e, &secret), "");
+        let plain = e.to_string();
+        let named = format!("{e}{}", json_hidden_suffix(text, 0..text.len(), &e, &[]));
+        assert_eq!(without_json_hidden_suffix(&named), plain);
+        assert_eq!(without_json_hidden_suffix(&plain), plain);
+        let space = "expected value at line 2 column 1, which is non-ASCII space U+00A0";
+        assert_eq!(
+            without_json_hidden_suffix(space),
+            "expected value at line 2 column 1"
+        );
+        assert_eq!(without_json_hidden_suffix("a, which is b"), "a, which is b");
     }
 
     #[test]
@@ -328,6 +355,49 @@ mod tests {
                 "{host:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_script_reads_every_kind_without_the_character() {
+        use crate::error::ResolveError;
+        let text = "[1\u{200b}]";
+        let e = serde_json::from_str::<IgnoredAny>(text).expect_err("bad");
+        let hidden = json_hidden_at(text, &e, &[]);
+        assert!(hidden.is_some());
+        let named = format!("{e}{}", json_hidden_suffix(text, 0..text.len(), &e, &[]));
+        let (index, title) = (0, "m".to_owned());
+        let cases = [
+            ResolveError::GrpcMessageJson {
+                index,
+                title: title.clone(),
+                hidden,
+            },
+            ResolveError::McpArgsJson {
+                index,
+                title,
+                hidden,
+            },
+            ResolveError::GraphqlVariables {
+                message: named.clone(),
+            },
+            ResolveError::InvalidConnectAuth {
+                reason: format!("it is not JSON: {named}"),
+            },
+            ResolveError::InvalidEmit {
+                event: "e".to_owned(),
+                reason: format!("the args are not JSON: {named}"),
+            },
+            ResolveError::InvalidUrl {
+                url: "http://x\u{202e}y.test/".to_owned(),
+            },
+        ];
+        for error in cases {
+            let (host, script) = (error.to_string(), error.script_text());
+            assert!(host.contains("U+20"), "{host}");
+            assert!(!script.contains("U+20"), "{script}");
+            assert!(host.starts_with(&script), "{host} / {script}");
+        }
+        assert_eq!(ResolveError::EmptyUrl.script_text(), "the URL is empty");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Error types returned by the public API.
 
 use crate::document::rebase;
-use crate::hidden_at::{hidden_name, url_hidden_note};
+use crate::hidden_at::{hidden_name, url_hidden_note, without_json_hidden_suffix};
 use crate::hidden_char::display_safe;
 use crate::item_path::ItemPath;
 use crate::not_found::{env_text, not_found_text};
@@ -665,13 +665,35 @@ impl ResolveError {
         }
     }
 
-    /// The error as a script may read it. A hidden-character finding stays on the host, so an
-    /// invalid URL comes without its note.
+    /// The error as a script may read it. A hidden-character finding stays on the host, so
+    /// every kind that names one comes without it.
     pub(crate) fn script_text(&self) -> String {
-        match self {
-            ResolveError::InvalidUrl { url } => invalid_url_text(url),
-            other => other.to_string(),
-        }
+        let plain = |named: &str| without_json_hidden_suffix(named).to_owned();
+        let unnamed = match self {
+            ResolveError::InvalidUrl { url } => return invalid_url_text(url),
+            ResolveError::GrpcMessageJson { index, title, .. } => ResolveError::GrpcMessageJson {
+                index: *index,
+                title: title.clone(),
+                hidden: None,
+            },
+            ResolveError::McpArgsJson { index, title, .. } => ResolveError::McpArgsJson {
+                index: *index,
+                title: title.clone(),
+                hidden: None,
+            },
+            ResolveError::GraphqlVariables { message } => ResolveError::GraphqlVariables {
+                message: plain(message),
+            },
+            ResolveError::InvalidConnectAuth { reason } => ResolveError::InvalidConnectAuth {
+                reason: plain(reason),
+            },
+            ResolveError::InvalidEmit { event, reason } => ResolveError::InvalidEmit {
+                event: event.clone(),
+                reason: plain(reason),
+            },
+            other => return other.to_string(),
+        };
+        unnamed.to_string()
     }
 
     /// The error as a session event says it. Every shell reads the same event, so it carries
