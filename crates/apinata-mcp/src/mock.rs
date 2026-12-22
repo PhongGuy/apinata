@@ -109,6 +109,10 @@ pub(crate) struct MockFaultDoc {
     pub kind: Option<MockFaultKind>,
     /// Milliseconds of latency the scenario added to `delay_ms`.
     pub delay_ms: u64,
+    /// Present when the body was cut: how many body bytes went out before the connection
+    /// was closed or reset. After a reset the client may have received fewer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_sent: Option<u64>,
 }
 
 /// A fault a scenario injected.
@@ -119,6 +123,11 @@ pub(crate) enum MockFaultKind {
     Error,
     /// A 429 with `Retry-After`: the scenario's rate limit was reached.
     RateLimited,
+    /// The connection was closed instead of answered, or partway through the body when
+    /// `body_sent` is present; `status` is the status that was or would have been sent.
+    Closed,
+    /// The connection was reset, at the same points as `closed`.
+    Reset,
     /// A fault this server cannot name.
     Other,
 }
@@ -129,11 +138,14 @@ impl MockFaultDoc {
         let kind = hit.fault.map(|fault| match fault {
             MockFault::Error => MockFaultKind::Error,
             MockFault::RateLimited => MockFaultKind::RateLimited,
+            MockFault::Closed => MockFaultKind::Closed,
+            MockFault::Reset => MockFaultKind::Reset,
             _ => MockFaultKind::Other,
         });
         (kind.is_some() || hit.delay_ms > 0).then_some(MockFaultDoc {
             kind,
             delay_ms: hit.delay_ms,
+            body_sent: hit.body_sent,
         })
     }
 }
