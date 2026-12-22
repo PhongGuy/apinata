@@ -5,7 +5,9 @@ use crate::support;
 
 use apinata_app::command::Command;
 use apinata_app::contract_cache::{ContractCache, ContractLoad, ContractPlan};
-use apinata_core::contract::{Contract, ContractCheckKind, ContractSetting, ContractVerdict};
+use apinata_core::contract::{
+    Contract, ContractCheckKind, ContractSetting, ContractVerdict, WrittenPathFit,
+};
 use apinata_core::import::SpecLocation;
 use apinata_core::{Collection, Response};
 use gpui_kit::TestAppContext;
@@ -54,7 +56,14 @@ pub fn json_response(body: &str) -> Response {
 
 /// The body check's verdict when `contract` checks `a.yml`'s answer `body`.
 pub fn body_verdict(contract: &Contract, body: &str) -> ContractVerdict {
-    let report = contract.check(&ip("a.yml"), PETS, SENT, "GET", &json_response(body));
+    let report = contract.check(
+        &ip("a.yml"),
+        PETS,
+        SENT,
+        WrittenPathFit::Exact,
+        "GET",
+        &json_response(body),
+    );
     report
         .checks
         .iter()

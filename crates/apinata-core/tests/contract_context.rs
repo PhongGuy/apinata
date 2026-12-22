@@ -1,7 +1,7 @@
 //! Loading a description from a context copied out of the collection, off its thread.
 
 use crate::contract_support::{ROOT, open, petstore};
-use apinata_core::contract::{Contract, ContractContext, ContractError};
+use apinata_core::contract::{Contract, ContractContext, ContractError, WrittenPathFit};
 use apinata_core::{FileAccess, ItemPath, Response};
 use std::fs;
 use tempfile::TempDir;
@@ -27,8 +27,22 @@ fn parse_in_gives_what_parse_gives() {
     let direct = Contract::parse(&c, text.as_bytes()).expect("parses");
     let detached = Contract::parse_in(&context, text.as_bytes()).expect("parses");
     assert_eq!(
-        detached.check(&path, "{{base}}/pets", SENT, "GET", &answer()),
-        direct.check(&path, "{{base}}/pets", SENT, "GET", &answer())
+        detached.check(
+            &path,
+            "{{base}}/pets",
+            SENT,
+            WrittenPathFit::Exact,
+            "GET",
+            &answer()
+        ),
+        direct.check(
+            &path,
+            "{{base}}/pets",
+            SENT,
+            WrittenPathFit::Exact,
+            "GET",
+            &answer()
+        )
     );
 }
 
@@ -43,9 +57,14 @@ fn read_in_reads_and_parses_on_another_thread() {
             .join()
             .expect("the thread ran");
     let item = ItemPath::new("pets.yml").expect("item path");
-    let report = loaded
-        .expect("loads")
-        .check(&item, "{{base}}/pets", SENT, "GET", &answer());
+    let report = loaded.expect("loads").check(
+        &item,
+        "{{base}}/pets",
+        SENT,
+        WrittenPathFit::Exact,
+        "GET",
+        &answer(),
+    );
     assert_eq!(report.operation.as_deref(), Some("GET /pets"));
 }
 

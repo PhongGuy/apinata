@@ -321,3 +321,81 @@ async fn a_url_a_script_rewrote_is_not_checked_as_the_written_one() {
         "the sent URL does not fit the written one"
     );
 }
+
+const NO_FIT: &str = "the sent URL does not fit the written one";
+
+/// `/{tenant}` and `/pets/{id}` each answer 200 with any JSON object.
+fn rooted() -> Contract {
+    let get = json!({"get": {"responses": {"200": {"description": "ok",
+        "content": {"application/json": {"schema": {"type": "object"}}}}}}});
+    contract_in(
+        ROOT,
+        &json!({"openapi": "3.0.3", "info": {"title": "p", "version": "1"},
+            "paths": {"/{tenant}": get.clone(), "/pets/{id}": get}}),
+    )
+}
+
+/// The one result of a GET to `{{base}}/{{rest}}` under `ctx`, where the root file sets `rest`
+/// to `rest` and `runtime` (a request `runtime:` block or nothing) follows the request.
+async fn through_rest(
+    rest: Option<&str>,
+    sent: &str,
+    body: &str,
+    runtime: &str,
+    ctx: ContextOptions,
+) -> RequestResult {
+    let s = serve(&[(sent, 200, body)]).await;
+    let rest = rest.map_or(String::new(), |rest| {
+        format!("    - name: rest\n      value: \"{rest}\"\n")
+    });
+    let root = format!("{}{rest}", root(&s.uri()));
+    let request = format!("{}{runtime}", get("a", 1, "/{{rest}}"));
+    let dir = write_tree(&[("opencollection.yml", &root), ("a.yml", &request)]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let plan = c.plan(dir.path()).expect("plan");
+    let ctx = VarContext::new(&c, ctx).expect("context");
+    let exec = Arc::new(Executor::new(ExecOptions::new()).expect("client"));
+    let opts = RunOptions::new().contract(Some(rooted()));
+    let report = run(plan, ctx, exec, opts, CancelHandle::new(), Box::new(|_| {})).await;
+    (*report.results[0]).clone()
+}
+
+/// A request `runtime:` block that captures `res.body.next` into `rest` after the response.
+const CAPTURE_REST: &str = "runtime:\n  actions:\n    - type: set-variable\n      phase: after-response\n      selector:\n        expression: res.body.next\n        method: jsonq\n      variable:\n        name: rest\n        scope: runtime\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_held_in_one_variable_does_not_fit_a_one_parameter_root() {
+    let r = through_rest(Some("pets/42"), "/pets/42", "{}", "", ContextOptions::new()).await;
+    assert_eq!(r.response.as_ref().map(|r| r.status()), Some(200), "{r:?}");
+    let report = r.contract.as_ref().expect("checked");
+    assert_eq!(report.operation, None, "{report:?}");
+    assert_eq!(skip_reason(report, ContractCheckKind::Operation), NO_FIT);
+    let r = through_rest(Some("acme"), "/acme", "{}", "", ContextOptions::new()).await;
+    let report = r.contract.as_ref().expect("checked");
+    assert_eq!(report.operation.as_deref(), Some("GET /{}"), "{report:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capture_after_the_response_does_not_change_how_the_path_fit() {
+    let ctx = ContextOptions::new;
+    let body = r#"{"next":"acme"}"#;
+    let r = through_rest(Some("pets/42"), "/pets/42", body, CAPTURE_REST, ctx()).await;
+    assert_eq!(r.post_response_vars.len(), 1, "{r:?}");
+    let report = r.contract.as_ref().expect("checked");
+    assert_eq!(skip_reason(report, ContractCheckKind::Operation), NO_FIT);
+    let body = r#"{"next":"pets/42"}"#;
+    let r = through_rest(Some("acme"), "/acme", body, CAPTURE_REST, ctx()).await;
+    assert_eq!(r.post_response_vars.len(), 1, "{r:?}");
+    let report = r.contract.as_ref().expect("checked");
+    assert_eq!(report.operation.as_deref(), Some("GET /{}"), "{report:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_path_value_is_judged_but_never_reported() {
+    let ctx = ContextOptions::new().sensitive_env_var("rest", "pets/s3cr3t");
+    let r = through_rest(None, "/pets/s3cr3t", "{}", "", ctx).await;
+    assert_eq!(r.response.as_ref().map(|r| r.status()), Some(200), "{r:?}");
+    let report = r.contract.as_ref().expect("checked");
+    assert_eq!(skip_reason(report, ContractCheckKind::Operation), NO_FIT);
+    assert!(!format!("{report:?}").contains("s3cr3t"), "{report:?}");
+}
