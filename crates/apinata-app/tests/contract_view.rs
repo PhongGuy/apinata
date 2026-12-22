@@ -256,3 +256,25 @@ fn retry_after_checks_were_switched_off_clears_the_note(cx: &mut TestAppContext)
     assert!(!present(cx, win, "contract-note-retry"));
     assert_eq!(served(cx, &s.server).len(), 1, "a retry sends no request");
 }
+
+#[test]
+fn the_guide_documents_the_apps_contract_checks() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../GUIDE.md");
+    let guide = std::fs::read_to_string(path).expect("GUIDE.md");
+    let section = guide
+        .split("### Contract checks")
+        .nth(1)
+        .expect("the section");
+    let section = section.split("\n### ").next().expect("its text");
+    for phrase in [
+        "In the app,",
+        "Check responses",
+        "Tests tab",
+        "Operation (skipped: no operation in the description matches this request)",
+        "Not checked",
+        "Fetch again",
+        "only after the app asked",
+    ] {
+        assert!(section.contains(phrase), "the section lacks {phrase:?}");
+    }
+}
