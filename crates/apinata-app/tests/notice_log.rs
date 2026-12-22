@@ -934,10 +934,7 @@ fn a_secret_the_toast_masks_is_not_in_the_log(cx: &mut TestAppContext) {
     use apinata_app::download_model::DownloadModel;
     const SECRET: &str = "Zq9kWx7Mv3";
     http_ready(cx);
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let port = crate::support::dead_port();
     let url = format!("http://127.0.0.1:{port}/{{{{process.env.APINATA_LOG_TOK}}}}/x");
     let col = write_tree(&[
         ("opencollection.yml", ROOT),

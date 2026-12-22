@@ -98,11 +98,7 @@ const SECRET: &str = "Sio-S3cret-77";
 fn secrets_stay_out_of_failures_and_the_log(cx: &mut TestAppContext) {
     // A closed port: bind, read the port, let the listener go. The secret also sits in the
     // Engine.IO path, which core keeps in the failure's URL, so only the app's mask hides it.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::support::dead_port();
     let unreachable = format!(
         "info:\n  name: Far\n  type: socketio\n  seq: 1\n\nsocketio:\n  url: \"http://127.0.0.1:{port}/?k={{{{token}}}}\"\n  path: \"/{{{{token}}}}/\"\n  auth: inherit\n"
     );
