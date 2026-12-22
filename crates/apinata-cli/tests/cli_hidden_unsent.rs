@@ -19,10 +19,9 @@ const IN_URL: &str = "hidden character U+202E in the URL";
 const ENCODE_OFF: &str = "encodeUrl: false is not supported; the URL is normalized";
 const IN_VALUE: &str = "hidden character U+200B in the value of header \"X-Token\"";
 
-/// A local address nothing listens on.
+/// A local address that refuses every connection.
 fn closed_port() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    format!("http://{}", listener.local_addr().expect("addr"))
+    crate::common::dead_url()
 }
 
 /// A GET with a hidden character in its URL and in a header, authorised by client

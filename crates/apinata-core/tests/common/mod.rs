@@ -92,23 +92,8 @@ pub mod sse_server;
 pub mod ws_peer;
 pub mod ws_server;
 
-/// A port that refuses every connection and that no other process can take: the socket is
-/// bound for the whole process but never listens.
-pub fn dead_port() -> u16 {
-    use socket2::{Domain, Socket, Type};
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
-    socket
-        .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
-        .expect("bind");
-    let port = socket
-        .local_addr()
-        .expect("addr")
-        .as_socket()
-        .expect("ip")
-        .port();
-    std::mem::forget(socket);
-    port
-}
+mod refusing;
+pub use refusing::{dead_port, dead_url};
 
 /// Drops a path's permissions for one test and puts the original mode back on drop, so a
 /// failing assertion never leaves a temp dir the cleanup cannot remove. Bind it with

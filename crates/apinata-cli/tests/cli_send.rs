@@ -192,10 +192,7 @@ async fn fail_on_status_exits_1_like_run() {
 
 #[test]
 fn a_refused_connection_exits_2_like_run() {
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
+    let port = crate::common::dead_port();
     send(&cwd())
         .arg(format!("http://127.0.0.1:{port}/x"))
         .assert()
@@ -319,10 +316,7 @@ async fn flag_requests_print_no_curl_conversion_note() {
 
 #[test]
 fn the_working_directory_stays_empty_on_every_error_path() {
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
+    let port = crate::common::dead_port();
     let dir = cwd();
     send(&dir)
         .arg(format!("http://127.0.0.1:{port}/x"))

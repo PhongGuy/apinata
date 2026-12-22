@@ -680,11 +680,7 @@ mod tests {
 
     #[tokio::test]
     async fn intercepting_gives_forward_mode_a_tls_client() {
-        let dead = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let dead = SocketAddr::from(([127, 0, 0, 1], crate::hang_guard::dead_port()));
         let plain = kit(CaptureOptions::new(), |_| {});
         let err = plain
             .shared

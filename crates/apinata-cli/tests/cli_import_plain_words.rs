@@ -76,10 +76,7 @@ fn truncated_json_names_the_file_and_the_line() {
 #[test]
 fn a_link_that_cannot_be_reached_is_named() {
     let dir = tempfile::tempdir().unwrap();
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let port = crate::common::dead_port();
     let link = format!("http://127.0.0.1:{port}/c.json");
     let (code, stderr) = import(&link, &dir.path().join("new"), None);
     assert_eq!(code, Some(3), "{stderr}");
@@ -94,10 +91,7 @@ fn a_link_that_cannot_be_reached_is_named() {
 #[test]
 fn a_link_is_named_by_its_origin_only() {
     let dir = tempfile::tempdir().unwrap();
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let port = crate::common::dead_port();
     let link = format!("http://127.0.0.1:{port}/signed/s3cret-path.json?token=s3cret#s3cret-part");
     let (_, stderr) = import(&link, &dir.path().join("new"), None);
     assert!(!stderr.contains("s3cret"), "{stderr}");

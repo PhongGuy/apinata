@@ -29,10 +29,9 @@ async fn denying() -> MockServer {
     s
 }
 
-/// A local address nothing listens on.
+/// A local address that refuses every connection.
 fn closed_port() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    format!("http://{}", listener.local_addr().expect("addr"))
+    crate::common::dead_url()
 }
 
 /// Client-credentials auth lines against `provider`, indented under an `auth:` key.

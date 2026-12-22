@@ -153,12 +153,7 @@ async fn a_non_2xx_answer_names_the_status_and_writes_nothing() {
 
 #[test]
 fn an_unreachable_port_is_a_fetch_failure() {
-    // Bind then drop, so the port is known to be closed.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::common::dead_port();
     let into = tempfile::tempdir().unwrap();
     let out = import(&format!("http://127.0.0.1:{port}/x.json"), into.path(), &[]);
     assert_eq!(out.status.code(), Some(3));
@@ -248,11 +243,7 @@ fn a_url_with_credentials_is_refused_without_echoing_them() {
 
 #[test]
 fn a_transport_failure_names_the_host_but_not_the_path() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::common::dead_port();
     let into = tempfile::tempdir().unwrap();
     let out = import(
         &format!("http://127.0.0.1:{port}/secret-path.json?key=secret-query#secret-fragment"),

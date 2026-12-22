@@ -446,12 +446,8 @@ fn the_fetching_state_and_the_refused_error_each_notify_the_view(cx: &mut TestAp
     assert!(count.get() > before, "starting the fetch notifies");
     click(cx, win, "import-link-cancel");
 
-    // A closed port: bind, note the address, drop the listener so the connection is refused.
-    let closed = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap()
-    };
-    let dlg = open_with(cx, win, &format!("http://{closed}/pets.json"));
+    let closed = crate::support::dead_url();
+    let dlg = open_with(cx, win, &format!("{closed}/pets.json"));
     let count = notifies(cx, &dlg);
     cx.update_window(win, |_, w, cx| w.click("import-link-import", cx))
         .unwrap();

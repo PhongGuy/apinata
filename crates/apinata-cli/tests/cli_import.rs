@@ -372,11 +372,7 @@ fn a_later_write_failure_keeps_the_directories_holding_written_collections() {
 #[test]
 fn a_closed_port_fetch_creates_no_missing_into_directory() {
     let base = tempfile::tempdir().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::common::dead_port();
     apinata()
         .args(["import", "collection", "--no-keychain"])
         .arg(format!("http://127.0.0.1:{port}/c.json"))

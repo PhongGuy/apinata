@@ -2,7 +2,7 @@
 //! fronted `host` metadata, a cancel, hooks and assertions, and `run_load` still skipping them.
 
 use crate::common::grpc_server::grpc_server;
-use crate::common::{ROOT, TestServer};
+use crate::common::{ROOT, TestServer, dead_port};
 use crate::grpc_call::ECHO_PROTO;
 
 use std::time::Duration;
@@ -17,12 +17,6 @@ pub fn rpc(name: &str, seq: u32, url: &str, text: &str, under: &str, top: &str) 
     format!(
         "info:\n  name: {name}\n  type: grpc\n  seq: {seq}\ngrpc:\n  url: \"{url}\"\n  method: /echo.Echo/Unary\n  protoFilePath: echo.proto\n  message:\n    - title: m\n      message: '{{\"text\":\"{text}\"}}'\n{under}{top}"
     )
-}
-
-/// A port nothing listens on: bound, then released.
-fn dead_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.local_addr().expect("addr").port()
 }
 
 /// A collection with `echo.proto` and `items`.

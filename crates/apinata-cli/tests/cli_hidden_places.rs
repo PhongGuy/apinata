@@ -129,10 +129,7 @@ async fn run_prints_the_warnings_of_auth_inputs_fields_and_bodies() {
 
 #[test]
 fn run_prints_them_for_a_row_that_could_not_connect() {
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        format!("http://{}", listener.local_addr().expect("addr"))
-    };
+    let closed = crate::common::dead_url();
     let dir = collection(&closed);
     for name in ["b", "c", "d", "e", "f"] {
         std::fs::remove_file(dir.path().join(format!("{name}.yml"))).expect("removes");

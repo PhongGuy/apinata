@@ -113,10 +113,7 @@ async fn send_request_lists_none_for_clean_and_multilingual_requests() {
 
 #[tokio::test]
 async fn send_request_names_them_after_the_error_of_a_request_that_could_not_connect() {
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        format!("http://{}", listener.local_addr().expect("addr"))
-    };
+    let closed = crate::common::dead_url();
     let server = start(&closed, BASIC).await;
     let e = server.err("send_request", args()).await;
     let tail: String = ([IN_USERNAME, IN_PASSWORD, IN_BODY].iter())

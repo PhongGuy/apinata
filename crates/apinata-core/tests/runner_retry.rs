@@ -125,12 +125,7 @@ async fn a_pre_request_script_runs_once_across_retries() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_connection_is_retried_then_reported() {
-    // Bind and drop a listener so the port refuses connections.
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        l.local_addr().expect("addr").port()
-    };
-    let url = format!("http://127.0.0.1:{port}");
+    let url = crate::common::dead_url();
     let r = one("GET", &url, "", on().retries(2)).await;
     assert_eq!(r.outcome, Outcome::Errored, "{r:?}");
     assert_eq!(r.attempts(), 3);
