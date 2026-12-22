@@ -181,3 +181,95 @@ fn a_report_without_contract_checks_has_no_contract_line() {
         "{text}"
     );
 }
+
+const TS: &str = "2026-12-22T10:00:00.000";
+
+#[test]
+fn junit_has_one_testcase_per_check() {
+    let broken = result("pets.yml", "/pets", 200, BROKEN);
+    let xml = ResultsReport::new([], [&broken]).to_junit(TS, "h", false);
+    let suite = format!(
+        r#"  <testsuite name="pets" file="pets.yml" errors="0" failures="1" skipped="0" tests="4" timestamp="{TS}" hostname="h" time="0.000">"#
+    );
+    assert!(xml.contains(&suite), "{xml}");
+    for label in ["status", "content type", "required headers"] {
+        let case = format!(
+            r#"    <testcase name="contract {label}" status="pass" classname="pets" time="0.000"/>"#
+        );
+        assert!(xml.contains(&case), "{label}: {xml}");
+    }
+    let failed = format!(
+        "    <testcase name=\"contract body\" status=\"fail\" classname=\"pets\" time=\"0.000\">\n      <failure type=\"failure\" message=\"/items/2/id: expected integer, found string ({TYPE_AT})\"/>\n    </testcase>\n"
+    );
+    assert!(xml.contains(&failed), "{xml}");
+}
+
+#[test]
+fn junit_joins_a_checks_failures_in_one_message() {
+    let two = result(
+        "pets.yml",
+        "/pets",
+        200,
+        r#"{"items":[{"id":"x"},{"id":"y"}]}"#,
+    );
+    let xml = ResultsReport::new([], [&two]).to_junit(TS, "h", false);
+    let message = format!(
+        "message=\"/items/0/id: expected integer, found string ({TYPE_AT})&#xA;/items/1/id: expected integer, found string ({TYPE_AT})\""
+    );
+    assert!(xml.contains(&message), "{xml}");
+    assert_eq!(xml.matches("<failure ").count(), 1, "{xml}");
+}
+
+#[test]
+fn junit_marks_a_skipped_check_with_its_reason() {
+    let lost = result("lost.yml", "/nowhere", 200, "{}");
+    let xml = ResultsReport::new([], [&lost]).to_junit(TS, "h", false);
+    let case = format!(
+        "    <testcase name=\"contract operation\" status=\"skipped\" classname=\"lost\" time=\"0.000\">\n      <skipped message=\"{NO_MATCH}\"/>\n    </testcase>\n"
+    );
+    assert!(xml.contains(&case), "{xml}");
+    assert!(
+        xml.contains(r#"failures="0" skipped="1" tests="1""#),
+        "{xml}"
+    );
+}
+
+#[test]
+fn html_has_a_contract_section_under_the_request() {
+    let broken = result("pets.yml", "/pets", 200, BROKEN);
+    let lost = result("lost.yml", "/nowhere", 200, "{}");
+    let html = ResultsReport::new([], [&broken, &lost]).to_html("now");
+    let section = format!(
+        "<h3>Contract</h3>\n<p class=\"muted\">GET /pets</p>\n<table>\n<tr><th>Check</th><th>Verdict</th><th>Detail</th></tr>\n<tr><td>status</td><td class=\"pass\">pass</td><td></td></tr>\n<tr><td>content type</td><td class=\"pass\">pass</td><td></td></tr>\n<tr><td>required headers</td><td class=\"pass\">pass</td><td></td></tr>\n<tr><td>body</td><td class=\"fail\">fail</td><td>/items/2/id: expected integer, found string ({TYPE_AT})</td></tr>\n</table>\n"
+    );
+    assert!(html.contains(&section), "{html}");
+    let skipped = format!(
+        "<h3>Contract</h3>\n<table>\n<tr><th>Check</th><th>Verdict</th><th>Detail</th></tr>\n<tr><td>operation</td><td class=\"skipped\">skipped</td><td>{NO_MATCH}</td></tr>\n</table>\n"
+    );
+    assert!(html.contains(&skipped), "{html}");
+    assert!(
+        html.contains("<span>Contract: 3 passed, 1 failed, 1 skipped</span>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn html_joins_failures_with_a_line_break_and_escapes_body_keys() {
+    let keyed = result("keyed.yml", "/keyed", 200, r#"{"<b>x":"s","y":"t"}"#);
+    let html = ResultsReport::new([], [&keyed]).to_html("now");
+    let at = "/paths/~1keyed/get/responses/200/content/application~1json/schema/additionalProperties/type";
+    let cell = format!(
+        "<td>/&lt;b&gt;x: expected integer, found string ({at})<br>/y: expected integer, found string ({at})</td>"
+    );
+    assert!(html.contains(&cell), "{html}");
+    assert!(!html.contains("<b>x"), "{html}");
+}
+
+#[test]
+fn html_without_contract_checks_has_no_contract_section() {
+    let html = ResultsReport::new([], [&unchecked("plain.yml")]).to_html("now");
+    assert!(
+        !html.contains("<h3>Contract</h3>") && !html.contains("Contract:"),
+        "{html}"
+    );
+}
