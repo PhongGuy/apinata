@@ -32,7 +32,8 @@ pub struct ContractSection {
     // The box's text as last put there or committed. Only text that differs from it was
     // changed by the person, whatever the box made of a source that came with the file.
     shown: String,
-    status: Option<SharedString>,
+    // The line under the button, with the box's text it describes.
+    status: Option<(String, SharedString)>,
     _sub: Subscription,
 }
 
@@ -45,10 +46,10 @@ impl ContractSection {
         let source = crate::hidden_tokens::input(window, cx, |s| {
             s.placeholder("openapi.json or https://api.example.com/openapi.json")
         });
-        let sub = cx.subscribe(&source, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.commit(cx);
-            }
+        let sub = cx.subscribe(&source, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit(cx),
+            InputEvent::Change => this.drop_stale_status(cx),
+            _ => {}
         });
         ContractSection {
             enabled: false,
@@ -73,6 +74,7 @@ impl ContractSection {
         }
         if news {
             self.abandon(cx);
+            self.drop_stale_status(cx);
         }
         cx.notify();
     }
@@ -84,6 +86,7 @@ impl ContractSection {
             ui::sync_input_text(&self.source, &text, window, cx);
         }
         self.abandon(cx);
+        self.drop_stale_status(cx);
     }
 
     /// Gives up text typed but not committed without touching the box, so that losing focus
@@ -113,15 +116,31 @@ impl ContractSection {
         matches!(edit, Edit::Contract(sent) if *sent != self.last)
     }
 
-    /// The line under the button: what the last "Fetch again" found.
+    /// The line under the button: what the last "Fetch again" found for the source now in
+    /// the box. Any later change of the box's text clears it.
     pub fn set_status(&mut self, status: Option<String>, cx: &mut Context<Self>) {
-        self.status = status.map(SharedString::from);
+        let text = self.source.read(cx).value().to_string();
+        self.status = status.map(|s| (text, SharedString::from(s)));
         cx.notify();
     }
 
     /// The line under the button, when one is shown.
     pub fn status(&self) -> Option<&str> {
-        self.status.as_deref()
+        self.status.as_ref().map(|(_, line)| line.as_ref())
+    }
+
+    // A line about text the box no longer holds goes, without fetching anything: it is
+    // filled again only by the next "Fetch again".
+    fn drop_stale_status(&mut self, cx: &mut Context<Self>) {
+        let text = self.source.read(cx).value();
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|(about, _)| *about != *text)
+        {
+            self.status = None;
+            cx.notify();
+        }
     }
 
     // Commits the source box, when the person changed it.
@@ -177,7 +196,7 @@ impl Render for ContractSection {
                 cx.emit(ContractRefetch);
             }));
         let muted = cx.theme().muted_foreground;
-        let status = self.status.clone().map(|text| {
+        let status = self.status.clone().map(|(_, text)| {
             div()
                 .id("contract-status")
                 .test_support()
