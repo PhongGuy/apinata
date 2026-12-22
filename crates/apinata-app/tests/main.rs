@@ -223,6 +223,7 @@ mod console_view;
 mod content_type_notice;
 mod contract_cache;
 mod contract_load;
+mod contract_send;
 mod convert_kind;
 mod cookie_expiry_zone;
 mod cookie_jar;

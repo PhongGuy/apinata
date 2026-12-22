@@ -1,12 +1,25 @@
-//! The gate in front of a description link: whether it may be fetched without asking, the
-//! question asked otherwise, and how the link is shown. Nothing here touches the network.
+//! Loading the description a send is checked against: the gate in front of a link (whether
+//! it may be fetched without asking, the question asked otherwise, how it is shown) and the
+//! one detached load the collection actor hands out.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use apinata_core::contract::{Contract, ContractError};
+use apinata_core::import::{SourceFetch, SpecLocation, fetch_source};
+use apinata_core::{FileAccess, ScriptTrust, normalize_bare_host};
+use gpui_kit::{AppContext as _, AsyncApp, Entity, WeakEntity};
 use url::Url;
 
+use crate::app::AppState;
+use crate::command::Command;
 use crate::confirm::{Ask, Choice};
+use crate::contract_cache::{ContractLoad, ContractPlan};
+use crate::executor;
+use crate::tokio_bridge;
+use crate::workspace::Workspace;
 
 /// The description fetch gives up after this long, redirects included.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -108,4 +121,156 @@ pub fn fetch_question(link: &str) -> Ask {
 /// Why a link the person did not allow was not fetched.
 pub fn refusal(host: &str) -> String {
     format!("fetching the OpenAPI description from {host} is not allowed")
+}
+
+/// The contract to check a send or run in `root` against, and the note to show when there is
+/// none though checking is switched on. The whole exchange with the actor (ask, carry out a
+/// load when handed one, ask again) runs in one detached task that always finishes; the
+/// caller only waits for its answer, so a cancelled send drops its wait and nothing else.
+/// `by_person` marks a load the person asked for by name (Retry, Fetch again).
+pub async fn resolve_contract(
+    workspace: &Entity<Workspace>,
+    root: &Path,
+    by_person: bool,
+    cx: &mut AsyncApp,
+) -> (Option<Contract>, Option<String>) {
+    let (answer, wait) = async_channel::bounded(1);
+    let (workspace, root) = (workspace.downgrade(), root.to_path_buf());
+    cx.spawn(async move |cx| {
+        let resolved = exchange(&workspace, &root, by_person, cx).await;
+        let _ = answer.try_send(resolved);
+    })
+    .detach();
+    wait.recv().await.unwrap_or((None, None))
+}
+
+// Asks the actor until it answers with something kept. A load ticket is carried out here and
+// always reported, since every other send of the collection waits on that report.
+async fn exchange(
+    workspace: &WeakEntity<Workspace>,
+    root: &Path,
+    by_person: bool,
+    cx: &mut AsyncApp,
+) -> (Option<Contract>, Option<String>) {
+    loop {
+        let (reply, answer) = async_channel::bounded(1);
+        let asked = workspace.update(cx, |w, cx| w.send(root, Command::Contract { reply }, cx));
+        if !matches!(asked, Ok(Some(_))) {
+            return (None, None);
+        }
+        let load = match answer.recv().await {
+            Ok(ContractPlan::Ready(contract)) => return (Some(contract), None),
+            Ok(ContractPlan::Failed(reason)) => {
+                return (None, Some(format!("Not checked: {reason}")));
+            }
+            Ok(ContractPlan::Load(load)) => load,
+            Ok(ContractPlan::Off) | Err(_) => return (None, None),
+        };
+        let ticket = load.ticket;
+        let outcome = run_load(load, root, by_person, cx).await;
+        let report = Command::ContractLoaded { ticket, outcome };
+        let reported = workspace.update(cx, |w, cx| w.send(root, report, cx));
+        if !matches!(reported, Ok(Some(_))) {
+            return (None, None);
+        }
+    }
+}
+
+// Reads the file, or fetches the link when the gate lets it through, and parses the result.
+// Every path ends: the read is capped, the fetch times out, and a stopped task is a failure.
+async fn run_load(
+    load: ContractLoad,
+    root: &Path,
+    by_person: bool,
+    cx: &mut AsyncApp,
+) -> Result<Contract, String> {
+    let ContractLoad {
+        location,
+        context,
+        typed,
+        ..
+    } = load;
+    let link = match location {
+        SpecLocation::File(path) => {
+            let read = move || Contract::read_in(&context, &path, FileAccess::Anywhere);
+            return off_thread(cx, read).await;
+        }
+        SpecLocation::Link(link) => link,
+        // A kind of source this build cannot load is not loaded.
+        _ => return Err(ContractError::NoSource.to_string()),
+    };
+    let fetch_error = |text: &str| ContractError::Fetch(text.to_owned()).to_string();
+    let Some(host) = link_host(&link) else {
+        return Err(fetch_error("not a valid URL"));
+    };
+    let trust = trust_path(cx);
+    let answer = match trust.clone() {
+        Some(path) => {
+            let (root, host) = (root.to_path_buf(), host.clone());
+            let read = move || ScriptTrust::load(path).ok()?.contract_fetch(&root, &host);
+            cx.background_spawn(async move { read() }).await
+        }
+        None => None,
+    };
+    // Nobody is asked from here, so a link that needs an answer is not fetched.
+    match link_gate(&host, answer, typed, by_person) {
+        LinkGate::Fetch => {}
+        LinkGate::Ask | LinkGate::Refused => return Err(refusal(&host)),
+    }
+    let ready = cx.update(|cx| {
+        let fetch = executor::shared(cx)?.source_fetch();
+        tokio_bridge::is_running(cx).then_some(fetch)
+    });
+    let Some(fetch) = ready else {
+        return Err(fetch_error("the app's network is not ready"));
+    };
+    // Typing the link was the person's say for its host, kept for later sessions.
+    if typed && let Some(path) = trust {
+        let (root, host) = (root.to_path_buf(), host.clone());
+        cx.background_spawn(async move {
+            let _ = ScriptTrust::update(path, |t| t.set_contract_fetch(&root, &host, Some(true)));
+        })
+        .await;
+    }
+    let fetch = description_fetch(fetch, &link);
+    let fetched = tokio_bridge::spawn(cx, async move { fetch_source(&link, &fetch).await }).await;
+    let bytes = match fetched {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(e)) => return Err(fetch_error(&e.to_string())),
+        Err(_) => return Err(fetch_error("the fetch stopped unexpectedly")),
+    };
+    off_thread(cx, move || Contract::parse_in(&context, &bytes)).await
+}
+
+/// `fetch` as a description is fetched with it: given up after `FETCH_TIMEOUT`, and admitting
+/// no host but `link`'s own, so a redirect elsewhere fails. A link whose host cannot be
+/// named the way the policy names hosts admits none.
+pub fn description_fetch(mut fetch: SourceFetch, link: &str) -> SourceFetch {
+    fetch.timeout = FETCH_TIMEOUT;
+    let allowed = link_host(link).and_then(|host| normalize_bare_host(&host));
+    fetch.host_policy(move |host| allowed.as_deref() == Some(host))
+}
+
+// Runs the read or parse off the main thread. A panic in it becomes a failure, so the load
+// still reports.
+async fn off_thread(
+    cx: &AsyncApp,
+    work: impl FnOnce() -> Result<Contract, ContractError> + Send + 'static,
+) -> Result<Contract, String> {
+    let done = cx
+        .background_spawn(async move { catch_unwind(AssertUnwindSafe(work)) })
+        .await;
+    match done {
+        Ok(outcome) => outcome.map_err(|e| e.to_string()),
+        Err(_) => Err("the OpenAPI description could not be loaded".to_owned()),
+    }
+}
+
+// Where the kept fetch answers live; `None` in a session without app state or a trust file.
+fn trust_path(cx: &AsyncApp) -> Option<PathBuf> {
+    cx.update(|cx| {
+        let state = cx.try_global::<AppState>()?;
+        let path = state.approvals.read(cx).script_trust()?;
+        Some(path.to_path_buf())
+    })
 }
