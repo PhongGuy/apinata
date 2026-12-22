@@ -1246,7 +1246,8 @@ pub struct RequestResult {
     /// The rule `status_failure` matched.
     pub(crate) status_rule: Option<StatusRule>,
     /// What the contract check found; `None` when the run had no contract, the request is
-    /// not an HTTP request, or no response arrived.
+    /// not an HTTP request, no response arrived, or a cancel during the pause before a retry
+    /// kept the earlier attempt's response.
     pub contract: Option<ContractReport>,
     /// How many times the request was sent; more than one when retries were on.
     attempts: u32,
@@ -4716,14 +4717,14 @@ fn cancelled(result: &mut RequestResult) {
     result.error = Some(RunError::Exec(ExecError::Cancelled));
 }
 
-/// Counts each outcome and every skipped assertion across `results`.
+/// Counts each outcome, every skipped assertion, script test and contract check across `results`.
 fn summarize(results: &[Arc<RequestResult>]) -> Summary {
     Summary::of(results.iter().map(Arc::as_ref))
 }
 
 impl Summary {
-    /// Counts each outcome, every skipped assertion and every script test across `results`, as
-    /// a run counts its own; a front end that merges runs recounts with it.
+    /// Counts each outcome, every skipped assertion, script test and contract check across
+    /// `results`, as a run counts its own; a front end that merges runs recounts with it.
     pub fn of<'a>(results: impl IntoIterator<Item = &'a RequestResult>) -> Summary {
         let mut summary = Summary::default();
         for result in results {
