@@ -11,6 +11,13 @@ const NO_MATCH: &str = "no operation in the description matches this request";
 const AMBIGUOUS: &str = "more than one operation in the description matches this request";
 const NO_FIT: &str = "the sent URL does not fit the written one";
 
+/// The URL that went out and whether it still lines up with the written path.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sent<'a> {
+    pub(crate) url: &'a str,
+    pub(crate) fit: WrittenPathFit,
+}
+
 /// Which operation a request was made for, or why none is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Match {
@@ -20,21 +27,20 @@ pub(crate) enum Match {
     Skipped(&'static str),
 }
 
-/// Match the request at `request_path` (written as `raw_url`, sent as `method` to `sent_url`)
+/// Match the request at `request_path` (written as `raw_url`, sent as `method` to `sent.url`)
 /// to one operation.
 ///
 /// A request under one of `folders` belongs to another description. Otherwise the root
 /// `baseline`'s record of the file decides, then the written URL's operation key, as is or
 /// with any server base path removed, and last the sent path against the path templates,
-/// which `fit` rules out when a variable segment of the written path held a `/`.
+/// which `sent.fit` rules out when a variable segment of the written path held a `/`.
 pub(crate) fn match_operation(
     index: &OperationIndex,
     baseline: Option<&SpecBaseline>,
     folders: &[ItemPath],
     request_path: &ItemPath,
     raw_url: &str,
-    sent_url: &str,
-    fit: WrittenPathFit,
+    sent: Sent<'_>,
     method: &str,
 ) -> Match {
     let request = request_path.as_str();
@@ -84,8 +90,8 @@ pub(crate) fn match_operation(
         [only] => Match::Found(*only, MatchedBy::Key),
         // A variable that held a slash spread over sent segments the template rule would
         // count as the written path's own.
-        [] if fit == WrittenPathFit::VariableHeldSlash => Match::Skipped(NO_FIT),
-        [] => match_template(index, raw_url, sent_url, method),
+        [] if sent.fit == WrittenPathFit::VariableHeldSlash => Match::Skipped(NO_FIT),
+        [] => match_template(index, raw_url, sent.url, method),
         _ => Match::Skipped(AMBIGUOUS),
     }
 }
@@ -360,8 +366,10 @@ mod tests {
                     &[],
                     &path("r.yml"),
                     url,
-                    &sent(url),
-                    WrittenPathFit::Exact,
+                    Sent {
+                        url: &sent(url),
+                        fit: WrittenPathFit::Exact,
+                    },
                     "get",
                 ),
             )
@@ -396,8 +404,10 @@ mod tests {
             &[],
             &path("r.yml"),
             url,
-            &sent(url),
-            WrittenPathFit::Exact,
+            Sent {
+                url: &sent(url),
+                fit: WrittenPathFit::Exact,
+            },
             "GET",
         ) {
             Match::Skipped(reason) => reason,
@@ -428,8 +438,10 @@ mod tests {
             &[],
             &path("pets/one.yml"),
             "{{baseUrl}}/renamed",
-            &sent("{{baseUrl}}/renamed"),
-            WrittenPathFit::Exact,
+            Sent {
+                url: &sent("{{baseUrl}}/renamed"),
+                fit: WrittenPathFit::Exact,
+            },
             "GET",
         );
         assert_eq!(key(&index, got).as_deref(), Some("GET /pets/{}"));
@@ -439,8 +451,10 @@ mod tests {
             &[],
             &path("pets/gone.yml"),
             "{{baseUrl}}/pets",
-            &sent("{{baseUrl}}/pets"),
-            WrittenPathFit::Exact,
+            Sent {
+                url: &sent("{{baseUrl}}/pets"),
+                fit: WrittenPathFit::Exact,
+            },
             "GET",
         );
         assert_eq!(
@@ -460,8 +474,10 @@ mod tests {
             &folders,
             &path("other/deep/list.yml"),
             "{{baseUrl}}/pets",
-            &sent("{{baseUrl}}/pets"),
-            WrittenPathFit::Exact,
+            Sent {
+                url: &sent("{{baseUrl}}/pets"),
+                fit: WrittenPathFit::Exact,
+            },
             "GET",
         );
         assert_eq!(got, Match::Skipped("imported from another description"));
@@ -471,8 +487,10 @@ mod tests {
             &folders,
             &path("otherwise.yml"),
             "{{baseUrl}}/pets",
-            &sent("{{baseUrl}}/pets"),
-            WrittenPathFit::Exact,
+            Sent {
+                url: &sent("{{baseUrl}}/pets"),
+                fit: WrittenPathFit::Exact,
+            },
             "GET",
         );
         assert_eq!(key(&index, beside).as_deref(), Some("GET /pets"));
@@ -488,8 +506,10 @@ mod tests {
             &[],
             &path("r.yml"),
             url,
-            &sent(url),
-            WrittenPathFit::Exact,
+            Sent {
+                url: &sent(url),
+                fit: WrittenPathFit::Exact,
+            },
             "GET",
         );
         let Match::Found(i, by) = got else {
@@ -504,8 +524,10 @@ mod tests {
             &[],
             &path("r.yml"),
             url,
-            &sent(url),
-            WrittenPathFit::Exact,
+            Sent {
+                url: &sent(url),
+                fit: WrittenPathFit::Exact,
+            },
             "GET",
         );
         assert!(matches!(got, Match::Found(_, MatchedBy::Key)), "{got:?}");
@@ -536,8 +558,10 @@ mod tests {
             &[],
             &path("r.yml"),
             url,
-            &sent(url),
-            WrittenPathFit::Exact,
+            Sent {
+                url: &sent(url),
+                fit: WrittenPathFit::Exact,
+            },
             "put",
         );
         let Match::Found(i, MatchedBy::PathTemplate) = got else {
@@ -562,8 +586,10 @@ mod tests {
                 &[],
                 &path("r.yml"),
                 &raw,
-                sent.as_str(),
-                WrittenPathFit::Exact,
+                Sent {
+                    url: sent.as_str(),
+                    fit: WrittenPathFit::Exact,
+                },
                 "GET",
             );
             match got {
@@ -602,7 +628,15 @@ mod tests {
         let url = "{{baseUrl}}/{{rest}}";
         let got = |fit| {
             let sent = "http://h.test/pets/42";
-            match_operation(&index, None, &[], &path("r.yml"), url, sent, fit, "GET")
+            match_operation(
+                &index,
+                None,
+                &[],
+                &path("r.yml"),
+                url,
+                Sent { url: sent, fit },
+                "GET",
+            )
         };
         assert_eq!(
             got(WrittenPathFit::VariableHeldSlash),
@@ -621,8 +655,10 @@ mod tests {
                 &[],
                 &path("r.yml"),
                 url,
-                &sent(url),
-                WrittenPathFit::Exact,
+                Sent {
+                    url: &sent(url),
+                    fit: WrittenPathFit::Exact,
+                },
                 "GET",
             );
             key(&index, got)

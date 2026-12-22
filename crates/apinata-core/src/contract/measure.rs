@@ -385,7 +385,7 @@ fn word(v: &crate::contract::ContractVerdict) -> &'static str {
 #[test]
 #[ignore = "timing probe; run in release with --nocapture"]
 fn match_in_a_bucket_of_15_000_operations() {
-    use super::matcher::match_operation;
+    use super::matcher::{Sent, match_operation};
     use crate::item_path::ItemPath;
     let mut paths = Map::new();
     for i in 0..15_000 {
@@ -415,8 +415,10 @@ fn match_in_a_bucket_of_15_000_operations() {
                 &[],
                 &path,
                 &raw,
-                &sent,
-                WrittenPathFit::Exact,
+                Sent {
+                    url: &sent,
+                    fit: WrittenPathFit::Exact,
+                },
                 "GET",
             ));
         }

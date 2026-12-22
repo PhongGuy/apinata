@@ -28,7 +28,7 @@ use crate::item_path::ItemPath;
 use crate::request::RequestFile;
 use crate::response::Response;
 use index::OperationIndex;
-use matcher::{Match, match_operation};
+use matcher::{Match, Sent, match_operation};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -211,8 +211,7 @@ impl Contract {
             &inner.folders,
             request_path,
             raw_url,
-            sent_url,
-            fit,
+            Sent { url: sent_url, fit },
             method,
         );
         match found {
