@@ -21,12 +21,6 @@ fn markers() -> Vec<String> {
         .collect()
 }
 
-// A 127.0.0.1 port nothing listens on: bound to learn a free port, then released.
-fn dead_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.local_addr().expect("addr").port()
-}
-
 fn request(name: &str, seq: u32, url: &str, under_http: &str) -> String {
     format!(
         "info:\n  name: {name}\n  type: http\n  seq: {seq}\nhttp:\n  method: POST\n  url: \"{url}\"\n{under_http}"
@@ -50,7 +44,7 @@ fn strings(value: &Value, out: &mut Vec<String>) {
 
 #[tokio::test]
 async fn a_failed_send_tells_the_agent_no_piece_of_a_secret() {
-    let base = format!("http://127.0.0.1:{}", dead_port());
+    let base = format!("http://127.0.0.1:{}", common::dead_port());
     let key_name =
         "  auth:\n    type: apikey\n    key: \"{{tok}}\"\n    value: v\n    placement: query\n";
     let key_both = "  auth:\n    type: apikey\n    key: \"{{tok}}\"\n    value: \"{{tok}}\"\n    placement: query\n";
@@ -125,7 +119,7 @@ async fn a_failed_send_tells_the_agent_no_piece_of_a_secret() {
 // The parser rewrites each of these secrets, so the URL told holds none of them as written.
 #[tokio::test]
 async fn a_failed_send_tells_the_agent_no_secret_that_the_url_parser_rewrote() {
-    let port = dead_port();
+    let port = common::dead_port();
     let path = format!("http://127.0.0.1:{port}/{{{{tok}}}}/x");
     let cases = [
         ("tab", path.as_str(), "Zq9k\tWx7Mv\nPp5Rr", "Zq9k"),

@@ -134,11 +134,7 @@ async fn a_recorded_file_over_the_import_size_limit_is_refused() {
 
 #[tokio::test]
 async fn an_unreachable_recorded_link_is_a_clear_error() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::common::dead_port();
     let server = reference_only(&format!("http://127.0.0.1:{port}/spec.json"), "tags").await;
     let message = server
         .err("import_collection", json!({"update": true}))

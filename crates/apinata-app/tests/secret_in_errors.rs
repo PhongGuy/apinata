@@ -50,10 +50,9 @@ fn percent_decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A local address nothing listens on.
+/// A local address that refuses every connection.
 fn closed_port() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    format!("http://{}", listener.local_addr().expect("addr"))
+    crate::support::dead_url()
 }
 
 // What the error block and the result's Debug text show of sending `text`.

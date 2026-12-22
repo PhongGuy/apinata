@@ -6,6 +6,10 @@ use std::time::Duration;
 /// How long a guarded body may run; far beyond any limit under test, so only a hang trips it.
 const GUARD: Duration = Duration::from_secs(30);
 
+#[path = "../tests/common/refusing.rs"]
+mod refusing;
+pub(crate) use refusing::dead_port;
+
 /// Run `body` on its own thread and panic if it has not finished within `GUARD`. A body stuck
 /// in a loop its limit missed leaks that thread, which is acceptable in a failing test.
 pub(crate) fn guarded<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
