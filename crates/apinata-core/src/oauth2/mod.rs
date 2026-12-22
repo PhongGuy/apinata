@@ -10,6 +10,7 @@ mod target;
 
 use crate::error::ResolveError;
 use crate::execute::ExecError;
+use crate::resolve::Warning;
 use cache::CacheKey;
 use std::collections::HashSet;
 use std::fmt;
@@ -21,7 +22,7 @@ pub use authorize::check_redirect;
 pub use cache::TokenCache;
 pub use target::{
     OAuth2Target, TokenStatus, clear_oauth2_token, is_oauth2, oauth2_access_token,
-    oauth2_name_hidden, oauth2_status, oauth2_token_warnings,
+    oauth2_authorize_warnings, oauth2_name_hidden, oauth2_status, oauth2_token_warnings,
 };
 
 /// How [`Executor::prepare_auth`](crate::Executor::prepare_auth) may obtain a token.
@@ -56,6 +57,8 @@ pub struct AuthorizationPrompt {
     pub wants_redirect: bool,
     /// The callback URL the provider redirects to.
     pub callback: String,
+    /// The hidden characters in the sign-in's URLs and parameters, to show with the URL.
+    pub warnings: Vec<Warning>,
 }
 
 impl AuthorizationPrompt {
@@ -65,7 +68,14 @@ impl AuthorizationPrompt {
             url,
             wants_redirect,
             callback,
+            warnings: Vec::new(),
         }
+    }
+
+    /// The prompt, listing `warnings` beside its URL.
+    pub fn with_warnings(mut self, warnings: Vec<Warning>) -> AuthorizationPrompt {
+        self.warnings = warnings;
+        self
     }
 }
 

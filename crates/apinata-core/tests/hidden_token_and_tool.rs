@@ -304,7 +304,7 @@ async fn a_password_is_named_by_its_field_only() {
 }
 
 #[tokio::test]
-async fn a_parameter_of_the_authorization_request_is_not_checked() {
+async fn a_parameter_of_the_authorization_request_is_named_as_the_browsers() {
     let s = provider(401).await;
     let options = ContextOptions::new().env_var("aud", "api\u{202e}");
     let auth = request(&s.uri(), "app", CLIENT_SECRET, "").replace(
@@ -317,5 +317,10 @@ async fn a_parameter_of_the_authorization_request_is_not_checked() {
     let fx = fixture(&auth, options);
     let result = send(&fx).await;
     assert!(result.error.is_some());
-    assert_eq!(result.warnings, []);
+    assert_eq!(
+        lines(&result.warnings),
+        [
+            "hidden character U+202E in the value of OAuth 2 authorization parameter \"audience\", from variable \"aud\""
+        ]
+    );
 }

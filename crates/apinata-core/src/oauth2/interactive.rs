@@ -12,6 +12,7 @@ use crate::execute::{Executor, SendTag};
 use crate::loopback::{CallbackPlan, Listener};
 use crate::pkce::Pkce;
 use crate::request::RequestFile;
+use crate::resolve::{TokenScope, token_request_warnings};
 use serde_json::{Map, Value};
 use std::time::Duration;
 
@@ -59,7 +60,10 @@ pub(crate) async fn sign_in(
     };
     let challenge = pkce.as_ref().map(|p| p.challenge.as_str());
     let url = authorization_url(cfg, &redirect_uri, &state, challenge)?;
-    let prompt = AuthorizationPrompt::new(url, listener.is_none(), redirect_uri.clone());
+    // The shell lists these with the URL, so a look-alike is seen before the browser opens.
+    let hidden = token_request_warnings(req, ctx, TokenScope::SignIn);
+    let prompt = AuthorizationPrompt::new(url, listener.is_none(), redirect_uri.clone())
+        .with_warnings(hidden);
 
     let redirect = match listener {
         Some(listener) => {

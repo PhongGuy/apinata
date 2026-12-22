@@ -38,6 +38,8 @@ pub struct Showing {
     pub paste: bool,
     /// Why the last pasted address was refused.
     pub error: Option<String>,
+    /// The hidden characters in the sign-in's URLs and parameters, one line each.
+    pub warnings: Vec<String>,
 }
 
 type Answer = Result<Option<String>, AuthorizeCancelled>;
@@ -210,6 +212,7 @@ fn handle(message: Message, window: &mut Window, cx: &mut App) {
                     url: prompt.url,
                     paste: prompt.wants_redirect,
                     error: None,
+                    warnings: prompt.warnings.iter().map(ToString::to_string).collect(),
                 },
                 reply,
                 paste,
@@ -311,6 +314,19 @@ fn open_dialog(id: u64, paste: Option<Entity<InputState>>, window: &mut Window, 
             format!("Continue in your browser at {}.", shown.host)
         };
         let muted = cx.theme().muted_foreground;
+        // A look-alike address warns here, beside the URL the browser is opening.
+        let caution = cx.theme().warning;
+        let warnings: Vec<_> = (shown.warnings.iter().enumerate())
+            .map(|(ix, text)| {
+                div()
+                    .id(("oauth2-signin-warning", ix))
+                    .test_support()
+                    .aria_label(text.clone())
+                    .text_size(crate::style::TEXT_SMALL)
+                    .text_color(caution)
+                    .child(text.clone())
+            })
+            .collect();
         let url = SharedString::from(shown.url.clone());
         let copy = Button::new("oauth2-signin-copy")
             .solid_ring(cx)
@@ -370,6 +386,7 @@ fn open_dialog(id: u64, paste: Option<Entity<InputState>>, window: &mut Window, 
                             .text_color(muted)
                             .child(url),
                     )
+                    .children(warnings)
                     .when_some(paste.clone(), |el, input| {
                         el.child(crate::ui::padded_input(
                             Input::new(&input)

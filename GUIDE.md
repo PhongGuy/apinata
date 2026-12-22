@@ -2184,7 +2184,7 @@ app's response pane, in `apinata run` output and reports, and in the MCP server'
 exit code does not change. A joiner or filler that does its job, as described
 above, is not reported.
 
-The same send checks four more kinds of place:
+The same send checks five more kinds of place:
 
 - **Auth inputs.** The username and the password of basic auth, and the name and
   the value of an API key placed in the query, where the encoding would otherwise
@@ -2204,6 +2204,21 @@ The same send checks four more kinds of place:
   warnings under the token's status, whether or not a token came back, and so does
   the MCP `oauth2_token` tool for a `fetch` or `refresh`: in its `warnings` field, or
   after the error as `; warning: ...`.
+- **OAuth 2 sign-in.** For the authorization code and implicit grants, the
+  authorize URL, the callback URL, the state and each name and value of an
+  additional parameter of the authorization request, where a look-alike address
+  sends the login to the wrong place: `hidden character U+200B in the authorize
+  URL of OAuth 2, from variable "auth"`, `in the callback URL of OAuth 2`, `in
+  the state of OAuth 2` or `in the value of OAuth 2 authorization parameter
+  "audience"`. A parameter whose name
+  holds a secret is not named. The app lists them before the browser opens: in
+  the sign-in dialog, beside the address it is opening, whether Get token or a
+  send started the sign-in, and under the token's status as soon as Get token
+  starts. The sign-in is not held back. A sign-in that was cancelled keeps
+  these lines in the token panel, and lists nothing of the token request that
+  never went out. Sends that use the auth report them like the other OAuth 2
+  settings, and so does the MCP `oauth2_token` tool, which has no browser and
+  refuses such a grant with the warning after the error.
 - **Form fields.** Each name and value of a form-urlencoded body, and each name,
   text value and file path of a multipart body: `hidden character U+200B in the
   value of form field "note"`, `in the name of form field "note"` or `in the file
