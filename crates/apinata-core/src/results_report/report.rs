@@ -499,7 +499,7 @@ impl ContractRow {
                 schema_path,
                 failures: (c.failures.iter())
                     .map(|f| FailureRow {
-                        instance_path: result.redact(&f.instance_path),
+                        instance_path: redact_pointer(&f.instance_path, result),
                         schema_path: f.schema_path.clone(),
                         reason: f.reason.clone(),
                     })
@@ -511,6 +511,19 @@ impl ContractRow {
             checks: report.checks.iter().map(check).collect(),
         }
     }
+}
+
+/// The JSON pointer `pointer` with every hidden value masked. Each segment is redacted as the
+/// body key it stands for, since the pointer's own `~0` and `~1` escapes would hide a value
+/// holding `~` or `/`; the whole is redacted after, for a value that spans segments.
+fn redact_pointer(pointer: &str, result: &RequestResult) -> String {
+    let mut out = String::new();
+    for segment in pointer.split('/').skip(1) {
+        // `~1` is read before `~0`, so an escaped `~` followed by `1` stays a `~1` in the key.
+        let key = segment.replace("~1", "/").replace("~0", "~");
+        crate::contract::push_segment(&mut out, &result.redact(&key));
+    }
+    result.redact(&out)
 }
 
 impl From<&ConsoleEntry> for ConsoleRow {
@@ -1287,5 +1300,65 @@ mod contract_tests {
             contract.checks[0].failure_lines(),
             ["/[redacted]/id: expected integer, found string (/s)"]
         );
+    }
+
+    /// The row of a failed body check whose one failure sits at `instance_path`, hiding `hidden`.
+    fn failed_at(instance_path: &str, hidden: &[&str]) -> super::ContractCheckRow {
+        let path = crate::ItemPath::new("pets.yml").expect("item path");
+        let mut result = crate::RequestResult::from_parts(
+            path,
+            "List",
+            crate::Outcome::Failed,
+            None,
+            Vec::new(),
+        )
+        .hiding(hidden);
+        result.contract = Some(ContractReport {
+            operation: None,
+            checks: vec![ContractCheck {
+                kind: ContractCheckKind::Body,
+                verdict: ContractVerdict::Fail,
+                failures: vec![SchemaFailure {
+                    instance_path: instance_path.into(),
+                    schema_path: "/s".into(),
+                    reason: "r".into(),
+                }],
+            }],
+        });
+        let mut contract = ResultRow::from(&result).contract.expect("contract row");
+        contract.checks.remove(0)
+    }
+
+    #[test]
+    fn a_hidden_value_the_pointer_escapes_is_masked_and_other_segments_are_kept() {
+        // Body keys as the validator writes them: `/` as `~1` and `~` as `~0`.
+        let mut pointer = String::new();
+        for key in ["ab/cd", "keep/this", "x~y", "id"] {
+            crate::contract::push_segment(&mut pointer, key);
+        }
+        assert_eq!(pointer, "/ab~1cd/keep~1this/x~0y/id");
+        let row = failed_at(&pointer, &["ab/cd", "x~y"]);
+        assert_eq!(
+            row.failures[0].instance_path,
+            "/[redacted]/keep~1this/[redacted]/id"
+        );
+    }
+
+    #[test]
+    fn a_hidden_value_spanning_two_segments_is_still_masked() {
+        let row = failed_at("/ab/cd/id", &["ab/cd"]);
+        assert_eq!(row.failures[0].instance_path, "/[redacted]/id");
+    }
+
+    #[test]
+    fn the_body_itself_keeps_its_empty_pointer() {
+        assert_eq!(failed_at("", &["ab/cd"]).failures[0].instance_path, "");
+    }
+
+    #[test]
+    fn a_failed_check_without_failures_is_one_line() {
+        let mut row = failed_at("/id", &[]);
+        row.failures.clear();
+        assert_eq!(row.lines(), ["✕ contract body"]);
     }
 }
