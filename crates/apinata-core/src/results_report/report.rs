@@ -499,7 +499,9 @@ impl ContractRow {
                 schema_path,
                 failures: (c.failures.iter())
                     .map(|f| FailureRow {
-                        instance_path: redact_pointer(&f.instance_path, result),
+                        instance_path: crate::contract::redact_pointer(&f.instance_path, |s| {
+                            result.redact(s)
+                        }),
                         schema_path: f.schema_path.clone(),
                         reason: f.reason.clone(),
                     })
@@ -511,19 +513,6 @@ impl ContractRow {
             checks: report.checks.iter().map(check).collect(),
         }
     }
-}
-
-/// The JSON pointer `pointer` with every hidden value masked. Each segment is redacted as the
-/// body key it stands for, since the pointer's own `~0` and `~1` escapes would hide a value
-/// holding `~` or `/`; the whole is redacted after, for a value that spans segments.
-fn redact_pointer(pointer: &str, result: &RequestResult) -> String {
-    let mut out = String::new();
-    for segment in pointer.split('/').skip(1) {
-        // `~1` is read before `~0`, so an escaped `~` followed by `1` stays a `~1` in the key.
-        let key = segment.replace("~1", "/").replace("~0", "~");
-        crate::contract::push_segment(&mut out, &result.redact(&key));
-    }
-    result.redact(&out)
 }
 
 impl From<&ConsoleEntry> for ConsoleRow {

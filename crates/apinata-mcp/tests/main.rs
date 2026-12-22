@@ -30,6 +30,8 @@ mod bodies;
 mod body_filter;
 mod capture_tools;
 mod check;
+mod contract_run;
+mod contract_send;
 mod cookies;
 mod create_session_kinds;
 mod default_env;

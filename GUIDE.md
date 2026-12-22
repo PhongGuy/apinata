@@ -1075,6 +1075,19 @@ the whole run as `contract_passed`, `contract_failed` and `contract_skipped`.
 The JUnit report has one test case per check, and the HTML report a Contract
 table per checked request.
 
+The MCP server's `send_request` and `run_folder` take a `contract` argument:
+`true` checks, `false` does not, and without it the collection's `enabled`
+setting decides. The description is always the collection's own, as described
+above, and what is checked and how a request is matched are the same as in a
+run. Each result carries `contract` in the JSON report's shape, `null` when
+the request was not checked, and the `run_folder` summary counts the checks
+the same way. A description file must lie inside the collection folder. A
+description link is fetched under the same host approval as a send, so a link
+on a host that is neither local nor trusted needs the user's approval in the
+app first. A description that cannot be loaded is an error, and the request
+or run is not sent. A link that redirects to a host needing approval is
+refused at that hop, after the earlier hops were fetched.
+
 ### Reports
 
 The JSON report's `summary` counts passed requests two more ways, both subsets
@@ -3002,12 +3015,12 @@ Changing requests and folders:
 
 Sending, examples and exports:
 
-- `send_request`: send one request and return its response. It refuses MCP requests: an HTTP one is pointed at `mcp_call` and `run_folder`, and a stdio one is not run.
+- `send_request`: send one request and return its response. `contract` checks the response against the collection's OpenAPI description; see [Contract checks](#contract-checks). It refuses MCP requests: an HTTP one is pointed at `mcp_call` and `run_folder`, and a stdio one is not run.
 - `ws_exchange`: open a WebSocket request, send its saved messages or text, and return what arrives until a count, an idle gap, a time limit or a close; at most two at once, closed before it returns, and a host other than a local or trusted one needs approval as for `send_request`.
 - `grpc_call`: call a gRPC request's method with its saved messages or `data`, and return the events and the final status; at most 100 received messages, a deadline of 30 seconds by default (60 at most), at most two at once, and a host other than a local or trusted one, for the call or for reflection, needs approval as for `send_request`.
 - `grpc_methods`: list a gRPC request's services and methods with their kinds, and one method's example input (the request's own method by default), from its proto file or by reflection; the list is capped at 256 KiB, a proto file reaches no host, and reflection to a host other than a local or trusted one needs approval as for `send_request`.
 - `mcp_call`: call one saved call or one named tool of an HTTP MCP request, and return its result row with its tests and assertions and the tool's answer, cut at 32 KiB by default (1 MiB at most); arguments are at most 1 MiB, scripts run once approved, a stdio request is refused, and a host other than a local or trusted one needs approval as for `send_request`.
-- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. gRPC requests are called with their saved messages; their call hooks, assertions and tests run as in `apinata run`, the hooks once approved like other scripts, and a request whose checks gave no verdict passes on status OK. Each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration. MCP requests over HTTP run each saved call as its own result, in order on one session, with their scripts, assertions and tests; a call passes unless the tool reports an error, or by its checks when any gave a pass or a fail, and its result carries `mcp` with the call, title, tool, error flag and duration. They run only one at a time, so a run with `parallel` above 1 skips them, and an MCP request that runs a local command is skipped and never started. A skipped result carries `skipped_by` with what skipped it: `bail`, `script_stop`, `script` or `cancel`.
+- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. `contract` checks each HTTP response against the collection's OpenAPI description, and a failed check fails its request; see [Contract checks](#contract-checks). gRPC requests are called with their saved messages; their call hooks, assertions and tests run as in `apinata run`, the hooks once approved like other scripts, and a request whose checks gave no verdict passes on status OK. Each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration. MCP requests over HTTP run each saved call as its own result, in order on one session, with their scripts, assertions and tests; a call passes unless the tool reports an error, or by its checks when any gave a pass or a fail, and its result carries `mcp` with the call, title, tool, error flag and duration. They run only one at a time, so a run with `parallel` above 1 skips them, and an MCP request that runs a local command is skipped and never started. A skipped result carries `skipped_by` with what skipped it: `bail`, `script_stop`, `script` or `cancel`.
 - `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
 - `oauth2_token`: show, fetch, refresh or clear a request's or folder's OAuth 2.0 token, never returning the token.
