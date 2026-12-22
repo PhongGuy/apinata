@@ -2599,6 +2599,19 @@ mod tests {
         assert_eq!(failure_reason(&r, None).as_deref(), Some("Errored"));
     }
 
+    // Core never fails a check without a failure, but a kept response can rebuild into one.
+    #[test]
+    fn a_failed_check_with_no_listed_failure_names_only_its_kind() {
+        use apinata_core::contract::{
+            ContractCheck, ContractCheckKind, ContractReport, ContractVerdict,
+        };
+        let path = ItemPath::new("a.yml").expect("a valid item path");
+        let mut r = RequestResult::from_parts(path, "a", Outcome::Failed, None, Vec::new());
+        let check = ContractCheck::new(ContractCheckKind::Status, ContractVerdict::Fail, vec![]);
+        r.contract = Some(ContractReport::new(None, None, vec![check]));
+        assert_eq!(failure_reason(&r, None).as_deref(), Some("Contract status"));
+    }
+
     #[test]
     fn a_row_with_no_matching_operation_is_unverified_with_a_skipped_check() {
         let owners = "http://127.0.0.1:1/owners";

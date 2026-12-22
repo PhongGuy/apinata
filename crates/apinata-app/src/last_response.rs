@@ -2377,22 +2377,8 @@ fn head_of(response: &Response) -> Response {
 }
 
 #[cfg(test)]
-mod sweep_tests {
+mod kept_contract_tests {
     use super::*;
-
-    #[test]
-    fn a_grpc_hook_entry_keeps_its_phase() {
-        for phase in [ScriptPhase::BeforeCallStart, ScriptPhase::AfterCallEnd] {
-            let kept = KeptTest::of(&TestOutcome::new(phase, "hook", Verdict::Pass));
-            let json = serde_json::to_string(&kept).expect("json");
-            assert!(
-                json.contains(&format!("\"phase\":\"{}\"", phase.as_str())),
-                "{json}"
-            );
-            let back: KeptTest = serde_json::from_str(&json).expect("parse");
-            assert_eq!(back.rebuild().phase, phase);
-        }
-    }
 
     #[test]
     fn an_unknown_contract_word_drops_the_whole_report() {
@@ -2418,6 +2404,25 @@ mod sweep_tests {
         assert!(rebuilt(kept("\"guess\"", "body", "pass")).is_none());
         assert!(rebuilt(kept("\"key\"", "cookies", "pass")).is_none());
         assert!(rebuilt(kept("\"key\"", "body", "maybe")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+
+    #[test]
+    fn a_grpc_hook_entry_keeps_its_phase() {
+        for phase in [ScriptPhase::BeforeCallStart, ScriptPhase::AfterCallEnd] {
+            let kept = KeptTest::of(&TestOutcome::new(phase, "hook", Verdict::Pass));
+            let json = serde_json::to_string(&kept).expect("json");
+            assert!(
+                json.contains(&format!("\"phase\":\"{}\"", phase.as_str())),
+                "{json}"
+            );
+            let back: KeptTest = serde_json::from_str(&json).expect("parse");
+            assert_eq!(back.rebuild().phase, phase);
+        }
     }
 
     // A send renamed away (a version 1 migration) between the listing and the read.
