@@ -38,3 +38,29 @@ fn an_escaped_tilde_followed_by_one_stays_a_tilde() {
     assert_eq!(redact_pointer("/~01", record), "/~01");
     assert_eq!(seen.borrow()[0], "~1");
 }
+
+#[test]
+fn a_report_can_be_rebuilt_from_its_parts() {
+    use apinata_core::contract::{
+        ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, MatchedBy, SchemaFailure,
+    };
+    let failure = SchemaFailure::new("/a", "/paths/~1a", "expected integer, found string");
+    assert_eq!(failure.instance_path, "/a");
+    assert_eq!(failure.schema_path, "/paths/~1a");
+    assert_eq!(failure.reason, "expected integer, found string");
+    let check = ContractCheck::new(
+        ContractCheckKind::Body,
+        ContractVerdict::Fail,
+        vec![failure.clone()],
+    );
+    assert_eq!(check.kind, ContractCheckKind::Body);
+    assert_eq!(check.failures, [failure]);
+    let report = ContractReport::new(
+        Some("GET /a".into()),
+        Some(MatchedBy::Key),
+        vec![check.clone()],
+    );
+    assert_eq!(report.operation.as_deref(), Some("GET /a"));
+    assert_eq!(report.matched_by, Some(MatchedBy::Key));
+    assert_eq!(report.checks, [check]);
+}

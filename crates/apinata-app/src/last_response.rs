@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use apinata_core::contract::{
+    ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, MatchedBy, SchemaFailure,
+    redact_pointer,
+};
 use apinata_core::{
     Assertion, AssertionOutcome, DigestKey, ItemPath, Outcome, RequestResult, Response, RunError,
     ScriptPhase, TestOutcome, Verdict,
@@ -305,6 +309,9 @@ struct Entry {
     // `text` was scrubbed of secrets as drawn; an older file's text is checked once on read.
     #[serde(default)]
     drawn_checked: bool,
+    // The contract checks, when the response was checked; an older file has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contract: Option<KeptContract>,
 }
 
 // Just enough of an entry file to read its snapshot without rebuilding the body.
@@ -356,6 +363,31 @@ struct KeptTest {
     actual: Option<String>,
     detail: Option<String>,
     reason: Option<String>,
+}
+
+// Kinds, verdicts and match rules are kept as words, so an unknown one drops only the report.
+#[derive(Serialize, Deserialize)]
+struct KeptContract {
+    operation: Option<String>,
+    #[serde(default)]
+    matched_by: Option<String>,
+    checks: Vec<KeptContractCheck>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeptContractCheck {
+    kind: String,
+    verdict: String,
+    reason: Option<String>,
+    schema_path: Option<String>,
+    failures: Vec<KeptContractFailure>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeptContractFailure {
+    instance_path: String,
+    schema_path: String,
+    reason: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1515,6 +1547,7 @@ impl Entry {
             tls_unverified: tls_unverified(response),
             preview_clean: preview_clean(&text, secrets),
             drawn_checked: true,
+            contract: (result.contract.as_ref()).and_then(|c| KeptContract::of(c, forms)),
             text,
         }
     }
@@ -1635,6 +1668,7 @@ impl Entry {
             self.scrubbed.unwrap_or(false) || self.masked || !self.masked_headers.is_empty();
         result.body_dropped = self.body_dropped;
         result.saved_unmarked = self.body_edited.is_none() || self.scrubbed.is_none();
+        result.contract = self.contract.and_then(KeptContract::rebuild);
         Stored {
             result,
             saved_at: UNIX_EPOCH + Duration::from_millis(self.saved_at_ms),
@@ -1758,6 +1792,103 @@ impl KeptTest {
         let mut test = TestOutcome::new(phase, self.name, verdict);
         test.script_error = self.script_error;
         test
+    }
+}
+
+impl KeptContract {
+    /// The report with each instance path scrubbed key by key, so a secret body key holding `/`
+    /// is found behind its `~1`; `None` when it holds a word this build cannot write.
+    fn of(report: &ContractReport, forms: &Forms) -> Option<KeptContract> {
+        let matched_by = match report.matched_by {
+            None => None,
+            Some(MatchedBy::Recorded) => Some("recorded"),
+            Some(MatchedBy::Key) => Some("key"),
+            Some(MatchedBy::PathTemplate) => Some("path_template"),
+            Some(_) => return None,
+        };
+        let checks = (report.checks.iter())
+            .map(|c| KeptContractCheck::of(c, forms))
+            .collect::<Option<_>>()?;
+        Some(KeptContract {
+            operation: report.operation.clone(),
+            matched_by: matched_by.map(str::to_owned),
+            checks,
+        })
+    }
+
+    /// The report again; `None` when any word in it is unknown.
+    fn rebuild(self) -> Option<ContractReport> {
+        let matched_by = match self.matched_by.as_deref() {
+            None => None,
+            Some("recorded") => Some(MatchedBy::Recorded),
+            Some("key") => Some(MatchedBy::Key),
+            Some("path_template") => Some(MatchedBy::PathTemplate),
+            Some(_) => return None,
+        };
+        let checks = (self.checks.into_iter())
+            .map(KeptContractCheck::rebuild)
+            .collect::<Option<_>>()?;
+        Some(ContractReport::new(self.operation, matched_by, checks))
+    }
+}
+
+impl KeptContractCheck {
+    fn of(check: &ContractCheck, forms: &Forms) -> Option<KeptContractCheck> {
+        let kind = match check.kind {
+            ContractCheckKind::Operation => "operation",
+            ContractCheckKind::Status => "status",
+            ContractCheckKind::ContentType => "content_type",
+            ContractCheckKind::Headers => "headers",
+            ContractCheckKind::Body => "body",
+            _ => return None,
+        };
+        let (verdict, reason, schema_path) = match &check.verdict {
+            ContractVerdict::Pass => ("pass", None, None),
+            ContractVerdict::Fail => ("fail", None, None),
+            ContractVerdict::Skipped {
+                reason,
+                schema_path,
+            } => ("skipped", Some(reason.clone()), schema_path.clone()),
+            _ => return None,
+        };
+        let failures = (check.failures.iter())
+            .map(|f| KeptContractFailure {
+                instance_path: redact_pointer(&f.instance_path, |s| forms.scrub(s)),
+                schema_path: f.schema_path.clone(),
+                reason: f.reason.clone(),
+            })
+            .collect();
+        Some(KeptContractCheck {
+            kind: kind.to_owned(),
+            verdict: verdict.to_owned(),
+            reason,
+            schema_path,
+            failures,
+        })
+    }
+
+    fn rebuild(self) -> Option<ContractCheck> {
+        let kind = match self.kind.as_str() {
+            "operation" => ContractCheckKind::Operation,
+            "status" => ContractCheckKind::Status,
+            "content_type" => ContractCheckKind::ContentType,
+            "headers" => ContractCheckKind::Headers,
+            "body" => ContractCheckKind::Body,
+            _ => return None,
+        };
+        let verdict = match self.verdict.as_str() {
+            "pass" => ContractVerdict::Pass,
+            "fail" => ContractVerdict::Fail,
+            "skipped" => ContractVerdict::Skipped {
+                reason: self.reason.unwrap_or_default(),
+                schema_path: self.schema_path,
+            },
+            _ => return None,
+        };
+        let failures = (self.failures.into_iter())
+            .map(|f| SchemaFailure::new(f.instance_path, f.schema_path, f.reason))
+            .collect();
+        Some(ContractCheck::new(kind, verdict, failures))
     }
 }
 
@@ -2261,6 +2392,32 @@ mod sweep_tests {
             let back: KeptTest = serde_json::from_str(&json).expect("parse");
             assert_eq!(back.rebuild().phase, phase);
         }
+    }
+
+    #[test]
+    fn an_unknown_contract_word_drops_the_whole_report() {
+        let kept = |matched_by: &str, kind: &str, verdict: &str| {
+            format!(
+                r#"{{"operation":"GET /a","matched_by":{matched_by},"checks":[
+                {{"kind":"status","verdict":"pass","reason":null,"schema_path":null,"failures":[]}},
+                {{"kind":"{kind}","verdict":"{verdict}","reason":null,"schema_path":null,"failures":[]}}]}}"#
+            )
+        };
+        let rebuilt = |json: String| {
+            let kept: KeptContract = serde_json::from_str(&json).expect("parse");
+            kept.rebuild()
+        };
+        let good = rebuilt(kept("\"key\"", "body", "skipped")).expect("known words");
+        assert_eq!(good.checks.len(), 2);
+        let skipped = ContractVerdict::Skipped {
+            reason: String::new(),
+            schema_path: None,
+        };
+        assert_eq!(good.checks[1].verdict, skipped);
+        assert!(rebuilt(kept("null", "body", "pass")).is_some());
+        assert!(rebuilt(kept("\"guess\"", "body", "pass")).is_none());
+        assert!(rebuilt(kept("\"key\"", "cookies", "pass")).is_none());
+        assert!(rebuilt(kept("\"key\"", "body", "maybe")).is_none());
     }
 
     // A send renamed away (a version 1 migration) between the listing and the read.
