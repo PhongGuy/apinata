@@ -29,6 +29,9 @@ pub struct ContractSection {
     // once Enter, leaving the box or "Fetch again" commits it, so a link still being typed
     // is never sent, and showing a setting from a snapshot is never an edit of its own.
     last: ContractSetting,
+    // The box's text as last put there or committed. Only text that differs from it was
+    // changed by the person, whatever the box made of a source that came with the file.
+    shown: String,
     status: Option<SharedString>,
     _sub: Subscription,
 }
@@ -51,6 +54,7 @@ impl ContractSection {
             enabled: false,
             source,
             last: ContractSetting::default(),
+            shown: String::new(),
             status: None,
             _sub: sub,
         }
@@ -67,6 +71,9 @@ impl ContractSection {
             let text = setting.source.as_deref().unwrap_or_default();
             ui::sync_input_text(&self.source, text, window, cx);
         }
+        if news {
+            self.abandon(cx);
+        }
         cx.notify();
     }
 
@@ -76,6 +83,22 @@ impl ContractSection {
             let text = self.last.source.clone().unwrap_or_default();
             ui::sync_input_text(&self.source, &text, window, cx);
         }
+        self.abandon(cx);
+    }
+
+    /// Gives up text typed but not committed without touching the box, so that losing focus
+    /// commits nothing: for a box whose tab is closing.
+    pub fn abandon(&mut self, cx: &App) {
+        self.shown = self.source.read(cx).value().to_string();
+    }
+
+    /// Commits the source box as Enter would and returns the edit it owes, for a save to send
+    /// ahead of itself; `None` when the person changed nothing.
+    pub fn take_pending(&mut self, cx: &mut Context<Self>) -> Option<Edit> {
+        let setting = self.pending(cx)?;
+        self.last = setting.clone();
+        cx.notify();
+        Some(Edit::Contract(setting))
     }
 
     /// What the section shows now, committed or not; an empty source box is `None`.
@@ -101,10 +124,26 @@ impl ContractSection {
         self.status.as_deref()
     }
 
-    // Commits what the section shows, the source box included.
+    // Commits the source box, when the person changed it.
     fn commit(&mut self, cx: &mut Context<Self>) {
+        if let Some(setting) = self.pending(cx) {
+            self.emit(setting, cx);
+        }
+    }
+
+    // The setting the box owes: its text is not as it was put there, and trimmed it names
+    // another source than the committed one trimmed alike. So a link that came with the file
+    // is never sent back as if typed, however the box or the trimming spells it.
+    fn pending(&mut self, cx: &App) -> Option<ContractSetting> {
+        let text = self.source.read(cx).value();
+        if *text == *self.shown {
+            return None;
+        }
+        self.shown = text.to_string();
         let setting = self.setting(cx);
-        self.emit(setting, cx);
+        let committed = self.last.source.as_deref().map(str::trim);
+        let committed = committed.filter(|s| !s.is_empty());
+        (setting.source.as_deref() != committed).then_some(setting)
     }
 
     fn emit(&mut self, setting: ContractSetting, cx: &mut Context<Self>) {

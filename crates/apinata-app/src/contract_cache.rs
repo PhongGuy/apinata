@@ -90,7 +90,8 @@ pub struct ContractCache {
     state: State,
     /// The last source the person typed into the settings in this session.
     typed: Option<String>,
-    /// Every source a file brought into the setting in this session; none is ever `typed`.
+    /// Every source a file brought into the setting in this session, each as `bare` gives
+    /// it; none is ever `typed`.
     arrived: HashSet<String>,
     last_ticket: u64,
 }
@@ -213,7 +214,7 @@ impl ContractCache {
             return;
         }
         self.typed = (setting.source.clone())
-            .filter(|source| !source.is_empty() && !self.arrived.contains(source));
+            .filter(|source| !source.is_empty() && !self.arrived.contains(&bare(source)));
     }
 
     /// Notes the source the setting holds after something other than the person's edit of it
@@ -221,6 +222,13 @@ impl ContractCache {
     /// is forgotten, so a link is fetched unasked only while it stands as the person typed it.
     pub fn arrived(&mut self, source: Option<String>) {
         self.typed = None;
-        self.arrived.extend(source);
+        self.arrived.extend(source.as_deref().map(bare));
     }
+}
+
+// A source as it is compared with those a file brought: without white space and control
+// characters, which a text box drops or trims and the person did not type.
+fn bare(source: &str) -> String {
+    let typed = |c: &char| !c.is_whitespace() && !c.is_control();
+    source.chars().filter(typed).collect()
 }

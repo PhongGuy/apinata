@@ -606,6 +606,13 @@ impl ConfigEditor {
         self.contract.as_ref()
     }
 
+    /// Gives up a description source typed but not committed, as this editor's tab closes.
+    pub fn abandon_contract_typing(&self, cx: &mut Context<Self>) {
+        if let Some(contract) = &self.contract {
+            contract.update(cx, |c, cx| c.abandon(cx));
+        }
+    }
+
     // Loads the description again as the person asked, then says under the button what that
     // found. The send that follows is checked, or noted, by the same result.
     fn refetch_contract(&mut self, section: Entity<ContractSection>, cx: &mut Context<Self>) {
@@ -788,6 +795,11 @@ impl ConfigEditor {
     /// Writes the settings to their file.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.commit_pending_secret(cx);
+        // What the Contract box shows is what is written: this save commits it as Enter would.
+        let contract = self.contract.clone();
+        if let Some(edit) = contract.and_then(|c| c.update(cx, |c, cx| c.take_pending(cx))) {
+            self.send(edit, Some(ConfigSection::Contract), cx);
+        }
         let target = self.target.target();
         let root = self.root.clone();
         // The typed scripts are approved only once the write is confirmed.

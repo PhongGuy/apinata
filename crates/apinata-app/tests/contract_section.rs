@@ -622,3 +622,221 @@ fn discarding_drops_a_source_typed_but_not_committed(cx: &mut TestAppContext) {
     assert!(resend(cx, &s).contract.is_some());
     assert_eq!(note(cx, &s), None);
 }
+
+// The file's link with a space after it, which no one typed. Never looked up: every fetch of
+// it goes to the loopback stand-in.
+const SPACED: &str = "http://specs.example.invalid/openapi.json ";
+
+/// The real app over a collection whose file holds `SPACED`, with the settings open on the
+/// Contract section. A fetch of the link is answered with the description.
+fn spaced_app(cx: &mut TestAppContext) -> (consent::App, AnyWindowHandle, Entity<ContractSection>) {
+    let description = ResponseTemplate::new(200).set_body_string(SPEC);
+    let a = consent::app_over(cx, GOOD, description, &on_with(SPACED));
+    assert_eq!(
+        held(cx, &a.s.ws, &a.s.root).0.source.as_deref(),
+        Some(SPACED)
+    );
+    let (win, section) = contract_editor(cx, &a.s.ws, &a.s.root);
+    (a, win, section)
+}
+
+/// The Contract setting the collection holds, and whether the collection has unsaved edits.
+fn held(
+    cx: &mut TestAppContext,
+    ws: &Entity<apinata_app::workspace::Workspace>,
+    root: &std::path::Path,
+) -> (ContractSetting, bool) {
+    cx.run_until_parked();
+    let snapshot = ws
+        .read_with(cx, |w, cx| w.snapshot(root, cx))
+        .expect("open");
+    let settings = &snapshot.content.collection;
+    (
+        settings.contract.clone().expect("a setting"),
+        settings.dirty,
+    )
+}
+
+/// Waits for the question or a fetch of the description, whichever comes first.
+fn asked_or_fetched(cx: &mut TestAppContext, a: &consent::App) {
+    wait_real(cx, |cx| {
+        consent::asked(cx, a) || !consent::fetched(cx, a).is_empty()
+    });
+}
+
+/// Clicks into the source field and leaves it again, typing nothing.
+fn click_in_and_leave(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    // Focus events carry empty paths while the window is inactive, so no blur would fire.
+    cx.update_window(win, |_, w, _| w.activate_window())
+        .unwrap();
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.within("config-contract").click("contract-source", cx)
+    })
+    .unwrap();
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| w.blur(cx)).unwrap();
+    frame(cx, win);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn leaving_the_unedited_field_is_not_typing_the_files_link(cx: &mut TestAppContext) {
+    let (a, win, _section) = spaced_app(cx);
+    click_in_and_leave(cx, win);
+    consent::start_send(cx, &a);
+    asked_or_fetched(cx, &a);
+    assert_eq!(
+        (consent::fetched(cx, &a), consent::kept(&a)),
+        (Vec::new(), None),
+        "nothing is fetched before the answer, and no answer is kept"
+    );
+    assert!(
+        consent::asked(cx, &a),
+        "a link from the file is asked about"
+    );
+    consent::answer(cx, &a, "contract-fetch-skip");
+    finished(cx, &a.model);
+    assert_eq!(
+        (consent::fetched(cx, &a), consent::kept(&a)),
+        (Vec::new(), None)
+    );
+    // Leaving the field was no edit: the collection holds its file's text, unchanged.
+    let spaced = ContractSetting::new(true, Some(SPACED.into()));
+    assert_eq!(held(cx, &a.s.ws, &a.s.root), (spaced, false));
+}
+
+#[gpui_kit::test]
+fn fetch_again_on_the_files_unedited_link_asks_and_marks_nothing(cx: &mut TestAppContext) {
+    let (a, win, section) = spaced_app(cx);
+    // Pressed twice: a link marked as typed by the first press would be fetched by the second.
+    for _ in 0..2 {
+        press_fetch_again(cx, win);
+        asked_or_fetched(cx, &a);
+        assert_eq!(
+            (consent::fetched(cx, &a), consent::kept(&a)),
+            (Vec::new(), None),
+            "nothing is fetched before the answer, and no answer is kept"
+        );
+        assert!(
+            consent::asked(cx, &a),
+            "a link from the file is asked about"
+        );
+        consent::answer(cx, &a, "contract-fetch-skip");
+        wait_real(cx, |cx| status(cx, &section).is_some());
+        assert_eq!(status(cx, &section).as_deref(), Some(consent::REFUSED));
+    }
+    assert_eq!(
+        (consent::fetched(cx, &a), consent::kept(&a)),
+        (Vec::new(), None)
+    );
+    let spaced = ContractSetting::new(true, Some(SPACED.into()));
+    assert_eq!(held(cx, &a.s.ws, &a.s.root), (spaced, false));
+}
+
+#[gpui_kit::test]
+fn a_field_no_one_edited_emits_nothing_whatever_the_file_held(cx: &mut TestAppContext) {
+    let sources = [
+        "specs/api.json ",
+        " specs/api.json",
+        "\tspecs/api.json\t",
+        "   ",
+        "specs/api.json\n",
+        "specs/api.json\r\n",
+        "specs/\napi.json",
+        "\u{a0}specs/api.json\u{a0}",
+        "\u{feff}specs/api.json",
+    ];
+    // Each source that was sent back as an edit, with what was sent.
+    let mut echoed = Vec::new();
+    for source in sources {
+        let (win, host) = section(cx, ContractSetting::new(true, Some(source.into())));
+        cx.update_window(win, |_, w, _| w.activate_window())
+            .unwrap();
+        frame(cx, win);
+        cx.update_window(win, |_, w, cx| w.click("contract-source", cx))
+            .unwrap();
+        frame(cx, win);
+        press_enter(cx, win);
+        let elsewhere = host.read_with(cx, |h, _| h.elsewhere.clone());
+        cx.update_window(win, |_, w, cx| elsewhere.focus(w, cx))
+            .unwrap();
+        frame(cx, win);
+        cx.update_window(win, |_, w, cx| w.click("contract-refetch", cx))
+            .unwrap();
+        cx.run_until_parked();
+        for sent in emitted(cx, &host) {
+            echoed.push((source, sent.source));
+        }
+    }
+    assert_eq!(echoed, [], "no edit without the person editing");
+}
+
+#[gpui_kit::test]
+fn saving_with_the_caret_still_in_the_field_writes_the_link_shown(cx: &mut TestAppContext) {
+    let s = sent(cx, GOOD, ON, SPEC, PETS);
+    support::init(cx);
+    cx.update(apinata_app::keymap::init);
+    let (win, _section) = contract_editor(cx, &s.ws, &s.root);
+    replace_input(
+        cx,
+        win,
+        Some("config-contract"),
+        "contract-source",
+        TYPED_LINK,
+    );
+    cx.run_until_parked();
+    // Save by its key, with no Enter and the field still focused.
+    cx.update_window(win, |_, w, cx| w.press(&key("s"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let typed = ContractSetting::new(true, Some(TYPED_LINK.into()));
+    let written = apinata_core::Collection::open(&s.root).expect("opens");
+    assert_eq!(
+        written.file().contract(),
+        typed,
+        "the file holds what is shown"
+    );
+    assert_eq!(held(cx, &s.ws, &s.root), (typed, false));
+}
+
+#[gpui_kit::test]
+fn closing_the_settings_tab_commits_nothing_typed_but_not_committed(cx: &mut TestAppContext) {
+    let description = ResponseTemplate::new(200).set_body_string(SPEC);
+    let a = consent::app_over(cx, GOOD, description, ON);
+    let kind = apinata_app::tabs::TabKind::Collection;
+    let tab = (a.s.ws).update(cx, |w, cx| w.open_settings(&a.s.root, kind, cx));
+    let tab = tab.expect("a settings tab");
+    frame(cx, a.s.win);
+    let area = a.s.shell.read_with(cx, |sh, _| sh.tab_area().clone());
+    let ed = area
+        .read_with(cx, |area, _| area.config_editor(tab).cloned())
+        .expect("the editor");
+    ed.update(cx, |e, cx| e.set_section(ConfigSection::Contract, cx));
+    cx.update_window(a.s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    frame(cx, a.s.win);
+    replace_input(
+        cx,
+        a.s.win,
+        Some("config-contract"),
+        "contract-source",
+        WHOLE,
+    );
+    cx.run_until_parked();
+    cx.update_window(a.s.win, |_, w, cx| {
+        area.update(cx, |area, cx| area.close(vec![tab], w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, a.s.win);
+    frame(cx, a.s.win);
+    assert!(a.s.ws.read_with(cx, |w, _| w.tabs().get(tab).is_none()));
+    // The typed text went with the tab: the collection holds its file's setting, unedited.
+    let filed = ContractSetting::new(true, Some("openapi.json".into()));
+    assert_eq!(held(cx, &a.s.ws, &a.s.root), (filed, false));
+    consent::start_send(cx, &a);
+    finished(cx, &a.model);
+    assert!(!consent::asked(cx, &a));
+    assert_eq!(reached(cx, &a), (Vec::new(), None, None));
+}

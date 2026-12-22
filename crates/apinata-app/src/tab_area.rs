@@ -890,6 +890,13 @@ impl TabArea {
         if ids.is_empty() {
             return;
         }
+        // A description source typed but not committed goes with its tab: the box losing
+        // focus as the tab closes must not commit it past the unsaved-changes check.
+        for id in ids {
+            if let Some((_, TabView::Config(editor))) = self.editors.get(id) {
+                editor.update(cx, |e, cx| e.abandon_contract_typing(cx));
+            }
+        }
         // The history key is read before `Tabs::close` drops it; it names the draft's file.
         let tabs = self.workspace.read(cx).tabs();
         let drafts: Vec<(PathBuf, ItemPath, Option<ItemPath>)> = ids

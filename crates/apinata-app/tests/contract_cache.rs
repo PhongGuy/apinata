@@ -279,6 +279,35 @@ fn a_link_is_a_load_marked_typed_only_when_the_person_typed_it() {
 }
 
 #[test]
+fn a_link_equal_to_an_arrived_one_but_for_outer_spaces_is_never_marked_typed() {
+    let link = "https://specs.example.invalid/openapi.json";
+    // The file's text and the edit that differs from it only by spaces no one typed.
+    for (filed, sent) in [
+        (format!("{link} "), link.to_owned()),
+        (format!(" {link}"), link.to_owned()),
+        (link.to_owned(), format!("{link} ")),
+        // A line break inside the file's text, written as YAML's escape.
+        (link.replace("openapi", "\\nopenapi"), link.to_owned()),
+    ] {
+        let dir = tree("http://127.0.0.1:1", &on_with(&filed), SPEC, PETS);
+        let c = opened(&dir);
+        let mut cache = ContractCache::default();
+        cache.arrived(c.file().contract().source);
+        cache.edited(&c, &ContractSetting::new(true, Some(sent.clone())));
+        // The collection now holds the edit's text: its load is still not a typed one.
+        let root = std::fs::read_to_string(dir.path().join("opencollection.yml")).unwrap();
+        let edited = root.replace(&format!("\"{filed}\""), &format!("\"{sent}\""));
+        std::fs::write(dir.path().join("opencollection.yml"), edited).unwrap();
+        let after = opened(&dir);
+        assert_eq!(after.file().contract().source, Some(sent.clone()));
+        assert!(
+            !load(ask(&mut cache, &after)).typed,
+            "{filed:?} sent as {sent:?}"
+        );
+    }
+}
+
+#[test]
 fn a_switch_on_with_no_source_fails_plainly() {
     let bare = "extensions:\n  apinata:\n    contract:\n      enabled: true\n";
     let dir = tree("http://127.0.0.1:1", bare, SPEC, PETS);
