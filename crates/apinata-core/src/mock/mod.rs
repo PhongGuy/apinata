@@ -192,6 +192,11 @@ impl MockHandle {
         self.shared.faults().select(name)
     }
 
+    /// How many connections the server keeps open at once; past it they are refused.
+    pub fn max_connections(&self) -> usize {
+        self.shared.max_connections
+    }
+
     /// How many connections were closed unanswered because the limit was reached.
     pub fn refused_connections(&self) -> u64 {
         self.shared

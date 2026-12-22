@@ -20,7 +20,7 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Replace;
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::popover::Popover;
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
@@ -262,6 +262,8 @@ pub struct Shell {
     recent_remove_focus: Vec<FocusHandle>,
     title: Slot<Shell, TitleInputs>,
     status: Slot<Shell, StatusInputs>,
+    // Set while the open mock list's refused-count tick runs, so draws never stack ticks.
+    refused_tick: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -638,6 +640,7 @@ impl Shell {
                 .collect(),
             title: Slot::new(cx.weak_entity(), ShellPart::Title, false, cx),
             status: Slot::new(cx.weak_entity(), ShellPart::Status, false, cx),
+            refused_tick: Rc::default(),
             _subscriptions: subscriptions,
         };
         // The dock comes back open on the tab it showed when the session was saved.
@@ -3188,6 +3191,7 @@ impl Shell {
     // answers, then the calls it received. Read on every draw, so it stays current.
     fn mock_served_popover(&self, root: &Path, status: String, cx: &App) -> impl IntoElement {
         let (workspace, root) = (self.workspace.clone(), root.to_path_buf());
+        let refused_tick = Rc::clone(&self.refused_tick);
         let trigger = Button::new("mock-status")
             .solid_ring(cx)
             .ghost()
@@ -3207,6 +3211,7 @@ impl Shell {
             .anchor(gpui_kit::Anchor::BottomRight)
             .trigger(trigger)
             .content(move |_, _, cx| {
+                Self::watch_refused(&refused_tick, &workspace, &root, cx);
                 let routes = workspace.read(cx).mock_served(&root).unwrap_or_default();
                 let lines = crate::mock_server::served_lines(&routes);
                 // The heading names the collection; with nothing saved, a how-to stands where
@@ -3247,6 +3252,48 @@ impl Shell {
                     ))
                     .child(Self::mock_received(&workspace, &root, cx))
             })
+    }
+
+    // While the list is drawn open over a running server, one light tick at a time rereads
+    // the refused count, which moves without a hit, and redraws once it moved. A close, a stop
+    // or the redraw ends the tick; the next open draw arms it again, for whichever collection
+    // is current then.
+    fn watch_refused(
+        armed: &Rc<Cell<bool>>,
+        workspace: &Entity<Workspace>,
+        root: &Path,
+        cx: &mut Context<PopoverState>,
+    ) {
+        let Some(drawn) = workspace.read(cx).mock_refused(root) else {
+            return;
+        };
+        if armed.replace(true) {
+            return;
+        }
+        let (armed, workspace, root) = (Rc::clone(armed), workspace.clone(), root.to_path_buf());
+        cx.spawn(async move |state, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::mock_server::REFUSED_TICK)
+                    .await;
+                let again = state.update(cx, |state, cx| {
+                    let now = workspace.read(cx).mock_refused(&root);
+                    if !state.is_open() || now.is_none() {
+                        return false;
+                    }
+                    if now != Some(drawn) {
+                        workspace.update(cx, |_, cx| cx.notify());
+                        return false;
+                    }
+                    true
+                });
+                if !matches!(again, Ok(true)) {
+                    break;
+                }
+            }
+            armed.set(false);
+        })
+        .detach();
     }
 
     // The fault scenarios the running mock offers, as pressed-or-not buttons with "None" first;
@@ -3316,7 +3363,20 @@ impl Shell {
 
     // The calls the running mock answered, newest first and read from core on every draw, so
     // a hit (which notifies the workspace) shows at once. A matched row opens its example.
+    // Connections refused at the limit are no hits, so a warning above the rows counts them.
     fn mock_received(workspace: &Entity<Workspace>, root: &Path, cx: &App) -> impl IntoElement {
+        let refused = workspace
+            .read(cx)
+            .mock_refused(root)
+            .and_then(crate::mock_server::refused_line)
+            .map(|line| {
+                div()
+                    .id("mock-refused")
+                    .test_support()
+                    .aria_label(line.clone())
+                    .text_color(cx.theme().warning)
+                    .child(line)
+            });
         let hits = workspace.read(cx).mock_hits(root).unwrap_or_default();
         let more = crate::mock_server::received_more(hits.len());
         let empty = hits.is_empty();
@@ -3347,6 +3407,7 @@ impl Shell {
                     .child(div().child("Received"))
                     .child(clear),
             )
+            .children(refused)
             .children(rows.enumerate().map(|(ix, hit)| {
                 let line = crate::mock_server::received_line(&hit);
                 let (workspace, root) = (workspace.clone(), root.to_path_buf());

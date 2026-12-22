@@ -4967,6 +4967,11 @@ impl Workspace {
         self.mocks.hits(&absolute(root))
     }
 
+    /// How many connections the running mock server of `root` refused at its limit.
+    pub fn mock_refused(&self, root: &Path) -> Option<mock_server::Refused> {
+        self.mocks.refused(&absolute(root))
+    }
+
     /// Empties the record of calls in core, so every reader of it sees the list cleared.
     pub fn clear_mock_hits(&mut self, root: &Path, cx: &mut Context<Self>) {
         self.mocks.clear_hits(&absolute(root));
@@ -5018,6 +5023,12 @@ impl Workspace {
         self.mocks.rebuilds()
     }
 
+    /// Test-only: later mock starts keep at most `n` connections open.
+    #[doc(hidden)]
+    pub fn set_mock_max_connections(&mut self, n: usize) {
+        self.mocks.set_max_connections(n);
+    }
+
     /// Test-only: later mock starts bind `port` instead of the remembered one.
     #[doc(hidden)]
     pub fn set_mock_port(&mut self, port: u16) {
@@ -5062,6 +5073,7 @@ impl Workspace {
         };
         let stopped = self.mocks.stopped(&root);
         let scenario = self.mocks.scenario(&root);
+        let max_connections = self.mocks.max_connections();
         let seen = self.snapshot(&root, cx);
         let key = root.clone();
         // Each answered call redraws whoever shows the hits; the channel closes, ending the
@@ -5086,7 +5098,15 @@ impl Workspace {
                     Ok(source) => {
                         let refused = mock_server::refused_scenarios(&source.collection);
                         cx.update(|cx| {
-                            mock_server::start(source, port, fallback, scenario, hit, cx)
+                            mock_server::start(
+                                source,
+                                port,
+                                fallback,
+                                scenario,
+                                max_connections,
+                                hit,
+                                cx,
+                            )
                         })
                         .await
                         .map(|handle| (handle, refused))

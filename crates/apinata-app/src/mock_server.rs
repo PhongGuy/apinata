@@ -125,6 +125,30 @@ fn scenario_part(hit: &mock::MockHit) -> String {
         .map_or_else(String::new, |at| line[at..].to_owned())
 }
 
+/// How often the open received list rereads the refused count, which changes without a hit.
+pub const REFUSED_TICK: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How many connections a running server refused, and the limit it refused them at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused {
+    /// Connections closed unanswered so far.
+    pub count: u64,
+    /// How many connections the server keeps open at once.
+    pub limit: usize,
+}
+
+/// The received list's warning once a server refused connections, worded as the command
+/// line's stop line; `None` while nothing was refused.
+pub fn refused_line(refused: Refused) -> Option<String> {
+    let Refused { count, limit } = refused;
+    let noun = if count == 1 {
+        "connection"
+    } else {
+        "connections"
+    };
+    (count > 0).then(|| format!("{count} {noun} refused at the limit of {limit}"))
+}
+
 /// The fault scenarios a running mock offers: the usable ones in file order, and the declared
 /// ones it refused, each with why.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -191,6 +215,7 @@ pub struct MockServers {
     stopping: HashMap<PathBuf, (Task<()>, async_channel::Receiver<()>)>,
     next: u64,
     port: Option<u16>,
+    max_connections: Option<usize>,
     rebuilds: u64,
     // The fault scenario chosen per collection; it outlives a stop so the next start uses it.
     chosen: HashMap<PathBuf, String>,
@@ -236,6 +261,17 @@ impl MockServers {
     pub fn hits(&self, root: &Path) -> Option<Vec<mock::MockHit>> {
         match self.slots.get(root) {
             Some(Slot::On { handle, .. }) => Some(handle.hits()),
+            _ => None,
+        }
+    }
+
+    /// How many connections `root`'s running server refused at its limit.
+    pub fn refused(&self, root: &Path) -> Option<Refused> {
+        match self.slots.get(root) {
+            Some(Slot::On { handle, .. }) => Some(Refused {
+                count: handle.refused_connections(),
+                limit: handle.max_connections(),
+            }),
             _ => None,
         }
     }
@@ -316,6 +352,17 @@ impl MockServers {
     // Test-only, through `Workspace::set_mock_port`: the port later starts bind.
     pub(crate) fn set_port(&mut self, port: u16) {
         self.port = Some(port);
+    }
+
+    // Test-only, through `Workspace::set_mock_max_connections`: the limit later starts use.
+    pub(crate) fn set_max_connections(&mut self, n: usize) {
+        self.max_connections = Some(n);
+    }
+
+    /// The connection limit a test set for every start, else core's default.
+    pub fn max_connections(&self) -> usize {
+        self.max_connections
+            .unwrap_or(mock::DEFAULT_MAX_CONNECTIONS)
     }
 
     /// Records `snapshot` as what `root`'s routes are built from. Returns whether `root`'s
@@ -492,9 +539,10 @@ fn saved_part(r: &RequestView) -> (Vec<&str>, u64) {
     (names, r.reloaded)
 }
 
-/// Starts core's mock over `source` on 127.0.0.1:`port` under the fault `scenario`, on the
-/// tokio runtime. With `fallback`, a port that cannot be bound gives way to a free one. A
-/// scenario the files no longer offer is left out rather than failing the start;
+/// Starts core's mock over `source` on 127.0.0.1:`port` under the fault `scenario`, keeping
+/// at most `max_connections` open, on the tokio runtime. With `fallback`, a port that cannot
+/// be bound gives way to a free one. A scenario the files no longer offer is left out rather
+/// than failing the start;
 /// [`MockServers::apply_chosen`] reports it. Every answered call signals `hits`; a full
 /// channel already holds a signal, so a burst coalesces into one.
 pub fn start(
@@ -502,6 +550,7 @@ pub fn start(
     port: u16,
     fallback: bool,
     scenario: Option<String>,
+    max_connections: usize,
     hits: async_channel::Sender<()>,
     cx: &App,
 ) -> Task<Result<MockHandle, String>> {
@@ -514,6 +563,7 @@ pub fn start(
             .bind(IpAddr::V4(Ipv4Addr::LOCALHOST))
             .port(port)
             .scenario(scenario)
+            .max_connections(max_connections)
             .on_hit(move |_| {
                 let _ = hits.try_send(());
             })
