@@ -88,8 +88,10 @@ pub fn shown_link(link: &str) -> String {
 
 /// The question asked before the first fetch from a host.
 pub fn fetch_question(link: &str) -> Ask {
+    // The link gets its own line, so a long one wraps after the host and never between the
+    // scheme and the host.
     let detail = format!(
-        "This collection checks responses against {}. Fetch it only if you trust where this \
+        "This collection checks responses against:\n{}\nFetch it only if you trust where this \
          collection came from.",
         shown_link(link)
     );
