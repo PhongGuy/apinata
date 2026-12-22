@@ -26,6 +26,9 @@ use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
 
+/// The note after a retry that loaded the description.
+pub const CONTRACT_LOADED: &str = "Description loaded. Send again to check this response.";
+
 /// Where a tab's send stands.
 #[derive(Clone)]
 pub enum SendState {
@@ -88,6 +91,8 @@ pub struct SendModel {
     // The same for the note saying why the send was not checked against the description.
     pending_contract_note: Option<String>,
     contract_note: Option<SentNote>,
+    // A Retry of the description load; a press while it runs is ignored.
+    contract_retry: Option<Task<()>>,
     restored: Option<Restored>,
     // The latest (state, restored) while an older kept send is shown, and that send's seq.
     stash: Option<(SendState, Option<Restored>)>,
@@ -139,6 +144,7 @@ impl SendModel {
             json_note: None,
             pending_contract_note: None,
             contract_note: None,
+            contract_retry: None,
             restored: None,
             stash: None,
             viewing: None,
@@ -651,6 +657,48 @@ impl SendModel {
     /// and no description could be loaded; `None` otherwise.
     pub fn sent_contract_note(&self) -> Option<&str> {
         self.shown_note(self.contract_note.as_ref())
+    }
+
+    /// Loads the collection's description again as the person asked and puts what it found in
+    /// the shown result's note: the new "Not checked: ..." text, `CONTRACT_LOADED` when it
+    /// loaded, or no note when checks are off. Sends nothing. Does nothing without a shown note.
+    pub fn retry_contract(&mut self, cx: &mut Context<Self>) {
+        if self.contract_retry.is_some() || self.sent_contract_note().is_none() {
+            return;
+        }
+        let (Some(root), Some(note)) = (self.root.clone(), self.contract_note.as_ref()) else {
+            return;
+        };
+        let noted = std::sync::Weak::clone(&note.result);
+        let workspace = self.workspace.clone();
+        self.contract_retry = Some(cx.spawn(async move |this, cx| {
+            // A closed collection or checks switched off leave nothing to note.
+            let sent = workspace.update(cx, |w, cx| w.send(&root, Command::ContractRetry, cx));
+            let found = match sent {
+                Some(_) => resolve_contract(&workspace, &root, true, cx).await,
+                None => (None, None),
+            };
+            let _ = this.update(cx, |m, cx| {
+                m.contract_retry = None;
+                // Only the note of the result the retry was asked from takes the answer.
+                let ours = m
+                    .contract_note
+                    .as_ref()
+                    .is_some_and(|n| std::ptr::eq(n.result.as_ptr(), noted.as_ptr()));
+                if ours {
+                    let text = match found {
+                        (_, Some(reason)) => Some(reason),
+                        (Some(_), None) => Some(CONTRACT_LOADED.to_owned()),
+                        (None, None) => None,
+                    };
+                    match (text, &mut m.contract_note) {
+                        (Some(text), Some(note)) => note.text = text,
+                        _ => m.contract_note = None,
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     // A note's text while the result it describes is the one shown.
