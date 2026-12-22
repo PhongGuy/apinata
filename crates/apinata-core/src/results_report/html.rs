@@ -228,7 +228,8 @@ fn write_request(out: &mut String, r: &ResultRow) {
     }
     if let Some(contract) = &r.contract {
         out.push_str("<h3>Contract</h3>\n");
-        if let Some(operation) = &contract.operation {
+        let note = contract.match_note();
+        if let Some(operation) = note.as_ref().or(contract.operation.as_ref()) {
             let _ = writeln!(out, "<p class=\"muted\">{}</p>", escape(operation));
         }
         out.push_str("<table>\n<tr><th>Check</th><th>Verdict</th><th>Detail</th></tr>\n");

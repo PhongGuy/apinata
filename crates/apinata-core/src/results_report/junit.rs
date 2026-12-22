@@ -28,6 +28,8 @@ struct Suite<'a> {
     cookies: Vec<String>,
     /// The non-OK gRPC status line, kept as a note when the row's checks passed it.
     grpc_status: Option<String>,
+    /// The operation a contract check matched by path template, and that it did.
+    contract_match: Option<String>,
 }
 
 impl Suite<'_> {
@@ -37,6 +39,7 @@ impl Suite<'_> {
             || self.last_attempt_error.is_some()
             || !self.cookies.is_empty()
             || self.grpc_status.is_some()
+            || self.contract_match.is_some()
     }
 }
 
@@ -54,6 +57,7 @@ pub(crate) fn render(report: &Report, timestamp: &str, hostname: &str, bail: boo
         last_attempt_error: None,
         cookies: Vec::new(),
         grpc_status: None,
+        contract_match: None,
     });
     // A file the runner skipped is a suite of one skipped case, beside the load errors.
     let skipped_files = report.skipped_files.iter().map(|e| Suite {
@@ -71,6 +75,7 @@ pub(crate) fn render(report: &Report, timestamp: &str, hostname: &str, bail: boo
         last_attempt_error: None,
         cookies: Vec::new(),
         grpc_status: None,
+        contract_match: None,
     });
     let skip_message = if bail {
         "Request skipped due to bail"
@@ -124,6 +129,7 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
         last_attempt_error: r.last_attempt_error.as_deref(),
         cookies: r.cookies.iter().map(|c| c.line()).collect(),
         grpc_status: None,
+        contract_match: None,
     };
     if r.outcome == Outcome::Errored {
         suite.errors = 1;
@@ -166,6 +172,7 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
     }
     // Each contract check is its own case: a failed one lists every failure in one message,
     // a skipped one says why.
+    suite.contract_match = r.contract.as_ref().and_then(|c| c.match_note());
     for check in r.contract.iter().flat_map(|c| &c.checks) {
         let message = match check.verdict {
             "fail" => check.failure_lines().join("\n"),
@@ -304,6 +311,8 @@ fn write_suite(out: &mut String, suite: &Suite, timestamp: &str, hostname: &str)
     }
     note.extend(suite.cookies.iter().cloned());
     note.extend(suite.grpc_status.iter().cloned());
+    let matched = suite.contract_match.iter();
+    note.extend(matched.map(|m| format!("contract operation: {m}")));
     if !note.is_empty() {
         let _ = writeln!(
             out,

@@ -997,16 +997,61 @@ its request, so the run exits with code 1. Only HTTP requests that got a
 response are checked, each once, on the final response after any retries and
 on the body as it was received.
 
-Each request is first matched to one operation of the description. A request
-that was imported from the description is matched by its import record, even
-when its URL was edited since. Any other request is matched by its method and
-the path that follows a leading `{{variable}}` in its URL, as in
-`{{base}}/pets/:id`, with or without the base path of one of the description's
-servers. A request written with a full literal URL, such as
-`https://api.example.com/pets`, matches no operation. A request that matches
-none, or more than one, gets a single skipped `operation` check and nothing
-else is checked for it; so does a request in a folder that was imported from
-a different description.
+Each request is first matched to one operation of the description, by the
+first of three rules that finds one:
+
+1. A request that was imported from the description is matched by its import
+   record, even when its URL was edited since.
+2. A URL written as one leading `{{variable}}` and the operation's own path,
+   with its parameters as `:id` or `{id}`, is matched by that path:
+   `{{base}}/pets/:id` is `GET /pets/{id}`, with or without the base path of
+   one of the description's servers in front.
+3. Any other URL is matched by path template, on the URL that was sent. The
+   address is left out first: a written `https://api.example.com`, a host
+   written without a scheme, variables standing for them as in
+   `{{scheme}}://{{host}}`, or one leading `{{variable}}`. The remaining path
+   segments are then compared with each path of the description that has as
+   many segments, as is and with a server base path removed. A literal segment
+   of the description must be repeated exactly, in the same letter case, and a
+   `{parameter}` takes any one segment. So `{{base}}/pets/42` and
+   `https://api.example.com/pets/42` are both `GET /pets/{id}`. When several
+   paths fit, the one with the most literal segments wins: `/pets/mine` is
+   chosen over `/pets/{id}`.
+
+The written URL sets the shape and the sent URL supplies the values. A
+`{{variable}}` inside the path stands for one whole segment, and its value
+decides: with `/pets/mine` and `/pets/{id}` both described,
+`{{base}}/pets/{{which}}` is `/pets/mine` when the variable holds `mine` and
+`/pets/{id}` otherwise. A segment written as `:id` or `{id}` is matched only
+to a parameter, whatever its value.
+
+The host is never compared, since a description rarely lists the local or
+staging server a run is sent to. A request to another API whose path happens
+to fit is therefore checked too. To make that easy to spot, the report names
+the operation and says `matched by path template` whenever rule 3 chose it.
+
+A request gets a single skipped `operation` check, and nothing else is checked
+for it, when:
+
+- no path of the description fits, or its method is not described for the path;
+- two paths fit with as many literal segments, or two operations share the
+  written path (`more than one operation in the description matches this
+  request`);
+- the sent URL does not fit the written one: a script rewrote the path, a
+  variable or path parameter held a `/` or was empty, or the written path
+  holds a `.` or `..` segment;
+- the only path that would fit mixes text and a parameter in one segment, such
+  as `/files/{name}.json`, unless the URL is written the same way after one
+  leading variable (`{{base}}/files/:name.json`);
+- the request is in a folder that was imported from a different description.
+
+A variable in the path is read as one segment. A value holding a `/` is
+caught as not fitting after a written address, where the two paths must be
+equally long. After a leading `{{variable}}`, which may hold a path of its
+own, it is caught only when a literal segment ends up beside a different
+value; otherwise the request is matched on the last segments of what was
+sent, so keep one segment per variable, or check the operation the report
+names.
 
 A check that cannot be decided is reported as skipped, with the reason, and
 never as passed. Besides a request with no single operation, that covers a
@@ -1053,19 +1098,24 @@ pets (200 OK) - 1 ms
    ✓ contract status
    ✓ contract content type
    ✕ contract body: /items/2/id: expected integer, found string (/paths/~1pets/get/responses/200/content/application~1json/schema/properties/items/items/properties/id/type)
-literal (200 OK) - 0 ms
+one (200 OK) - 1 ms
+   contract operation: GET /pets/{} (matched by path template)
+   ✓ contract status
+unknown (200 OK) - 0 ms
    - contract operation (skipped: no operation in the description matches this request)
 
-Requests: 2 (1 passed (1 unverified), 1 failed, 0 errored, 0 not sent)
+Requests: 3 (2 passed (1 unverified), 1 failed, 0 errored, 0 not sent)
 Assertions: 0 passed, 0 failed, 0 skipped
 Tests: 0 passed, 0 failed, 0 skipped
-Contract: 2 passed, 1 failed, 1 skipped
+Contract: 3 passed, 1 failed, 1 skipped
 ```
 
 A failure names where in the body it is, what is wrong, and in parentheses the
 place in the description that says so. In the JSON report each result carries
 `contract`, which is `null` when the request was not checked and otherwise
-holds `operation` (such as `GET /pets`, `null` when none matched) and `checks`.
+holds `operation` (such as `GET /pets`, or `GET /pets/{}` for a path with a
+parameter; `null` when none matched), `matched_by` (`recorded`, `key` or
+`path_template` for rules 1 to 3 above, `null` when none matched) and `checks`.
 Each check has a `kind` (`operation`, `status`, `content_type`, `headers` or
 `body`), a `verdict` (`pass`, `fail` or `skipped`), a `reason` that is set
 only on a skipped check, a `schema_path` that a skipped check may set and
@@ -1073,7 +1123,9 @@ every other check leaves `null`, and `failures`, each with
 `instance_path`, `schema_path` and `reason`. The `summary` counts the checks of
 the whole run as `contract_passed`, `contract_failed` and `contract_skipped`.
 The JUnit report has one test case per check, and the HTML report a Contract
-table per checked request.
+table per checked request. A match by path template is named in the text
+report on a `contract operation:` line above the checks, in the JUnit suite's
+`<system-out>` and beside the operation in the HTML report.
 
 ### Reports
 

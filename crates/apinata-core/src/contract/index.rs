@@ -12,18 +12,32 @@ use std::collections::{HashMap, HashSet};
 /// A server base path longer than this, after variable substitution, is not kept.
 const MAX_BASE_PATH: usize = 1024;
 
-/// One operation: its key and the JSON pointer of its operation object.
+/// One segment of an operation's path as the description writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Seg {
+    /// Text that a request path must repeat exactly.
+    Literal(String),
+    /// A whole `{name}`, which stands for any one segment.
+    Param,
+    /// Text around a parameter, such as `{name}.json`; no request path is matched to it.
+    Mixed,
+}
+
+/// One operation: its key, the JSON pointer of its operation object and its path segments.
 #[derive(Debug)]
 pub(crate) struct Operation {
     pub(crate) key: String,
     pub(crate) pointer: String,
+    pub(crate) template: Vec<Seg>,
 }
 
-/// Every operation in document order, with the positions of those sharing each key.
+/// Every operation in document order, with the positions of those sharing each key and of
+/// those sharing each method and path length.
 #[derive(Debug, Default)]
 pub(crate) struct OperationIndex {
     ops: Vec<Operation>,
     by_key: HashMap<String, Vec<usize>>,
+    by_shape: HashMap<&'static str, HashMap<usize, Vec<usize>>>,
     base_paths: Vec<Vec<String>>,
 }
 
@@ -56,6 +70,7 @@ impl OperationIndex {
                 }
             };
             let url = format!("{{{{baseUrl}}}}{}", colon_params(path));
+            let template = template(path);
             bases.add_servers(&resolved.value);
             for (key, value) in resolved.value.as_object().into_iter().flatten() {
                 let Some((_, method)) = METHODS
@@ -70,19 +85,28 @@ impl OperationIndex {
                 bases.add_servers(value);
                 let mut pointer = item_pointer.clone();
                 push_segment(&mut pointer, key);
-                index.push(operation_key(method, &url), pointer);
+                index.push(
+                    method,
+                    operation_key(method, &url),
+                    pointer,
+                    template.clone(),
+                );
             }
         }
         index.base_paths = bases.list;
         index
     }
 
-    fn push(&mut self, key: String, pointer: String) {
-        self.by_key
-            .entry(key.clone())
-            .or_default()
-            .push(self.ops.len());
-        self.ops.push(Operation { key, pointer });
+    fn push(&mut self, method: &'static str, key: String, pointer: String, template: Vec<Seg>) {
+        let at = self.ops.len();
+        self.by_key.entry(key.clone()).or_default().push(at);
+        let lengths = self.by_shape.entry(method).or_default();
+        lengths.entry(template.len()).or_default().push(at);
+        self.ops.push(Operation {
+            key,
+            pointer,
+            template,
+        });
     }
 
     /// How many operations the description has.
@@ -100,10 +124,35 @@ impl OperationIndex {
         self.by_key.get(key).map_or(&[], Vec::as_slice)
     }
 
+    /// The positions of the operations of the upper-case `method` whose path has `segments`
+    /// segments, empty when none.
+    pub(crate) fn bucket(&self, method: &str, segments: usize) -> &[usize] {
+        let lengths = self.by_shape.get(method);
+        lengths
+            .and_then(|lengths| lengths.get(&segments))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Each server base path, as path segments, in discovery order without repeats.
     pub(crate) fn base_paths(&self) -> &[Vec<String>] {
         &self.base_paths
     }
+}
+
+/// The segments of `path`, without empty ones. Only a segment that is one whole `{name}` is a
+/// parameter; any other use of a brace makes the segment mixed.
+fn template(path: &str) -> Vec<Seg> {
+    let segment = |s: &str| {
+        let name = s.strip_prefix('{').and_then(|rest| rest.strip_suffix('}'));
+        match name {
+            Some(name) if !name.is_empty() && !name.contains(['{', '}']) => Seg::Param,
+            _ if s.contains(['{', '}']) => Seg::Mixed,
+            _ => Seg::Literal(s.to_owned()),
+        }
+    };
+    (path.split('/').filter(|s| !s.is_empty()))
+        .map(segment)
+        .collect()
 }
 
 /// The distinct non-empty base paths met so far, in discovery order.
@@ -264,5 +313,25 @@ mod tests {
         for doc in docs {
             assert_eq!(OperationIndex::build(&doc, Version::V30).len(), 0, "{doc}");
         }
+    }
+
+    #[test]
+    fn a_path_is_read_as_literal_parameter_and_mixed_segments() {
+        let doc = json!({"openapi": "3.0.3", "paths": {
+            "/pets/{id}/": {"get": {}},
+            "/files/{name}.json": {"get": {}},
+            "//a/{x}{y}/{}": {"post": {}},
+            "/": {"get": {}}
+        }});
+        let index = OperationIndex::build(&doc, Version::V30);
+        let lit = |s: &str| Seg::Literal(s.to_owned());
+        assert_eq!(index.get(0).template, [lit("pets"), Seg::Param]);
+        assert_eq!(index.get(1).template, [lit("files"), Seg::Mixed]);
+        assert_eq!(index.get(2).template, [lit("a"), Seg::Mixed, Seg::Mixed]);
+        assert!(index.get(3).template.is_empty());
+        assert_eq!(index.bucket("GET", 2), [0, 1]);
+        assert_eq!(index.bucket("POST", 3), [2]);
+        assert_eq!(index.bucket("GET", 0), [3]);
+        assert!(index.bucket("get", 2).is_empty());
     }
 }

@@ -6,8 +6,22 @@
 pub struct ContractReport {
     /// The matched operation, such as `GET /pets/{}`, when one was found.
     pub operation: Option<String>,
+    /// How the operation was found; `None` when none was.
+    pub matched_by: Option<MatchedBy>,
     /// The checks run, in the order they were made.
     pub checks: Vec<ContractCheck>,
+}
+
+/// The rule that tied a request to its operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MatchedBy {
+    /// The import record of the request's file names the operation.
+    Recorded,
+    /// The written URL's method and path are the operation's own.
+    Key,
+    /// The sent URL's path fits the operation's path template.
+    PathTemplate,
 }
 
 /// One check of a response against the matched operation.

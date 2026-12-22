@@ -4589,8 +4589,13 @@ async fn exchange(
     if let (Some(contract), Some(response)) = (&opts.contract, &result.response)
         && request.kind() == RequestKind::Http
     {
-        result.contract =
-            Some(contract.check(&result.path, request.url(), request.method(), response));
+        result.contract = Some(contract.check(
+            &result.path,
+            request.url(),
+            resolved.url(),
+            request.method(),
+            response,
+        ));
     }
     match &state {
         Some(state) => {

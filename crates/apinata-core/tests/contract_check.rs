@@ -3,7 +3,7 @@
 use crate::contract_support::{ROOT, check, contract_in, json, petstore, skip_reason, verdicts};
 use apinata_core::Response;
 use apinata_core::contract::ContractCheckKind::{Body, ContentType, Headers, Operation, Status};
-use apinata_core::contract::{Contract, ContractReport};
+use apinata_core::contract::{Contract, ContractReport, MatchedBy};
 
 const PAGE: &str = r#"{"items": [{"id": 1, "name": "a", "tag": null}]}"#;
 
@@ -323,10 +323,11 @@ fn an_unmatched_request_gets_only_a_skipped_operation_check() {
         &store(),
         "x.yml",
         "GET",
-        "{{baseUrl}}/pets/42",
+        "{{baseUrl}}/owners/42",
         &json(200, "{}"),
     );
     assert_eq!(report.operation, None);
+    assert_eq!(report.matched_by, None);
     assert_eq!(verdicts(&report), [(Operation, "skipped")]);
     assert_eq!(
         skip_reason(&report, Operation),
@@ -362,6 +363,7 @@ fn the_baseline_file_wins_over_an_edited_url() {
         &Response::new(204),
     );
     assert_eq!(report.operation.as_deref(), Some("GET /pets/{}"));
+    assert_eq!(report.matched_by, Some(MatchedBy::Recorded));
 }
 
 #[test]

@@ -63,6 +63,7 @@ async fn the_json_report_pins_the_contract_and_the_counts() {
     insta::assert_json_snapshot!(report["results"][0]["contract"], @r#"
     {
       "operation": "GET /pets",
+      "matched_by": "key",
       "checks": [
         {
           "kind": "status",
@@ -168,6 +169,67 @@ async fn the_text_junit_and_html_reports_pin_the_checks() {
     "#);
     assert!(
         page.contains("<span>Contract: 2 passed, 1 failed, 0 skipped</span>"),
+        "{page}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_match_by_path_template_is_named_in_all_four_reports() {
+    let s = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/pets/42"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&s)
+        .await;
+    let spec = json!({"openapi": "3.0.3", "info": {"title": "p", "version": "1"}, "paths": {
+        "/pets/{id}": {"get": {"responses": {"200": {"description": "ok"}}}}
+    }})
+    .to_string();
+    let root = format!(
+        "{ROOT}request:\n  variables:\n    - name: base\n      value: \"{}\"\nextensions:\n  apinata:\n    contract:\n      enabled: true\n      source: spec.json\n",
+        s.uri()
+    );
+    let dir = write_tree(&[
+        ("opencollection.yml", &root),
+        ("spec.json", &spec),
+        (
+            "one.yml",
+            "info:\n  name: one\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"{{base}}/pets/42\"\n",
+        ),
+    ]);
+    let out_dir = tempfile::TempDir::new().expect("tempdir");
+    let junit = out_dir.path().join("report.xml");
+    let html = out_dir.path().join("report.html");
+    let json_file = out_dir.path().join("report.json");
+    let out = apinata()
+        .arg("run")
+        .arg(dir.path())
+        .arg("--reporter-junit")
+        .arg(&junit)
+        .arg("--reporter-html")
+        .arg(&html)
+        .arg("--reporter-json")
+        .arg(&json_file)
+        .output()
+        .expect("runs");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    insta::assert_snapshot!(lines(&text, |l| l.contains("contract")), @r"
+    contract operation: GET /pets/{} (matched by path template)
+    ✓ contract status
+    - contract content type (skipped: the description declares no body for this response)
+    ");
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(&json_file).expect("json file")).expect("json");
+    let contract = &report["results"][0]["contract"];
+    assert_eq!(contract["operation"], "GET /pets/{}", "{report}");
+    assert_eq!(contract["matched_by"], "path_template", "{report}");
+    let xml = std::fs::read_to_string(&junit).expect("junit file");
+    insta::assert_snapshot!(lines(&xml, |l| l.contains("system-out")), @"<system-out>contract operation: GET /pets/{} (matched by path template)</system-out>");
+    let page = std::fs::read_to_string(&html).expect("html file");
+    assert!(
+        page.contains("<p class=\"muted\">GET /pets/{} (matched by path template)</p>"),
         "{page}"
     );
 }

@@ -1,34 +1,39 @@
 //! Finding the operation of the description that a collection request was made for.
 
-use super::index::OperationIndex;
+use super::MatchedBy;
+use super::index::{OperationIndex, Seg};
 use crate::import::SpecBaseline;
 use crate::import::operation_key;
 use crate::item_path::ItemPath;
+use percent_encoding::percent_decode_str;
 
 const OTHER_DESCRIPTION: &str = "imported from another description";
 const NO_MATCH: &str = "no operation in the description matches this request";
 const AMBIGUOUS: &str = "more than one operation in the description matches this request";
+const NO_FIT: &str = "the sent URL does not fit the written one";
 
 /// Which operation a request was made for, or why none is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Match {
-    /// The operation's position in the index.
-    Found(usize),
+    /// The operation's position in the index and the rule that found it.
+    Found(usize, MatchedBy),
     /// No single operation; the reason says why.
     Skipped(&'static str),
 }
 
-/// Match the request at `request_path` (sent as `method` to `raw_url`) to one operation.
+/// Match the request at `request_path` (written as `raw_url`, sent as `method` to `sent_url`)
+/// to one operation.
 ///
 /// A request under one of `folders` belongs to another description. Otherwise the root
-/// `baseline`'s record of the file decides, and failing that the URL's operation key, as is
-/// or with any server base path removed, must name exactly one operation.
+/// `baseline`'s record of the file decides, then the written URL's operation key, as is or
+/// with any server base path removed, and last the sent path against the path templates.
 pub(crate) fn match_operation(
     index: &OperationIndex,
     baseline: Option<&SpecBaseline>,
     folders: &[ItemPath],
     request_path: &ItemPath,
     raw_url: &str,
+    sent_url: &str,
     method: &str,
 ) -> Match {
     let request = request_path.as_str();
@@ -50,7 +55,7 @@ pub(crate) fn match_operation(
                 _ => None,
             });
         if let Some(found) = recorded {
-            return Match::Found(found);
+            return Match::Found(found, MatchedBy::Recorded);
         }
     }
 
@@ -69,9 +74,152 @@ pub(crate) fn match_operation(
     found.sort_unstable();
     found.dedup();
     match found.as_slice() {
-        [only] => Match::Found(*only),
-        [] => Match::Skipped(NO_MATCH),
+        [only] => Match::Found(*only, MatchedBy::Key),
+        [] => match_template(index, raw_url, sent_url, method),
         _ => Match::Skipped(AMBIGUOUS),
+    }
+}
+
+/// One path segment of the URL as the request file writes it.
+enum Written {
+    /// Plain text, percent-decoded; the sent path must repeat it.
+    Literal(String),
+    /// A whole `:name` or `{name}`, which only a template parameter matches.
+    Param,
+    /// Text holding a `{{variable}}`; the sent path alone says what it became.
+    Variable,
+}
+
+/// Match by path template: the written URL says how many segments the path has and which of
+/// them are fixed, the sent URL supplies their values, and the template with the most literal
+/// segments wins. Hosts are not compared.
+fn match_template(index: &OperationIndex, raw_url: &str, sent_url: &str, method: &str) -> Match {
+    let (Some((written, whole)), Some(sent)) = (written_path(raw_url), sent_path(sent_url)) else {
+        return Match::Skipped(NO_FIT);
+    };
+    // Counted from the end, since a leading variable may hold a path of its own. After a
+    // written address nothing may come before, so the two lengths must agree.
+    let fits = if whole {
+        sent.len() == written.len()
+    } else {
+        sent.len() >= written.len()
+    };
+    if !fits {
+        return Match::Skipped(NO_FIT);
+    }
+    let values = &sent[sent.len() - written.len()..];
+    let moved =
+        |(w, value): (&Written, &String)| matches!(w, Written::Literal(text) if text != value);
+    if written.iter().zip(values).any(moved) {
+        return Match::Skipped(NO_FIT);
+    }
+
+    // The path as is, then behind each server base path its leading values spell out.
+    let behind = |base: &&Vec<String>| {
+        base.len() <= written.len()
+            && (base.iter().zip(&written).zip(values))
+                .all(|((b, w), value)| !matches!(w, Written::Param) && b == value)
+    };
+    let bases = index.base_paths().iter().filter(behind).map(Vec::len);
+    let method = method.to_ascii_uppercase();
+    let mut best: Option<(usize, usize)> = None;
+    let mut tied = false;
+    for start in std::iter::once(0).chain(bases) {
+        let (written, values) = (&written[start..], &values[start..]);
+        for &at in index.bucket(&method, written.len()) {
+            let Some(literals) = literal_fit(&index.get(at).template, written, values) else {
+                continue;
+            };
+            match best {
+                Some((_, other)) if other == at => {}
+                Some((most, _)) if literals < most => {}
+                Some((most, _)) if literals == most => tied = true,
+                _ => {
+                    best = Some((literals, at));
+                    tied = false;
+                }
+            }
+        }
+    }
+    match best {
+        Some(_) if tied => Match::Skipped(AMBIGUOUS),
+        Some((_, at)) => Match::Found(at, MatchedBy::PathTemplate),
+        None => Match::Skipped(NO_MATCH),
+    }
+}
+
+/// How many literal segments of `template` the path repeats, or `None` when it does not fit:
+/// a parameter takes any value, but a written parameter is taken only by a parameter.
+fn literal_fit(template: &[Seg], written: &[Written], values: &[String]) -> Option<usize> {
+    let mut literals = 0;
+    for ((seg, w), value) in template.iter().zip(written).zip(values) {
+        match (seg, w) {
+            (Seg::Param, _) => {}
+            (Seg::Literal(text), Written::Literal(_) | Written::Variable) if text == value => {
+                literals += 1;
+            }
+            _ => return None,
+        }
+    }
+    Some(literals)
+}
+
+/// The path segments of the written URL, and whether a written address without variables
+/// came before them. The address is `scheme://authority`, the authority alone when no scheme
+/// is written, or one leading `{{variable}}`. `None` for a `.` or `..` segment, which the
+/// sent URL no longer shows.
+fn written_path(raw_url: &str) -> Option<(Vec<Written>, bool)> {
+    let url = raw_url.split(['?', '#']).next().unwrap_or("");
+    let scheme = url.split_once("://").filter(|(s, _)| !s.contains('/'));
+    let leading = url
+        .strip_prefix("{{")
+        .and_then(|rest| rest.split_once("}}"));
+    let (path, whole) = match (scheme, leading) {
+        (Some((scheme, rest)), _) => {
+            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            (path, !scheme.contains("{{") && !authority.contains("{{"))
+        }
+        (None, Some((_, path))) => (path, false),
+        (None, None) => {
+            let (authority, path) = url.split_at(url.find('/').unwrap_or(url.len()));
+            (path, !authority.contains("{{"))
+        }
+    };
+    let mut written = Vec::new();
+    for segment in path.split('/').filter(|s| !s.is_empty()) {
+        written.push(if segment.contains("{{") {
+            Written::Variable
+        } else if operation_key("", &format!("/{segment}")) == " /{}" {
+            // The key writes a parameter as `{}`, so both rules agree on what one is.
+            Written::Param
+        } else {
+            let text = decoded(segment);
+            if text == "." || text == ".." {
+                return None;
+            }
+            Written::Literal(text)
+        });
+    }
+    Some((written, whole))
+}
+
+/// The percent-decoded path segments of the URL that went out, without empty ones.
+fn sent_path(sent_url: &str) -> Option<Vec<String>> {
+    let (_, rest) = sent_url.split_once("://")?;
+    let path = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    Some(
+        (path.split('/').filter(|s| !s.is_empty()))
+            .map(decoded)
+            .collect(),
+    )
+}
+
+/// `segment` percent-decoded, or as written when that is not UTF-8.
+fn decoded(segment: &str) -> String {
+    match percent_decode_str(segment).decode_utf8() {
+        Ok(text) => text.into_owned(),
+        Err(_) => segment.to_owned(),
     }
 }
 
@@ -103,8 +251,19 @@ mod tests {
 
     fn key(index: &OperationIndex, m: Match) -> Option<String> {
         match m {
-            Match::Found(i) => Some(index.get(i).key.clone()),
+            Match::Found(i, _) => Some(index.get(i).key.clone()),
             Match::Skipped(_) => None,
+        }
+    }
+
+    /// `url` as sent when its leading variable holds a bare origin.
+    fn sent(url: &str) -> String {
+        match url
+            .strip_prefix("{{")
+            .and_then(|rest| rest.split_once("}}"))
+        {
+            Some((_, rest)) => format!("http://h.test{rest}"),
+            None => url.to_owned(),
         }
     }
 
@@ -128,7 +287,7 @@ mod tests {
         let found = |url: &str| {
             key(
                 &index,
-                match_operation(&index, None, &[], &path("r.yml"), url, "get"),
+                match_operation(&index, None, &[], &path("r.yml"), url, &sent(url), "get"),
             )
         };
         assert_eq!(found("{{baseUrl}}/pets").as_deref(), Some("GET /pets"));
@@ -153,15 +312,21 @@ mod tests {
     }
 
     #[test]
-    fn a_concrete_unknown_or_ambiguous_url_is_skipped_with_its_reason() {
+    fn an_unknown_or_ambiguous_url_is_skipped_with_its_reason() {
         let index = index();
-        let skipped =
-            |url: &str| match match_operation(&index, None, &[], &path("r.yml"), url, "GET") {
-                Match::Skipped(reason) => reason,
-                Match::Found(i) => panic!("matched {}", index.get(i).key),
-            };
+        let skipped = |url: &str| match match_operation(
+            &index,
+            None,
+            &[],
+            &path("r.yml"),
+            url,
+            &sent(url),
+            "GET",
+        ) {
+            Match::Skipped(reason) => reason,
+            Match::Found(i, _) => panic!("matched {}", index.get(i).key),
+        };
         let none = "no operation in the description matches this request";
-        assert_eq!(skipped("{{baseUrl}}/pets/42"), none);
         assert_eq!(skipped("{{baseUrl}}/owners"), none);
         assert_eq!(
             skipped("{{baseUrl}}/a/:z"),
@@ -186,6 +351,7 @@ mod tests {
             &[],
             &path("pets/one.yml"),
             "{{baseUrl}}/renamed",
+            &sent("{{baseUrl}}/renamed"),
             "GET",
         );
         assert_eq!(key(&index, got).as_deref(), Some("GET /pets/{}"));
@@ -195,6 +361,7 @@ mod tests {
             &[],
             &path("pets/gone.yml"),
             "{{baseUrl}}/pets",
+            &sent("{{baseUrl}}/pets"),
             "GET",
         );
         assert_eq!(
@@ -214,6 +381,7 @@ mod tests {
             &folders,
             &path("other/deep/list.yml"),
             "{{baseUrl}}/pets",
+            &sent("{{baseUrl}}/pets"),
             "GET",
         );
         assert_eq!(got, Match::Skipped("imported from another description"));
@@ -223,8 +391,90 @@ mod tests {
             &folders,
             &path("otherwise.yml"),
             "{{baseUrl}}/pets",
+            &sent("{{baseUrl}}/pets"),
             "GET",
         );
         assert_eq!(key(&index, beside).as_deref(), Some("GET /pets"));
+    }
+
+    #[test]
+    fn a_real_path_value_matches_the_template_and_says_so() {
+        let index = index();
+        let url = "{{baseUrl}}/pets/42";
+        let got = match_operation(&index, None, &[], &path("r.yml"), url, &sent(url), "GET");
+        let Match::Found(i, by) = got else {
+            panic!("{got:?}");
+        };
+        assert_eq!(index.get(i).key, "GET /pets/{}");
+        assert_eq!(by, MatchedBy::PathTemplate);
+        let url = "{{baseUrl}}/pets/:id";
+        let got = match_operation(&index, None, &[], &path("r.yml"), url, &sent(url), "GET");
+        assert!(matches!(got, Match::Found(_, MatchedBy::Key)), "{got:?}");
+    }
+
+    /// Fifteen thousand operations sharing one method and segment count, the worst bucket.
+    fn one_bucket(n: usize) -> OperationIndex {
+        let mut paths = serde_json::Map::new();
+        for i in 0..n {
+            paths.insert(format!("/r{i}/{{id}}"), json!({"get": {}, "put": {}}));
+        }
+        paths.insert("/r0/{id}/more".into(), json!({"get": {}}));
+        OperationIndex::build(&json!({"openapi": "3.0.3", "paths": paths}), Version::V30)
+    }
+
+    #[test]
+    fn a_request_scans_only_the_bucket_of_its_method_and_length() {
+        let index = one_bucket(15_000);
+        assert_eq!(index.bucket("GET", 2).len(), 15_000);
+        assert_eq!(index.bucket("GET", 3).len(), 1);
+        assert_eq!(index.bucket("PUT", 2).len(), 15_000);
+        assert!(index.bucket("GET", 1).is_empty());
+        assert!(index.bucket("DELETE", 2).is_empty());
+        let url = "{{b}}/r14999/7";
+        let got = match_operation(&index, None, &[], &path("r.yml"), url, &sent(url), "put");
+        let Match::Found(i, MatchedBy::PathTemplate) = got else {
+            panic!("{got:?}");
+        };
+        assert_eq!(index.get(i).pointer, "/paths/~1r14999~1{id}/put");
+    }
+
+    #[test]
+    fn a_segment_the_url_parser_reshapes_does_not_fit_and_an_encoded_one_does() {
+        let doc = json!({"openapi": "3.0.3", "paths": {
+            "/x/{p}/y": {"get": {}}, "/x/y": {"get": {}}, "/y": {"get": {}},
+            "/x/{a}/{b}/y": {"get": {}}, "/{a}/{b}/{c}": {"get": {}}
+        }});
+        let index = OperationIndex::build(&doc, Version::V30);
+        let matched = |segment: &str, prefix: &str| {
+            let sent = url::Url::parse(&format!("http://h.test/x/{segment}/y")).expect("parses");
+            let raw = format!("{prefix}/x/{segment}/y");
+            let got = match_operation(
+                &index,
+                None,
+                &[],
+                &path("r.yml"),
+                &raw,
+                sent.as_str(),
+                "GET",
+            );
+            match got {
+                Match::Found(i, _) => index.get(i).pointer.clone(),
+                Match::Skipped(reason) => reason.to_owned(),
+            }
+        };
+        for prefix in ["{{b}}", "http://h.test"] {
+            for reshaped in ["a\\b", "a\tb", "a\nb", ".", "..", "%2e", "%2E%2e"] {
+                assert_eq!(matched(reshaped, prefix), NO_FIT, "{reshaped:?} {prefix}");
+            }
+            for kept in [
+                "a b", "a%20b", "é", "%C3%A9", "a^b", "a%2Fb", "%zz", "a%", "a;b",
+            ] {
+                assert_eq!(
+                    matched(kept, prefix),
+                    "/paths/~1x~1{p}~1y/get",
+                    "{kept:?} {prefix}"
+                );
+            }
+        }
     }
 }

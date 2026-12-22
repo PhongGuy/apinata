@@ -95,6 +95,7 @@ mod context_secrets;
 mod context_strict_secrets;
 mod contract_check;
 mod contract_load;
+mod contract_match;
 mod contract_parse;
 mod contract_setting;
 mod cookie_jar;
