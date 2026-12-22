@@ -164,6 +164,18 @@ fn request_suite<'a>(r: &'a ResultRow, skip_message: &'static str) -> Suite<'a> 
             .cases
             .push(verdict_case("[status]".into(), "fail", reason));
     }
+    // Each contract check is its own case: a failed one lists every failure in one message,
+    // a skipped one says why.
+    for check in r.contract.iter().flat_map(|c| &c.checks) {
+        let message = match check.verdict {
+            "fail" => check.failure_lines().join("\n"),
+            _ => check.reason.clone().unwrap_or_default(),
+        };
+        let name = format!("contract {}", check.label());
+        suite
+            .cases
+            .push(verdict_case(name, check.verdict, &message));
+    }
     // A gRPC call's checks decide its row when any reached a verdict; only an unchecked call
     // falls back to failing on a non-OK status, and a passed non-OK status stays as a note.
     if let Some(g) = &r.grpc {

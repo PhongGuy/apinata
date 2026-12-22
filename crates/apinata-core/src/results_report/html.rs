@@ -72,13 +72,22 @@ pub(crate) fn render(report: &Report, generated: &str) -> String {
         "<section class=\"summary\">\n\
          <span>{}</span>\n\
          <span>Assertions: {passed} passed, {failed} failed, {} skipped</span>\n\
-         <span>Tests: {} passed, {} failed, {} skipped</span>\n</section>",
+         <span>Tests: {} passed, {} failed, {} skipped</span>",
         s.requests_line(),
         s.skipped_assertions,
         s.passed_tests,
         s.failed_tests,
         s.skipped_tests
     );
+    // A run that checked nothing against a contract says nothing about one.
+    if report.results.iter().any(|r| r.contract.is_some()) {
+        let _ = writeln!(
+            out,
+            "<span>Contract: {} passed, {} failed, {} skipped</span>",
+            s.contract_passed, s.contract_failed, s.contract_skipped
+        );
+    }
+    out.push_str("</section>\n");
 
     if !report.load_errors.is_empty() {
         out.push_str("<h2>Load errors</h2>\n<ul>\n");
@@ -213,6 +222,31 @@ fn write_request(out: &mut String, r: &ResultRow) {
                 escape(&t.name),
                 escape(t.message.as_deref().unwrap_or("")),
                 s = t.status
+            );
+        }
+        out.push_str("</table>\n");
+    }
+    if let Some(contract) = &r.contract {
+        out.push_str("<h3>Contract</h3>\n");
+        if let Some(operation) = &contract.operation {
+            let _ = writeln!(out, "<p class=\"muted\">{}</p>", escape(operation));
+        }
+        out.push_str("<table>\n<tr><th>Check</th><th>Verdict</th><th>Detail</th></tr>\n");
+        for check in &contract.checks {
+            // Each failure line is escaped on its own, so the break between them stays markup.
+            let detail = match check.verdict {
+                "fail" => {
+                    let lines: Vec<String> =
+                        check.failure_lines().iter().map(|l| escape(l)).collect();
+                    lines.join("<br>")
+                }
+                _ => escape(check.reason.as_deref().unwrap_or("")),
+            };
+            let _ = writeln!(
+                out,
+                "<tr><td>{}</td><td class=\"{v}\">{v}</td><td>{detail}</td></tr>",
+                escape(check.label()),
+                v = check.verdict
             );
         }
         out.push_str("</table>\n");
