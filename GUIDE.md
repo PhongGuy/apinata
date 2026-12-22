@@ -2607,7 +2607,10 @@ the Mock button in the status bar, serves that collection's saved examples on
 127.0.0.1, as [`apinata mock`](#mock-server) does. While it runs, the status
 bar shows its address with a copy button and the number of examples. Click the
 number to see the routes served and, under Received, the latest calls, newest
-first, each with the example it got; choosing a call opens that example. The
+first, each with the example it got; choosing a call opens that example. Once
+the server has closed connections past its [limit](#connection-limits-and-timeouts),
+a warning under Received counts them while it runs, for example
+`12 connections refused at the limit of 1024`. The
 server picks up saved edits by itself, and Stop mock server (or the Mock
 button again) stops it.
 
