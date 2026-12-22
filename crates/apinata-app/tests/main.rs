@@ -226,6 +226,7 @@ mod contract_consent;
 mod contract_load;
 mod contract_section;
 mod contract_send;
+mod contract_view;
 mod convert_kind;
 mod cookie_expiry_zone;
 mod cookie_jar;

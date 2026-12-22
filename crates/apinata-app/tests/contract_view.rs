@@ -1,0 +1,176 @@
+//! The Tests tab's Contract block: each check with its verdict, a skipped check's reason and a
+//! failure's place.
+
+use crate::contract_cache::{BROKEN, GOOD, ON, PETS, SPEC};
+use crate::contract_send::{Checked, sent};
+use crate::support;
+use crate::support::Opened as _;
+
+use apinata_app::response_pane::{ResponsePane, ResponseTab, check_counts, tests_total};
+use apinata_app::tests_view::{contract_failure_line, contract_line, contract_summary, tests_tone};
+use apinata_app::ui::Tone;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+use support::*;
+
+pub const TYPE_AT: &str = "/paths/~1pets/get/responses/200/content/application~1json/schema/properties/items/items/properties/id/type";
+
+pub fn label(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) -> Option<String> {
+    frame(cx, win);
+    cx.update_window(win, |_, w, _| {
+        w.try_find(id).and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+/// The response pane on its Tests tab over `s`'s result.
+pub fn tests_tab(cx: &mut TestAppContext, s: &Checked) -> (AnyWindowHandle, Entity<ResponsePane>) {
+    support::init(cx);
+    let model = s.model.clone();
+    let (win, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| ResponsePane::new(model, w, cx))
+            })
+        })
+        .opened(cx)
+        .unwrap();
+    view.update(cx, |p, cx| p.set_tab(ResponseTab::Tests, cx));
+    cx.run_until_parked();
+    (win, view)
+}
+
+#[gpui_kit::test]
+fn a_failed_body_check_shows_where_and_why(cx: &mut TestAppContext) {
+    let s = sent(cx, BROKEN, ON, SPEC, PETS);
+    let (win, view) = tests_tab(cx, &s);
+    assert_eq!(
+        label(cx, win, "contract-heading").as_deref(),
+        Some("Contract")
+    );
+    assert_eq!(
+        label(cx, win, "contract-summary").as_deref(),
+        Some("2 passed, 1 failed, 0 skipped")
+    );
+    assert_eq!(
+        label(cx, win, "contract-operation").as_deref(),
+        Some("GET /pets")
+    );
+    assert_eq!(
+        label(cx, win, ("contract", 0usize)).as_deref(),
+        Some("Status")
+    );
+    assert_eq!(
+        label(cx, win, ("contract", 1usize)).as_deref(),
+        Some("Content type")
+    );
+    assert_eq!(
+        label(cx, win, ("contract", 2usize)).as_deref(),
+        Some("Body")
+    );
+    assert_eq!(
+        label(cx, win, ("contract-failure", 0usize)),
+        Some(format!(
+            "/items/1/id: expected integer, found string ({TYPE_AT})"
+        ))
+    );
+    assert_eq!(
+        label(cx, win, "tests-total").as_deref(),
+        Some("2 passed, 1 failed")
+    );
+    assert!(!present(cx, win, "tests-none"));
+    assert_eq!(
+        view.read_with(cx, |p, cx| p.tab_count(ResponseTab::Tests, cx)),
+        Some(3)
+    );
+    assert!(view.read_with(cx, |p, cx| p.count_is_danger(ResponseTab::Tests, cx)));
+    // A failed tab's badge reads in words, not as a count.
+    assert_eq!(
+        view.read_with(cx, |p, cx| p.badge_text(ResponseTab::Tests, cx))
+            .as_deref(),
+        Some("1 failed")
+    );
+    // The Failed filter keeps the failed check and its failure, and drops the passes.
+    view.update(cx, |p, cx| {
+        p.set_tests_filter(Some(apinata_app::response_pane::TestFilter::Failed), cx)
+    });
+    cx.run_until_parked();
+    assert!(!present(cx, win, ("contract", 0usize)));
+    assert!(present(cx, win, ("contract", 2usize)));
+    assert!(present(cx, win, ("contract-failure", 0usize)));
+    assert!(!present(cx, win, "tests-filter-none"));
+    assert_eq!(tests_tone(&s.result), Tone::Danger);
+}
+
+#[gpui_kit::test]
+fn a_request_that_matches_no_operation_says_so_plainly(cx: &mut TestAppContext) {
+    // A literal URL on a path the description has no operation for.
+    let s = sent(cx, GOOD, ON, SPEC, "{uri}/owners");
+    let (win, _view) = tests_tab(cx, &s);
+    assert_eq!(
+        label(cx, win, ("contract", 0usize)).as_deref(),
+        Some("Operation (skipped: no operation in the description matches this request)")
+    );
+    assert!(!present(cx, win, "contract-operation"));
+    assert_eq!(
+        label(cx, win, "contract-summary").as_deref(),
+        Some("0 passed, 0 failed, 1 skipped")
+    );
+    assert!(!present(cx, win, "tests-none"));
+    assert_eq!(tests_tone(&s.result), Tone::Muted);
+}
+
+#[gpui_kit::test]
+fn the_counts_and_lines_are_the_rows_words(cx: &mut TestAppContext) {
+    let s = sent(cx, BROKEN, ON, SPEC, PETS);
+    let c = check_counts(&s.result);
+    assert_eq!((c.passed, c.failed, c.skipped, c.errored), (2, 1, 0, 0));
+    assert_eq!(
+        tests_total(&s.result).as_deref(),
+        Some("2 passed, 1 failed")
+    );
+    assert_eq!(
+        contract_summary(&s.result).as_deref(),
+        Some("2 passed, 1 failed, 0 skipped")
+    );
+    let report = s.result.contract.as_ref().expect("checked");
+    assert_eq!(
+        contract_line(&report.checks[0]),
+        ("pass", "Status".to_owned())
+    );
+    assert_eq!(
+        contract_line(&report.checks[2]),
+        ("fail", "Body".to_owned())
+    );
+    // A status the operation does not declare fails with no place in the body.
+    let contract = apinata_core::contract::Contract::parse(
+        &apinata_core::Collection::open(s.col.path()).expect("opens"),
+        SPEC.as_bytes(),
+    )
+    .expect("parses");
+    let mut odd = (*s.result).clone();
+    let response = apinata_core::Response::new(404).with_text_body("");
+    odd.contract = Some(contract.check(
+        &ip("a.yml"),
+        PETS,
+        "http://127.0.0.1:9/pets",
+        "GET",
+        &response,
+    ));
+    let status = &odd.contract.as_ref().expect("checked").checks[0];
+    assert_eq!(contract_line(status), ("fail", "Status".to_owned()));
+    assert_eq!(
+        contract_failure_line(&status.failures[0], &odd),
+        "status is not declared for this operation (/paths/~1pets/get/responses)"
+    );
+    let unchecked = {
+        let mut r = (*s.result).clone();
+        r.contract = None;
+        r
+    };
+    assert_eq!(contract_summary(&unchecked), None);
+}

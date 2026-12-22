@@ -1609,7 +1609,7 @@ impl ResponsePane {
     }
 
     /// The count a tab shows: headers, listed cookies, assertion outcomes plus script test
-    /// entries, or console entries of the shown result; `None` for Body and Timeline, or with
+    /// entries and contract checks, or console entries of the shown result; `None` for Body and Timeline, or with
     /// no result.
     pub fn tab_count(&self, tab: ResponseTab, cx: &App) -> Option<usize> {
         if tab == ResponseTab::Events {
@@ -1627,7 +1627,10 @@ impl ResponsePane {
                 }
                 CookiesView::Jar => self.cookies.len(),
             }),
-            ResponseTab::Tests => Some(result.assertions.len() + result.tests.len()),
+            ResponseTab::Tests => {
+                let checks = (result.contract.as_ref()).map_or(0, |c| c.checks.len());
+                Some(result.assertions.len() + result.tests.len() + checks)
+            }
             ResponseTab::Console => Some(result.console.len()),
             ResponseTab::Compare => self.comparison().and_then(|c| compare_view::badge(&c)),
             ResponseTab::Body
@@ -1647,13 +1650,14 @@ impl ResponsePane {
     }
 
     /// Whether `tab`'s count badge takes the danger colour: only Tests, and only when an
-    /// assertion failed or a script test failed or errored.
+    /// assertion or a contract check failed or a script test failed or errored.
     pub fn count_is_danger(&self, tab: ResponseTab, cx: &App) -> bool {
         let tests_failed = || {
             done(self.send.read(cx)).is_some_and(|r| {
                 r.tests
                     .iter()
                     .any(|t| matches!(test_line(t).0, "fail" | "error"))
+                    || r.contract_failed()
             })
         };
         tab == ResponseTab::Tests && (self.assertions_failed(cx) || tests_failed())
@@ -6349,7 +6353,7 @@ pub fn tests_total(result: &RequestResult) -> Option<String> {
     Some(line)
 }
 
-/// A result's assertions and script tests counted by verdict.
+/// A result's assertions, script tests and contract checks counted by verdict.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CheckCounts {
     /// Passed checks.
@@ -6366,7 +6370,8 @@ pub struct CheckCounts {
 /// these never disagrees with the rows.
 pub fn check_counts(result: &RequestResult) -> CheckCounts {
     let words = (result.assertions.iter().map(|o| assertion_line(o).0))
-        .chain(result.tests.iter().map(|t| test_line(t).0));
+        .chain(result.tests.iter().map(|t| test_line(t).0))
+        .chain(crate::tests_view::contract_words(result));
     let mut c = CheckCounts::default();
     for word in words {
         match word {

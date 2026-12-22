@@ -1,7 +1,10 @@
 //! The Tests view of one run row, shared by the response pane and the MCP output pane: the
-//! verdict filter, the totals, the assertions and the script tests, and the badge's tone and
-//! words.
+//! verdict filter, the totals, the assertions, the script tests and the contract checks, and
+//! the badge's tone and words.
 
+use apinata_core::contract::{
+    ContractCheck, ContractCheckKind, ContractVerdict, SchemaFailure, redact_pointer,
+};
 use apinata_core::{RequestResult, ScriptPhase, Verdict};
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -17,19 +20,23 @@ use crate::response_pane::{
 use crate::ui::Tone;
 use crate::{style, ui};
 
-/// The Tests badge's tone for `result`: danger when an assertion failed or a script test
-/// failed or errored, warning when it passed with a check skipped, success when it has a pass
+/// The Tests badge's tone for `result`: danger when an assertion or a contract check failed
+/// or a script test failed or errored, warning when it passed with a check skipped, success when it has a pass
 /// and reads as "No tests" no more, else muted.
 pub fn tests_tone(result: &RequestResult) -> Tone {
     let failed = (result.assertions.iter()).any(|o| matches!(o.verdict(), Verdict::Fail { .. }))
-        || (result.tests.iter()).any(|t| matches!(test_line(t).0, "fail" | "error"));
+        || (result.tests.iter()).any(|t| matches!(test_line(t).0, "fail" | "error"))
+        || result.contract_failed();
     if failed {
         return Tone::Danger;
     }
+    let contract_has = |word| contract_words(result).any(|w| w == word);
     let passed = (result.assertions.iter()).any(|o| assertion_line(o).0 == "pass")
-        || (result.tests.iter()).any(|t| test_line(t).0 == "pass");
+        || (result.tests.iter()).any(|t| test_line(t).0 == "pass")
+        || contract_has("pass");
     let skipped = (result.assertions.iter()).any(|o| assertion_line(o).0 == "skipped")
-        || (result.tests.iter()).any(|t| test_line(t).0 == "skipped");
+        || (result.tests.iter()).any(|t| test_line(t).0 == "skipped")
+        || contract_has("skipped");
     match (passed && !shows_no_tests(result), skipped) {
         (true, true) => Tone::Warning,
         (true, false) => Tone::Success,
@@ -55,6 +62,62 @@ pub fn tests_badge_text(result: &RequestResult) -> Option<String> {
             .join(", "),
         _ => format!("{} passed, {} skipped", c.passed, c.skipped),
     })
+}
+
+/// A check kind as the app names it: Operation, Status, Content type, Required headers, Body.
+pub fn contract_label(kind: ContractCheckKind) -> &'static str {
+    match kind {
+        ContractCheckKind::Operation => "Operation",
+        ContractCheckKind::Status => "Status",
+        ContractCheckKind::ContentType => "Content type",
+        ContractCheckKind::Headers => "Required headers",
+        ContractCheckKind::Body => "Body",
+        _ => "Check",
+    }
+}
+
+/// A check's verdict word (`pass`, `fail` or `skipped`) and its line: the label, and for a
+/// skipped check `<label> (skipped: <reason>)`.
+pub fn contract_line(check: &ContractCheck) -> (&'static str, String) {
+    let label = contract_label(check.kind);
+    match &check.verdict {
+        ContractVerdict::Pass => ("pass", label.to_owned()),
+        ContractVerdict::Fail => ("fail", label.to_owned()),
+        ContractVerdict::Skipped { reason, .. } => {
+            ("skipped", format!("{label} (skipped: {reason})"))
+        }
+        // A verdict this app does not know yet is never read as a pass or a fail.
+        _ => ("skipped", label.to_owned()),
+    }
+}
+
+/// One failure as `<instance_path>: <reason> (<schema_path>)`, the instance path redacted key
+/// by key; `<reason> (<schema_path>)` when the failure is about the response as a whole.
+pub fn contract_failure_line(failure: &SchemaFailure, result: &RequestResult) -> String {
+    let tail = format!("{} ({})", failure.reason, failure.schema_path);
+    if failure.instance_path.is_empty() {
+        return tail;
+    }
+    let place = redact_pointer(&failure.instance_path, |s| result.redact(s));
+    format!("{place}: {tail}")
+}
+
+/// "N passed, N failed, N skipped" over the report's checks; `None` when not checked.
+pub fn contract_summary(result: &RequestResult) -> Option<String> {
+    result.contract.as_ref()?;
+    let count = |word| contract_words(result).filter(|w| *w == word).count();
+    Some(format!(
+        "{} passed, {} failed, {} skipped",
+        count("pass"),
+        count("fail"),
+        count("skipped")
+    ))
+}
+
+/// The verdict word of each contract check of `result`, as its row shows it; none when the
+/// response was not checked.
+pub fn contract_words(result: &RequestResult) -> impl Iterator<Item = &'static str> + '_ {
+    (result.contract.iter()).flat_map(|c| c.checks.iter().map(|check| contract_line(check).0))
 }
 
 /// The count badge for `tone`: the words when the tone has them, else the plain `count`.
@@ -107,17 +170,19 @@ pub fn tests_view(
     let kept_tests = (result.tests.iter())
         .filter(|t| test_filter_keeps(filter, test_line(t).0))
         .count();
-    let filtered_out =
-        (filter.is_some() && !shows_no_tests(result) && assertions.is_empty() && kept_tests == 0)
-            .then(|| {
-                let text = filter_none_text(filter);
-                div()
-                    .id("tests-filter-none")
-                    .test_support()
-                    .aria_label(text)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text)
-            });
+    let kept_checks = contract_words(result)
+        .filter(|w| test_filter_keeps(filter, w))
+        .count();
+    let nothing_kept = assertions.is_empty() && kept_tests == 0 && kept_checks == 0;
+    let filtered_out = (filter.is_some() && !shows_no_tests(result) && nothing_kept).then(|| {
+        let text = filter_none_text(filter);
+        div()
+            .id("tests-filter-none")
+            .test_support()
+            .aria_label(text)
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+    });
     let heading = (!assertions.is_empty())
         .then(|| assertion_summary(&result.assertions))
         .flatten()
@@ -160,7 +225,74 @@ pub fn tests_view(
                             }),
                     )
             }))
-            .children(tests_block(result, filter, from_send, cx)),
+            .children(tests_block(result, filter, from_send, cx))
+            .children(contract_block(result, filter, cx)),
+    )
+}
+
+// The contract checks under the script tests: a summary, the matched operation, then each
+// check `filter` keeps with its failures indented under it. Failures are numbered across the
+// whole report, so a failure keeps its id whatever the filter shows.
+fn contract_block(result: &RequestResult, filter: Option<TestFilter>, cx: &App) -> Option<Div> {
+    let report = result.contract.as_ref()?;
+    let summary = contract_summary(result)?;
+    let mut first_failure = 0;
+    let rows: Vec<_> = (report.checks.iter().enumerate())
+        .map(|(ix, check)| {
+            let start = first_failure;
+            first_failure += check.failures.len();
+            (ix, check, start, contract_line(check))
+        })
+        .filter(|(_, _, _, (verdict, _))| test_filter_keeps(filter, verdict))
+        .map(|(ix, check, start, (verdict, text))| {
+            let failures = (check.failures.iter().enumerate()).map(|(fx, f)| {
+                let line = contract_failure_line(f, result);
+                div()
+                    .id(("contract-failure", start + fx))
+                    .test_support()
+                    .aria_label(line.clone())
+                    .pl(style::SPACE_4)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(line)
+            });
+            v_flex()
+                .child(
+                    h_flex()
+                        .id(("contract", ix))
+                        .test_support()
+                        .aria_label(text.clone())
+                        .items_start()
+                        .gap(style::SPACE_2)
+                        .child(verdict_cell(("contract-verdict", ix), verdict, cx))
+                        .child(wrapping_line(("contract-text", ix), text)),
+                )
+                .children(failures)
+        })
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let operation = report.operation.clone().map(|op| {
+        div()
+            .id("contract-operation")
+            .test_support()
+            .aria_label(op.clone())
+            .pb(style::SPACE_1)
+            .text_color(cx.theme().muted_foreground)
+            .child(op)
+    });
+    Some(
+        v_flex()
+            .pt(style::SPACE_2)
+            .child(group_heading(
+                "contract-heading",
+                "Contract",
+                "contract-summary",
+                summary,
+                cx,
+            ))
+            .children(operation)
+            .children(rows),
     )
 }
 
@@ -323,6 +455,7 @@ fn group_heading(
             div()
                 .id(summary_id)
                 .test_support()
+                .aria_label(summary.clone())
                 .text_color(cx.theme().muted_foreground)
                 .child(summary),
         )
