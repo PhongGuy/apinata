@@ -216,3 +216,15 @@ fn saving_after_ticking_on_a_link_from_the_file_remembers_nothing(cx: &mut TestA
     assert_eq!(on_disk(&a), ticked);
     assert_eq!(kept_after_settling(cx, &a, consent::HOST), None);
 }
+
+#[gpui_kit::test]
+fn saving_another_file_while_a_typed_link_is_unsaved_remembers_nothing(cx: &mut TestAppContext) {
+    let (a, win, _section) = typing_app(cx);
+    type_link(cx, win, WHOLE);
+    let save = Command::Save(Target::Request(ip("a.yml")));
+    a.s.ws.update(cx, |w, cx| w.send(&a.s.root, save, cx));
+    cx.run_until_parked();
+    let typed = ContractSetting::new(true, Some(WHOLE.into()));
+    assert_eq!(held(cx, &a.s.ws, &a.s.root), (typed, true), "still unsaved");
+    assert_eq!(kept_after_settling(cx, &a, consent::HOST), None);
+}
