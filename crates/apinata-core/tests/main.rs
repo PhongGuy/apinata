@@ -456,6 +456,7 @@ mod mcp_walkers;
 mod mcp_wire;
 mod merge_markers;
 mod method;
+mod mock_disconnect;
 mod mock_scenarios;
 mod mock_server;
 mod module_changes;

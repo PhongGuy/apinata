@@ -2041,7 +2041,7 @@ example's header values or text body get fresh values on every hit.
 ### Fault scenarios
 
 A fault scenario (a fault profile) makes the mock slow, flaky or rate limited,
-so a front end can be tried against those cases. Declare them in
+or has it drop the connection, so a front end can be tried against those cases. Declare them in
 `opencollection.yml`:
 
 ```yaml
@@ -2052,6 +2052,7 @@ extensions:
         latency: {min: 100, max: 800}      # milliseconds, drawn evenly; min = max is fixed
         errors: {status: 503, percent: 20} # status 400 to 599, percent 0 to 100 (decimals allowed)
         rateLimit: {limit: 10, window: 60} # requests per window of seconds
+        disconnect: {percent: 5, mode: reset, afterBytes: 10} # see below
         routes: ["GET /users/:id"]         # optional; leave out to cover every route
 ```
 
@@ -2066,12 +2067,43 @@ request's `x-mock-scenario: <name>` header picks another one for that request.
 A header that names an unknown or invalid scenario, or is empty, gets 400 with
 the usable names. `--seed <N>` makes the random draws repeat from run to run.
 
-Each request goes through the rate limit first, then the error draw, then the
+Each request goes through the rate limit first, then one draw that decides
+between an error, a dropped connection and the normal answer, then the
 latency, which is added to `--delay`. Past the limit the answer is 429 with a
 `Retry-After` header in whole seconds until the window ends. An injected error
 replays the route's own example with that status when it has one, and
 otherwise answers a JSON body naming the scenario. The log line ends with what
 the scenario did, for example `[flaky: 503 injected, +420ms]`.
+
+`disconnect` ends the connection instead of answering, for `percent` of the
+requests (0 to 100, decimals allowed). `mode: close` closes it the ordinary way
+and `mode: reset` resets it, which clients report as "connection reset by
+peer". Without `afterBytes` nothing is sent at all. With it, the status line
+and headers go out with the full `Content-Length`, then that many bytes of the
+body, and then the connection ends. The count stops one byte short of the
+body's end, so the answer is never whole. An answer with no body to cut (an
+empty example, a HEAD request, a 204 or 304) is sent whole and the connection
+closed after it, in either mode. A client that reads so slowly that the bytes
+cannot be handed over within five seconds is dropped then, with fewer bytes
+than asked for. `errors.percent` and
+`disconnect.percent` share the requests, so together they may be at most 100.
+A request past the rate limit gets its 429, not the drop, and the latency
+still comes first: latency with a disconnect stalls and then drops, and
+latency alone is the way to answer very late. The log line says
+`closed before answering`, `reset before answering` or, for a cut body,
+`reset after 10 of 512 body bytes`, next to the status that would have been
+sent.
+
+Three things to know when testing against a dropped connection. Apinata's own
+client, like curl and browsers, sends a GET or another idempotent request a
+second time when a connection it was reusing drops before any answer, so one
+send can show as two calls in the log, and with a `percent` under 100 the
+second may succeed; a POST is never sent twice. After a reset, a client may
+have received fewer body bytes than the log says were sent, since a reset
+lets the system throw away bytes that were still on their way; on Windows
+this can turn a cut body into a plain connection error. And a client that
+pipelines requests may see a reset where a close was asked for, and may lose
+the end of an earlier answer it had not read yet.
 
 Rate-limit counters live in memory, so restarting the server resets them. The
 desktop app's reload keeps a scenario's counter while its definition is
@@ -2547,7 +2579,8 @@ When the collection declares [fault scenarios](#fault-scenarios), the same
 panel shows a Fault scenario row: None and one button per scenario. Choosing
 one applies it to the running server at once and to later starts, and each
 received call then ends with what the scenario did, for example
-`[flaky: 503 injected, +420ms]`. A scenario that breaks a rule is listed under
+`[flaky: 503 injected, +420ms]` or `[flaky: reset before answering]`. A
+scenario that breaks a rule is listed under
 the row with the reason and cannot be chosen. If an edit removes the chosen
 scenario, the server goes back to None and a notice says so.
 
@@ -3205,8 +3238,13 @@ draws. Its result lists the usable scenario names, and an unknown or invalid
 name is an error that lists them. A request can still pick another scenario
 with its `x-mock-scenario` header; to change the default, stop the mock and
 start it again. Each `mock_hits` entry carries the `scenario` it ran under and
-the `fault`: its `kind` (`error`, `rate_limited`, `other`, or null when the
-scenario only added latency) and the `delay_ms` it added.
+the `fault`: its `kind` (`error`, `rate_limited`, `closed`, `reset`, `other`,
+or null when the scenario only added latency), the `delay_ms` it added and,
+when the body was cut, `body_sent`, the body bytes that were to go out first. A
+`closed` or `reset` fault without `body_sent` ended the connection before any
+answer; `status` is then the status that would have been sent. An answer that
+had no body to cut and so went out whole shows as `closed` with a `body_sent`
+of 0, also under a `reset` scenario.
 The agent can record another app's traffic the way `apinata capture` does.
 `capture_start` names the hosts the proxy may reach, a time limit of 1 to 60
 minutes (10 by default) and, for a reverse proxy, the `upstream` URL. The first

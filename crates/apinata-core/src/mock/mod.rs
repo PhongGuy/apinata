@@ -1,5 +1,6 @@
 //! A local mock server that answers from a collection's saved examples.
 
+mod conn;
 mod pick;
 mod respond;
 mod routes;
@@ -360,6 +361,12 @@ pub struct MockHit {
     pub fault: Option<MockFault>,
     /// Milliseconds of latency the scenario added to the server's own delay.
     pub delay_ms: u64,
+    /// How many body bytes the scenario meant to let out before it ended the connection, or
+    /// `None` when the body was not cut. The client may have received fewer after a reset, or
+    /// when it read too slowly and the server stopped waiting for it.
+    pub body_sent: Option<u64>,
+    /// The length of the body the answer promised; read only for a cut.
+    pub(crate) body_len: u64,
 }
 
 /// A fault a scenario injected in place of the example.
@@ -370,6 +377,11 @@ pub enum MockFault {
     Error,
     /// A 429 with `Retry-After`, because the scenario's rate limit was reached.
     RateLimited,
+    /// The connection was closed instead of answered, or partway through the body when
+    /// [`MockHit::body_sent`] is set.
+    Closed,
+    /// The connection was reset, at the same points as [`MockFault::Closed`].
+    Reset,
 }
 
 impl MockHit {
@@ -391,11 +403,14 @@ impl MockHit {
             scenario: None,
             fault: None,
             delay_ms: 0,
+            body_sent: None,
+            body_len: 0,
         }
     }
 
     /// A one-line log entry: `<at> <METHOD> <path> -> <status> <request> / <example>`, then
-    /// the scenario's part in brackets, e.g. `[flaky: 503 injected, +420ms]`.
+    /// the scenario's part in brackets, e.g. `[flaky: 503 injected, +420ms]` or
+    /// `[flaky: reset after 10 of 512 body bytes]`.
     pub fn line(&self) -> String {
         let head = format!("{} {} {} -> ", self.at, self.method, self.path);
         let line = match (&self.request, &self.example) {
@@ -418,6 +433,17 @@ impl MockHit {
         match self.fault {
             Some(MockFault::Error) => parts.push(format!("{} injected", self.status)),
             Some(MockFault::RateLimited) => parts.push("429 rate limited".to_string()),
+            Some(fault @ (MockFault::Closed | MockFault::Reset)) => {
+                let how = if fault == MockFault::Reset {
+                    "reset"
+                } else {
+                    "closed"
+                };
+                parts.push(match self.body_sent {
+                    Some(sent) => format!("{how} after {sent} of {} body bytes", self.body_len),
+                    None => format!("{how} before answering"),
+                });
+            }
             None => {}
         }
         if self.delay_ms > 0 {
@@ -441,6 +467,37 @@ fn hit_stamp(at: std::time::SystemTime) -> String {
 fn a_hit_is_stamped_in_utc_to_the_second() {
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_893_553_445_987);
     assert_eq!(hit_stamp(at), "2030-01-02T03:04:05Z");
+}
+
+#[cfg(test)]
+#[test]
+fn a_hit_line_says_how_the_connection_was_dropped() {
+    let hit = |fault, cut: Option<(u64, u64)>, delay_ms| {
+        let mut hit = MockHit::new("GET", "/users", 200, Some(("u", "ok")), false);
+        hit.at = "T".into();
+        hit.scenario = Some("s".into());
+        hit.fault = Some(fault);
+        hit.delay_ms = delay_ms;
+        hit.body_sent = cut.map(|(sent, _)| sent);
+        hit.body_len = cut.map_or(0, |(_, len)| len);
+        hit.line()
+    };
+    assert_eq!(
+        hit(MockFault::Closed, None, 0),
+        "T GET /users -> 200 u / ok [s: closed before answering]"
+    );
+    assert_eq!(
+        hit(MockFault::Reset, None, 420),
+        "T GET /users -> 200 u / ok [s: reset before answering, +420ms]"
+    );
+    assert_eq!(
+        hit(MockFault::Reset, Some((10, 512)), 0),
+        "T GET /users -> 200 u / ok [s: reset after 10 of 512 body bytes]"
+    );
+    assert_eq!(
+        hit(MockFault::Closed, Some((0, 0)), 0),
+        "T GET /users -> 200 u / ok [s: closed after 0 of 0 body bytes]"
+    );
 }
 
 /// Builds throwaway collections for the module's unit tests.
