@@ -2079,7 +2079,7 @@ peer". Without `afterBytes` nothing is sent at all. With it, the status line
 and headers go out with the full `Content-Length`, then that many bytes of the
 body, and then the connection ends. The count stops one byte short of the
 body's end, so the answer is never whole. An answer with no body to cut (an
-empty example, a HEAD request, a 204 or 304) is sent whole and the connection
+empty example, a HEAD request, a 2xx answer to CONNECT, a 204 or 304) is sent whole and the connection
 closed after it, in either mode. A client that reads so slowly that the bytes
 cannot be handed over within five seconds is dropped then, with fewer bytes
 than asked for. `errors.percent` and
