@@ -1104,3 +1104,128 @@ fn the_mock_lists_draw_real_scripts_and_emoji_as_written(cx: &mut TestAppContext
     );
     assert!(all.iter().all(|t| !t.contains('\u{fffd}')), "{all:?}");
 }
+
+// A running mock over `mocked()` that keeps one connection open at a time.
+fn limited_mock(cx: &mut TestAppContext, col: &tempfile::TempDir) -> (Started, SocketAddr) {
+    let s = start(cx, col);
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| {
+        w.set_mock_max_connections(1);
+        w.set_mock(&root, true, cx);
+    });
+    let addr = running(cx, &s.ws, &s.root);
+    frame(cx, s.win);
+    (s, addr)
+}
+
+// A keep-alive call answered once and left open, so it holds the server's only slot.
+fn hold(addr: SocketAddr) -> TcpStream {
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(s, "GET /users HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+    let mut seen = Vec::new();
+    let mut byte = [0u8; 1];
+    while !String::from_utf8_lossy(&seen).ends_with("}") {
+        assert_eq!(s.read(&mut byte).unwrap(), 1, "the held call ended early");
+        seen.push(byte[0]);
+    }
+    s
+}
+
+// One connection past the limit, which the server closes without a byte.
+fn knock(addr: SocketAddr) {
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut rest = Vec::new();
+    let _ = s.read_to_end(&mut rest);
+    assert!(rest.is_empty(), "a refused connection got an answer");
+}
+
+fn core_refused(cx: &mut TestAppContext, s: &Started) -> u64 {
+    s.ws.read_with(cx, |w, _| w.mock_refused(&s.root).map(|r| r.count))
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_mock_with_nothing_refused_shows_no_refused_line(cx: &mut TestAppContext) {
+    let col = mocked();
+    let (s, addr) = limited_mock(cx, &col);
+    open_received(cx, &s);
+    let _held = hold(addr);
+    wait_real(cx, |cx| core_hits(cx, &s) == 1);
+    assert_eq!(core_refused(cx, &s), 0);
+    assert!(!present(cx, s.win, "mock-refused"));
+}
+
+#[gpui_kit::test]
+fn connections_refused_at_the_limit_are_counted_in_the_open_list(cx: &mut TestAppContext) {
+    let col = mocked();
+    let (s, addr) = limited_mock(cx, &col);
+    open_received(cx, &s);
+    let _held = hold(addr);
+    knock(addr);
+    knock(addr);
+    wait_real(cx, |cx| core_refused(cx, &s) == 2);
+    assert_eq!(
+        label(cx, s.win, "mock-refused").as_deref(),
+        Some("2 connections refused at the limit of 1")
+    );
+}
+
+#[gpui_kit::test]
+fn the_refused_count_redraws_the_open_list_without_a_hit(cx: &mut TestAppContext) {
+    let col = mocked();
+    let (s, addr) = limited_mock(cx, &col);
+    open_received(cx, &s);
+    let _held = hold(addr);
+    knock(addr);
+    wait_real(cx, |cx| core_refused(cx, &s) == 1);
+    assert_eq!(
+        label(cx, s.win, "mock-refused").as_deref(),
+        Some("1 connection refused at the limit of 1")
+    );
+    let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = notified.clone();
+    let _watch = cx.update(|cx| {
+        cx.observe(&s.ws, move |_, _| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+    knock(addr);
+    knock(addr);
+    wait_real(cx, |cx| core_refused(cx, &s) == 3);
+    // Nothing but the open list's own tick can notice a refusal, since none is a hit.
+    wait_real(cx, |cx| {
+        cx.executor()
+            .advance_clock(apinata_app::mock_server::REFUSED_TICK);
+        notified.load(Ordering::SeqCst) > 0
+    });
+    assert_eq!(core_hits(cx, &s), 1);
+    assert_eq!(
+        label(cx, s.win, "mock-refused").as_deref(),
+        Some("3 connections refused at the limit of 1")
+    );
+}
+
+#[gpui_kit::test]
+fn a_new_server_starts_with_no_refused_line(cx: &mut TestAppContext) {
+    let col = mocked();
+    let (s, addr) = limited_mock(cx, &col);
+    open_received(cx, &s);
+    let held = hold(addr);
+    knock(addr);
+    wait_real(cx, |cx| core_refused(cx, &s) == 1);
+    assert!(label(cx, s.win, "mock-refused").is_some());
+    drop(held);
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| w.set_mock(&root, false, cx));
+    frame(cx, s.win);
+    s.ws.update(cx, |w, cx| w.set_mock(&root, true, cx));
+    running(cx, &s.ws, &s.root);
+    frame(cx, s.win);
+    if !present(cx, s.win, "mock-received") {
+        open_received(cx, &s);
+    }
+    assert_eq!(core_refused(cx, &s), 0);
+    assert!(!present(cx, s.win, "mock-refused"));
+}
