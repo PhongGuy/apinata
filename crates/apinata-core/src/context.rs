@@ -1224,8 +1224,8 @@ impl VarContext {
             let environment = selected.filter(|_| scope == VarScope::Environment);
             return Some(hint(scope, environment, hidden));
         }
-        // A secret without a value is in no lookup map, so the selected environment's names
-        // are read here too, ahead of the other environments.
+        // A secret without a value is in no lookup map, so every environment's names are
+        // read here: the selected one first when the selection counts, then the rest by name.
         let environments = (self.env_names.iter())
             .filter(|(env, _)| selected == Some(env.as_str()))
             .chain((self.env_names.iter()).filter(|(env, _)| selected != Some(env.as_str())));
