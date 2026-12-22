@@ -192,3 +192,14 @@ async fn a_cap_past_what_a_semaphore_holds_still_starts_and_answers() {
     let (_d, h) = mock(MockOptions::new().max_connections(usize::MAX)).await;
     let _a = held(&h).await;
 }
+
+#[tokio::test]
+async fn the_handle_reports_the_limit_it_runs_under() {
+    let (_d, h) = mock(MockOptions::new().max_connections(3)).await;
+    assert_eq!(h.max_connections(), 3);
+    let (_d, h) = mock(MockOptions::new()).await;
+    assert_eq!(
+        h.max_connections(),
+        apinata_core::mock::DEFAULT_MAX_CONNECTIONS
+    );
+}
