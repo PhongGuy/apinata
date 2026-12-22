@@ -1024,4 +1024,9 @@ pub enum NoticeKind {
     Warnings(Vec<String>),
     /// A move to a secret took this reference, which a redo of it must reuse.
     MovedToSecret(SecretRef),
+    /// A save wrote the description link the person typed; the workspace allows its host.
+    ContractLinkSaved {
+        /// The link's host, in lower case.
+        host: String,
+    },
 }
