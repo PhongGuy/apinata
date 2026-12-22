@@ -9,7 +9,6 @@ use apinata_core::{
     TestOutcome, VarContext, Verdict, rerun_slots, run,
 };
 use common::write_tree;
-use std::net::TcpListener;
 use std::path::Path;
 use std::sync::Arc;
 use wiremock::matchers::path;
@@ -35,12 +34,9 @@ fn req(name: &str, seq: u32, url: &str, want: u16) -> String {
     )
 }
 
-/// A 127.0.0.1 port nothing listens on: bound to learn a free port, then released.
+/// A path on a 127.0.0.1 port that refuses every connection.
 fn dead_url() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}/x")
+    format!("{}/x", common::dead_url())
 }
 
 async fn run_plan(c: &Collection, plan: apinata_core::RunPlan) -> RunReport {

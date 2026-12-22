@@ -157,10 +157,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_names_the_ws_url_redacted() {
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-            listener.local_addr().expect("addr").port()
-        };
+        let port = crate::hang_guard::dead_port();
         let url = format!("http://u:pw@127.0.0.1:{port}/path?key=s3cret");
         let err = refusal(&exec(), &get(&url, "")).await;
         assert!(matches!(err, ExecError::Connect { .. }), "{err:?}");
@@ -220,11 +217,7 @@ mod tests {
                 .await;
         })
         .await;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")
-            .expect("bind")
-            .local_addr()
-            .expect("addr")
-            .port();
+        let closed = crate::hang_guard::dead_port();
         let capped = Executor::new(
             ExecOptions::new()
                 .network(NetworkSettings::new().proxy(GlobalProxy::Off))

@@ -1,7 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
-use crate::common::dead_port;
 use apinata_core::mock::{MockError, MockOptions, start};
 use apinata_core::{Collection, ContextOptions, VarContext};
 
@@ -161,7 +160,8 @@ async fn a_non_loopback_bind_is_refused_unless_allowed_and_nothing_is_listening_
 #[tokio::test]
 async fn a_port_in_use_is_a_bind_error() {
     let (_d, c, ctx) = open(&[("u.yml", &req("u", 1, "GET", "/users", USERS))]);
-    let taken = dead_port();
+    let held = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let taken = held.local_addr().expect("addr").port();
     let err = start(&c, &ctx, MockOptions::new().port(taken))
         .await
         .err()

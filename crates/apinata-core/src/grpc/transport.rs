@@ -317,24 +317,6 @@ mod tests {
             .await
     }
 
-    // Bound for the whole process but never listening, so every connect is refused and no
-    // server of a parallel test can take the port over.
-    fn closed_port() -> u16 {
-        use socket2::{Domain, Socket, Type};
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
-        socket
-            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
-            .expect("bind");
-        let port = socket
-            .local_addr()
-            .expect("addr")
-            .as_socket()
-            .expect("ip")
-            .port();
-        std::mem::forget(socket);
-        port
-    }
-
     fn plain() -> Executor {
         Executor::new(ExecOptions::new()).expect("executor")
     }
@@ -435,7 +417,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_connect_failure_is_the_exec_error_under_the_status() {
-        let (_d, t) = target(&format!("grpc://127.0.0.1:{}", closed_port()));
+        let (_d, t) = target(&format!(
+            "grpc://127.0.0.1:{}",
+            crate::hang_guard::dead_port()
+        ));
         let status = unary(&plain(), &t, "hi").await.expect_err("refused");
         let source = std::error::Error::source(&status).expect("source");
         assert!(

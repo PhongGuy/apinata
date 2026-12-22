@@ -21,10 +21,9 @@ use gpui_kit::{
 const CLIENT_SECRET: &str = "cs-77aa-SECRET";
 const SHOWN: &str = "Hidden character U+200B in the value of header \"X-Key\"";
 
-/// A local address nothing listens on.
+/// A local address that refuses every connection.
 fn closed_port() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    format!("http://{}", listener.local_addr().expect("addr"))
+    crate::support::dead_url()
 }
 
 /// An `X-Key` row with a zero-width space under `rows`, then client-credentials auth whose

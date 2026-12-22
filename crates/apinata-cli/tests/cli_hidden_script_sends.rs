@@ -175,10 +175,7 @@ async fn the_json_report_lists_them_on_the_senders_row() {
 
 #[test]
 fn a_row_that_could_not_connect_keeps_what_its_script_sent() {
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        format!("http://{}", listener.local_addr().expect("addr"))
-    };
+    let closed = crate::common::dead_url();
     let dir = collection(&closed);
     for name in ["c.yml", "loop.yml", "nested/n.yml"] {
         std::fs::remove_file(dir.path().join(name)).expect("removes");

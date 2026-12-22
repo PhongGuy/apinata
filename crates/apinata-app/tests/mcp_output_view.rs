@@ -113,11 +113,7 @@ fn a_call_fills_the_result_tab_and_the_log_tab_lists_the_exchange(cx: &mut TestA
 
 #[gpui_kit::test]
 fn a_failed_connect_shows_the_reason_and_the_log(cx: &mut TestAppContext) {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::support::dead_port();
     let (_none, _col, s, tab) = setup_at(cx, Some(&format!("http://127.0.0.1:{port}/mcp")));
     let (m, out) = parts(cx, &s, tab);
     let root = s.root.clone();
@@ -497,11 +493,7 @@ fn the_full_connect_error_keeps_its_secrets_masked(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_refused_connect_keeps_its_secrets_masked(cx: &mut TestAppContext) {
     http_ready(cx);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::support::dead_port();
     let item = format!(
         "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:{port}/mcp?key={{{{token}}}}\"\n  auth: inherit\n\nsettings:\n  timeout: 10000\n"
     );
@@ -611,12 +603,8 @@ fn a_reader_scrolled_up_stays_on_the_same_row_as_old_events_drop(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_reconnect_starts_the_rows_over_and_closes_opened_ones(cx: &mut TestAppContext) {
-    // A port bound then released: nothing listens there, so the connect fails at once.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // A port that refuses every connection, so the connect fails at once.
+    let port = crate::support::dead_port();
     let url = format!("http://127.0.0.1:{port}/mcp");
     let (_server, _col, s, tab) = setup_at(cx, Some(&url));
     let (m, out) = parts(cx, &s, tab);

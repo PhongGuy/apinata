@@ -106,11 +106,7 @@ fn a_missing_recorded_file_is_a_clear_error() {
 
 #[test]
 fn an_unreachable_recorded_link_is_a_clear_error() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::common::dead_port();
     let parent = tempfile::tempdir().unwrap();
     let root = reference_only(
         parent.path(),
