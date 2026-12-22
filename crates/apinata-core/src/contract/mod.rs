@@ -10,7 +10,7 @@ mod setting;
 mod validate;
 
 pub use report::{
-    ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, SchemaFailure,
+    ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, MatchedBy, SchemaFailure,
 };
 pub use setting::ContractSetting;
 
@@ -103,18 +103,21 @@ impl Contract {
         self.inner.version == Version::Swagger2
     }
 
-    /// Check `response` against the operation the request at `request_path` (its raw URL and
-    /// method) matches. Pure and synchronous.
+    /// Check `response` against the operation the request at `request_path` matches: by its
+    /// import record, by `raw_url` as the file writes it, or by the path of `sent_url`, the URL
+    /// that went out. Pure and synchronous.
     pub fn check(
         &self,
         request_path: &ItemPath,
         raw_url: &str,
+        sent_url: &str,
         method: &str,
         response: &Response,
     ) -> ContractReport {
         let inner = &*self.inner;
         let unmatched = |reason: &str| ContractReport {
             operation: None,
+            matched_by: None,
             checks: vec![checks::skipped(ContractCheckKind::Operation, reason, None)],
         };
         if self.is_swagger2() {
@@ -126,14 +129,16 @@ impl Contract {
             &inner.folders,
             request_path,
             raw_url,
+            sent_url,
             method,
         );
         match found {
             Match::Skipped(reason) => unmatched(reason),
-            Match::Found(i) => {
+            Match::Found(i, by) => {
                 let op = inner.index.get(i);
                 ContractReport {
                     operation: Some(op.key.clone()),
+                    matched_by: Some(by),
                     checks: checks::run(&inner.root, inner.version, &op.pointer, method, response),
                 }
             }

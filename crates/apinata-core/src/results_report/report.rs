@@ -2,7 +2,9 @@
 
 use std::fmt::Write;
 
-use crate::contract::{ContractCheck, ContractCheckKind, ContractReport, ContractVerdict};
+use crate::contract::{
+    ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, MatchedBy,
+};
 use crate::{
     AssertionOutcome, ConsoleEntry, RequestResult, RunError, TestOutcome, VarOutcome, VarResult,
     Verdict,
@@ -355,6 +357,8 @@ pub(crate) struct TestRow {
 #[derive(Serialize)]
 pub(crate) struct ContractRow {
     pub operation: Option<String>,
+    /// `recorded`, `key` or `path_template`; `null` when no operation was found.
+    pub matched_by: Option<&'static str>,
     pub checks: Vec<ContractCheckRow>,
 }
 
@@ -510,8 +514,21 @@ impl ContractRow {
         };
         ContractRow {
             operation: report.operation.clone(),
+            matched_by: report.matched_by.map(|by| match by {
+                MatchedBy::Recorded => "recorded",
+                MatchedBy::Key => "key",
+                MatchedBy::PathTemplate => "path_template",
+            }),
             checks: report.checks.iter().map(check).collect(),
         }
+    }
+
+    /// The operation and how it was found, for a match made on the sent path alone: the one
+    /// kind of match a reader should look at twice.
+    pub(crate) fn match_note(&self) -> Option<String> {
+        let operation = self.operation.as_deref()?;
+        (self.matched_by == Some("path_template"))
+            .then(|| format!("{operation} (matched by path template)"))
     }
 }
 
@@ -784,6 +801,9 @@ impl Report {
             }
             for t in &r.tests {
                 let _ = writeln!(out, "   {}", t.line());
+            }
+            if let Some(note) = r.contract.as_ref().and_then(ContractRow::match_note) {
+                let _ = writeln!(out, "   contract operation: {note}");
             }
             for line in r
                 .contract
@@ -1268,6 +1288,7 @@ mod contract_tests {
         .hiding(&["s3cret"]);
         result.contract = Some(ContractReport {
             operation: Some("GET /pets".into()),
+            matched_by: Some(crate::contract::MatchedBy::Key),
             checks: vec![ContractCheck {
                 kind: ContractCheckKind::Body,
                 verdict: ContractVerdict::Fail,
@@ -1304,6 +1325,7 @@ mod contract_tests {
         .hiding(hidden);
         result.contract = Some(ContractReport {
             operation: None,
+            matched_by: None,
             checks: vec![ContractCheck {
                 kind: ContractCheckKind::Body,
                 verdict: ContractVerdict::Fail,

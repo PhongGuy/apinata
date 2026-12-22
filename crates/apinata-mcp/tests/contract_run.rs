@@ -9,11 +9,12 @@ use crate::contract_send::{
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// `pets.yml` (`{{base}}/pets`, seq 1) and `literal.yml` (the upstream's full URL, seq 2).
+/// `pets.yml` (`{{base}}/pets`, seq 1) and `literal.yml` (a path the description lacks, on
+/// the upstream's full URL, seq 2).
 async fn two_requests(uri: &str, extensions: &str) -> TestServer {
     let root = root(uri, extensions);
     let pets = request("pets", 1, "GET", "{{base}}/pets");
-    let literal = request("literal", 2, "GET", &format!("{uri}/pets"));
+    let literal = request("literal", 2, "GET", &format!("{uri}/owners"));
     TestServer::start(&[
         ("opencollection.yml", root.as_str()),
         ("openapi.json", SPEC),

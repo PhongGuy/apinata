@@ -1,6 +1,6 @@
 //! Contract checks in the run report: the JSON rows and counts, and the text lines.
 
-use crate::contract_support::{ROOT, contract_in};
+use crate::contract_support::{ROOT, contract_in, sent};
 use apinata_core::contract::ContractVerdict;
 use apinata_core::{ItemPath, Outcome, RequestResult, Response, ResultsReport};
 use serde_json::{Value, json};
@@ -23,7 +23,8 @@ fn spec() -> Value {
                 "additionalProperties": {"type": "integer"}}}}}}}},
         "/closed": {"get": {"responses": {"200": {"description": "ok",
             "content": {"application/json": {"schema": {"type": "object",
-                "additionalProperties": false}}}}}}}
+                "additionalProperties": false}}}}}}},
+        "/pets/{id}": {"get": {"responses": {"200": {"description": "ok"}}}}
     }})
 }
 
@@ -36,7 +37,7 @@ fn result(file: &str, route: &str, status: u16, body: &str) -> RequestResult {
         .with_header("X-Rate", "5")
         .with_text_body(body);
     let url = format!("{{{{base}}}}{route}");
-    let report = contract_in(ROOT, &spec()).check(&item, &url, "GET", &response);
+    let report = contract_in(ROOT, &spec()).check(&item, &url, &sent(&url), "GET", &response);
     let failed = report
         .checks
         .iter()
@@ -78,7 +79,7 @@ fn the_json_row_lists_each_check_and_its_failures() {
     let json = parsed(&ResultsReport::new([], [&broken]));
     assert_eq!(
         json["results"][0]["contract"],
-        json!({"operation": "GET /pets", "checks": [
+        json!({"operation": "GET /pets", "matched_by": "key", "checks": [
             pass("status"), pass("content_type"), pass("headers"),
             {"kind": "body", "verdict": "fail", "reason": null, "schema_path": null, "failures": [
                 {"instance_path": "/items/2/id", "schema_path": TYPE_AT,
@@ -96,7 +97,7 @@ fn a_skipped_check_carries_its_reason_and_an_unchecked_row_is_null() {
     let json = parsed(&ResultsReport::new([], [&lost, &plain]));
     assert_eq!(
         json["results"][0]["contract"],
-        json!({"operation": null, "checks": [{"kind": "operation", "verdict": "skipped",
+        json!({"operation": null, "matched_by": null, "checks": [{"kind": "operation", "verdict": "skipped",
             "reason": NO_MATCH, "schema_path": null, "failures": []}]}),
         "{json}"
     );
@@ -302,4 +303,46 @@ fn junit_escapes_markup_in_a_body_key() {
         "{xml}"
     );
     assert!(!xml.contains("<b>"), "{xml}");
+}
+
+const BY_TEMPLATE: &str = "contract operation: GET /pets/{} (matched by path template)";
+
+#[test]
+fn a_path_template_match_is_named_in_every_report() {
+    let one = result("one.yml", "/pets/42", 200, "{}");
+    let report = ResultsReport::new([], [&one]);
+    let json = parsed(&report);
+    let contract = &json["results"][0]["contract"];
+    assert_eq!(contract["operation"], "GET /pets/{}", "{json}");
+    assert_eq!(contract["matched_by"], "path_template", "{json}");
+    let text = report.to_text();
+    assert!(
+        text.contains(&format!(
+            "one (200) - 0 ms\n   {BY_TEMPLATE}\n   ✓ contract status\n"
+        )),
+        "{text}"
+    );
+    let xml = report.to_junit(TS, "h", false);
+    assert!(
+        xml.contains(&format!("    <system-out>{BY_TEMPLATE}</system-out>\n")),
+        "{xml}"
+    );
+    let html = report.to_html("now");
+    assert!(
+        html.contains("<p class=\"muted\">GET /pets/{} (matched by path template)</p>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_key_match_adds_no_line_to_the_text_junit_or_html_report() {
+    let listed = result("pets.yml", "/pets", 200, r#"{"items":[]}"#);
+    let report = ResultsReport::new([], [&listed]);
+    for out in [
+        report.to_text(),
+        report.to_junit(TS, "h", false),
+        report.to_html("now"),
+    ] {
+        assert!(!out.contains("matched by"), "{out}");
+    }
 }

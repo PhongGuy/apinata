@@ -1,10 +1,10 @@
 //! `RunOptions::contract`: each answered HTTP request is checked against the description, and
 //! a failed check fails the request.
 
-use crate::contract_support::{ROOT, contract_in, verdicts};
+use crate::contract_support::{ROOT, contract_in, skip_reason, verdicts};
 use crate::script_support::{on, run_dir, script, scripted, write_tree};
 
-use apinata_core::contract::{Contract, ContractCheckKind};
+use apinata_core::contract::{Contract, ContractCheckKind, MatchedBy};
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, Outcome, RequestResult,
     RunOptions, RunReport, VarContext, run,
@@ -274,4 +274,50 @@ async fn a_parallel_run_shares_one_contract_and_keeps_run_order() {
     );
     assert!(report.results.iter().all(|r| r.contract.is_some()));
     assert_eq!(report.summary.contract_failed, 1);
+}
+
+/// `/pets/{id}` and `/owners/{id}` each answer 200 with any JSON object.
+fn by_id() -> Contract {
+    let get = json!({"get": {"responses": {"200": {"description": "ok",
+        "content": {"application/json": {"schema": {"type": "object"}}}}}}});
+    contract_in(
+        ROOT,
+        &json!({"openapi": "3.0.3", "info": {"title": "p", "version": "1"},
+            "paths": {"/pets/{id}": get.clone(), "/owners/{id}": get}}),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_path_value_is_checked_against_its_template() {
+    let opts = RunOptions::new().contract(Some(by_id()));
+    let r = one("/pets/42", 200, "{}", opts).await;
+    assert_eq!(r.outcome, Outcome::Passed, "{r:?}");
+    let report = r.contract.as_ref().expect("checked");
+    assert_eq!(report.operation.as_deref(), Some("GET /pets/{}"));
+    assert_eq!(report.matched_by, Some(MatchedBy::PathTemplate));
+    assert_eq!(
+        verdicts(report).last(),
+        Some(&(ContractCheckKind::Body, "pass"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_url_a_script_rewrote_is_not_checked_as_the_written_one() {
+    let s = serve(&[("/owners/x", 200, "{}")]).await;
+    let rewrite = "req.setUrl(req.getUrl().replace('/pets/x', '/owners/x'));";
+    let scripts = script("before-request", rewrite);
+    let dir = write_tree(&[
+        ("opencollection.yml", &root(&s.uri())),
+        ("a.yml", &scripted("a", "{{base}}/pets/x", &scripts, "")),
+    ]);
+    let opts = on().contract(Some(by_id()));
+    let r = (*run_dir(dir.path(), opts).await.results[0]).clone();
+    assert_eq!(r.outcome, Outcome::Passed, "{r:?}");
+    assert_eq!(r.response.as_ref().map(|r| r.status()), Some(200), "{r:?}");
+    let report = r.contract.as_ref().expect("checked");
+    assert_eq!(report.operation, None);
+    assert_eq!(
+        skip_reason(report, ContractCheckKind::Operation),
+        "the sent URL does not fit the written one"
+    );
 }
