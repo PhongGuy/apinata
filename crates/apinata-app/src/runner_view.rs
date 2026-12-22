@@ -851,6 +851,7 @@ pub fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
                 .find(|t| t.script_error || matches!(t.verdict, Verdict::Fail { .. }))
                 .map(|t| r.redact(&test_line(t).1))
         })
+        .or_else(|| contract_failure(r))
         .or_else(|| r.status_failure.map(|code| format!("Status {code}")))
         .or_else(|| {
             (r.mcp.as_ref().is_some_and(|m| m.is_error == Some(true)))
@@ -864,6 +865,36 @@ pub fn failure_reason(r: &RequestResult, env: Option<&str>) -> Option<String> {
         Some(earlier) => format!("{detail}; last attempt: {earlier}"),
         None => detail,
     }))
+}
+
+/// "Contract: N passed, N failed, N skipped" from core's summary of the run, so the app and
+/// the CLI report the same counts; `None` when the run made no contract check.
+pub fn contract_summary_line(summary: &apinata_core::Summary) -> Option<String> {
+    let (passed, failed, skipped) = (
+        summary.contract_passed,
+        summary.contract_failed,
+        summary.contract_skipped,
+    );
+    (passed + failed + skipped > 0)
+        .then(|| format!("Contract: {passed} passed, {failed} failed, {skipped} skipped"))
+}
+
+// The first failed contract check of a failed row; a cancelled or errored row keeps its own
+// reason, whatever its checks say.
+fn contract_failure(r: &RequestResult) -> Option<String> {
+    if r.outcome != Outcome::Failed {
+        return None;
+    }
+    let check = (r.contract.as_ref()?.checks.iter())
+        .find(|c| matches!(c.verdict, apinata_core::contract::ContractVerdict::Fail))?;
+    let label = crate::tests_view::contract_label(check.kind).to_lowercase();
+    Some(match check.failures.first() {
+        Some(f) => format!(
+            "Contract {label}: {}",
+            crate::tests_view::contract_failure_line(f, r)
+        ),
+        None => format!("Contract {label}"),
+    })
 }
 
 /// The whole error chain behind a finished row's short reach line, redacted as the reason is;
@@ -1786,6 +1817,15 @@ impl Render for RunnerView {
                 .text_color(ui::Tone::Warning.colour(cx))
                 .child(e.clone())
         });
+        // A description that could not be loaded leaves the run unchecked; it is said once.
+        let contract_note = model.contract_note().map(|note| {
+            div()
+                .id("run-contract-note")
+                .test_support()
+                .aria_label(note.to_owned())
+                .text_color(ui::Tone::Warning.colour(cx))
+                .child(note.to_owned())
+        });
         let notice = (!model.unsaved().is_empty()).then(|| {
             let text = format!(
                 "Unsaved edits are not part of this run: {}",
@@ -1807,7 +1847,9 @@ impl Render for RunnerView {
             )
             .text_size(style::TEXT_SMALL)
         });
-        let has_errors = !model.load_errors().is_empty() || !model.skipped().is_empty();
+        let has_errors = !model.load_errors().is_empty()
+            || !model.skipped().is_empty()
+            || model.contract_note().is_some();
         let row_count = model.rows().len();
         let view = cx.entity();
         let muted = cx.theme().muted_foreground;
@@ -1985,6 +2027,23 @@ impl Render for RunnerView {
                 );
             rows.push(item.into_any_element());
         }
+        // Core's contract counts for a finished run, one line under its summary.
+        let contract_summary = match model.state() {
+            RunState::Finished(summary) => contract_summary_line(summary).map(|line| {
+                let tone = if summary.contract_failed > 0 {
+                    ui::Tone::Danger.colour(cx)
+                } else {
+                    cx.theme().muted_foreground
+                };
+                div()
+                    .id("run-contract-summary")
+                    .test_support()
+                    .aria_label(line.clone())
+                    .text_color(tone)
+                    .child(line)
+            }),
+            _ => None,
+        };
         let status = match model.state() {
             RunState::Finished(summary) => {
                 let t = Tally {
@@ -2019,8 +2078,13 @@ impl Render for RunnerView {
             .children(stale.map(|d| d.flex_none()))
             .when(has_errors, |d| {
                 d.child(
-                    shrink_scroll("run-notes")
-                        .child(v_flex().gap_2().children(skipped).children(errors)),
+                    shrink_scroll("run-notes").child(
+                        v_flex()
+                            .gap_2()
+                            .children(skipped)
+                            .children(errors)
+                            .children(contract_note),
+                    ),
                 )
             })
             .children(plan)
@@ -2060,6 +2124,7 @@ impl Render for RunnerView {
                     .when_some(tone, |d, tone| d.text_color(tone.colour(cx)))
                     .child(text)
             }))
+            .children(contract_summary.map(|d| d.flex_none()))
             .into_any_element()
     }
 }
@@ -2117,9 +2182,9 @@ impl RunnerView {
 mod tests {
     use super::{
         ItemPath, Outcome, RequestResult, RowState, RunRow, Tally, all_rows_text,
-        data_summary_text, failure_detail, failure_reason, iteration_header, iterations_hint_text,
-        plan_count_text, result_word, row_checks, row_tone, skip_reason, summary_line,
-        summary_tone, tally,
+        contract_summary_line, data_summary_text, failure_detail, failure_reason, iteration_header,
+        iterations_hint_text, plan_count_text, result_word, row_checks, row_tone, skip_reason,
+        summary_line, summary_tone, tally,
     };
     use crate::ui::Tone;
     use apinata_core::{Assertion, AssertionOutcome, RunStop, SkipCause, Verdict};
@@ -2486,6 +2551,70 @@ mod tests {
         assert_eq!(
             summary_line(&script),
             "1 request: 1 passed, 0 failed (stopped by a script)"
+        );
+    }
+
+    const PETS_SPEC: &str = r#"{"openapi":"3.0.3","info":{"title":"p","version":"1"},"paths":{"/pets":{"get":{"responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"type":"object","required":["items"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}}}}}}}}}}}}"#;
+
+    /// A result with `outcome` whose answer `body` to `url`, sent to `sent`, was checked
+    /// against `PETS_SPEC`.
+    fn contract_checked(outcome: Outcome, url: &str, sent: &str, body: &str) -> RequestResult {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = "opencollection: 1.0.0\ninfo:\n  name: c\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("root");
+        let c = apinata_core::Collection::open(dir.path()).expect("opens");
+        let contract =
+            apinata_core::contract::Contract::parse(&c, PETS_SPEC.as_bytes()).expect("parses");
+        let path = ItemPath::new("a.yml").expect("a valid item path");
+        let response = apinata_core::Response::new(200)
+            .with_header("Content-Type", "application/json")
+            .with_text_body(body);
+        let report = contract.check(&path, url, sent, "GET", &response);
+        let mut r = RequestResult::from_parts(path, "a", outcome, Some(response), Vec::new());
+        r.contract = Some(report);
+        r
+    }
+
+    const BAD: &str = r#"{"items":[{"id":"x"}]}"#;
+    const BAD_LINE: &str = "Contract body: /items/0/id: expected integer, found string (/paths/~1pets/get/responses/200/content/application~1json/schema/properties/items/items/properties/id/type)";
+    const SENT_PETS: &str = "http://127.0.0.1:9/pets";
+
+    #[test]
+    fn a_failed_row_names_its_first_failed_contract_check() {
+        let r = contract_checked(Outcome::Failed, "{{base}}/pets", SENT_PETS, BAD);
+        assert_eq!(failure_reason(&r, None).as_deref(), Some(BAD_LINE));
+    }
+
+    #[test]
+    fn a_cancelled_row_stays_cancelled_whatever_its_checks_say() {
+        let r = contract_checked(Outcome::Cancelled, "{{base}}/pets", SENT_PETS, BAD);
+        assert_eq!(result_word(&r), "Cancelled");
+        assert_eq!(failure_reason(&r, None).as_deref(), Some("Cancelled"));
+    }
+
+    #[test]
+    fn a_row_with_no_matching_operation_is_unverified_with_a_skipped_check() {
+        let owners = "http://127.0.0.1:1/owners";
+        let r = contract_checked(Outcome::Passed, owners, owners, "{}");
+        assert_eq!(result_word(&r), "Unverified");
+        assert_eq!(
+            row_checks(&r).as_deref(),
+            Some("0 passed, 0 failed, 1 skipped")
+        );
+        let t = tally(&[done(r)]);
+        assert_eq!((t.unverified, t.skipped_tests), (1, 1));
+        assert_eq!(summary_tone(&t), Tone::Warning);
+    }
+
+    #[test]
+    fn the_contract_line_is_cores_summary() {
+        let mut summary = apinata_core::Summary::default();
+        assert_eq!(contract_summary_line(&summary), None);
+        summary.contract_passed = 2;
+        summary.contract_failed = 1;
+        assert_eq!(
+            contract_summary_line(&summary).as_deref(),
+            Some("Contract: 2 passed, 1 failed, 0 skipped")
         );
     }
 }
