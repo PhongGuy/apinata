@@ -1024,7 +1024,10 @@ The written URL sets the shape and the sent URL supplies the values. A
 decides: with `/pets/mine` and `/pets/{id}` both described,
 `{{base}}/pets/{{which}}` is `/pets/mine` when the variable holds `mine` and
 `/pets/{id}` otherwise. A segment written as `:id` or `{id}` is matched only
-to a parameter, whatever its value.
+to a parameter, whatever its value. A variable whose value holds a `/`, as in
+`{{base}}/{{rest}}` with `rest` set to `pets/42`, does not fit, so the request
+is skipped rather than matched to a one-segment path such as `/{tenant}`; the
+value is read before the request is sent.
 
 The host is never compared, since a description rarely lists the local or
 staging server a run is sent to. A request to another API whose path happens

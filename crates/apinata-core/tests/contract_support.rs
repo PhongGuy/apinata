@@ -1,7 +1,9 @@
 //! Shared fixtures for the contract tests.
 
 use apinata_core::Collection;
-use apinata_core::contract::{Contract, ContractCheckKind, ContractReport, ContractVerdict};
+use apinata_core::contract::{
+    Contract, ContractCheckKind, ContractReport, ContractVerdict, WrittenPathFit,
+};
 use apinata_core::{ItemPath, Response};
 use serde_json::{Value, json};
 use std::fs;
@@ -98,6 +100,7 @@ pub fn check_sent(
         &ItemPath::new(path).expect("item path"),
         url,
         sent,
+        WrittenPathFit::Exact,
         method,
         response,
     )
