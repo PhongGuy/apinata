@@ -15,9 +15,10 @@ use url::Url;
 
 use crate::app::AppState;
 use crate::command::Command;
-use crate::confirm::{Ask, Choice};
+use crate::confirm::{self, Ask, Choice};
 use crate::contract_cache::{ContractLoad, ContractPlan};
 use crate::executor;
+use crate::script_gate;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
 
@@ -212,10 +213,30 @@ async fn run_load(
         }
         None => None,
     };
-    // Nobody is asked from here, so a link that needs an answer is not fetched.
     match link_gate(&host, answer, typed, by_person) {
         LinkGate::Fetch => {}
-        LinkGate::Ask | LinkGate::Refused => return Err(refusal(&host)),
+        LinkGate::Refused => return Err(refusal(&host)),
+        // Only an explicit Fetch goes on. The answer is written before the fetch starts, and
+        // a session with nowhere to keep it or nobody to ask refuses without asking.
+        LinkGate::Ask => {
+            let Some(path) = trust.clone() else {
+                return Err(refusal(&host));
+            };
+            let allow = match ask_fetch(&link, cx).await {
+                Some("contract-fetch-allow") => true,
+                Some("contract-fetch-never") => false,
+                _ => return Err(refusal(&host)),
+            };
+            let (root, kept) = (root.to_path_buf(), host.clone());
+            cx.background_spawn(async move {
+                let _ =
+                    ScriptTrust::update(path, |t| t.set_contract_fetch(&root, &kept, Some(allow)));
+            })
+            .await;
+            if !allow {
+                return Err(refusal(&host));
+            }
+        }
     }
     let ready = cx.update(|cx| {
         let fetch = executor::shared(cx)?.source_fetch();
@@ -240,6 +261,19 @@ async fn run_load(
         Err(_) => return Err(fetch_error("the fetch stopped unexpectedly")),
     };
     off_thread(cx, move || Contract::parse_in(&context, &bytes)).await
+}
+
+// Asks the first-use question in the window a send's dialogs open in, and waits. The chosen
+// button's id; `None` without a window or when the dialog goes away unanswered.
+async fn ask_fetch(link: &str, cx: &mut AsyncApp) -> Option<&'static str> {
+    let window = cx.update(|cx| script_gate::dialog_window(cx))?;
+    let question = fetch_question(link);
+    let ids: Vec<&'static str> = question.choices.iter().map(|c| c.id).collect();
+    let answer = window
+        .update(cx, |_, window, cx| confirm::ask(question, window, cx))
+        .ok()?;
+    let index = answer.recv().await.ok()?;
+    ids.get(index).copied()
 }
 
 /// `fetch` as a description is fetched with it: given up after `FETCH_TIMEOUT`, and admitting
