@@ -1163,7 +1163,9 @@ or `Fetch again` in the settings, which ask again; `Fetch again` also loads the
 description anew. A link to this computer (`localhost` or a loopback address
 such as `127.0.0.1` or `[::1]`) is fetched without asking, and so is one you
 typed into the settings once you press Enter, leave the box, save or press
-`Fetch again`; text still being typed is not used.
+`Fetch again`; text still being typed is not used. The app remembers a typed
+link's host for later sessions only once you save the settings with that link,
+which also replaces an earlier never; a link you discard is not remembered.
 
 ### Reports
 

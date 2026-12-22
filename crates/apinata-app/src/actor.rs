@@ -7,6 +7,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use apinata_core::contract::Contract;
+use apinata_core::import::SpecLocation;
 use apinata_core::import::{
     CollectionFormat, CollectionOptions, ImportBundle, ImportReport, ImportedEnvironment,
     ImportedRequest, ImportedSecret, Placed, PrunedRequest, TakeSpec, UpdateOptions, UpdateSummary,
@@ -2469,6 +2471,7 @@ impl Actor {
         // settle step, so the editor offers its banner instead of a failure notice.
         self.settled(target, result.is_ok());
         self.finish_held(id, target, written, result.is_ok());
+        self.note_saved_link(id, target, result.is_ok());
         if result.is_ok() {
             self.drop_orphaned_secrets(id, target, &before);
             self.acknowledge_network_save(own_network);
@@ -2580,11 +2583,35 @@ impl Actor {
         let result = self.collection.save_overwrite(&path);
         self.settled(target, result.is_ok());
         self.finish_held(id, target, written, result.is_ok());
+        self.note_saved_link(id, target, result.is_ok());
         if result.is_ok() {
             self.drop_orphaned_secrets(id, target, &before);
             self.keep_held_env(id, target);
         }
         result.map_err(|e| failed(target, e))
+    }
+
+    // A write of the collection file that holds the link the person typed is their say for
+    // its host, which the workspace keeps for later sessions. Loopback links need no say.
+    fn note_saved_link(&mut self, id: u64, target: &Target, written: bool) {
+        if !written || !matches!(target, Target::Collection) {
+            return;
+        }
+        let source = self.collection.file().contract().source;
+        if source.is_none() || source.as_deref() != self.contracts.typed() {
+            return;
+        }
+        // The setting's source is classified as a load would, so a path never names a host.
+        let Some(SpecLocation::Link(link)) = Contract::source(&self.collection) else {
+            return;
+        };
+        let Some(host) = crate::contract_load::link_host(&link)
+            .filter(|h| !crate::contract_load::is_loopback_host(h))
+        else {
+            return;
+        };
+        let kind = NoticeKind::ContractLinkSaved { host };
+        self.notices.push(Notice { command: id, kind });
     }
 
     /// Every write of an environment draft (Save, Overwrite, autosave, Save All) is refused

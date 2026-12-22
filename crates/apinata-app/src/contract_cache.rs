@@ -217,6 +217,11 @@ impl ContractCache {
             .filter(|source| !source.is_empty() && !self.arrived.contains(&bare(source)));
     }
 
+    /// The source the person typed in this session and the setting still holds, if any.
+    pub fn typed(&self) -> Option<&str> {
+        self.typed.as_deref()
+    }
+
     /// Notes the source the setting holds after something other than the person's edit of it
     /// changed it (the file as opened, a reload, a discarded edit). Whatever was typed before
     /// is forgotten, so a link is fetched unasked only while it stands as the person typed it.

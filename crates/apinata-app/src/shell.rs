@@ -4468,7 +4468,8 @@ pub fn notice_message(kind: &NoticeKind) -> Option<String> {
         | NoticeKind::Deleted(_)
         | NoticeKind::Trashed { .. }
         | NoticeKind::ExampleDeleted { .. }
-        | NoticeKind::MovedToSecret(_) => None,
+        | NoticeKind::MovedToSecret(_)
+        | NoticeKind::ContractLinkSaved { .. } => None,
     };
     // A notice quotes names, paths and errors from files, so their hidden characters are marked.
     text.map(|t| ui::display_safe(ui::plain_quotes(&t)))
