@@ -422,3 +422,24 @@ fn a_timeout_names_the_limit_that_ran_out() {
     let plain = describe_error(&exec(ExecError::timeout("http://h.test/")), "d", None);
     assert!(plain.settings_link);
 }
+
+#[test]
+fn a_placeholder_holding_a_hidden_character_offers_no_variable_to_add() {
+    let error = RunError::Resolve(ResolveError::UndefinedVariable {
+        name: "na\u{200b}me".into(),
+        hint: Some(UndefinedHint::HiddenCharacter {
+            code_point: '\u{200b}',
+            more: 0,
+        }),
+    });
+    let view = describe_error(&error, "x", Some("dev"));
+    assert!(
+        view.sentence
+            .as_deref()
+            .unwrap()
+            .ends_with(" na\u{fffd}me holds hidden character U+200B; retype the placeholder."),
+        "{:?}",
+        view.sentence
+    );
+    assert_eq!(view.add_variable, None);
+}

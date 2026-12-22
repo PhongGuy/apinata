@@ -164,7 +164,7 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
         _ => None,
     };
     if let Some(name) = undefined {
-        let (mut sentence, add) = undefined_sentence(name, env);
+        let (mut sentence, mut add) = undefined_sentence(name, env);
         // The hint says why it is undefined; the app words the remedy with its own controls.
         let mut use_environments = Vec::new();
         // An undeclared name needs no words: the block's add button is the remedy.
@@ -175,6 +175,10 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
             sentence = format!("{sentence} {}.", app_hint(hint, name));
             if let UndefinedHint::DefinedElsewhere { environments } = hint {
                 use_environments = environments.clone();
+            }
+            // A name nobody can see whole is one to retype, never one to define.
+            if let UndefinedHint::HiddenCharacter { .. } = hint {
+                add = None;
             }
         }
         return ErrorView {
@@ -380,7 +384,14 @@ pub(crate) fn resolve_line(e: &ResolveError) -> String {
         ResolveError::UndefinedVariable {
             name,
             hint: Some(hint),
-        } => format!("{e}; {}", app_hint(hint, name)),
+        } => {
+            // A session tab has no "Switch to" button, so the remedy is spelled out.
+            let why = match hint {
+                UndefinedHint::DefinedElsewhere { .. } => hint.mcp_text(name),
+                other => app_hint(other, name),
+            };
+            format!("{e}; {why}")
+        }
         _ => e.to_string(),
     }
 }

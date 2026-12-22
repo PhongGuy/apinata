@@ -2164,12 +2164,14 @@ from a chat or a web page, the error's hint names the character instead of
 offering a place to define the variable: `to�ken holds hidden character
 U+200B; retype the placeholder`, with `and 2 more` after the code point when
 the name holds three. It reads the same wherever a placeholder is filled in:
-the URL, headers, auth and body of a request, and the messages of a WebSocket,
-Socket.IO, gRPC or MCP item. `apinata run` prints it as the row's `hint:` line
+the URL, headers, auth and body of a request, and the saved messages of a
+WebSocket, Socket.IO, gRPC or MCP item. Text typed for one send, which no file
+holds, gets no hint. `apinata run` prints it as the row's `hint:` line
 and in the JSON `hint`; `apinata ws`, `socketio`, `grpc` and `mcp-call` print
 it as a `hint:` line on stderr, or after the error on the line of a message
 that did not resolve; the MCP server ends its error with it; and the app shows
-it in the error block and under the composer of a session tab. A secret with
+it in the error block, which then offers no variable to add, and under the
+composer of a session tab. A secret with
 no value, and a name another environment defines exactly as written, keep
 their own hints, and a name read from inside a secret value gets none.
 
