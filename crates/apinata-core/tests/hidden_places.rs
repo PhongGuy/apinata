@@ -756,10 +756,7 @@ fn a_secret_api_key_name_is_named_by_its_field_only() {
 
 #[tokio::test]
 async fn a_failed_connect_keeps_the_auth_warnings_without_the_secret() {
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        format!("http://{}", listener.local_addr().expect("addr"))
-    };
+    let closed = common::dead_url();
     let secret = format!("{PIN}\u{200b}");
     for (auth, wanted) in [
         (

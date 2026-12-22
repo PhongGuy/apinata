@@ -78,6 +78,7 @@ mod capture_limits;
 mod capture_proxy;
 mod capture_record;
 mod capture_size;
+mod closed_ports;
 mod codegen;
 mod codegen_masked;
 mod collection_create;

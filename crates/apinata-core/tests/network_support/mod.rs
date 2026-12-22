@@ -484,20 +484,6 @@ pub async fn tls_server_using(cert: &str, key: &str, client_auth: bool) -> TlsSe
     TlsServer { port, accepted }
 }
 
-/// A port on 127.0.0.1 that refuses every connection and that no other process can take: the
-/// socket is bound for the whole process but never listens.
-pub fn closed_port() -> u16 {
-    use socket2::{Domain, Socket, Type};
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
-    socket
-        .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
-        .expect("bind");
-    let port = socket
-        .local_addr()
-        .expect("addr")
-        .as_socket()
-        .expect("ip")
-        .port();
-    std::mem::forget(socket);
-    port
-}
+#[path = "../common/refusing.rs"]
+mod refusing;
+pub use refusing::dead_port as closed_port;
