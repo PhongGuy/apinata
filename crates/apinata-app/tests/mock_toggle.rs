@@ -1194,12 +1194,13 @@ fn the_refused_count_redraws_the_open_list_without_a_hit(cx: &mut TestAppContext
     knock(addr);
     knock(addr);
     wait_real(cx, |cx| core_refused(cx, &s) == 3);
-    // Nothing but the open list's own tick can notice a refusal, since none is a hit.
-    wait_real(cx, |cx| {
-        cx.executor()
-            .advance_clock(apinata_app::mock_server::REFUSED_TICK);
-        notified.load(Ordering::SeqCst) > 0
-    });
+    cx.run_until_parked();
+    assert_eq!(notified.load(Ordering::SeqCst), 0, "a refusal is no hit");
+    // Only the open list's own tick notices the refusals, and redraws once for them.
+    cx.executor()
+        .advance_clock(apinata_app::mock_server::REFUSED_TICK);
+    cx.run_until_parked();
+    assert_eq!(notified.load(Ordering::SeqCst), 1);
     assert_eq!(core_hits(cx, &s), 1);
     assert_eq!(
         label(cx, s.win, "mock-refused").as_deref(),

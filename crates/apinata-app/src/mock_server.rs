@@ -539,9 +539,10 @@ fn saved_part(r: &RequestView) -> (Vec<&str>, u64) {
     (names, r.reloaded)
 }
 
-/// Starts core's mock over `source` on 127.0.0.1:`port` under the fault `scenario`, keeping at
-/// most `max_connections` open, on the tokio runtime. With `fallback`, a port that cannot be bound gives way to a free one. A
-/// scenario the files no longer offer is left out rather than failing the start;
+/// Starts core's mock over `source` on 127.0.0.1:`port` under the fault `scenario`, keeping
+/// at most `max_connections` open, on the tokio runtime. With `fallback`, a port that cannot
+/// be bound gives way to a free one. A scenario the files no longer offer is left out rather
+/// than failing the start;
 /// [`MockServers::apply_chosen`] reports it. Every answered call signals `hits`; a full
 /// channel already holds a signal, so a burst coalesces into one.
 pub fn start(

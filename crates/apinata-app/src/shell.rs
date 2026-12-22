@@ -3191,7 +3191,7 @@ impl Shell {
     // answers, then the calls it received. Read on every draw, so it stays current.
     fn mock_served_popover(&self, root: &Path, status: String, cx: &App) -> impl IntoElement {
         let (workspace, root) = (self.workspace.clone(), root.to_path_buf());
-        let refused_tick = self.refused_tick.clone();
+        let refused_tick = Rc::clone(&self.refused_tick);
         let trigger = Button::new("mock-status")
             .solid_ring(cx)
             .ghost()
@@ -3256,7 +3256,8 @@ impl Shell {
 
     // While the list is drawn open over a running server, one light tick at a time rereads
     // the refused count, which moves without a hit, and redraws once it moved. A close, a stop
-    // or the redraw ends the tick; the next open draw arms it again.
+    // or the redraw ends the tick; the next open draw arms it again, for whichever collection
+    // is current then.
     fn watch_refused(
         armed: &Rc<Cell<bool>>,
         workspace: &Entity<Workspace>,
@@ -3269,7 +3270,7 @@ impl Shell {
         if armed.replace(true) {
             return;
         }
-        let (armed, workspace, root) = (armed.clone(), workspace.clone(), root.to_path_buf());
+        let (armed, workspace, root) = (Rc::clone(armed), workspace.clone(), root.to_path_buf());
         cx.spawn(async move |state, cx| {
             loop {
                 cx.background_executor()
@@ -3364,7 +3365,9 @@ impl Shell {
     // a hit (which notifies the workspace) shows at once. A matched row opens its example.
     // Connections refused at the limit are no hits, so a warning above the rows counts them.
     fn mock_received(workspace: &Entity<Workspace>, root: &Path, cx: &App) -> impl IntoElement {
-        let refused = (workspace.read(cx).mock_refused(root))
+        let refused = workspace
+            .read(cx)
+            .mock_refused(root)
             .and_then(crate::mock_server::refused_line)
             .map(|line| {
                 div()
