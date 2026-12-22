@@ -306,6 +306,21 @@ fn a_percent_encoded_server_base_path_is_removed() {
 }
 
 #[test]
+fn one_operation_reached_through_two_spellings_of_a_base_path_is_not_a_tie() {
+    let servers = ["https://api.test/a%20b", "https://api.test/a b"];
+    let contract = contract_in(ROOT, &spec(&servers, &["/pets/{id}"]));
+    let report = check_sent(
+        &contract,
+        "r.yml",
+        "GET",
+        "{{h}}/a b/pets/42",
+        "http://h.test/a%20b/pets/42",
+        &Response::new(200),
+    );
+    assert_eq!(matched(&report), ("GET /pets/{}", MatchedBy::PathTemplate));
+}
+
+#[test]
 fn a_percent_encoded_literal_of_the_description_is_compared_decoded() {
     let paths = ["/p/a%20b", "/p/{id}"];
     let report = got(&paths, "{{b}}/p/{{v}}", "http://h.test/p/a%20b");

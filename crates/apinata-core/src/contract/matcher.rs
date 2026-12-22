@@ -146,6 +146,8 @@ fn match_template(index: &OperationIndex, raw_url: &str, sent_url: &str, method:
                 continue;
             };
             match best {
+                // Two spellings of one base path reach the same operation; that is no tie.
+                Some((_, other)) if other == at => {}
                 Some((most, _)) if literals < most => {}
                 Some((most, _)) if literals == most => tied = true,
                 _ => {
