@@ -1553,8 +1553,8 @@ fn check_hidden_headers(
     }
 }
 
-/// Reports the two URLs of an OAuth 2 browser sign-in to `scan`, where a look-alike sends the
-/// login to the wrong place. Both are empty for a grant that has no sign-in.
+/// Reports the two URLs and the state of an OAuth 2 browser sign-in to `scan`; a look-alike
+/// URL sends the login to the wrong place. All are empty for a grant that has no sign-in.
 fn check_hidden_authorize_fields(scan: &mut HiddenScan, fields: &TokenFields) {
     let TokenFields { spec, cfg } = fields;
     let single = [
@@ -1568,6 +1568,7 @@ fn check_hidden_authorize_fields(scan: &mut HiddenScan, fields: &TokenFields) {
             &cfg.callback_url,
             &spec.callback_url,
         ),
+        ("state of OAuth 2", &cfg.state, &spec.state),
     ];
     for (field, resolved, written) in single {
         scan.check(

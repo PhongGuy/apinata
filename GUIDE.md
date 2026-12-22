@@ -2104,11 +2104,12 @@ The same send checks five more kinds of place:
   the MCP `oauth2_token` tool for a `fetch` or `refresh`: in its `warnings` field, or
   after the error as `; warning: ...`.
 - **OAuth 2 sign-in.** For the authorization code and implicit grants, the
-  authorize URL, the callback URL and each name and value of an additional
-  parameter of the authorization request, where a look-alike address sends the
-  login to the wrong place: `hidden character U+200B in the authorize URL of
-  OAuth 2, from variable "auth"`, `in the callback URL of OAuth 2` or `in the
-  value of OAuth 2 authorization parameter "audience"`. A parameter whose name
+  authorize URL, the callback URL, the state and each name and value of an
+  additional parameter of the authorization request, where a look-alike address
+  sends the login to the wrong place: `hidden character U+200B in the authorize
+  URL of OAuth 2, from variable "auth"`, `in the callback URL of OAuth 2`, `in
+  the state of OAuth 2` or `in the value of OAuth 2 authorization parameter
+  "audience"`. A parameter whose name
   holds a secret is not named. The app lists them before the browser opens: in
   the sign-in dialog, beside the address it is opening, whether Get token or a
   send started the sign-in, and under the token's status as soon as Get token

@@ -130,7 +130,7 @@ pub fn oauth2_token_warnings(target: OAuth2Target<'_>, ctx: &VarContext) -> Vec<
 }
 
 /// The hidden characters in what a browser sign-in of the target's auth hands the browser:
-/// the authorize URL, the callback URL and the authorization-request parameters. Known
+/// the authorize URL, the callback URL, the state and the authorization-request parameters. Known
 /// before the browser opens; empty for a grant without a sign-in.
 pub fn oauth2_authorize_warnings(target: OAuth2Target<'_>, ctx: &VarContext) -> Vec<Warning> {
     token_request_warnings(&Probe::new(target, ctx), ctx, TokenScope::SignIn)

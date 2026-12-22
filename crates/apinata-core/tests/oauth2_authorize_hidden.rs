@@ -183,3 +183,21 @@ async fn a_clean_prompt_carries_no_warnings() {
     let _ = bounded(executor().fetch_token(target, &fx.ctx, &how, &CancelHandle::new())).await;
     assert!(browser.prompts()[0].warnings.is_empty());
 }
+
+#[test]
+fn a_state_lists_its_hidden_character_and_variable() {
+    let auth = authorization_code(PROVIDER, "    state: \"{{st}}\"\n");
+    let fx = fixture(&auth, ContextOptions::new().env_var("st", "abc\u{200b}"));
+    assert_eq!(
+        before_sign_in(&fx),
+        ["hidden character U+200B in the state of OAuth 2, from variable \"st\""]
+    );
+}
+
+// An empty state is replaced by a random one, which holds no hidden character.
+#[test]
+fn an_empty_state_lists_nothing() {
+    let auth = authorization_code(PROVIDER, "    state: \"\"\n");
+    let fx = fixture(&auth, ContextOptions::new());
+    assert!(before_sign_in(&fx).is_empty());
+}
