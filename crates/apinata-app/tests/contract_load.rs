@@ -100,3 +100,26 @@ fn the_refusal_names_the_host_and_the_timeout_is_ten_seconds() {
     );
     assert_eq!(FETCH_TIMEOUT.as_secs(), 10);
 }
+
+#[test]
+fn lookalike_hosts_are_asked() {
+    // Each link only looks local: a loopback name as a label, a mapped public address, and
+    // loopback as the user info of another host.
+    for link in [
+        "http://127.0.0.1.evil.example/x",
+        "http://localhost.evil.example/x",
+        "http://[::ffff:8.8.8.8]/x",
+        "http://127.0.0.1@evil.example/x",
+    ] {
+        let host = link_host(link).expect("a host");
+        assert_eq!(
+            link_gate(&host, None, false, false),
+            LinkGate::Ask,
+            "{link}"
+        );
+    }
+    assert_eq!(
+        link_host("http://127.0.0.1@evil.example/").as_deref(),
+        Some("evil.example")
+    );
+}
