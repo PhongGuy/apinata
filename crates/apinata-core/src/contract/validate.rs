@@ -18,10 +18,11 @@ pub(crate) struct EvalBounds {
 }
 
 impl EvalBounds {
-    // Provisional; set from measurement once every keyword exists.
+    // Visits: twice what a 10 MB list body needs, under 2 s in release. Depth: the deepest
+    // that fits a 512 KiB stack in a debug build.
     pub(crate) const DEFAULT: EvalBounds = EvalBounds {
-        visits: 1_000_000,
-        depth: 512,
+        visits: 3_000_000,
+        depth: 256,
     };
 }
 
@@ -64,6 +65,7 @@ pub(crate) fn validate(
         resolver: Resolver::new(root, version),
         bounds,
         visits: 0,
+        nodes: 0,
         on_path: HashSet::new(),
     };
     let mut failures = Vec::new();
@@ -86,6 +88,9 @@ pub(crate) fn validate(
         visits: eval.visits,
     }
 }
+
+/// Nodes JSON equality compares in about the time one visit takes, in release.
+const NODES_PER_VISIT: u64 = 64;
 
 const BUDGET: &str = "the body is too large to check in full";
 const DEEP: &str = "the body or schema nests too deeply to check";
@@ -216,6 +221,8 @@ struct Eval<'a> {
     resolver: Resolver<'a>,
     bounds: EvalBounds,
     visits: u64,
+    /// Nodes compared by JSON equality and not yet charged as a visit.
+    nodes: u64,
     /// The `(schema, body)` pointer pairs being visited on the current path.
     on_path: HashSet<(String, String)>,
 }
@@ -279,13 +286,12 @@ impl<'a> Eval<'a> {
                 "additionalProperties" => self.additional(map, value, body, at, sink),
                 "prefixItems" => self.prefix_items(value, body, at, sink),
                 "items" => self.items(map, value, body, at, sink),
-                "enum" => match value.as_array() {
-                    Some(allowed) if allowed.iter().any(|v| json_equal(v, body)) => Tri::Pass,
-                    Some(_) => fail(sink, at, "enum", "value is not one of the allowed values"),
-                    None => Tri::unknown(UNSUPPORTED, &at.keyword("enum")),
+                "enum" => self.enumeration(value, body, at, sink),
+                "const" => match self.equal(value, body) {
+                    Some(true) => Tri::Pass,
+                    Some(false) => fail(sink, at, "const", "value is not the required constant"),
+                    None => Tri::unknown(BUDGET, &at.keyword("const")),
                 },
-                "const" if json_equal(value, body) => Tri::Pass,
-                "const" => fail(sink, at, "const", "value is not the required constant"),
                 "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => {
                     self.bound(map, key, value, body, at, sink)
                 }
@@ -609,8 +615,8 @@ impl<'a> Eval<'a> {
         fail(sink, at, key, reason)
     }
 
-    /// `uniqueItems`: every pair compared as JSON, each comparison charged as one visit, and
-    /// one failure for the whole array.
+    /// `uniqueItems`: every pair compared as JSON, each comparison charged as one visit plus its
+    /// nodes, and one failure for the whole array.
     fn unique_items(
         &mut self,
         value: &Value,
@@ -627,15 +633,48 @@ impl<'a> Eval<'a> {
         for (i, a) in elements.iter().enumerate() {
             for b in &elements[i + 1..] {
                 self.visits += 1;
-                if self.visits > self.bounds.visits {
-                    return Tri::unknown(BUDGET, &at.keyword("uniqueItems"));
-                }
-                if json_equal(a, b) {
-                    return fail(sink, at, "uniqueItems", "array items are not unique");
+                match self.equal(a, b) {
+                    None => return Tri::unknown(BUDGET, &at.keyword("uniqueItems")),
+                    Some(true) => {
+                        return fail(sink, at, "uniqueItems", "array items are not unique");
+                    }
+                    Some(false) => {}
                 }
             }
         }
         Tri::Pass
+    }
+
+    /// `enum`: the allowed values compared in turn, each charged by its nodes.
+    fn enumeration(
+        &mut self,
+        value: &Value,
+        body: &Value,
+        at: &Place,
+        sink: &mut Vec<SchemaFailure>,
+    ) -> Tri {
+        let Some(allowed) = value.as_array() else {
+            return Tri::unknown(UNSUPPORTED, &at.keyword("enum"));
+        };
+        for v in allowed {
+            match self.equal(v, body) {
+                None => return Tri::unknown(BUDGET, &at.keyword("enum")),
+                Some(true) => return Tri::Pass,
+                Some(false) => {}
+            }
+        }
+        fail(sink, at, "enum", "value is not one of the allowed values")
+    }
+
+    /// JSON equality charged at one visit per `NODES_PER_VISIT` nodes compared, about what a
+    /// visit costs; `None` once the budget is spent.
+    fn equal(&mut self, a: &Value, b: &Value) -> Option<bool> {
+        let mut nodes = 0;
+        let same = json_equal(a, b, &mut nodes);
+        self.nodes += nodes;
+        self.visits += self.nodes / NODES_PER_VISIT;
+        self.nodes %= NODES_PER_VISIT;
+        (self.visits <= self.bounds.visits).then_some(same)
     }
 
     fn all_of(
@@ -843,16 +882,18 @@ fn number_cmp(a: &serde_json::Number, b: &serde_json::Number) -> Option<std::cmp
 }
 
 /// JSON equality: numbers by value, so `1` equals `1.0`, and objects regardless of key order.
-fn json_equal(a: &Value, b: &Value) -> bool {
+/// `nodes` counts the value pairs compared.
+fn json_equal(a: &Value, b: &Value, nodes: &mut u64) -> bool {
+    *nodes += 1;
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => number_cmp(x, y).is_some_and(|o| o.is_eq()),
         (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| json_equal(a, b))
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| json_equal(a, b, nodes))
         }
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
                 && x.iter()
-                    .all(|(k, v)| y.get(k).is_some_and(|w| json_equal(v, w)))
+                    .all(|(k, v)| y.get(k).is_some_and(|w| json_equal(v, w, nodes)))
         }
         _ => a == b,
     }
@@ -1799,6 +1840,115 @@ mod tests {
         assert_eq!(
             skipped_reason(&v),
             Some("a keyword this check does not support")
+        );
+    }
+
+    #[test]
+    fn the_depth_cap_is_reached_within_a_small_stack() {
+        let verdict = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let root = crate::contract::measure::chain(2 * EvalBounds::DEFAULT.depth);
+                let schema = &root["components"]["schemas"]["C0"];
+                validate(
+                    &root,
+                    Version::V31,
+                    schema,
+                    "/components/schemas/C0",
+                    &json!({}),
+                    EvalBounds::DEFAULT,
+                )
+                .verdict()
+            })
+            .expect("spawns")
+            .join()
+            .expect("no panic");
+        assert_eq!(
+            skipped_reason(&verdict),
+            Some("the body or schema nests too deeply to check")
+        );
+    }
+
+    #[test]
+    fn the_deepest_body_the_parser_reads_validates_within_a_small_stack() {
+        let text = format!("{}{}", "[".repeat(127), "]".repeat(127));
+        let body: Value = serde_json::from_str(&text).expect("within the parser's limit");
+        let verdict = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let schemas = json!({"Nest": {"type": "array", "items": {"$ref": "#/components/schemas/Nest"}}});
+                run_with(Version::V31, schemas, "Nest", body, EvalBounds::DEFAULT).verdict()
+            })
+            .expect("spawns")
+            .join()
+            .expect("no panic");
+        assert_eq!(verdict, ContractVerdict::Pass);
+    }
+
+    #[test]
+    fn the_default_budget_stops_a_quadratic_unique_items_check() {
+        let n = ((2 * EvalBounds::DEFAULT.visits) as f64).sqrt() as u64 + 2;
+        let body = Value::Array((0..n).map(Value::from).collect());
+        let r = run_with(
+            Version::V31,
+            json!({"S": {"type": "array", "uniqueItems": true}}),
+            "S",
+            body,
+            EvalBounds::DEFAULT,
+        );
+        assert_eq!(
+            skipped_reason(&r.verdict()),
+            Some("the body is too large to check in full")
+        );
+    }
+
+    #[test]
+    fn unique_items_over_large_near_equal_items_is_charged_by_their_size() {
+        let item = |last: u64| {
+            Value::Array(
+                (0..1000)
+                    .map(|j| Value::from(if j == 999 { last } else { j }))
+                    .collect(),
+            )
+        };
+        let body = Value::Array((0..20).map(item).collect());
+        let tight = EvalBounds {
+            visits: 1000,
+            depth: 400,
+        };
+        let r = run_with(
+            Version::V31,
+            json!({"S": {"uniqueItems": true}}),
+            "S",
+            body,
+            tight,
+        );
+        assert_eq!(
+            skipped_reason(&r.verdict()),
+            Some("the body is too large to check in full")
+        );
+    }
+
+    #[test]
+    fn enum_scans_are_charged_by_the_values_compared() {
+        let allowed: Vec<Value> = (0..10_000).map(|i| Value::from(format!("v{i}"))).collect();
+        let body = Value::Array((0..100).map(|i| Value::from(format!("w{i}"))).collect());
+        let tight = EvalBounds {
+            visits: 1000,
+            depth: 400,
+        };
+        let schemas = json!({"S": {"items": {"enum": allowed}}});
+        let r = run_with(Version::V31, schemas.clone(), "S", body, tight);
+        assert!(r.failures.len() < 10, "{} failures", r.failures.len());
+        assert_eq!(r.verdict(), ContractVerdict::Fail);
+        let tighter = EvalBounds {
+            visits: 100,
+            depth: 400,
+        };
+        let r = run_with(Version::V31, schemas, "S", json!(["w"]), tighter);
+        assert_eq!(
+            skipped_reason(&r.verdict()),
+            Some("the body is too large to check in full")
         );
     }
 }
