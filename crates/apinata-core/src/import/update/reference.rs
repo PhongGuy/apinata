@@ -37,26 +37,31 @@ pub fn recorded_spec(c: &Collection) -> Option<RecordedSpec> {
         .file()
         .spec_source()
         .or_else(|| c.file().reference_openapi_source())?;
-    // The reference app treats anything that is not an http(s) link as a collection-relative path.
-    let lower = source.to_ascii_lowercase();
-    let location = if lower.starts_with("http://") || lower.starts_with("https://") {
-        SpecLocation::Link(source)
-    } else {
-        // The record climbs from the real root, so a `..` is taken off the resolved one.
-        let climbs = Path::new(&source)
-            .components()
-            .any(|p| p == std::path::Component::ParentDir);
-        let root = match climbs {
-            true => resolve(c.root()).unwrap_or_else(|| c.root().to_path_buf()),
-            false => c.root().to_path_buf(),
-        };
-        SpecLocation::File(lexical(&root.join(source)))
-    };
+    let location = spec_location(c, source);
     let group_by = match group.as_deref() {
         Some("path") => GroupBy::Path,
         _ => GroupBy::Tags,
     };
     Some(RecordedSpec { location, group_by })
+}
+
+/// Where a recorded or configured `source` points: an http(s) link as given, anything else a
+/// path resolved against the collection root.
+pub(crate) fn spec_location(c: &Collection, source: String) -> SpecLocation {
+    // The reference app treats anything that is not an http(s) link as a collection-relative path.
+    let lower = source.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return SpecLocation::Link(source);
+    }
+    // The record climbs from the real root, so a `..` is taken off the resolved one.
+    let climbs = Path::new(&source)
+        .components()
+        .any(|p| p == std::path::Component::ParentDir);
+    let root = match climbs {
+        true => resolve(c.root()).unwrap_or_else(|| c.root().to_path_buf()),
+        false => c.root().to_path_buf(),
+    };
+    SpecLocation::File(lexical(&root.join(source)))
 }
 
 /// Record `spec` as the source the root at `root` came from, unless it already is. A file is

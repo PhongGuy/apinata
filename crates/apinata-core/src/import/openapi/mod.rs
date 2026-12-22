@@ -4,14 +4,14 @@ mod body;
 mod bounds;
 mod coverage;
 mod group;
-mod operations;
+pub(crate) mod operations;
 mod params;
-mod refs;
+pub(crate) mod refs;
 mod responses;
 mod sample;
 mod security;
 mod servers;
-mod version;
+pub(crate) mod version;
 mod xml;
 
 use super::load::{Loaded, Syntax, merge_key_notes};

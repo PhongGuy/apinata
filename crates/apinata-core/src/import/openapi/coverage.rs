@@ -202,6 +202,7 @@ pub(crate) fn operation_notes(
             let media = Resolved {
                 value: Cow::Borrowed(media),
                 followed: body.followed.clone(),
+                cut: None,
             };
             let known = |k: &str| MEDIA.contains(&k);
             target_keys(doc, notes, &media, Part::Media, &media_source, known)?;
