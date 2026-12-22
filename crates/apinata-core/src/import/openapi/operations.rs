@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Path-item keys that hold operations, lower-cased, with the method each sends.
-const METHODS: [(&str, &str); 8] = [
+pub(crate) const METHODS: [(&str, &str); 8] = [
     ("get", "GET"),
     ("put", "PUT"),
     ("post", "POST"),
@@ -240,7 +240,7 @@ fn single_slashes(url: &str) -> String {
 }
 
 /// `path` with each `{x}` template written as `:x`, the form request URLs use.
-fn colon_params(path: &str) -> String {
+pub(crate) fn colon_params(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     let mut rest = path;
     while let Some(open) = rest.find('{') {

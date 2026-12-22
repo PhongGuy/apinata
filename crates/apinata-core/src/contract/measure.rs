@@ -1,0 +1,330 @@
+//! Timing and stack probes behind the contract bounds. Run one in release with
+//! `-- --ignored --nocapture`.
+
+use super::index::OperationIndex;
+use crate::import::load::load;
+use crate::import::openapi::version::Version;
+use serde_json::{Map, Value, json};
+use std::time::Instant;
+
+/// A 3.0 description of `n` resources, each with a schema and two operations.
+pub(super) fn large_description(n: usize) -> Value {
+    let mut schemas = Map::new();
+    let mut paths = Map::new();
+    for i in 0..n {
+        let prev = i.saturating_sub(1);
+        schemas.insert(
+            format!("Resource{i}"),
+            json!({
+                "type": "object",
+                "required": ["id", "name"],
+                "description": "A resource with a reasonably long description so the document carries realistic prose.",
+                "properties": {
+                    "id": {"type": "integer", "format": "int64", "minimum": 0},
+                    "name": {"type": "string", "maxLength": 200},
+                    "status": {"type": "string", "enum": ["active", "inactive", "pending"]},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "parent": {"$ref": format!("#/components/schemas/Resource{prev}")},
+                    "created": {"type": "string", "format": "date-time"},
+                    "score": {"type": "number", "nullable": true},
+                    "meta": {"type": "object", "additionalProperties": {"type": "string"}}
+                }
+            }),
+        );
+        let one = json!({"$ref": format!("#/components/schemas/Resource{i}")});
+        paths.insert(
+            format!("/resources{i}/{{id}}"),
+            json!({
+                "get": {
+                    "operationId": format!("get{i}"),
+                    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+                    "responses": {
+                        "200": {"description": "ok", "content": {"application/json": {"schema": one}}},
+                        "404": {"description": "missing"}
+                    }
+                },
+                "put": {
+                    "operationId": format!("put{i}"),
+                    "requestBody": {"content": {"application/json": {"schema": one}}},
+                    "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": one}}}}
+                }
+            }),
+        );
+    }
+    json!({
+        "openapi": "3.0.3",
+        "info": {"title": "large", "version": "1"},
+        "servers": [{"url": "https://api.test/v1"}],
+        "paths": paths,
+        "components": {"schemas": schemas}
+    })
+}
+
+#[test]
+#[ignore = "timing probe; run in release with --nocapture"]
+fn parse_and_index_a_6_mb_description() {
+    let mut n = 1000;
+    let json_bytes = loop {
+        let bytes = serde_json::to_vec(&large_description(n)).expect("serializes");
+        if bytes.len() >= 6 << 20 {
+            break bytes;
+        }
+        n += n / 2;
+    };
+    let yaml_bytes = yaml_serde::to_string(&large_description(n))
+        .expect("serializes")
+        .into_bytes();
+    for (name, bytes) in [("json", &json_bytes), ("yaml", &yaml_bytes)] {
+        let start = Instant::now();
+        let loaded = load(bytes).expect("loads");
+        let parsed = start.elapsed();
+        let version = Version::of(&loaded.value).expect("a version");
+        let index = OperationIndex::build(&loaded.value, version);
+        println!(
+            "{name}: {} bytes, {} operations, load {parsed:?}, load and index {:?}",
+            bytes.len(),
+            index.len(),
+            start.elapsed()
+        );
+    }
+}
+
+/// A 3.0 document whose `Page` schema has the shape of a typical list endpoint.
+pub(super) fn realistic() -> Value {
+    json!({"components": {"schemas": {
+        "Page": {"type": "object", "required": ["items", "total"], "properties": {
+            "items": {"type": "array", "items": {"$ref": "#/components/schemas/Pet"}},
+            "total": {"type": "integer", "minimum": 0},
+            "next": {"type": "string", "nullable": true}
+        }},
+        "Base": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "integer"},
+            "created": {"type": "string", "format": "date-time"}
+        }},
+        "Pet": {"allOf": [
+            {"$ref": "#/components/schemas/Base"},
+            {"type": "object", "required": ["name", "status"], "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": 100},
+                "status": {"type": "string", "enum": ["available", "pending", "sold"]},
+                "tags": {"type": "array", "maxItems": 50, "items": {"$ref": "#/components/schemas/Tag"}},
+                "owner": {"oneOf": [{"$ref": "#/components/schemas/Person"}, {"type": "string"}]},
+                "weight": {"type": "number", "multipleOf": 0.5}
+            }}
+        ]},
+        "Tag": {"type": "object", "required": ["id", "label"], "additionalProperties": false, "properties": {
+            "id": {"type": "integer"},
+            "label": {"type": "string"}
+        }},
+        "Person": {"type": "object", "required": ["name"], "properties": {
+            "name": {"type": "string"},
+            "email": {"type": "string", "format": "email"}
+        }}
+    }}})
+}
+
+/// A 3.1 document whose `C0` reaches `C<n>` through `n` one-branch `allOf` refs.
+pub(super) fn chain(n: usize) -> Value {
+    let mut schemas = Map::new();
+    for i in 0..n {
+        schemas.insert(
+            format!("C{i}"),
+            json!({"allOf": [{"$ref": format!("#/components/schemas/C{}", i + 1)}]}),
+        );
+    }
+    schemas.insert(format!("C{n}"), json!({"type": "object"}));
+    json!({"components": {"schemas": schemas}})
+}
+
+#[test]
+#[ignore = "timing probe; run in release with --nocapture"]
+fn validate_a_10_mb_body() {
+    use super::validate::{EvalBounds, validate};
+    let root = realistic();
+    let pet = |i: u64| {
+        json!({"id": i, "created": "2026-01-01T00:00:00Z", "name": format!("pet {i}"),
+        "status": "available", "tags": [{"id": 1, "label": "a"}, {"id": 2, "label": "b"}],
+        "owner": {"name": "o", "email": "o@x.test"}, "weight": 1.5})
+    };
+    let each = serde_json::to_vec(&pet(100_000)).expect("serializes").len() + 1;
+    let count = (10 << 20) / each + 1;
+    let body = json!({"items": (0..count as u64).map(pet).collect::<Vec<_>>(), "total": count, "next": null});
+    let text = serde_json::to_string(&body).expect("serializes");
+    let start = Instant::now();
+    let parsed: Value = serde_json::from_str(&text).expect("parses");
+    let parse = start.elapsed();
+    let unbounded = EvalBounds {
+        visits: u64::MAX,
+        depth: EvalBounds::DEFAULT.depth,
+    };
+    let start = Instant::now();
+    let result = validate(
+        &root,
+        Version::V30,
+        &root["components"]["schemas"]["Page"],
+        "/components/schemas/Page",
+        &parsed,
+        unbounded,
+    );
+    let took = start.elapsed();
+    assert_eq!(
+        result.verdict(),
+        crate::contract::ContractVerdict::Pass,
+        "{result:?}"
+    );
+    println!(
+        "body {} bytes: parse {parse:?}, validate {took:?}, {} visits",
+        text.len(),
+        result.visits
+    );
+
+    let n = 4_000u64;
+    let unique = Value::Array((0..n).map(Value::from).collect());
+    let doc = json!({"components": {"schemas": {"U": {"type": "array", "uniqueItems": true}}}});
+    let start = Instant::now();
+    let result = validate(
+        &doc,
+        Version::V31,
+        &doc["components"]["schemas"]["U"],
+        "/components/schemas/U",
+        &unique,
+        unbounded,
+    );
+    println!(
+        "uniqueItems over {n} items: {:?}, {} visits",
+        start.elapsed(),
+        result.visits
+    );
+}
+
+#[test]
+#[ignore = "stack probe; CONTRACT_STACK_KIB and CONTRACT_DEPTH choose the run"]
+fn depth_cap_stack_probe() {
+    use super::validate::{EvalBounds, validate};
+    let number = |name: &str, default: usize| {
+        std::env::var(name).map_or(default, |v| v.parse().expect("a number"))
+    };
+    let kib = number("CONTRACT_STACK_KIB", 512);
+    let depth = number("CONTRACT_DEPTH", EvalBounds::DEFAULT.depth);
+    let verdict = std::thread::Builder::new()
+        .stack_size(kib << 10)
+        .spawn(move || {
+            let root = chain(2 * depth);
+            let bounds = EvalBounds {
+                visits: u64::MAX,
+                depth,
+            };
+            validate(
+                &root,
+                Version::V31,
+                &root["components"]["schemas"]["C0"],
+                "/components/schemas/C0",
+                &json!({}),
+                bounds,
+            )
+            .verdict()
+        })
+        .expect("spawns")
+        .join()
+        .expect("no panic");
+    println!("depth {depth} on {kib} KiB: {verdict:?}");
+}
+
+#[test]
+#[ignore = "timing probe; run in release with --nocapture"]
+fn comparison_heavy_shapes() {
+    use super::validate::{EvalBounds, validate};
+    let unbounded = EvalBounds {
+        visits: u64::MAX,
+        depth: EvalBounds::DEFAULT.depth,
+    };
+    // Each shape runs unbounded, then under the default bounds.
+    let run = |schema: Value, body: &Value| {
+        let doc = json!({"components": {"schemas": {"S": schema}}});
+        let mut runs = Vec::new();
+        for bounds in [unbounded, EvalBounds::DEFAULT] {
+            let start = Instant::now();
+            let result = validate(
+                &doc,
+                Version::V31,
+                &doc["components"]["schemas"]["S"],
+                "/components/schemas/S",
+                body,
+                bounds,
+            );
+            runs.push(format!(
+                "{:?}, {} visits, {}",
+                start.elapsed(),
+                result.visits,
+                word(&result.verdict())
+            ));
+        }
+        runs.join(" | default: ")
+    };
+
+    // 1000 arrays of 2000 numbers that differ only in their last element: every pair is compared in full.
+    let (n, width) = (1_000u64, 2_000u64);
+    let body = Value::Array(
+        (0..n)
+            .map(|i| {
+                Value::Array(
+                    (0..width)
+                        .map(|j| Value::from(if j + 1 == width { i } else { j }))
+                        .collect(),
+                )
+            })
+            .collect(),
+    );
+    let bytes = serde_json::to_vec(&body).expect("serializes").len();
+    println!(
+        "uniqueItems over {n} near-equal arrays of {width} ({bytes} bytes): {}",
+        run(json!({"uniqueItems": true}), &body)
+    );
+
+    // 1000 strings of 10 KiB that differ only in their last bytes.
+    let long = |i: u64| Value::from(format!("{}{i:04}", "a".repeat(10 * 1024)));
+    let body = Value::Array((0..n).map(long).collect());
+    println!(
+        "uniqueItems over {n} near-equal 10 KiB strings: {}",
+        run(json!({"uniqueItems": true}), &body)
+    );
+    let allowed: Vec<Value> = (n..2 * n).map(long).collect();
+    println!(
+        "enum of {n} 10 KiB strings over {n} non-members: {}",
+        run(json!({"items": {"enum": allowed}}), &body)
+    );
+
+    // Each of `m` body strings scanned against an enum of `k` values it is not in.
+    let (k, m) = (10_000u64, 10_000u64);
+    let allowed: Vec<Value> = (0..k).map(|i| Value::from(format!("value {i}"))).collect();
+    let body = Value::Array((0..m).map(|i| Value::from(format!("other {i}"))).collect());
+    println!(
+        "enum of {k} over {m} items: {}",
+        run(json!({"items": {"enum": allowed}}), &body)
+    );
+
+    // Elements past a spent default budget still each cost a refused visit.
+    let body = Value::Array(vec![Value::from(0); 5_000_000]);
+    let doc = json!({"components": {"schemas": {"S": {"items": {"type": "integer"}}}}});
+    let start = Instant::now();
+    let result = validate(
+        &doc,
+        Version::V31,
+        &doc["components"]["schemas"]["S"],
+        "/components/schemas/S",
+        &body,
+        EvalBounds::DEFAULT,
+    );
+    println!(
+        "5M-element array under the default budget: {:?}, {} visits",
+        start.elapsed(),
+        result.visits
+    );
+}
+
+fn word(v: &crate::contract::ContractVerdict) -> &'static str {
+    match v {
+        crate::contract::ContractVerdict::Pass => "pass",
+        crate::contract::ContractVerdict::Fail => "fail",
+        _ => "skipped",
+    }
+}

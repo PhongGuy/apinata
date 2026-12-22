@@ -1,5 +1,6 @@
 //! `folder.yml` and `opencollection.yml` as typed views over a [`Document`].
 
+use crate::contract::ContractSetting;
 use crate::document::{DiskState, Document, as_seq};
 use crate::edit::auth::write_auth;
 use crate::edit::{AuthSpec, KeyValue, Variable, headers_to_yaml};
@@ -383,6 +384,18 @@ impl CollectionFile {
     /// Replace `extensions.apinata.hostOverrides`.
     pub fn set_host_overrides(&mut self, rows: &[HostOverride]) {
         write_host_overrides(&mut self.inner.doc, COLLECTION_TOP, rows);
+    }
+
+    /// `extensions.apinata.contract`: off unless `enabled` is the boolean `true`; an empty
+    /// `source` reads as none.
+    pub fn contract(&self) -> ContractSetting {
+        ContractSetting::read(&self.inner.doc)
+    }
+
+    /// Write the block as `enabled` then `source`; off with no source removes it and the
+    /// `apinata` and `extensions` mappings it leaves empty.
+    pub fn set_contract(&mut self, setting: &ContractSetting) {
+        setting.write(&mut self.inner.doc, COLLECTION_TOP);
     }
 
     /// The collection's `extensions.bruno.presets`; absent values are empty.

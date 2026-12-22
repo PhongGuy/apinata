@@ -22,6 +22,7 @@ mod connect_hint;
 mod connection;
 mod content_type_conflict;
 mod context;
+pub mod contract;
 mod cookies;
 mod credential_names;
 mod curl_export;
