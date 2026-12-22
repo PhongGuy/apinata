@@ -9,7 +9,7 @@ use std::time::Duration;
 use apinata_core::{
     ContextOptions, ExecError, ExecOptions, Executor, GlobalProxy, NetworkSettings, PacSource,
 };
-use network_support::{custom_proxy, http_proxy, pki, resolve_in, root_with, tls_server};
+use network_support::{custom_proxy, http_proxy, pac_path, pki, resolve_in, root_with, tls_server};
 use tempfile::TempDir;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -236,12 +236,12 @@ async fn the_pac_fetch_uses_the_executors_tls_settings() {
 #[tokio::test]
 async fn the_target_is_judged_before_any_pac_fetch() {
     let pac_server = MockServer::start().await;
-    Mock::given(path("/proxy.pac"))
+    let route = pac_path();
+    Mock::given(path(&route))
         .respond_with(ResponseTemplate::new(200).set_body_string(find("return \"DIRECT\";")))
         .mount(&pac_server)
         .await;
-    let source =
-        PacSource::parse(&format!("{}/proxy.pac", pac_server.uri()), None).expect("source");
+    let source = PacSource::parse(&format!("{}{route}", pac_server.uri()), None).expect("source");
     let exec = Executor::new(
         ExecOptions::new()
             .network(settings(source))
@@ -331,7 +331,8 @@ async fn a_pac_lookup_past_the_deadline_names_no_limit() {
     let origin = origin().await;
     // The PAC file arrives long after the run-wide cap, so the lookup spends the deadline.
     let pac = MockServer::start().await;
-    Mock::given(path("/proxy.pac"))
+    let route = pac_path();
+    Mock::given(path(&route))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_string(find("return \"DIRECT\";"))
@@ -339,7 +340,7 @@ async fn a_pac_lookup_past_the_deadline_names_no_limit() {
         )
         .mount(&pac)
         .await;
-    let source = PacSource::parse(&format!("{}/proxy.pac", pac.uri()), None).expect("source");
+    let source = PacSource::parse(&format!("{}{route}", pac.uri()), None).expect("source");
     let exec = Executor::new(
         ExecOptions::new()
             .network(settings(source))
@@ -369,20 +370,37 @@ async fn a_pac_lookup_past_the_deadline_names_no_limit() {
 // it stands in for a remote PAC host while every byte stays on this machine.
 const AWAY: &str = "0.0.0.0";
 
-/// A server whose `/proxy.pac` answers `DIRECT`, expecting `hits` fetches.
-async fn pac_server(hits: u64) -> MockServer {
+/// A PAC server and the fresh path of its file.
+struct PacServer {
+    server: MockServer,
+    route: String,
+}
+
+impl PacServer {
+    /// The file's URL through the `AWAY` address.
+    fn away(&self) -> String {
+        format!(
+            "http://{AWAY}:{}{}",
+            self.server.address().port(),
+            self.route
+        )
+    }
+}
+
+/// A server answering `DIRECT` at a fresh path, expecting `hits` fetches.
+async fn pac_server(hits: u64) -> PacServer {
     let server = MockServer::start().await;
-    Mock::given(path("/proxy.pac"))
+    let route = pac_path();
+    Mock::given(path(&route))
         .respond_with(ResponseTemplate::new(200).set_body_string(find("return \"DIRECT\";")))
         .expect(hits)
         .mount(&server)
         .await;
-    server
+    PacServer { server, route }
 }
 
-fn away_source(server: &MockServer) -> PacSource {
-    let url = format!("http://{AWAY}:{}/proxy.pac", server.address().port());
-    PacSource::parse(&url, None).expect("source")
+fn away_source(pac: &PacServer) -> PacSource {
+    PacSource::parse(&pac.away(), None).expect("source")
 }
 
 fn policy_exec(source: PacSource, trusted: &'static str) -> Executor {
@@ -419,20 +437,21 @@ async fn an_untrusted_pac_host_is_refused_before_its_file_is_fetched() {
             .expect("recording")
             .is_empty()
     );
-    pac.verify().await;
+    pac.server.verify().await;
 }
 
 #[tokio::test]
 async fn a_pac_download_redirected_to_an_untrusted_host_is_refused() {
     let origin = origin().await;
     let pac = pac_server(0).await;
-    let away = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let away = pac.away();
     let first = MockServer::start().await;
-    Mock::given(path("/start.pac"))
+    let start = pac_path();
+    Mock::given(path(&start))
         .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
         .mount(&first)
         .await;
-    let source = PacSource::parse(&format!("{}/start.pac", first.uri()), None).expect("source");
+    let source = PacSource::parse(&format!("{}{start}", first.uri()), None).expect("source");
     let r = resolve_in(
         PLAIN,
         &format!("{}/ping", origin.uri()),
@@ -450,7 +469,7 @@ async fn a_pac_download_redirected_to_an_untrusted_host_is_refused() {
             .expect("recording")
             .is_empty()
     );
-    pac.verify().await;
+    pac.server.verify().await;
 }
 
 #[tokio::test]
@@ -496,13 +515,14 @@ async fn a_cached_script_does_not_let_an_untrusted_pac_host_through() {
 async fn without_a_policy_the_pac_download_follows_redirects_anywhere() {
     let origin = origin().await;
     let pac = pac_server(1).await;
-    let away = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let away = pac.away();
     let first = MockServer::start().await;
-    Mock::given(path("/start.pac"))
+    let start = pac_path();
+    Mock::given(path(&start))
         .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
         .mount(&first)
         .await;
-    let source = PacSource::parse(&format!("{}/start.pac", first.uri()), None).expect("source");
+    let source = PacSource::parse(&format!("{}{start}", first.uri()), None).expect("source");
     let r = resolve_in(
         PLAIN,
         &format!("{}/ping", origin.uri()),
@@ -511,5 +531,5 @@ async fn without_a_policy_the_pac_download_follows_redirects_anywhere() {
     let res = pac_exec(source).send(r.request()).await.expect("sent");
     assert_eq!(res.text(), "pong");
     assert_eq!(pac_lines(&res), [Some("DIRECT".to_owned())]);
-    pac.verify().await;
+    pac.server.verify().await;
 }

@@ -2,6 +2,7 @@
 //! the approval a fetch of a non-local host needs.
 
 use crate::common;
+use crate::network_support;
 
 use apinata_core::Trash;
 use common::{FakeTrash, ROOT, TestServer, files_under};
@@ -831,10 +832,12 @@ async fn a_url_import_goes_through_the_configured_proxy() {
     assert!(!imported(&server).is_empty());
 }
 
-/// A server whose `/proxy.pac` answers `DIRECT`; an import under the policy must never fetch it.
-async fn pac_server() -> MockServer {
+/// A server and the fresh path at which it answers `DIRECT`; an import under the policy must
+/// never fetch it.
+async fn pac_server() -> (MockServer, String) {
     let server = MockServer::start().await;
-    Mock::given(path("/proxy.pac"))
+    let route = network_support::pac_path();
+    Mock::given(path(&route))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_string("function FindProxyForURL(url, host) { return \"DIRECT\"; }"),
@@ -842,7 +845,7 @@ async fn pac_server() -> MockServer {
         .expect(0)
         .mount(&server)
         .await;
-    server
+    (server, route)
 }
 
 /// Imports the local spec with the PAC file at `pac` as the global proxy and expects the PAC
@@ -872,25 +875,26 @@ async fn assert_pac_host_refused(pac: &str) {
 
 #[tokio::test]
 async fn an_untrusted_pac_host_files_an_approval_before_the_import_reaches_it() {
-    let pac = pac_server().await;
+    let (pac, route) = pac_server().await;
     let port = common::port_of(&pac.uri());
-    assert_pac_host_refused(&format!("http://0.0.0.0:{port}/proxy.pac")).await;
+    assert_pac_host_refused(&format!("http://0.0.0.0:{port}{route}")).await;
     pac.verify().await;
 }
 
 #[tokio::test]
 async fn a_pac_download_redirected_to_an_untrusted_host_files_an_approval() {
-    let pac = pac_server().await;
+    let (pac, route) = pac_server().await;
     let port = common::port_of(&pac.uri());
     let front = MockServer::start().await;
-    Mock::given(path("/start.pac"))
+    let start = network_support::pac_path();
+    Mock::given(path(&start))
         .respond_with(
             ResponseTemplate::new(302)
-                .insert_header("location", format!("http://0.0.0.0:{port}/proxy.pac")),
+                .insert_header("location", format!("http://0.0.0.0:{port}{route}")),
         )
         .mount(&front)
         .await;
-    assert_pac_host_refused(&format!("{}/start.pac", front.uri())).await;
+    assert_pac_host_refused(&format!("{}{start}", front.uri())).await;
     pac.verify().await;
 }
 

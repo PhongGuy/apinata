@@ -2,7 +2,7 @@
 
 use crate::capture_support::run;
 use crate::common::resolved_one;
-use crate::network_support::{custom_proxy, resolve_in, root_with};
+use crate::network_support::{custom_proxy, pac_path, resolve_in, root_with};
 use apinata_core::capture::CaptureOptions;
 use apinata_core::import::{FetchError, SourceFetch, fetch_source};
 use apinata_core::{
@@ -211,7 +211,7 @@ async fn a_pac_file_on_the_listener_is_refused_as_a_listener() {
     let port = r.addr().port();
     let got = fetch_source(
         "http://spec.example.test/spec",
-        &through_pac(&format!("http://127.0.0.1:{port}/proxy.pac")),
+        &through_pac(&format!("http://127.0.0.1:{port}{}", pac_path())),
     )
     .await;
     assert_eq!(got, Err(FetchError::CaptureListener { hop: 0, port }));
@@ -224,16 +224,17 @@ async fn a_pac_download_redirected_to_the_listener_is_refused_as_a_listener() {
     let r = run(CaptureOptions::new().upstream(server.uri())).await;
     let port = r.addr().port();
     let pac_host = MockServer::start().await;
-    Mock::given(wiremock::matchers::path("/proxy.pac"))
+    let route = pac_path();
+    Mock::given(wiremock::matchers::path(&route))
         .respond_with(
             ResponseTemplate::new(302)
-                .insert_header("location", format!("http://127.0.0.1:{port}/real.pac")),
+                .insert_header("location", format!("http://127.0.0.1:{port}{}", pac_path())),
         )
         .mount(&pac_host)
         .await;
     let got = fetch_source(
         "http://spec.example.test/spec",
-        &through_pac(&format!("{}/proxy.pac", pac_host.uri())),
+        &through_pac(&format!("{}{route}", pac_host.uri())),
     )
     .await;
     assert_eq!(got, Err(FetchError::CaptureListener { hop: 0, port }));
