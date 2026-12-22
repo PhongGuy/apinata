@@ -2,6 +2,7 @@
 //! description or the reason it could not be loaded, hands out the one load to run, and
 //! queues sends behind it. It never reads or parses a description itself.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -89,6 +90,8 @@ pub struct ContractCache {
     state: State,
     /// The last source the person typed into the settings in this session.
     typed: Option<String>,
+    /// Every source a file brought into the setting in this session; none is ever `typed`.
+    arrived: HashSet<String>,
     last_ticket: u64,
 }
 
@@ -201,15 +204,23 @@ impl ContractCache {
     }
 
     /// Remembers a link the person typed: called with the collection as it stands before the
-    /// edit is applied, it records `setting`'s source only when that source is set and differs
-    /// from the collection's own, so ticking the switch over a link that came with the file
-    /// is not typing it.
+    /// edit is applied. An edit that keeps the source (the switch ticked) changes nothing. One
+    /// that changes it marks the new source as typed, and forgets the one typed before; a
+    /// source a file once brought is never marked, so changing such a link and changing it
+    /// back is not typing it.
     pub fn edited(&mut self, c: &Collection, setting: &ContractSetting) {
-        match &setting.source {
-            Some(source) if !source.is_empty() && c.file().contract().source != setting.source => {
-                self.typed = Some(source.clone());
-            }
-            _ => {}
+        if c.file().contract().source == setting.source {
+            return;
         }
+        self.typed = (setting.source.clone())
+            .filter(|source| !source.is_empty() && !self.arrived.contains(source));
+    }
+
+    /// Notes the source the setting holds after something other than the person's edit of it
+    /// changed it (the file as opened, a reload, a discarded edit). Whatever was typed before
+    /// is forgotten, so a link is fetched unasked only while it stands as the person typed it.
+    pub fn arrived(&mut self, source: Option<String>) {
+        self.typed = None;
+        self.arrived.extend(source);
     }
 }

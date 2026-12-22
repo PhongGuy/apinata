@@ -16,16 +16,16 @@ use std::time::Duration;
 use support::*;
 use wiremock::{MockServer, ResponseTemplate};
 
-const HOST: &str = "specs.example.invalid";
+pub const HOST: &str = "specs.example.invalid";
 // Plain http, so the fetch reaches the loopback proxy as one request and nothing is looked up.
-const LINK: &str = "http://specs.example.invalid/openapi.json?token=s3cr3t";
-const REFUSED: &str =
+pub const LINK: &str = "http://specs.example.invalid/openapi.json?token=s3cr3t";
+pub const REFUSED: &str =
     "Not checked: fetching the OpenAPI description from specs.example.invalid is not allowed";
 
 /// Settings under which every request to a host other than 127.0.0.1 goes to `specs`, a
 /// loopback server standing in for the description's host: what it received is what was
 /// fetched.
-fn through(specs: &MockServer) -> Settings {
+pub fn through(specs: &MockServer) -> Settings {
     let addr = specs.address();
     let mut settings = test_settings();
     settings.proxy = ProxyPrefs {
@@ -40,18 +40,18 @@ fn through(specs: &MockServer) -> Settings {
     settings
 }
 
-struct App {
-    s: Started,
-    _col: tempfile::TempDir,
-    trust: PathBuf,
-    server: MockServer,
-    specs: MockServer,
-    model: Entity<SendModel>,
+pub struct App {
+    pub s: Started,
+    pub _col: tempfile::TempDir,
+    pub trust: PathBuf,
+    pub server: MockServer,
+    pub specs: MockServer,
+    pub model: Entity<SendModel>,
 }
 
 /// The real app over a collection whose description is `LINK`, with one send model. The
 /// API answers `body`; a fetch of the description is answered with `description`.
-fn app_serving(cx: &mut TestAppContext, body: &str, description: ResponseTemplate) -> App {
+pub fn app_serving(cx: &mut TestAppContext, body: &str, description: ResponseTemplate) -> App {
     http_ready(cx);
     let server = json_server(cx, body);
     let specs = mock_server(cx, description);
@@ -75,28 +75,28 @@ fn app_serving(cx: &mut TestAppContext, body: &str, description: ResponseTemplat
     }
 }
 
-fn app(cx: &mut TestAppContext) -> App {
+pub fn app(cx: &mut TestAppContext) -> App {
     app_serving(cx, GOOD, ResponseTemplate::new(404))
 }
 
-fn start_send(cx: &mut TestAppContext, a: &App) {
+pub fn start_send(cx: &mut TestAppContext, a: &App) {
     let root = a.s.root.clone();
     assert!(a.model.update(cx, |m, cx| m.send(&root, ip("a.yml"), cx)));
 }
 
-fn asked(cx: &mut TestAppContext, a: &App) -> bool {
+pub fn asked(cx: &mut TestAppContext, a: &App) -> bool {
     frame(cx, a.s.win);
     present(cx, a.s.win, "contract-fetch-allow")
 }
 
-fn answer(cx: &mut TestAppContext, a: &App, id: &'static str) {
+pub fn answer(cx: &mut TestAppContext, a: &App, id: &'static str) {
     frame(cx, a.s.win);
     cx.update_window(a.s.win, |_, w, cx| w.click(id, cx))
         .unwrap();
     cx.run_until_parked();
 }
 
-fn kept(a: &App) -> Option<bool> {
+pub fn kept(a: &App) -> Option<bool> {
     ScriptTrust::load(&a.trust)
         .ok()
         .and_then(|t| t.contract_fetch(&a.s.root, HOST))
@@ -110,7 +110,7 @@ fn note(cx: &mut TestAppContext, a: &App) -> Option<String> {
 /// Holds the open question for a while and asserts that neither the description's host nor
 /// the API received anything in that time.
 #[track_caller]
-fn nothing_goes_out_while_asked(cx: &mut TestAppContext, a: &App) {
+pub fn nothing_goes_out_while_asked(cx: &mut TestAppContext, a: &App) {
     let until = std::time::Instant::now() + Duration::from_millis(300);
     while std::time::Instant::now() < until {
         cx.run_until_parked();

@@ -90,6 +90,8 @@ pub enum Field {
     GrpcMessages,
     /// The collection's proto files and import paths.
     Protobuf,
+    /// The collection's contract checks: the switch and the description's source.
+    Contract,
     /// An MCP request's transport.
     McpTransport,
     /// An MCP request's saved calls, as one list.
@@ -179,6 +181,8 @@ pub enum Edit {
     Presets(apinata_core::CollectionPresets),
     /// The collection's proto files and import paths.
     Protobuf(apinata_core::ProtobufConfig),
+    /// The collection's contract checks: the switch and the description's source.
+    Contract(apinata_core::contract::ContractSetting),
     /// Move one literal network secret of the collection file to `.env`.
     MoveNetworkSecret(NetworkSlot),
     /// Move the target's literal OAuth 2.0 client secret and password to `.env`.
@@ -298,6 +302,7 @@ impl Edit {
             Edit::Extends(_) => Field::Extends,
             Edit::Presets(_) => Field::Presets,
             Edit::Protobuf(_) => Field::Protobuf,
+            Edit::Contract(_) => Field::Contract,
             Edit::Proxy(_)
             | Edit::ClientCertificates(_)
             | Edit::HostOverrides(_)

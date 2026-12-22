@@ -48,6 +48,7 @@ pub mod console_view;
 mod context_cache;
 pub mod contract_cache;
 pub mod contract_load;
+pub mod contract_section;
 pub mod convert_kind;
 pub mod cookie_jar;
 pub mod copy_curl;

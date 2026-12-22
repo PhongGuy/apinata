@@ -303,6 +303,8 @@ pub struct ConfigView {
     /// The proto files and import paths gRPC items compile against; only the collection has
     /// them.
     pub protobuf: Option<apinata_core::ProtobufConfig>,
+    /// The contract checks setting; only the collection has it.
+    pub contract: Option<apinata_core::contract::ContractSetting>,
 }
 
 /// An environment's editable state; secret values stay in the store, never here.
@@ -920,6 +922,7 @@ fn folder_view(f: &Folder, path: &ItemPath, collection: &Collection) -> ConfigVi
             network: None,
             presets: None,
             protobuf: None,
+            contract: None,
         },
         None => ConfigView {
             name: Some(f.name().to_owned()),
@@ -937,6 +940,7 @@ fn folder_view(f: &Folder, path: &ItemPath, collection: &Collection) -> ConfigVi
             network: None,
             presets: None,
             protobuf: None,
+            contract: None,
         },
     }
 }
@@ -948,6 +952,7 @@ fn collection_view(c: &Collection) -> ConfigView {
         presets: Some(file.presets()),
         network: Some(network),
         protobuf: Some(file.protobuf()),
+        contract: Some(file.contract()),
         name: file.name().map(str::to_owned),
         headers: file.headers(),
         auth: file.auth(),

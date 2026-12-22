@@ -261,6 +261,8 @@ impl Actor {
         overlay: EnvOverlay,
         tokens: TokenCache,
     ) -> Self {
+        let mut contracts = ContractCache::default();
+        contracts.arrived(collection.file().contract().source);
         Actor {
             collection,
             store,
@@ -292,7 +294,7 @@ impl Actor {
             network_shown: None,
             network_own: None,
             copies: HashMap::new(),
-            contracts: ContractCache::default(),
+            contracts,
         }
     }
 
@@ -304,6 +306,15 @@ impl Actor {
         if shapes_context(&command) {
             self.context.invalidate();
         }
+        // Only an edit of the Contract setting is the person typing a description source.
+        let typing = matches!(
+            &command,
+            Command::Edit {
+                target: Target::Collection,
+                edit: Edit::Contract(_),
+            }
+        );
+        let source = self.collection.file().contract().source;
         let outcome = match command {
             // Checked before the lookup, so an edit to an item a reload removed is held too.
             Command::Edit { target, edit } if self.ledger.is_stale(&target, basis) => {
@@ -740,6 +751,14 @@ impl Actor {
         };
         if let Err(kind) = outcome {
             self.notices.push(Notice { command: id, kind });
+        }
+        // A source any other command left in the setting (a reload, a discarded edit) came
+        // from a file, whoever wrote it.
+        if !typing {
+            let now = self.collection.file().contract().source;
+            if now != source {
+                self.contracts.arrived(now);
+            }
         }
         self.settle_copies();
         // Commands arrive with non-decreasing `seen`, so no later one can need older moves.
@@ -2355,6 +2374,7 @@ impl Actor {
                     | Edit::Extends(_)
                     | Edit::Presets(_)
                     | Edit::Protobuf(_)
+                    | Edit::Contract(_)
                     | Edit::Proxy(_)
                     | Edit::ClientCertificates(_)
                     | Edit::HostOverrides(_)
@@ -2377,10 +2397,16 @@ impl Actor {
                 }
             }
             Target::Collection => {
+                // The cache sees the setting as it stood, to tell a link the person typed
+                // from a switch ticked over a link that came with the file.
+                if let Edit::Contract(v) = &edit {
+                    self.contracts.edited(&self.collection, v);
+                }
                 let f = self.collection.file_mut();
                 match edit {
                     Edit::Presets(v) => f.set_presets(&v),
                     Edit::Protobuf(v) => f.set_protobuf(&v),
+                    Edit::Contract(v) => f.set_contract(&v),
                     edit => config_edit!(f, edit, unsupported, failed),
                 }
             }

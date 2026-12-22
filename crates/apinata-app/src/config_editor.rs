@@ -22,6 +22,8 @@ use crate::app::AppState;
 use crate::auth_section::{AuthMode, AuthScope, AuthSection};
 use crate::banner::{self, Banner, Choice};
 use crate::command::{Command, Edit, Field, Notice, NoticeKind, Target};
+use crate::contract_load;
+use crate::contract_section::{ContractRefetch, ContractSection};
 use crate::edit_history::EditHistory;
 use crate::edit_track::{self, LoadStamps, same_value};
 use crate::export::ExportFormat;
@@ -90,6 +92,7 @@ pub enum ConfigSection {
     Network,
     Presets,
     Protobuf,
+    Contract,
     Scripts,
 }
 
@@ -120,6 +123,7 @@ impl ConfigSection {
             ConfigSection::Network => "Network",
             ConfigSection::Presets => "Presets",
             ConfigSection::Protobuf => "Protobuf",
+            ConfigSection::Contract => "Contract",
             ConfigSection::Scripts => "Script trust",
         }
     }
@@ -144,6 +148,7 @@ pub struct ConfigEditor {
     network: Option<Entity<NetworkSection>>,
     presets: Option<Entity<PresetsSection>>,
     protobuf: Option<Entity<ProtobufSection>>,
+    contract: Option<Entity<ContractSection>>,
     scripts: Option<Entity<ScriptSettingsView>>,
     header_base: Vec<KeyValue>,
     var_base: Vec<Variable>,
@@ -290,6 +295,8 @@ impl ConfigEditor {
             let root = root.clone();
             cx.new(|cx| ProtobufSection::new(root, window, cx))
         });
+        let contract = (target == ConfigTarget::Collection)
+            .then(|| cx.new(|cx| ContractSection::new(window, cx)));
         let mut subs = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
@@ -416,6 +423,22 @@ impl ConfigEditor {
                 },
             ));
         }
+        if let Some(contract) = &contract {
+            subs.push(cx.subscribe_in(
+                contract,
+                window,
+                |this, section, e: &SectionEdit, _, cx| {
+                    this.lagging = section.read(cx).lags(&e.edit, cx);
+                    this.send(e.edit.clone(), Some(ConfigSection::Contract), cx);
+                    this.lagging = false;
+                },
+            ));
+            subs.push(
+                cx.subscribe(contract, |this, section, _: &ContractRefetch, cx| {
+                    this.refetch_contract(section, cx);
+                }),
+            );
+        }
         let mut editor = ConfigEditor {
             workspace,
             compare: None,
@@ -433,6 +456,7 @@ impl ConfigEditor {
             network,
             presets,
             protobuf,
+            contract,
             scripts,
             header_base: Vec::new(),
             var_base: Vec::new(),
@@ -553,6 +577,9 @@ impl ConfigEditor {
         if self.protobuf.is_some() {
             sections.push(ConfigSection::Protobuf);
         }
+        if self.contract.is_some() {
+            sections.push(ConfigSection::Contract);
+        }
         if self.scripts.is_some() {
             sections.push(ConfigSection::Scripts);
         }
@@ -572,6 +599,30 @@ impl ConfigEditor {
     /// The protobuf section, present only in the collection's settings.
     pub fn protobuf(&self) -> Option<&Entity<ProtobufSection>> {
         self.protobuf.as_ref()
+    }
+
+    /// The contract section, present only in the collection's settings.
+    pub fn contract(&self) -> Option<&Entity<ContractSection>> {
+        self.contract.as_ref()
+    }
+
+    // Loads the description again as the person asked, then says under the button what that
+    // found. The send that follows is checked, or noted, by the same result.
+    fn refetch_contract(&mut self, section: Entity<ContractSection>, cx: &mut Context<Self>) {
+        let (workspace, root) = (self.workspace.clone(), self.root.clone());
+        section.update(cx, |s, cx| s.set_status(None, cx));
+        let section = section.downgrade();
+        cx.spawn(async move |_, cx| {
+            let note = contract_load::refetch(&workspace, &root, cx).await;
+            let _ = section.update(cx, |s, cx| {
+                let found = note.unwrap_or_else(|| match s.setting(cx).enabled {
+                    true => "Description loaded".to_owned(),
+                    false => "Contract checks are off".to_owned(),
+                });
+                s.set_status(Some(found), cx);
+            });
+        })
+        .detach();
     }
 
     /// The trusted-hosts section, present only in the collection's settings.
@@ -964,6 +1015,11 @@ impl ConfigEditor {
             && !self.busy(Field::Protobuf, cx)
         {
             section.update(cx, |s, cx| s.load(protobuf, window, cx));
+        }
+        if let (Some(section), Some(contract)) = (self.contract.clone(), &view.contract)
+            && !self.busy(Field::Contract, cx)
+        {
+            section.update(cx, |s, cx| s.load(contract, window, cx));
         }
         if let (Some(section), Some(network)) = (self.network.clone(), &view.network)
             && !self.busy(Field::Network, cx)
@@ -1389,6 +1445,10 @@ impl ConfigEditor {
                 Some(protobuf) => ("config-protobuf", protobuf.clone().into()),
                 None => ("config-docs", self.docs.clone().into()),
             },
+            ConfigSection::Contract => match &self.contract {
+                Some(contract) => ("config-contract", contract.clone().into()),
+                None => ("config-docs", self.docs.clone().into()),
+            },
             ConfigSection::Scripts => match &self.scripts {
                 Some(scripts) => ("config-scripts", scripts.clone().into()),
                 None => ("config-docs", self.docs.clone().into()),
@@ -1449,7 +1509,7 @@ impl ConfigEditor {
 }
 
 // The fields `refresh` loads one by one, each while it has no edit in flight.
-const LOADED_ALONE: [Field; 10] = [
+const LOADED_ALONE: [Field; 11] = [
     Field::Headers,
     Field::Vars,
     Field::PostResponseVars,
@@ -1460,6 +1520,7 @@ const LOADED_ALONE: [Field; 10] = [
     Field::Presets,
     Field::Network,
     Field::Protobuf,
+    Field::Contract,
 ];
 
 // The settings view's value of the field `edit` writes, as an edit; `None` for a kind that

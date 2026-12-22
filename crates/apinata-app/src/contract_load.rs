@@ -145,6 +145,19 @@ pub async fn resolve_contract(
     wait.recv().await.unwrap_or((None, None))
 }
 
+/// Drops what the collection keeps and loads its description again now, asking as the person:
+/// `None` when it loaded or checking is off, else the "Not checked: ..." note. The load passes
+/// the same gate as a send's, so a link nobody allowed is asked about before any fetch.
+pub async fn refetch(
+    workspace: &Entity<Workspace>,
+    root: &Path,
+    cx: &mut AsyncApp,
+) -> Option<String> {
+    let sent = workspace.update(cx, |w, cx| w.send(root, Command::ContractRetry, cx));
+    sent?;
+    resolve_contract(workspace, root, true, cx).await.1
+}
+
 // Asks the actor until it answers with something kept. A load ticket is carried out here and
 // always reported, since every other send of the collection waits on that report.
 async fn exchange(
