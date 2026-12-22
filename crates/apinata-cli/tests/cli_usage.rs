@@ -131,7 +131,7 @@ fn selecting_an_environment_file_is_a_usage_error_whether_or_not_it_loads() {
 fn run_help_lists_the_exit_codes() {
     apinata().args(["run", "--help"]).assert().code(0).stdout(
         contains("0  all passed")
-            .and(contains("1  an assertion or test failed"))
+            .and(contains("1  an assertion, test or contract check failed"))
             .and(contains("2  a request errored\n"))
             .and(contains(
                 "3  usage error, collection or file that failed to load",

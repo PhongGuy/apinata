@@ -92,6 +92,7 @@ async fn json_report_shape_is_stable() {
               "message": "scripts are off"
             }
           ],
+          "contract": null,
           "console": []
         },
         {
@@ -122,6 +123,7 @@ async fn json_report_shape_is_stable() {
           ],
           "post_response_vars": [],
           "tests": [],
+          "contract": null,
           "console": []
         },
         {
@@ -136,6 +138,7 @@ async fn json_report_shape_is_stable() {
           "assertions": [],
           "post_response_vars": [],
           "tests": [],
+          "contract": null,
           "console": []
         }
       ],
@@ -150,7 +153,10 @@ async fn json_report_shape_is_stable() {
         "skipped_assertions": 1,
         "passed_tests": 0,
         "failed_tests": 0,
-        "skipped_tests": 1
+        "skipped_tests": 1,
+        "contract_passed": 0,
+        "contract_failed": 0,
+        "contract_skipped": 0
       }
     }
     "#);
