@@ -257,7 +257,7 @@ async fn start(
 ) -> Result<Started, Failure> {
     let failed = |e: apinata_core::ResolveError| {
         let e = e.with_hint(|name| ctx.undefined_hint(file, name));
-        (EXIT_FAILED, e.to_string())
+        (EXIT_FAILED, out::resolve_text(&e))
     };
     // A listing keeps its one JSON object, so its warnings go to stderr.
     let json_lines = args.json && !args.list;

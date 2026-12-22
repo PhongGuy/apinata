@@ -620,7 +620,7 @@ impl GrpcSession {
             Err(e) => {
                 let e = e.with_hint(|name| vars.undefined_hint(&self.file, name));
                 self.shared
-                    .record(GrpcEventKind::Error, &e.to_string(), 0, false);
+                    .record(GrpcEventKind::Error, &e.event_text(), 0, false);
                 Err(GrpcError::Resolve(e))
             }
         }

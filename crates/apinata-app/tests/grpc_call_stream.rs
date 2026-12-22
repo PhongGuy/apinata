@@ -173,3 +173,37 @@ fn a_new_stream_after_end_stream_takes_cards_again(cx: &mut TestAppContext) {
     wait_real(cx, |cx| !data_of(cx, &t, false).is_empty());
     assert_eq!(error(cx, &t), None);
 }
+
+const HIDDEN_HINT: &str = "na\u{fffd}me holds hidden character U+200B; retype the placeholder";
+
+fn hidden_placeholder() -> Vec<GrpcMessage> {
+    vec![GrpcMessage::new("gap", "{\"text\":\"{{na\u{200b}me}}\"}")]
+}
+
+#[gpui_kit::test]
+fn a_card_whose_placeholder_holds_a_hidden_character_says_so(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    open_stream(cx, &t, "bidi.yml");
+    set_messages(cx, &t, "bidi.yml", hidden_placeholder());
+    send_card(cx, &t, "bidi.yml", 0);
+    wait_real(cx, |cx| error(cx, &t).is_some());
+    let said = error(cx, &t).unwrap();
+    assert!(said.contains(HIDDEN_HINT), "{said}");
+    assert!(data_of(cx, &t, false).is_empty(), "nothing was sent");
+}
+
+#[gpui_kit::test]
+fn a_unary_message_whose_placeholder_holds_a_hidden_character_says_so(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    set_messages(cx, &t, "unary.yml", hidden_placeholder());
+    assert!(start(cx, &t, "unary.yml"));
+    let GrpcCallPhase::Failed(reason) = settled(cx, &t) else {
+        panic!("{:?}", phase(cx, &t))
+    };
+    assert!(reason.contains(HIDDEN_HINT), "{reason}");
+    assert!(server.seen.all().is_empty(), "nothing reached the server");
+}

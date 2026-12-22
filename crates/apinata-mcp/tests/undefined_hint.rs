@@ -75,3 +75,17 @@ async fn a_name_defined_elsewhere_asks_for_that_environment_without_a_parameter_
         "{message}"
     );
 }
+
+#[tokio::test]
+async fn a_placeholder_holding_a_hidden_character_is_named_with_its_code_point() {
+    let server = server("http://127.0.0.1:1/{{na\u{200b}me}}").await;
+    let hint = "na\u{fffd}me holds hidden character U+200B; retype the placeholder";
+    let message = server.err("send_request", json!({"path": "r.yml"})).await;
+    assert!(
+        message.ends_with(&format!("nothing was sent; {hint}")),
+        "{message}"
+    );
+    let result = server.ok("run_folder", json!({"path": ""})).await;
+    let error = result["results"][0]["error"].as_str().expect("error");
+    assert!(error.ends_with(hint), "{error}");
+}

@@ -121,7 +121,7 @@ fn connect(args: &SioArgs) -> Result<u8, Failure> {
             if let Err(e) = crate::out::unsent_session_warnings(&e, &file, &target.ctx, args.json) {
                 return Ok(crate::out::exit_code_for(&e));
             }
-            return Err((EXIT_FAILED, e.to_string()));
+            return Err((EXIT_FAILED, crate::out::resolve_text(&e)));
         }
     };
     if let Err(e) = crate::out::session_warnings(&sio_target.warnings(), args.json) {

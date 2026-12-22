@@ -53,6 +53,7 @@ mod script_support;
 mod session_log_support;
 mod tree_support;
 mod undefined_hint;
+mod undefined_hint_hidden;
 mod undefined_variables;
 #[cfg(unix)]
 mod unix_socket;

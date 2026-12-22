@@ -93,6 +93,15 @@ pub fn unsent_session_warnings(
     }
 }
 
+/// A resolve failure for stderr: the error, then on its own line why an undefined variable
+/// has no value, as `mcp-call` prints it.
+pub fn resolve_text(e: &apinata_core::ResolveError) -> String {
+    match e.cli_hint() {
+        Some(hint) => format!("{e}\nhint: {hint}"),
+        None => e.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::exit_code_for;

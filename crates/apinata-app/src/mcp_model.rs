@@ -1089,7 +1089,7 @@ async fn open_session(
             let unsent = crate::response_pane::no_token_warnings(&e, &prepared.file, &context);
             this.update(cx, |m, cx| m.keep_warnings(attempt, &unsent, cx))
                 .ok()?;
-            return Some(Err(failed(e.to_string())));
+            return Some(Err(failed(crate::response_pane::resolve_line(&e))));
         }
     };
     this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))
@@ -1244,7 +1244,11 @@ async fn run_call(
     let index = index.filter(|&i| file.mcp_calls().get(i).is_some_and(|c| c.tool == tool));
     let outgoing = match apinata_core::mcp_call_text(&file, &context, &tool, &text) {
         Ok(outgoing) => outgoing,
-        Err(e) => return Some(failed(e.to_string(), &derived_secrets(&hidden))),
+        Err(e) => {
+            let e = e.with_hint(|name| context.undefined_hint(&file, name));
+            let line = crate::response_pane::resolve_line(&e);
+            return Some(failed(line, &derived_secrets(&hidden)));
+        }
     };
     let mut masked = hidden.clone();
     masked.extend(outgoing.hidden().iter().cloned());
@@ -1340,7 +1344,11 @@ async fn run_prompt(
     };
     let call = match apinata_core::mcp_prompt(&file, &context, &name, &args) {
         Ok(call) => call,
-        Err(e) => return Some((failed(e.to_string(), &derived_secrets(&hidden)), Vec::new())),
+        Err(e) => {
+            let e = e.with_hint(|name| context.undefined_hint(&file, name));
+            let line = crate::response_pane::resolve_line(&e);
+            return Some((failed(line, &derived_secrets(&hidden)), Vec::new()));
+        }
     };
     let warnings = crate::response_pane::warning_texts(call.warnings());
     hidden.extend(call.hidden().iter().cloned());

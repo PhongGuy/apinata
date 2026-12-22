@@ -373,6 +373,18 @@ pub fn describe_failure(message: &str) -> ErrorView {
     }
 }
 
+/// A resolve failure as the one line a session tab shows for a connect or a message that
+/// never went out: core's message, then why an undefined variable has no value.
+pub(crate) fn resolve_line(e: &ResolveError) -> String {
+    match e {
+        ResolveError::UndefinedVariable {
+            name,
+            hint: Some(hint),
+        } => format!("{e}; {}", app_hint(hint, name)),
+        _ => e.to_string(),
+    }
+}
+
 // The undefined-variable sentence, and the name to offer when an environment can define it.
 // The core hint worded for the app: its environment editor and selector, never CLI flags.
 fn app_hint(hint: &UndefinedHint, name: &str) -> String {
@@ -393,8 +405,9 @@ fn app_hint(hint: &UndefinedHint, name: &str) -> String {
             [one] => format!("{name} is defined in environment {one}"),
             many => format!("{name} is defined in environments {}", many.join(", ")),
         },
-        // The MCP wording offers no CLI flag, only running the capturing request first.
-        UndefinedHint::CapturedElsewhere { .. } => hint.mcp_text(name),
+        // The MCP wording offers no CLI flag: only running the capturing request first, or
+        // adding the variable to the collection.
+        UndefinedHint::CapturedElsewhere { .. } | UndefinedHint::Undeclared => hint.mcp_text(name),
         // A future hint kind reads in the core's words until the app words it.
         other => other.cli_text(name),
     }
