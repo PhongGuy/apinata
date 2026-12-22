@@ -14,6 +14,7 @@ use apinata_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::contract::ContractDoc;
 use crate::dto::{self, QueryMismatchDoc};
 use crate::redact::Redactor;
 use crate::scripts::{self, ConsoleDoc, TestDoc};
@@ -89,6 +90,11 @@ pub(crate) struct RunArgs {
     /// began; a change it makes reaches the next iteration, and its result warns.
     #[schemars(range(min = 1, max = 64))]
     pub parallel: Option<u64>,
+    /// Check each HTTP response against the collection's OpenAPI description: `true` checks,
+    /// `false` does not, absent follows the collection's `extensions.apinata.contract.enabled`.
+    /// A failed check fails its request. When checking is on and the description cannot be
+    /// loaded, the call is an error and the run is not sent.
+    pub contract: Option<bool>,
 }
 
 /// The most passes one `run_folder` call may make, and the most data rows it may carry.
@@ -207,6 +213,15 @@ pub(crate) struct RunSummary {
     /// Requests never sent (the run bailed or was cancelled).
     pub skipped: usize,
     pub cancelled: usize,
+    /// Contract checks that passed, across every result.
+    #[serde(default)]
+    pub contract_passed: usize,
+    /// Contract checks that failed, across every result.
+    #[serde(default)]
+    pub contract_failed: usize,
+    /// Contract checks that were skipped, across every result.
+    #[serde(default)]
+    pub contract_skipped: usize,
 }
 
 /// One request's outcome: `passed`, `failed`, `errored`, `skipped` or `cancelled`.
@@ -233,6 +248,8 @@ pub(crate) struct RunItem {
     pub assertions: Vec<AssertionDoc>,
     pub post_response_vars: Vec<VarDoc>,
     pub tests: Vec<TestDoc>,
+    /// The contract checks made on the response; `null` when it was not checked.
+    pub contract: Option<ContractDoc>,
     pub console: Vec<ConsoleDoc>,
     /// How an event-stream ended; absent for an ordinary response.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -563,6 +580,9 @@ pub(crate) fn summary(s: &Summary) -> RunSummary {
         errored: s.errored,
         skipped: s.skipped,
         cancelled: s.cancelled,
+        contract_passed: s.contract_passed,
+        contract_failed: s.contract_failed,
+        contract_skipped: s.contract_skipped,
     }
 }
 
@@ -578,13 +598,16 @@ pub(crate) fn outcome(o: Outcome) -> &'static str {
     }
 }
 
-/// One result in the tool's shape; `exec_error` answers a send failure (and files approvals).
+/// One result in the tool's shape; `exec_error` answers a send failure (and files approvals),
+/// and `seen` is the session redactor.
 pub(crate) fn item(
     result: &RequestResult,
     run: &PreparedRun,
     exec_error: &dyn Fn(&apinata_core::ExecError, &str) -> String,
+    seen: &Redactor,
 ) -> RunItem {
-    item_for(result, run.files.get(&result.path), &run.ctx, exec_error)
+    let file = run.files.get(&result.path);
+    item_for(result, file, &run.ctx, exec_error, seen)
 }
 
 /// One result in the tool's shape, for the request `file` resolved against `ctx`; without the
@@ -594,6 +617,7 @@ pub(crate) fn item_for(
     file: Option<&RequestFile>,
     ctx: &VarContext,
     exec_error: &dyn Fn(&apinata_core::ExecError, &str) -> String,
+    seen: &Redactor,
 ) -> RunItem {
     let describe = |e: &RunError| match (e, file) {
         (RunError::Resolve(e), Some(file)) => send::resolve_message(e, file, ctx),
@@ -635,6 +659,7 @@ pub(crate) fn item_for(
             .map(send::var_doc)
             .collect(),
         tests: scripts::test_docs(result),
+        contract: crate::contract::doc(result, seen),
         console: scripts::console_docs(result),
         stream_end,
         events,
@@ -739,7 +764,7 @@ mod tests {
             .expect("run ends at once")
             .expect("joins");
         let refuse = |e: &apinata_core::ExecError, _: &str| e.to_string();
-        let item = item(&report.results[0], &prepared, &refuse);
+        let item = item(&report.results[0], &prepared, &refuse, &Redactor::default());
         serde_json::to_value(item).expect("serializes")
     }
 
