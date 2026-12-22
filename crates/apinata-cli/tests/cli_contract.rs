@@ -343,3 +343,33 @@ async fn a_load_test_sends_and_checks_nothing_whatever_the_setting_says() {
     assert!(!stdout.contains("contract"), "{stdout}");
     assert!(!stderr.contains("contract"), "{stderr}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_held_in_one_variable_is_skipped_with_its_reason() {
+    let s = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/pets/42"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+        .mount(&s)
+        .await;
+    let root = format!(
+        "{ROOT}request:\n  variables:\n    - name: base\n      value: \"{}\"\n    - name: rest\n      value: pets/42\n{ON}",
+        s.uri()
+    );
+    let any = json!({"get": {"responses": {"200": {"description": "ok"}}}});
+    let spec = json!({"openapi": "3.0.3", "info": {"title": "p", "version": "1"},
+        "paths": {"/{tenant}": any.clone(), "/pets/{id}": any}});
+    let rest = "info:\n  name: rest\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"{{base}}/{{rest}}\"\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", &root),
+        ("spec.json", &spec.to_string()),
+        ("rest.yml", rest),
+    ]);
+    let (code, stdout, stderr) = run(dir.path(), &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout
+            .contains("- contract operation (skipped: the sent URL does not fit the written one)"),
+        "{stdout}"
+    );
+}

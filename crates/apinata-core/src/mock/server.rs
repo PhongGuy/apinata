@@ -1,6 +1,5 @@
 //! The hyper accept loop and request handler behind [`super::start`].
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -11,6 +10,7 @@ use hyper::{Request, Response};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
+use super::conn::{ConnFault, CutBody, Dropped, FaultIo, MockBody};
 use super::pick::{Candidate, Overrides, Pick, parse_query, pick};
 use super::respond::{HitLog, fill_params, miss_body};
 use super::routes::{Entry, Route, RouteTable, path_segments};
@@ -60,14 +60,23 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                 };
                 let shared = Arc::clone(&shared);
                 conns.spawn(async move {
+                    let conn = ConnFault::new();
+                    let io = hyper_util::rt::TokioIo::new(FaultIo::new(stream, Arc::clone(&conn)));
+                    let deadline = Arc::clone(&conn);
+                    // An `Err` from the service makes hyper drop the connection unanswered.
                     let service = hyper::service::service_fn(move |req| {
                         let shared = Arc::clone(&shared);
-                        async move { Ok::<_, Infallible>(handle(&shared, req).await) }
+                        let conn = Arc::clone(&conn);
+                        async move { handle(&shared, &conn, req).await }
                     });
-                    let io = hyper_util::rt::TokioIo::new(stream);
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(io, service)
-                        .await;
+                    let serving =
+                        hyper::server::conn::http1::Builder::new().serve_connection(io, service);
+                    // A cut the client never reads is given up on: leaving here drops the
+                    // connection with whatever was not flushed.
+                    tokio::select! {
+                        _ = serving => {}
+                        () = deadline.cut_overdue() => {}
+                    }
                 });
             }
             // Reap finished connections; a panicked one is ignored and the loop goes on.
@@ -76,7 +85,7 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
-fn json_value(status: u16, body: &serde_json::Value) -> Response<Full<Bytes>> {
+fn json_value(status: u16, body: &serde_json::Value) -> Response<Bytes> {
     json_response(
         status,
         serde_json::to_vec_pretty(body).unwrap_or_default(),
@@ -84,7 +93,7 @@ fn json_value(status: u16, body: &serde_json::Value) -> Response<Full<Bytes>> {
     )
 }
 
-fn json_response(status: u16, body: Vec<u8>, close: bool) -> Response<Full<Bytes>> {
+fn json_response(status: u16, body: Vec<u8>, close: bool) -> Response<Bytes> {
     let mut builder = Response::builder()
         .status(status)
         .header("content-type", "application/json");
@@ -92,8 +101,13 @@ fn json_response(status: u16, body: Vec<u8>, close: bool) -> Response<Full<Bytes
         builder = builder.header("connection", "close");
     }
     builder
-        .body(Full::new(Bytes::from(body)))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+        .body(Bytes::from(body))
+        .unwrap_or_else(|_| Response::new(Bytes::new()))
+}
+
+/// A response sent in full.
+fn whole(response: Response<Bytes>) -> Response<MockBody> {
+    response.map(|body| MockBody::Whole(Full::new(body)))
 }
 
 fn record(shared: &Shared, hit: MockHit) {
@@ -104,7 +118,12 @@ fn record(shared: &Shared, hit: MockHit) {
     }
 }
 
-async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
+/// Answers one request; `Err` ends the connection without an answer.
+async fn handle(
+    shared: &Shared,
+    conn: &Arc<ConnFault>,
+    req: Request<Incoming>,
+) -> Result<Response<MockBody>, Dropped> {
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
     let query = parse_query(req.uri().query());
@@ -134,7 +153,7 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
     {
         record(shared, MockHit::new(&method, &path, 413, None, false));
         let body = br#"{"error":"request body too large"}"#.to_vec();
-        return json_response(413, body, true);
+        return Ok(whole(json_response(413, body, true)));
     }
 
     // A reload swaps the table; this request answers from the one current on arrival.
@@ -180,7 +199,7 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
                 "error": e.to_string(),
                 "scenarios": shared.faults().names(),
             });
-            return json_value(400, &body);
+            return Ok(whole(json_value(400, &body)));
         }
     };
     let (scenario, plan) = match planned {
@@ -236,9 +255,32 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
     hit.fault = plan.fault.map(|f| match f {
         Fault::Error(_) => MockFault::Error,
         Fault::RateLimited { .. } => MockFault::RateLimited,
+        Fault::Disconnect { reset: true, .. } => MockFault::Reset,
+        Fault::Disconnect { reset: false, .. } => MockFault::Closed,
     });
     hit.delay_ms = plan.delay_ms;
     hit.scenario = scenario;
+
+    // A disconnect keeps the answer it replaces: its body is cut, or `None` drops all of it.
+    let response = match plan.fault {
+        Some(Fault::Disconnect { reset, after_bytes }) => {
+            let cut = after_bytes.map(|keep| cut_short(response, &method, keep, conn));
+            // An answer sent whole is never followed by a reset, which could throw it away
+            // unread; the log calls that a close.
+            if cut.as_ref().is_some_and(|c| c.promised == 0) {
+                hit.fault = Some(MockFault::Closed);
+            } else if reset {
+                // Armed before the delay, so a server stopped mid-stall still resets.
+                conn.arm_reset();
+            }
+            cut.map(|cut| {
+                hit.body_sent = Some(cut.sent);
+                hit.body_len = cut.promised;
+                cut.response
+            })
+        }
+        _ => Some(whole(response)),
+    };
     // Logged when decided, so a client that gives up during the delay still shows in the log.
     record(shared, hit);
 
@@ -246,7 +288,52 @@ async fn handle(shared: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }
-    response
+    response.ok_or(Dropped)
+}
+
+/// An answer cut short: the body bytes it sends and the length it promises. Both are 0 when
+/// there was no body to cut and the answer goes out whole.
+struct Cut {
+    response: Response<MockBody>,
+    sent: u64,
+    promised: u64,
+}
+
+/// Turns `response` into one that sends its head and at most `keep` body bytes, always short
+/// of the whole body, and then ends the connection. An answer with no body to cut is sent
+/// whole and the connection closed after it.
+fn cut_short(response: Response<Bytes>, method: &str, keep: u64, conn: &Arc<ConnFault>) -> Cut {
+    let (mut parts, body) = response.into_parts();
+    let status = parts.status;
+    // A 2xx answer to CONNECT opens a tunnel, so no body goes out after its head.
+    let bodiless = method == "HEAD"
+        || (method == "CONNECT" && status.is_success())
+        || status.is_informational()
+        || status == http::StatusCode::NO_CONTENT
+        || status == http::StatusCode::NOT_MODIFIED;
+    if bodiless || body.is_empty() {
+        let close = http::HeaderValue::from_static("close");
+        parts.headers.insert(http::header::CONNECTION, close);
+        return Cut {
+            response: whole(Response::from_parts(parts, body)),
+            sent: 0,
+            promised: 0,
+        };
+    }
+    // The example's own framing headers would contradict the length promised here.
+    parts.headers.remove(http::header::TRANSFER_ENCODING);
+    parts.headers.insert(
+        http::header::CONTENT_LENGTH,
+        http::HeaderValue::from(body.len()),
+    );
+    let keep = usize::try_from(keep).map_or(body.len() - 1, |k| k.min(body.len() - 1));
+    let promised = body.len() as u64;
+    let cut = MockBody::Cut(CutBody::new(body, keep, Arc::clone(conn)));
+    Cut {
+        response: Response::from_parts(parts, cut),
+        sent: keep as u64,
+        promised,
+    }
 }
 
 /// Replays `entry` with its path params and `{{$name}}` values filled.
@@ -257,7 +344,7 @@ fn serve(
     method: &str,
     path: &str,
     fallback: bool,
-) -> (Response<Full<Bytes>>, MockHit) {
+) -> (Response<Bytes>, MockHit) {
     let p = &entry.prepared;
     // Path params fill `{{name}}` and known `{{$name}}` get random values; no other
     // variable is ever resolved.
@@ -289,8 +376,8 @@ fn serve(
         _ => p.body.clone(),
     };
     let mut response = builder
-        .body(Full::new(Bytes::from(body)))
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+        .body(Bytes::from(body))
+        .unwrap_or_else(|_| Response::new(Bytes::new()));
     if let Some(reason) = p
         .reason
         .as_deref()

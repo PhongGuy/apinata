@@ -129,3 +129,56 @@ async fn the_input_schema_offers_scenario_and_seed() {
         "{schema}"
     );
 }
+
+/// A root whose scenarios always end the connection: before the answer, and ten bytes into it.
+const DROPS: &str = concat!(
+    "opencollection: \"1.0.0\"\ninfo:\n  name: shop\nextensions:\n  apinata:\n    mockScenarios:\n",
+    "      - name: gone\n        disconnect: {percent: 100, mode: close}\n",
+    "      - name: cut\n        disconnect: {percent: 100, mode: reset, afterBytes: 10}\n",
+);
+
+const LIST: &str = concat!(
+    "info:\n  name: List\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: \"/list\"\n",
+    "examples:\n  - name: ok\n    response:\n      status: 200\n      body:\n        type: json\n",
+    "        data: '{\"items\": [1, 2, 3, 4, 5, 6]}'\n"
+);
+
+/// Sends one request the mock will not answer in full and reads until the connection ends.
+async fn dropped_get(port: u16, path: &str) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    let request = format!("GET {path} HTTP/1.1\r\nhost: mock\r\n\r\n");
+    tcp.write_all(request.as_bytes()).await.expect("write");
+    let mut seen = Vec::new();
+    let read = tcp.read_to_end(&mut seen);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), read).await;
+    assert!(ended.is_ok(), "the connection was never ended");
+}
+
+/// The one hit logged for a request sent under `scenario`.
+async fn dropped_hit(scenario: &str) -> Value {
+    let server = TestServer::start(&[("opencollection.yml", DROPS), ("list.yml", LIST)]).await;
+    let started = server.ok("mock_start", json!({"scenario": scenario})).await;
+    dropped_get(port_of(started["url"].as_str().unwrap()), "/list").await;
+    let log = server.ok("mock_hits", json!({})).await;
+    assert_eq!(log["next"], 1, "{log}");
+    log["hits"][0].clone()
+}
+
+#[tokio::test]
+async fn a_connection_closed_before_the_answer_is_a_closed_fault() {
+    let hit = dropped_hit("gone").await;
+    assert_eq!(hit["status"], 200);
+    assert_eq!(hit["fault"], json!({"kind": "closed", "delay_ms": 0}));
+}
+
+#[tokio::test]
+async fn a_body_cut_by_a_reset_reports_the_bytes_sent() {
+    let hit = dropped_hit("cut").await;
+    assert_eq!(
+        hit["fault"],
+        json!({"kind": "reset", "delay_ms": 0, "body_sent": 10})
+    );
+}
