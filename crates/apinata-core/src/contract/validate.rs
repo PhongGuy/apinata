@@ -777,7 +777,6 @@ impl<'a> Eval<'a> {
     }
 }
 
-/// The JSON type name of `value`, where a number without a fraction is an `integer`.
 /// Why a `$ref` that was cut could not be checked, in plain words.
 pub(crate) fn cut_reason(cut: Cut) -> &'static str {
     match cut {
@@ -789,6 +788,7 @@ pub(crate) fn cut_reason(cut: Cut) -> &'static str {
     }
 }
 
+/// The JSON type name of `value`, where a number without a fraction is an `integer`.
 fn kind_of(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",

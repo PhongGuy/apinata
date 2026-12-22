@@ -380,3 +380,22 @@ fn a_request_in_a_folder_from_another_description_is_skipped() {
         "imported from another description"
     );
 }
+
+#[test]
+fn a_referenced_required_header_fails_at_its_target() {
+    let doc = serde_json::json!({"openapi": "3.0.3", "info": {"title": "p", "version": "1"},
+        "paths": {"/r": {"get": {"responses": {
+            "200": {"description": "ok", "headers": {"X-Id": {"$ref": "#/components/headers/Id"}}},
+            "204": {"$ref": "#/components/responses/Nope"}
+        }}}},
+        "components": {"headers": {"Id": {"required": true, "schema": {"type": "string"}}}}});
+    let c = contract_in(ROOT, &doc);
+    let report = check(&c, "r.yml", "GET", "{{baseUrl}}/r", &Response::new(200));
+    assert_eq!(verdicts(&report)[2], (Headers, "fail"));
+    let failure = &report.checks[2].failures[0];
+    assert_eq!(failure.schema_path, "/components/headers/Id/required");
+    assert_eq!(failure.reason, "required header is missing");
+    let report = check(&c, "r.yml", "GET", "{{baseUrl}}/r", &Response::new(204));
+    assert_eq!(verdicts(&report), [(Status, "pass"), (Headers, "skipped")]);
+    assert_eq!(skip_reason(&report, Headers), "a `$ref` points at nothing");
+}
