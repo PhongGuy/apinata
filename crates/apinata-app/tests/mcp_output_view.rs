@@ -603,7 +603,7 @@ fn a_reader_scrolled_up_stays_on_the_same_row_as_old_events_drop(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_reconnect_starts_the_rows_over_and_closes_opened_ones(cx: &mut TestAppContext) {
-    // A port bound then released: nothing listens there, so the connect fails at once.
+    // A port that refuses every connection, so the connect fails at once.
     let port = crate::support::dead_port();
     let url = format!("http://127.0.0.1:{port}/mcp");
     let (_server, _col, s, tab) = setup_at(cx, Some(&url));

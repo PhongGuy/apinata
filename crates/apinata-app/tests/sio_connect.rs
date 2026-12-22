@@ -96,7 +96,7 @@ const SECRET: &str = "Sio-S3cret-77";
 
 #[gpui_kit::test]
 fn secrets_stay_out_of_failures_and_the_log(cx: &mut TestAppContext) {
-    // A closed port: bind, read the port, let the listener go. The secret also sits in the
+    // A port that refuses every connection. The secret also sits in the
     // Engine.IO path, which core keeps in the failure's URL, so only the app's mask hides it.
     let port = crate::support::dead_port();
     let unreachable = format!(
