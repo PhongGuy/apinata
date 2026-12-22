@@ -66,7 +66,7 @@ use crate::network_cards;
 use crate::request_editor::{SendRequest, ShowRequestSettings};
 use crate::save_example;
 use crate::scroll_follow::{FocusFollow, Followed};
-use crate::send_model::{SendModel, SendState};
+use crate::send_model::{CONTRACT_LOADED, SendModel, SendState};
 use crate::sentence_case::sentence_case;
 use crate::tab_area::{ExportHar, SaveAsExample};
 use crate::tests_view::{tests_badge_text, tests_tone, tests_view};
@@ -1609,8 +1609,8 @@ impl ResponsePane {
     }
 
     /// The count a tab shows: headers, listed cookies, assertion outcomes plus script test
-    /// entries, or console entries of the shown result; `None` for Body and Timeline, or with
-    /// no result.
+    /// entries and contract checks, or console entries of the shown result; `None` for Body and
+    /// Timeline, or with no result.
     pub fn tab_count(&self, tab: ResponseTab, cx: &App) -> Option<usize> {
         if tab == ResponseTab::Events {
             return match self.send.read(cx).live() {
@@ -1627,7 +1627,10 @@ impl ResponsePane {
                 }
                 CookiesView::Jar => self.cookies.len(),
             }),
-            ResponseTab::Tests => Some(result.assertions.len() + result.tests.len()),
+            ResponseTab::Tests => {
+                let checks = (result.contract.as_ref()).map_or(0, |c| c.checks.len());
+                Some(result.assertions.len() + result.tests.len() + checks)
+            }
             ResponseTab::Console => Some(result.console.len()),
             ResponseTab::Compare => self.comparison().and_then(|c| compare_view::badge(&c)),
             ResponseTab::Body
@@ -1647,13 +1650,14 @@ impl ResponsePane {
     }
 
     /// Whether `tab`'s count badge takes the danger colour: only Tests, and only when an
-    /// assertion failed or a script test failed or errored.
+    /// assertion or a contract check failed or a script test failed or errored.
     pub fn count_is_danger(&self, tab: ResponseTab, cx: &App) -> bool {
         let tests_failed = || {
             done(self.send.read(cx)).is_some_and(|r| {
                 r.tests
                     .iter()
                     .any(|t| matches!(test_line(t).0, "fail" | "error"))
+                    || r.contract_failed()
             })
         };
         tab == ResponseTab::Tests && (self.assertions_failed(cx) || tests_failed())
@@ -3792,7 +3796,7 @@ impl ResponsePane {
             }
             ResponseTab::Tests => {
                 let pane = cx.entity().downgrade();
-                tests_view(
+                let tests = tests_view(
                     result,
                     self.tests_filter,
                     move |filter, cx| {
@@ -3801,7 +3805,16 @@ impl ResponsePane {
                     Some(self.recheck_button(cx)),
                     self.send.read(cx).is_rechecked(),
                     cx,
-                )
+                );
+                match self.contract_note(cx) {
+                    Some(note) => v_flex()
+                        .size_full()
+                        .min_h_0()
+                        .child(note)
+                        .child(div().flex_1().min_h_0().child(tests))
+                        .into_any_element(),
+                    None => tests,
+                }
             }
             ResponseTab::Console => {
                 let console = self.redacted_console(result);
@@ -3811,6 +3824,43 @@ impl ResponsePane {
             ResponseTab::Events => self.events_body(cx),
             ResponseTab::Visualize => self.visualize.clone().into_any_element(),
         }
+    }
+
+    // Why the shown response was not checked against the description, in the warning tone,
+    // with Retry until a retry has loaded it; Retry loads the description and sends nothing.
+    fn contract_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let text = self.send.read(cx).sent_contract_note()?.to_owned();
+        let retry = (text != CONTRACT_LOADED).then(|| {
+            let send = self.send.downgrade();
+            Button::new("contract-note-retry")
+                .solid_ring(cx)
+                .ghost()
+                .small()
+                .label("Retry")
+                .accessibility_label("Retry")
+                .on_click(move |_, _, cx| {
+                    let _ = send.update(cx, |m, cx| m.retry_contract(cx));
+                })
+        });
+        Some(
+            h_flex()
+                .flex_none()
+                .gap(style::SPACE_2)
+                .px(style::SPACE_2)
+                .py(style::SPACE_1)
+                .child(
+                    div()
+                        .id("contract-note")
+                        .test_support()
+                        .min_w_0()
+                        .aria_label(text.clone())
+                        .text_size(style::TEXT_SMALL)
+                        .text_color(cx.theme().warning)
+                        .child(text),
+                )
+                .children(retry)
+                .into_any_element(),
+        )
     }
 
     // Re-check, locked with the refusal as its tooltip when the shown response cannot be used.
@@ -6349,7 +6399,7 @@ pub fn tests_total(result: &RequestResult) -> Option<String> {
     Some(line)
 }
 
-/// A result's assertions and script tests counted by verdict.
+/// A result's assertions, script tests and contract checks counted by verdict.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CheckCounts {
     /// Passed checks.
@@ -6366,7 +6416,8 @@ pub struct CheckCounts {
 /// these never disagrees with the rows.
 pub fn check_counts(result: &RequestResult) -> CheckCounts {
     let words = (result.assertions.iter().map(|o| assertion_line(o).0))
-        .chain(result.tests.iter().map(|t| test_line(t).0));
+        .chain(result.tests.iter().map(|t| test_line(t).0))
+        .chain(crate::tests_view::contract_words(result));
     let mut c = CheckCounts::default();
     for word in words {
         match word {

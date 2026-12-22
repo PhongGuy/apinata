@@ -1147,6 +1147,24 @@ app first. A description that cannot be loaded is an error, and the request
 or run is not sent. A link that redirects to a host needing approval is
 refused at that hop, after the earlier hops were fetched.
 
+In the app, the collection settings' Contract part has a `Check responses`
+switch and a `Description` box for the link or file. An empty box uses the
+description the collection was imported from. The checks show in the
+response's Tests tab under `Contract`, and in the runner on each row and in
+the run's summary. A request that matches no operation shows
+`Operation (skipped: no operation in the description matches this request)`.
+When the description cannot be loaded, the request is still sent, and the
+Tests tab shows `Not checked` with the reason and a `Retry` button; the runner
+shows the same note for the run. Retry loads the description again and sends
+nothing, so send the request again to check it. A description link on another
+host is fetched only after the app asked, once per host for each collection.
+If you answered never, that host is not fetched from until you press `Retry`
+or `Fetch again` in the settings, which ask again; `Fetch again` also loads the
+description anew. A link to this computer (`localhost` or a loopback address
+such as `127.0.0.1` or `[::1]`) is fetched without asking, and so is one you
+typed into the settings once you press Enter, leave the box, save or press
+`Fetch again`; text still being typed is not used.
+
 ### Reports
 
 The JSON report's `summary` counts passed requests two more ways, both subsets
