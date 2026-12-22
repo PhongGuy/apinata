@@ -3,7 +3,7 @@ use crate::ContextOptions;
 use crate::ScriptOptions;
 use crate::load::LoadErrorKind;
 use crate::load::testkit::{
-    ROOT, load_in, names, oauth2_cc, ok_server, plain, recorded, req, write_tree,
+    ROOT, load_in, names, oauth2_cc, ok_server, pac_path, plain, recorded, req, write_tree,
 };
 use crate::load::{LoadLimits, LoadMetric};
 use std::collections::BTreeSet;
@@ -908,12 +908,13 @@ fn under_pac(pac: &str) -> (Executor, Arc<crate::load::testkit::Recording>) {
 async fn a_confirmed_pac_host_never_leads_the_fetch_to_an_unconfirmed_one() {
     let s = MockServer::start().await;
     let port = s.address().port();
-    let away = format!("http://evil.remote.test:{port}/evil.pac");
-    Mock::given(path("/p.pac"))
+    let (start, evil) = (pac_path(), pac_path());
+    let away = format!("http://evil.remote.test:{port}{evil}");
+    Mock::given(path(&start))
         .respond_with(ResponseTemplate::new(302).insert_header("location", away.as_str()))
         .mount(&s)
         .await;
-    Mock::given(path("/evil.pac"))
+    Mock::given(path(&evil))
         .respond_with(ResponseTemplate::new(200).set_body_string("followed"))
         .expect(0)
         .mount(&s)
@@ -927,7 +928,7 @@ async fn a_confirmed_pac_host_never_leads_the_fetch_to_an_unconfirmed_one() {
         ("opencollection.yml", ROOT),
         ("a.yml", &req("a", 1, &format!("{}/ok", s.uri()), "")),
     ]);
-    let (parent, lookup) = under_pac(&format!("http://pac.remote.test:{port}/p.pac"));
+    let (parent, lookup) = under_pac(&format!("http://pac.remote.test:{port}{start}"));
     let load = LoadOptions::new(1)
         .iterations(1)
         .confirm_hosts(["pac.remote.test".to_owned()]);
@@ -968,7 +969,8 @@ async fn an_unconfirmed_pac_host_is_refused_before_anything_is_fetched() {
         ("opencollection.yml", ROOT),
         ("a.yml", &req("a", 1, &format!("{}/ok", s.uri()), "")),
     ]);
-    let (parent, lookup) = under_pac(&format!("http://pac.remote.test:{port}/p.pac"));
+    let route = pac_path();
+    let (parent, lookup) = under_pac(&format!("http://pac.remote.test:{port}{route}"));
     let (report, _) = bounded(load_in(
         dir.path(),
         ContextOptions::new(),

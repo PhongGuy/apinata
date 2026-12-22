@@ -3,6 +3,7 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
@@ -16,6 +17,13 @@ use crate::{
 };
 
 pub(crate) const ROOT: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+
+/// A PAC file path no other server in this test process serves: the PAC cache is keyed by URL
+/// and outlives a test, while wiremock hands a dropped server's port to the next one.
+pub(crate) fn pac_path() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("/proxy-{}.pac", NEXT.fetch_add(1, Ordering::Relaxed))
+}
 
 /// A collection root with `config` (indented two spaces) under `config:`.
 pub(crate) fn root_with(config: &str) -> String {

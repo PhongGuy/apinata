@@ -9,6 +9,13 @@ use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
+/// A PAC file path no other server in this test process serves. The PAC cache is keyed by URL
+/// and outlives a test, while wiremock hands a dropped server's port to the next one.
+pub fn pac_path() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("/proxy-{}.pac", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// A collection root whose `config:` holds `config` (lines indented two spaces).
 pub fn root_with(config: &str) -> String {
     format!("opencollection: \"1.0.0\"\ninfo:\n  name: t\nconfig:\n{config}")
@@ -80,7 +87,7 @@ pub fn resolve_in(root: &str, url: &str, options: ContextOptions) -> Resolved {
 }
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
