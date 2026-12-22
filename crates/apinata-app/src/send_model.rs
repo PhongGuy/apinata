@@ -742,7 +742,9 @@ impl SendModel {
                     .tests
                     .iter()
                     .any(|t| matches!(t.verdict, Verdict::Fail { .. }))
-                || result.status_failure.is_some();
+                || result.status_failure.is_some()
+                // The send's contract checks are kept as they were, so a failed one still fails.
+                || result.contract_failed();
             result.outcome = if failed {
                 Outcome::Failed
             } else {

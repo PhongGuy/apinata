@@ -379,3 +379,33 @@ fn the_fetch_admits_the_configured_proxy() {
     let plain = format!("{:?}", SourceFetch::default());
     assert!(plain.contains("admit_proxy: false"), "{plain}");
 }
+
+/// Re-checks `a.yml` of `s` and waits for the re-checked result.
+fn rechecked(cx: &mut TestAppContext, s: &Checked) -> Arc<RequestResult> {
+    let root = s.root.clone();
+    s.model
+        .update(cx, |m, cx| m.recheck(&root, ip("a.yml"), cx));
+    wait_real(cx, |cx| s.model.read_with(cx, |m, _| m.is_rechecked()));
+    s.model.read_with(cx, |m, _| match m.state() {
+        SendState::Done(r) => r.clone(),
+        _ => panic!("no result"),
+    })
+}
+
+#[gpui_kit::test]
+fn a_re_check_does_not_turn_a_contract_failure_green(cx: &mut TestAppContext) {
+    let s = sent(cx, BROKEN, ON, SPEC, PETS);
+    assert_eq!(s.result.outcome, Outcome::Failed);
+    let after = rechecked(cx, &s);
+    assert_eq!(after.outcome, Outcome::Failed);
+    assert_eq!(after.contract, s.result.contract);
+    assert_eq!(served(cx, &s.server).len(), 1, "a re-check sends nothing");
+}
+
+#[gpui_kit::test]
+fn the_not_checked_note_survives_a_re_check(cx: &mut TestAppContext) {
+    let s = sent(cx, GOOD, &on_with("missing.json"), SPEC, PETS);
+    let after = rechecked(cx, &s);
+    assert_eq!(after.outcome, Outcome::Passed);
+    assert_eq!(note(cx, &s).as_deref(), Some(UNREADABLE));
+}
