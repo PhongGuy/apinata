@@ -65,6 +65,9 @@ pub(crate) struct OAuth2TokenDoc {
     /// Why tokens are kept in memory only and do not outlast this session, when they are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_only: Option<String>,
+    /// Hidden characters the token request of a fetch or refresh carried; absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// The item whose auth a token action applies to, owned so it outlives the collection lock.
@@ -149,5 +152,6 @@ pub(crate) fn doc(
         token,
         removed,
         memory_only,
+        warnings: Vec::new(),
     }
 }
