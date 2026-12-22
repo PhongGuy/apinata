@@ -15,6 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::McpOptions;
+use crate::contract::ContractDoc;
 use crate::redact::{self, Redactor};
 use crate::scripts::{self, ConsoleDoc, TestDoc};
 
@@ -248,6 +249,8 @@ pub(crate) struct SendResult {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub via_proxy: bool,
     pub tests: Vec<TestDoc>,
+    /// The contract checks made on the response; `null` when it was not checked.
+    pub contract: Option<ContractDoc>,
     pub console: Vec<ConsoleDoc>,
     /// How an event-stream ended: `closed`, `stopped`, `time_limit`, `event_limit`,
     /// `idle_timeout`, `body_cap` or `error`; absent for an ordinary response.
@@ -512,6 +515,7 @@ pub(crate) fn send_result(
         remote_addr: response.remote_addr().map(|a| a.to_string()),
         via_proxy: response.via_proxy(),
         tests: scripts::test_docs(r),
+        contract: crate::contract::doc(r),
         console: scripts::console_docs(r),
         stream_end,
         events,

@@ -14,6 +14,7 @@ use apinata_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::contract::ContractDoc;
 use crate::dto::{self, QueryMismatchDoc};
 use crate::redact::Redactor;
 use crate::scripts::{self, ConsoleDoc, TestDoc};
@@ -207,6 +208,13 @@ pub(crate) struct RunSummary {
     /// Requests never sent (the run bailed or was cancelled).
     pub skipped: usize,
     pub cancelled: usize,
+    /// Contract checks that passed, failed and were skipped, across every result.
+    #[serde(default)]
+    pub contract_passed: usize,
+    #[serde(default)]
+    pub contract_failed: usize,
+    #[serde(default)]
+    pub contract_skipped: usize,
 }
 
 /// One request's outcome: `passed`, `failed`, `errored`, `skipped` or `cancelled`.
@@ -233,6 +241,8 @@ pub(crate) struct RunItem {
     pub assertions: Vec<AssertionDoc>,
     pub post_response_vars: Vec<VarDoc>,
     pub tests: Vec<TestDoc>,
+    /// The contract checks made on the response; `null` when it was not checked.
+    pub contract: Option<ContractDoc>,
     pub console: Vec<ConsoleDoc>,
     /// How an event-stream ended; absent for an ordinary response.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -563,6 +573,9 @@ pub(crate) fn summary(s: &Summary) -> RunSummary {
         errored: s.errored,
         skipped: s.skipped,
         cancelled: s.cancelled,
+        contract_passed: s.contract_passed,
+        contract_failed: s.contract_failed,
+        contract_skipped: s.contract_skipped,
     }
 }
 
@@ -635,6 +648,7 @@ pub(crate) fn item_for(
             .map(send::var_doc)
             .collect(),
         tests: scripts::test_docs(result),
+        contract: crate::contract::doc(result),
         console: scripts::console_docs(result),
         stream_end,
         events,

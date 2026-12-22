@@ -207,6 +207,18 @@ pub(crate) fn push_segment(pointer: &mut String, segment: &str) {
     }
 }
 
+/// `pointer` with each key passed through `redact`, then the whole. A key is unescaped first,
+/// so a hidden value holding `/` or `~` is still found.
+pub fn redact_pointer(pointer: &str, redact: impl Fn(&str) -> String) -> String {
+    let mut out = String::new();
+    for segment in pointer.split('/').skip(1) {
+        // `~1` is read before `~0`, so an escaped `~` followed by `1` stays a `~1` in the key.
+        let key = segment.replace("~1", "/").replace("~0", "~");
+        push_segment(&mut out, &redact(&key));
+    }
+    redact(&out)
+}
+
 // The description file under `access`, on a blocking thread. One byte past `max` tells a file
 // over the cap from one exactly at it.
 async fn read_spec(
