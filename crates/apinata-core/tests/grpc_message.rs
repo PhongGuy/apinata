@@ -48,7 +48,8 @@ fn bad_json_unknown_variables_and_missing_indexes_are_refused() {
         e,
         ResolveError::GrpcMessageJson {
             index: 1,
-            title: "bad".into()
+            title: "bad".into(),
+            hidden: None,
         }
     );
     assert_eq!(e.to_string(), "message `bad` is not valid JSON");

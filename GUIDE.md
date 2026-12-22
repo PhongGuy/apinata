@@ -2289,6 +2289,27 @@ composer of a session tab. A secret with
 no value, and a name another environment defines exactly as written, keep
 their own hints, and a name read from inside a secret value gets none.
 
+A send that is refused before anything goes out names the character that
+broke it, where the error can tell. When JSON does not parse because the parser
+stopped at a hidden character, the error says which and where, after variables
+are filled in: ``message `first` is not valid JSON: hidden character U+200B at
+line 1 column 9`` for a gRPC message, the same after `are not valid JSON` for
+the arguments of an MCP call, and `, which is hidden character U+200B` after
+the parser's own position for GraphQL variables, a Socket.IO connect auth and
+the arguments of a Socket.IO event. The column counts bytes of the filled-in
+text, as the parser does, so it can be further right than the editor shows. A
+space that is not the plain one, such as a no-break space pasted from a web
+page, breaks JSON the same way and is named as `non-ASCII space U+00A0`. A
+URL that does not parse says so when its scheme, host or port holds such a
+character: `is not a valid URL (hidden character U+202E before its path)`.
+The user name and password are not looked at. A character that came from a
+secret is never named, and a URL a secret was filled into is shown as written,
+with its `{{name}}`. These errors read the same in the app, `apinata run`, the
+session commands and the MCP server. Nothing is named inside a JSON string:
+a hidden character there is valid JSON and is reported by the warnings above
+instead, and a raw tab or line break there is named by the parser's own
+`control character` message.
+
 The requests a script makes are checked too, and what is found is listed on the
 row of the request whose script made them, after that request's own places:
 

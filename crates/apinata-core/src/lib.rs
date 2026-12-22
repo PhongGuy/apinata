@@ -61,6 +61,7 @@ mod hang_guard;
 mod hawk;
 mod header_check;
 mod header_hints;
+mod hidden_at;
 mod hidden_char;
 mod hidden_place;
 mod host_guard;
@@ -230,8 +231,8 @@ pub use env_ops::{
 pub use env_overlay::{EnvOverlay, OverlayLayer, OverlayVar};
 pub use environment::{Inheritance, InheritedState, InheritedVariable};
 pub use error::{
-    ContextError, CreateError, EditError, EnvError, FileError, HintShell, OpenError, RenameRefusal,
-    ResolveError, SaveError, TreeError, UndefinedHint,
+    ContextError, CreateError, EditError, EnvError, FileError, HiddenAt, HintShell, OpenError,
+    RenameRefusal, ResolveError, SaveError, TreeError, UndefinedHint,
 };
 pub use example::{
     AuthoredError, Example, ExampleBody, ExampleBodyKind, ExampleRequest, ExampleResponse,

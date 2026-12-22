@@ -73,7 +73,8 @@ fn broken_unknown_and_missing_calls_are_refused_without_the_value() {
         e,
         ResolveError::McpArgsJson {
             index: 1,
-            title: "broken".into()
+            title: "broken".into(),
+            hidden: None,
         }
     );
     assert_eq!(

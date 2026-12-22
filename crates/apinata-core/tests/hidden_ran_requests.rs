@@ -316,3 +316,58 @@ async fn a_run_the_script_never_awaits_still_reports() {
         ["hidden character U+200B in the URL of request \"n.yml\" that a script ran"]
     );
 }
+
+// What a ran request could not resolve reaches the script without the hidden-character note
+// the same error carries on the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ran_request_that_does_not_resolve_tells_the_script_no_hidden_character() {
+    let s = accepting().await;
+    let gql = "info:\n  name: G\n  type: graphql\n  seq: 2\ngraphql:\n  url: http://127.0.0.1:1/graphql\n  body:\n    query: \"{ me }\"\n    variables: '{\"a\":\u{200b}1}'\n";
+    let bad = request("GET", "http://127.0.0.1:1\u{200b}/a", "", "");
+    let code = r#"const g = await bru.runRequest("gql");
+const u = await bru.runRequest("bad");
+const all = JSON.stringify([g, u]);
+console.log(/hidden|U\+200B/i.test(all) ? "LEAK " + all : "nothing");
+console.log(g.message);
+console.log(u.message);"#;
+    let files = [("gql.yml", gql), ("bad.yml", bad.as_str())];
+    let result = ran(&s, code, &files).await;
+    assert_eq!(
+        result.outcome,
+        Outcome::Passed,
+        "{:?}",
+        result.error.as_ref().map(ToString::to_string)
+    );
+    assert_eq!(
+        console(&result),
+        [
+            "log:nothing",
+            "log:Failed to parse GraphQL variables: expected value at line 1 column 6",
+            "log:`http://127.0.0.1:1\u{200b}/a` is not a valid URL",
+        ]
+    );
+
+    // The same two files resolved on the host keep the note.
+    let dir = crate::common::write_tree(&[
+        ("opencollection.yml", crate::common::ROOT),
+        ("gql.yml", gql),
+        ("bad.yml", bad.as_str()),
+    ]);
+    let c = apinata_core::Collection::open(dir.path()).expect("opens");
+    let ctx = apinata_core::VarContext::new(&c, apinata_core::ContextOptions::new()).expect("ctx");
+    let said = |rel: &str| {
+        apinata_core::resolve(crate::common::request(&c, rel), &ctx)
+            .expect_err("bad")
+            .to_string()
+    };
+    assert!(
+        said("gql.yml").ends_with(", which is hidden character U+200B"),
+        "{}",
+        said("gql.yml")
+    );
+    assert!(
+        said("bad.yml").ends_with("(hidden character U+200B before its path)"),
+        "{}",
+        said("bad.yml")
+    );
+}
