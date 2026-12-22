@@ -47,6 +47,7 @@ async fn mock_with(scenario: Option<&str>, big: Option<&str>) -> (tempfile::Temp
     write("p.yml", req("p", 2, "POST", "/users", Some(BODY)));
     write("e.yml", req("e", 3, "GET", "/empty", None));
     write("h.yml", req("h", 5, "HEAD", "/users", Some(BODY)));
+    write("c.yml", req("c", 6, "CONNECT", "/", Some(BODY)));
     if let Some(big) = big {
         write("b.yml", req("b", 4, "GET", "/big", Some(big)));
     }
@@ -263,6 +264,24 @@ async fn an_answer_with_no_body_to_cut_ends_cleanly_even_when_a_reset_was_asked_
                 .ends_with("[reset-cut: closed after 0 of 0 body bytes]"),
             "{}",
             hit.line()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_connect_answer_has_no_body_to_cut_and_ends_cleanly_in_both_modes() {
+    for scenario in ["close-cut", "reset-cut"] {
+        let (_d, h) = mock(Some(scenario)).await;
+        let connect = "CONNECT mock:443 HTTP/1.1\r\nhost: mock\r\n\r\n";
+        let (seen, error) = raw(&h, connect).await;
+        assert!(seen.starts_with("HTTP/1.1 200"), "{scenario}: {seen}");
+        assert_eq!(error, None, "{scenario}");
+        let hit = last(&h);
+        assert_eq!(hit.method, "CONNECT", "{scenario}");
+        assert_eq!(
+            (hit.fault, hit.body_sent),
+            (Some(MockFault::Closed), Some(0)),
+            "{scenario}"
         );
     }
 }

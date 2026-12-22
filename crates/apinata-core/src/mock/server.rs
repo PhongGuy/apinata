@@ -305,7 +305,9 @@ struct Cut {
 fn cut_short(response: Response<Bytes>, method: &str, keep: u64, conn: &Arc<ConnFault>) -> Cut {
     let (mut parts, body) = response.into_parts();
     let status = parts.status;
+    // A 2xx answer to CONNECT opens a tunnel, so no body goes out after its head.
     let bodiless = method == "HEAD"
+        || (method == "CONNECT" && status.is_success())
         || status.is_informational()
         || status == http::StatusCode::NO_CONTENT
         || status == http::StatusCode::NOT_MODIFIED;
