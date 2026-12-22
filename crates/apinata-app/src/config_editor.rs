@@ -618,10 +618,15 @@ impl ConfigEditor {
     fn refetch_contract(&mut self, section: Entity<ContractSection>, cx: &mut Context<Self>) {
         let (workspace, root) = (self.workspace.clone(), self.root.clone());
         section.update(cx, |s, cx| s.set_status(None, cx));
+        let asked = section.read(cx).setting(cx).source;
         let section = section.downgrade();
         cx.spawn(async move |_, cx| {
             let note = contract_load::refetch(&workspace, &root, cx).await;
             let _ = section.update(cx, |s, cx| {
+                // A source changed while fetching makes this answer about another one.
+                if s.setting(cx).source != asked {
+                    return;
+                }
                 let found = note.unwrap_or_else(|| match s.setting(cx).enabled {
                     true => "Description loaded".to_owned(),
                     false => "Contract checks are off".to_owned(),

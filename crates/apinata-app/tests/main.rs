@@ -229,6 +229,7 @@ mod contract_remember;
 mod contract_runner;
 mod contract_section;
 mod contract_send;
+mod contract_status;
 mod contract_view;
 mod convert_kind;
 mod cookie_expiry_zone;
