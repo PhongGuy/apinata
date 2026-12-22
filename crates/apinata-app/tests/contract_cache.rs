@@ -19,6 +19,8 @@ pub const LOOSE: &str = r#"{"openapi":"3.0.3","info":{"title":"p","version":"1"}
 pub const GOOD: &str = r#"{"items":[{"id":1},{"id":2}]}"#;
 pub const BROKEN: &str = r#"{"items":[{"id":1},{"id":"x"}]}"#;
 pub const PETS: &str = "{{base}}/pets";
+/// The address `PETS` goes out to in these tests.
+const SENT: &str = "http://127.0.0.1:1/pets";
 /// The setting switched on, reading `openapi.json` in the collection.
 pub const ON: &str =
     "extensions:\n  apinata:\n    contract:\n      enabled: true\n      source: openapi.json\n";
@@ -52,7 +54,7 @@ pub fn json_response(body: &str) -> Response {
 
 /// The body check's verdict when `contract` checks `a.yml`'s answer `body`.
 pub fn body_verdict(contract: &Contract, body: &str) -> ContractVerdict {
-    let report = contract.check(&ip("a.yml"), PETS, "GET", &json_response(body));
+    let report = contract.check(&ip("a.yml"), PETS, SENT, "GET", &json_response(body));
     report
         .checks
         .iter()

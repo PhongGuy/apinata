@@ -6,6 +6,9 @@ use apinata_core::{FileAccess, ItemPath, Response};
 use std::fs;
 use tempfile::TempDir;
 
+// The address the request went out to; the written URL already names the operation.
+const SENT: &str = "http://127.0.0.1:1/pets";
+
 fn spec_text() -> String {
     serde_json::to_string(&petstore()).expect("serializes")
 }
@@ -24,8 +27,8 @@ fn parse_in_gives_what_parse_gives() {
     let direct = Contract::parse(&c, text.as_bytes()).expect("parses");
     let detached = Contract::parse_in(&context, text.as_bytes()).expect("parses");
     assert_eq!(
-        detached.check(&path, "{{base}}/pets", "GET", &answer()),
-        direct.check(&path, "{{base}}/pets", "GET", &answer())
+        detached.check(&path, "{{base}}/pets", SENT, "GET", &answer()),
+        direct.check(&path, "{{base}}/pets", SENT, "GET", &answer())
     );
 }
 
@@ -42,7 +45,7 @@ fn read_in_reads_and_parses_on_another_thread() {
     let item = ItemPath::new("pets.yml").expect("item path");
     let report = loaded
         .expect("loads")
-        .check(&item, "{{base}}/pets", "GET", &answer());
+        .check(&item, "{{base}}/pets", SENT, "GET", &answer());
     assert_eq!(report.operation.as_deref(), Some("GET /pets"));
 }
 
