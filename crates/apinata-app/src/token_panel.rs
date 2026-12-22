@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use apinata_core::{
     AuthorizeOptions, CancelHandle, ItemPath, OAuth2Error, OAuth2Target, Persistence, RequestFile,
-    RunPlan, TokenStatus, VarContext, clear_oauth2_token, oauth2_access_token, oauth2_status,
-    oauth2_token_warnings,
+    RunPlan, TokenStatus, VarContext, Warning, clear_oauth2_token, oauth2_access_token,
+    oauth2_authorize_warnings, oauth2_status, oauth2_token_warnings,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -77,8 +77,8 @@ enum Stopped {
 // What a read finds: the token's status and its access token.
 type Read = (Option<TokenStatus>, Option<String>);
 
-// An action's stop, if it had one, the status read after it, and the hidden characters its
-// token request carried.
+// An action's stop, if it had one, the status read after it, and the hidden characters of
+// what it sent or handed the browser.
 type Outcome = (Option<Stopped>, Result<Read, String>, Vec<String>);
 
 /// Shows the cached token of one auth and offers Get token, Refresh and Clear.
@@ -337,6 +337,7 @@ impl TokenPanel {
             return Err("the HTTP client is not ready".into());
         }
         let is_action = action.is_some();
+        let signs_in = matches!(action, Some((Action::Get(_), _)));
         let (root, target) = (self.locate)(cx).ok_or("no OAuth 2.0 auth to act on")?;
         let item = match &target {
             Target::Request(item) | Target::Folder(item) => item.clone(),
@@ -368,6 +369,14 @@ impl TokenPanel {
             let outcome = match planned {
                 Err(e) => (None, Err(e), Vec::new()),
                 Ok((which, ctx)) => {
+                    // A look-alike sign-in URL is listed before the browser can open.
+                    if signs_in {
+                        let early = lines(&oauth2_authorize_warnings(which.target(), &ctx));
+                        let _ = this.update(cx, |p, cx| {
+                            p.warnings = early;
+                            cx.notify();
+                        });
+                    }
                     let load = cache.clone();
                     let work = async move {
                         load.load().await;
@@ -399,9 +408,7 @@ impl TokenPanel {
         persistence: &Persistence,
     ) {
         if is_action {
-            // A cancelled sign-in may have sent no token request, so it lists nothing.
-            let cancelled = matches!(acted, Some(Stopped::Cancelled));
-            self.warnings = if cancelled { Vec::new() } else { warnings };
+            self.warnings = warnings;
             (self.action_error, self.action_detail, self.action_note) = match acted {
                 Some(Stopped::Failed(e, detail)) => (Some(e), detail, None),
                 Some(Stopped::Cancelled) => (None, None, Some(CANCELLED)),
@@ -451,13 +458,7 @@ async fn perform(
 ) -> Outcome {
     let target = which.target();
     let cancel = CancelHandle::new();
-    // A token request lists its hidden characters whether or not a token came back.
-    let warnings = match &action {
-        Some((Action::Get(_) | Action::Refresh, _)) => (oauth2_token_warnings(target, ctx).iter())
-            .map(ToString::to_string)
-            .collect(),
-        _ => Vec::new(),
-    };
+    let fetches = matches!(action, Some((Action::Get(_) | Action::Refresh, _)));
     let acted = match action {
         None => Ok(()),
         Some((Action::Get(how), exec)) => {
@@ -484,7 +485,18 @@ async fn perform(
             }
         }
     });
+    // A token request lists its hidden characters whether or not a token came back. A
+    // cancelled sign-in may have sent none, so it lists only what the browser was handed.
+    let warnings = match &stopped {
+        _ if !fetches => Vec::new(),
+        Some(Stopped::Cancelled) => lines(&oauth2_authorize_warnings(target, ctx)),
+        _ => lines(&oauth2_token_warnings(target, ctx)),
+    };
     (stopped, status, warnings)
+}
+
+fn lines(warnings: &[Warning]) -> Vec<String> {
+    warnings.iter().map(ToString::to_string).collect()
 }
 
 // "A is empty", "A and B are empty" or "A, B and C are empty".

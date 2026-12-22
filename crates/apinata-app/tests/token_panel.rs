@@ -1002,3 +1002,62 @@ fn get_token_lists_a_hidden_character_of_its_request(cx: &mut TestAppContext) {
     assert!(panel.read_with(cx, |p, _| p.warnings().is_empty()));
     assert_eq!(drawn_warning(cx, win, 0), None);
 }
+
+// A look-alike authorize URL is listed in the panel and in the sign-in dialog by the time the
+// browser opens, and stays listed when the sign-in is cancelled; the token request that never
+// went out lists nothing.
+#[gpui_kit::test]
+fn a_sign_in_warns_of_its_authorize_url_before_the_browser_opens(cx: &mut TestAppContext) {
+    use apinata_app::oauth2_signin;
+    use std::sync::{Arc, Mutex};
+    http_ready(cx);
+    let uri = "http://127.0.0.1:9";
+    let file = format!(
+        "{}  auth:\n    type: oauth2\n    flow: authorization_code\n    authorizationUrl: \"{uri}/authorize\u{200b}\"\n    accessTokenUrl: \"{uri}/token\"\n    credentials:\n      clientId: \"app\u{200b}\"\n",
+        request("a", "http://x.test/r")
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &file)]);
+    let s = started(cx, &col);
+    let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    let view = s
+        .shell
+        .read_with(cx, |sh, cx| sh.tab_area().read(cx).editor(tab).cloned())
+        .expect("an editor");
+    let panel = request_panel(cx, &view);
+    settle_panel(cx, &panel);
+    // What the panel and the dialog list at the moment the browser is asked to open.
+    let at_open = Arc::new(Mutex::new(Vec::<(Vec<String>, Vec<String>)>::new()));
+    let (seen, watched) = (at_open.clone(), panel.clone());
+    cx.update(|cx| {
+        oauth2_signin::set_opener(
+            Arc::new(move |_: &str, cx: &mut gpui_kit::App| {
+                let listed = watched.read(cx).warnings().to_vec();
+                let dialog = oauth2_signin::showing(cx).map(|s| s.warnings);
+                seen.lock()
+                    .unwrap()
+                    .push((listed, dialog.unwrap_or_default()));
+            }),
+            cx,
+        )
+    });
+    panel.update(cx, |p, cx| p.get_token(cx));
+    wait_real(cx, |_| !at_open.lock().unwrap().is_empty());
+    let line = "hidden character U+200B in the authorize URL of OAuth 2".to_owned();
+    let (listed, dialog) = at_open.lock().unwrap()[0].clone();
+    assert_eq!(listed, [line.clone()]);
+    assert_eq!(dialog, [line.clone()]);
+    frame(cx, s.win);
+    let drawn = cx
+        .update_window(s.win, |_, w, _| {
+            let found = w.try_find(("oauth2-signin-warning", 0usize));
+            found.and_then(|e| e.label().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(drawn.as_deref(), Some(line.as_str()));
+
+    cx.update_window(s.win, |_, w, cx| w.click("oauth2-signin-cancel", cx))
+        .unwrap();
+    settle_panel(cx, &panel);
+    assert_eq!(panel.read_with(cx, |p, _| p.warnings().to_vec()), [line]);
+}
