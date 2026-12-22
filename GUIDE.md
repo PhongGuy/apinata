@@ -1084,8 +1084,9 @@ the request was not checked, and the `run_folder` summary counts the checks
 the same way. A description file must lie inside the collection folder. A
 description link is fetched under the same host approval as a send, so a link
 on a host that is neither local nor trusted needs the user's approval in the
-app first. A description that cannot be loaded is an error, and nothing is
-sent.
+app first. A description that cannot be loaded is an error, and the request
+or run is not sent. A link that redirects to a host needing approval is
+refused at that hop, after the earlier hops were fetched.
 
 ### Reports
 

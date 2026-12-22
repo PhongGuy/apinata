@@ -63,7 +63,7 @@ pub(crate) struct SendArgs {
     /// Check the response against the collection's OpenAPI description (status, content type,
     /// required headers, JSON body): `true` checks, `false` does not, absent follows the
     /// collection's `extensions.apinata.contract.enabled`. When checking is on and the
-    /// description cannot be loaded, the call is an error and nothing is sent.
+    /// description cannot be loaded, the call is an error and the request is not sent.
     pub contract: Option<bool>,
 }
 

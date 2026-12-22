@@ -93,7 +93,7 @@ pub(crate) struct RunArgs {
     /// Check each HTTP response against the collection's OpenAPI description: `true` checks,
     /// `false` does not, absent follows the collection's `extensions.apinata.contract.enabled`.
     /// A failed check fails its request. When checking is on and the description cannot be
-    /// loaded, the call is an error and nothing is sent.
+    /// loaded, the call is an error and the run is not sent.
     pub contract: Option<bool>,
 }
 
