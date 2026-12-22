@@ -2,7 +2,7 @@
 
 use crate::redact::Redactor;
 use apinata_core::contract::{
-    Contract, ContractCheckKind, ContractError, ContractVerdict, redact_pointer,
+    Contract, ContractCheckKind, ContractError, ContractVerdict, MatchedBy, redact_pointer,
 };
 use apinata_core::import::{SourceFetch, SpecLocation};
 use apinata_core::{Collection, FileAccess, RequestResult};
@@ -53,6 +53,9 @@ pub(crate) fn find(c: &Collection, wanted: Option<bool>) -> Result<Found, Contra
 pub(crate) struct ContractDoc {
     /// The matched operation, such as `GET /pets/{}`; absent when none matched.
     pub operation: Option<String>,
+    /// How the operation was found: `recorded` (the import record), `key` (the written path)
+    /// or `path_template` (the path that was sent); absent when none matched.
+    pub matched_by: Option<String>,
     /// Each check made, in the order it was made.
     pub checks: Vec<ContractCheckDoc>,
 }
@@ -126,8 +129,15 @@ pub(crate) fn doc(result: &RequestResult, seen: &Redactor) -> Option<ContractDoc
             }
         })
         .collect();
+    let matched_by = report.matched_by.map(|by| match by {
+        MatchedBy::Recorded => "recorded",
+        MatchedBy::Key => "key",
+        MatchedBy::PathTemplate => "path_template",
+        _ => "unknown",
+    });
     Some(ContractDoc {
         operation: report.operation.clone(),
+        matched_by: matched_by.map(str::to_owned),
         checks,
     })
 }
@@ -153,7 +163,8 @@ mod tests {
         let response = Response::new(200)
             .with_header("Content-Type", "application/json")
             .with_text_body(body);
-        let report = contract.check(&path, url, "GET", &response);
+        let sent = url.replace("{{base}}", "http://127.0.0.1:1");
+        let report = contract.check(&path, url, &sent, "GET", &response);
         let mut result =
             RequestResult::from_parts(path, "pets", Outcome::Failed, Some(response), Vec::new());
         result.contract = Some(report);
@@ -174,7 +185,7 @@ mod tests {
             .expect("json");
         assert_eq!(
             got,
-            json!({"operation": "GET /pets", "checks": [
+            json!({"operation": "GET /pets", "matched_by": "key", "checks": [
                 {"kind": "status", "verdict": "pass", "reason": null, "schema_path": null, "failures": []},
                 {"kind": "content_type", "verdict": "pass", "reason": null, "schema_path": null, "failures": []},
                 {"kind": "body", "verdict": "fail", "reason": null, "schema_path": null, "failures": [
@@ -186,16 +197,24 @@ mod tests {
 
     #[test]
     fn a_request_that_matches_no_operation_is_one_skipped_check_with_its_reason() {
-        let result = checked("http://127.0.0.1:1/pets", "{}");
+        let result = checked("http://127.0.0.1:1/owners", "{}");
         let got = serde_json::to_value(doc(&result, &Redactor::default()).expect("checked"))
             .expect("json");
         assert_eq!(
             got,
-            json!({"operation": null, "checks": [
+            json!({"operation": null, "matched_by": null, "checks": [
                 {"kind": "operation", "verdict": "skipped",
                  "reason": "no operation in the description matches this request",
                  "schema_path": null, "failures": []}
             ]})
         );
+    }
+
+    #[test]
+    fn a_literal_url_is_matched_by_path_template() {
+        let result = checked("http://127.0.0.1:1/pets", r#"{"items":[]}"#);
+        let got = doc(&result, &Redactor::default()).expect("checked");
+        assert_eq!(got.operation.as_deref(), Some("GET /pets"));
+        assert_eq!(got.matched_by.as_deref(), Some("path_template"));
     }
 }

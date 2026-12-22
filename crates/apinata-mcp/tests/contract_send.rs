@@ -69,6 +69,7 @@ async fn the_collection_setting_checks_a_send() {
     let server = serving(&up.uri(), ON, SPEC).await;
     let out = server.ok("send_request", json!({"path": "pets.yml"})).await;
     assert_eq!(out["contract"]["operation"], "GET /pets", "{out}");
+    assert_eq!(out["contract"]["matched_by"], "key", "{out}");
     for kind in ["status", "content_type", "body"] {
         let found = check(&out["contract"], kind);
         assert_eq!(found["verdict"], "pass", "{out}");
@@ -92,7 +93,7 @@ async fn a_body_that_breaks_the_schema_is_a_failed_check_with_its_place() {
 }
 
 #[tokio::test]
-async fn a_literal_url_is_reported_as_skipped_with_no_matching_operation() {
+async fn a_literal_url_is_matched_by_path_template_and_says_so() {
     let up = upstream(GOOD).await;
     let root = root(&up.uri(), ON);
     let literal = request("literal", 1, "GET", &format!("{}/pets", up.uri()));
@@ -105,9 +106,28 @@ async fn a_literal_url_is_reported_as_skipped_with_no_matching_operation() {
     let out = server
         .ok("send_request", json!({"path": "literal.yml"}))
         .await;
+    assert_eq!(out["contract"]["operation"], "GET /pets", "{out}");
+    assert_eq!(out["contract"]["matched_by"], "path_template", "{out}");
+    assert_eq!(check(&out["contract"], "body")["verdict"], "pass", "{out}");
+}
+
+#[tokio::test]
+async fn a_path_the_description_lacks_is_reported_as_skipped_with_no_matching_operation() {
+    let up = upstream(GOOD).await;
+    let root = root(&up.uri(), ON);
+    let unknown = request("unknown", 1, "GET", &format!("{}/owners", up.uri()));
+    let server = TestServer::start(&[
+        ("opencollection.yml", root.as_str()),
+        ("openapi.json", SPEC),
+        ("unknown.yml", unknown.as_str()),
+    ])
+    .await;
+    let out = server
+        .ok("send_request", json!({"path": "unknown.yml"}))
+        .await;
     assert_eq!(
         out["contract"],
-        json!({"operation": null, "checks": [
+        json!({"operation": null, "matched_by": null, "checks": [
             {"kind": "operation", "verdict": "skipped",
              "reason": "no operation in the description matches this request",
              "schema_path": null, "failures": []}]}),
@@ -384,6 +404,8 @@ async fn both_tools_advertise_the_argument_and_the_result() {
             "`contract` checks",
             "`extensions.apinata.contract.enabled`",
             "one skipped `operation` check",
+            "`matched_by` (`recorded`, `key` or `path_template`)",
+            "hosts are not compared",
             "nothing is sent",
         ] {
             assert!(described.contains(phrase), "{name} lacks {phrase:?}");

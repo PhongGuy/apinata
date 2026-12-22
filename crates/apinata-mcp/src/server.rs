@@ -2508,12 +2508,16 @@ impl ApinataServer {
                        `contract` checks the response against the collection's OpenAPI \
                        description: its status, content type, required headers and JSON body. \
                        Absent, the collection's `extensions.apinata.contract.enabled` decides. \
-                       The result's `contract` is null when nothing was checked, else `operation` \
-                       and `checks`, each check with `kind`, `verdict` (`pass`, `fail` or \
-                       `skipped`), a `reason` when skipped and `failures` (`instance_path`, \
-                       `schema_path`, `reason`). Only a request imported from the description, or \
-                       one whose URL starts with a variable such as `{{base}}/pets`, matches an \
-                       operation; any other gets one skipped `operation` check. A description \
+                       The result's `contract` is null when nothing was checked, else `operation`, \
+                       `matched_by` (`recorded`, `key` or `path_template`) and `checks`, each \
+                       check with `kind`, `verdict` (`pass`, `fail` or `skipped`), a `reason` \
+                       when skipped and `failures` (`instance_path`, `schema_path`, `reason`). \
+                       A request is matched to an operation by its import record, by its written \
+                       path such as `{{base}}/pets/:id`, or else by the path that was sent \
+                       (`path_template`, so `{{base}}/pets/42` is `GET /pets/{}`); hosts are not \
+                       compared, so read `operation` after a `path_template` match. A request \
+                       that matches no operation, or more than one, gets one skipped `operation` \
+                       check. A description \
                        that cannot be loaded is an error and the request is not sent; a \
                        description link on a host that is not local needs the user's approval \
                        like any other host, and until it is approved nothing is sent.",
@@ -2924,12 +2928,16 @@ impl ApinataServer {
                        `contract` checks each HTTP response against the collection's OpenAPI \
                        description: its status, content type, required headers and JSON body. \
                        Absent, the collection's `extensions.apinata.contract.enabled` decides. \
-                       The result's `contract` is null when nothing was checked, else `operation` \
-                       and `checks`, each check with `kind`, `verdict` (`pass`, `fail` or \
-                       `skipped`), a `reason` when skipped and `failures` (`instance_path`, \
-                       `schema_path`, `reason`). Only a request imported from the description, or \
-                       one whose URL starts with a variable such as `{{base}}/pets`, matches an \
-                       operation; any other gets one skipped `operation` check. A description \
+                       The result's `contract` is null when nothing was checked, else `operation`, \
+                       `matched_by` (`recorded`, `key` or `path_template`) and `checks`, each \
+                       check with `kind`, `verdict` (`pass`, `fail` or `skipped`), a `reason` \
+                       when skipped and `failures` (`instance_path`, `schema_path`, `reason`). \
+                       A request is matched to an operation by its import record, by its written \
+                       path such as `{{base}}/pets/:id`, or else by the path that was sent \
+                       (`path_template`, so `{{base}}/pets/42` is `GET /pets/{}`); hosts are not \
+                       compared, so read `operation` after a `path_template` match. A request \
+                       that matches no operation, or more than one, gets one skipped `operation` \
+                       check. A description \
                        that cannot be loaded is an error and the run is not sent; a \
                        description link on a host that is not local needs the user's approval \
                        like any other host, and until it is approved nothing is sent. \
