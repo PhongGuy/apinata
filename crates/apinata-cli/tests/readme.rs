@@ -387,6 +387,24 @@ fn the_guide_documents_the_script_grant_flags_and_help_lists_them() {
 }
 
 #[test]
+fn the_guide_documents_the_contract_flags_and_help_lists_them() {
+    let guide = guide();
+    let run_help = help(&["run"]);
+    for flag in ["--contract", "--no-contract"] {
+        assert!(
+            names_flag(&guide, &format!("`{flag}")),
+            "GUIDE lacks {flag}"
+        );
+        assert!(
+            names_flag(&run_help, flag),
+            "`apinata run --help` lacks {flag}"
+        );
+    }
+    assert!(guide.contains("### Contract checks"));
+    assert!(guide.contains("an OpenAPI description that could not be loaded"));
+}
+
+#[test]
 fn the_guide_documents_capture_and_every_flag() {
     let guide = guide();
     let section = guide

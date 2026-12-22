@@ -118,7 +118,7 @@ enum Command {
     /// Run a collection, a folder in it, or one request file.
     #[command(after_help = "Exit codes:\n    \
         0  all passed\n    \
-        1  an assertion or test failed\n    \
+        1  an assertion, test or contract check failed\n    \
         2  a request errored\n    \
         3  usage error, collection or file that failed to load, a report file could not be written, or no request matched\n  \
         130  watch stopped with Ctrl+C before any run finished\n  \

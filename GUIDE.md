@@ -25,6 +25,7 @@ and a quick start, see the [README](README.md).
   - [Running requests](#running-requests)
   - [Load testing](#load-testing)
   - [Variables and environments](#variables-and-environments)
+  - [Contract checks](#contract-checks)
   - [Reports](#reports)
   - [Running in CI](#running-in-ci)
   - [Sending one request](#sending-one-request)
@@ -555,7 +556,7 @@ the command never exits with that code.
 
 | Command | 0 | 1 | 2 | 3 |
 | --- | --- | --- | --- | --- |
-| `run` | all passed | an assertion or test failed, a reply matched `--fail-on-status`, or a gRPC call whose checks gave no verdict ended with a status other than OK | a request errored | usage error, a collection or file that failed to load, a report file could not be written, or no request matched |
+| `run` | all passed | an assertion or test failed, a contract check failed, a reply matched `--fail-on-status`, or a gRPC call whose checks gave no verdict ended with a status other than OK | a request errored | usage error, a collection or file that failed to load, an OpenAPI description that could not be loaded, a report file could not be written, or no request matched |
 | `send` | the request was sent and passed | a reply matched `--fail-on-status` | the request errored | usage error, an unusable URL or curl command, or a file that could not be written |
 | `ws` | stopped by count, idle gap, time limit or a normal close | - | the handshake failed, a variable did not resolve, a message was not sent, or the connection closed abnormally or dropped | usage or collection error, not a WebSocket request, or an unknown `--message` title |
 | `socketio` | stopped by count, idle gap, time limit or a normal disconnect | - | the handshake or namespace connect failed, a variable or emit did not resolve, an ack timed out or went unanswered, or the connection closed abnormally, dropped or missed pings | usage or collection error, not a Socket.IO request, or an unknown `--message` title |
@@ -707,6 +708,8 @@ Retries and status:
 | `--retry-delay <MS>` | Wait this long before each retry; a `Retry-After` header can lengthen it, up to 60 seconds. |
 | `--retry-unsafe` | Also retry POST and PATCH, which a repeat could apply twice. Without it only GET, HEAD, OPTIONS, PUT, DELETE and TRACE retry. |
 | `--fail-on-status[=4xx\|5xx]` | Fail a request whose final status is 400 or above (or in the class given), even without assertions. |
+| `--contract[=PATH\|URL]` | Check each HTTP response against the collection's OpenAPI description (status, content type, required headers, JSON body); a failed check fails the request. With a value, that file or link is the description. See [Contract checks](#contract-checks). |
+| `--no-contract` | Do not check, even when the collection turns the check on. Not with `--contract`. |
 
 Cookies:
 
@@ -974,6 +977,81 @@ apinata run ./my-api --global-env shared --global-env-var token=abc123
 holding `workspace.yml`). Name one as `"shared (workspace)"`; a plain name
 picks the profile's environment when it has one, else the workspace's. The
 workspace is only read.
+
+### Contract checks
+
+A run can check the responses it receives against an OpenAPI description, so a
+reply that drifts from the description fails the run even when no assertion
+looks at it:
+
+```sh
+apinata run ./my-api --contract
+```
+
+A checked response gets up to four checks. `status`: the status code is one
+the operation declares, by its exact code, a range such as `2XX`, or
+`default`. `content type`: the `Content-Type` is one the description declares
+for that status. `required headers`: every header the description marks
+required is present. `body`: a JSON body fits its schema. A failed check fails
+its request, so the run exits with code 1. Only HTTP requests that got a
+response are checked, each once, on the final response after any retries and
+on the body as it was received.
+
+A check that cannot be decided is reported as skipped, with the reason, and
+never as passed. A request that matches no operation in the description gets
+one skipped `operation` check; a body that is not JSON, a response the
+description declares no body or no schema for, and a body that was cut short
+or not kept are skipped too. A skipped check does not fail the request. A
+request whose every check was skipped, with no assertion or test that reached
+a verdict, counts as `unverified` in the summary (see [Reports](#reports)).
+
+The switch and the description's source live in the root `opencollection.yml`:
+
+```yaml
+extensions:
+  apinata:
+    contract:
+      enabled: true
+      source: openapi.yaml
+```
+
+With `enabled: true`, every `apinata run` of the collection checks without a
+flag, and `--no-contract` turns it off for one run. `source` is an `http://` or
+`https://` link, or a file path relative to the collection folder. Without a
+`source`, the description is the one the collection was imported from.
+`--contract` alone checks against that same description when `enabled` is not
+set, and `--contract=openapi.yaml` or `--contract=https://example.com/openapi.json`
+names another one for this run (the value needs the equals sign; a relative
+path is read from the working directory). A load test (`--users`) never
+checks, whatever the collection says, and refuses `--contract`.
+
+The description is loaded before anything is sent. When it cannot be found,
+read, fetched or parsed, or when the collection names none, the run sends
+nothing, prints one `error:` line on stderr and exits with code 3, in every
+`--format`. A Swagger 2 description loads, but its responses are not checked:
+every check is skipped, and a note on stderr says so unless `--quiet` is given.
+
+The text report lists each check under its request and adds a count line when
+a request was checked:
+
+```text
+✓ contract status
+✓ contract content type
+✕ contract body: /items/2/id: expected integer, found string (/paths/~1pets/get/responses/200/content/application~1json/schema/properties/items/items/properties/id/type)
+Contract: 2 passed, 1 failed, 0 skipped
+```
+
+A failure names where in the body it is, what is wrong, and in parentheses the
+place in the description that says so. In the JSON report each result carries
+`contract`, which is `null` when the request was not checked and otherwise
+holds `operation` (such as `GET /pets`, `null` when none matched) and `checks`.
+Each check has a `kind` (`operation`, `status`, `content_type`, `headers` or
+`body`), a `verdict` (`pass`, `fail` or `skipped`), a `reason` and
+`schema_path` that are set only on a skipped check, and `failures`, each with
+`instance_path`, `schema_path` and `reason`. The `summary` counts the checks of
+the whole run as `contract_passed`, `contract_failed` and `contract_skipped`.
+The JUnit report has one test case per check, and the HTML report a Contract
+table per checked request.
 
 ### Reports
 

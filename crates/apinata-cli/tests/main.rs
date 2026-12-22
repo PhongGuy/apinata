@@ -27,6 +27,7 @@ mod cli_collection_naming;
 mod cli_completions;
 mod cli_connect_hint;
 mod cli_contract;
+mod cli_contract_reports;
 mod cli_convert;
 mod cli_cookies;
 mod cli_default_env;
