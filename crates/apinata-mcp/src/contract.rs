@@ -33,13 +33,17 @@ pub(crate) fn find(c: &Collection, wanted: Option<bool>) -> Result<Found, Contra
     match Contract::source(c).ok_or(ContractError::NoSource)? {
         // A link is never fetched here: the server fetches it under its host-trust policy.
         SpecLocation::Link(url) => Ok(Found::Link(url)),
-        location => {
+        location @ SpecLocation::File(_) => {
             let fetch = SourceFetch::default();
             let load = Contract::load(c, &location, &fetch, FileAccess::Collection);
             tokio::runtime::Handle::current()
                 .block_on(load)
                 .map(Found::Loaded)
         }
+        // A kind of source added later is refused, so it cannot be fetched past host trust.
+        _ => Err(ContractError::Read(
+            "this kind of source is not supported here".to_owned(),
+        )),
     }
 }
 

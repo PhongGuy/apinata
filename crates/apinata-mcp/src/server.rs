@@ -541,6 +541,14 @@ impl ApinataServer {
     }
 }
 
+/// Why an import link could not be fetched.
+enum LinkError {
+    /// The host policy refused it; the text already says what was and was not sent.
+    Refused(String),
+    /// Any other failure.
+    Failed(String),
+}
+
 impl ApinataServer {
     /// The default environment's secret values, which recorded traffic may carry; a failure to
     /// resolve them names `outcome` in place of "nothing was sent".
@@ -571,6 +579,13 @@ impl ApinataServer {
     /// sends use. A host that is not trusted files an approval under the request label `label`;
     /// `what` names the link in any other failure.
     async fn fetch_import(&self, url: &str, what: &str, label: &str) -> Result<Vec<u8>, String> {
+        (self.fetch_link(url, what, label).await).map_err(|e| match e {
+            LinkError::Refused(text) | LinkError::Failed(text) => text,
+        })
+    }
+
+    /// `fetch_import`, with a host refusal kept apart from any other failure.
+    async fn fetch_link(&self, url: &str, what: &str, label: &str) -> Result<Vec<u8>, LinkError> {
         // Read the trust file first so a host approved a moment ago passes.
         self.trust.refresh();
         let policy = self.trust.policy();
@@ -581,15 +596,15 @@ impl ApinataServer {
         fetch.insecure = self.options.is_insecure();
         let fetch = fetch.host_policy(move |host| policy(host));
         fetch_source(url, &fetch).await.map_err(|e| match e {
-            FetchError::HostNotAllowed { host, hop } => {
+            FetchError::HostNotAllowed { host, hop } => LinkError::Refused(
                 self.trust
-                    .refuse_fetch(&host, hop, label, self.inbox.as_ref())
-            }
-            FetchError::PacNotAllowed { host, hop } => {
+                    .refuse_fetch(&host, hop, label, self.inbox.as_ref()),
+            ),
+            FetchError::PacNotAllowed { host, hop } => LinkError::Refused(
                 self.trust
-                    .refuse_pac_fetch(&host, hop, label, self.inbox.as_ref())
-            }
-            other => format!("cannot fetch {what}: {other}"),
+                    .refuse_pac_fetch(&host, hop, label, self.inbox.as_ref()),
+            ),
+            other => LinkError::Failed(format!("cannot fetch {what}: {other}")),
         })
     }
 
@@ -607,14 +622,14 @@ impl ApinataServer {
             Found::Loaded(contract) => return Ok(Some(contract)),
             Found::Link(url) => url,
         };
-        // The link goes through the host approval a send to that host would; a refusal already
-        // says nothing was sent, any other failure gets the same ending.
+        // The link goes through the host approval a send to that host would. A refusal says
+        // itself which hops went out, so only another failure gets the ending.
         let bytes = self
-            .fetch_import(&url, "the OpenAPI description", CONTRACT_LABEL)
+            .fetch_link(&url, "the OpenAPI description", CONTRACT_LABEL)
             .await
-            .map_err(|e| match e.ends_with(UNSENT) {
-                true => e,
-                false => format!("{e}; {UNSENT}"),
+            .map_err(|e| match e {
+                LinkError::Refused(text) => text,
+                LinkError::Failed(text) => format!("{text}; {UNSENT}"),
             })?;
         self.with_collection(move |c| {
             Contract::parse(c, &bytes)

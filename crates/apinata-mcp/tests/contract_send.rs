@@ -247,10 +247,38 @@ async fn a_link_on_another_host_needs_approval_and_sends_nothing() {
         .await;
     assert!(message.contains("Approval requested"), "{message}");
     assert!(message.contains("nothing was sent"), "{message}");
+    assert_eq!(message.matches("nothing was sent").count(), 1, "{message}");
+    assert!(!message.contains(".;"), "{message}");
     let pending = server.inbox().pending().expect("inbox");
     assert_eq!(pending.len(), 1, "{message}");
     assert_eq!(pending[0].host, "specs.example.invalid");
     assert_eq!(pending[0].request, "OpenAPI description");
+    assert_eq!(hits(&up).await, 0);
+}
+
+#[tokio::test]
+async fn a_link_redirected_to_another_host_does_not_claim_nothing_was_sent() {
+    let up = upstream(GOOD).await;
+    let specs = MockServer::start().await;
+    let elsewhere = "http://specs.example.invalid/openapi.json";
+    Mock::given(path("/openapi.json"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", elsewhere))
+        .mount(&specs)
+        .await;
+    let link = format!("{}/openapi.json", specs.uri());
+    let server = serving(&up.uri(), &on_with(&link), "unused").await;
+    let message = server
+        .err("send_request", json!({"path": "pets.yml"}))
+        .await;
+    assert!(message.contains("Approval requested"), "{message}");
+    // The first hop did go out, so the refusal's own account of that stands alone.
+    assert!(message.contains("only hop 0 was sent"), "{message}");
+    assert!(!message.contains("nothing was sent"), "{message}");
+    assert!(!message.contains(".;"), "{message}");
+    let pending = server.inbox().pending().expect("inbox");
+    assert_eq!(pending.len(), 1, "{message}");
+    assert_eq!(pending[0].host, "specs.example.invalid");
+    assert_eq!(hits(&specs).await, 1);
     assert_eq!(hits(&up).await, 0);
 }
 
