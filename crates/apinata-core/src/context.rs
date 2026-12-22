@@ -1159,6 +1159,26 @@ impl VarContext {
         req: &RequestFile,
         name: &str,
     ) -> Option<UndefinedHint> {
+        self.look_alike(req, name, true)
+    }
+
+    /// [`Self::look_alike_defined`] with the selection left out of the order: the layers
+    /// that are no environment first, then the environments by name, so a check words one
+    /// cause the same whichever environment it runs under.
+    pub(crate) fn look_alike_in_any_environment(
+        &self,
+        req: &RequestFile,
+        name: &str,
+    ) -> Option<UndefinedHint> {
+        self.look_alike(req, name, false)
+    }
+
+    fn look_alike(
+        &self,
+        req: &RequestFile,
+        name: &str,
+        selection_first: bool,
+    ) -> Option<UndefinedHint> {
         let hidden_in = |candidate: &str| {
             let hidden = first_hidden(candidate, HiddenClass::All)?;
             (without_hidden(candidate) == name).then_some(hidden)
@@ -1171,7 +1191,7 @@ impl VarContext {
                 more,
             }
         };
-        let selected = self.environment.as_deref();
+        let selected = self.environment.as_deref().filter(|_| selection_first);
         let captured = self.runtime_vars.snapshot();
         let row = self.iteration_vars();
         // Ranked as a lookup reads the layers, so the name a send would meet first is named.
@@ -1185,7 +1205,9 @@ impl VarContext {
                 } else if row.iter().any(|(n, _)| n == key) {
                     VarScope::IterationData
                 } else {
-                    self.layers_of(req, key, &captured).first()?.0
+                    let layers = self.layers_of(req, key, &captured);
+                    let mut scopes = layers.iter().map(|(scope, _)| *scope);
+                    scopes.find(|s| selection_first || *s != VarScope::Environment)?
                 };
                 Some((scope, hidden))
             })

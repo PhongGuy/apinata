@@ -357,10 +357,11 @@ fn undefined_finding(pass: &Pass<'_>, req: &RequestFile, item: &str, name: &str)
     };
     let mut message = message + &defined_elsewhere(pass.plain, name);
     // The same order as a send's hint: a look-alike is named only when nothing truer is.
+    // It is worded without regard to the checked environment, which keeps `collapse` merging.
     let plain = name.trim();
     if look_alike
         && pass.plain.other_envs_defining(plain).is_empty()
-        && let Some(hint) = pass.plain.look_alike_defined(req, plain)
+        && let Some(hint) = pass.plain.look_alike_in_any_environment(req, plain)
     {
         message = format!("{message}; {}", hint.cli_text(plain));
     }

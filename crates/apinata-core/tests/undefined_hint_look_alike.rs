@@ -313,3 +313,32 @@ fn check_appends_the_look_alike_to_the_undefined_finding() {
         ]
     );
 }
+
+#[test]
+fn check_words_the_look_alike_alike_in_every_environment_so_the_findings_collapse() {
+    let root = format!("{ROOT}request:\n  variables:\n    - name: \"{DEFINED}\"\n      value: v\n");
+    let both = [
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", &*env_file("dev", DEFINED)),
+        ("environments/prod.yml", &*env_file("prod", DEFINED)),
+        ("r.yml", ITEM),
+    ];
+    let with_collection = [
+        ("opencollection.yml", &*root),
+        ("environments/dev.yml", &*env_file("dev", DEFINED)),
+        ("environments/prod.yml", &*env_file("prod", "other")),
+        ("r.yml", ITEM),
+    ];
+    let tail = "a name that looks like token but holds hidden character U+200B; retype that name";
+    for (files, place) in [
+        (&both, "environment dev defines"),
+        (&with_collection, "the collection's variables define"),
+    ] {
+        let (_dir, report) = check_tree(files, &CheckOptions::default());
+        let found: Vec<(&str, Option<&str>)> = (report.findings().iter())
+            .map(|f| (f.message(), f.environment()))
+            .collect();
+        let message = format!("variable `token` is not defined; {place} {tail}");
+        assert_eq!(found, [(message.as_str(), None)]);
+    }
+}
