@@ -1435,6 +1435,23 @@ pub(crate) fn hidden_of_unsent(
     found
 }
 
+/// The hidden-character warnings of the token request of `req`'s OAuth 2 auth, checked and
+/// capped as a send checks them; empty for another auth or settings that do not resolve.
+pub(crate) fn token_request_warnings(req: &RequestFile, ctx: &VarContext) -> Vec<Warning> {
+    let Some(spec) = effective_oauth2(req, ctx) else {
+        return Vec::new();
+    };
+    let Ok(cfg) = TokenConfig::new(&spec, req, ctx) else {
+        return Vec::new();
+    };
+    let (vars, _) = ctx.lookup_for(req);
+    let fields = TokenFields { spec, cfg };
+    let mut hidden = HiddenScan::new(&vars);
+    check_hidden_token_fields(&mut hidden, &fields);
+    check_hidden_token_params(&mut hidden, &fields);
+    hidden.finish(&label_secrets(&[], &fields.cfg.secrets))
+}
+
 /// One header the request file wrote: its resolved name, then its name and value as written.
 struct WrittenHeader {
     name: String,

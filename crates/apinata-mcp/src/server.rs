@@ -649,23 +649,27 @@ impl ApinataServer {
         if ct.is_cancelled() {
             return Err(OAuth2Error::Cancelled.to_string());
         }
+        // A token request lists its hidden characters whether or not a token came back.
+        let hidden = match action {
+            TokenAction::Fetch | TokenAction::Refresh => {
+                apinata_core::oauth2_token_warnings(target, &ctx)
+            }
+            TokenAction::Status | TokenAction::Clear => Vec::new(),
+        };
         let removed = acted.map_err(|e| match e {
             OAuth2Error::Exec(e) => {
                 let label = owned.label(&raw);
-                self.trust
-                    .refusal(&e, label, self.inbox.as_ref(), &self.seen())
+                let refused = (self.trust).refusal(&e, label, self.inbox.as_ref(), &self.seen());
+                with_warnings(refused, &hidden, &self.seen())
             }
             OAuth2Error::Cancelled => OAuth2Error::Cancelled.to_string(),
-            e => oauth2::message(&e, &owned, &ctx),
+            e => with_warnings(oauth2::message(&e, &owned, &ctx), &hidden, &self.seen()),
         })?;
         let status = apinata_core::oauth2_status(target, &ctx)
             .map_err(|e| oauth2::message(&e, &owned, &ctx))?;
-        Ok(oauth2::doc(
-            action,
-            status,
-            removed,
-            &self.tokens.persistence(),
-        ))
+        let mut doc = oauth2::doc(action, status, removed, &self.tokens.persistence());
+        doc.warnings = send_time_warnings(&hidden, &self.seen());
+        Ok(doc)
     }
 }
 
