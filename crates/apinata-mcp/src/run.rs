@@ -90,6 +90,11 @@ pub(crate) struct RunArgs {
     /// began; a change it makes reaches the next iteration, and its result warns.
     #[schemars(range(min = 1, max = 64))]
     pub parallel: Option<u64>,
+    /// Check each HTTP response against the collection's OpenAPI description: `true` checks,
+    /// `false` does not, absent follows the collection's `extensions.apinata.contract.enabled`.
+    /// A failed check fails its request. When checking is on and the description cannot be
+    /// loaded, the call is an error and nothing is sent.
+    pub contract: Option<bool>,
 }
 
 /// The most passes one `run_folder` call may make, and the most data rows it may carry.
@@ -208,11 +213,13 @@ pub(crate) struct RunSummary {
     /// Requests never sent (the run bailed or was cancelled).
     pub skipped: usize,
     pub cancelled: usize,
-    /// Contract checks that passed, failed and were skipped, across every result.
+    /// Contract checks that passed, across every result.
     #[serde(default)]
     pub contract_passed: usize,
+    /// Contract checks that failed, across every result.
     #[serde(default)]
     pub contract_failed: usize,
+    /// Contract checks that were skipped, across every result.
     #[serde(default)]
     pub contract_skipped: usize,
 }

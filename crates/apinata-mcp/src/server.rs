@@ -2942,7 +2942,7 @@ impl ApinataServer {
         let (bail, skip) = (args.bail, args.skip_scripts);
         let (path, delay) = (args.path.clone(), Duration::from_millis(args.delay_ms));
         let filter = args.tag_filter();
-        let tests_only = args.tests_only;
+        let (tests_only, wanted) = (args.tests_only, args.contract);
         let limits = send::stream_limits(args.stream_max_seconds, args.stream_max_events);
         let plan_filter = filter.clone();
         // Both plans below take the same options, so the run executes exactly what was gated.
@@ -2961,6 +2961,8 @@ impl ApinataServer {
                 Ok((ctx, plan))
             })
             .await?;
+        // The description is loaded before the script gate, so a refusal files no script approval.
+        let contract = self.contract_for(wanted).await?;
         let requests: Vec<_> = plan
             .items()
             .cloned()
@@ -3097,6 +3099,7 @@ impl ApinataServer {
                 .retry_delay(retry_delay)
                 .retry_unsafe(retry_unsafe)
                 .fail_on_status(status_rule)
+                .contract(contract)
                 .guard({
                     let seen = Arc::clone(&self.seen);
                     Arc::new(move |req| run::host_guard(req, &seen))
