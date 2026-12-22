@@ -10,6 +10,7 @@ mod out;
 mod capture_cmd;
 mod check_cmd;
 mod collection_arg;
+mod contract;
 mod convert;
 mod env_cmd;
 mod example_cmd;
@@ -1711,6 +1712,23 @@ pub struct RunArgs {
         default_missing_value = "error"
     )]
     pub fail_on_status: Option<StatusRule>,
+    /// Check each HTTP response against the collection's OpenAPI description: status, content
+    /// type, required headers and JSON body. A failed check fails its request. With a value,
+    /// written with an equals sign (--contract=openapi.yaml or --contract=https://...), that
+    /// file or link is the description; without one, the collection's own source is used. The
+    /// run stops with exit code 3 before sending anything when the description cannot be loaded.
+    #[arg(
+        long,
+        value_name = "PATH|URL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = ""
+    )]
+    pub contract: Option<String>,
+    /// Do not check responses against the OpenAPI description, even when the collection turns
+    /// the check on.
+    #[arg(long, conflicts_with = "contract")]
+    pub no_contract: bool,
     /// Run only requests with one of these comma-separated tags.
     #[arg(long, value_name = "TAGS")]
     pub tags: Option<String>,
@@ -1743,7 +1761,7 @@ pub struct RunArgs {
             "parallel", "bail", "retries", "retry_delay", "retry_unsafe", "show_response",
             "body", "filter", "output", "reporter_junit", "reporter_html",
             "report_omit_headers", "report_omit_header", "report_omit_body", "keep_secrets",
-            "har", "save_example", "watch", "cookie_jar", "verbose",
+            "har", "save_example", "watch", "cookie_jar", "verbose", "contract",
         ]
     )]
     pub users: Option<u64>,

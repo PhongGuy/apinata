@@ -419,6 +419,8 @@ pub async fn run(
     if let Some(message) = target.plan.empty_message(&tag_filter(args)) {
         return Err(NothingToRun(message).into());
     }
+    // A description that cannot be loaded stops the run before anything is sent.
+    let contract = crate::contract::load(args, &target.collection).await?;
     note_untested(&target.plan);
     let data = data_file(args)?;
     let example = crate::example_cmd::plan(args, &target, data.as_ref())?;
@@ -526,7 +528,8 @@ pub async fn run(
     let mut options = base_options(args, data, target.collection.root())?
         .retries(args.retries)
         .retry_delay(Duration::from_millis(args.retry_delay))
-        .retry_unsafe(args.retry_unsafe);
+        .retry_unsafe(args.retry_unsafe)
+        .contract(contract);
     if let Some(resolver) = body_files {
         options = options.body_files(resolver);
     }
