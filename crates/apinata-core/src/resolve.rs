@@ -1332,6 +1332,7 @@ fn resolve_with(
             );
         }
         if let Some(fields) = &token_fields {
+            check_hidden_authorize_fields(&mut hidden, fields);
             check_hidden_token_fields(&mut hidden, fields);
         }
         check_hidden_body_text(&mut hidden, &body, &written_body);
@@ -1341,6 +1342,7 @@ fn resolve_with(
         check_hidden_headers(&mut hidden, &headers, &written_headers, &sensitive_values);
         check_hidden_fields(&mut hidden, &body, &written_body);
         if let Some(fields) = &token_fields {
+            check_hidden_authorize_params(&mut hidden, fields);
             check_hidden_token_params(&mut hidden, fields);
         }
         warnings.extend(hidden.finish(&in_names));
@@ -1435,9 +1437,22 @@ pub(crate) fn hidden_of_unsent(
     found
 }
 
-/// The hidden-character warnings of the token request of `req`'s OAuth 2 auth, checked and
-/// capped as a send checks them; empty for another auth or settings that do not resolve.
-pub(crate) fn token_request_warnings(req: &RequestFile, ctx: &VarContext) -> Vec<Warning> {
+/// Which requests of an OAuth 2 auth a hidden-character check covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenScope {
+    /// The browser sign-in only: what is known before the browser opens.
+    SignIn,
+    /// The sign-in and the token request, as a send checks them.
+    All,
+}
+
+/// The hidden-character warnings of `req`'s OAuth 2 auth within `scope`, capped as a send
+/// caps them; empty for another auth or settings that do not resolve.
+pub(crate) fn token_request_warnings(
+    req: &RequestFile,
+    ctx: &VarContext,
+    scope: TokenScope,
+) -> Vec<Warning> {
     let Some(spec) = effective_oauth2(req, ctx) else {
         return Vec::new();
     };
@@ -1446,9 +1461,16 @@ pub(crate) fn token_request_warnings(req: &RequestFile, ctx: &VarContext) -> Vec
     };
     let (vars, _) = ctx.lookup_for(req);
     let fields = TokenFields { spec, cfg };
+    let all = scope == TokenScope::All;
     let mut hidden = HiddenScan::new(&vars);
-    check_hidden_token_fields(&mut hidden, &fields);
-    check_hidden_token_params(&mut hidden, &fields);
+    check_hidden_authorize_fields(&mut hidden, &fields);
+    if all {
+        check_hidden_token_fields(&mut hidden, &fields);
+    }
+    check_hidden_authorize_params(&mut hidden, &fields);
+    if all {
+        check_hidden_token_params(&mut hidden, &fields);
+    }
     hidden.finish(&label_secrets(&[], &fields.cfg.secrets))
 }
 
@@ -1531,6 +1553,60 @@ fn check_hidden_headers(
     }
 }
 
+/// Reports the two URLs and the state of an OAuth 2 browser sign-in to `scan`; a look-alike
+/// URL sends the login to the wrong place. All are empty for a grant that has no sign-in.
+fn check_hidden_authorize_fields(scan: &mut HiddenScan, fields: &TokenFields) {
+    let TokenFields { spec, cfg } = fields;
+    let single = [
+        (
+            "authorize URL of OAuth 2",
+            cfg.authorization_url.as_str(),
+            &spec.authorization_url,
+        ),
+        (
+            "callback URL of OAuth 2",
+            cfg.callback_url.as_str(),
+            &spec.callback_url,
+        ),
+        // The state is sent trimmed, so what the trim drops is not reported.
+        ("state of OAuth 2", cfg.state.trim(), &spec.state),
+    ];
+    for (field, resolved, written) in single {
+        scan.check(
+            || HiddenPlace::Auth(field),
+            resolved,
+            &[written.as_str()],
+            HiddenClass::All,
+        );
+    }
+}
+
+/// Reports each additional parameter of an OAuth 2 authorization request to `scan`, named as
+/// the browser is sent it; `finish` drops a name that holds a secret.
+fn check_hidden_authorize_params(scan: &mut HiddenScan, fields: &TokenFields) {
+    let TokenFields { spec, cfg } = fields;
+    let sent = (cfg.params.iter().zip(&cfg.param_sources))
+        .filter(|(param, _)| param.stage == OAuth2Stage::Authorization);
+    for (param, at) in sent {
+        let Some(written) = spec.params.get(*at) else {
+            continue;
+        };
+        let label = || Some(param.name.clone());
+        scan.check(
+            || HiddenPlace::AuthorizeParamName(label()),
+            &param.name,
+            &[written.name.as_str()],
+            HiddenClass::All,
+        );
+        scan.check(
+            || HiddenPlace::AuthorizeParamValue(label()),
+            &param.value,
+            &[written.value.as_str()],
+            HiddenClass::All,
+        );
+    }
+}
+
 /// Reports the single fields of an OAuth 2 token request to `scan`, each named by a fixed
 /// phrase. A refresh URL left to default to the token URL is not reported twice.
 fn check_hidden_token_fields(scan: &mut HiddenScan, fields: &TokenFields) {
@@ -1568,7 +1644,7 @@ fn check_hidden_token_fields(scan: &mut HiddenScan, fields: &TokenFields) {
 
 /// Reports each additional parameter of an OAuth 2 token or refresh request to `scan`, named
 /// as it is sent; `finish` drops a name that holds a secret. Those of the authorization
-/// request go to the browser, not in a token request.
+/// request are reported apart, as the browser's.
 fn check_hidden_token_params(scan: &mut HiddenScan, fields: &TokenFields) {
     let TokenFields { spec, cfg } = fields;
     let sent = (cfg.params.iter().zip(&cfg.param_sources))

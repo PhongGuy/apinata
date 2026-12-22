@@ -576,3 +576,25 @@ async fn a_refused_fetch_still_lists_the_hidden_character() {
     );
     assert_no_values(&message);
 }
+
+// The server has no browser, so a sign-in grant is refused; the refusal still reports a
+// look-alike authorize URL.
+#[tokio::test]
+async fn a_refused_sign_in_lists_a_hidden_character_of_the_authorize_url() {
+    let uri = "http://127.0.0.1:9";
+    let auth = format!(
+        "    type: oauth2\n    flow: authorization_code\n    authorizationUrl: \"{{{{auth}}}}\"\n    accessTokenUrl: \"{uri}/token\"\n    credentials:\n      clientId: app\n      clientSecret: {CLIENT_SECRET}\n    tokenConfig:\n      id: main\n"
+    );
+    let r = get(&format!("{uri}/r"), &auth);
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("r.yml", &r)]).await;
+    let look_alike = format!("{uri}/authorize\u{200b}");
+    let args = json!({"path": "r.yml", "action": "fetch", "vars": {"auth": look_alike}});
+    let message = server.err("oauth2_token", args).await;
+    assert!(
+        message.ends_with(
+            "; warning: hidden character U+200B in the authorize URL of OAuth 2, from variable \"auth\""
+        ),
+        "{message}"
+    );
+    assert_no_values(&message);
+}

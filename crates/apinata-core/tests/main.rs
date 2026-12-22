@@ -460,6 +460,7 @@ mod network_snapshot;
 mod new_file_settings;
 mod ntlm_edit;
 mod oauth1_edit;
+mod oauth2_authorize_hidden;
 mod oauth2_edit;
 mod oauth2_interactive;
 mod oauth2_model;

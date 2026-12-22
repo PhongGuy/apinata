@@ -41,6 +41,10 @@ pub enum HiddenPlace {
     TokenParamName(Option<String>),
     /// The value of this additional parameter of an OAuth 2 token request.
     TokenParamValue(Option<String>),
+    /// The name of this additional parameter of an OAuth 2 authorization request.
+    AuthorizeParamName(Option<String>),
+    /// The value of this additional parameter of an OAuth 2 authorization request.
+    AuthorizeParamValue(Option<String>),
     /// The JSON arguments of an MCP tool call.
     ToolArguments,
     /// The argument values of an MCP prompt get.
@@ -71,7 +75,9 @@ impl HiddenPlace {
             | HiddenPlace::FieldValue(label)
             | HiddenPlace::FieldFile(label)
             | HiddenPlace::TokenParamName(label)
-            | HiddenPlace::TokenParamValue(label) => (Some(label), None),
+            | HiddenPlace::TokenParamValue(label)
+            | HiddenPlace::AuthorizeParamName(label)
+            | HiddenPlace::AuthorizeParamValue(label) => (Some(label), None),
             HiddenPlace::Url
             | HiddenPlace::Body
             | HiddenPlace::Auth(_)
@@ -159,6 +165,12 @@ impl fmt::Display for HiddenPlace {
             HiddenPlace::FieldFile(label) => ("file path", "a", "form field", label),
             HiddenPlace::TokenParamName(label) => ("name", "an", "OAuth 2 parameter", label),
             HiddenPlace::TokenParamValue(label) => ("value", "an", "OAuth 2 parameter", label),
+            HiddenPlace::AuthorizeParamName(label) => {
+                ("name", "an", "OAuth 2 authorization parameter", label)
+            }
+            HiddenPlace::AuthorizeParamValue(label) => {
+                ("value", "an", "OAuth 2 authorization parameter", label)
+            }
         };
         match label {
             Some(label) => write!(f, "the {part} of {kind} \"{}\"", Shown(label)),
