@@ -821,7 +821,7 @@ fn hidden_chars(text: &str) -> impl Iterator<Item = char> {
 }
 
 /// The first character of `class` in `text` and how many more follow it.
-fn first_hidden(text: &str, class: HiddenClass) -> Option<(char, usize)> {
+pub(crate) fn first_hidden(text: &str, class: HiddenClass) -> Option<(char, usize)> {
     fn counted(mut found: impl Iterator<Item = char>) -> Option<(char, usize)> {
         let first = found.next()?;
         Some((first, found.count()))

@@ -499,7 +499,8 @@ async fn open_call(
             Ok(outgoing) => Some(outgoing),
             Err(e) => {
                 let e = e.with_hint(|name| context.undefined_hint(&file, name));
-                return Some(Err(early_mask().redact(&e.to_string())));
+                let line = crate::response_pane::resolve_line(&e);
+                return Some(Err(early_mask().redact(&line)));
             }
         }
     } else {
@@ -507,7 +508,10 @@ async fn open_call(
     };
     let target = match prepare_grpc(&file, &context) {
         Ok(target) => target,
-        Err(e) => return Some(Err(early_mask().redact(&e.to_string()))),
+        Err(e) => {
+            let line = crate::response_pane::resolve_line(&e);
+            return Some(Err(early_mask().redact(&line)));
+        }
     };
     let mask = SecretMask::new(&target.hidden_values());
     this.update(cx, |m, cx| m.keep_warnings(attempt, &target.warnings(), cx))
@@ -585,7 +589,7 @@ async fn run_job(
         Ok(fresh) => match grpc_message(&fresh.file, &call.context, index) {
             Err(e) => {
                 let e = e.with_hint(|name| call.context.undefined_hint(&fresh.file, name));
-                Err(call.mask.redact(&e.to_string()))
+                Err(call.mask.redact(&crate::response_pane::resolve_line(&e)))
             }
             Ok(outgoing) => {
                 let sent = cx

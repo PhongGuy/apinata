@@ -164,7 +164,7 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
         _ => None,
     };
     if let Some(name) = undefined {
-        let (mut sentence, add) = undefined_sentence(name, env);
+        let (mut sentence, mut add) = undefined_sentence(name, env);
         // The hint says why it is undefined; the app words the remedy with its own controls.
         let mut use_environments = Vec::new();
         // An undeclared name needs no words: the block's add button is the remedy.
@@ -175,6 +175,10 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
             sentence = format!("{sentence} {}.", app_hint(hint, name));
             if let UndefinedHint::DefinedElsewhere { environments } = hint {
                 use_environments = environments.clone();
+            }
+            // A name nobody can see whole is one to retype, never one to define.
+            if let UndefinedHint::HiddenCharacter { .. } = hint {
+                add = None;
             }
         }
         return ErrorView {
@@ -373,6 +377,25 @@ pub fn describe_failure(message: &str) -> ErrorView {
     }
 }
 
+/// A resolve failure as the one line a session tab shows for a connect or a message that
+/// never went out: core's message, then why an undefined variable has no value.
+pub(crate) fn resolve_line(e: &ResolveError) -> String {
+    match e {
+        ResolveError::UndefinedVariable {
+            name,
+            hint: Some(hint),
+        } => {
+            // A session tab has no "Switch to" button, so the remedy is spelled out.
+            let why = match hint {
+                UndefinedHint::DefinedElsewhere { .. } => hint.mcp_text(name),
+                other => app_hint(other, name),
+            };
+            format!("{e}; {why}")
+        }
+        _ => e.to_string(),
+    }
+}
+
 // The undefined-variable sentence, and the name to offer when an environment can define it.
 // The core hint worded for the app: its environment editor and selector, never CLI flags.
 fn app_hint(hint: &UndefinedHint, name: &str) -> String {
@@ -393,8 +416,9 @@ fn app_hint(hint: &UndefinedHint, name: &str) -> String {
             [one] => format!("{name} is defined in environment {one}"),
             many => format!("{name} is defined in environments {}", many.join(", ")),
         },
-        // The MCP wording offers no CLI flag, only running the capturing request first.
-        UndefinedHint::CapturedElsewhere { .. } => hint.mcp_text(name),
+        // The MCP wording offers no CLI flag: only running the capturing request first, or
+        // adding the variable to the collection.
+        UndefinedHint::CapturedElsewhere { .. } | UndefinedHint::Undeclared => hint.mcp_text(name),
         // A future hint kind reads in the core's words until the app words it.
         other => other.cli_text(name),
     }

@@ -590,7 +590,7 @@ async fn open_session(
                 let unsent = no_token_warnings(&e, &prepared.file, &context);
                 this.update(cx, |m, cx| m.keep_warnings(attempt, &unsent, cx))
                     .ok()?;
-                return Some(Err(e.to_string().into()));
+                return Some(Err(crate::response_pane::resolve_line(&e).into()));
             }
         };
         keep_mask(&target.hidden_values(), cx).ok()?;
@@ -610,7 +610,7 @@ async fn open_session(
                 let unsent = no_token_warnings(&e, &prepared.file, &context);
                 this.update(cx, |m, cx| m.keep_warnings(attempt, &unsent, cx))
                     .ok()?;
-                return Some(Err(e.to_string().into()));
+                return Some(Err(crate::response_pane::resolve_line(&e).into()));
             }
         };
         keep_mask(&target.hidden_values(), cx).ok()?;
@@ -740,7 +740,7 @@ fn sent_outcome(
 ) -> Result<bool, String> {
     match sent {
         Ok(Ok(_)) => Ok(true),
-        Ok(Err(WsError::Resolve(e))) => Err(e.to_string()),
+        Ok(Err(WsError::Resolve(e))) => Err(crate::response_pane::resolve_line(&e)),
         _ => Ok(false),
     }
 }
@@ -829,8 +829,8 @@ async fn resolve_saved(
         .into_iter()
         .map(|index| {
             apinata_core::ws_message(&prepared.file, &context, index).map_err(|e| {
-                e.with_hint(|name| context.undefined_hint(&prepared.file, name))
-                    .to_string()
+                let e = e.with_hint(|name| context.undefined_hint(&prepared.file, name));
+                crate::response_pane::resolve_line(&e)
             })
         })
         .collect();
