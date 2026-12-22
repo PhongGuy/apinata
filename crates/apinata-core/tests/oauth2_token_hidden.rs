@@ -104,15 +104,41 @@ async fn a_clean_token_request_lists_nothing() {
 #[tokio::test]
 async fn places_past_the_cap_are_counted_in_one_line() {
     let s = provider(false).await;
-    let mut rows = String::from("    additionalParameters:\n      accessTokenRequest:\n");
-    for n in 0..10 {
-        rows.push_str(&format!(
-            "        - name: \"p{n}\"\n          placement: body\n          value: \"v\u{200b}\"\n"
-        ));
-    }
-    let text = request(&s.uri(), "app", CLIENT_SECRET) + &rows;
+    let names: Vec<String> = (0..10).map(|n| format!("p{n}")).collect();
+    let rows: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "v\u{200b}")).collect();
+    let text = request(&s.uri(), "app", CLIENT_SECRET) + &params(&rows);
     let fx = fixture(&text, ContextOptions::new());
     let (_, warnings) = get(&fx).await;
     assert_eq!(warnings.len(), 9, "{warnings:?}");
-    assert!(warnings[8].contains('2'), "{}", warnings[8]);
+    assert_eq!(
+        warnings[8],
+        "hidden characters in 2 more places are not listed"
+    );
+}
+
+/// Additional token-request parameters, each (name, value) as written.
+fn params(rows: &[(&str, &str)]) -> String {
+    let mut text = String::from("    additionalParameters:\n      accessTokenRequest:\n");
+    for (name, value) in rows {
+        text.push_str(&format!(
+            "        - name: \"{name}\"\n          placement: body\n          value: \"{value}\"\n"
+        ));
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_parameter_whose_name_holds_a_secret_is_not_named() {
+    let s = provider(false).await;
+    let options = ContextOptions::new().sensitive_env_var("pin", format!("{PIN}\u{200b}"));
+    let text = request(&s.uri(), "app", CLIENT_SECRET) + &params(&[("{{pin}}", "x")]);
+    let fx = fixture(&text, options);
+    let (_, warnings) = get(&fx).await;
+    assert_eq!(
+        warnings,
+        [
+            "hidden character U+200B in the name of an OAuth 2 parameter whose name holds a secret, from variable \"pin\""
+        ]
+    );
+    assert!(warnings.iter().all(|w| !w.contains(PIN)));
 }

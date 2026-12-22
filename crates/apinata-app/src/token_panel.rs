@@ -399,7 +399,9 @@ impl TokenPanel {
         persistence: &Persistence,
     ) {
         if is_action {
-            self.warnings = warnings;
+            // A cancelled sign-in may have sent no token request, so it lists nothing.
+            let cancelled = matches!(acted, Some(Stopped::Cancelled));
+            self.warnings = if cancelled { Vec::new() } else { warnings };
             (self.action_error, self.action_detail, self.action_note) = match acted {
                 Some(Stopped::Failed(e, detail)) => (Some(e), detail, None),
                 Some(Stopped::Cancelled) => (None, None, Some(CANCELLED)),
