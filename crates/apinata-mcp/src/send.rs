@@ -60,6 +60,11 @@ pub(crate) struct SendArgs {
     /// returns no text and `filter_error`. A bad expression is an
     /// error and nothing is sent.
     pub body_filter: Option<String>,
+    /// Check the response against the collection's OpenAPI description (status, content type,
+    /// required headers, JSON body): `true` checks, `false` does not, absent follows the
+    /// collection's `extensions.apinata.contract.enabled`. When checking is on and the
+    /// description cannot be loaded, the call is an error and nothing is sent.
+    pub contract: Option<bool>,
 }
 
 /// The run-wide timeout cap for `secs`, which must be 1..=86400 when given.

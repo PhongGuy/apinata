@@ -1,9 +1,47 @@
 //! The contract checks of a result, in the shape the tools return.
 
-use apinata_core::RequestResult;
-use apinata_core::contract::{ContractCheckKind, ContractVerdict, redact_pointer};
+use apinata_core::contract::{
+    Contract, ContractCheckKind, ContractError, ContractVerdict, redact_pointer,
+};
+use apinata_core::import::{SourceFetch, SpecLocation};
+use apinata_core::{Collection, FileAccess, RequestResult};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+/// The request label of an approval filed for a refused description fetch.
+pub(crate) const CONTRACT_LABEL: &str = "OpenAPI description";
+
+/// What checking needs before a send.
+pub(crate) enum Found {
+    /// Checking is off.
+    Off,
+    /// A file source, already loaded.
+    Loaded(Contract),
+    /// A link source, still to be fetched under host trust.
+    Link(String),
+}
+
+/// The description `c` is checked against when `wanted` (else the collection's switch) says
+/// to check. A file is read inside the collection only. Errors carry no suffix; the caller
+/// adds "nothing was sent". Must run on the blocking pool of a tokio runtime.
+pub(crate) fn find(c: &Collection, wanted: Option<bool>) -> Result<Found, ContractError> {
+    // Off is decided before the source is looked at, so a broken setting cannot block a send
+    // that asked for no check.
+    if !wanted.unwrap_or_else(|| c.file().contract().enabled) {
+        return Ok(Found::Off);
+    }
+    match Contract::source(c).ok_or(ContractError::NoSource)? {
+        // A link is never fetched here: the server fetches it under its host-trust policy.
+        SpecLocation::Link(url) => Ok(Found::Link(url)),
+        location => {
+            let fetch = SourceFetch::default();
+            let load = Contract::load(c, &location, &fetch, FileAccess::Collection);
+            tokio::runtime::Handle::current()
+                .block_on(load)
+                .map(Found::Loaded)
+        }
+    }
+}
 
 /// The contract checks made on one response, in the JSON report's shape.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

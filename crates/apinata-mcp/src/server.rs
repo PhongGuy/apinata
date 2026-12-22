@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use apinata_core::capture::{self as core_capture, CaptureEvent, CaptureOptions};
+use apinata_core::contract::Contract;
 use apinata_core::import::{
     FetchError, SourceFetch, SpecLocation, default_import_name, fetch_source,
 };
@@ -42,6 +43,7 @@ use crate::capture::{
     CaptureStarted, CaptureStopped,
 };
 use crate::check::{self, CheckArgs};
+use crate::contract::{self, CONTRACT_LABEL, Found};
 use crate::cookies::{
     self, ClearArgs, Cleared, CookieDeleted, CookieList, CookieSet, DeleteArgs, SetArgs,
 };
@@ -566,9 +568,9 @@ impl ApinataServer {
     }
 
     /// Fetch an import link under the host-trust policy, with the proxy, CA and insecure flag
-    /// sends use. A host that is not trusted files an approval; `what` names the link in any
-    /// other failure.
-    async fn fetch_import(&self, url: &str, what: &str) -> Result<Vec<u8>, String> {
+    /// sends use. A host that is not trusted files an approval under the request label `label`;
+    /// `what` names the link in any other failure.
+    async fn fetch_import(&self, url: &str, what: &str, label: &str) -> Result<Vec<u8>, String> {
         // Read the trust file first so a host approved a moment ago passes.
         self.trust.refresh();
         let policy = self.trust.policy();
@@ -581,14 +583,45 @@ impl ApinataServer {
         fetch_source(url, &fetch).await.map_err(|e| match e {
             FetchError::HostNotAllowed { host, hop } => {
                 self.trust
-                    .refuse_fetch(&host, hop, FETCH_LABEL, self.inbox.as_ref())
+                    .refuse_fetch(&host, hop, label, self.inbox.as_ref())
             }
             FetchError::PacNotAllowed { host, hop } => {
                 self.trust
-                    .refuse_pac_fetch(&host, hop, FETCH_LABEL, self.inbox.as_ref())
+                    .refuse_pac_fetch(&host, hop, label, self.inbox.as_ref())
             }
             other => format!("cannot fetch {what}: {other}"),
         })
+    }
+
+    /// The contract a send or run checks against; `None` when checking is off. An `Err` is the
+    /// whole tool error.
+    async fn contract_for(&self, wanted: Option<bool>) -> Result<Option<Contract>, String> {
+        const UNSENT: &str = "nothing was sent";
+        let found = self
+            .with_collection(move |c| {
+                contract::find(c, wanted).map_err(|e| format!("{e}; {UNSENT}"))
+            })
+            .await?;
+        let url = match found {
+            Found::Off => return Ok(None),
+            Found::Loaded(contract) => return Ok(Some(contract)),
+            Found::Link(url) => url,
+        };
+        // The link goes through the host approval a send to that host would; a refusal already
+        // says nothing was sent, any other failure gets the same ending.
+        let bytes = self
+            .fetch_import(&url, "the OpenAPI description", CONTRACT_LABEL)
+            .await
+            .map_err(|e| match e.ends_with(UNSENT) {
+                true => e,
+                false => format!("{e}; {UNSENT}"),
+            })?;
+        self.with_collection(move |c| {
+            Contract::parse(c, &bytes)
+                .map(Some)
+                .map_err(|e| format!("{e}; {UNSENT}"))
+        })
+        .await
     }
 
     // One token action, then the fresh status, as the app's token panel does. The reply is built
@@ -2331,7 +2364,7 @@ impl ApinataServer {
         let mut plan = import_collection::plan(&args)?;
         let (input, default_name, source) = match (&args.url, &args.text) {
             (Some(url), _) => (
-                self.fetch_import(url, "the link").await?,
+                self.fetch_import(url, "the link", FETCH_LABEL).await?,
                 default_import_name(url),
                 Some(SpecLocation::Link(url.clone())),
             ),
@@ -2344,7 +2377,7 @@ impl ApinataServer {
                     RecordedSource::Link(url) => {
                         let what = format!("the recorded spec {url}");
                         (
-                            self.fetch_import(&url, &what).await?,
+                            self.fetch_import(&url, &what, FETCH_LABEL).await?,
                             default_import_name(&url),
                             Some(SpecLocation::Link(url)),
                         )
@@ -2497,6 +2530,7 @@ impl ApinataServer {
         };
         let limits = send::stream_limits(args.stream_max_seconds, args.stream_max_events);
         let (item, skip) = (args.path.clone(), args.skip_scripts);
+        let wanted = args.contract;
         let (ctx, file) = self
             .with_collection(move |c| {
                 let env = args.environment.as_deref();
@@ -2535,6 +2569,9 @@ impl ApinataServer {
             }
             _ => {}
         }
+        // Loaded before the script gate, so a description that cannot be had costs no script
+        // approval and no request.
+        let contract = self.contract_for(wanted).await?;
         self.trust.refresh();
         // Registered before anything is decided, so a refusal quoting a secret is scrubbed.
         let mut early = Redactor::default();
@@ -2564,7 +2601,8 @@ impl ApinataServer {
             .guard({
                 let seen = Arc::clone(&self.seen);
                 Arc::new(move |req| run::host_guard(req, &seen))
-            });
+            })
+            .contract(contract);
         // A client cancel fires core's handle, which stops a token fetch, a script or the send.
         let cancel = CancelHandle::new();
         let watcher = {
