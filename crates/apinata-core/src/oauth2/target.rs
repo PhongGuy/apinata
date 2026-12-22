@@ -122,9 +122,9 @@ pub fn oauth2_name_hidden(target: OAuth2Target<'_>, ctx: &VarContext, name: &str
     ctx.name_inside_sensitive_value(&Probe::new(target, ctx), name)
 }
 
-/// The hidden characters a Get token or Refresh of the target's auth sends in its token
-/// request, and before it those of its browser sign-in, as a send warns of them and with no
-/// secret named; empty for any other auth.
+/// The hidden characters in the token request a Get token or Refresh of the target's auth
+/// sends, led by those in its sign-in settings when the grant has a browser sign-in. Listed
+/// as a send warns of them, with no secret named; empty for any other auth.
 pub fn oauth2_token_warnings(target: OAuth2Target<'_>, ctx: &VarContext) -> Vec<Warning> {
     token_request_warnings(&Probe::new(target, ctx), ctx, TokenScope::All)
 }

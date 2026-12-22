@@ -1043,10 +1043,10 @@ fn a_sign_in_warns_of_its_authorize_url_before_the_browser_opens(cx: &mut TestAp
     });
     panel.update(cx, |p, cx| p.get_token(cx));
     wait_real(cx, |_| !at_open.lock().unwrap().is_empty());
-    let line = "hidden character U+200B in the authorize URL of OAuth 2".to_owned();
+    let line = "hidden character U+200B in the authorize URL of OAuth 2";
     let (listed, dialog) = at_open.lock().unwrap()[0].clone();
-    assert_eq!(listed, [line.clone()]);
-    assert_eq!(dialog, [line.clone()]);
+    assert_eq!(listed, [line]);
+    assert_eq!(dialog, [line]);
     frame(cx, s.win);
     let drawn = cx
         .update_window(s.win, |_, w, _| {
@@ -1054,7 +1054,7 @@ fn a_sign_in_warns_of_its_authorize_url_before_the_browser_opens(cx: &mut TestAp
             found.and_then(|e| e.label().map(str::to_owned))
         })
         .unwrap();
-    assert_eq!(drawn.as_deref(), Some(line.as_str()));
+    assert_eq!(drawn.as_deref(), Some(line));
 
     cx.update_window(s.win, |_, w, cx| w.click("oauth2-signin-cancel", cx))
         .unwrap();
