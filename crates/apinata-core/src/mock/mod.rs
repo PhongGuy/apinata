@@ -7,6 +7,9 @@ mod routes;
 mod scenario;
 mod server;
 
+#[cfg(test)]
+mod limits_tests;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +20,9 @@ use rand::rngs::StdRng;
 use crate::{Collection, ContextError, VarContext};
 
 type HitHook = Arc<dyn Fn(&MockHit) + Send + Sync>;
+
+/// How many connections the server keeps open at once unless told otherwise.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 
 /// Where and how the server listens.
 #[derive(Clone)]
@@ -29,6 +35,10 @@ pub struct MockOptions {
     hook: Option<HitHook>,
     scenario: Option<String>,
     seed: Option<u64>,
+    max_connections: usize,
+    /// The head and body waits; only tests shorten them.
+    head_wait: Duration,
+    body_wait: Duration,
 }
 
 impl Default for MockOptions {
@@ -48,6 +58,9 @@ impl MockOptions {
             hook: None,
             scenario: None,
             seed: None,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            head_wait: server::HEAD_WAIT,
+            body_wait: server::BODY_WAIT,
         }
     }
 
@@ -84,6 +97,21 @@ impl MockOptions {
     /// Seeds the scenarios' random draws, so the same requests get the same faults.
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
+        self
+    }
+
+    /// How many connections may be open at once; one more is accepted and closed at once,
+    /// and counted in [`MockHandle::refused_connections`]. Clamped to at least 1.
+    pub fn max_connections(mut self, n: usize) -> Self {
+        self.max_connections = n.clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
+        self
+    }
+
+    /// Shortens the head and body waits, so a test sees them run out in real time.
+    #[cfg(test)]
+    pub(crate) fn waits(mut self, head: Duration, body: Duration) -> Self {
+        self.head_wait = head;
+        self.body_wait = body;
         self
     }
 
@@ -162,6 +190,13 @@ impl MockHandle {
     /// the current selection then.
     pub fn set_scenario(&self, name: Option<&str>) -> Result<(), MockError> {
         self.shared.faults().select(name)
+    }
+
+    /// How many connections were closed unanswered because the limit was reached.
+    pub fn refused_connections(&self) -> u64 {
+        self.shared
+            .refused
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Forgets every hit so far; later hits are recorded as usual.
@@ -246,6 +281,11 @@ pub async fn start(
         hook: options.hook,
         dynamic: std::sync::RwLock::new(ctx.dynamic_seed()),
         faults: std::sync::Mutex::new(faults),
+        slots: Arc::new(tokio::sync::Semaphore::new(options.max_connections)),
+        max_connections: options.max_connections,
+        head_wait: options.head_wait,
+        body_wait: options.body_wait,
+        refused: std::sync::atomic::AtomicU64::new(0),
     });
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
     Ok(MockHandle {
@@ -420,6 +460,7 @@ impl MockHit {
             }
             _ if self.fault.is_some() => format!("{head}{}", self.status),
             _ if self.status == 413 => format!("{head}413 (rejected)"),
+            _ if self.status == 408 => format!("{head}408 (body timed out)"),
             _ if self.status == 400 => {
                 let name = self.scenario.as_deref().unwrap_or_default();
                 return format!("{head}400 (unknown scenario `{name}`)");
