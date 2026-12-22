@@ -218,6 +218,7 @@ struct Entry {
     fs: ScriptFs,
     modules: ModuleRecord,
     launches: BTreeSet<String>,
+    contract_hosts: BTreeMap<String, bool>,
 }
 
 // Values are read loosely so a hand-edited entry degrades to "absent" rather than failing
@@ -249,6 +250,8 @@ struct EntryFile {
     modules: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     approved_launches: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contract_hosts: Option<serde_json::Value>,
 }
 
 impl ScriptTrust {
@@ -313,6 +316,17 @@ impl ScriptTrust {
                 };
                 let packages = entry.packages.as_ref().and_then(|v| v.as_str()) == Some("allowed");
                 let fs = entry.fs.as_ref().map_or(ScriptFs::Off, fs_grant);
+                // Only a boolean under an already lower-case host is an answer; anything
+                // else reads as never answered, so the person is asked again.
+                let contract_hosts = entry
+                    .contract_hosts
+                    .as_ref()
+                    .and_then(|v| v.as_object())
+                    .into_iter()
+                    .flatten()
+                    .filter(|(host, _)| !host.is_empty() && **host == host.to_ascii_lowercase())
+                    .filter_map(|(host, answer)| Some((host.clone(), answer.as_bool()?)))
+                    .collect();
                 (
                     root,
                     Entry {
@@ -324,6 +338,7 @@ impl ScriptTrust {
                         fs,
                         modules,
                         launches,
+                        contract_hosts,
                     },
                 )
             })
@@ -567,9 +582,38 @@ impl ScriptTrust {
         }
     }
 
+    /// Whether the person allowed (`Some(true)`) or refused (`Some(false)`) fetching the
+    /// collection's OpenAPI description from `host`; `None` when never answered. The host is
+    /// compared without regard to case.
+    pub fn contract_fetch(&self, collection: &Path, host: &str) -> Option<bool> {
+        self.collections
+            .get(&key(collection))?
+            .contract_hosts
+            .get(&host.to_ascii_lowercase())
+            .copied()
+    }
+
+    /// Record or, with `None`, forget the answer for `host`. An empty host is ignored. Saved
+    /// by `save`.
+    pub fn set_contract_fetch(&mut self, collection: &Path, host: &str, answer: Option<bool>) {
+        let host = host.to_ascii_lowercase();
+        match answer {
+            Some(_) if host.is_empty() => {}
+            Some(answer) => {
+                let entry = self.collections.entry(key(collection)).or_default();
+                entry.contract_hosts.insert(host, answer);
+            }
+            None => {
+                if let Some(entry) = self.collections.get_mut(&key(collection)) {
+                    entry.contract_hosts.remove(&host);
+                }
+            }
+        }
+    }
+
     /// Write the file atomically as pretty JSON, creating the directory and dropping
     /// collections with no decision, no approvals or grants, files kept inside, no capability
-    /// grants, no module record and no approved launches.
+    /// grants, no module record, no approved launches and no description fetch answers.
     pub fn save(&self) -> Result<(), TrustError> {
         let collections = self
             .collections
@@ -583,6 +627,7 @@ impl ScriptTrust {
                     || !e.granted.is_empty()
                     || !e.modules.is_empty()
                     || !e.launches.is_empty()
+                    || !e.contract_hosts.is_empty()
             })
             .map(|(root, e)| {
                 let (resolutions, modules) = record_values(&e.modules);
@@ -596,6 +641,8 @@ impl ScriptTrust {
                     resolutions,
                     modules,
                     approved_launches: e.launches.iter().map(|h| h.as_str().into()).collect(),
+                    contract_hosts: (!e.contract_hosts.is_empty())
+                        .then(|| serde_json::json!(e.contract_hosts)),
                 };
                 (root.clone(), entry)
             })
