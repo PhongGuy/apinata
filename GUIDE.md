@@ -708,7 +708,7 @@ Retries and status:
 | `--retry-delay <MS>` | Wait this long before each retry; a `Retry-After` header can lengthen it, up to 60 seconds. |
 | `--retry-unsafe` | Also retry POST and PATCH, which a repeat could apply twice. Without it only GET, HEAD, OPTIONS, PUT, DELETE and TRACE retry. |
 | `--fail-on-status[=4xx\|5xx]` | Fail a request whose final status is 400 or above (or in the class given), even without assertions. |
-| `--contract[=PATH\|URL]` | Check each HTTP response against the collection's OpenAPI description (status, content type, required headers, JSON body); a failed check fails the request. With a value, that file or link is the description. See [Contract checks](#contract-checks). |
+| `--contract[=PATH\|URL]` | Check HTTP responses against the collection's OpenAPI description (status, content type, required headers, JSON body); a failed check fails the request. With a value, that file or link is the description. See [Contract checks](#contract-checks). |
 | `--no-contract` | Do not check, even when the collection turns the check on. Not with `--contract`. |
 
 Cookies:
@@ -864,8 +864,8 @@ These `run` flags cannot be combined with `--users`: `--parallel`, `--bail`,
 `--retries`, `--retry-delay`, `--retry-unsafe`, `-i` (`--show-response`),
 `--body`, `--filter`, `-o` (`--output`), `--reporter-junit`, `--reporter-html`,
 `--report-omit-headers`, `--report-omit-header`, `--report-omit-body`,
-`--keep-secrets`, `--har`, `--save-example`, `--watch`, `--cookie-jar` and
-`--verbose`. Every other flag (environments, variables, data files, tags,
+`--keep-secrets`, `--har`, `--save-example`, `--watch`, `--cookie-jar`,
+`--verbose` and `--contract`. Every other flag (environments, variables, data files, tags,
 `--tests-only`, `--fail-on-status`, network and limits) applies to each user as
 it does to a plain run.
 
@@ -997,13 +997,26 @@ its request, so the run exits with code 1. Only HTTP requests that got a
 response are checked, each once, on the final response after any retries and
 on the body as it was received.
 
+Each request is first matched to one operation of the description. A request
+that was imported from the description is matched by its import record, even
+when its URL was edited since. Any other request is matched by its method and
+the path that follows a leading `{{variable}}` in its URL, as in
+`{{base}}/pets/:id`, with or without the base path of one of the description's
+servers. A request written with a full literal URL, such as
+`https://api.example.com/pets`, matches no operation. A request that matches
+none, or more than one, gets a single skipped `operation` check and nothing
+else is checked for it; so does a request in a folder that was imported from
+a different description.
+
 A check that cannot be decided is reported as skipped, with the reason, and
-never as passed. A request that matches no operation in the description gets
-one skipped `operation` check; a body that is not JSON, a response the
+never as passed. Besides a request with no single operation, that covers a
+body the description declares as something other than JSON, a response the
 description declares no body or no schema for, and a body that was cut short
-or not kept are skipped too. A skipped check does not fail the request. A
-request whose every check was skipped, with no assertion or test that reached
-a verdict, counts as `unverified` in the summary (see [Reports](#reports)).
+or not kept. A body the description declares as JSON that does not parse as
+JSON fails the `body` check. A skipped check never fails the request or the
+run. A request whose every check was skipped, with no assertion or test that
+reached a verdict, counts as `unverified` in the summary (see
+[Reports](#reports)).
 
 The switch and the description's source live in the root `opencollection.yml`:
 
@@ -1028,17 +1041,25 @@ checks, whatever the collection says, and refuses `--contract`.
 The description is loaded before anything is sent. When it cannot be found,
 read, fetched or parsed, or when the collection names none, the run sends
 nothing, prints one `error:` line on stderr and exits with code 3, in every
-`--format`. A Swagger 2 description loads, but its responses are not checked:
+`--format`. With `--watch`, the error is printed and the run waits for the
+next change instead of exiting. A Swagger 2 description loads, but its responses are not checked:
 every check is skipped, and a note on stderr says so unless `--quiet` is given.
 
-The text report lists each check under its request and adds a count line when
-a request was checked:
+The text report lists each check under its request and ends its summary with
+a count line when a request was checked:
 
 ```text
-✓ contract status
-✓ contract content type
-✕ contract body: /items/2/id: expected integer, found string (/paths/~1pets/get/responses/200/content/application~1json/schema/properties/items/items/properties/id/type)
-Contract: 2 passed, 1 failed, 0 skipped
+pets (200 OK) - 1 ms
+   ✓ contract status
+   ✓ contract content type
+   ✕ contract body: /items/2/id: expected integer, found string (/paths/~1pets/get/responses/200/content/application~1json/schema/properties/items/items/properties/id/type)
+literal (200 OK) - 0 ms
+   - contract operation (skipped: no operation in the description matches this request)
+
+Requests: 2 (1 passed (1 unverified), 1 failed, 0 errored, 0 not sent)
+Assertions: 0 passed, 0 failed, 0 skipped
+Tests: 0 passed, 0 failed, 0 skipped
+Contract: 2 passed, 1 failed, 1 skipped
 ```
 
 A failure names where in the body it is, what is wrong, and in parentheses the
@@ -1046,8 +1067,9 @@ place in the description that says so. In the JSON report each result carries
 `contract`, which is `null` when the request was not checked and otherwise
 holds `operation` (such as `GET /pets`, `null` when none matched) and `checks`.
 Each check has a `kind` (`operation`, `status`, `content_type`, `headers` or
-`body`), a `verdict` (`pass`, `fail` or `skipped`), a `reason` and
-`schema_path` that are set only on a skipped check, and `failures`, each with
+`body`), a `verdict` (`pass`, `fail` or `skipped`), a `reason` that is set
+only on a skipped check, a `schema_path` that a skipped check may set and
+every other check leaves `null`, and `failures`, each with
 `instance_path`, `schema_path` and `reason`. The `summary` counts the checks of
 the whole run as `contract_passed`, `contract_failed` and `contract_skipped`.
 The JUnit report has one test case per check, and the HTML report a Contract
@@ -1056,9 +1078,10 @@ table per checked request.
 ### Reports
 
 The JSON report's `summary` counts passed requests two more ways, both subsets
-of `passed`: `unverified` is the passed requests whose every assertion and test
-was skipped, so nothing was actually checked, and `no_tests` is the passed
-requests that have no assertion and no test at all. The two never overlap. The
+of `passed`: `unverified` is the passed requests whose every assertion, test
+and contract check was skipped, so nothing was actually checked, and
+`no_tests` is the passed requests that have no assertion, no test and no
+contract check at all. The two never overlap. The
 text report shows them as `(U unverified, T no tests)` after the passed count,
 and neither changes the exit code.
 
@@ -1119,7 +1142,7 @@ Store each secret in the CI's secret store and pass it by name with a bare
 (see [Variables and environments](#variables-and-environments)); an unset
 `KEY` fails the run with exit code 3. `--no-keychain` skips the keychain, which
 a CI machine does not have. The run's exit code fails the job (see
-[Exit codes](#exit-codes)): `1` for a failed assertion or test, `2` for a
+[Exit codes](#exit-codes)): `1` for a failed assertion, test or contract check, `2` for a
 request that errored, `3` for a setup error such as a missing environment.
 When a job fails, read the failing request in the log or the JUnit report, and
 rerun it locally with `apinata run <request file> --env <name> --verbose`.

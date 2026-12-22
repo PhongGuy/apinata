@@ -327,3 +327,19 @@ async fn quiet_hides_the_swagger_2_note() {
         "{stdout}"
     );
 }
+
+// A load test never checks: a body that breaks the schema still passes, and its report
+// names no contract.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_load_test_sends_and_checks_nothing_whatever_the_setting_says() {
+    let s = pets(200, BROKEN).await;
+    let dir = tree(&s.uri(), ON);
+    let (code, stdout, stderr) = run_as_json(dir.path(), &["--users", "1", "--iterations", "2"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(sent(&s).await, 2);
+    let report: Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(report["counts"]["passed"], 2, "{stdout}");
+    assert_eq!(report["counts"]["failed"], 0, "{stdout}");
+    assert!(!stdout.contains("contract"), "{stdout}");
+    assert!(!stderr.contains("contract"), "{stderr}");
+}

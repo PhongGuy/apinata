@@ -120,7 +120,7 @@ enum Command {
         0  all passed\n    \
         1  an assertion, test or contract check failed\n    \
         2  a request errored\n    \
-        3  usage error, collection or file that failed to load, a report file could not be written, or no request matched\n  \
+        3  usage error, collection or file that failed to load, an OpenAPI description that could not be loaded, a report file could not be written, or no request matched\n  \
         130  watch stopped with Ctrl+C before any run finished\n  \
         In a load test (--users): 0 clean and every limit met, 1 a limit not met, a failed or errored request (unless --max-error-rate is set), a file that failed to load or a refused host, 3 usage error, an unconfirmed host, a blocked or unsupported request, no request matched, or a report file that could not be written, 130 stopped with Ctrl+C (the partial report still prints)")]
     Run(Box<RunArgs>),
