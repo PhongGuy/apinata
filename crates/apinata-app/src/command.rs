@@ -90,6 +90,8 @@ pub enum Field {
     GrpcMessages,
     /// The collection's proto files and import paths.
     Protobuf,
+    /// The collection's contract checks: the switch and the description's source.
+    Contract,
     /// An MCP request's transport.
     McpTransport,
     /// An MCP request's saved calls, as one list.
@@ -179,6 +181,8 @@ pub enum Edit {
     Presets(apinata_core::CollectionPresets),
     /// The collection's proto files and import paths.
     Protobuf(apinata_core::ProtobufConfig),
+    /// The collection's contract checks: the switch and the description's source.
+    Contract(apinata_core::contract::ContractSetting),
     /// Move one literal network secret of the collection file to `.env`.
     MoveNetworkSecret(NetworkSlot),
     /// Move the target's literal OAuth 2.0 client secret and password to `.env`.
@@ -298,6 +302,7 @@ impl Edit {
             Edit::Extends(_) => Field::Extends,
             Edit::Presets(_) => Field::Presets,
             Edit::Protobuf(_) => Field::Protobuf,
+            Edit::Contract(_) => Field::Contract,
             Edit::Proxy(_)
             | Edit::ClientCertificates(_)
             | Edit::HostOverrides(_)
@@ -875,6 +880,20 @@ pub enum Command {
         /// Where the answer goes.
         reply: async_channel::Sender<Option<apinata_core::import::RecordedSpec>>,
     },
+    /// The contract plan for the collection as edited.
+    Contract {
+        /// Where the answer goes.
+        reply: async_channel::Sender<crate::contract_cache::ContractPlan>,
+    },
+    /// The result of a `ContractPlan::Load`.
+    ContractLoaded {
+        /// The load's ticket.
+        ticket: u64,
+        /// The parsed description, or why it could not be loaded.
+        outcome: Result<apinata_core::contract::Contract, String>,
+    },
+    /// Drop the kept contract or failure; a load in progress is marked stale.
+    ContractRetry,
     /// The folders (never the root) that carry a spec baseline of their own, in tree order.
     UpdateFolders {
         /// Where the answer goes.

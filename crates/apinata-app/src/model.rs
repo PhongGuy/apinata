@@ -182,6 +182,9 @@ impl CollectionModel {
                 | Command::FindSecretRenames { .. }
                 | Command::MoveSecretRenames { .. }
                 | Command::FinishReentered { .. }
+                | Command::Contract { .. }
+                | Command::ContractLoaded { .. }
+                | Command::ContractRetry
         );
         let fields = match &command {
             Command::Edit { target, edit } => vec![(target.clone(), edit.field())],

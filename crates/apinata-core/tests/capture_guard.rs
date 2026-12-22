@@ -7,6 +7,7 @@ use apinata_core::capture::CaptureOptions;
 use apinata_core::import::{FetchError, SourceFetch, fetch_source};
 use apinata_core::{
     ContextOptions, ExecError, ExecOptions, Executor, GlobalProxy, NetworkSettings, PacSource,
+    ResolvedProxy,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -173,6 +174,24 @@ async fn an_import_fetch_redirected_to_the_listener_is_refused_at_its_hop() {
             "{start}"
         );
     }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_admitted_proxy_on_the_listener_is_still_refused() {
+    let server = upstream().await;
+    let r = run(CaptureOptions::new().upstream(server.uri())).await;
+    let port = r.addr().port();
+    let proxy = GlobalProxy::Manual {
+        proxy: ResolvedProxy::new("http", "127.0.0.1", &port.to_string()).expect("proxy"),
+        bypass: String::new(),
+    };
+    let opts = SourceFetch::default()
+        .network(NetworkSettings::new().proxy(proxy))
+        .host_policy(|_| true)
+        .admit_configured_proxy();
+    let got = fetch_source("http://api.test/spec", &opts).await;
+    assert_eq!(got, Err(FetchError::CaptureListener { hop: 0, port }));
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 

@@ -8,13 +8,14 @@ use std::time::{Duration, Instant, SystemTime};
 use apinata_core::sse::SseEvent;
 use apinata_core::{
     CancelHandle, DraftSnapshot, ExecError, ExecutionMode, ItemPath, Outcome, RecheckRefused,
-    RequestFile, RequestResult, Response, RunError, RunEvent, RunOptions, StreamLimits, VarContext,
-    Verdict, known_secrets, recheck_assertions,
+    RequestFile, RequestKind, RequestResult, Response, RunError, RunEvent, RunOptions,
+    StreamLimits, VarContext, Verdict, known_secrets, recheck_assertions,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, Global, Task, WeakEntity, WeakFocusHandle};
 
 use crate::body_section;
 use crate::command::{Command, PlanError, Planned};
+use crate::contract_load::resolve_contract;
 use crate::executor;
 use crate::last_response::{self, KeptDigests, SendExtra, Stored};
 use crate::live_stream::{EventTimes, LiveStream};
@@ -84,6 +85,9 @@ pub struct SendModel {
     // The invalid-JSON note of the send in flight, then of the result it produced.
     pending_json_note: Option<String>,
     json_note: Option<SentNote>,
+    // The same for the note saying why the send was not checked against the description.
+    pending_contract_note: Option<String>,
+    contract_note: Option<SentNote>,
     restored: Option<Restored>,
     // The latest (state, restored) while an older kept send is shown, and that send's seq.
     stash: Option<(SendState, Option<Restored>)>,
@@ -133,6 +137,8 @@ impl SendModel {
             snapshot: None,
             pending_json_note: None,
             json_note: None,
+            pending_contract_note: None,
+            contract_note: None,
             restored: None,
             stash: None,
             viewing: None,
@@ -288,6 +294,7 @@ impl SendModel {
         self.secrets_of = None;
         self.snapshot = None;
         self.pending_json_note = None;
+        self.pending_contract_note = None;
         self.restored = None;
         self.leave_history();
         let Some(exec) = executor::shared(cx) else {
@@ -359,11 +366,22 @@ impl SendModel {
             let json_note = source
                 .as_ref()
                 .and_then(|(file, _)| body_section::sent_json_note(&file.body()));
+            // Only an HTTP request is checked against the description. A description that
+            // cannot be loaded leaves a note and never holds the send back.
+            let http = source
+                .as_ref()
+                .is_some_and(|(file, _)| file.kind() == RequestKind::Http);
+            let workspace = this.read_with(cx, |m, _| m.workspace.clone()).ok();
+            let (contract, contract_note) = match workspace {
+                Some(workspace) if http => resolve_contract(&workspace, &root, false, cx).await,
+                _ => (None, None),
+            };
             let _ = this.update(cx, |m, _| {
                 m.secrets = secrets;
                 m.secrets_of = source;
                 m.snapshot = snapshot;
                 m.pending_json_note = json_note;
+                m.pending_contract_note = contract_note;
             });
             let Gated { scripts, admitted } = match prepare(root, &planned, cx) {
                 Prepared::Ready(gated) => gated,
@@ -386,6 +404,7 @@ impl SendModel {
                     .authorize(crate::oauth2_signin::authorize_options_from(opener, cx))
                     .execution_mode(ExecutionMode::Standalone)
                     .scripts(scripts)
+                    .contract(contract)
                     .stream(StreamLimits::new());
                 let run =
                     apinata_core::run(planned.plan, planned.context, exec, opts, cancel, on_event);
@@ -625,10 +644,21 @@ impl SendModel {
 
     /// The note on the shown result when the JSON body it was sent with did not parse.
     pub fn sent_json_note(&self) -> Option<&str> {
+        self.shown_note(self.json_note.as_ref())
+    }
+
+    /// "Not checked: <reason>" when the shown result was sent with contract checks switched on
+    /// and no description could be loaded; `None` otherwise.
+    pub fn sent_contract_note(&self) -> Option<&str> {
+        self.shown_note(self.contract_note.as_ref())
+    }
+
+    // A note's text while the result it describes is the one shown.
+    fn shown_note<'a>(&self, note: Option<&'a SentNote>) -> Option<&'a str> {
         let SendState::Done(shown) = &self.state else {
             return None;
         };
-        let note = self.json_note.as_ref()?;
+        let note = note?;
         std::ptr::eq(note.result.as_ptr(), Arc::as_ptr(shown)).then_some(note.text.as_str())
     }
 
@@ -712,7 +742,9 @@ impl SendModel {
                     .tests
                     .iter()
                     .any(|t| matches!(t.verdict, Verdict::Fail { .. }))
-                || result.status_failure.is_some();
+                || result.status_failure.is_some()
+                // The send's contract checks are kept as they were, so a failed one still fails.
+                || result.contract_failed();
             result.outcome = if failed {
                 Outcome::Failed
             } else {
@@ -727,10 +759,12 @@ impl SendModel {
         {
             *sent = Arc::downgrade(&result);
         }
-        if let Some(note) = &mut self.json_note
-            && std::ptr::eq(note.result.as_ptr(), old)
-        {
-            note.result = Arc::downgrade(&result);
+        for note in [&mut self.json_note, &mut self.contract_note] {
+            if let Some(note) = note
+                && std::ptr::eq(note.result.as_ptr(), old)
+            {
+                note.result = Arc::downgrade(&result);
+            }
         }
         self.rechecked = Some(Arc::downgrade(&result));
         self.state = SendState::Done(result);
@@ -802,11 +836,13 @@ impl SendModel {
             }
         }
         let result = with_cut_head(result);
-        // The note belongs to this result alone, so a later result never inherits it.
-        self.json_note = self.pending_json_note.take().map(|text| SentNote {
+        // Each note belongs to this result alone, so a later result never inherits it.
+        let note = |text| SentNote {
             result: Arc::downgrade(&result),
             text,
-        });
+        };
+        self.json_note = self.pending_json_note.take().map(note);
+        self.contract_note = self.pending_contract_note.take().map(note);
         self.finish(SendState::Done(result), cx);
     }
 
@@ -866,6 +902,7 @@ impl SendModel {
         }
         self.state = state;
         self.pending_json_note = None;
+        self.pending_contract_note = None;
         let live = self.live.take();
         self.ended_events = live
             .as_ref()

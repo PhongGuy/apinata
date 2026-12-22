@@ -158,7 +158,7 @@ fn collection_settings_offer_trusted_hosts_and_folder_settings_do_not(cx: &mut T
         ed.read_with(cx, |e, _| e.sections()),
         [
             Overview, Headers, Auth, Vars, Script, Tests, Docs, Hosts, Network, Presets, Protobuf,
-            Scripts
+            Contract, Scripts
         ]
     );
     let ix = ed.read_with(cx, |e, _| e.sections().iter().position(|x| *x == Hosts));

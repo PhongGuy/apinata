@@ -508,6 +508,143 @@ async fn a_pac_download_redirected_to_an_untrusted_host_is_refused() {
     pac.verify().await;
 }
 
+// A description fetch: only `api.test` passes the policy, and the configured proxy is admitted.
+
+/// A loopback server standing in for a forward proxy: it answers the absolute-form request
+/// for `/openapi.json` itself, so the name in the link is never looked up on this machine.
+async fn forward_proxy(response: ResponseTemplate) -> MockServer {
+    serving("/openapi.json", response).await
+}
+
+fn manual_at(host: &str, proxy: &MockServer) -> GlobalProxy {
+    let port = proxy.address().port().to_string();
+    GlobalProxy::Manual {
+        proxy: ResolvedProxy::new("http", host, &port).expect("proxy"),
+        bypass: String::new(),
+    }
+}
+
+fn admitting(proxy: GlobalProxy) -> SourceFetch {
+    through(proxy)
+        .host_policy(|host| host == "api.test")
+        .admit_configured_proxy()
+}
+
+const LINK: &str = "http://api.test/openapi.json";
+
+/// The request lines `proxy` received, as `host path`.
+async fn carried(proxy: &MockServer) -> Vec<String> {
+    let requests = proxy.received_requests().await.expect("recording");
+    let line = |r: &wiremock::Request| {
+        let host = r.headers.get("host").and_then(|h| h.to_str().ok());
+        format!("{} {}", host.unwrap_or_default(), r.url.path())
+    };
+    requests.iter().map(line).collect()
+}
+
+fn found(to: &str) -> ResponseTemplate {
+    ResponseTemplate::new(302).insert_header("location", to)
+}
+
+#[tokio::test]
+async fn an_admitted_proxy_carries_the_fetch_and_a_redirect_elsewhere_is_still_refused() {
+    // The body can only have come from the proxy: `api.test` resolves nowhere.
+    let proxy = forward_proxy(ResponseTemplate::new(200).set_body_string("spec")).await;
+    let got = fetch_source(LINK, &admitting(manual_at("127.0.0.1", &proxy))).await;
+    assert_eq!(got, Ok(b"spec".to_vec()));
+    assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
+
+    let proxy = forward_proxy(found("http://other.test/openapi.json")).await;
+    let got = fetch_source(LINK, &admitting(manual_at("127.0.0.1", &proxy))).await;
+    let refused = FetchError::HostNotAllowed {
+        host: "other.test".into(),
+        hop: 1,
+    };
+    assert_eq!(got, Err(refused));
+    assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
+}
+
+/// A PAC file served by `pac` that sends everything through `proxy` at `host`.
+async fn pac_naming(host: &str, proxy: &MockServer) -> MockServer {
+    let port = proxy.address().port();
+    let script =
+        format!("function FindProxyForURL(url, host) {{ return \"PROXY {host}:{port}\"; }}");
+    serving(
+        "/proxy.pac",
+        ResponseTemplate::new(200).set_body_string(script),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_admitted_pac_proxy_carries_the_fetch_and_a_redirect_elsewhere_is_still_refused() {
+    let proxy = forward_proxy(ResponseTemplate::new(200).set_body_string("spec")).await;
+    let pac = pac_naming("127.0.0.1", &proxy).await;
+    let got = fetch_source(
+        LINK,
+        &admitting(pac_at(&format!("{}/proxy.pac", pac.uri()))),
+    )
+    .await;
+    assert_eq!(got, Ok(b"spec".to_vec()));
+    assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
+
+    let proxy = forward_proxy(found("http://other.test/openapi.json")).await;
+    let pac = pac_naming("127.0.0.1", &proxy).await;
+    let got = fetch_source(
+        LINK,
+        &admitting(pac_at(&format!("{}/proxy.pac", pac.uri()))),
+    )
+    .await;
+    let refused = FetchError::HostNotAllowed {
+        host: "other.test".into(),
+        hop: 1,
+    };
+    assert_eq!(got, Err(refused));
+    assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
+}
+
+// Only Linux dials 0.0.0.0 on the local machine, so only there can a proxy the policy does
+// not know be reached without leaving it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_proxy_the_policy_refuses_is_reached_only_when_admitted() {
+    let proxy = forward_proxy(ResponseTemplate::new(200).set_body_string("spec")).await;
+    let unasked = through(manual_at(AWAY, &proxy)).host_policy(|host| host == "api.test");
+    let refused = |hop| FetchError::HostNotAllowed {
+        host: AWAY.into(),
+        hop,
+    };
+    assert_eq!(fetch_source(LINK, &unasked).await, Err(refused(0)));
+    assert!(carried(&proxy).await.is_empty());
+    let got = fetch_source(LINK, &admitting(manual_at(AWAY, &proxy))).await;
+    assert_eq!(got, Ok(b"spec".to_vec()));
+
+    // Being the proxy does not make a host a redirect target.
+    let port = proxy.address().port();
+    let proxy = forward_proxy(found(&format!("http://{AWAY}:{port}/openapi.json"))).await;
+    let got = fetch_source(LINK, &admitting(manual_at(AWAY, &proxy))).await;
+    assert_eq!(got, Err(refused(1)));
+    assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_pac_host_the_policy_refuses_is_fetched_only_when_admitted() {
+    let proxy = forward_proxy(ResponseTemplate::new(200).set_body_string("spec")).await;
+    let pac = pac_naming(AWAY, &proxy).await;
+    let source = format!("http://{AWAY}:{}/proxy.pac", pac.address().port());
+    let unasked = through(pac_at(&source)).host_policy(|host| host == "api.test");
+    let refused = FetchError::PacNotAllowed {
+        host: AWAY.into(),
+        hop: 0,
+    };
+    assert_eq!(fetch_source(LINK, &unasked).await, Err(refused));
+    assert!(pac.received_requests().await.expect("recording").is_empty());
+    let got = fetch_source(LINK, &admitting(pac_at(&source))).await;
+    assert_eq!(got, Ok(b"spec".to_vec()));
+    assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
+}
+
 #[tokio::test]
 async fn an_unknown_ca_fails_and_a_given_ca_succeeds() {
     let server = tls_server(false).await;

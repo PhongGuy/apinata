@@ -206,7 +206,8 @@ fn the_collection_settings_have_a_network_tab(cx: &mut TestAppContext) {
     assert_eq!(
         ed.read_with(cx, |e, _| e.sections()),
         [
-            Overview, Headers, Auth, Vars, Script, Tests, Docs, Network, Presets, Protobuf
+            Overview, Headers, Auth, Vars, Script, Tests, Docs, Network, Presets, Protobuf,
+            Contract
         ]
     );
     let ix = ed.read_with(cx, |e, _| e.sections().iter().position(|x| *x == Network));

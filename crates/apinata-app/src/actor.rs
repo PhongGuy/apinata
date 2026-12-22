@@ -29,6 +29,7 @@ use crate::command::{
     NetworkOp, Notice, NoticeKind, PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
 };
 use crate::context_cache::ContextCache;
+use crate::contract_cache::ContractCache;
 use crate::env_table;
 use crate::model::OPEN_PANIC_MESSAGE;
 use crate::network_secrets;
@@ -231,6 +232,8 @@ struct Actor {
     network_own: Option<apinata_core::ShownNetwork>,
     /// Team conflict copies opened as edits, by their request, until that request settles.
     copies: HashMap<Target, (ConflictCopies, String)>,
+    /// The contract to check responses against, its failure, or the load under way.
+    contracts: ContractCache,
 }
 
 /// Apply a configuration edit to a `FolderFile` or `CollectionFile`, which share their
@@ -258,6 +261,8 @@ impl Actor {
         overlay: EnvOverlay,
         tokens: TokenCache,
     ) -> Self {
+        let mut contracts = ContractCache::default();
+        contracts.arrived(collection.file().contract().source);
         Actor {
             collection,
             store,
@@ -289,6 +294,7 @@ impl Actor {
             network_shown: None,
             network_own: None,
             copies: HashMap::new(),
+            contracts,
         }
     }
 
@@ -300,6 +306,15 @@ impl Actor {
         if shapes_context(&command) {
             self.context.invalidate();
         }
+        // Only an edit of the Contract setting is the person typing a description source.
+        let typing = matches!(
+            &command,
+            Command::Edit {
+                target: Target::Collection,
+                edit: Edit::Contract(_),
+            }
+        );
+        let source = self.collection.file().contract().source;
         let outcome = match command {
             // Checked before the lookup, so an edit to an item a reload removed is held too.
             Command::Edit { target, edit } if self.ledger.is_stale(&target, basis) => {
@@ -406,6 +421,18 @@ impl Actor {
                 let _ = reply.try_send(recorded_spec(&self.collection));
                 Ok(())
             }
+            Command::Contract { reply } => {
+                self.contracts.plan(&self.collection, reply);
+                Ok(())
+            }
+            Command::ContractLoaded { ticket, outcome } => {
+                self.contracts.loaded(&self.collection, ticket, outcome);
+                Ok(())
+            }
+            Command::ContractRetry => {
+                self.contracts.forget();
+                Ok(())
+            }
             Command::UpdateFolders { reply } => {
                 let _ = reply.try_send(self.collection.baseline_folders());
                 Ok(())
@@ -467,12 +494,14 @@ impl Actor {
             Command::Reload(paths) => {
                 let names = self.environment_names();
                 for path in paths {
+                    self.contracts.touched(&path);
                     let changes = self.collection.reload_path(&path);
                     self.absorb(&changes, &names);
                 }
                 Ok(())
             }
             Command::ReloadAll => {
+                self.contracts.forget();
                 let names = self.environment_names();
                 let changes = self.collection.reload();
                 self.absorb(&changes, &names);
@@ -722,6 +751,14 @@ impl Actor {
         };
         if let Err(kind) = outcome {
             self.notices.push(Notice { command: id, kind });
+        }
+        // A source any other command left in the setting (a reload, a discarded edit) came
+        // from a file, whoever wrote it.
+        if !typing {
+            let now = self.collection.file().contract().source;
+            if now != source {
+                self.contracts.arrived(now);
+            }
         }
         self.settle_copies();
         // Commands arrive with non-decreasing `seen`, so no later one can need older moves.
@@ -2337,6 +2374,7 @@ impl Actor {
                     | Edit::Extends(_)
                     | Edit::Presets(_)
                     | Edit::Protobuf(_)
+                    | Edit::Contract(_)
                     | Edit::Proxy(_)
                     | Edit::ClientCertificates(_)
                     | Edit::HostOverrides(_)
@@ -2359,10 +2397,16 @@ impl Actor {
                 }
             }
             Target::Collection => {
+                // The cache sees the setting as it stood, to tell a link the person typed
+                // from a switch ticked over a link that came with the file.
+                if let Edit::Contract(v) = &edit {
+                    self.contracts.edited(&self.collection, v);
+                }
                 let f = self.collection.file_mut();
                 match edit {
                     Edit::Presets(v) => f.set_presets(&v),
                     Edit::Protobuf(v) => f.set_protobuf(&v),
+                    Edit::Contract(v) => f.set_contract(&v),
                     edit => config_edit!(f, edit, unsupported, failed),
                 }
             }
@@ -2844,6 +2888,9 @@ fn shapes_context(command: &Command) -> bool {
         | Command::RemoveFilelessSecrets { .. }
         | Command::FindSecretRenames { .. }
         | Command::FinishReentered { .. }
+        | Command::Contract { .. }
+        | Command::ContractLoaded { .. }
+        | Command::ContractRetry
         | Command::Network(_)
         | Command::ApplyImport { .. } => false,
         _ => true,
