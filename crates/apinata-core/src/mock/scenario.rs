@@ -1,5 +1,5 @@
 //! Fault scenarios: named profiles under `extensions.apinata.mockScenarios` that make the mock
-//! slow, flaky or rate limited, and the pure decision each request runs through.
+//! slow, flaky or rate limited or drop the connection, and the pure decision each request runs through.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ pub(crate) struct Scenario {
     pub latency: Option<Latency>,
     pub errors: Option<Errors>,
     pub rate_limit: Option<RateLimit>,
+    pub disconnect: Option<Disconnect>,
     /// `(METHOD, /template)` pairs; `None` applies the scenario to every route.
     pub routes: Option<Vec<(String, String)>>,
 }
@@ -48,6 +49,15 @@ pub(crate) struct Errors {
 pub(crate) struct RateLimit {
     pub limit: u64,
     pub window: Duration,
+}
+
+/// End the connection instead of answering for `percent` of requests: closed, or reset when
+/// `reset`. With `after_bytes` the head and that much of the body go out first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Disconnect {
+    pub percent: f64,
+    pub reset: bool,
+    pub after_bytes: Option<u64>,
 }
 
 /// A declared scenario: valid, or invalid with the reason.
@@ -84,7 +94,13 @@ pub(crate) struct Plan {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Fault {
     Error(u16),
-    RateLimited { retry_after_secs: u64 },
+    RateLimited {
+        retry_after_secs: u64,
+    },
+    Disconnect {
+        reset: bool,
+        after_bytes: Option<u64>,
+    },
 }
 
 impl Scenario {
@@ -98,8 +114,9 @@ impl Scenario {
     }
 }
 
-/// Runs a request through the scenario: the rate limit first, then the error draw, then the
-/// latency draw. A request refused by the rate limit draws no error but still gets latency.
+/// Runs a request through the scenario: the rate limit first, then one draw shared by the error
+/// and the disconnect, then the latency draw. A request refused by the rate limit draws neither
+/// but still gets latency.
 pub(crate) fn decide(
     scenario: &Scenario,
     window: &mut Window,
@@ -129,11 +146,19 @@ pub(crate) fn decide(
             });
         }
     }
-    if fault.is_none()
-        && let Some(errors) = scenario.errors
-        && rng.random::<f64>() * 100.0 < errors.percent
-    {
-        fault = Some(Fault::Error(errors.status));
+    // One number places the request: the error's share comes first and the disconnect's
+    // after it, so a scenario with only errors draws exactly what it always drew.
+    if fault.is_none() && (scenario.errors.is_some() || scenario.disconnect.is_some()) {
+        let drawn = rng.random::<f64>() * 100.0;
+        let error_share = scenario.errors.map_or(0.0, |e| e.percent);
+        fault = match (scenario.errors, scenario.disconnect) {
+            (Some(errors), _) if drawn < errors.percent => Some(Fault::Error(errors.status)),
+            (_, Some(d)) if drawn < error_share + d.percent => Some(Fault::Disconnect {
+                reset: d.reset,
+                after_bytes: d.after_bytes,
+            }),
+            _ => None,
+        };
     }
     let delay_ms = scenario
         .latency
@@ -278,7 +303,14 @@ pub(crate) fn read(doc: &Document) -> (Vec<Declared>, Vec<String>) {
     (list, warnings)
 }
 
-const KEYS: [&str; 5] = ["name", "latency", "errors", "rateLimit", "routes"];
+const KEYS: [&str; 6] = [
+    "name",
+    "latency",
+    "errors",
+    "rateLimit",
+    "disconnect",
+    "routes",
+];
 
 fn parse_scenario(name: &str, entry: &Value) -> Result<Scenario, String> {
     let map = entry.as_mapping().ok_or("the entry is not a mapping")?;
@@ -288,13 +320,21 @@ fn parse_scenario(name: &str, entry: &Value) -> Result<Scenario, String> {
             return Err(format!("unknown key `{key}`"));
         }
     }
-    Ok(Scenario {
+    let scenario = Scenario {
         name: name.to_string(),
         latency: entry.get("latency").map(parse_latency).transpose()?,
         errors: entry.get("errors").map(parse_errors).transpose()?,
         rate_limit: entry.get("rateLimit").map(parse_rate_limit).transpose()?,
+        disconnect: entry.get("disconnect").map(parse_disconnect).transpose()?,
         routes: entry.get("routes").map(parse_routes).transpose()?,
-    })
+    };
+    // Both faults are placed by one draw, so their shares cannot overlap.
+    let shares =
+        scenario.errors.map_or(0.0, |e| e.percent) + scenario.disconnect.map_or(0.0, |d| d.percent);
+    if shares > 100.0 {
+        return Err("errors.percent and disconnect.percent must add up to at most 100".into());
+    }
+    Ok(scenario)
 }
 
 /// A whole number at `key` in `map`.
@@ -324,12 +364,41 @@ fn parse_errors(v: &Value) -> Result<Errors, String> {
         .ok()
         .filter(|s| (400..=599).contains(s))
         .ok_or("errors.status must be from 400 to 599")?;
-    let percent = v
-        .get("percent")
+    let percent = percent(v, "errors")?;
+    Ok(Errors { status, percent })
+}
+
+/// The share of requests a fault takes, at `percent` in `map`.
+fn percent(map: &Value, section: &str) -> Result<f64, String> {
+    map.get("percent")
         .and_then(Value::as_f64)
         .filter(|p| (0.0..=100.0).contains(p))
-        .ok_or("errors.percent must be a number from 0 to 100")?;
-    Ok(Errors { status, percent })
+        .ok_or_else(|| format!("{section}.percent must be a number from 0 to 100"))
+}
+
+fn parse_disconnect(v: &Value) -> Result<Disconnect, String> {
+    let map = v.as_mapping().ok_or("disconnect must be a mapping")?;
+    for key in map.keys() {
+        let key = key.as_str().unwrap_or("?");
+        if !["percent", "mode", "afterBytes"].contains(&key) {
+            return Err(format!("unknown key `disconnect.{key}`"));
+        }
+    }
+    let percent = percent(v, "disconnect")?;
+    let reset = match v.get("mode").and_then(Value::as_str) {
+        Some("close") => false,
+        Some("reset") => true,
+        _ => return Err("disconnect.mode must be `close` or `reset`".into()),
+    };
+    let after_bytes = match v.get("afterBytes") {
+        Some(_) => Some(whole(v, "disconnect", "afterBytes")?),
+        None => None,
+    };
+    Ok(Disconnect {
+        percent,
+        reset,
+        after_bytes,
+    })
 }
 
 fn parse_rate_limit(v: &Value) -> Result<RateLimit, String> {
@@ -375,6 +444,7 @@ mod tests {
             latency: None,
             errors: None,
             rate_limit: None,
+            disconnect: None,
             routes: None,
         }
     }
@@ -582,6 +652,7 @@ mod tests {
                     limit: 10,
                     window: Duration::from_secs(60)
                 }),
+                disconnect: None,
                 routes: Some(vec![
                     ("GET".into(), "/users/:id".into()),
                     ("POST".into(), "/users".into())
@@ -640,6 +711,175 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert!(matches!(list[0], Declared::Valid(_)));
         assert!(reason(&list[1]).contains("more than once"));
+    }
+
+    fn dropping(percent: f64, reset: bool, after_bytes: Option<u64>) -> Option<Disconnect> {
+        Some(Disconnect {
+            percent,
+            reset,
+            after_bytes,
+        })
+    }
+
+    #[test]
+    fn a_disconnect_parses_with_its_mode_and_optional_byte_count() {
+        let (list, warnings) = parse(
+            "      - name: cut\n        disconnect: {percent: 12.5, mode: reset, afterBytes: 10}\n      - name: drop\n        disconnect: {percent: 100, mode: close}\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            list,
+            [
+                Declared::Valid(Scenario {
+                    name: "cut".into(),
+                    disconnect: dropping(12.5, true, Some(10)),
+                    ..scenario()
+                }),
+                Declared::Valid(Scenario {
+                    name: "drop".into(),
+                    disconnect: dropping(100.0, false, None),
+                    ..scenario()
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_disconnect_that_breaks_a_rule_makes_the_scenario_invalid() {
+        let cases = [
+            (
+                "disconnect: {percent: 101, mode: close}",
+                "disconnect.percent",
+            ),
+            (
+                "disconnect: {percent: -1, mode: close}",
+                "disconnect.percent",
+            ),
+            ("disconnect: {mode: close}", "disconnect.percent"),
+            ("disconnect: {percent: 5, mode: drop}", "disconnect.mode"),
+            ("disconnect: {percent: 5, mode: RESET}", "disconnect.mode"),
+            ("disconnect: {percent: 5}", "disconnect.mode"),
+            (
+                "disconnect: {percent: 5, mode: close, afterBytes: -1}",
+                "disconnect.afterBytes",
+            ),
+            (
+                "disconnect: {percent: 5, mode: close, afterBytes: 1.5}",
+                "disconnect.afterBytes",
+            ),
+            (
+                "disconnect: {percent: 5, mode: close, afterBytes: ten}",
+                "disconnect.afterBytes",
+            ),
+            (
+                "disconnect: {percent: 5, mode: close, after: 3}",
+                "unknown key `disconnect.after`",
+            ),
+            ("disconnect: reset", "disconnect must be a mapping"),
+        ];
+        for (body, word) in cases {
+            let (list, _) = parse(&format!("      - name: bad\n        {body}\n"));
+            assert_eq!(list.len(), 1, "{body}");
+            assert!(
+                reason(&list[0]).contains(word),
+                "{body}: {}",
+                reason(&list[0])
+            );
+        }
+    }
+
+    #[test]
+    fn errors_and_disconnects_may_share_at_most_all_requests() {
+        let both = |errors: &str, drops: &str| {
+            parse(&format!(
+                "      - name: both\n        errors: {{status: 500, percent: {errors}}}\n        disconnect: {{percent: {drops}, mode: close}}\n"
+            ))
+            .0
+        };
+        let over = both("60", "40.5");
+        assert!(
+            reason(&over[0]).contains("at most 100"),
+            "{}",
+            reason(&over[0])
+        );
+        assert!(matches!(both("60", "40")[0], Declared::Valid(_)));
+        assert!(matches!(both("0", "100")[0], Declared::Valid(_)));
+    }
+
+    #[test]
+    fn a_disconnect_shares_the_error_draw_and_takes_the_share_after_it() {
+        // The pinned errors-only run with a disconnect filling the rest: the same requests
+        // get the error, and every other one is dropped.
+        let s = Scenario {
+            latency: Some(Latency { min: 0, max: 1000 }),
+            errors: Some(Errors {
+                status: 502,
+                percent: 30.0,
+            }),
+            disconnect: dropping(70.0, true, Some(4)),
+            ..scenario()
+        };
+        let mut rng = StdRng::seed_from_u64(11);
+        let mut w = Window::default();
+        let now = Instant::now();
+        let marks: String = (0..24)
+            .map(|_| match decide(&s, &mut w, now, &mut rng).fault {
+                Some(Fault::Error(502)) => 'E',
+                Some(Fault::Disconnect {
+                    reset: true,
+                    after_bytes: Some(4),
+                }) => 'D',
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(marks, "EDDDDEDDDDEDEDDDEDDDEEDE");
+    }
+
+    #[test]
+    fn a_disconnect_alone_drops_near_its_percent_and_all_or_none_at_the_ends() {
+        let now = Instant::now();
+        let count = |percent: f64| {
+            let s = Scenario {
+                disconnect: dropping(percent, false, None),
+                ..scenario()
+            };
+            let mut rng = StdRng::seed_from_u64(5);
+            let mut w = Window::default();
+            let drop = Some(Fault::Disconnect {
+                reset: false,
+                after_bytes: None,
+            });
+            (0..2000)
+                .filter(|_| decide(&s, &mut w, now, &mut rng).fault == drop)
+                .count()
+        };
+        assert_eq!(count(0.0), 0);
+        assert_eq!(count(100.0), 2000);
+        let share = count(20.0) as f64 / 20.0;
+        assert!((15.0..=25.0).contains(&share), "{share}%");
+    }
+
+    #[test]
+    fn a_rate_limited_request_gets_the_429_and_not_the_drop() {
+        let s = Scenario {
+            rate_limit: Some(RateLimit {
+                limit: 1,
+                window: Duration::from_secs(60),
+            }),
+            disconnect: dropping(100.0, false, None),
+            ..scenario()
+        };
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut w = Window::default();
+        let now = Instant::now();
+        assert!(matches!(
+            decide(&s, &mut w, now, &mut rng).fault,
+            Some(Fault::Disconnect { .. })
+        ));
+        assert!(matches!(
+            decide(&s, &mut w, now, &mut rng).fault,
+            Some(Fault::RateLimited { .. })
+        ));
     }
 
     #[test]
