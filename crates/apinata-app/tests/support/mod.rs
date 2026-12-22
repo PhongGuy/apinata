@@ -2315,23 +2315,9 @@ pub fn filled(
     .unwrap()
 }
 
-/// A port that refuses every connection and that no other process can take: the socket is
-/// bound for the whole process but never listens.
-pub fn dead_port() -> u16 {
-    use socket2::{Domain, Socket, Type};
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
-    socket
-        .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
-        .expect("bind");
-    let port = socket
-        .local_addr()
-        .expect("addr")
-        .as_socket()
-        .expect("ip")
-        .port();
-    std::mem::forget(socket);
-    port
-}
+#[path = "../../../apinata-core/tests/common/refusing.rs"]
+mod refusing;
+pub use refusing::{dead_port, dead_url};
 
 /// A directory holding a `git` that stalls on `verb` (writes its sleeper's pid to `pid`, prints
 /// 10% progress, and for `clone` creates the destination) and runs the real git for any other call.

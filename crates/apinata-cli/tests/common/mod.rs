@@ -204,23 +204,9 @@ pub mod grpc_server;
 #[path = "../../../apinata-core/tests/common/reflection_server.rs"]
 pub mod reflection_server;
 
-/// A port that refuses every connection and that no other process can take: the socket is
-/// bound for the whole process but never listens.
-pub fn dead_port() -> u16 {
-    use socket2::{Domain, Socket, Type};
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
-    socket
-        .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
-        .expect("bind");
-    let port = socket
-        .local_addr()
-        .expect("addr")
-        .as_socket()
-        .expect("ip")
-        .port();
-    std::mem::forget(socket);
-    port
-}
+#[path = "../../../apinata-core/tests/common/refusing.rs"]
+mod refusing;
+pub use refusing::{dead_port, dead_url};
 
 /// A TLS server on the core fixture `stem` that answers every request with a 200.
 pub fn tls_port(stem: &str) -> u16 {

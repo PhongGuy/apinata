@@ -254,18 +254,6 @@ mod tests {
         enc.finish().unwrap()
     }
 
-    // Bound for the whole process but never listening, so every connect is refused.
-    fn closed_port() -> u16 {
-        use socket2::{Domain, Socket, Type};
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-        socket
-            .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
-            .unwrap();
-        let port = socket.local_addr().unwrap().as_socket().unwrap().port();
-        std::mem::forget(socket);
-        port
-    }
-
     // HTTPS on 127.0.0.1 with the test PKI's server.pem, which no platform root signs.
     // Each connection gets one 200 `ok`.
     async fn tls_server() -> SocketAddr {
@@ -365,7 +353,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(204))
             .mount(&server)
             .await;
-        let dead = SocketAddr::from(([127, 0, 0, 1], closed_port()));
+        let dead = SocketAddr::from(([127, 0, 0, 1], crate::hang_guard::dead_port()));
         let conn = Upstream::plain()
             .connect(&[dead, *server.address()], None)
             .await
@@ -388,7 +376,7 @@ mod tests {
     async fn a_silent_address_is_given_up_after_the_per_address_timeout() {
         let server = MockServer::start().await;
         let live = *server.address();
-        let silent = SocketAddr::from(([127, 0, 0, 1], closed_port()));
+        let silent = SocketAddr::from(([127, 0, 0, 1], crate::hang_guard::dead_port()));
         // The silent address never completes; the live one is dialled for real.
         let dial = move |addr: SocketAddr| async move {
             if addr == silent {
@@ -416,7 +404,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_plain_upstream_refuses_tls_before_dialling() {
-        let dead = SocketAddr::from(([127, 0, 0, 1], closed_port()));
+        let dead = SocketAddr::from(([127, 0, 0, 1], crate::hang_guard::dead_port()));
         let err = Upstream::plain()
             .connect(&[dead], Some("localhost"))
             .await

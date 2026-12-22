@@ -224,12 +224,8 @@ fn a_failed_tool_listing_keeps_the_session_open_and_says_why(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn a_refused_connect_fails_with_the_reason_in_the_log(cx: &mut TestAppContext) {
-    // A port bound then released: nothing listens there.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // A port that refuses every connection.
+    let port = crate::support::dead_port();
     let (_col, _state, root, model) = offline(cx, &format!("http://127.0.0.1:{port}/mcp"));
     model.update(cx, |m, cx| m.connect(&root, ip("tools.yml"), cx));
     let reason = failed(cx, &model);
@@ -298,12 +294,8 @@ const SPLIT_SECRET: &str = "Zq9k+Wx7&Mv3 Pp5=Rr8\u{e9}";
 #[gpui_kit::test]
 fn the_connecting_row_shows_no_piece_of_a_split_secret(cx: &mut TestAppContext) {
     http_ready(cx);
-    // A port bound then released: nothing listens there, so the connect fails after its row.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // A port that refuses every connection, so the connect fails after its row.
+    let port = crate::support::dead_port();
     let item = format!(
         "info:\n  name: Tools\n  type: mcp\n  seq: 1\n\nmcp:\n  transport: http\n  url: \"http://127.0.0.1:{port}/mcp?key={{{{token}}}}&n=1\"\n  auth: inherit\nsettings:\n  encodeUrl: true\n"
     );
