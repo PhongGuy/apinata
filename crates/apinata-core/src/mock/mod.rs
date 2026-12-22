@@ -18,6 +18,9 @@ use crate::{Collection, ContextError, VarContext};
 
 type HitHook = Arc<dyn Fn(&MockHit) + Send + Sync>;
 
+/// How many connections the server keeps open at once unless told otherwise.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
+
 /// Where and how the server listens.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -29,6 +32,7 @@ pub struct MockOptions {
     hook: Option<HitHook>,
     scenario: Option<String>,
     seed: Option<u64>,
+    max_connections: usize,
 }
 
 impl Default for MockOptions {
@@ -48,6 +52,7 @@ impl MockOptions {
             hook: None,
             scenario: None,
             seed: None,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
         }
     }
 
@@ -84,6 +89,13 @@ impl MockOptions {
     /// Seeds the scenarios' random draws, so the same requests get the same faults.
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
+        self
+    }
+
+    /// How many connections may be open at once; one more is accepted and closed at once,
+    /// and counted in [`MockHandle::refused_connections`]. At least 1.
+    pub fn max_connections(mut self, n: usize) -> Self {
+        self.max_connections = n.max(1);
         self
     }
 
@@ -162,6 +174,13 @@ impl MockHandle {
     /// the current selection then.
     pub fn set_scenario(&self, name: Option<&str>) -> Result<(), MockError> {
         self.shared.faults().select(name)
+    }
+
+    /// How many connections were closed unanswered because the limit was reached.
+    pub fn refused_connections(&self) -> u64 {
+        self.shared
+            .refused
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Forgets every hit so far; later hits are recorded as usual.
@@ -246,6 +265,9 @@ pub async fn start(
         hook: options.hook,
         dynamic: std::sync::RwLock::new(ctx.dynamic_seed()),
         faults: std::sync::Mutex::new(faults),
+        slots: Arc::new(tokio::sync::Semaphore::new(options.max_connections)),
+        max_connections: options.max_connections,
+        refused: std::sync::atomic::AtomicU64::new(0),
     });
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
     Ok(MockHandle {
