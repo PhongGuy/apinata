@@ -882,10 +882,14 @@ fn number_cmp(a: &serde_json::Number, b: &serde_json::Number) -> Option<std::cmp
 }
 
 /// JSON equality: numbers by value, so `1` equals `1.0`, and objects regardless of key order.
-/// `nodes` counts the value pairs compared.
+/// `nodes` counts the value pairs compared, a string pair also one per 64 bytes compared.
 fn json_equal(a: &Value, b: &Value, nodes: &mut u64) -> bool {
     *nodes += 1;
     match (a, b) {
+        (Value::String(x), Value::String(y)) => {
+            *nodes += (x.len().min(y.len()) / 64) as u64;
+            x == y
+        }
         (Value::Number(x), Value::Number(y)) => number_cmp(x, y).is_some_and(|o| o.is_eq()),
         (Value::Array(x), Value::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(a, b)| json_equal(a, b, nodes))
@@ -1911,6 +1915,27 @@ mod tests {
                     .collect(),
             )
         };
+        let body = Value::Array((0..20).map(item).collect());
+        let tight = EvalBounds {
+            visits: 1000,
+            depth: 400,
+        };
+        let r = run_with(
+            Version::V31,
+            json!({"S": {"uniqueItems": true}}),
+            "S",
+            body,
+            tight,
+        );
+        assert_eq!(
+            skipped_reason(&r.verdict()),
+            Some("the body is too large to check in full")
+        );
+    }
+
+    #[test]
+    fn long_string_comparisons_are_charged_by_their_length() {
+        let item = |last: u64| Value::from(format!("{}{last:02}", "a".repeat(64 * 1024)));
         let body = Value::Array((0..20).map(item).collect());
         let tight = EvalBounds {
             visits: 1000,

@@ -237,18 +237,28 @@ fn comparison_heavy_shapes() {
         visits: u64::MAX,
         depth: EvalBounds::DEFAULT.depth,
     };
+    // Each shape runs unbounded, then under the default bounds.
     let run = |schema: Value, body: &Value| {
         let doc = json!({"components": {"schemas": {"S": schema}}});
-        let start = Instant::now();
-        let result = validate(
-            &doc,
-            Version::V31,
-            &doc["components"]["schemas"]["S"],
-            "/components/schemas/S",
-            body,
-            unbounded,
-        );
-        (start.elapsed(), result.visits, result.verdict())
+        let mut runs = Vec::new();
+        for bounds in [unbounded, EvalBounds::DEFAULT] {
+            let start = Instant::now();
+            let result = validate(
+                &doc,
+                Version::V31,
+                &doc["components"]["schemas"]["S"],
+                "/components/schemas/S",
+                body,
+                bounds,
+            );
+            runs.push(format!(
+                "{:?}, {} visits, {}",
+                start.elapsed(),
+                result.visits,
+                word(&result.verdict())
+            ));
+        }
+        runs.join(" | default: ")
     };
 
     // 1000 arrays of 2000 numbers that differ only in their last element: every pair is compared in full.
@@ -265,19 +275,31 @@ fn comparison_heavy_shapes() {
             .collect(),
     );
     let bytes = serde_json::to_vec(&body).expect("serializes").len();
-    let (took, visits, verdict) = run(json!({"uniqueItems": true}), &body);
     println!(
-        "uniqueItems over {n} near-equal arrays of {width} ({bytes} bytes): {took:?}, {visits} visits, {verdict:?}"
+        "uniqueItems over {n} near-equal arrays of {width} ({bytes} bytes): {}",
+        run(json!({"uniqueItems": true}), &body)
+    );
+
+    // 1000 strings of 10 KiB that differ only in their last bytes.
+    let long = |i: u64| Value::from(format!("{}{i:04}", "a".repeat(10 * 1024)));
+    let body = Value::Array((0..n).map(long).collect());
+    println!(
+        "uniqueItems over {n} near-equal 10 KiB strings: {}",
+        run(json!({"uniqueItems": true}), &body)
+    );
+    let allowed: Vec<Value> = (n..2 * n).map(long).collect();
+    println!(
+        "enum of {n} 10 KiB strings over {n} non-members: {}",
+        run(json!({"items": {"enum": allowed}}), &body)
     );
 
     // Each of `m` body strings scanned against an enum of `k` values it is not in.
     let (k, m) = (10_000u64, 10_000u64);
     let allowed: Vec<Value> = (0..k).map(|i| Value::from(format!("value {i}"))).collect();
     let body = Value::Array((0..m).map(|i| Value::from(format!("other {i}"))).collect());
-    let (took, visits, verdict) = run(json!({"items": {"enum": allowed}}), &body);
     println!(
-        "enum of {k} over {m} items: {took:?}, {visits} visits, {}",
-        matches!(verdict, crate::contract::ContractVerdict::Fail)
+        "enum of {k} over {m} items: {}",
+        run(json!({"items": {"enum": allowed}}), &body)
     );
 
     // Elements past a spent default budget still each cost a refused visit.
@@ -297,4 +319,12 @@ fn comparison_heavy_shapes() {
         start.elapsed(),
         result.visits
     );
+}
+
+fn word(v: &crate::contract::ContractVerdict) -> &'static str {
+    match v {
+        crate::contract::ContractVerdict::Pass => "pass",
+        crate::contract::ContractVerdict::Fail => "fail",
+        _ => "skipped",
+    }
 }
