@@ -4057,6 +4057,7 @@ impl Workspace {
         self.check_busy(root, cx);
         let notices = model.update(cx, |m, _| m.take_notices());
         self.settle_approvals(root, &notices, cx);
+        remember_saved_links(root, &notices, cx);
         self.prune_tabs(root, &notices, cx);
         if !notices.is_empty() {
             cx.emit(WorkspaceEvent::Notices {
@@ -5437,6 +5438,40 @@ fn clashes_on_disk(root: &Path, team: &Team) -> Vec<Clash> {
 /// `root` made absolute, so roots given relative match the absolute ones `open` stores.
 pub(crate) fn absolute(root: &Path) -> PathBuf {
     std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+// A saved typed link allows its host for later sessions, replacing a kept Never. The write is
+// off the main thread; a failure is only logged, and the next session asks again.
+fn remember_saved_links(root: &Path, notices: &[Notice], cx: &App) {
+    let hosts: Vec<String> = (notices.iter())
+        .filter_map(|n| match &n.kind {
+            NoticeKind::ContractLinkSaved { host } => Some(host.clone()),
+            _ => None,
+        })
+        .collect();
+    if hosts.is_empty() {
+        return;
+    }
+    let Some(path) = cx
+        .try_global::<crate::app::AppState>()
+        .and_then(|s| s.approvals.read(cx).script_trust().map(Path::to_path_buf))
+    else {
+        return;
+    };
+    let root = root.to_path_buf();
+    cx.background_executor()
+        .spawn(async move {
+            let kept = apinata_core::ScriptTrust::update(path, |t| {
+                for host in &hosts {
+                    t.set_contract_fetch(&root, host, Some(true));
+                }
+            });
+            if let Err(e) = kept {
+                let text = format!("the saved description link's host was not kept: {e}");
+                applog::report(log::Level::Warn, Area::Files, &text);
+            }
+        })
+        .detach();
 }
 
 // Kept responses follow in-app renames and moves and go with deletes, whatever the remember

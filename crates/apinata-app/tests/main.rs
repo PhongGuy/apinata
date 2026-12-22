@@ -225,6 +225,7 @@ mod contract_cache;
 mod contract_consent;
 mod contract_kept;
 mod contract_load;
+mod contract_remember;
 mod contract_runner;
 mod contract_section;
 mod contract_send;
