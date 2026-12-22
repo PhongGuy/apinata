@@ -15,7 +15,7 @@ use gpui_kit::{App, AsyncApp, Context, Entity, Global, Task, WeakEntity, WeakFoc
 
 use crate::body_section;
 use crate::command::{Command, PlanError, Planned};
-use crate::contract_load::{self, resolve_contract};
+use crate::contract_load::resolve_contract;
 use crate::executor;
 use crate::last_response::{self, KeptDigests, SendExtra, Stored};
 use crate::live_stream::{EventTimes, LiveStream};
@@ -659,9 +659,9 @@ impl SendModel {
         self.shown_note(self.contract_note.as_ref())
     }
 
-    /// Loads the collection's description again as the person asked (`contract_load::refetch`)
-    /// and puts what it found in the shown result's note: the new "Not checked: ..." text, or
-    /// `CONTRACT_LOADED` when it loaded. Sends nothing. Does nothing without a shown note.
+    /// Loads the collection's description again as the person asked and puts what it found in
+    /// the shown result's note: the new "Not checked: ..." text, `CONTRACT_LOADED` when it
+    /// loaded, or no note when checks are off. Sends nothing. Does nothing without a shown note.
     pub fn retry_contract(&mut self, cx: &mut Context<Self>) {
         if self.contract_retry.is_some() || self.sent_contract_note().is_none() {
             return;
@@ -672,14 +672,29 @@ impl SendModel {
         let noted = std::sync::Weak::clone(&note.result);
         let workspace = self.workspace.clone();
         self.contract_retry = Some(cx.spawn(async move |this, cx| {
-            let found = contract_load::refetch(&workspace, &root, cx).await;
+            // A closed collection or checks switched off leave nothing to note.
+            let sent = workspace.update(cx, |w, cx| w.send(&root, Command::ContractRetry, cx));
+            let found = match sent {
+                Some(_) => resolve_contract(&workspace, &root, true, cx).await,
+                None => (None, None),
+            };
             let _ = this.update(cx, |m, cx| {
                 m.contract_retry = None;
                 // Only the note of the result the retry was asked from takes the answer.
-                if let Some(note) = &mut m.contract_note
-                    && std::ptr::eq(note.result.as_ptr(), noted.as_ptr())
-                {
-                    note.text = found.unwrap_or_else(|| CONTRACT_LOADED.to_owned());
+                let ours = m
+                    .contract_note
+                    .as_ref()
+                    .is_some_and(|n| std::ptr::eq(n.result.as_ptr(), noted.as_ptr()));
+                if ours {
+                    let text = match found {
+                        (_, Some(reason)) => Some(reason),
+                        (Some(_), None) => Some(CONTRACT_LOADED.to_owned()),
+                        (None, None) => None,
+                    };
+                    match (text, &mut m.contract_note) {
+                        (Some(text), Some(note)) => note.text = text,
+                        _ => m.contract_note = None,
+                    }
                 }
                 cx.notify();
             });

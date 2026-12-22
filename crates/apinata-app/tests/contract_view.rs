@@ -224,3 +224,35 @@ fn retry_loads_again_and_says_what_it_found(cx: &mut TestAppContext) {
     });
     assert!(!shown, "the shown response stays unchecked");
 }
+
+#[gpui_kit::test]
+fn retry_after_checks_were_switched_off_clears_the_note(cx: &mut TestAppContext) {
+    use apinata_app::command::{Command, Edit, Target};
+    use apinata_core::contract::ContractSetting;
+    let s = sent(cx, GOOD, &on_with("later.json"), SPEC, PETS);
+    let (win, _view) = tests_tab(cx, &s);
+    let before = note(cx, &s).expect("a not-checked note shows");
+    assert!(present(cx, win, "contract-note-retry"));
+    // The person switches checks off in the collection settings, unsaved, then presses Retry.
+    let edit = Edit::Contract(ContractSetting::new(false, Some("later.json".into())));
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| {
+        w.send(
+            &root,
+            Command::Edit {
+                target: Target::Collection,
+                edit,
+            },
+            cx,
+        )
+    })
+    .expect("the collection is open");
+    cx.run_until_parked();
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| w.click("contract-note-retry", cx))
+        .unwrap();
+    wait_real(cx, |cx| note(cx, &s).as_deref() != Some(before.as_str()));
+    assert_eq!(note(cx, &s), None, "checks are off: nothing to note");
+    assert!(!present(cx, win, "contract-note-retry"));
+    assert_eq!(served(cx, &s.server).len(), 1, "a retry sends no request");
+}
