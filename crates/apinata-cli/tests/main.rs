@@ -65,6 +65,7 @@ mod cli_grpc_json;
 mod cli_grpc_stops;
 mod cli_grpc_streams;
 mod cli_har;
+mod cli_hidden_at;
 mod cli_hidden_places;
 mod cli_hidden_script_sends;
 mod cli_hidden_unsent;

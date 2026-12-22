@@ -312,6 +312,7 @@ mod grpc_target;
 mod grpc_walkers;
 mod grpc_well_known;
 mod grpc_wire;
+mod hidden_at_errors;
 mod hidden_places;
 mod hidden_prompt_args;
 mod hidden_ran_requests;

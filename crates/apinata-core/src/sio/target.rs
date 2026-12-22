@@ -10,6 +10,7 @@ use crate::execute::error_urls::ErrorUrls;
 
 use crate::context::VarContext;
 use crate::error::ResolveError;
+use crate::hidden_at::json_hidden_suffix;
 use crate::hidden_place::{HiddenClass, HiddenFinding, HiddenPlace};
 use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{
@@ -230,7 +231,7 @@ pub fn prepare_sio(file: &RequestFile, vars: &VarContext) -> Result<SioTarget, R
         Some(text) => {
             let (expanded, hidden) = expand_text(file, vars, &text)?;
             extra_hidden.extend(hidden);
-            let auth = parse_auth(&expanded)?;
+            let auth = parse_auth(&expanded, &extra_hidden)?;
             string_leaves(&auth, &mut extra_hidden);
             Some(auth)
         }
@@ -277,11 +278,14 @@ fn engine_url(request: &ResolvedRequest, path: &str) -> Result<String, ResolveEr
     Ok(parsed.into())
 }
 
-/// The connect auth text as a JSON object; the reason never quotes its content.
-fn parse_auth(text: &str) -> Result<Value, ResolveError> {
+/// The connect auth text as a JSON object; the reason never quotes its content, and names a
+/// hidden character the parser stopped at unless a value of `secrets` covers it.
+fn parse_auth(text: &str, secrets: &[String]) -> Result<Value, ResolveError> {
     let invalid = |reason: String| ResolveError::InvalidConnectAuth { reason };
-    let value: Value =
-        serde_json::from_str(text).map_err(|e| invalid(format!("it is not JSON: {e}")))?;
+    let value: Value = serde_json::from_str(text).map_err(|e| {
+        let hidden = json_hidden_suffix(text, &e, secrets);
+        invalid(format!("it is not JSON: {e}{hidden}"))
+    })?;
     match value {
         Value::Object(_) => Ok(value),
         _ => Err(invalid("it is not an object".to_owned())),
@@ -362,7 +366,11 @@ pub fn sio_emit(
         match serde_json::from_str::<Value>(text) {
             Ok(Value::Array(items)) => items,
             Ok(_) => return Err(invalid("the args must be a JSON array".to_owned())),
-            Err(e) => return Err(invalid(format!("the args are not JSON: {e}"))),
+            Err(e) => {
+                // `text` is the trimmed string the parser read, so its position holds here.
+                let named = json_hidden_suffix(text, &e, &hidden);
+                return Err(invalid(format!("the args are not JSON: {e}{named}")));
+            }
         }
     };
     // A value's Display is its compact JSON, and cannot fail.

@@ -1,6 +1,7 @@
 //! Error types returned by the public API.
 
 use crate::document::rebase;
+use crate::hidden_at::{hidden_name, url_hidden_note};
 use crate::hidden_char::display_safe;
 use crate::item_path::ItemPath;
 use crate::not_found::{env_text, not_found_text};
@@ -124,6 +125,32 @@ pub enum SaveError {
         /// The request's kind.
         kind: RequestKind,
     },
+}
+
+/// A hidden character at the place a parser stopped, named by code point and position only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HiddenAt {
+    /// The character.
+    pub code_point: char,
+    /// Its line in the parsed text, from 1.
+    pub line: usize,
+    /// Its column in that line, from 1, counted in bytes as the parser's own message does.
+    pub column: usize,
+}
+
+impl std::fmt::Display for HiddenAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A value built by hand may hold any character; it is still named by its code point.
+        let name = hidden_name(self.code_point)
+            .unwrap_or_else(|| format!("character U+{:04X}", u32::from(self.code_point)));
+        write!(f, "{name} at line {} column {}", self.line, self.column)
+    }
+}
+
+/// What follows "is not valid JSON" when the parser stopped at a hidden character.
+fn hidden_tail(hidden: Option<&HiddenAt>) -> String {
+    hidden.map(|h| format!(": {h}")).unwrap_or_default()
 }
 
 /// Why a request could not be resolved against its variables.
@@ -286,12 +313,14 @@ pub enum ResolveError {
         name: String,
     },
     /// A saved gRPC message, once expanded, is not JSON; the text names no value from it.
-    #[error("message `{title}` is not valid JSON")]
+    #[error("message `{title}` is not valid JSON{}", hidden_tail(hidden.as_ref()))]
     GrpcMessageJson {
         /// The zero-based index of the message.
         index: usize,
         /// The message title.
         title: String,
+        /// The hidden character the JSON parser stopped at, when that is what it met.
+        hidden: Option<HiddenAt>,
     },
     /// A saved or typed gRPC message, once expanded, is JSON but not an object, and the method's
     /// input type is written in JSON as an object.
@@ -304,12 +333,17 @@ pub enum ResolveError {
     },
     /// A saved or typed MCP call's arguments, once expanded, are not JSON; the text names no
     /// value from them.
-    #[error("the arguments of call `{title}` are not valid JSON")]
+    #[error(
+        "the arguments of call `{title}` are not valid JSON{}",
+        hidden_tail(hidden.as_ref())
+    )]
     McpArgsJson {
         /// The zero-based index of the call; 0 for a typed one.
         index: usize,
         /// The call title; the tool name for a typed one.
         title: String,
+        /// The hidden character the JSON parser stopped at, when that is what it met.
+        hidden: Option<HiddenAt>,
     },
     /// A saved or typed MCP call's arguments, once expanded, are JSON but not an object.
     #[error("the arguments of call `{title}` must be a JSON object")]
@@ -382,7 +416,7 @@ pub enum ResolveError {
         reason: String,
     },
     /// The interpolated URL cannot be parsed as a WHATWG URL.
-    #[error("`{url}` is not a valid URL")]
+    #[error("`{url}` is not a valid URL{}", url_hidden_note(url))]
     InvalidUrl {
         /// The URL as parsed (interpolated, `http://` prepended when it had no scheme, encoded
         /// when `encodeUrl` is on), with userinfo and query values redacted. When a sensitive

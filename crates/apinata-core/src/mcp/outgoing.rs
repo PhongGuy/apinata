@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::context::VarContext;
 use crate::error::ResolveError;
+use crate::hidden_at::json_hidden_at;
 use crate::hidden_place::{HiddenClass, HiddenPlace};
 use crate::js;
 use crate::request::{RequestFile, RequestKind};
@@ -112,8 +113,12 @@ fn outgoing(
     // that breaks the JSON never reaches the message.
     let args_json = if js::js_trim(&text).is_empty() {
         "{}".to_owned()
-    } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err() {
-        return Err(ResolveError::McpArgsJson { index, title });
+    } else if let Err(e) = serde_json::from_str::<serde::de::IgnoredAny>(&text) {
+        return Err(ResolveError::McpArgsJson {
+            index,
+            title,
+            hidden: json_hidden_at(&text, &e, &hidden),
+        });
     } else if !text.trim_start().starts_with('{') {
         return Err(ResolveError::McpArgsNotObject { index, title });
     } else {
