@@ -29,6 +29,7 @@ use crate::command::{
     NetworkOp, Notice, NoticeKind, PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
 };
 use crate::context_cache::ContextCache;
+use crate::contract_cache::ContractCache;
 use crate::env_table;
 use crate::model::OPEN_PANIC_MESSAGE;
 use crate::network_secrets;
@@ -231,6 +232,8 @@ struct Actor {
     network_own: Option<apinata_core::ShownNetwork>,
     /// Team conflict copies opened as edits, by their request, until that request settles.
     copies: HashMap<Target, (ConflictCopies, String)>,
+    /// The contract to check responses against, its failure, or the load under way.
+    contracts: ContractCache,
 }
 
 /// Apply a configuration edit to a `FolderFile` or `CollectionFile`, which share their
@@ -289,6 +292,7 @@ impl Actor {
             network_shown: None,
             network_own: None,
             copies: HashMap::new(),
+            contracts: ContractCache::default(),
         }
     }
 
@@ -406,6 +410,18 @@ impl Actor {
                 let _ = reply.try_send(recorded_spec(&self.collection));
                 Ok(())
             }
+            Command::Contract { reply } => {
+                self.contracts.plan(&self.collection, reply);
+                Ok(())
+            }
+            Command::ContractLoaded { ticket, outcome } => {
+                self.contracts.loaded(&self.collection, ticket, outcome);
+                Ok(())
+            }
+            Command::ContractRetry => {
+                self.contracts.forget();
+                Ok(())
+            }
             Command::UpdateFolders { reply } => {
                 let _ = reply.try_send(self.collection.baseline_folders());
                 Ok(())
@@ -467,12 +483,14 @@ impl Actor {
             Command::Reload(paths) => {
                 let names = self.environment_names();
                 for path in paths {
+                    self.contracts.touched(&path);
                     let changes = self.collection.reload_path(&path);
                     self.absorb(&changes, &names);
                 }
                 Ok(())
             }
             Command::ReloadAll => {
+                self.contracts.forget();
                 let names = self.environment_names();
                 let changes = self.collection.reload();
                 self.absorb(&changes, &names);
@@ -2844,6 +2862,9 @@ fn shapes_context(command: &Command) -> bool {
         | Command::RemoveFilelessSecrets { .. }
         | Command::FindSecretRenames { .. }
         | Command::FinishReentered { .. }
+        | Command::Contract { .. }
+        | Command::ContractLoaded { .. }
+        | Command::ContractRetry
         | Command::Network(_)
         | Command::ApplyImport { .. } => false,
         _ => true,

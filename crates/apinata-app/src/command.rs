@@ -875,6 +875,20 @@ pub enum Command {
         /// Where the answer goes.
         reply: async_channel::Sender<Option<apinata_core::import::RecordedSpec>>,
     },
+    /// The contract plan for the collection as edited.
+    Contract {
+        /// Where the answer goes.
+        reply: async_channel::Sender<crate::contract_cache::ContractPlan>,
+    },
+    /// The result of a `ContractPlan::Load`.
+    ContractLoaded {
+        /// The load's ticket.
+        ticket: u64,
+        /// The parsed description, or why it could not be loaded.
+        outcome: Result<apinata_core::contract::Contract, String>,
+    },
+    /// Drop the kept contract or failure; a load in progress is marked stale.
+    ContractRetry,
     /// The folders (never the root) that carry a spec baseline of their own, in tree order.
     UpdateFolders {
         /// Where the answer goes.
