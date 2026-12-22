@@ -11,6 +11,10 @@ use crate::hidden_char::is_hidden_char;
 /// What to call `c` when it is a likely cause of a parse failure: a hidden character, or a
 /// space separator other than U+0020, which looks like a space and is not one to a parser.
 pub(crate) fn hidden_kind(c: char) -> Option<&'static str> {
+    // A tab or line break is in plain sight, and no parser here stops because of one.
+    if matches!(c, '\t' | '\n' | '\r') {
+        return None;
+    }
     if is_hidden_char(c) {
         return Some("hidden character");
     }
@@ -74,11 +78,15 @@ fn json_hidden_within(
 }
 
 /// Whether JSON text the parser accepted as far as the end of `before` leaves a string open.
+/// A `\u` escape takes its four bytes unread, as the parser does, even a closing quote.
 fn inside_string(before: &str) -> bool {
-    let (mut open, mut escaped) = (false, false);
+    let (mut open, mut escaped, mut skip) = (false, false, 0);
     for byte in before.bytes() {
-        if escaped {
+        if skip > 0 {
+            skip -= 1;
+        } else if escaped {
             escaped = false;
+            skip = if byte == b'u' { 4 } else { 0 };
         } else if open && byte == b'\\' {
             escaped = true;
         } else if byte == b'"' {
@@ -199,6 +207,13 @@ mod tests {
             "[\"a\tb\"]",
             "[\"\u{7f}\u{1}\"]",
             "[\"a\\\"\u{200b}\u{1}\"]",
+            // A short `\u` escape takes the closing quote with it, so this is still a string.
+            "[\"\\u12\"\u{200b}]",
+            "[\"\\u123\"\u{7f}]",
+            // JSON's own whitespace is in plain sight and never the cause.
+            "[1.\t]",
+            "[tr\tue]",
+            "{\"a\": 1.\r\n}",
             // The end of input points back at the last byte, which is not the cause.
             "{\"a\":\"x\u{200b}",
             // A control character right after a hidden one is reported inside the hidden one.
