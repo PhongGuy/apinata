@@ -2593,6 +2593,13 @@ mod tests {
     }
 
     #[test]
+    fn an_errored_row_keeps_its_own_reason_whatever_its_checks_say() {
+        let r = contract_checked(Outcome::Errored, "{{base}}/pets", SENT_PETS, BAD);
+        assert_eq!(result_word(&r), "Errored");
+        assert_eq!(failure_reason(&r, None).as_deref(), Some("Errored"));
+    }
+
+    #[test]
     fn a_row_with_no_matching_operation_is_unverified_with_a_skipped_check() {
         let owners = "http://127.0.0.1:1/owners";
         let r = contract_checked(Outcome::Passed, owners, owners, "{}");
