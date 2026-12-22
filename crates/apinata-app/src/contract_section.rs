@@ -33,8 +33,14 @@ pub struct ContractSection {
     // changed by the person, whatever the box made of a source that came with the file.
     shown: String,
     // The line under the button, with the box's text it describes.
-    status: Option<(String, SharedString)>,
+    status: Option<Status>,
     _sub: Subscription,
+}
+
+// The line under the button and the box text it was written for.
+struct Status {
+    about: String,
+    line: SharedString,
 }
 
 impl EventEmitter<SectionEdit> for ContractSection {}
@@ -120,24 +126,23 @@ impl ContractSection {
     /// the box. Any later change of the box's text clears it.
     pub fn set_status(&mut self, status: Option<String>, cx: &mut Context<Self>) {
         let text = self.source.read(cx).value().to_string();
-        self.status = status.map(|s| (text, SharedString::from(s)));
+        self.status = status.map(|line| Status {
+            about: text,
+            line: line.into(),
+        });
         cx.notify();
     }
 
     /// The line under the button, when one is shown.
     pub fn status(&self) -> Option<&str> {
-        self.status.as_ref().map(|(_, line)| line.as_ref())
+        self.status.as_ref().map(|s| s.line.as_ref())
     }
 
     // A line about text the box no longer holds goes, without fetching anything: it is
     // filled again only by the next "Fetch again".
     fn drop_stale_status(&mut self, cx: &mut Context<Self>) {
         let text = self.source.read(cx).value();
-        if self
-            .status
-            .as_ref()
-            .is_some_and(|(about, _)| *about != *text)
-        {
+        if self.status.as_ref().is_some_and(|s| *s.about != *text) {
             self.status = None;
             cx.notify();
         }
@@ -196,7 +201,7 @@ impl Render for ContractSection {
                 cx.emit(ContractRefetch);
             }));
         let muted = cx.theme().muted_foreground;
-        let status = self.status.clone().map(|(_, text)| {
+        let status = self.status.as_ref().map(|s| s.line.clone()).map(|text| {
             div()
                 .id("contract-status")
                 .test_support()
