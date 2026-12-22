@@ -428,7 +428,7 @@ impl ConfigEditor {
                 contract,
                 window,
                 |this, section, e: &SectionEdit, _, cx| {
-                    this.lagging = section.read(cx).lags(&e.edit, cx);
+                    this.lagging = section.read(cx).lags(&e.edit);
                     this.send(e.edit.clone(), Some(ConfigSection::Contract), cx);
                     this.lagging = false;
                 },
@@ -1206,6 +1206,9 @@ impl ConfigEditor {
         self.auth.update(cx, |a, cx| a.drop_pending(window, cx));
         if let Some(network) = self.network.clone() {
             network.update(cx, |n, cx| n.discard_unsent(window, cx));
+        }
+        if let Some(contract) = self.contract.clone() {
+            contract.update(cx, |c, cx| c.discard_unsent(window, cx));
         }
     }
 

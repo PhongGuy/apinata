@@ -25,8 +25,9 @@ pub struct ContractRefetch;
 pub struct ContractSection {
     enabled: bool,
     source: Entity<InputState>,
-    // What was last loaded or sent. An edit is sent only when the section shows something
-    // else, so showing a setting that arrived in a snapshot is never an edit of its own.
+    // What was last loaded or sent: the committed setting. Text in the source box counts only
+    // once Enter, leaving the box or "Fetch again" commits it, so a link still being typed
+    // is never sent, and showing a setting from a snapshot is never an edit of its own.
     last: ContractSetting,
     status: Option<SharedString>,
     _sub: Subscription,
@@ -42,8 +43,8 @@ impl ContractSection {
             s.placeholder("openapi.json or https://api.example.com/openapi.json")
         });
         let sub = cx.subscribe(&source, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.emit(cx);
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit(cx);
             }
         });
         ContractSection {
@@ -58,25 +59,35 @@ impl ContractSection {
     /// Shows `setting` without emitting an edit.
     pub fn load(&mut self, setting: &ContractSetting, window: &mut Window, cx: &mut Context<Self>) {
         self.enabled = setting.enabled;
+        // The box is rewritten only for a source that is news: text that already means it
+        // stays, spaces and caret included, and so does typing over an unchanged source.
+        let news = setting.source != self.last.source;
         self.last = setting.clone();
-        let text = setting.source.as_deref().unwrap_or_default();
-        // Text that already means this source stays, spaces and caret included.
-        if self.setting(cx).source != setting.source {
+        if news && self.setting(cx).source != setting.source {
+            let text = setting.source.as_deref().unwrap_or_default();
             ui::sync_input_text(&self.source, text, window, cx);
         }
         cx.notify();
     }
 
-    /// What the section shows now; an empty source box is `None`.
+    /// Puts the committed source back in the box, dropping text typed but not committed.
+    pub fn discard_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setting(cx).source != self.last.source {
+            let text = self.last.source.clone().unwrap_or_default();
+            ui::sync_input_text(&self.source, &text, window, cx);
+        }
+    }
+
+    /// What the section shows now, committed or not; an empty source box is `None`.
     pub fn setting(&self, cx: &App) -> ContractSetting {
         let text = self.source.read(cx).value();
         let source = Some(text.trim()).filter(|s| !s.is_empty());
         ContractSetting::new(self.enabled, source.map(str::to_owned))
     }
 
-    /// Whether `edit` is older than what the section shows.
-    pub fn lags(&self, edit: &Edit, cx: &App) -> bool {
-        matches!(edit, Edit::Contract(sent) if *sent != self.setting(cx))
+    /// Whether `edit` is older than the setting as last committed.
+    pub fn lags(&self, edit: &Edit) -> bool {
+        matches!(edit, Edit::Contract(sent) if *sent != self.last)
     }
 
     /// The line under the button: what the last "Fetch again" found.
@@ -90,8 +101,13 @@ impl ContractSection {
         self.status.as_deref()
     }
 
-    fn emit(&mut self, cx: &mut Context<Self>) {
+    // Commits what the section shows, the source box included.
+    fn commit(&mut self, cx: &mut Context<Self>) {
         let setting = self.setting(cx);
+        self.emit(setting, cx);
+    }
+
+    fn emit(&mut self, setting: ContractSetting, cx: &mut Context<Self>) {
         if setting == self.last {
             return;
         }
@@ -105,14 +121,22 @@ impl Render for ContractSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = ui::checkbox("contract-enabled", self.enabled).on_click(cx.listener(
             |this, on: &bool, _, cx| {
+                // The switch commits at once, over the source as last committed: text still
+                // being typed in the box is not part of a tick.
                 this.enabled = *on;
-                this.emit(cx);
+                let ticked = ContractSetting::new(*on, this.last.source.clone());
+                this.emit(ticked, cx);
             },
         ));
         let refetch = Button::new("contract-refetch")
             .solid_ring(cx)
             .label("Fetch again")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ContractRefetch)));
+            // A click does not blur the box, so the link shown is committed first: what is
+            // fetched is what the person sees.
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.commit(cx);
+                cx.emit(ContractRefetch);
+            }));
         let muted = cx.theme().muted_foreground;
         let status = self.status.clone().map(|text| {
             div()

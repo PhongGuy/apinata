@@ -52,10 +52,20 @@ pub struct App {
 /// The real app over a collection whose description is `LINK`, with one send model. The
 /// API answers `body`; a fetch of the description is answered with `description`.
 pub fn app_serving(cx: &mut TestAppContext, body: &str, description: ResponseTemplate) -> App {
+    app_over(cx, body, description, &on_with(LINK))
+}
+
+/// `app_serving` over a collection whose root file holds `extensions` as its Contract setting.
+pub fn app_over(
+    cx: &mut TestAppContext,
+    body: &str,
+    description: ResponseTemplate,
+    extensions: &str,
+) -> App {
     http_ready(cx);
     let server = json_server(cx, body);
     let specs = mock_server(cx, description);
-    let col = tree(&server.uri(), &on_with(LINK), SPEC, PETS);
+    let col = tree(&server.uri(), extensions, SPEC, PETS);
     std::fs::write(col.path().join("b.yml"), request("b", PETS)).unwrap();
     let trust = std::cell::RefCell::new(PathBuf::new());
     let settings = through(&specs);
@@ -97,9 +107,30 @@ pub fn answer(cx: &mut TestAppContext, a: &App, id: &'static str) {
 }
 
 pub fn kept(a: &App) -> Option<bool> {
+    kept_for(a, HOST)
+}
+
+/// The fetch answer the trust file keeps for `host`.
+pub fn kept_for(a: &App, host: &str) -> Option<bool> {
     ScriptTrust::load(&a.trust)
         .ok()
-        .and_then(|t| t.contract_fetch(&a.s.root, HOST))
+        .and_then(|t| t.contract_fetch(&a.s.root, host))
+}
+
+/// Every description fetch that reached the stand-in server, as the host it was asked for
+/// and the path.
+pub fn fetched(cx: &mut TestAppContext, a: &App) -> Vec<(String, String)> {
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    let requests = handle
+        .block_on(a.specs.received_requests())
+        .unwrap_or_default();
+    let host = |r: &wiremock::Request| {
+        let named = r.headers.get("host").and_then(|h| h.to_str().ok());
+        named.unwrap_or_default().to_owned()
+    };
+    (requests.iter())
+        .map(|r| (host(r), r.url.path().to_owned()))
+        .collect()
 }
 
 fn note(cx: &mut TestAppContext, a: &App) -> Option<String> {

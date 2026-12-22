@@ -21,6 +21,12 @@ use wiremock::ResponseTemplate;
 
 type Host = Entity<SectionHost<ContractSection>>;
 
+// A link on its way to being typed, and the link it becomes. Neither name is looked up: the
+// tests that fetch them send every request to a loopback stand-in.
+const HALF: &str = "http://specs.example.inv";
+const HALF_HOST: &str = "specs.example.inv";
+const WHOLE: &str = "http://specs.example.invalid/openapi.json";
+
 // Only stored, shown and compared in the tests that use them: no load of them is carried out.
 const FILE_LINK: &str = "https://specs.example.invalid/openapi.json";
 const TYPED_LINK: &str = "https://typed.example.invalid/openapi.json";
@@ -42,6 +48,17 @@ fn last(cx: &mut TestAppContext, host: &Host) -> Option<ContractSetting> {
             Edit::Contract(v) => Some(v.clone()),
             _ => None,
         })
+    })
+}
+
+/// Every setting the section emitted, oldest first.
+fn emitted(cx: &mut TestAppContext, host: &Host) -> Vec<ContractSetting> {
+    host.read_with(cx, |h, _| {
+        let contract = |e: &Edit| match e {
+            Edit::Contract(v) => Some(v.clone()),
+            _ => None,
+        };
+        h.edits.iter().filter_map(contract).collect()
     })
 }
 
@@ -84,6 +101,13 @@ fn press_fetch_again(cx: &mut TestAppContext, win: AnyWindowHandle) {
         w.within("config-contract").click("contract-refetch", cx)
     })
     .unwrap();
+}
+
+/// Enter in the focused field, which commits what it holds.
+fn press_enter(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    cx.update_window(win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    frame(cx, win);
 }
 
 fn status(cx: &mut TestAppContext, section: &Entity<ContractSection>) -> Option<String> {
@@ -156,13 +180,13 @@ fn the_switch_and_the_source_each_emit_the_whole_setting(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(last(cx, &host), Some(ContractSetting::new(true, None)));
     replace_input(cx, win, None, "contract-source", "specs/api.json");
-    frame(cx, win);
+    press_enter(cx, win);
     assert_eq!(
         last(cx, &host),
         Some(ContractSetting::new(true, Some("specs/api.json".into())))
     );
     replace_input(cx, win, None, "contract-source", "  ");
-    frame(cx, win);
+    press_enter(cx, win);
     assert_eq!(last(cx, &host), Some(ContractSetting::new(true, None)));
 }
 
@@ -439,7 +463,7 @@ fn a_link_typed_into_the_setting_is_fetched_without_the_question(cx: &mut TestAp
     let (win, _section) = contract_editor(cx, &a.s.ws, &a.s.root);
     let typed = "http://typed.example.invalid/typed.json";
     replace_input(cx, win, Some("config-contract"), "contract-source", typed);
-    cx.run_until_parked();
+    press_enter(cx, win);
     consent::start_send(cx, &a);
     finished(cx, &a.model);
     assert!(!consent::asked(cx, &a), "a typed link is not asked about");
@@ -450,4 +474,151 @@ fn a_link_typed_into_the_setting_is_fetched_without_the_question(cx: &mut TestAp
     assert_eq!(kept, Some(true));
     // The say was for that host only: the file's own host has no answer.
     assert_eq!(consent::kept(&a), None);
+}
+
+/// The real app over a collection checked against its own file, with the settings open on
+/// the Contract section. A fetch of any link is answered with the description.
+fn typing_app(cx: &mut TestAppContext) -> (consent::App, AnyWindowHandle, Entity<ContractSection>) {
+    let description = ResponseTemplate::new(200).set_body_string(SPEC);
+    let a = consent::app_over(cx, GOOD, description, ON);
+    let (win, section) = contract_editor(cx, &a.s.ws, &a.s.root);
+    (a, win, section)
+}
+
+/// What went out for a description and what the trust file keeps for the half-typed and
+/// the whole link's host.
+type Reached = (Vec<(String, String)>, Option<bool>, Option<bool>);
+
+fn reached(cx: &mut TestAppContext, a: &consent::App) -> Reached {
+    (
+        consent::fetched(cx, a),
+        consent::kept_for(a, HALF_HOST),
+        consent::kept_for(a, consent::HOST),
+    )
+}
+
+#[gpui_kit::test]
+fn a_send_started_while_a_link_is_half_typed_fetches_nothing_for_it(cx: &mut TestAppContext) {
+    let (a, win, section) = typing_app(cx);
+    replace_input(cx, win, Some("config-contract"), "contract-source", HALF);
+    cx.run_until_parked();
+    consent::start_send(cx, &a);
+    let result = finished(cx, &a.model);
+    assert!(!consent::asked(cx, &a), "nothing is asked about either");
+    assert_eq!(
+        reached(cx, &a),
+        (Vec::new(), None, None),
+        "nothing is fetched and no answer is kept for a link still being typed"
+    );
+    assert!(
+        result.contract.is_some(),
+        "checked against the file as committed"
+    );
+    // The field keeps what was typed, for the person to finish.
+    assert_eq!(
+        section
+            .read_with(cx, |s, cx| s.setting(cx).source)
+            .as_deref(),
+        Some(HALF)
+    );
+}
+
+#[gpui_kit::test]
+fn a_committed_link_is_fetched_unasked_and_only_its_host_is_allowed(cx: &mut TestAppContext) {
+    let (a, win, _section) = typing_app(cx);
+    replace_input(cx, win, Some("config-contract"), "contract-source", HALF);
+    cx.run_until_parked();
+    consent::start_send(cx, &a);
+    finished(cx, &a.model);
+    replace_input(cx, win, Some("config-contract"), "contract-source", WHOLE);
+    press_enter(cx, win);
+    consent::start_send(cx, &a);
+    let result = finished(cx, &a.model);
+    assert!(!consent::asked(cx, &a), "a typed link is not asked about");
+    let whole = (consent::HOST.to_owned(), "/openapi.json".to_owned());
+    assert_eq!(
+        reached(cx, &a),
+        (vec![whole], None, Some(true)),
+        "only the committed link is fetched, and only its host is allowed"
+    );
+    assert!(
+        result.contract.is_some(),
+        "checked against the fetched link"
+    );
+}
+
+#[gpui_kit::test]
+fn fetch_again_commits_the_link_in_the_field_before_it_fetches(cx: &mut TestAppContext) {
+    let (a, win, section) = typing_app(cx);
+    replace_input(cx, win, Some("config-contract"), "contract-source", WHOLE);
+    cx.run_until_parked();
+    press_fetch_again(cx, win);
+    wait_real(cx, |cx| status(cx, &section).is_some());
+    assert_eq!(status(cx, &section).as_deref(), Some("Description loaded"));
+    assert!(!consent::asked(cx, &a), "a typed link is not asked about");
+    let whole = (consent::HOST.to_owned(), "/openapi.json".to_owned());
+    assert_eq!(reached(cx, &a), (vec![whole], None, Some(true)));
+}
+
+#[gpui_kit::test]
+fn typing_reaches_nothing_until_the_field_is_left(cx: &mut TestAppContext) {
+    let filed = ContractSetting::new(false, Some("specs/api.json".into()));
+    let (win, host) = section(cx, filed);
+    let s = host.read_with(cx, |h, _| h.view.clone());
+    // Focus events carry empty paths while the window is inactive, so no blur would fire.
+    cx.update_window(win, |_, w, _| w.activate_window())
+        .unwrap();
+    frame(cx, win);
+    replace_input(cx, win, None, "contract-source", TYPED_LINK);
+    frame(cx, win);
+    assert_eq!(host.read_with(cx, |h, _| h.edits.len()), 0);
+    // The switch commits at once, over the source as last committed.
+    cx.update_window(win, |_, w, cx| w.click("contract-enabled", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let ticked = ContractSetting::new(true, Some("specs/api.json".into()));
+    assert_eq!(emitted(cx, &host), std::slice::from_ref(&ticked));
+    // The snapshot that answers the tick leaves the typing alone and is no edit.
+    cx.update_window(win, |_, w, cx| s.update(cx, |s, cx| s.load(&ticked, w, cx)))
+        .unwrap();
+    frame(cx, win);
+    assert_eq!(
+        s.read_with(cx, |s, cx| s.setting(cx).source).as_deref(),
+        Some(TYPED_LINK)
+    );
+    assert_eq!(host.read_with(cx, |h, _| h.edits.len()), 1);
+    // Leaving the field commits the link, once.
+    let elsewhere = host.read_with(cx, |h, _| h.elsewhere.clone());
+    cx.update_window(win, |_, w, cx| elsewhere.focus(w, cx))
+        .unwrap();
+    frame(cx, win);
+    let typed = ContractSetting::new(true, Some(TYPED_LINK.into()));
+    assert_eq!(emitted(cx, &host), [ticked, typed]);
+}
+
+#[gpui_kit::test]
+fn discarding_drops_a_source_typed_but_not_committed(cx: &mut TestAppContext) {
+    let s = sent(cx, GOOD, ON, SPEC, PETS);
+    support::init(cx);
+    cx.update(apinata_app::keymap::init);
+    let (win, section) = contract_editor(cx, &s.ws, &s.root);
+    replace_input(
+        cx,
+        win,
+        Some("config-contract"),
+        "contract-source",
+        "other.json",
+    );
+    cx.run_until_parked();
+    let shown = |cx: &mut TestAppContext| section.read_with(cx, |s, cx| s.setting(cx).source);
+    assert_eq!(shown(cx).as_deref(), Some("other.json"));
+    s.ws.update(cx, |w, cx| {
+        w.send(&s.root, Command::Revert(Target::Collection), cx)
+    });
+    frame(cx, win);
+    assert_eq!(shown(cx).as_deref(), Some("openapi.json"));
+    // Nothing of it is left to commit: the collection still reads its file.
+    press_enter(cx, win);
+    assert!(resend(cx, &s).contract.is_some());
+    assert_eq!(note(cx, &s), None);
 }
