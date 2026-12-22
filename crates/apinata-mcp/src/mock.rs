@@ -109,8 +109,9 @@ pub(crate) struct MockFaultDoc {
     pub kind: Option<MockFaultKind>,
     /// Milliseconds of latency the scenario added to `delay_ms`.
     pub delay_ms: u64,
-    /// Present when the body was cut: how many body bytes went out before the connection
-    /// was closed or reset. After a reset the client may have received fewer.
+    /// Present when the body was cut: how many body bytes were to go out before the
+    /// connection was closed or reset. The client may have received fewer after a reset, or
+    /// when it read too slowly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body_sent: Option<u64>,
 }

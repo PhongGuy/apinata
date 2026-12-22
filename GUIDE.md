@@ -2078,8 +2078,11 @@ and `mode: reset` resets it, which clients report as "connection reset by
 peer". Without `afterBytes` nothing is sent at all. With it, the status line
 and headers go out with the full `Content-Length`, then that many bytes of the
 body, and then the connection ends. The count stops one byte short of the
-body's end, so the answer is never whole; an example with an empty body is
-answered and the connection ended after it. `errors.percent` and
+body's end, so the answer is never whole. An answer with no body to cut (an
+empty example, a HEAD request, a 204 or 304) is sent whole and the connection
+closed after it, in either mode. A client that reads so slowly that the bytes
+cannot be handed over within five seconds is dropped then, with fewer bytes
+than asked for. `errors.percent` and
 `disconnect.percent` share the requests, so together they may be at most 100.
 A request past the rate limit gets its 429, not the drop, and the latency
 still comes first: latency with a disconnect stalls and then drops, and
@@ -2096,7 +2099,8 @@ second may succeed; a POST is never sent twice. After a reset, a client may
 have received fewer body bytes than the log says were sent, since a reset
 lets the system throw away bytes that were still on their way; on Windows
 this can turn a cut body into a plain connection error. And a client that
-pipelines requests may see a reset where a close was asked for.
+pipelines requests may see a reset where a close was asked for, and may lose
+the end of an earlier answer it had not read yet.
 
 Rate-limit counters live in memory, so restarting the server resets them. The
 desktop app's reload keeps a scenario's counter while its definition is
@@ -3214,7 +3218,7 @@ with its `x-mock-scenario` header; to change the default, stop the mock and
 start it again. Each `mock_hits` entry carries the `scenario` it ran under and
 the `fault`: its `kind` (`error`, `rate_limited`, `closed`, `reset`, `other`,
 or null when the scenario only added latency), the `delay_ms` it added and,
-when the body was cut, `body_sent`, the body bytes that went out first. A
+when the body was cut, `body_sent`, the body bytes that were to go out first. A
 `closed` or `reset` fault without `body_sent` ended the connection before any
 answer; `status` is then the status that would have been sent.
 The agent can record another app's traffic the way `apinata capture` does.

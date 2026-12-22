@@ -46,6 +46,7 @@ async fn mock_with(scenario: Option<&str>, big: Option<&str>) -> (tempfile::Temp
     write("u.yml", req("u", 1, "GET", "/users", Some(BODY)));
     write("p.yml", req("p", 2, "POST", "/users", Some(BODY)));
     write("e.yml", req("e", 3, "GET", "/empty", None));
+    write("h.yml", req("h", 5, "HEAD", "/users", Some(BODY)));
     if let Some(big) = big {
         write("b.yml", req("b", 4, "GET", "/big", Some(big)));
     }
@@ -243,6 +244,30 @@ async fn an_empty_body_is_answered_whole_and_then_the_connection_ends() {
 }
 
 #[tokio::test]
+async fn an_answer_with_no_body_to_cut_ends_cleanly_even_when_a_reset_was_asked_for() {
+    let (_d, h) = mock(Some("reset-cut")).await;
+    let head = "HEAD /users HTTP/1.1\r\nhost: mock\r\n\r\n".to_string();
+    for request in [get("/empty", None), head] {
+        let (seen, error) = raw(&h, &request).await;
+        assert!(seen.starts_with("HTTP/1.1 200"), "{seen}");
+        assert!(seen.ends_with("\r\n\r\n"), "{seen}");
+        // A reset after the whole answer could throw the answer away before it is read.
+        assert_eq!(error, None, "{request}");
+        let hit = last(&h);
+        assert_eq!(
+            (hit.fault, hit.body_sent),
+            (Some(MockFault::Closed), Some(0))
+        );
+        assert!(
+            hit.line()
+                .ends_with("[reset-cut: closed after 0 of 0 body bytes]"),
+            "{}",
+            hit.line()
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_cut_works_on_a_connection_that_already_answered() {
     let (_d, h) = mock(None).await;
     let exec = Executor::new(ExecOptions::new()).unwrap();
@@ -294,7 +319,9 @@ async fn a_cut_whose_client_never_reads_still_ends_the_connection() {
     socket.set_recv_buffer_size(64 * 1024).unwrap();
     let mut tcp = socket.connect(h.addr()).await.unwrap();
     tcp.write_all(get("/big", None).as_bytes()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(6500)).await;
+    // Well past the five seconds the server waits, so a slow machine does not start the
+    // read while the server is still waiting.
+    tokio::time::sleep(Duration::from_secs(8)).await;
     let mut seen = Vec::new();
     let _ = within("the read", tcp.read_to_end(&mut seen)).await;
     // Had the server waited for the client, all 14 MB would arrive now.

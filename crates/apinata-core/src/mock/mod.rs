@@ -361,8 +361,9 @@ pub struct MockHit {
     pub fault: Option<MockFault>,
     /// Milliseconds of latency the scenario added to the server's own delay.
     pub delay_ms: u64,
-    /// How many body bytes the scenario let out before it ended the connection, or `None`
-    /// when the body was not cut. After a reset the client may have received fewer.
+    /// How many body bytes the scenario meant to let out before it ended the connection, or
+    /// `None` when the body was not cut. The client may have received fewer after a reset, or
+    /// when it read too slowly and the server stopped waiting for it.
     pub body_sent: Option<u64>,
     /// The length of the body the answer promised; read only for a cut.
     pub(crate) body_len: u64,

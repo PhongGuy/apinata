@@ -264,15 +264,19 @@ async fn handle(
     // A disconnect keeps the answer it replaces: its body is cut, or `None` drops all of it.
     let response = match plan.fault {
         Some(Fault::Disconnect { reset, after_bytes }) => {
-            // Armed before the delay, so a server stopped mid-stall still resets.
-            if reset {
+            let cut = after_bytes.map(|keep| cut_short(response, &method, keep, conn));
+            // An answer sent whole is never followed by a reset, which could throw it away
+            // unread; the log calls that a close.
+            if cut.as_ref().is_some_and(|c| c.promised == 0) {
+                hit.fault = Some(MockFault::Closed);
+            } else if reset {
+                // Armed before the delay, so a server stopped mid-stall still resets.
                 conn.arm_reset();
             }
-            after_bytes.map(|keep| {
-                let (cut, sent, len) = cut_short(response, &method, keep, conn);
-                hit.body_sent = Some(sent);
-                hit.body_len = len;
-                cut
+            cut.map(|cut| {
+                hit.body_sent = Some(cut.sent);
+                hit.body_len = cut.promised;
+                cut.response
             })
         }
         _ => Some(whole(response)),
@@ -287,16 +291,18 @@ async fn handle(
     response.ok_or(Dropped)
 }
 
+/// An answer cut short: the body bytes it sends and the length it promises. Both are 0 when
+/// there was no body to cut and the answer goes out whole.
+struct Cut {
+    response: Response<MockBody>,
+    sent: u64,
+    promised: u64,
+}
+
 /// Turns `response` into one that sends its head and at most `keep` body bytes, always short
-/// of the whole body, and then ends the connection. Returns it with the bytes it will send
-/// and the length it promises. An answer with no body to cut is sent whole and the
-/// connection closed after it.
-fn cut_short(
-    response: Response<Bytes>,
-    method: &str,
-    keep: u64,
-    conn: &Arc<ConnFault>,
-) -> (Response<MockBody>, u64, u64) {
+/// of the whole body, and then ends the connection. An answer with no body to cut is sent
+/// whole and the connection closed after it.
+fn cut_short(response: Response<Bytes>, method: &str, keep: u64, conn: &Arc<ConnFault>) -> Cut {
     let (mut parts, body) = response.into_parts();
     let status = parts.status;
     let bodiless = method == "HEAD"
@@ -306,7 +312,11 @@ fn cut_short(
     if bodiless || body.is_empty() {
         let close = http::HeaderValue::from_static("close");
         parts.headers.insert(http::header::CONNECTION, close);
-        return (whole(Response::from_parts(parts, body)), 0, 0);
+        return Cut {
+            response: whole(Response::from_parts(parts, body)),
+            sent: 0,
+            promised: 0,
+        };
     }
     // The example's own framing headers would contradict the length promised here.
     parts.headers.remove(http::header::TRANSFER_ENCODING);
@@ -315,9 +325,13 @@ fn cut_short(
         http::HeaderValue::from(body.len()),
     );
     let keep = usize::try_from(keep).map_or(body.len() - 1, |k| k.min(body.len() - 1));
-    let len = body.len() as u64;
+    let promised = body.len() as u64;
     let cut = MockBody::Cut(CutBody::new(body, keep, Arc::clone(conn)));
-    (Response::from_parts(parts, cut), keep as u64, len)
+    Cut {
+        response: Response::from_parts(parts, cut),
+        sent: keep as u64,
+        promised,
+    }
 }
 
 /// Replays `entry` with its path params and `{{$name}}` values filled.
