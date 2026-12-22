@@ -8,7 +8,7 @@ pub use baseline::SpecBaseline;
 pub use fields::{ChangedField, FieldHashes, file_field_hashes, operation_key, spec_field_hashes};
 use reference::update_baseline;
 pub use reference::{RecordedSpec, SpecLocation, can_update, recorded_spec};
-pub(crate) use reference::{record_source, unrecorded_note};
+pub(crate) use reference::{record_source, spec_location, unrecorded_note};
 
 use super::protect::{held_names, keep_taken, protect_bundle};
 use super::{

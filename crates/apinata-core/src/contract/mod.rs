@@ -6,16 +6,22 @@ mod matcher;
 #[cfg(test)]
 mod measure;
 mod report;
+mod setting;
 mod validate;
 
 pub use report::{
     ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, SchemaFailure,
 };
+pub use setting::ContractSetting;
 
 use crate::collection::Collection;
+use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::import::load::load;
 use crate::import::openapi::version::Version;
-use crate::import::{DocumentError, SpecBaseline};
+use crate::import::{
+    DocumentError, FetchError, SourceFetch, SpecBaseline, SpecLocation, fetch_source, read_reason,
+    recorded_spec, spec_location,
+};
 use crate::item_path::ItemPath;
 use crate::response::Response;
 use index::OperationIndex;
@@ -61,6 +67,34 @@ impl Contract {
                 folders: c.file().spec_baseline_folders(),
             }),
         })
+    }
+
+    /// The setting's source, else the collection's recorded import source.
+    pub fn source(c: &Collection) -> Option<SpecLocation> {
+        match c.file().contract().source {
+            Some(source) => Some(spec_location(c, source)),
+            None => recorded_spec(c).map(|spec| spec.location),
+        }
+    }
+
+    /// Read the file (under `scope`) or fetch the link (with `fetch`), then `parse`.
+    pub async fn load(
+        c: &Collection,
+        location: &SpecLocation,
+        fetch: &SourceFetch,
+        scope: FileAccess,
+    ) -> Result<Contract, ContractError> {
+        let bytes = match location {
+            SpecLocation::Link(url) => fetch_source(url, fetch).await.map_err(|e| match e {
+                FetchError::TooLarge { .. } => ContractError::TooLarge {
+                    limit: fetch.max_bytes,
+                    unit: "bytes",
+                },
+                other => ContractError::Fetch(other.to_string()),
+            })?,
+            SpecLocation::File(path) => read_spec(c, path, fetch.max_bytes, scope).await?,
+        };
+        Contract::parse(c, &bytes)
     }
 
     /// Whether the description is Swagger 2.0, whose responses are never checked.
@@ -170,4 +204,35 @@ pub(crate) fn push_segment(pointer: &mut String, segment: &str) {
             c => pointer.push(c),
         }
     }
+}
+
+// The description file under `access`, on a blocking thread. One byte past `max` tells a file
+// over the cap from one exactly at it.
+async fn read_spec(
+    c: &Collection,
+    path: &std::path::Path,
+    max: u64,
+    access: FileAccess,
+) -> Result<Vec<u8>, ContractError> {
+    let scope = FileScope::new(c.root(), access);
+    let given = match scope.relative(path) {
+        Some(given) => given.to_path_buf(),
+        None if access == FileAccess::Anywhere => path.to_path_buf(),
+        None => return Err(ContractError::Outside),
+    };
+    let read =
+        tokio::task::spawn_blocking(move || scope.read_limited(&given, max.saturating_add(1)))
+            .await
+            .map_err(|_| ContractError::Read("the read stopped before it finished".to_owned()))?;
+    let bytes = read.map_err(|e| match e {
+        FileReadError::Outside => ContractError::Outside,
+        FileReadError::Io(e) => ContractError::Read(read_reason(&e)),
+    })?;
+    if bytes.len() as u64 > max {
+        return Err(ContractError::TooLarge {
+            limit: max,
+            unit: "bytes",
+        });
+    }
+    Ok(bytes)
 }

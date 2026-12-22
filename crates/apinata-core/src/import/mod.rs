@@ -19,6 +19,7 @@ mod postman_export;
 mod protect;
 mod read;
 pub(crate) use postman::pm_chain_at;
+pub(crate) use update::spec_location;
 mod request;
 mod source;
 mod thunder;
