@@ -283,7 +283,7 @@ fn engine_url(request: &ResolvedRequest, path: &str) -> Result<String, ResolveEr
 fn parse_auth(text: &str, secrets: &[String]) -> Result<Value, ResolveError> {
     let invalid = |reason: String| ResolveError::InvalidConnectAuth { reason };
     let value: Value = serde_json::from_str(text).map_err(|e| {
-        let hidden = json_hidden_suffix(text, &e, secrets);
+        let hidden = json_hidden_suffix(text, 0..text.len(), &e, secrets);
         invalid(format!("it is not JSON: {e}{hidden}"))
     })?;
     match value {
@@ -359,7 +359,10 @@ pub fn sio_emit(
     )?;
     hidden.extend(more);
     found.extend(in_args);
-    let text = text.trim();
+    // The whole text is kept: a secret the trim cut through is only found in it.
+    let untrimmed = text;
+    let from = untrimmed.len() - untrimmed.trim_start().len();
+    let text = untrimmed.trim();
     let values = if text.is_empty() {
         Vec::new()
     } else {
@@ -367,8 +370,8 @@ pub fn sio_emit(
             Ok(Value::Array(items)) => items,
             Ok(_) => return Err(invalid("the args must be a JSON array".to_owned())),
             Err(e) => {
-                // `text` is the trimmed string the parser read, so its position holds here.
-                let named = json_hidden_suffix(text, &e, &hidden);
+                let read = from..from + text.len();
+                let named = json_hidden_suffix(&untrimmed, read, &e, &hidden);
                 return Err(invalid(format!("the args are not JSON: {e}{named}")));
             }
         }

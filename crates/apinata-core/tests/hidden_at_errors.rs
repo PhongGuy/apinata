@@ -184,6 +184,10 @@ fn socketio_connect_auth_and_emit_args_end_with_the_character() {
         "connectAuth must be a JSON object: it is not JSON: expected value at line 1 column 6"
     );
 
+    // `tail` and `lead` each lose a space to the trim, and what is left still hides.
+    let secret = secret
+        .sensitive_env_var("tail", "\u{200b} ")
+        .sensitive_env_var("lead", " \u{200b}");
     let it = sio_item("http://127.0.0.1:1", "", "", secret);
     let emit = |args: &str| {
         let source = EmitSource::AdHoc {
@@ -204,6 +208,20 @@ fn socketio_connect_auth_and_emit_args_end_with_the_character() {
     assert_eq!(
         emit("[1{{pw}}]"),
         "cannot emit \"e\": the args are not JSON: expected `,` or `]` at line 1 column 3"
+    );
+    assert_eq!(
+        emit("[1]{{tail}}"),
+        "cannot emit \"e\": the args are not JSON: trailing characters at line 1 column 4"
+    );
+    assert_eq!(
+        emit("{{lead}}[1]"),
+        "cannot emit \"e\": the args are not JSON: expected value at line 1 column 1"
+    );
+    // A control character in a string is the parser's to name, in its own words.
+    assert_eq!(
+        emit("[\"a\tb\"]"),
+        "cannot emit \"e\": the args are not JSON: control character (\\u0000-\\u001F) found \
+         while parsing a string at line 1 column 4"
     );
 }
 

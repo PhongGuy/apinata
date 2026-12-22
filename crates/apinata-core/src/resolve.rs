@@ -3211,7 +3211,8 @@ fn render_graphql(
     if let Some(serde_json::Value::String(variables)) = object.get("variables") {
         let expanded = scope.expand(variables)?;
         let parsed = serde_json::from_str(&expanded).map_err(|e| {
-            let hidden = json_hidden_suffix(&expanded, &e, &scope.tracker.values());
+            let hidden =
+                json_hidden_suffix(&expanded, 0..expanded.len(), &e, &scope.tracker.values());
             ResolveError::GraphqlVariables {
                 message: format!("{e}{hidden}"),
             }

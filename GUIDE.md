@@ -2191,9 +2191,10 @@ character: `is not a valid URL (hidden character U+202E before its path)`.
 The user name and password are not looked at. A character that came from a
 secret is never named, and a URL a secret was filled into is shown as written,
 with its `{{name}}`. These errors read the same in the app, `apinata run`, the
-session commands and the MCP server. A hidden character inside a JSON string
-is valid JSON, so it breaks nothing and is reported by the warnings above
-instead.
+session commands and the MCP server. Nothing is named inside a JSON string:
+a hidden character there is valid JSON and is reported by the warnings above
+instead, and a raw tab or line break there is named by the parser's own
+`control character` message.
 
 The requests a script makes are checked too, and what is found is listed on the
 row of the request whose script made them, after that request's own places:

@@ -1,5 +1,7 @@
 //! Names the hidden character a parser stopped at, for an error raised before anything is sent.
 
+use std::ops::Range;
+
 use icu_properties::CodePointMapData;
 use icu_properties::props::GeneralCategory;
 
@@ -29,6 +31,18 @@ pub(crate) fn json_hidden_at(
     e: &serde_json::Error,
     secrets: &[String],
 ) -> Option<HiddenAt> {
+    json_hidden_within(text, 0..text.len(), e, secrets)
+}
+
+/// [`json_hidden_at`] for a parser given only the `parsed` range of `full`, as after a trim.
+/// Secrets are looked for in `full`, so one the cut went through still covers its remains.
+fn json_hidden_within(
+    full: &str,
+    parsed: Range<usize>,
+    e: &serde_json::Error,
+    secrets: &[String],
+) -> Option<HiddenAt> {
+    let text = full.get(parsed.clone())?;
     // The end of input is reported at the last byte read, which is not what went wrong.
     if e.is_eof() {
         return None;
@@ -38,12 +52,18 @@ pub(crate) fn json_hidden_at(
         Some(earlier) => text.match_indices('\n').nth(earlier)?.0 + 1,
         None => 0,
     };
-    // The parser stops on a character's first byte, and counts its column in bytes. A
-    // position inside a character is one it reports early, from within a string.
+    // The parser stops on a character's first byte and counts its column in bytes, so a
+    // position inside a character names nothing.
     let at = line_start + column.checked_sub(1)?;
     let c = text.get(at..)?.chars().next()?;
     hidden_kind(c)?;
-    if covered(text, at, at + c.len_utf8(), secrets) {
+    // Inside a string a hidden character is valid, so the cause is something else there, and
+    // the parsers disagree on where in the string they point.
+    if inside_string(&text[..at]) {
+        return None;
+    }
+    let start = parsed.start + at;
+    if covered(full, start, start + c.len_utf8(), secrets) {
         return None;
     }
     Some(HiddenAt {
@@ -51,6 +71,21 @@ pub(crate) fn json_hidden_at(
         line,
         column,
     })
+}
+
+/// Whether JSON text the parser accepted as far as the end of `before` leaves a string open.
+fn inside_string(before: &str) -> bool {
+    let (mut open, mut escaped) = (false, false);
+    for byte in before.bytes() {
+        if escaped {
+            escaped = false;
+        } else if open && byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            open = !open;
+        }
+    }
+    open
 }
 
 /// Whether a value of `secrets` lies over any byte of `start..end` in `text`. Each value is
@@ -72,8 +107,14 @@ fn covered(text: &str, start: usize, end: usize, secrets: &[String]) -> bool {
 }
 
 /// The text to end a parser's message with when it stopped at a hidden character, else empty.
-pub(crate) fn json_hidden_suffix(text: &str, e: &serde_json::Error, secrets: &[String]) -> String {
-    json_hidden_at(text, e, secrets)
+/// The parser was given the `parsed` range of `full`.
+pub(crate) fn json_hidden_suffix(
+    full: &str,
+    parsed: Range<usize>,
+    e: &serde_json::Error,
+    secrets: &[String],
+) -> String {
+    json_hidden_within(full, parsed, e, secrets)
         .and_then(|h| hidden_name(h.code_point))
         .map(|name| format!(", which is {name}"))
         .unwrap_or_default()
@@ -101,10 +142,16 @@ mod tests {
     use super::*;
     use serde::de::IgnoredAny;
 
+    /// What is named for `text`, which the syntax check and the value parse must agree on.
     fn at(text: &str, secrets: &[&str]) -> Option<(char, usize, usize)> {
-        let e = serde_json::from_str::<IgnoredAny>(text).expect_err(text);
         let secrets: Vec<String> = secrets.iter().map(|s| (*s).to_owned()).collect();
-        json_hidden_at(text, &e, &secrets).map(|h| (h.code_point, h.line, h.column))
+        let named = |e: serde_json::Error| {
+            json_hidden_at(text, &e, &secrets).map(|h| (h.code_point, h.line, h.column))
+        };
+        let checked = named(serde_json::from_str::<IgnoredAny>(text).expect_err(text));
+        let parsed = named(serde_json::from_str::<serde_json::Value>(text).expect_err(text));
+        assert_eq!(checked, parsed, "{text:?}");
+        checked
     }
 
     const ZW: char = '\u{200b}';
@@ -147,6 +194,11 @@ mod tests {
             "{\"a\":\"x\u{1}y\"}",
             "{\"a\":\"x\ty\"}",
             "{\"a\":\"x\ny\"}",
+            // Inside a string no parser may name one; the value parse lands on the control
+            // character itself.
+            "[\"a\tb\"]",
+            "[\"\u{7f}\u{1}\"]",
+            "[\"a\\\"\u{200b}\u{1}\"]",
             // The end of input points back at the last byte, which is not the cause.
             "{\"a\":\"x\u{200b}",
             // A control character right after a hidden one is reported inside the hidden one.
@@ -173,16 +225,45 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_cut_by_trimming_still_covers_what_is_left_of_it() {
+        // The parser read `[1]` and a zero-width space; the secret also held the space after.
+        let full = " [1]\u{200b} ";
+        let (from, to) = (1, full.len() - 1);
+        let e = serde_json::from_str::<IgnoredAny>(&full[from..to]).expect_err("bad");
+        let secret = ["\u{200b} ".to_owned()];
+        assert_eq!(json_hidden_suffix(full, from..to, &e, &secret), "");
+        assert_eq!(
+            json_hidden_suffix(full, from..to, &e, &[]),
+            ", which is hidden character U+200B"
+        );
+    }
+
+    #[test]
+    fn a_character_after_a_lone_surrogate_escape_is_not_named() {
+        // Only the value parse reads escapes, and it steps past the next character to fail.
+        let text = "[\"\\ud800\u{200b}\"]";
+        let e = serde_json::from_str::<serde_json::Value>(text).expect_err("bad");
+        assert_eq!(json_hidden_at(text, &e, &[]), None, "{e}");
+    }
+
+    #[test]
+    fn a_closed_string_before_the_position_does_not_hide_it() {
+        assert_eq!(at("{\"a\\\"b\":\u{200b}1}", &[]), Some((ZW, 1, 9)));
+        assert_eq!(at("[\"\\\\\"\u{200b}]", &[]), Some((ZW, 1, 6)));
+    }
+
+    #[test]
     fn a_value_parse_stops_where_a_syntax_check_does() {
         let text = "{\"a\":\u{200b}1}";
         let e = serde_json::from_str::<serde_json::Value>(text).expect_err("bad");
         let h = json_hidden_at(text, &e, &[]).expect("named");
         assert_eq!((h.code_point, h.line, h.column), (ZW, 1, 6));
         assert_eq!(
-            format!("{e}{}", json_hidden_suffix(text, &e, &[])),
+            format!("{e}{}", json_hidden_suffix(text, 0..text.len(), &e, &[])),
             "expected value at line 1 column 6, which is hidden character U+200B"
         );
-        assert_eq!(json_hidden_suffix(text, &e, &["\u{200b}".to_owned()]), "");
+        let secret = ["\u{200b}".to_owned()];
+        assert_eq!(json_hidden_suffix(text, 0..text.len(), &e, &secret), "");
     }
 
     #[test]
