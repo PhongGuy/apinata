@@ -71,6 +71,7 @@ pub fn run(args: &MockArgs) -> ExitCode {
             .delay_ms(args.delay)
             .scenario(args.scenario.clone())
             .allow_non_loopback(args.allow_non_loopback)
+            .max_connections(args.max_connections)
             .on_hit(|hit| {
                 let _ = writeln!(std::io::stdout().lock(), "{}", hit.line());
             });
@@ -132,7 +133,14 @@ pub fn run(args: &MockArgs) -> ExitCode {
         }
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
+        let refused = handle.refused_connections();
         handle.stop().await;
+        if refused > 0 {
+            eprintln!(
+                "{refused} connections refused at the limit of {}",
+                args.max_connections.max(1)
+            );
+        }
         ExitCode::SUCCESS
     })
 }
