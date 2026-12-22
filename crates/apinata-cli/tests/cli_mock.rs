@@ -343,3 +343,93 @@ fn keeps_serving_when_stdout_is_a_broken_pipe_at_startup() {
     let reply = reply.expect("no reply");
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
 }
+
+#[cfg(unix)]
+#[test]
+fn max_connections_flag_defaults_to_1024_and_is_passed_through() {
+    apinata()
+        .args(["mock", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("--max-connections <N>"))
+        .stdout(contains("[default: 1024]"));
+    apinata()
+        .args(["mock", "--max-connections", "0"])
+        .assert()
+        .failure()
+        .stderr(contains("--max-connections"));
+
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("u.yml", &request("/users"))]);
+    let child = common::apinata_std()
+        .args(["mock", dir.path().to_str().unwrap(), "--port", "0"])
+        .args(["--max-connections", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut child = Reap(child);
+    let mut out = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).expect("first line");
+    let addr: SocketAddr = first
+        .trim()
+        .strip_prefix("Listening on http://")
+        .unwrap_or_else(|| panic!("first line: {first:?}"))
+        .parse()
+        .expect("addr");
+
+    // One answered keep-alive connection holds the only slot.
+    let mut held = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    held.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(held, "GET /users HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut seen = Vec::new();
+    let mut chunk = [0u8; 512];
+    while !String::from_utf8_lossy(&seen).ends_with("{\"id\": 7}") {
+        let n = held.read(&mut chunk).unwrap();
+        assert!(n > 0, "the held connection ended: {seen:?}");
+        seen.extend_from_slice(&chunk[..n]);
+    }
+
+    // The next one is closed unanswered; a timeout here would mean it was served or queued.
+    let mut refused = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    refused
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut rest = Vec::new();
+    match refused.read_to_end(&mut rest) {
+        Ok(_) => assert!(rest.is_empty(), "{rest:?}"),
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "{e}"),
+    }
+
+    let pid = child.0.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut err = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert_eq!(child.0.wait().unwrap().code(), Some(0));
+    assert!(
+        err.contains("1 connections refused at the limit of 1"),
+        "{err}"
+    );
+}
+
+/// Kills the child through its own handle if the test ends early.
+struct Reap(Child);
+
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

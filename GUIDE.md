@@ -2132,6 +2132,22 @@ Examples are read once at start, so restart the server to pick up edits. Press
 Ctrl+C to stop it. The desktop app's mock server reloads edits on its own (see
 [Desktop app](#desktop-app)).
 
+### Connection limits and timeouts
+
+The server keeps at most 1024 connections open at once; `--max-connections <N>`
+(at least 1) changes that for `apinata mock`, while the desktop app and `mock_start` always
+use 1024. A connection past the limit is accepted and closed at once without an
+answer, so the client sees the connection closed or reset right away rather
+than a hang. On stop, `apinata mock` prints `N connections refused at the limit
+of M` on stderr when any were.
+
+A connection that has not sent a complete request head within 30 seconds is
+closed without an answer. The same 30 seconds apply between requests on a
+kept-alive connection, so an idle one is closed too. A request body that has
+not arrived in full within 30 seconds is answered 408 and the connection
+closed; the log line reads `408 (body timed out)`. Neither wait cuts a delay:
+an answer that `--delay` or a scenario's latency holds back still goes out.
+
 ## Capturing traffic
 
 `apinata capture` runs a recording proxy on your machine, prints what passes
@@ -3262,7 +3278,9 @@ when the body was cut, `body_sent`, the body bytes that were to go out first. A
 `closed` or `reset` fault without `body_sent` ended the connection before any
 answer; `status` is then the status that would have been sent. An answer that
 had no body to cut and so went out whole shows as `closed` with a `body_sent`
-of 0, also under a `reset` scenario.
+of 0, also under a `reset` scenario. The `mock_hits` result also carries
+`refused_connections`, how many connections were closed unanswered at the
+[connection limit](#connection-limits-and-timeouts).
 The agent can record another app's traffic the way `apinata capture` does.
 `capture_start` names the hosts the proxy may reach, a time limit of 1 to 60
 minutes (10 by default) and, for a reverse proxy, the `upstream` URL. The first

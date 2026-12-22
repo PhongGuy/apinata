@@ -238,3 +238,13 @@ async fn a_secret_in_a_route_path_is_masked_in_the_result_but_still_served() {
     let port = port_of(started["url"].as_str().unwrap());
     assert_eq!(http_get(port, &format!("/v1/{SECRET}/data")).await.0, 203);
 }
+
+#[tokio::test]
+async fn hits_count_the_connections_refused_at_the_limit() {
+    // `mock_start` always uses the default limit, which these few requests never reach.
+    let server = TestServer::start(MOCK_ITEMS).await;
+    let started = server.ok("mock_start", json!({"env": "dev"})).await;
+    http_get(port_of(started["url"].as_str().unwrap()), "/ping").await;
+    let log = server.ok("mock_hits", json!({})).await;
+    assert_eq!(log["refused_connections"], 0, "{log}");
+}

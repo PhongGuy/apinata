@@ -1,6 +1,7 @@
 //! The hyper accept loop and request handler behind [`super::start`].
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 use http_body_util::{BodyExt, Full, Limited};
@@ -21,6 +22,15 @@ use crate::dynamic::{self, Generator};
 /// Largest request body read before answering 413.
 const MAX_BODY: usize = 1024 * 1024;
 
+/// How long a connection may take to send a request head, idle keep-alive included.
+pub(super) const HEAD_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a request body may take to arrive in full.
+pub(super) const BODY_WAIT: Duration = Duration::from_secs(30);
+
+/// The least time between two warnings that connections are being refused.
+const REFUSED_WARN_EVERY: Duration = Duration::from_secs(10);
+
 /// Everything a connection needs, shared across tasks; only the route table is ever replaced.
 pub(super) struct Shared {
     pub table: std::sync::RwLock<Arc<RouteTable>>,
@@ -30,6 +40,13 @@ pub(super) struct Shared {
     /// The context's fixed seed and clock for `{{$name}}` values, so a seeded run repeats.
     pub dynamic: std::sync::RwLock<Option<(u64, SystemTime)>>,
     pub faults: std::sync::Mutex<Faults>,
+    /// One permit per connection open at once.
+    pub slots: Arc<tokio::sync::Semaphore>,
+    pub max_connections: usize,
+    pub head_wait: Duration,
+    pub body_wait: Duration,
+    /// Connections closed unanswered because no slot was free.
+    pub refused: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -47,9 +64,11 @@ fn hit_generator(shared: &Shared) -> Generator {
 }
 
 /// Accepts connections until the task is aborted; each one runs in a `JoinSet` owned here, so
-/// aborting the task closes every connection and the listener together.
+/// aborting the task closes every connection and the listener together. Past the limit a
+/// connection is accepted and dropped at once, so the client fails fast instead of queueing.
 pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     let mut conns = JoinSet::new();
+    let mut warned: Option<Instant> = None;
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -58,8 +77,24 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                     continue;
                 };
+                // The permit lives in the connection's task, so a finished or aborted one frees it.
+                let Ok(slot) = Arc::clone(&shared.slots).try_acquire_owned() else {
+                    let refused = shared.refused.fetch_add(1, Ordering::Relaxed) + 1;
+                    if warned.is_none_or(|at| at.elapsed() >= REFUSED_WARN_EVERY) {
+                        warned = Some(Instant::now());
+                        tracing::warn!(
+                            limit = shared.max_connections,
+                            refused,
+                            "mock server at its connection limit; closing new connections"
+                        );
+                    }
+                    drop(stream);
+                    continue;
+                };
                 let shared = Arc::clone(&shared);
                 conns.spawn(async move {
+                    let _slot = slot;
+                    let head_wait = shared.head_wait;
                     let conn = ConnFault::new();
                     let io = hyper_util::rt::TokioIo::new(FaultIo::new(stream, Arc::clone(&conn)));
                     let deadline = Arc::clone(&conn);
@@ -69,8 +104,12 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                         let conn = Arc::clone(&conn);
                         async move { handle(&shared, &conn, req).await }
                     });
-                    let serving =
-                        hyper::server::conn::http1::Builder::new().serve_connection(io, service);
+                    // Hyper restarts the head wait before every request head and clears it once
+                    // one is parsed, so it ends idle keep-alives without cutting scenario delays.
+                    let serving = hyper::server::conn::http1::Builder::new()
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(head_wait)
+                        .serve_connection(io, service);
                     // A cut the client never reads is given up on: leaving here drops the
                     // connection with whatever was not flushed.
                     tokio::select! {
@@ -144,16 +183,25 @@ async fn handle(
         .get("x-mock-scenario")
         .map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_string());
 
-    // The body is never used, only bounded: an oversized one is refused and the connection
-    // closed so the client sees the 413 instead of a hang.
-    if Limited::new(req.into_body(), MAX_BODY)
-        .collect()
-        .await
-        .is_err()
-    {
-        record(shared, MockHit::new(&method, &path, 413, None, false));
-        let body = br#"{"error":"request body too large"}"#.to_vec();
-        return Ok(whole(json_response(413, body, true)));
+    // The body is never used, only bounded in size and time: an oversized or stalled one is
+    // refused and the connection closed so the client sees why instead of a hang.
+    let collected = tokio::time::timeout(
+        shared.body_wait,
+        Limited::new(req.into_body(), MAX_BODY).collect(),
+    )
+    .await;
+    match collected {
+        Ok(Ok(_)) => {}
+        Ok(Err(_)) => {
+            record(shared, MockHit::new(&method, &path, 413, None, false));
+            let body = br#"{"error":"request body too large"}"#.to_vec();
+            return Ok(whole(json_response(413, body, true)));
+        }
+        Err(_) => {
+            record(shared, MockHit::new(&method, &path, 408, None, false));
+            let body = br#"{"error":"request body not received in time"}"#.to_vec();
+            return Ok(whole(json_response(408, body, true)));
+        }
     }
 
     // A reload swaps the table; this request answers from the one current on arrival.
