@@ -1155,12 +1155,12 @@ Tests tab shows `Not checked` with the reason and a `Retry` button; the runner
 shows the same note for the run. Retry loads the description again and sends
 nothing, so send the request again to check it. A description link on another
 host is fetched only after the app asked, once per host for each collection.
-If you answered never, that host is not fetched from until you press Retry or
-`Fetch again` in the settings, which ask again; `Fetch again` also loads the
-description anew. A link to this computer (`localhost`, `127.0.0.1` or
-`[::1]`) is fetched without asking, and so is one you typed into the settings
-once you press Enter, leave the box, save or press `Fetch again`; text still
-being typed is not used.
+If you answered never, that host is not fetched from until you press `Retry`
+or `Fetch again` in the settings, which ask again; `Fetch again` also loads the
+description anew. A link to this computer (`localhost` or a loopback address
+such as `127.0.0.1` or `[::1]`) is fetched without asking, and so is one you
+typed into the settings once you press Enter, leave the box, save or press
+`Fetch again`; text still being typed is not used.
 
 ### Reports
 
