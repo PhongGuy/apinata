@@ -58,6 +58,7 @@ mod grpc_item_guards;
 mod grpc_methods;
 mod harness;
 mod hawk_auth;
+mod hidden_at;
 mod hidden_places;
 mod hidden_script_sends;
 mod hidden_unsent;

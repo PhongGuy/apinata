@@ -207,3 +207,38 @@ fn a_unary_message_whose_placeholder_holds_a_hidden_character_says_so(cx: &mut T
     assert!(reason.contains(HIDDEN_HINT), "{reason}");
     assert!(server.seen.all().is_empty(), "nothing reached the server");
 }
+
+const STOPPED_AT: &str =
+    "message `gap` is not valid JSON: hidden character U+200B at line 1 column 9";
+
+fn hidden_between_tokens() -> Vec<GrpcMessage> {
+    vec![GrpcMessage::new("gap", "{\"text\":\u{200b}\"a\"}")]
+}
+
+#[gpui_kit::test]
+fn a_card_that_is_not_json_names_the_hidden_character_that_broke_it(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    open_stream(cx, &t, "bidi.yml");
+    set_messages(cx, &t, "bidi.yml", hidden_between_tokens());
+    send_card(cx, &t, "bidi.yml", 0);
+    wait_real(cx, |cx| error(cx, &t).is_some());
+    let said = error(cx, &t).unwrap();
+    assert!(said.contains(STOPPED_AT), "{said}");
+    assert!(data_of(cx, &t, false).is_empty(), "nothing was sent");
+}
+
+#[gpui_kit::test]
+fn a_unary_message_that_is_not_json_names_the_hidden_character(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = grpc_echo(cx);
+    let t = call_tab(cx, &server.url(false));
+    set_messages(cx, &t, "unary.yml", hidden_between_tokens());
+    assert!(start(cx, &t, "unary.yml"));
+    let GrpcCallPhase::Failed(reason) = settled(cx, &t) else {
+        panic!("{:?}", phase(cx, &t))
+    };
+    assert!(reason.contains(STOPPED_AT), "{reason}");
+    assert!(server.seen.all().is_empty(), "nothing reached the server");
+}

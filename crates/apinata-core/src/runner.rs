@@ -3183,7 +3183,11 @@ async fn send_mcp(send: McpSend<'_>, slot: &mut Option<McpSlot>) -> McpOnce {
             tool,
             is_error,
             response_time: duration,
-            error: (result.error.as_ref()).map(|e| result.redact(&e.to_string())),
+            // The after-close script reads this, so it names no hidden character.
+            error: (result.error.as_ref()).map(|e| match e {
+                RunError::Resolve(e) => result.redact(&e.script_text()),
+                other => result.redact(&other.to_string()),
+            }),
         });
     }
     result.mcp = summary;

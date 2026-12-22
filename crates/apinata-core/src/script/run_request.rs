@@ -88,6 +88,8 @@ fn shape(result: &RequestResult, path: &str) -> Value {
             let text = result.error_for_script().map(str::to_owned);
             return json!({ "error": text.unwrap_or_else(|| e.to_string()) });
         }
+        // A resolve error may name a hidden character, which stays on the host.
+        Some(RunError::Resolve(e)) => e.script_text(),
         Some(error) => error.to_string(),
         None => format!("bru.runRequest: request skipped - {path}"),
     };

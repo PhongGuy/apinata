@@ -236,3 +236,22 @@ async fn a_cancel_during_the_call_cancels_it() {
     assert_eq!(got.result.outcome, Outcome::Cancelled);
     assert!(got.answer.is_none());
 }
+
+// The after-close script reads why a call was not sent, without the hidden character the
+// row's own error names.
+#[tokio::test]
+async fn after_close_reads_bad_arguments_without_the_hidden_character() {
+    const SEEN: &str = "test('closed', () => expect(bru.mcp.session.calls.map(c => c.error)).to.deep.equal(['the arguments of call `add` are not valid JSON']))";
+    let server = mcp_server(McpScript::default()).await;
+    let item = http_item(&server.url, "", &scripts("mcp:after-close", SEEN));
+    let got = once(&item, typed("add", "{\"a\":\u{200b}1}"), on()).await;
+    assert_eq!(tests(&got.result), ["after-close closed: pass"]);
+    let error = got.result.error.as_ref().map(ToString::to_string);
+    assert_eq!(
+        error.as_deref(),
+        Some(
+            "the arguments of call `add` are not valid JSON: hidden character U+200B at line 1 \
+             column 6"
+        )
+    );
+}
