@@ -99,7 +99,7 @@ async fn send(state: &HostState, config: &str) -> Result<Value, String> {
         timeout,
     };
     let resolved = script_request(request, &state.request, &state.ctx, &sensitive)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.script_text())?;
     if let Some(message) = state.guard.as_ref().and_then(|guard| guard(&resolved)) {
         return Err(message);
     }

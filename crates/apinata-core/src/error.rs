@@ -148,6 +148,11 @@ impl std::fmt::Display for HiddenAt {
     }
 }
 
+/// The invalid-URL sentence, before any note about a hidden character.
+fn invalid_url_text(url: &str) -> String {
+    format!("`{url}` is not a valid URL")
+}
+
 /// What follows "is not valid JSON" when the parser stopped at a hidden character.
 fn hidden_tail(hidden: Option<&HiddenAt>) -> String {
     hidden.map(|h| format!(": {h}")).unwrap_or_default()
@@ -416,7 +421,7 @@ pub enum ResolveError {
         reason: String,
     },
     /// The interpolated URL cannot be parsed as a WHATWG URL.
-    #[error("`{url}` is not a valid URL{}", url_hidden_note(url))]
+    #[error("{}{}", invalid_url_text(url), url_hidden_note(url))]
     InvalidUrl {
         /// The URL as parsed (interpolated, `http://` prepended when it had no scheme, encoded
         /// when `encodeUrl` is on), with userinfo and query values redacted. When a sensitive
@@ -657,6 +662,15 @@ impl ResolveError {
                 hint: Some(hint),
             } => Some(hint.mcp_text(name)),
             _ => None,
+        }
+    }
+
+    /// The error as a script may read it. A hidden-character finding stays on the host, so an
+    /// invalid URL comes without its note.
+    pub(crate) fn script_text(&self) -> String {
+        match self {
+            ResolveError::InvalidUrl { url } => invalid_url_text(url),
+            other => other.to_string(),
         }
     }
 
