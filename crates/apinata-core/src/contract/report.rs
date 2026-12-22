@@ -80,3 +80,48 @@ pub struct SchemaFailure {
     /// What is wrong, in plain words.
     pub reason: String,
 }
+
+impl ContractReport {
+    /// A report of `checks`, made after finding `operation` by `matched_by`.
+    pub fn new(
+        operation: Option<String>,
+        matched_by: Option<MatchedBy>,
+        checks: Vec<ContractCheck>,
+    ) -> ContractReport {
+        ContractReport {
+            operation,
+            matched_by,
+            checks,
+        }
+    }
+}
+
+impl ContractCheck {
+    /// A check of `kind` that came out as `verdict`, with the `failures` it found.
+    pub fn new(
+        kind: ContractCheckKind,
+        verdict: ContractVerdict,
+        failures: Vec<SchemaFailure>,
+    ) -> ContractCheck {
+        ContractCheck {
+            kind,
+            verdict,
+            failures,
+        }
+    }
+}
+
+impl SchemaFailure {
+    /// A failure at `instance_path` in the body, found by the keyword at `schema_path`.
+    pub fn new(
+        instance_path: impl Into<String>,
+        schema_path: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> SchemaFailure {
+        SchemaFailure {
+            instance_path: instance_path.into(),
+            schema_path: schema_path.into(),
+            reason: reason.into(),
+        }
+    }
+}
