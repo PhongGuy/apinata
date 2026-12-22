@@ -10,6 +10,7 @@ use crate::request::RequestKind;
 use crate::secret_renames::SecretName;
 use crate::secrets::SecretError;
 use crate::shell_word::shell_word;
+use crate::variable_set::VarScope;
 use std::path::{Path, PathBuf};
 
 /// Why a stored secret may not move to its renamed key.
@@ -502,6 +503,18 @@ pub enum UndefinedHint {
         /// How many more follow it.
         more: usize,
     },
+    /// A scope defines a name that reads the same once its hidden characters are taken out, so
+    /// the defined name is the one to retype.
+    LookAlikeDefined {
+        /// The layer that defines the look-alike name.
+        scope: VarScope,
+        /// The environment that defines it, when the layer is an environment.
+        environment: Option<String>,
+        /// The first hidden character of the defined name.
+        code_point: char,
+        /// How many more follow it.
+        more: usize,
+    },
     /// No environment and no variable of the collection, its folders or the request defines it.
     Undeclared,
 }
@@ -608,6 +621,39 @@ impl UndefinedHint {
                 };
                 format!(
                     "{} holds hidden character U+{:04X}{rest}; retype the placeholder",
+                    display_safe(name),
+                    u32::from(*code_point)
+                )
+            }
+            // Worded alike for every shell: the remedy is in the defining file, not in a flag.
+            (
+                UndefinedHint::LookAlikeDefined {
+                    scope,
+                    environment,
+                    code_point,
+                    more,
+                },
+                _,
+            ) => {
+                let place = match (scope, environment) {
+                    (VarScope::Environment, Some(environment)) => {
+                        format!("environment {} defines", display_safe(environment))
+                    }
+                    (VarScope::GlobalEnvironment, _) => "the global environment defines".to_owned(),
+                    (VarScope::Collection, _) => "the collection's variables define".to_owned(),
+                    (VarScope::Folder, _) => "a folder's variables define".to_owned(),
+                    (VarScope::Request, _) => "the request's variables define".to_owned(),
+                    (VarScope::IterationData, _) => "the data file defines".to_owned(),
+                    (VarScope::Runtime, _) => "the runtime variables define".to_owned(),
+                    (VarScope::ProcessEnv, _) => "the collection's .env file defines".to_owned(),
+                    _ => "another variable defines".to_owned(),
+                };
+                let rest = match more {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                format!(
+                    "{place} a name that looks like {} but holds hidden character U+{:04X}{rest}; retype that name",
                     display_safe(name),
                     u32::from(*code_point)
                 )

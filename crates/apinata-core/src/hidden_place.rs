@@ -832,6 +832,18 @@ pub(crate) fn first_hidden(text: &str, class: HiddenClass) -> Option<(char, usiz
     }
 }
 
+/// `text` with every hidden character that stands alone taken out, and nothing else changed.
+pub(crate) fn without_hidden(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut from = 0;
+    for found in standalone_hidden(text) {
+        kept.push_str(&text[from..found.at]);
+        from = found.at + found.c.len_utf8();
+    }
+    kept.push_str(&text[from..]);
+    kept
+}
+
 /// The direction controls of `text`, in order. All nine start with the byte `E2`, which
 /// starts nothing shorter, so the text is searched by byte and clean text is never decoded.
 fn direction_controls(text: &str) -> impl Iterator<Item = char> {

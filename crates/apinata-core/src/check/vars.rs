@@ -296,7 +296,7 @@ fn check_request(pass: &Pass<'_>, req: &RequestFile, out: &mut Vec<Finding>) -> 
                 if undefined.contains(&name) || !known.contains(name.trim()) {
                     return false;
                 }
-                out.push(undefined_finding(pass, &item, &name));
+                out.push(undefined_finding(pass, req, &item, &name));
                 undefined.push(name);
             }
             Err(e) => {
@@ -339,13 +339,15 @@ fn url_is_literal(req: &RequestFile) -> bool {
 
 /// The finding for an undefined name: an error unless the name may legitimately be
 /// supplied by the process environment or defined while the collection runs.
-fn undefined_finding(pass: &Pass<'_>, item: &str, name: &str) -> Finding {
+fn undefined_finding(pass: &Pass<'_>, req: &RequestFile, item: &str, name: &str) -> Finding {
+    let mut look_alike = true;
     let (severity, message) = if name.trim().starts_with(PROCESS_ENV) {
         (
             Severity::Warning,
             format!("`{name}` depends on the process environment"),
         )
     } else if pass.runtime.covers(name) {
+        look_alike = false;
         (
             Severity::Warning,
             format!("variable `{name}` is not defined here; it may be set at run time"),
@@ -353,7 +355,15 @@ fn undefined_finding(pass: &Pass<'_>, item: &str, name: &str) -> Finding {
     } else {
         (Severity::Error, format!("variable `{name}` is not defined"))
     };
-    let message = message + &defined_elsewhere(pass.plain, name);
+    let mut message = message + &defined_elsewhere(pass.plain, name);
+    // The same order as a send's hint: a look-alike is named only when nothing truer is.
+    let plain = name.trim();
+    if look_alike
+        && pass.plain.other_envs_defining(plain).is_empty()
+        && let Some(hint) = pass.plain.look_alike_defined(req, plain)
+    {
+        message = format!("{message}; {}", hint.cli_text(plain));
+    }
     Finding::new(
         item,
         pass.env,
