@@ -109,13 +109,13 @@ async fn a_half_sent_head_is_closed_after_the_head_wait() {
 async fn an_idle_keep_alive_connection_is_closed_after_the_head_wait() {
     let (_d, h) = mock().await;
     let mut tcp = TcpStream::connect(h.addr()).await.unwrap();
+    // The keep-alive wait starts only once the answer is written, so it ends after this.
+    let since = Instant::now();
     tcp.write_all(get("/users", None).as_bytes()).await.unwrap();
     assert!(read_response(&mut tcp).await.starts_with("HTTP/1.1 200"));
-    // The wait restarts when the answer is written, a little before it is read here.
-    let since = Instant::now();
     read_to_close(&mut tcp).await;
     assert!(
-        since.elapsed() >= WAIT / 2,
+        since.elapsed() >= WAIT,
         "closed after {:?}",
         since.elapsed()
     );
