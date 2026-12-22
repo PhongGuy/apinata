@@ -1009,8 +1009,8 @@ first of three rules that finds one:
 3. Any other URL is matched by path template, on the URL that was sent. The
    address is left out first: a written `https://api.example.com`, a host
    written without a scheme, variables standing for them as in
-   `{{scheme}}://{{host}}`, or one leading `{{variable}}` with any text up to
-   the first `/`, as in `{{host}}:8080`. The remaining path segments are then
+   `{{scheme}}://{{host}}`, or one leading `{{variable}}` with a port, a host
+   suffix or another variable glued to it, as in `{{host}}:8080`. The remaining path segments are then
    compared with each path of the description that has as many segments, as
    is and with a server base path removed. A literal segment of the
    description must be repeated exactly, in the same letter case, and a
@@ -1047,8 +1047,9 @@ for it, when:
   leading variable (`{{base}}/files/:name.json`);
 - the request is in a folder that was imported from a different description.
 
-A variable in the path is read as one segment. An empty one is always caught
-as not fitting. One holding a `/` is caught after a written address, where
+A variable in the path is read as one segment. An empty one is caught as not
+fitting, unless another variable holds a `/` that makes up for it. One
+holding a `/` is caught after a written address, where
 the two paths must be equally long. After a leading `{{variable}}`, which may
 hold a path of its own, it is caught only when a literal segment ends up
 beside a different value; otherwise the request is matched on the last

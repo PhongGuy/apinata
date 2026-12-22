@@ -262,6 +262,50 @@ fn text_glued_to_the_leading_variable_is_part_of_the_address() {
 }
 
 #[test]
+fn a_port_glued_to_the_leading_variable_is_never_read_as_a_path_parameter() {
+    let sent = "http://h.test:8080/pets/7";
+    let report = got(
+        &["/{tenant}/pets/{id}", "/pets/{id}"],
+        "{{host}}:8080/pets/:id",
+        sent,
+    );
+    assert_eq!(matched(&report), ("GET /pets/{}", MatchedBy::PathTemplate));
+    let report = got(&["/{tenant}/pets/{id}"], "{{host}}:8080/pets/:id", sent);
+    assert_eq!(skipped(&report), NO_MATCH);
+    // A named parameter in the same place is still one.
+    let report = got(
+        &["/{tenant}/pets", "/pets"],
+        "{{base}}:tenant/pets",
+        "http://h.test/acme/pets",
+    );
+    assert_eq!(matched(&report), ("GET /{}/pets", MatchedBy::Key));
+}
+
+#[test]
+fn plain_text_glued_to_the_leading_variable_is_the_first_path_segment() {
+    let paths = ["/pets/{id}", "/{x}"];
+    let report = got(&paths, "{{baseUrl}}pets/42", "http://h.test/pets/42");
+    assert_eq!(matched(&report), ("GET /pets/{}", MatchedBy::PathTemplate));
+    // The variable did not end with a slash, so the text became part of the host.
+    let report = got(&paths, "{{baseUrl}}pets/42", "http://h.testpets/42");
+    assert_eq!(skipped(&report), NO_FIT);
+}
+
+#[test]
+fn a_percent_encoded_server_base_path_is_removed() {
+    let contract = contract_in(ROOT, &spec(&["https://api.test/my%20api"], &["/pets/{id}"]));
+    let report = check_sent(
+        &contract,
+        "r.yml",
+        "GET",
+        "{{h}}/my%20api/pets/42",
+        "http://h.test/my%20api/pets/42",
+        &Response::new(200),
+    );
+    assert_eq!(matched(&report), ("GET /pets/{}", MatchedBy::PathTemplate));
+}
+
+#[test]
 fn a_percent_encoded_literal_of_the_description_is_compared_decoded() {
     let paths = ["/p/a%20b", "/p/{id}"];
     let report = got(&paths, "{{b}}/p/{{v}}", "http://h.test/p/a%20b");

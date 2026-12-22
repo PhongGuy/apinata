@@ -62,7 +62,13 @@ pub(crate) fn match_operation(
     let (verb, path) = key.split_once(' ').unwrap_or((key.as_str(), ""));
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let mut found: Vec<usize> = index.lookup(&key).to_vec();
-    for base in index.base_paths() {
+    // The key would read a port or host suffix glued to the leading variable as a path
+    // segment, so such a URL is left to the template rule.
+    let keyed = !leading_variable(raw_url).is_some_and(|rest| glued_address(rest).is_some());
+    if !keyed {
+        found.clear();
+    }
+    for base in index.base_paths().iter().filter(|_| keyed) {
         let strips =
             base.len() <= segments.len() && base.iter().zip(&segments).all(|(b, s)| b == s);
         if strips {
@@ -127,7 +133,7 @@ fn match_template(index: &OperationIndex, raw_url: &str, sent_url: &str, method:
     let behind = |base: &&Vec<String>| {
         base.len() <= written.len()
             && (base.iter().zip(&written).zip(values))
-                .all(|((b, w), value)| !matches!(w, Written::Param) && b == value)
+                .all(|((b, w), value)| !matches!(w, Written::Param) && decoded(b) == *value)
     };
     let bases = index.base_paths().iter().filter(behind).map(Vec::len);
     let method = method.to_ascii_uppercase();
@@ -181,8 +187,30 @@ struct WrittenPath {
     slash: bool,
 }
 
+/// What follows the one leading `{{variable}}` of a URL written without a scheme, up to its
+/// query or fragment.
+fn leading_variable(raw_url: &str) -> Option<&str> {
+    let url = raw_url.split(['?', '#']).next().unwrap_or("");
+    let scheme = url.split_once("://").filter(|(s, _)| !s.contains('/'));
+    let leading = url
+        .strip_prefix("{{")
+        .and_then(|rest| rest.split_once("}}"));
+    leading.filter(|_| scheme.is_none()).map(|(_, rest)| rest)
+}
+
+/// The path after text glued to the leading variable that still belongs to the address: a
+/// port (`:8080`, `:{{port}}`), a host suffix (`.example.com`) or another variable. `None`
+/// when `rest` starts with a slash or with plain text, which is the path's first segment.
+fn glued_address(rest: &str) -> Option<&str> {
+    let glued = &rest[..rest.find('/').unwrap_or(rest.len())];
+    let port = glued.strip_prefix(':').is_some_and(|port| {
+        port.starts_with("{{") || (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+    });
+    (port || glued.starts_with('.') || glued.starts_with("{{")).then(|| &rest[glued.len()..])
+}
+
 /// The written URL's path after its address: `scheme://authority`, the authority alone when
-/// no scheme is written, or one leading `{{variable}}` with any text up to the first slash.
+/// no scheme is written, or one leading `{{variable}}` with a port or host suffix glued to it.
 /// `None` for a `.` or `..` segment, which the sent URL no longer shows.
 fn written_path(raw_url: &str) -> Option<WrittenPath> {
     let url = raw_url.split(['?', '#']).next().unwrap_or("");
@@ -196,7 +224,7 @@ fn written_path(raw_url: &str) -> Option<WrittenPath> {
             let (authority, path) = rest.split_at(from_slash(rest));
             (path, !scheme.contains("{{") && !authority.contains("{{"))
         }
-        (None, Some((_, rest))) => (&rest[from_slash(rest)..], false),
+        (None, Some((_, rest))) => (glued_address(rest).unwrap_or(rest), false),
         (None, None) => {
             let (authority, path) = url.split_at(from_slash(url));
             (path, !authority.contains("{{"))
