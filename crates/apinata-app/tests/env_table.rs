@@ -1812,6 +1812,23 @@ fn a_hidden_character_in_a_name_or_a_value_is_shown_as_a_token(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn a_zero_width_space_inside_a_name_is_shown_as_a_token(cx: &mut TestAppContext) {
+    let (_win, _host, table) = host(
+        cx,
+        vec![EnvRow {
+            name: "to\u{200b}ken".into(),
+            value: "v".into(),
+            enabled: true,
+            secret: false,
+            source: Some(0),
+            unsaved: false,
+        }],
+    );
+    let name = table.read_with(cx, |t, _| t.name_input(0).cloned().expect("row"));
+    assert_eq!(hidden_tokens(cx, &name), [(2..5, "U+200B".to_owned())]);
+}
+
+#[gpui_kit::test]
 fn a_secret_value_takes_a_token_only_while_it_is_shown(cx: &mut TestAppContext) {
     let text = "a\u{202e}b";
     let (win, _host, table) = host(cx, rows());

@@ -2345,6 +2345,25 @@ composer of a session tab. A secret with
 no value, and a name another environment defines exactly as written, keep
 their own hints, and a name read from inside a secret value gets none.
 
+The opposite case is hinted too. When the placeholder is plain but a variable
+is defined under a name that holds a hidden character, so that `{{token}}`
+finds nothing although a `token` row is in plain sight, the hint names where
+that name is defined and the character it holds: `environment dev defines a
+name that looks like token but holds hidden character U+200B; retype that
+name`. The place is the selected environment, the collection's variables, a
+folder's or the request's variables, the global environment, the data file, a
+runtime variable, another environment, or the collection's `.env` file; the
+variables of the computer's own environment are never searched. The hint never
+carries a value, and it is shown in the same places as the one above; the
+app's error block offers no variable to add, since the remedy is to retype the
+name where it is defined, and the environment editor marks the character in
+the name. Names are compared only after hidden characters are taken out, so
+letters that merely look alike are not matched, and an emoji held together by
+a joiner is left as it is. A placeholder that holds a hidden character itself,
+a name another environment defines exactly, and a name another request
+captures keep their own hints. `apinata check` and the MCP `check_collection`
+tool end the undefined-variable message with the same words.
+
 A send that is refused before anything goes out names the character that
 broke it, where the error can tell. When JSON does not parse because the parser
 stopped at a hidden character, the error says which and where, after variables
