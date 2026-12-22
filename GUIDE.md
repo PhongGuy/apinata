@@ -3220,7 +3220,9 @@ the `fault`: its `kind` (`error`, `rate_limited`, `closed`, `reset`, `other`,
 or null when the scenario only added latency), the `delay_ms` it added and,
 when the body was cut, `body_sent`, the body bytes that were to go out first. A
 `closed` or `reset` fault without `body_sent` ended the connection before any
-answer; `status` is then the status that would have been sent.
+answer; `status` is then the status that would have been sent. An answer that
+had no body to cut and so went out whole shows as `closed` with a `body_sent`
+of 0, also under a `reset` scenario.
 The agent can record another app's traffic the way `apinata capture` does.
 `capture_start` names the hosts the proxy may reach, a time limit of 1 to 60
 minutes (10 by default) and, for a reverse proxy, the `upstream` URL. The first
