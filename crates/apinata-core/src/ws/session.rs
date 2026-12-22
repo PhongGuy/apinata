@@ -374,8 +374,8 @@ impl WsSession {
     }
 
     /// Sends a resolved message. A resolution failure sends nothing and, while the session is
-    /// still live, lands as an `Error` event, so `Closed` stays last. The hint rides on the returned error
-    /// only, because each shell words it for its own remedies.
+    /// still live, lands as an `Error` event, so `Closed` stays last. A hint each shell words for its
+    /// own remedies rides on the returned error only; one worded alike everywhere is in the event too.
     async fn send_resolved(
         &self,
         resolved: Result<WsOutgoing, ResolveError>,
@@ -396,7 +396,7 @@ impl WsSession {
         }
         let e = e.with_hint(|name| vars.undefined_hint(file, name));
         self.shared
-            .record(WsDirection::Info, WsEventKind::Error, e.to_string(), 0);
+            .record(WsDirection::Info, WsEventKind::Error, e.event_text(), 0);
         WsError::Resolve(e)
     }
 

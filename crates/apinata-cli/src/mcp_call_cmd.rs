@@ -545,11 +545,7 @@ fn check_calls(
 /// error is the item's or the arguments' shape and exits 3.
 fn resolve_failure(e: &ResolveError, prefix: &str) -> Failure {
     if let ResolveError::UndefinedVariable { .. } = e {
-        let message = match e.cli_hint() {
-            Some(hint) => format!("{prefix}{e}\nhint: {hint}"),
-            None => format!("{prefix}{e}"),
-        };
-        return (EXIT_FAILED, message);
+        return (EXIT_FAILED, format!("{prefix}{}", out::resolve_text(e)));
     }
     (EXIT_USAGE, format!("{prefix}{e}"))
 }

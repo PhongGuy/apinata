@@ -156,6 +156,7 @@ mod cli_team;
 mod cli_trust;
 mod cli_trust_scripts;
 mod cli_undefined_hint;
+mod cli_undefined_hint_hidden;
 mod cli_url_trim;
 mod cli_usage;
 mod cli_userinfo_auth;

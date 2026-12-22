@@ -101,6 +101,23 @@ fn an_undefined_variable_in_a_message_sends_nothing_and_says_why(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_placeholder_holding_a_hidden_character_says_so_under_the_composer(cx: &mut TestAppContext) {
+    let l = open_live(cx);
+    set_messages(cx, &l, |list| {
+        apinata_app::ws_messages::set_data(&list, 0, "{{na\u{200b}me}}")
+    });
+    l.model
+        .update(cx, |m, cx| m.send_selected(&l.root, ip("echo.yml"), cx));
+    wait_real(cx, |cx| error(cx, &l).is_some());
+    let said = error(cx, &l).unwrap();
+    assert!(
+        said.contains("na\u{fffd}me holds hidden character U+200B; retype the placeholder"),
+        "{said}"
+    );
+    assert!(l.peer.seen.with_prefix("recv: ").is_empty());
+}
+
+#[gpui_kit::test]
 fn a_send_with_no_selected_message_says_so(cx: &mut TestAppContext) {
     let l = open_live(cx);
     set_messages(cx, &l, |mut list| {

@@ -21,6 +21,7 @@ use crate::environment::{EnvValue, ResolvedEnv, resolve_environment};
 use crate::error::{ContextError, UndefinedHint};
 use crate::file_access::{FileAccess, FileScope};
 use crate::global_env::GlobalEnvironments;
+use crate::hidden_place::{HiddenClass, first_hidden};
 use crate::interpolate::{Tracker, Vars, interpolate_lenient};
 use crate::iteration_data::IterationData;
 use crate::js;
@@ -1121,6 +1122,11 @@ impl VarContext {
             return Some(UndefinedHint::DefinedElsewhere {
                 environments: defining.into_iter().map(str::to_owned).collect(),
             });
+        }
+        // A character that does not show explains the name better than any place to define it;
+        // an environment that defines the very same name, above, is the truer answer.
+        if let Some((code_point, more)) = first_hidden(name, HiddenClass::All) {
+            return Some(UndefinedHint::HiddenCharacter { code_point, more });
         }
         if !definable_name(name) {
             return None;

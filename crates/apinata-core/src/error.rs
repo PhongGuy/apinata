@@ -1,6 +1,7 @@
 //! Error types returned by the public API.
 
 use crate::document::rebase;
+use crate::hidden_char::display_safe;
 use crate::item_path::ItemPath;
 use crate::not_found::{env_text, not_found_text};
 use crate::outside_env::EnvFileKind;
@@ -454,6 +455,14 @@ pub enum UndefinedHint {
         /// Those requests' item paths, in collection order.
         requests: Vec<String>,
     },
+    /// The placeholder holds a character that does not show, so it names no variable anyone
+    /// wrote on purpose.
+    HiddenCharacter {
+        /// The first such character of the name.
+        code_point: char,
+        /// How many more follow it.
+        more: usize,
+    },
     /// No environment and no variable of the collection, its folders or the request defines it.
     Undeclared,
 }
@@ -552,6 +561,18 @@ impl UndefinedHint {
                     _ => format!("{name} is captured from the response of {which}; {run}"),
                 }
             }
+            // Worded alike for every shell: the remedy is in the request, not in a flag.
+            (UndefinedHint::HiddenCharacter { code_point, more }, _) => {
+                let rest = match more {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                format!(
+                    "{} holds hidden character U+{:04X}{rest}; retype the placeholder",
+                    display_safe(name),
+                    u32::from(*code_point)
+                )
+            }
             (UndefinedHint::Undeclared, HintShell::Cli) => format!(
                 "no environment or collection variable defines {name}; add it to the collection's variables or pass --env-var {}",
                 shell_word(&format!("{name}=VALUE"))
@@ -602,6 +623,15 @@ impl ResolveError {
                 hint: Some(hint),
             } => Some(hint.mcp_text(name)),
             _ => None,
+        }
+    }
+
+    /// The error as a session event says it. Every shell reads the same event, so it carries
+    /// the hint only when they all word it alike.
+    pub(crate) fn event_text(&self) -> String {
+        match (self.cli_hint(), self.mcp_hint()) {
+            (Some(cli), Some(mcp)) if cli == mcp => format!("{self}; {cli}"),
+            _ => self.to_string(),
         }
     }
 

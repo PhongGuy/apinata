@@ -506,7 +506,8 @@ async fn fetch(
                 // Nothing was sent, so only the request's hidden characters are true of it.
                 return Err(failure.warned(unsent_hidden_warnings(&file, &context)));
             }
-            let target = prepare_grpc_connection(&file, &context).map_err(|e| e.to_string())?;
+            let target = prepare_grpc_connection(&file, &context)
+                .map_err(|e| crate::response_pane::resolve_line(&e))?;
             let mask = SecretMask::new(&target.hidden_values());
             let url = target.url().to_owned();
             exec.grpc_schema(&target, source)
