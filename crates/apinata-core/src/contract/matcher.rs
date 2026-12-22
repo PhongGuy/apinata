@@ -1,7 +1,7 @@
 //! Finding the operation of the description that a collection request was made for.
 
-use super::MatchedBy;
 use super::index::{OperationIndex, Seg, decoded};
+use super::{MatchedBy, WrittenPathFit};
 use crate::import::SpecBaseline;
 use crate::import::operation_key;
 use crate::item_path::ItemPath;
@@ -25,7 +25,8 @@ pub(crate) enum Match {
 ///
 /// A request under one of `folders` belongs to another description. Otherwise the root
 /// `baseline`'s record of the file decides, then the written URL's operation key, as is or
-/// with any server base path removed, and last the sent path against the path templates.
+/// with any server base path removed, and last the sent path against the path templates,
+/// which `fit` rules out when a variable segment of the written path held a `/`.
 pub(crate) fn match_operation(
     index: &OperationIndex,
     baseline: Option<&SpecBaseline>,
@@ -33,6 +34,7 @@ pub(crate) fn match_operation(
     request_path: &ItemPath,
     raw_url: &str,
     sent_url: &str,
+    fit: WrittenPathFit,
     method: &str,
 ) -> Match {
     let request = request_path.as_str();
@@ -80,6 +82,9 @@ pub(crate) fn match_operation(
     found.dedup();
     match found.as_slice() {
         [only] => Match::Found(*only, MatchedBy::Key),
+        // A variable that held a slash spread over sent segments the template rule would
+        // count as the written path's own.
+        [] if fit == WrittenPathFit::VariableHeldSlash => Match::Skipped(NO_FIT),
         [] => match_template(index, raw_url, sent_url, method),
         _ => Match::Skipped(AMBIGUOUS),
     }
@@ -215,23 +220,7 @@ fn glued_address(rest: &str) -> Option<&str> {
 /// no scheme is written, or one leading `{{variable}}` with a port or host suffix glued to it.
 /// `None` for a `.` or `..` segment, which the sent URL no longer shows.
 fn written_path(raw_url: &str) -> Option<WrittenPath> {
-    let url = raw_url.split(['?', '#']).next().unwrap_or("");
-    let from_slash = |text: &str| text.find('/').unwrap_or(text.len());
-    let scheme = url.split_once("://").filter(|(s, _)| !s.contains('/'));
-    let leading = url
-        .strip_prefix("{{")
-        .and_then(|rest| rest.split_once("}}"));
-    let (path, whole) = match (scheme, leading) {
-        (Some((scheme, rest)), _) => {
-            let (authority, path) = rest.split_at(from_slash(rest));
-            (path, !scheme.contains("{{") && !authority.contains("{{"))
-        }
-        (None, Some((_, rest))) => (glued_address(rest).unwrap_or(rest), false),
-        (None, None) => {
-            let (authority, path) = url.split_at(from_slash(url));
-            (path, !authority.contains("{{"))
-        }
-    };
+    let (path, whole) = path_after_address(raw_url);
     let mut segments = Vec::new();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
         segments.push(if segment.contains("{{") {
@@ -252,6 +241,35 @@ fn written_path(raw_url: &str) -> Option<WrittenPath> {
         whole,
         slash: path.ends_with('/'),
     })
+}
+
+/// The path of `raw_url` up to its query, after the address [`written_path`] describes, and
+/// whether that address held no variable.
+fn path_after_address(raw_url: &str) -> (&str, bool) {
+    let url = raw_url.split(['?', '#']).next().unwrap_or("");
+    let from_slash = |text: &str| text.find('/').unwrap_or(text.len());
+    let scheme = url.split_once("://").filter(|(s, _)| !s.contains('/'));
+    let leading = url
+        .strip_prefix("{{")
+        .and_then(|rest| rest.split_once("}}"));
+    match (scheme, leading) {
+        (Some((scheme, rest)), _) => {
+            let (authority, path) = rest.split_at(from_slash(rest));
+            (path, !scheme.contains("{{") && !authority.contains("{{"))
+        }
+        (None, Some((_, rest))) => (glued_address(rest).unwrap_or(rest), false),
+        (None, None) => {
+            let (authority, path) = url.split_at(from_slash(url));
+            (path, !authority.contains("{{"))
+        }
+    }
+}
+
+/// The written path's segments that hold a `{{variable}}`, after the address `written_path`
+/// leaves out, so a leading variable and a port or host glued to it are not among them.
+pub(crate) fn path_variable_segments(raw_url: &str) -> Vec<&str> {
+    let (path, _) = path_after_address(raw_url);
+    path.split('/').filter(|s| s.contains("{{")).collect()
 }
 
 /// The percent-decoded path segments of the URL that went out, and whether the path ends
@@ -336,7 +354,16 @@ mod tests {
         let found = |url: &str| {
             key(
                 &index,
-                match_operation(&index, None, &[], &path("r.yml"), url, &sent(url), "get"),
+                match_operation(
+                    &index,
+                    None,
+                    &[],
+                    &path("r.yml"),
+                    url,
+                    &sent(url),
+                    WrittenPathFit::Exact,
+                    "get",
+                ),
             )
         };
         assert_eq!(found("{{baseUrl}}/pets").as_deref(), Some("GET /pets"));
@@ -370,6 +397,7 @@ mod tests {
             &path("r.yml"),
             url,
             &sent(url),
+            WrittenPathFit::Exact,
             "GET",
         ) {
             Match::Skipped(reason) => reason,
@@ -401,6 +429,7 @@ mod tests {
             &path("pets/one.yml"),
             "{{baseUrl}}/renamed",
             &sent("{{baseUrl}}/renamed"),
+            WrittenPathFit::Exact,
             "GET",
         );
         assert_eq!(key(&index, got).as_deref(), Some("GET /pets/{}"));
@@ -411,6 +440,7 @@ mod tests {
             &path("pets/gone.yml"),
             "{{baseUrl}}/pets",
             &sent("{{baseUrl}}/pets"),
+            WrittenPathFit::Exact,
             "GET",
         );
         assert_eq!(
@@ -431,6 +461,7 @@ mod tests {
             &path("other/deep/list.yml"),
             "{{baseUrl}}/pets",
             &sent("{{baseUrl}}/pets"),
+            WrittenPathFit::Exact,
             "GET",
         );
         assert_eq!(got, Match::Skipped("imported from another description"));
@@ -441,6 +472,7 @@ mod tests {
             &path("otherwise.yml"),
             "{{baseUrl}}/pets",
             &sent("{{baseUrl}}/pets"),
+            WrittenPathFit::Exact,
             "GET",
         );
         assert_eq!(key(&index, beside).as_deref(), Some("GET /pets"));
@@ -450,14 +482,32 @@ mod tests {
     fn a_real_path_value_matches_the_template_and_says_so() {
         let index = index();
         let url = "{{baseUrl}}/pets/42";
-        let got = match_operation(&index, None, &[], &path("r.yml"), url, &sent(url), "GET");
+        let got = match_operation(
+            &index,
+            None,
+            &[],
+            &path("r.yml"),
+            url,
+            &sent(url),
+            WrittenPathFit::Exact,
+            "GET",
+        );
         let Match::Found(i, by) = got else {
             panic!("{got:?}");
         };
         assert_eq!(index.get(i).key, "GET /pets/{}");
         assert_eq!(by, MatchedBy::PathTemplate);
         let url = "{{baseUrl}}/pets/:id";
-        let got = match_operation(&index, None, &[], &path("r.yml"), url, &sent(url), "GET");
+        let got = match_operation(
+            &index,
+            None,
+            &[],
+            &path("r.yml"),
+            url,
+            &sent(url),
+            WrittenPathFit::Exact,
+            "GET",
+        );
         assert!(matches!(got, Match::Found(_, MatchedBy::Key)), "{got:?}");
     }
 
@@ -480,7 +530,16 @@ mod tests {
         assert!(index.bucket("GET", 1).is_empty());
         assert!(index.bucket("DELETE", 2).is_empty());
         let url = "{{b}}/r14999/7";
-        let got = match_operation(&index, None, &[], &path("r.yml"), url, &sent(url), "put");
+        let got = match_operation(
+            &index,
+            None,
+            &[],
+            &path("r.yml"),
+            url,
+            &sent(url),
+            WrittenPathFit::Exact,
+            "put",
+        );
         let Match::Found(i, MatchedBy::PathTemplate) = got else {
             panic!("{got:?}");
         };
@@ -504,6 +563,7 @@ mod tests {
                 &path("r.yml"),
                 &raw,
                 sent.as_str(),
+                WrittenPathFit::Exact,
                 "GET",
             );
             match got {
@@ -525,5 +585,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A root with one parameter beside a two-segment template, the shape a path held in one
+    /// variable can be mistaken for.
+    fn rooted() -> OperationIndex {
+        let doc = json!({"openapi": "3.0.3", "paths": {
+            "/{tenant}": {"get": {}}, "/pets/{id}": {"get": {}}
+        }});
+        OperationIndex::build(&doc, Version::V30)
+    }
+
+    #[test]
+    fn a_variable_that_held_a_slash_does_not_fit_the_written_path() {
+        let index = rooted();
+        let url = "{{baseUrl}}/{{rest}}";
+        let got = |fit| {
+            let sent = "http://h.test/pets/42";
+            match_operation(&index, None, &[], &path("r.yml"), url, sent, fit, "GET")
+        };
+        assert_eq!(
+            got(WrittenPathFit::VariableHeldSlash),
+            Match::Skipped(NO_FIT)
+        );
+    }
+
+    #[test]
+    fn a_variable_that_held_one_segment_still_matches_by_template() {
+        let index = rooted();
+        let found = |url: &str| {
+            let got = match_operation(
+                &index,
+                None,
+                &[],
+                &path("r.yml"),
+                url,
+                &sent(url),
+                WrittenPathFit::Exact,
+                "GET",
+            );
+            key(&index, got)
+        };
+        assert_eq!(found("{{baseUrl}}/{{id}}").as_deref(), Some("GET /{}"));
+        assert_eq!(
+            found("{{baseUrl}}/pets/{{id}}").as_deref(),
+            Some("GET /pets/{}")
+        );
+    }
+
+    #[test]
+    fn only_variable_segments_of_the_path_are_listed() {
+        let listed = |url| path_variable_segments(url);
+        assert_eq!(listed("{{baseUrl}}/{{rest}}"), ["{{rest}}"]);
+        assert_eq!(listed("{{baseUrl}}/pets/{{id}}?q={{q}}"), ["{{id}}"]);
+        assert_eq!(listed("{{host}}:{{port}}/a/x{{b}}y"), ["x{{b}}y"]);
+        assert_eq!(listed("{{host}}.example.test/{{v}}"), ["{{v}}"]);
+        assert_eq!(listed("http://{{host}}:8080/{{a}}/b/"), ["{{a}}"]);
+        assert!(listed("{{baseUrl}}").is_empty());
+        assert!(listed("https://{{host}}/pets").is_empty());
     }
 }

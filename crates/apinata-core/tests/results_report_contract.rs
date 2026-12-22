@@ -1,7 +1,7 @@
 //! Contract checks in the run report: the JSON rows and counts, and the text lines.
 
 use crate::contract_support::{ROOT, contract_in, sent};
-use apinata_core::contract::ContractVerdict;
+use apinata_core::contract::{ContractVerdict, WrittenPathFit};
 use apinata_core::{ItemPath, Outcome, RequestResult, Response, ResultsReport};
 use serde_json::{Value, json};
 
@@ -37,7 +37,14 @@ fn result(file: &str, route: &str, status: u16, body: &str) -> RequestResult {
         .with_header("X-Rate", "5")
         .with_text_body(body);
     let url = format!("{{{{base}}}}{route}");
-    let report = contract_in(ROOT, &spec()).check(&item, &url, &sent(&url), "GET", &response);
+    let report = contract_in(ROOT, &spec()).check(
+        &item,
+        &url,
+        &sent(&url),
+        WrittenPathFit::Exact,
+        "GET",
+        &response,
+    );
     let failed = report
         .checks
         .iter()

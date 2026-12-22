@@ -145,7 +145,7 @@ pub(crate) fn doc(result: &RequestResult, seen: &Redactor) -> Option<ContractDoc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apinata_core::contract::Contract;
+    use apinata_core::contract::{Contract, WrittenPathFit};
     use apinata_core::{Collection, ItemPath, Outcome, RequestResult, Response};
     use serde_json::json;
 
@@ -164,7 +164,7 @@ mod tests {
             .with_header("Content-Type", "application/json")
             .with_text_body(body);
         let sent = url.replace("{{base}}", "http://127.0.0.1:1");
-        let report = contract.check(&path, url, &sent, "GET", &response);
+        let report = contract.check(&path, url, &sent, WrittenPathFit::Exact, "GET", &response);
         let mut result =
             RequestResult::from_parts(path, "pets", Outcome::Failed, Some(response), Vec::new());
         result.contract = Some(report);

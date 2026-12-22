@@ -1,6 +1,7 @@
 //! Timing and stack probes behind the contract bounds. Run one in release with
 //! `-- --ignored --nocapture`.
 
+use super::WrittenPathFit;
 use super::index::OperationIndex;
 use crate::import::load::load;
 use crate::import::openapi::version::Version;
@@ -415,6 +416,7 @@ fn match_in_a_bucket_of_15_000_operations() {
                 &path,
                 &raw,
                 &sent,
+                WrittenPathFit::Exact,
                 "GET",
             ));
         }

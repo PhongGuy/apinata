@@ -15,6 +15,7 @@ pub use report::{
 pub use setting::ContractSetting;
 
 use crate::collection::Collection;
+use crate::context::VarContext;
 use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::import::load::load;
 use crate::import::openapi::version::Version;
@@ -22,14 +23,52 @@ use crate::import::{
     DocumentError, FetchError, SourceFetch, SpecBaseline, SpecLocation, fetch_source, read_reason,
     recorded_spec, spec_location,
 };
+use crate::interpolate::interpolate_lenient;
 use crate::item_path::ItemPath;
+use crate::request::RequestFile;
 use crate::response::Response;
 use index::OperationIndex;
 use matcher::{Match, match_operation};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Whether the sent path keeps the written path's segments: a `{{variable}}` segment of the
+/// written path that held a `/` spread over several sent segments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WrittenPathFit {
+    /// Each variable segment held at most one sent segment.
+    Exact,
+    /// A variable segment held a `/`, so the sent path no longer lines up with the written one.
+    VariableHeldSlash,
+}
+
+/// How `request`'s written path fits what `ctx` makes of it: each `{{variable}}` segment is
+/// expanded leniently and only whether one held a `/` comes back, never a value. Read before
+/// the send, since a post-response capture may rewrite the variable.
+pub(crate) fn written_path_fit(request: &RequestFile, ctx: &VarContext) -> WrittenPathFit {
+    let segments = matcher::path_variable_segments(request.url());
+    if segments.is_empty() {
+        return WrittenPathFit::Exact;
+    }
+    let (vars, _) = ctx.lookup_for(request);
+    let tracker = ctx.tracker(BTreeSet::new());
+    let generator = RefCell::new(ctx.generator());
+    let expanded = |segment: &&str| interpolate_lenient(segment, &vars, &tracker, &generator);
+    if segments
+        .iter()
+        .map(expanded)
+        .any(|value| value.contains('/'))
+    {
+        WrittenPathFit::VariableHeldSlash
+    } else {
+        WrittenPathFit::Exact
+    }
+}
 
 /// A parsed OpenAPI description, ready to check responses against. Cloning shares it.
 #[derive(Clone)]
@@ -146,12 +185,14 @@ impl Contract {
 
     /// Check `response` against the operation the request at `request_path` matches: by its
     /// import record, by `raw_url` as the file writes it, or by the path of `sent_url`, the URL
-    /// that went out. Pure and synchronous.
+    /// that went out. `fit` says whether a variable segment of the written path held a `/`, in
+    /// which case the path template rule does not apply. Pure and synchronous.
     pub fn check(
         &self,
         request_path: &ItemPath,
         raw_url: &str,
         sent_url: &str,
+        fit: WrittenPathFit,
         method: &str,
         response: &Response,
     ) -> ContractReport {
@@ -171,6 +212,7 @@ impl Contract {
             request_path,
             raw_url,
             sent_url,
+            fit,
             method,
         );
         match found {

@@ -5,7 +5,7 @@ use crate::cancel::CancelHandle;
 use crate::collection::{Collection, Folder};
 use crate::connect_hint::ReachFailure;
 use crate::context::VarContext;
-use crate::contract::{Contract, ContractReport, ContractVerdict};
+use crate::contract::{Contract, ContractReport, ContractVerdict, written_path_fit};
 use crate::cookies::{CookieJar, JarJournal, SetCookie};
 use crate::dynamic::draw_seed;
 use crate::error::{FileError, ResolveError, UndefinedHint};
@@ -4485,6 +4485,9 @@ async fn exchange(
             return;
         }
     };
+    // How the written path fit is read now: a post-response capture may rewrite its variables.
+    let path_fit = (opts.contract.is_some() && request.kind() == RequestKind::Http)
+        .then(|| written_path_fit(request, ctx));
     // What the scripts read joins the request's secrets before the guard and the executor judge it.
     // Later phases read a GraphQL object body as it was sent.
     if let Some(state) = &state {
@@ -4586,13 +4589,14 @@ async fn exchange(
     // Kept in the result before the later phases, so a cancel there still reports it.
     result.response = Some(response);
     // Checked here, on the final reply as received: before any script can edit the body.
-    if let (Some(contract), Some(response)) = (&opts.contract, &result.response)
-        && request.kind() == RequestKind::Http
+    if let (Some(contract), Some(response), Some(fit)) =
+        (&opts.contract, &result.response, path_fit)
     {
         result.contract = Some(contract.check(
             &result.path,
             request.url(),
             resolved.url(),
+            fit,
             request.method(),
             response,
         ));
