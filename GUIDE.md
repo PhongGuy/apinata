@@ -2099,7 +2099,10 @@ The same send checks four more kinds of place:
   and a parameter whose name holds a secret is not named. Every send that uses the
   auth reports them, also one that never went out because its token could not be
   fetched, where a hidden character in the client id is a likely cause of an
-  `invalid_client` answer.
+  `invalid_client` answer. Get token and Refresh in the token panel list the same
+  warnings under the token's status, whether or not a token came back, and so does
+  the MCP `oauth2_token` tool for a `fetch` or `refresh`: in its `warnings` field, or
+  after the error as `; warning: ...`.
 - **Form fields.** Each name and value of a form-urlencoded body, and each name,
   text value and file path of a multipart body: `hidden character U+200B in the
   value of form field "note"`, `in the name of form field "note"` or `in the file

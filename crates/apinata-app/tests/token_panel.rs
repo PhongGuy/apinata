@@ -959,3 +959,46 @@ fn get_token_sends_a_folder_password_still_being_typed(cx: &mut TestAppContext) 
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert!(posts[0].contains("password=new-pw"), "{posts:?}");
 }
+
+// The accessible label of the panel's warning line `ix`, `None` when it is not drawn.
+fn drawn_warning(cx: &mut TestAppContext, win: AnyWindowHandle, ix: usize) -> Option<String> {
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        let line = w.try_find(("oauth2-token-warning", ix));
+        line.and_then(|e| e.label().map(str::to_owned))
+    })
+    .unwrap()
+}
+
+// Get token lists a hidden character of its token request under the status, and a clean
+// fetch after the fix lists none.
+#[gpui_kit::test]
+fn get_token_lists_a_hidden_character_of_its_request(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = provider(cx, r#"{"access_token":"t1","expires_in":3600}"#, None);
+    let auth = cc(&server.uri()).replace("clientId: app", "clientId: \"app\u{200b}\"");
+    let file = format!("{}  auth:\n{auth}", request("a", "http://x.test/r"));
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &file)]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, view) = editor_for(cx, &ws, &root, "a.yml", false);
+    cx.update_window(win, |_, w, cx| {
+        w.click(("section", Section::Auth as usize), cx);
+        w.render_frame(cx)
+    })
+    .unwrap();
+    let panel = request_panel(cx, &view);
+    settle_panel(cx, &panel);
+    assert_eq!(drawn_warning(cx, win, 0), None);
+    panel.update(cx, |p, cx| p.get_token(cx));
+    settle_panel(cx, &panel);
+    let line = "hidden character U+200B in the client id of OAuth 2";
+    assert!(status(cx, &panel).starts_with("Valid"));
+    assert_eq!(panel.read_with(cx, |p, _| p.warnings().to_vec()), [line]);
+    assert_eq!(drawn_warning(cx, win, 0).as_deref(), Some(line));
+    assert_eq!(drawn_warning(cx, win, 1), None);
+
+    panel.update(cx, |p, cx| p.clear(cx));
+    settle_panel(cx, &panel);
+    assert!(panel.read_with(cx, |p, _| p.warnings().is_empty()));
+    assert_eq!(drawn_warning(cx, win, 0), None);
+}
