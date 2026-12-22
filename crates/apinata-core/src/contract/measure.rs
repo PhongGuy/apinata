@@ -89,6 +89,58 @@ fn parse_and_index_a_6_mb_description() {
     }
 }
 
+#[test]
+#[ignore = "timing probe; run in release with --nocapture"]
+fn parse_the_largest_description_the_loader_accepts() {
+    // Grow until the loader refuses, then time the last size it took, in both forms.
+    let mut n = 1000;
+    let mut accepted = None;
+    loop {
+        let bytes = serde_json::to_vec(&large_description(n)).expect("serializes");
+        if load(&bytes).is_err() {
+            break;
+        }
+        accepted = Some(n);
+        n += n / 2;
+    }
+    let n = accepted.expect("the smallest description loads");
+    let json_bytes = serde_json::to_vec(&large_description(n)).expect("serializes");
+    let yaml_bytes = yaml_serde::to_string(&large_description(n))
+        .expect("serializes")
+        .into_bytes();
+    for (name, bytes) in [("json", &json_bytes), ("yaml", &yaml_bytes)] {
+        let start = Instant::now();
+        match load(bytes) {
+            Ok(loaded) => {
+                let version = Version::of(&loaded.value).expect("a version");
+                let index = OperationIndex::build(&loaded.value, version);
+                println!(
+                    "{name}: n {n}, {} bytes, {} operations, load and index {:?}",
+                    bytes.len(),
+                    index.len(),
+                    start.elapsed()
+                );
+            }
+            Err(e) => println!(
+                "{name}: n {n}, {} bytes, refused after {:?}: {e:?}",
+                bytes.len(),
+                start.elapsed()
+            ),
+        }
+    }
+    // The byte cap alone: 64 MiB of one long string is a single value.
+    let pad = "x".repeat((64 << 20) - 200);
+    let padded =
+        format!(r#"{{"openapi":"3.0.3","info":{{"title":"{pad}","version":"1"}},"paths":{{}}}}"#);
+    let start = Instant::now();
+    let loaded = load(padded.as_bytes()).is_ok();
+    println!(
+        "64 MiB of one string: {} bytes, loaded {loaded}, {:?}",
+        padded.len(),
+        start.elapsed()
+    );
+}
+
 /// A 3.0 document whose `Page` schema has the shape of a typical list endpoint.
 pub(super) fn realistic() -> Value {
     json!({"components": {"schemas": {
