@@ -328,7 +328,7 @@ fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
     // A gRPC or MCP send is never prepared as HTTP, so its set is the context's secrets, the
     // values scripts read, the call target's hidden values and the context's secret values.
     let mut secrets = match state.http() {
-        Some(_) => known_secrets(&state.request, &state.ctx).map_err(|e| e.to_string())?,
+        Some(_) => known_secrets(&state.request, &state.ctx).map_err(|e| e.script_text())?,
         None => context_secrets(&state.request, &state.ctx),
     };
     let mut values = (state.sensitive.lock())
@@ -338,7 +338,7 @@ fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
         let prepared = (http.prepared.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let sent = resolve_prepared(prepared, &state.ctx).map_err(|e| e.to_string())?;
+        let sent = resolve_prepared(prepared, &state.ctx).map_err(|e| e.script_text())?;
         values.extend_from_slice(sent.sensitive_values());
         values.extend_from_slice(sent.auth_secrets());
         values.extend_from_slice(sent.derived());
@@ -353,7 +353,7 @@ fn fs_secrets(state: &HostState) -> Result<Vec<NamedSecret>, String> {
             Some(prepared) => prepare_grpc_connection_edited(file, ctx, prepared),
             None => prepare_grpc_connection(file, ctx),
         };
-        values.extend(target.map_err(|e| e.to_string())?.hidden_values());
+        values.extend(target.map_err(|e| e.script_text())?.hidden_values());
     }
     // An MCP call hides its target's and its own hidden values, as its row's log does.
     if let Some(call) = state.mcp() {

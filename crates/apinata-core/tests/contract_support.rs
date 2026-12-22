@@ -63,6 +63,17 @@ pub fn json(status: u16, body: &str) -> Response {
         .with_text_body(body)
 }
 
+/// `url` as it would go out when its leading `{{variable}}` holds a bare local origin.
+pub fn sent(url: &str) -> String {
+    match url
+        .strip_prefix("{{")
+        .and_then(|rest| rest.split_once("}}"))
+    {
+        Some((_, rest)) => format!("http://127.0.0.1{rest}"),
+        None => url.to_owned(),
+    }
+}
+
 /// The report for `method url` sent from the request file `path`.
 pub fn check(
     contract: &Contract,
@@ -71,9 +82,22 @@ pub fn check(
     url: &str,
     response: &Response,
 ) -> ContractReport {
+    check_sent(contract, path, method, url, &sent(url), response)
+}
+
+/// The report for `method url` from the request file `path`, which went out as `sent`.
+pub fn check_sent(
+    contract: &Contract,
+    path: &str,
+    method: &str,
+    url: &str,
+    sent: &str,
+    response: &Response,
+) -> ContractReport {
     contract.check(
         &ItemPath::new(path).expect("item path"),
         url,
+        sent,
         method,
         response,
     )

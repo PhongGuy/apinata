@@ -172,12 +172,22 @@ pub fn describe_error(error: &RunError, details: &str, env: Option<&str>) -> Err
             .hint()
             .filter(|h| !matches!(h, UndefinedHint::Undeclared));
         if let Some(hint) = hint {
-            sentence = format!("{sentence} {}.", app_hint(hint, name));
+            let mut why = app_hint(hint, name);
+            // This hint opens with the place, not the name, so it starts its own sentence.
+            if let UndefinedHint::LookAlikeDefined { .. } = hint
+                && let Some(first) = why.get(..1)
+            {
+                why = first.to_uppercase() + &why[1..];
+            }
+            sentence = format!("{sentence} {why}.");
             if let UndefinedHint::DefinedElsewhere { environments } = hint {
                 use_environments = environments.clone();
             }
-            // A name nobody can see whole is one to retype, never one to define.
-            if let UndefinedHint::HiddenCharacter { .. } = hint {
+            // A name nobody can see whole is one to retype, never one to define; defining
+            // the plain name beside its look-alike would leave two rows that read the same.
+            if let UndefinedHint::HiddenCharacter { .. } | UndefinedHint::LookAlikeDefined { .. } =
+                hint
+            {
                 add = None;
             }
         }
@@ -419,6 +429,10 @@ fn app_hint(hint: &UndefinedHint, name: &str) -> String {
         // The MCP wording offers no CLI flag: only running the capturing request first, or
         // adding the variable to the collection.
         UndefinedHint::CapturedElsewhere { .. } | UndefinedHint::Undeclared => hint.mcp_text(name),
+        // Both remedies are a retype, which no shell words differently.
+        UndefinedHint::HiddenCharacter { .. } | UndefinedHint::LookAlikeDefined { .. } => {
+            hint.mcp_text(name)
+        }
         // A future hint kind reads in the core's words until the app words it.
         other => other.cli_text(name),
     }

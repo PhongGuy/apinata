@@ -44,7 +44,7 @@ async fn reports_each_outcome_without_bodies_and_one_progress_per_request() {
     let result = server.ok("run_folder", json!({"path": "api"})).await;
     assert_eq!(
         result["summary"],
-        json!({"requests": 3, "passed": 1, "unverified": 0, "no_tests": 1, "failed": 1, "errored": 1, "skipped": 0, "cancelled": 0})
+        json!({"requests": 3, "passed": 1, "unverified": 0, "no_tests": 1, "failed": 1, "errored": 1, "skipped": 0, "cancelled": 0, "contract_passed": 0, "contract_failed": 0, "contract_skipped": 0})
     );
     let outcomes: Vec<&str> = result["results"]
         .as_array()

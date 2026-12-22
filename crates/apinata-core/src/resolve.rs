@@ -31,6 +31,7 @@ use crate::error::ResolveError;
 use crate::file_access::{FileAccess, FileReadError, FileScope};
 use crate::hawk;
 use crate::header_check::header_problem;
+use crate::hidden_at::json_hidden_suffix;
 use crate::hidden_place::{
     HiddenClass, HiddenFinding, HiddenPlace, HiddenScan, LabelMask, Shown, label_secrets,
 };
@@ -3208,9 +3209,12 @@ fn render_graphql(
         written[0] = std::mem::replace(query, expanded);
     }
     if let Some(serde_json::Value::String(variables)) = object.get("variables") {
-        let parsed = serde_json::from_str(&scope.expand(variables)?).map_err(|e| {
+        let expanded = scope.expand(variables)?;
+        let parsed = serde_json::from_str(&expanded).map_err(|e| {
+            let hidden =
+                json_hidden_suffix(&expanded, 0..expanded.len(), &e, &scope.tracker.values());
             ResolveError::GraphqlVariables {
-                message: e.to_string(),
+                message: format!("{e}{hidden}"),
             }
         })?;
         if let Some(serde_json::Value::String(was)) = object.insert("variables".to_owned(), parsed)

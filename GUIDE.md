@@ -997,16 +997,65 @@ its request, so the run exits with code 1. Only HTTP requests that got a
 response are checked, each once, on the final response after any retries and
 on the body as it was received.
 
-Each request is first matched to one operation of the description. A request
-that was imported from the description is matched by its import record, even
-when its URL was edited since. Any other request is matched by its method and
-the path that follows a leading `{{variable}}` in its URL, as in
-`{{base}}/pets/:id`, with or without the base path of one of the description's
-servers. A request written with a full literal URL, such as
-`https://api.example.com/pets`, matches no operation. A request that matches
-none, or more than one, gets a single skipped `operation` check and nothing
-else is checked for it; so does a request in a folder that was imported from
-a different description.
+Each request is first matched to one operation of the description, by the
+first of three rules that finds one:
+
+1. A request that was imported from the description is matched by its import
+   record, even when its URL was edited since.
+2. A URL written as one leading `{{variable}}` and the operation's own path,
+   with its parameters as `:id` or `{id}`, is matched by that path:
+   `{{base}}/pets/:id` is `GET /pets/{id}`, with or without the base path of
+   one of the description's servers in front.
+3. Any other URL is matched by path template, on the URL that was sent. The
+   address is left out first: a written `https://api.example.com`, a host
+   written without a scheme, variables standing for them as in
+   `{{scheme}}://{{host}}`, or one leading `{{variable}}` with a port, a host
+   suffix or another variable glued to it, as in `{{host}}:8080`. The remaining path segments are then
+   compared with each path of the description that has as many segments, as
+   is and with a server base path removed. A literal segment of the
+   description must be repeated exactly, in the same letter case, and a
+   `{parameter}` takes any one segment. So `{{base}}/pets/42` and
+   `https://api.example.com/pets/42` are both `GET /pets/{id}`. When several
+   paths fit, the one with the most literal segments wins: `/pets/mine` is
+   chosen over `/pets/{id}`.
+
+The written URL sets the shape and the sent URL supplies the values. A
+`{{variable}}` inside the path stands for one whole segment, and its value
+decides: with `/pets/mine` and `/pets/{id}` both described,
+`{{base}}/pets/{{which}}` is `/pets/mine` when the variable holds `mine` and
+`/pets/{id}` otherwise. A segment written as `:id` or `{id}` is matched only
+to a parameter, whatever its value.
+
+The host is never compared, since a description rarely lists the local or
+staging server a run is sent to. A request to another API whose path happens
+to fit is therefore checked too. To make that easy to spot, the report names
+the operation and says `matched by path template` whenever rule 3 chose it.
+
+A request gets a single skipped `operation` check, and nothing else is checked
+for it, when:
+
+- no path of the description fits, or its method is not described for the path;
+- two paths fit with as many literal segments, or two operations share the
+  written path (`more than one operation in the description matches this
+  request`);
+- under rule 3, the sent URL does not fit the written one: a script rewrote
+  the path, a variable in the path was empty or held a `/`, or the written
+  path holds a `.` or `..` segment. Rules 1 and 2 do not look at the sent
+  URL;
+- the only path that would fit mixes text and a parameter in one segment, such
+  as `/files/{name}.json`, unless the URL is written the same way after one
+  leading variable (`{{base}}/files/:name.json`);
+- the request is in a folder that was imported from a different description.
+
+A variable in the path is read as one segment. An empty one is caught as not
+fitting, unless another variable holds a `/` that makes up for it. One
+holding a `/` is caught after a written address, where
+the two paths must be equally long. After a leading `{{variable}}`, which may
+hold a path of its own, it is caught only when a literal segment ends up
+beside a different value; otherwise the request is matched on the last
+segments of what was sent, so `{{base}}/{{rest}}` sent to `/pets/42` is read
+as the one segment `42`. Keep one segment per variable, or check the
+operation the report names.
 
 A check that cannot be decided is reported as skipped, with the reason, and
 never as passed. Besides a request with no single operation, that covers a
@@ -1053,19 +1102,24 @@ pets (200 OK) - 1 ms
    ✓ contract status
    ✓ contract content type
    ✕ contract body: /items/2/id: expected integer, found string (/paths/~1pets/get/responses/200/content/application~1json/schema/properties/items/items/properties/id/type)
-literal (200 OK) - 0 ms
+one (200 OK) - 1 ms
+   contract operation: GET /pets/{} (matched by path template)
+   ✓ contract status
+unknown (200 OK) - 0 ms
    - contract operation (skipped: no operation in the description matches this request)
 
-Requests: 2 (1 passed (1 unverified), 1 failed, 0 errored, 0 not sent)
+Requests: 3 (2 passed (1 unverified), 1 failed, 0 errored, 0 not sent)
 Assertions: 0 passed, 0 failed, 0 skipped
 Tests: 0 passed, 0 failed, 0 skipped
-Contract: 2 passed, 1 failed, 1 skipped
+Contract: 3 passed, 1 failed, 1 skipped
 ```
 
 A failure names where in the body it is, what is wrong, and in parentheses the
 place in the description that says so. In the JSON report each result carries
 `contract`, which is `null` when the request was not checked and otherwise
-holds `operation` (such as `GET /pets`, `null` when none matched) and `checks`.
+holds `operation` (such as `GET /pets`, or `GET /pets/{}` for a path with a
+parameter; `null` when none matched), `matched_by` (`recorded`, `key` or
+`path_template` for rules 1 to 3 above, `null` when none matched) and `checks`.
 Each check has a `kind` (`operation`, `status`, `content_type`, `headers` or
 `body`), a `verdict` (`pass`, `fail` or `skipped`), a `reason` that is set
 only on a skipped check, a `schema_path` that a skipped check may set and
@@ -1073,7 +1127,22 @@ every other check leaves `null`, and `failures`, each with
 `instance_path`, `schema_path` and `reason`. The `summary` counts the checks of
 the whole run as `contract_passed`, `contract_failed` and `contract_skipped`.
 The JUnit report has one test case per check, and the HTML report a Contract
-table per checked request.
+table per checked request. A match by path template is named in the text
+report on a `contract operation:` line above the checks, in the JUnit suite's
+`<system-out>` and beside the operation in the HTML report.
+
+The MCP server's `send_request` and `run_folder` take a `contract` argument:
+`true` checks, `false` does not, and without it the collection's `enabled`
+setting decides. The description is always the collection's own, as described
+above, and what is checked and how a request is matched are the same as in a
+run. Each result carries `contract` in the JSON report's shape, `null` when
+the request was not checked, and the `run_folder` summary counts the checks
+the same way. A description file must lie inside the collection folder. A
+description link is fetched under the same host approval as a send, so a link
+on a host that is neither local nor trusted needs the user's approval in the
+app first. A description that cannot be loaded is an error, and the request
+or run is not sent. A link that redirects to a host needing approval is
+refused at that hop, after the earlier hops were fetched.
 
 ### Reports
 
@@ -2276,6 +2345,46 @@ composer of a session tab. A secret with
 no value, and a name another environment defines exactly as written, keep
 their own hints, and a name read from inside a secret value gets none.
 
+The opposite case is hinted too. When the placeholder is plain but a variable
+is defined under a name that holds a hidden character, so that `{{token}}`
+finds nothing although a `token` row is in plain sight, the hint names where
+that name is defined and the character it holds: `environment dev defines a
+name that looks like token but holds hidden character U+200B; retype that
+name`. The place is the selected environment, the collection's variables, a
+folder's or the request's variables, the global environment, the data file, a
+runtime variable, another environment, or the collection's `.env` file; the
+variables of the computer's own environment are never searched. The hint never
+carries a value, and it is shown in the same places as the one above; the
+app's error block offers no variable to add, since the remedy is to retype the
+name where it is defined, and the environment editor marks the character in
+the name. Names are compared only after hidden characters are taken out, so
+letters that merely look alike are not matched, and an emoji held together by
+a joiner is left as it is. A placeholder that holds a hidden character itself,
+a name another environment defines exactly, and a name another request
+captures keep their own hints. `apinata check` and the MCP `check_collection`
+tool end the undefined-variable message with the same words.
+
+A send that is refused before anything goes out names the character that
+broke it, where the error can tell. When JSON does not parse because the parser
+stopped at a hidden character, the error says which and where, after variables
+are filled in: ``message `first` is not valid JSON: hidden character U+200B at
+line 1 column 9`` for a gRPC message, the same after `are not valid JSON` for
+the arguments of an MCP call, and `, which is hidden character U+200B` after
+the parser's own position for GraphQL variables, a Socket.IO connect auth and
+the arguments of a Socket.IO event. The column counts bytes of the filled-in
+text, as the parser does, so it can be further right than the editor shows. A
+space that is not the plain one, such as a no-break space pasted from a web
+page, breaks JSON the same way and is named as `non-ASCII space U+00A0`. A
+URL that does not parse says so when its scheme, host or port holds such a
+character: `is not a valid URL (hidden character U+202E before its path)`.
+The user name and password are not looked at. A character that came from a
+secret is never named, and a URL a secret was filled into is shown as written,
+with its `{{name}}`. These errors read the same in the app, `apinata run`, the
+session commands and the MCP server. Nothing is named inside a JSON string:
+a hidden character there is valid JSON and is reported by the warnings above
+instead, and a raw tab or line break there is named by the parser's own
+`control character` message.
+
 The requests a script makes are checked too, and what is found is listed on the
 row of the request whose script made them, after that request's own places:
 
@@ -2981,12 +3090,12 @@ Changing requests and folders:
 
 Sending, examples and exports:
 
-- `send_request`: send one request and return its response. It refuses MCP requests: an HTTP one is pointed at `mcp_call` and `run_folder`, and a stdio one is not run.
+- `send_request`: send one request and return its response. `contract` checks the response against the collection's OpenAPI description; see [Contract checks](#contract-checks). It refuses MCP requests: an HTTP one is pointed at `mcp_call` and `run_folder`, and a stdio one is not run.
 - `ws_exchange`: open a WebSocket request, send its saved messages or text, and return what arrives until a count, an idle gap, a time limit or a close; at most two at once, closed before it returns, and a host other than a local or trusted one needs approval as for `send_request`.
 - `grpc_call`: call a gRPC request's method with its saved messages or `data`, and return the events and the final status; at most 100 received messages, a deadline of 30 seconds by default (60 at most), at most two at once, and a host other than a local or trusted one, for the call or for reflection, needs approval as for `send_request`.
 - `grpc_methods`: list a gRPC request's services and methods with their kinds, and one method's example input (the request's own method by default), from its proto file or by reflection; the list is capped at 256 KiB, a proto file reaches no host, and reflection to a host other than a local or trusted one needs approval as for `send_request`.
 - `mcp_call`: call one saved call or one named tool of an HTTP MCP request, and return its result row with its tests and assertions and the tool's answer, cut at 32 KiB by default (1 MiB at most); arguments are at most 1 MiB, scripts run once approved, a stdio request is refused, and a host other than a local or trusted one needs approval as for `send_request`.
-- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. gRPC requests are called with their saved messages; their call hooks, assertions and tests run as in `apinata run`, the hooks once approved like other scripts, and a request whose checks gave no verdict passes on status OK. Each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration. MCP requests over HTTP run each saved call as its own result, in order on one session, with their scripts, assertions and tests; a call passes unless the tool reports an error, or by its checks when any gave a pass or a fail, and its result carries `mcp` with the call, title, tool, error flag and duration. They run only one at a time, so a run with `parallel` above 1 skips them, and an MCP request that runs a local command is skipped and never started. A skipped result carries `skipped_by` with what skipped it: `bail`, `script_stop`, `script` or `cancel`.
+- `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. `contract` checks each HTTP response against the collection's OpenAPI description, and a failed check fails its request; see [Contract checks](#contract-checks). gRPC requests are called with their saved messages; their call hooks, assertions and tests run as in `apinata run`, the hooks once approved like other scripts, and a request whose checks gave no verdict passes on status OK. Each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration. MCP requests over HTTP run each saved call as its own result, in order on one session, with their scripts, assertions and tests; a call passes unless the tool reports an error, or by its checks when any gave a pass or a fail, and its result carries `mcp` with the call, title, tool, error flag and duration. They run only one at a time, so a run with `parallel` above 1 skips them, and an MCP request that runs a local command is skipped and never started. A skipped result carries `skipped_by` with what skipped it: `bail`, `script_stop`, `script` or `cancel`.
 - `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
 - `oauth2_token`: show, fetch, refresh or clear a request's or folder's OAuth 2.0 token, never returning the token.

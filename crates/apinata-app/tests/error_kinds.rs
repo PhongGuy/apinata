@@ -3,7 +3,9 @@
 use apinata_app::response_pane::{
     ErrorKind, ErrorTone, ErrorView, describe_error, describe_failure, timeout_sentence,
 };
-use apinata_core::{ConnectCause, ExecError, OAuth2Error, ResolveError, RunError, UndefinedHint};
+use apinata_core::{
+    ConnectCause, ExecError, OAuth2Error, ResolveError, RunError, UndefinedHint, VarScope,
+};
 
 fn exec(e: ExecError) -> RunError {
     RunError::Exec(e)
@@ -442,4 +444,26 @@ fn a_placeholder_holding_a_hidden_character_offers_no_variable_to_add() {
         view.sentence
     );
     assert_eq!(view.add_variable, None);
+}
+
+#[test]
+fn a_look_alike_defined_name_is_one_to_retype_and_offers_no_variable_to_add() {
+    let error = RunError::Resolve(ResolveError::UndefinedVariable {
+        name: "token".into(),
+        hint: Some(UndefinedHint::LookAlikeDefined {
+            scope: VarScope::Environment,
+            environment: Some("dev".into()),
+            code_point: '\u{200b}',
+            more: 0,
+        }),
+    });
+    let view = describe_error(&error, "x", Some("dev"));
+    assert_eq!(
+        view.sentence.as_deref(),
+        Some(
+            "token is not defined in dev. Environment dev defines a name that looks like token but holds hidden character U+200B; retype that name."
+        )
+    );
+    assert_eq!(view.add_variable, None);
+    assert!(view.use_environments.is_empty());
 }

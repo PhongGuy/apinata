@@ -10,6 +10,7 @@ use url::Url;
 use crate::context::VarContext;
 use crate::error::ResolveError;
 use crate::grpc_edit::GrpcMethodType;
+use crate::hidden_at::json_hidden_at;
 use crate::hidden_place::HiddenFinding;
 use crate::js;
 use crate::request::{RequestFile, RequestKind};
@@ -339,8 +340,12 @@ fn outgoing(
     // that breaks the JSON never reaches the message.
     let json = if js::js_trim(&text).is_empty() {
         "{}".to_owned()
-    } else if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err() {
-        return Err(ResolveError::GrpcMessageJson { index, title });
+    } else if let Err(e) = serde_json::from_str::<serde::de::IgnoredAny>(&text) {
+        return Err(ResolveError::GrpcMessageJson {
+            index,
+            title,
+            hidden: json_hidden_at(&text, &e, &hidden),
+        });
     } else {
         text
     };

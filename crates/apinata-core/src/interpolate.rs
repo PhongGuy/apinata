@@ -52,6 +52,11 @@ impl Tracker {
         self.values.borrow().is_empty()
     }
 
+    /// A copy of the values recorded so far.
+    pub(crate) fn values(&self) -> Vec<String> {
+        self.values.borrow().clone()
+    }
+
     /// The recorded values, in first-substituted order.
     pub(crate) fn into_values(self) -> Vec<String> {
         self.values.into_inner()

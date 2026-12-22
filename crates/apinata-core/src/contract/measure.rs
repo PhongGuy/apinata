@@ -380,3 +380,61 @@ fn word(v: &crate::contract::ContractVerdict) -> &'static str {
         _ => "skipped",
     }
 }
+
+#[test]
+#[ignore = "timing probe; run in release with --nocapture"]
+fn match_in_a_bucket_of_15_000_operations() {
+    use super::matcher::match_operation;
+    use crate::item_path::ItemPath;
+    let mut paths = Map::new();
+    for i in 0..15_000 {
+        paths.insert(
+            format!("/resources/{{kind}}/items{i}/{{id}}/parts"),
+            json!({"get": {}}),
+        );
+    }
+    let start = Instant::now();
+    let index = OperationIndex::build(&json!({"openapi": "3.0.3", "paths": paths}), Version::V30);
+    println!("index {} operations: {:?}", index.len(), start.elapsed());
+    let path = ItemPath::new("r.yml").expect("item path");
+    let cases = [
+        ("first", "items0"),
+        ("last", "items14999"),
+        ("none", "items15000"),
+    ];
+    for (name, item) in cases {
+        let raw = format!("{{{{base}}}}/resources/{{{{kind}}}}/{item}/42/parts");
+        let sent = format!("https://api.test/v1/resources/pets/{item}/42/parts");
+        let rounds = 1000;
+        let start = Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(match_operation(
+                &index,
+                None,
+                &[],
+                &path,
+                &raw,
+                &sent,
+                "GET",
+            ));
+        }
+        println!("{name}: {:?} per request", start.elapsed() / rounds);
+    }
+}
+
+#[test]
+#[ignore = "probe; run with --nocapture"]
+fn what_url_normalisation_does_to_a_path_segment() {
+    let written = [
+        "plain", "a b", "a%20b", "a%2Fb", "a%2fb", "%2e", "%2E%2e", ".", "..", "a\\b", "a\tb",
+        " lead", "trail ", "é", "%C3%A9", "%c3%a9", "a;b", "a|b", "a^b", "a{b}", "{id}", ":id",
+        "a%", "%zz", "a+b", "a@b", "a:b", "a~b", "a'b", "a\"b", "a<b>", "a`b", "%00", "a%0Ab",
+    ];
+    for segment in written {
+        let parsed = url::Url::parse(&format!("http://h.test/x/{segment}/y?q#f"));
+        match parsed {
+            Ok(url) => println!("{segment:?} -> {:?}", url.path()),
+            Err(e) => println!("{segment:?} -> error {e}"),
+        }
+    }
+}

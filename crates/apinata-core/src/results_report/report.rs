@@ -2,7 +2,9 @@
 
 use std::fmt::Write;
 
-use crate::contract::{ContractCheck, ContractCheckKind, ContractReport, ContractVerdict};
+use crate::contract::{
+    ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, MatchedBy,
+};
 use crate::{
     AssertionOutcome, ConsoleEntry, RequestResult, RunError, TestOutcome, VarOutcome, VarResult,
     Verdict,
@@ -355,6 +357,8 @@ pub(crate) struct TestRow {
 #[derive(Serialize)]
 pub(crate) struct ContractRow {
     pub operation: Option<String>,
+    /// `recorded`, `key` or `path_template`; `null` when no operation was found.
+    pub matched_by: Option<&'static str>,
     pub checks: Vec<ContractCheckRow>,
 }
 
@@ -499,7 +503,9 @@ impl ContractRow {
                 schema_path,
                 failures: (c.failures.iter())
                     .map(|f| FailureRow {
-                        instance_path: redact_pointer(&f.instance_path, result),
+                        instance_path: crate::contract::redact_pointer(&f.instance_path, |s| {
+                            result.redact(s)
+                        }),
                         schema_path: f.schema_path.clone(),
                         reason: f.reason.clone(),
                     })
@@ -508,22 +514,22 @@ impl ContractRow {
         };
         ContractRow {
             operation: report.operation.clone(),
+            matched_by: report.matched_by.map(|by| match by {
+                MatchedBy::Recorded => "recorded",
+                MatchedBy::Key => "key",
+                MatchedBy::PathTemplate => "path_template",
+            }),
             checks: report.checks.iter().map(check).collect(),
         }
     }
-}
 
-/// The JSON pointer `pointer` with every hidden value masked. Each segment is redacted as the
-/// body key it stands for, since the pointer's own `~0` and `~1` escapes would hide a value
-/// holding `~` or `/`; the whole is redacted after, for a value that spans segments.
-fn redact_pointer(pointer: &str, result: &RequestResult) -> String {
-    let mut out = String::new();
-    for segment in pointer.split('/').skip(1) {
-        // `~1` is read before `~0`, so an escaped `~` followed by `1` stays a `~1` in the key.
-        let key = segment.replace("~1", "/").replace("~0", "~");
-        crate::contract::push_segment(&mut out, &result.redact(&key));
+    /// The operation and how it was found, for a match made on the sent path alone: the one
+    /// kind of match a reader should look at twice.
+    pub(crate) fn match_note(&self) -> Option<String> {
+        let operation = self.operation.as_deref()?;
+        (self.matched_by == Some("path_template"))
+            .then(|| format!("{operation} (matched by path template)"))
     }
-    result.redact(&out)
 }
 
 impl From<&ConsoleEntry> for ConsoleRow {
@@ -795,6 +801,9 @@ impl Report {
             }
             for t in &r.tests {
                 let _ = writeln!(out, "   {}", t.line());
+            }
+            if let Some(note) = r.contract.as_ref().and_then(ContractRow::match_note) {
+                let _ = writeln!(out, "   contract operation: {note}");
             }
             for line in r
                 .contract
@@ -1279,6 +1288,7 @@ mod contract_tests {
         .hiding(&["s3cret"]);
         result.contract = Some(ContractReport {
             operation: Some("GET /pets".into()),
+            matched_by: Some(crate::contract::MatchedBy::Key),
             checks: vec![ContractCheck {
                 kind: ContractCheckKind::Body,
                 verdict: ContractVerdict::Fail,
@@ -1315,6 +1325,7 @@ mod contract_tests {
         .hiding(hidden);
         result.contract = Some(ContractReport {
             operation: None,
+            matched_by: None,
             checks: vec![ContractCheck {
                 kind: ContractCheckKind::Body,
                 verdict: ContractVerdict::Fail,

@@ -89,3 +89,31 @@ async fn a_placeholder_holding_a_hidden_character_is_named_with_its_code_point()
     let error = result["results"][0]["error"].as_str().expect("error");
     assert!(error.ends_with(hint), "{error}");
 }
+
+#[tokio::test]
+async fn a_defined_name_holding_a_hidden_character_is_hinted_without_its_secret_value() {
+    let dev = "name: dev\nvariables:\n  - secret: true\n    name: \"to\u{200b}ken\"\n";
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        (
+            "r.yml",
+            &request("r", 1, "GET", "http://127.0.0.1:1/{{token}}"),
+        ),
+    ])
+    .await;
+    server.set_secret("dev", "to\u{200b}ken", "s3cr3t-stored-value");
+    let hint = "environment dev defines a name that looks like token but holds hidden character U+200B; retype that name";
+    let args = json!({"path": "r.yml", "environment": "dev"});
+    let message = server.err("send_request", args).await;
+    assert!(
+        message.ends_with(&format!("nothing was sent; {hint}")),
+        "{message}"
+    );
+    assert!(!message.contains("s3cr3t"), "{message}");
+    let args = json!({"path": "", "environment": "dev"});
+    let result = server.ok("run_folder", args).await;
+    let error = result["results"][0]["error"].as_str().expect("error");
+    assert!(error.ends_with(hint), "{error}");
+    assert!(!result.to_string().contains("s3cr3t"), "{result}");
+}

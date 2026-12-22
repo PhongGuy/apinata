@@ -8,6 +8,7 @@ mod apply;
 mod capped;
 mod capture;
 mod check;
+mod contract;
 mod cookies;
 mod dto;
 mod envs;

@@ -1,6 +1,7 @@
 //! Error types returned by the public API.
 
 use crate::document::rebase;
+use crate::hidden_at::{hidden_name, url_hidden_note, without_json_hidden_suffix};
 use crate::hidden_char::display_safe;
 use crate::item_path::ItemPath;
 use crate::not_found::{env_text, not_found_text};
@@ -9,6 +10,7 @@ use crate::request::RequestKind;
 use crate::secret_renames::SecretName;
 use crate::secrets::SecretError;
 use crate::shell_word::shell_word;
+use crate::variable_set::VarScope;
 use std::path::{Path, PathBuf};
 
 /// Why a stored secret may not move to its renamed key.
@@ -124,6 +126,37 @@ pub enum SaveError {
         /// The request's kind.
         kind: RequestKind,
     },
+}
+
+/// A hidden character at the place a parser stopped, named by code point and position only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HiddenAt {
+    /// The character.
+    pub code_point: char,
+    /// Its line in the parsed text, from 1.
+    pub line: usize,
+    /// Its column in that line, from 1, counted in bytes as the parser's own message does.
+    pub column: usize,
+}
+
+impl std::fmt::Display for HiddenAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A value built by hand may hold any character; it is still named by its code point.
+        let name = hidden_name(self.code_point)
+            .unwrap_or_else(|| format!("character U+{:04X}", u32::from(self.code_point)));
+        write!(f, "{name} at line {} column {}", self.line, self.column)
+    }
+}
+
+/// The invalid-URL sentence, before any note about a hidden character.
+fn invalid_url_text(url: &str) -> String {
+    format!("`{url}` is not a valid URL")
+}
+
+/// What follows "is not valid JSON" when the parser stopped at a hidden character.
+fn hidden_tail(hidden: Option<&HiddenAt>) -> String {
+    hidden.map(|h| format!(": {h}")).unwrap_or_default()
 }
 
 /// Why a request could not be resolved against its variables.
@@ -286,12 +319,14 @@ pub enum ResolveError {
         name: String,
     },
     /// A saved gRPC message, once expanded, is not JSON; the text names no value from it.
-    #[error("message `{title}` is not valid JSON")]
+    #[error("message `{title}` is not valid JSON{}", hidden_tail(hidden.as_ref()))]
     GrpcMessageJson {
         /// The zero-based index of the message.
         index: usize,
         /// The message title.
         title: String,
+        /// The hidden character the JSON parser stopped at, when that is what it met.
+        hidden: Option<HiddenAt>,
     },
     /// A saved or typed gRPC message, once expanded, is JSON but not an object, and the method's
     /// input type is written in JSON as an object.
@@ -304,12 +339,17 @@ pub enum ResolveError {
     },
     /// A saved or typed MCP call's arguments, once expanded, are not JSON; the text names no
     /// value from them.
-    #[error("the arguments of call `{title}` are not valid JSON")]
+    #[error(
+        "the arguments of call `{title}` are not valid JSON{}",
+        hidden_tail(hidden.as_ref())
+    )]
     McpArgsJson {
         /// The zero-based index of the call; 0 for a typed one.
         index: usize,
         /// The call title; the tool name for a typed one.
         title: String,
+        /// The hidden character the JSON parser stopped at, when that is what it met.
+        hidden: Option<HiddenAt>,
     },
     /// A saved or typed MCP call's arguments, once expanded, are JSON but not an object.
     #[error("the arguments of call `{title}` must be a JSON object")]
@@ -382,7 +422,7 @@ pub enum ResolveError {
         reason: String,
     },
     /// The interpolated URL cannot be parsed as a WHATWG URL.
-    #[error("`{url}` is not a valid URL")]
+    #[error("{}{}", invalid_url_text(url), url_hidden_note(url))]
     InvalidUrl {
         /// The URL as parsed (interpolated, `http://` prepended when it had no scheme, encoded
         /// when `encodeUrl` is on), with userinfo and query values redacted. When a sensitive
@@ -459,6 +499,18 @@ pub enum UndefinedHint {
     /// wrote on purpose.
     HiddenCharacter {
         /// The first such character of the name.
+        code_point: char,
+        /// How many more follow it.
+        more: usize,
+    },
+    /// A scope defines a name that reads the same once its hidden characters are taken out, so
+    /// the defined name is the one to retype.
+    LookAlikeDefined {
+        /// The layer that defines the look-alike name.
+        scope: VarScope,
+        /// The environment that defines it, when the layer is an environment.
+        environment: Option<String>,
+        /// The first hidden character of the defined name.
         code_point: char,
         /// How many more follow it.
         more: usize,
@@ -573,6 +625,39 @@ impl UndefinedHint {
                     u32::from(*code_point)
                 )
             }
+            // Worded alike for every shell: the remedy is in the defining file, not in a flag.
+            (
+                UndefinedHint::LookAlikeDefined {
+                    scope,
+                    environment,
+                    code_point,
+                    more,
+                },
+                _,
+            ) => {
+                let place = match (scope, environment) {
+                    (VarScope::Environment, Some(environment)) => {
+                        format!("environment {} defines", display_safe(environment))
+                    }
+                    (VarScope::GlobalEnvironment, _) => "the global environment defines".to_owned(),
+                    (VarScope::Collection, _) => "the collection's variables define".to_owned(),
+                    (VarScope::Folder, _) => "a folder's variables define".to_owned(),
+                    (VarScope::Request, _) => "the request's variables define".to_owned(),
+                    (VarScope::IterationData, _) => "the data file defines".to_owned(),
+                    (VarScope::Runtime, _) => "the runtime variables define".to_owned(),
+                    (VarScope::ProcessEnv, _) => "the collection's .env file defines".to_owned(),
+                    _ => "another variable defines".to_owned(),
+                };
+                let rest = match more {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                format!(
+                    "{place} a name that looks like {} but holds hidden character U+{:04X}{rest}; retype that name",
+                    display_safe(name),
+                    u32::from(*code_point)
+                )
+            }
             (UndefinedHint::Undeclared, HintShell::Cli) => format!(
                 "no environment or collection variable defines {name}; add it to the collection's variables or pass --env-var {}",
                 shell_word(&format!("{name}=VALUE"))
@@ -624,6 +709,37 @@ impl ResolveError {
             } => Some(hint.mcp_text(name)),
             _ => None,
         }
+    }
+
+    /// The error as a script may read it. A hidden-character finding stays on the host, so
+    /// every kind that names one comes without it.
+    pub(crate) fn script_text(&self) -> String {
+        let plain = |named: &str| without_json_hidden_suffix(named).to_owned();
+        let unnamed = match self {
+            ResolveError::InvalidUrl { url } => return invalid_url_text(url),
+            ResolveError::GrpcMessageJson { index, title, .. } => ResolveError::GrpcMessageJson {
+                index: *index,
+                title: title.clone(),
+                hidden: None,
+            },
+            ResolveError::McpArgsJson { index, title, .. } => ResolveError::McpArgsJson {
+                index: *index,
+                title: title.clone(),
+                hidden: None,
+            },
+            ResolveError::GraphqlVariables { message } => ResolveError::GraphqlVariables {
+                message: plain(message),
+            },
+            ResolveError::InvalidConnectAuth { reason } => ResolveError::InvalidConnectAuth {
+                reason: plain(reason),
+            },
+            ResolveError::InvalidEmit { event, reason } => ResolveError::InvalidEmit {
+                event: event.clone(),
+                reason: plain(reason),
+            },
+            other => return other.to_string(),
+        };
+        unnamed.to_string()
     }
 
     /// The error as a session event says it. Every shell reads the same event, so it carries
