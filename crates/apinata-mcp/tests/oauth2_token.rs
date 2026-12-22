@@ -527,3 +527,52 @@ async fn a_token_endpoint_redirect_says_only_the_token_request_was_sent() {
         "{message}"
     );
 }
+
+const IN_CLIENT_ID: &str =
+    "hidden character U+200B in the client id of OAuth 2, from variable \"cid\"";
+
+/// One request whose client id is `{{cid}}`, fetching from `p`.
+async fn cid_request(p: &MockServer) -> TestServer {
+    let uri = p.uri();
+    let auth = auth(&format!("{uri}/token")).replace("clientId: app", "clientId: \"{{cid}}\"");
+    let r = get(&format!("{uri}/r"), &auth);
+    TestServer::start(&[("opencollection.yml", ROOT), ("r.yml", &r)]).await
+}
+
+fn fetch_with(cid: &str) -> Value {
+    json!({"path": "r.yml", "action": "fetch", "vars": {"cid": cid}})
+}
+
+#[tokio::test]
+async fn a_fetch_lists_a_hidden_character_of_the_token_request() {
+    let p = provider(1).await;
+    let server = cid_request(&p).await;
+    let fetched = server.ok("oauth2_token", fetch_with("app\u{200b}")).await;
+    assert_eq!(fetched["warnings"], json!([IN_CLIENT_ID]), "{fetched}");
+    assert_no_values(&fetched.to_string());
+}
+
+#[tokio::test]
+async fn a_clean_fetch_has_no_warnings_field() {
+    let p = provider(1).await;
+    let server = cid_request(&p).await;
+    let fetched = server.ok("oauth2_token", fetch_with("app")).await;
+    assert!(fetched.get("warnings").is_none(), "{fetched}");
+}
+
+#[tokio::test]
+async fn a_refused_fetch_still_lists_the_hidden_character() {
+    let p = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("{\"error\":\"invalid_client\"}"))
+        .mount(&p)
+        .await;
+    let server = cid_request(&p).await;
+    let message = server.err("oauth2_token", fetch_with("app\u{200b}")).await;
+    assert!(
+        message.ends_with(&format!("; warning: {IN_CLIENT_ID}")),
+        "{message}"
+    );
+    assert_no_values(&message);
+}

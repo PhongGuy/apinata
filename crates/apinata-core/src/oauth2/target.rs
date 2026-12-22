@@ -8,7 +8,7 @@ use crate::context::VarContext;
 use crate::document::Document;
 use crate::item_path::ItemPath;
 use crate::request::RequestFile;
-use crate::resolve::effective_oauth2;
+use crate::resolve::{Warning, effective_oauth2, token_request_warnings};
 use std::ops::Deref;
 use std::time::SystemTime;
 use yaml_serde::{Mapping, Value};
@@ -120,6 +120,12 @@ pub fn is_oauth2(target: OAuth2Target<'_>, ctx: &VarContext) -> bool {
 /// a sensitive value; the request rule applied to the target's probe.
 pub fn oauth2_name_hidden(target: OAuth2Target<'_>, ctx: &VarContext, name: &str) -> bool {
     ctx.name_inside_sensitive_value(&Probe::new(target, ctx), name)
+}
+
+/// The hidden characters a Get token or Refresh of the target's auth sends in its token
+/// request, as a send warns of them and with no secret named; empty for any other auth.
+pub fn oauth2_token_warnings(target: OAuth2Target<'_>, ctx: &VarContext) -> Vec<Warning> {
+    token_request_warnings(&Probe::new(target, ctx), ctx)
 }
 
 /// The loaded cache's entry for the target's auth; `Ok(None)` when none or not oauth2.

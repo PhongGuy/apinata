@@ -463,6 +463,7 @@ mod oauth2_prepare_options;
 mod oauth2_resolve;
 mod oauth2_run;
 mod oauth2_target;
+mod oauth2_token_hidden;
 mod omit_headers;
 mod open;
 mod orphan_secrets;

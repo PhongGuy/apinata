@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use apinata_core::{
     AuthorizeOptions, CancelHandle, ItemPath, OAuth2Error, OAuth2Target, Persistence, RequestFile,
     RunPlan, TokenStatus, VarContext, clear_oauth2_token, oauth2_access_token, oauth2_status,
+    oauth2_token_warnings,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -76,8 +77,9 @@ enum Stopped {
 // What a read finds: the token's status and its access token.
 type Read = (Option<TokenStatus>, Option<String>);
 
-// An action's stop, if it had one, and the status read after it.
-type Outcome = (Option<Stopped>, Result<Read, String>);
+// An action's stop, if it had one, the status read after it, and the hidden characters its
+// token request carried.
+type Outcome = (Option<Stopped>, Result<Read, String>, Vec<String>);
 
 /// Shows the cached token of one auth and offers Get token, Refresh and Clear.
 pub struct TokenPanel {
@@ -90,6 +92,8 @@ pub struct TokenPanel {
     // The raw text behind a reworded action error, shown as its tooltip.
     action_detail: Option<String>,
     action_note: Option<&'static str>,
+    // The hidden characters the last Get token or Refresh sent in its token request.
+    warnings: Vec<String>,
     // The required fields Get token found blank and that are still blank; an edit keeps them.
     missing: Vec<&'static str>,
     check: Option<Check>,
@@ -125,6 +129,7 @@ impl TokenPanel {
             action_error: None,
             action_detail: None,
             action_note: None,
+            warnings: Vec::new(),
             missing: Vec::new(),
             check: None,
             commit: None,
@@ -148,6 +153,7 @@ impl TokenPanel {
         self.action_error = None;
         self.action_detail = None;
         self.action_note = None;
+        self.warnings.clear();
         self.reread(cx);
     }
 
@@ -183,6 +189,7 @@ impl TokenPanel {
             self.action_error = None;
             self.action_detail = None;
             self.action_note = None;
+            self.warnings.clear();
             return cx.notify();
         }
         let opener = Some(self.get_focus.downgrade());
@@ -249,6 +256,11 @@ impl TokenPanel {
             .or_else(|| self.read_error.clone())
     }
 
+    /// The hidden characters the last Get token or Refresh sent in its token request.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
     /// The transport text behind the last action's error, which its tooltip shows.
     pub fn error_detail(&self) -> Option<String> {
         self.action_error.as_ref().and(self.action_detail.clone())
@@ -301,6 +313,7 @@ impl TokenPanel {
         self.action_error = None;
         self.action_detail = None;
         self.action_note = None;
+        self.warnings.clear();
         let Some(exec) = executor::shared(cx) else {
             self.action_error = Some("the HTTP client is not ready".into());
             return cx.notify();
@@ -353,7 +366,7 @@ impl TokenPanel {
                 Err(e) => Err(e),
             };
             let outcome = match planned {
-                Err(e) => (None, Err(e)),
+                Err(e) => (None, Err(e), Vec::new()),
                 Ok((which, ctx)) => {
                     let load = cache.clone();
                     let work = async move {
@@ -361,7 +374,8 @@ impl TokenPanel {
                         perform(&which, &ctx, action).await
                     };
                     let task = cx.update(|cx| tokio_bridge::spawn(cx, work));
-                    task.await.unwrap_or_else(|e| (None, Err(e.to_string())))
+                    task.await
+                        .unwrap_or_else(|e| (None, Err(e.to_string()), Vec::new()))
                 }
             };
             let _ = this.update(cx, |p, cx| {
@@ -378,8 +392,16 @@ impl TokenPanel {
         }))
     }
 
-    fn apply(&mut self, (acted, status): Outcome, is_action: bool, persistence: &Persistence) {
+    fn apply(
+        &mut self,
+        (acted, status, warnings): Outcome,
+        is_action: bool,
+        persistence: &Persistence,
+    ) {
         if is_action {
+            // A cancelled sign-in may have sent no token request, so it lists nothing.
+            let cancelled = matches!(acted, Some(Stopped::Cancelled));
+            self.warnings = if cancelled { Vec::new() } else { warnings };
             (self.action_error, self.action_detail, self.action_note) = match acted {
                 Some(Stopped::Failed(e, detail)) => (Some(e), detail, None),
                 Some(Stopped::Cancelled) => (None, None, Some(CANCELLED)),
@@ -429,6 +451,13 @@ async fn perform(
 ) -> Outcome {
     let target = which.target();
     let cancel = CancelHandle::new();
+    // A token request lists its hidden characters whether or not a token came back.
+    let warnings = match &action {
+        Some((Action::Get(_) | Action::Refresh, _)) => (oauth2_token_warnings(target, ctx).iter())
+            .map(ToString::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
     let acted = match action {
         None => Ok(()),
         Some((Action::Get(how), exec)) => {
@@ -455,7 +484,7 @@ async fn perform(
             }
         }
     });
-    (stopped, status)
+    (stopped, status, warnings)
 }
 
 // "A is empty", "A and B are empty" or "A, B and C are empty".
@@ -567,6 +596,19 @@ impl Render for TokenPanel {
                 .aria_label(text)
                 .text_color(cx.theme().muted_foreground)
         });
+        // Hidden characters warn like a send's, one accessible line each.
+        let warning = cx.theme().warning;
+        let warnings: Vec<_> = (self.warnings.iter().enumerate())
+            .map(|(ix, text)| {
+                div()
+                    .id(("oauth2-token-warning", ix))
+                    .test_support()
+                    .aria_label(text.clone())
+                    .text_size(style::TEXT_SMALL)
+                    .text_color(warning)
+                    .child(text.clone())
+            })
+            .collect();
         let notice = self.memory_only.clone().map(|text| {
             small("oauth2-token-notice", text.clone())
                 .aria_label(text)
@@ -614,6 +656,7 @@ impl Render for TokenPanel {
                         .map(|text| small("oauth2-token-scope", text)),
                 )
                 .children(error)
+                .children(warnings)
                 .children(note)
                 .children(notice),
         ))
