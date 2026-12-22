@@ -1609,8 +1609,8 @@ impl ResponsePane {
     }
 
     /// The count a tab shows: headers, listed cookies, assertion outcomes plus script test
-    /// entries and contract checks, or console entries of the shown result; `None` for Body and Timeline, or with
-    /// no result.
+    /// entries and contract checks, or console entries of the shown result; `None` for Body and
+    /// Timeline, or with no result.
     pub fn tab_count(&self, tab: ResponseTab, cx: &App) -> Option<usize> {
         if tab == ResponseTab::Events {
             return match self.send.read(cx).live() {

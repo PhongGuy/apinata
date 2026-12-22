@@ -21,8 +21,8 @@ use crate::ui::Tone;
 use crate::{style, ui};
 
 /// The Tests badge's tone for `result`: danger when an assertion or a contract check failed
-/// or a script test failed or errored, warning when it passed with a check skipped, success when it has a pass
-/// and reads as "No tests" no more, else muted.
+/// or a script test failed or errored, warning when it passed with a check skipped, success
+/// when it has a pass and reads as "No tests" no more, else muted.
 pub fn tests_tone(result: &RequestResult) -> Tone {
     let failed = (result.assertions.iter()).any(|o| matches!(o.verdict(), Verdict::Fail { .. }))
         || (result.tests.iter()).any(|t| matches!(test_line(t).0, "fail" | "error"))

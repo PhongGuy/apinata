@@ -87,6 +87,7 @@ fn a_failed_body_check_shows_where_and_why(cx: &mut TestAppContext) {
         view.read_with(cx, |p, cx| p.tab_count(ResponseTab::Tests, cx)),
         Some(3)
     );
+    assert_eq!(tests_tone(&s.result), Tone::Danger);
     assert!(view.read_with(cx, |p, cx| p.count_is_danger(ResponseTab::Tests, cx)));
     // A failed tab's badge reads in words, not as a count.
     assert_eq!(
@@ -103,7 +104,6 @@ fn a_failed_body_check_shows_where_and_why(cx: &mut TestAppContext) {
     assert!(present(cx, win, ("contract", 2usize)));
     assert!(present(cx, win, ("contract-failure", 0usize)));
     assert!(!present(cx, win, "tests-filter-none"));
-    assert_eq!(tests_tone(&s.result), Tone::Danger);
 }
 
 #[gpui_kit::test]
