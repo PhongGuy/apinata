@@ -15,7 +15,7 @@ use gpui_kit::{App, AsyncApp, Context, Entity, Global, Task, WeakEntity, WeakFoc
 
 use crate::body_section;
 use crate::command::{Command, PlanError, Planned};
-use crate::contract_load::resolve_contract;
+use crate::contract_load::{self, resolve_contract};
 use crate::executor;
 use crate::last_response::{self, KeptDigests, SendExtra, Stored};
 use crate::live_stream::{EventTimes, LiveStream};
@@ -25,6 +25,9 @@ use crate::scrub;
 use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
+
+/// The note after a retry that loaded the description.
+pub const CONTRACT_LOADED: &str = "Description loaded. Send again to check this response.";
 
 /// Where a tab's send stands.
 #[derive(Clone)]
@@ -88,6 +91,8 @@ pub struct SendModel {
     // The same for the note saying why the send was not checked against the description.
     pending_contract_note: Option<String>,
     contract_note: Option<SentNote>,
+    // A Retry of the description load; a press while it runs is ignored.
+    contract_retry: Option<Task<()>>,
     restored: Option<Restored>,
     // The latest (state, restored) while an older kept send is shown, and that send's seq.
     stash: Option<(SendState, Option<Restored>)>,
@@ -139,6 +144,7 @@ impl SendModel {
             json_note: None,
             pending_contract_note: None,
             contract_note: None,
+            contract_retry: None,
             restored: None,
             stash: None,
             viewing: None,
@@ -651,6 +657,33 @@ impl SendModel {
     /// and no description could be loaded; `None` otherwise.
     pub fn sent_contract_note(&self) -> Option<&str> {
         self.shown_note(self.contract_note.as_ref())
+    }
+
+    /// Loads the collection's description again as the person asked (`contract_load::refetch`)
+    /// and puts what it found in the shown result's note: the new "Not checked: ..." text, or
+    /// `CONTRACT_LOADED` when it loaded. Sends nothing. Does nothing without a shown note.
+    pub fn retry_contract(&mut self, cx: &mut Context<Self>) {
+        if self.contract_retry.is_some() || self.sent_contract_note().is_none() {
+            return;
+        }
+        let (Some(root), Some(note)) = (self.root.clone(), self.contract_note.as_ref()) else {
+            return;
+        };
+        let noted = std::sync::Weak::clone(&note.result);
+        let workspace = self.workspace.clone();
+        self.contract_retry = Some(cx.spawn(async move |this, cx| {
+            let found = contract_load::refetch(&workspace, &root, cx).await;
+            let _ = this.update(cx, |m, cx| {
+                m.contract_retry = None;
+                // Only the note of the result the retry was asked from takes the answer.
+                if let Some(note) = &mut m.contract_note
+                    && std::ptr::eq(note.result.as_ptr(), noted.as_ptr())
+                {
+                    note.text = found.unwrap_or_else(|| CONTRACT_LOADED.to_owned());
+                }
+                cx.notify();
+            });
+        }));
     }
 
     // A note's text while the result it describes is the one shown.

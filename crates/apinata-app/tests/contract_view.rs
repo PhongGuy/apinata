@@ -1,8 +1,8 @@
 //! The Tests tab's Contract block: each check with its verdict, a skipped check's reason and a
 //! failure's place.
 
-use crate::contract_cache::{BROKEN, GOOD, ON, PETS, SPEC};
-use crate::contract_send::{Checked, sent};
+use crate::contract_cache::{BROKEN, GOOD, ON, PETS, SPEC, on_with};
+use crate::contract_send::{Checked, note, sent};
 use crate::support;
 use crate::support::Opened as _;
 
@@ -173,4 +173,54 @@ fn the_counts_and_lines_are_the_rows_words(cx: &mut TestAppContext) {
         r
     };
     assert_eq!(contract_summary(&unchecked), None);
+}
+
+#[gpui_kit::test]
+fn a_description_that_did_not_load_reads_not_checked(cx: &mut TestAppContext) {
+    let s = sent(cx, GOOD, &on_with("missing.json"), SPEC, PETS);
+    let (win, _view) = tests_tab(cx, &s);
+    assert_eq!(
+        label(cx, win, "contract-note").as_deref(),
+        Some(
+            "Not checked: the OpenAPI description could not be read: there is no file at that path"
+        )
+    );
+    assert!(present(cx, win, "contract-note-retry"));
+    assert!(!present(cx, win, "contract-heading"));
+}
+
+#[gpui_kit::test]
+fn retry_loads_again_and_says_what_it_found(cx: &mut TestAppContext) {
+    let s = sent(cx, GOOD, &on_with("later.json"), SPEC, PETS);
+    let (win, _view) = tests_tab(cx, &s);
+    let press = |cx: &mut TestAppContext| {
+        frame(cx, win);
+        cx.update_window(win, |_, w, cx| w.click("contract-note-retry", cx))
+            .unwrap();
+    };
+    // The file now exists but does not parse: the retry's own, different, reason shows.
+    std::fs::write(s.col.path().join("later.json"), "{").unwrap();
+    press(cx);
+    wait_real(cx, |cx| {
+        note(cx, &s)
+            .is_some_and(|n| n.starts_with("Not checked: the OpenAPI description does not parse: "))
+    });
+    assert!(present(cx, win, "contract-note-retry"));
+    // A good file loads; the note says to send again and offers no further retry.
+    std::fs::write(s.col.path().join("later.json"), SPEC).unwrap();
+    press(cx);
+    wait_real(cx, |cx| {
+        note(cx, &s).as_deref() == Some(apinata_app::send_model::CONTRACT_LOADED)
+    });
+    assert_eq!(
+        label(cx, win, "contract-note").as_deref(),
+        Some(apinata_app::send_model::CONTRACT_LOADED)
+    );
+    assert!(!present(cx, win, "contract-note-retry"));
+    assert_eq!(served(cx, &s.server).len(), 1, "a retry sends no request");
+    let shown = s.model.read_with(cx, |m, _| match m.state() {
+        apinata_app::send_model::SendState::Done(r) => r.contract.is_some(),
+        _ => panic!("no result"),
+    });
+    assert!(!shown, "the shown response stays unchecked");
 }
