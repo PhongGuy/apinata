@@ -1009,10 +1009,11 @@ first of three rules that finds one:
 3. Any other URL is matched by path template, on the URL that was sent. The
    address is left out first: a written `https://api.example.com`, a host
    written without a scheme, variables standing for them as in
-   `{{scheme}}://{{host}}`, or one leading `{{variable}}`. The remaining path
-   segments are then compared with each path of the description that has as
-   many segments, as is and with a server base path removed. A literal segment
-   of the description must be repeated exactly, in the same letter case, and a
+   `{{scheme}}://{{host}}`, or one leading `{{variable}}` with any text up to
+   the first `/`, as in `{{host}}:8080`. The remaining path segments are then
+   compared with each path of the description that has as many segments, as
+   is and with a server base path removed. A literal segment of the
+   description must be repeated exactly, in the same letter case, and a
    `{parameter}` takes any one segment. So `{{base}}/pets/42` and
    `https://api.example.com/pets/42` are both `GET /pets/{id}`. When several
    paths fit, the one with the most literal segments wins: `/pets/mine` is
@@ -1037,21 +1038,23 @@ for it, when:
 - two paths fit with as many literal segments, or two operations share the
   written path (`more than one operation in the description matches this
   request`);
-- the sent URL does not fit the written one: a script rewrote the path, a
-  variable or path parameter held a `/` or was empty, or the written path
-  holds a `.` or `..` segment;
+- under rule 3, the sent URL does not fit the written one: a script rewrote
+  the path, a variable in the path was empty or held a `/`, or the written
+  path holds a `.` or `..` segment. Rules 1 and 2 do not look at the sent
+  URL;
 - the only path that would fit mixes text and a parameter in one segment, such
   as `/files/{name}.json`, unless the URL is written the same way after one
   leading variable (`{{base}}/files/:name.json`);
 - the request is in a folder that was imported from a different description.
 
-A variable in the path is read as one segment. A value holding a `/` is
-caught as not fitting after a written address, where the two paths must be
-equally long. After a leading `{{variable}}`, which may hold a path of its
-own, it is caught only when a literal segment ends up beside a different
-value; otherwise the request is matched on the last segments of what was
-sent, so keep one segment per variable, or check the operation the report
-names.
+A variable in the path is read as one segment. An empty one is always caught
+as not fitting. One holding a `/` is caught after a written address, where
+the two paths must be equally long. After a leading `{{variable}}`, which may
+hold a path of its own, it is caught only when a literal segment ends up
+beside a different value; otherwise the request is matched on the last
+segments of what was sent, so `{{base}}/{{rest}}` sent to `/pets/42` is read
+as the one segment `42`. Keep one segment per variable, or check the
+operation the report names.
 
 A check that cannot be decided is reported as skipped, with the reason, and
 never as passed. Besides a request with no single operation, that covers a

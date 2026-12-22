@@ -1,11 +1,10 @@
 //! Finding the operation of the description that a collection request was made for.
 
 use super::MatchedBy;
-use super::index::{OperationIndex, Seg};
+use super::index::{OperationIndex, Seg, decoded};
 use crate::import::SpecBaseline;
 use crate::import::operation_key;
 use crate::item_path::ItemPath;
-use percent_encoding::percent_decode_str;
 
 const OTHER_DESCRIPTION: &str = "imported from another description";
 const NO_MATCH: &str = "no operation in the description matches this request";
@@ -94,9 +93,15 @@ enum Written {
 /// them are fixed, the sent URL supplies their values, and the template with the most literal
 /// segments wins. Hosts are not compared.
 fn match_template(index: &OperationIndex, raw_url: &str, sent_url: &str, method: &str) -> Match {
-    let (Some((written, whole)), Some(sent)) = (written_path(raw_url), sent_path(sent_url)) else {
+    let (Some(shape), Some((sent, sent_slash))) = (written_path(raw_url), sent_path(sent_url))
+    else {
         return Match::Skipped(NO_FIT);
     };
+    let WrittenPath {
+        segments: written,
+        whole,
+        slash,
+    } = shape;
     // Counted from the end, since a leading variable may hold a path of its own. After a
     // written address nothing may come before, so the two lengths must agree.
     let fits = if whole {
@@ -108,9 +113,13 @@ fn match_template(index: &OperationIndex, raw_url: &str, sent_url: &str, method:
         return Match::Skipped(NO_FIT);
     }
     let values = &sent[sent.len() - written.len()..];
+    // An empty value, or a trailing slash only one side has, means a variable was empty and
+    // the segments no longer line up.
+    let emptied =
+        values.iter().any(String::is_empty) || (!written.is_empty() && slash != sent_slash);
     let moved =
         |(w, value): (&Written, &String)| matches!(w, Written::Literal(text) if text != value);
-    if written.iter().zip(values).any(moved) {
+    if emptied || written.iter().zip(values).any(moved) {
         return Match::Skipped(NO_FIT);
     }
 
@@ -131,7 +140,6 @@ fn match_template(index: &OperationIndex, raw_url: &str, sent_url: &str, method:
                 continue;
             };
             match best {
-                Some((_, other)) if other == at => {}
                 Some((most, _)) if literals < most => {}
                 Some((most, _)) if literals == most => tied = true,
                 _ => {
@@ -164,30 +172,39 @@ fn literal_fit(template: &[Seg], written: &[Written], values: &[String]) -> Opti
     Some(literals)
 }
 
-/// The path segments of the written URL, and whether a written address without variables
-/// came before them. The address is `scheme://authority`, the authority alone when no scheme
-/// is written, or one leading `{{variable}}`. `None` for a `.` or `..` segment, which the
-/// sent URL no longer shows.
-fn written_path(raw_url: &str) -> Option<(Vec<Written>, bool)> {
+/// The path of the URL as the request file writes it.
+struct WrittenPath {
+    segments: Vec<Written>,
+    /// A written address without variables came before, so nothing else precedes the path.
+    whole: bool,
+    /// The path ends with a slash.
+    slash: bool,
+}
+
+/// The written URL's path after its address: `scheme://authority`, the authority alone when
+/// no scheme is written, or one leading `{{variable}}` with any text up to the first slash.
+/// `None` for a `.` or `..` segment, which the sent URL no longer shows.
+fn written_path(raw_url: &str) -> Option<WrittenPath> {
     let url = raw_url.split(['?', '#']).next().unwrap_or("");
+    let from_slash = |text: &str| text.find('/').unwrap_or(text.len());
     let scheme = url.split_once("://").filter(|(s, _)| !s.contains('/'));
     let leading = url
         .strip_prefix("{{")
         .and_then(|rest| rest.split_once("}}"));
     let (path, whole) = match (scheme, leading) {
         (Some((scheme, rest)), _) => {
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let (authority, path) = rest.split_at(from_slash(rest));
             (path, !scheme.contains("{{") && !authority.contains("{{"))
         }
-        (None, Some((_, path))) => (path, false),
+        (None, Some((_, rest))) => (&rest[from_slash(rest)..], false),
         (None, None) => {
-            let (authority, path) = url.split_at(url.find('/').unwrap_or(url.len()));
+            let (authority, path) = url.split_at(from_slash(url));
             (path, !authority.contains("{{"))
         }
     };
-    let mut written = Vec::new();
+    let mut segments = Vec::new();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
-        written.push(if segment.contains("{{") {
+        segments.push(if segment.contains("{{") {
             Written::Variable
         } else if operation_key("", &format!("/{segment}")) == " /{}" {
             // The key writes a parameter as `{}`, so both rules agree on what one is.
@@ -200,27 +217,29 @@ fn written_path(raw_url: &str) -> Option<(Vec<Written>, bool)> {
             Written::Literal(text)
         });
     }
-    Some((written, whole))
+    Some(WrittenPath {
+        segments,
+        whole,
+        slash: path.ends_with('/'),
+    })
 }
 
-/// The percent-decoded path segments of the URL that went out, without empty ones.
-fn sent_path(sent_url: &str) -> Option<Vec<String>> {
+/// The percent-decoded path segments of the URL that went out, and whether the path ends
+/// with a slash. Empty segments are kept, since each marks a value that was empty.
+fn sent_path(sent_url: &str) -> Option<(Vec<String>, bool)> {
     let (_, rest) = sent_url.split_once("://")?;
     let path = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
     let path = path.split(['?', '#']).next().unwrap_or("");
-    Some(
-        (path.split('/').filter(|s| !s.is_empty()))
-            .map(decoded)
-            .collect(),
-    )
-}
-
-/// `segment` percent-decoded, or as written when that is not UTF-8.
-fn decoded(segment: &str) -> String {
-    match percent_decode_str(segment).decode_utf8() {
-        Ok(text) => text.into_owned(),
-        Err(_) => segment.to_owned(),
-    }
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let (path, slash) = match path.strip_suffix('/') {
+        Some(path) => (path, true),
+        None => (path, false),
+    };
+    let segments = match path {
+        "" => Vec::new(),
+        path => path.split('/').map(decoded).collect(),
+    };
+    Some((segments, slash))
 }
 
 #[cfg(test)]

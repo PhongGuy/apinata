@@ -5,6 +5,7 @@ use crate::import::openapi::operations::{METHODS, colon_params};
 use crate::import::openapi::refs::Resolver;
 use crate::import::openapi::version::Version;
 use crate::import::operation_key;
+use percent_encoding::percent_decode_str;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -15,7 +16,7 @@ const MAX_BASE_PATH: usize = 1024;
 /// One segment of an operation's path as the description writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Seg {
-    /// Text that a request path must repeat exactly.
+    /// Text, percent-decoded, that a request path must repeat exactly.
     Literal(String),
     /// A whole `{name}`, which stands for any one segment.
     Param,
@@ -147,12 +148,20 @@ fn template(path: &str) -> Vec<Seg> {
         match name {
             Some(name) if !name.is_empty() && !name.contains(['{', '}']) => Seg::Param,
             _ if s.contains(['{', '}']) => Seg::Mixed,
-            _ => Seg::Literal(s.to_owned()),
+            _ => Seg::Literal(decoded(s)),
         }
     };
     (path.split('/').filter(|s| !s.is_empty()))
         .map(segment)
         .collect()
+}
+
+/// `segment` percent-decoded, or as written when that is not UTF-8.
+pub(crate) fn decoded(segment: &str) -> String {
+    match percent_decode_str(segment).decode_utf8() {
+        Ok(text) => text.into_owned(),
+        Err(_) => segment.to_owned(),
+    }
 }
 
 /// The distinct non-empty base paths met so far, in discovery order.

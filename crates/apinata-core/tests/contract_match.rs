@@ -186,11 +186,7 @@ fn a_server_base_path_is_removed_before_the_template_is_compared() {
 }
 
 #[test]
-fn a_variable_holding_a_slash_is_never_matched_as_one_segment() {
-    // After a variable, the extra segment cannot be told from a path inside that variable,
-    // so the rest is compared from the end and finds no template of one segment.
-    let report = got(&["/pets/{id}"], "{{b}}/{{rest}}", "http://h.test/pets/42");
-    assert_eq!(skipped(&report), NO_MATCH);
+fn a_variable_holding_a_slash_does_not_fit_where_that_can_be_seen() {
     // After a written address the path lengths must agree.
     let report = got(
         &["/pets/{id}", "/{x}"],
@@ -205,6 +201,74 @@ fn a_variable_holding_a_slash_is_never_matched_as_one_segment() {
         "http://h.test/pets/42/toys",
     );
     assert_eq!(skipped(&report), NO_FIT);
+}
+
+#[test]
+fn after_a_leading_variable_a_slash_in_a_lone_variable_is_read_as_a_base_path() {
+    // The extra segment cannot be told from a path inside the leading variable, so only the
+    // last segment is compared: nothing fits a description without a one-segment path.
+    let report = got(&["/pets/{id}"], "{{b}}/{{rest}}", "http://h.test/pets/42");
+    assert_eq!(skipped(&report), NO_MATCH);
+    // Known limit: with such a path described, it is the match, and the report says how.
+    let report = got(
+        &["/pets/{id}", "/{x}"],
+        "{{b}}/{{rest}}",
+        "http://h.test/pets/42",
+    );
+    assert_eq!(matched(&report), ("GET /{}", MatchedBy::PathTemplate));
+}
+
+#[test]
+fn an_empty_value_does_not_fit() {
+    // An empty variable leaves an empty segment, which must not pull a base path segment in.
+    let report = got(
+        &["/{tenant}/pets/{id}"],
+        "{{b}}/{{tenant}}/pets/{{id}}",
+        "http://h.test/api//pets/42",
+    );
+    assert_eq!(skipped(&report), NO_FIT);
+    let report = got(
+        &["/{a}/{b}/x"],
+        "http://h.test/{{a}}/{{b}}/x",
+        "http://h.test/p/q//x",
+    );
+    assert_eq!(skipped(&report), NO_FIT);
+    // An empty last value leaves a trailing slash the written URL does not have.
+    let report = got(&["/{x}/{y}"], "{{b}}/{{x}}/{{y}}", "http://h.test/api/v/");
+    assert_eq!(skipped(&report), NO_FIT);
+    let report = got(
+        &["/pets/{id}"],
+        "{{b}}/pets/{{id}}/",
+        "http://h.test/pets/42",
+    );
+    assert_eq!(skipped(&report), NO_FIT);
+}
+
+#[test]
+fn text_glued_to_the_leading_variable_is_part_of_the_address() {
+    for url in [
+        "{{host}}:8080/pets/42",
+        "{{host}}:{{port}}/pets/42",
+        "{{sub}}.example.com/pets/42",
+        "{{base}}{{prefix}}/pets/42",
+    ] {
+        let report = got(&["/pets/{id}"], url, "http://h.test:8080/pets/42");
+        assert_eq!(
+            matched(&report),
+            ("GET /pets/{}", MatchedBy::PathTemplate),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn a_percent_encoded_literal_of_the_description_is_compared_decoded() {
+    let paths = ["/p/a%20b", "/p/{id}"];
+    let report = got(&paths, "{{b}}/p/{{v}}", "http://h.test/p/a%20b");
+    assert_eq!(matched(&report), ("GET /p/a%20b", MatchedBy::PathTemplate));
+    // A value that only looks like it after one decoding is another value.
+    let report = got(&paths, "{{b}}/p/{{v}}", "http://h.test/p/a%2520b");
+    assert_eq!(matched(&report), ("GET /p/{}", MatchedBy::PathTemplate));
 }
 
 #[test]
