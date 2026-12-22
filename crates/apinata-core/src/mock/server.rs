@@ -21,6 +21,12 @@ use crate::dynamic::{self, Generator};
 /// Largest request body read before answering 413.
 const MAX_BODY: usize = 1024 * 1024;
 
+/// How long a connection may take to send a request head, idle keep-alive included.
+const HEAD_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a request body may take to arrive in full.
+const BODY_WAIT: Duration = Duration::from_secs(30);
+
 /// Everything a connection needs, shared across tasks; only the route table is ever replaced.
 pub(super) struct Shared {
     pub table: std::sync::RwLock<Arc<RouteTable>>,
@@ -69,8 +75,12 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                         let conn = Arc::clone(&conn);
                         async move { handle(&shared, &conn, req).await }
                     });
-                    let serving =
-                        hyper::server::conn::http1::Builder::new().serve_connection(io, service);
+                    // Hyper restarts the head wait before every request head and clears it once
+                    // one is parsed, so it ends idle keep-alives without cutting scenario delays.
+                    let serving = hyper::server::conn::http1::Builder::new()
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(HEAD_WAIT)
+                        .serve_connection(io, service);
                     // A cut the client never reads is given up on: leaving here drops the
                     // connection with whatever was not flushed.
                     tokio::select! {
@@ -144,16 +154,22 @@ async fn handle(
         .get("x-mock-scenario")
         .map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_string());
 
-    // The body is never used, only bounded: an oversized one is refused and the connection
-    // closed so the client sees the 413 instead of a hang.
-    if Limited::new(req.into_body(), MAX_BODY)
-        .collect()
-        .await
-        .is_err()
-    {
-        record(shared, MockHit::new(&method, &path, 413, None, false));
-        let body = br#"{"error":"request body too large"}"#.to_vec();
-        return Ok(whole(json_response(413, body, true)));
+    // The body is never used, only bounded in size and time: an oversized or stalled one is
+    // refused and the connection closed so the client sees why instead of a hang.
+    let collected =
+        tokio::time::timeout(BODY_WAIT, Limited::new(req.into_body(), MAX_BODY).collect()).await;
+    match collected {
+        Ok(Ok(_)) => {}
+        Ok(Err(_)) => {
+            record(shared, MockHit::new(&method, &path, 413, None, false));
+            let body = br#"{"error":"request body too large"}"#.to_vec();
+            return Ok(whole(json_response(413, body, true)));
+        }
+        Err(_) => {
+            record(shared, MockHit::new(&method, &path, 408, None, false));
+            let body = br#"{"error":"request body not received in time"}"#.to_vec();
+            return Ok(whole(json_response(408, body, true)));
+        }
     }
 
     // A reload swaps the table; this request answers from the one current on arrival.

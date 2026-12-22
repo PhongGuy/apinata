@@ -420,6 +420,7 @@ impl MockHit {
             }
             _ if self.fault.is_some() => format!("{head}{}", self.status),
             _ if self.status == 413 => format!("{head}413 (rejected)"),
+            _ if self.status == 408 => format!("{head}408 (body timed out)"),
             _ if self.status == 400 => {
                 let name = self.scenario.as_deref().unwrap_or_default();
                 return format!("{head}400 (unknown scenario `{name}`)");
