@@ -8,7 +8,7 @@ use crate::context::VarContext;
 use crate::document::Document;
 use crate::item_path::ItemPath;
 use crate::request::RequestFile;
-use crate::resolve::{Warning, effective_oauth2, token_request_warnings};
+use crate::resolve::{TokenScope, Warning, effective_oauth2, token_request_warnings};
 use std::ops::Deref;
 use std::time::SystemTime;
 use yaml_serde::{Mapping, Value};
@@ -123,9 +123,17 @@ pub fn oauth2_name_hidden(target: OAuth2Target<'_>, ctx: &VarContext, name: &str
 }
 
 /// The hidden characters a Get token or Refresh of the target's auth sends in its token
-/// request, as a send warns of them and with no secret named; empty for any other auth.
+/// request, and before it those of its browser sign-in, as a send warns of them and with no
+/// secret named; empty for any other auth.
 pub fn oauth2_token_warnings(target: OAuth2Target<'_>, ctx: &VarContext) -> Vec<Warning> {
-    token_request_warnings(&Probe::new(target, ctx), ctx)
+    token_request_warnings(&Probe::new(target, ctx), ctx, TokenScope::All)
+}
+
+/// The hidden characters in what a browser sign-in of the target's auth hands the browser:
+/// the authorize URL, the callback URL and the authorization-request parameters. Known
+/// before the browser opens; empty for a grant without a sign-in.
+pub fn oauth2_authorize_warnings(target: OAuth2Target<'_>, ctx: &VarContext) -> Vec<Warning> {
+    token_request_warnings(&Probe::new(target, ctx), ctx, TokenScope::SignIn)
 }
 
 /// The loaded cache's entry for the target's auth; `Ok(None)` when none or not oauth2.
