@@ -1,6 +1,7 @@
 //! The request timeout is a per-hop deadline over headers and body, restarted for each hop.
 
 use crate::common::{executor, resolved_one};
+use crate::network_support::pac_path;
 use apinata_core::ExecError;
 use std::future::Future;
 use std::sync::Arc;
@@ -119,8 +120,8 @@ async fn a_stalled_pac_fetch_counts_inside_the_request_timeout() {
     use apinata_core::{ExecOptions, Executor, GlobalProxy, NetworkSettings, PacSource};
     // The PAC host accepts and then says nothing, so its fetch would run to its own 5 s limit.
     let pac_port = server(Duration::from_secs(60), String::new(), |_| async {}).await;
-    let source =
-        PacSource::parse(&format!("http://127.0.0.1:{pac_port}/proxy.pac"), None).expect("source");
+    let source = PacSource::parse(&format!("http://127.0.0.1:{pac_port}{}", pac_path()), None)
+        .expect("source");
     let exec = Executor::new(
         ExecOptions::new().network(NetworkSettings::new().proxy(GlobalProxy::Pac { source })),
     )
@@ -156,8 +157,8 @@ async fn pac_time_counts_inside_an_ntlm_hops_timeout() {
         |_s| std::future::pending(),
     )
     .await;
-    let source =
-        PacSource::parse(&format!("http://127.0.0.1:{pac_port}/proxy.pac"), None).expect("source");
+    let source = PacSource::parse(&format!("http://127.0.0.1:{pac_port}{}", pac_path()), None)
+        .expect("source");
     let exec = Executor::new(
         ExecOptions::new().network(NetworkSettings::new().proxy(GlobalProxy::Pac { source })),
     )
