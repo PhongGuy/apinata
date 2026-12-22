@@ -1560,15 +1560,16 @@ fn check_hidden_authorize_fields(scan: &mut HiddenScan, fields: &TokenFields) {
     let single = [
         (
             "authorize URL of OAuth 2",
-            &cfg.authorization_url,
+            cfg.authorization_url.as_str(),
             &spec.authorization_url,
         ),
         (
             "callback URL of OAuth 2",
-            &cfg.callback_url,
+            cfg.callback_url.as_str(),
             &spec.callback_url,
         ),
-        ("state of OAuth 2", &cfg.state, &spec.state),
+        // The state is sent trimmed, so what the trim drops is not reported.
+        ("state of OAuth 2", cfg.state.trim(), &spec.state),
     ];
     for (field, resolved, written) in single {
         scan.check(

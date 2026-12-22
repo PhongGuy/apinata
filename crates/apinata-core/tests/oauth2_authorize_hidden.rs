@@ -1,5 +1,5 @@
-//! A browser sign-in reports the hidden characters of its authorize URL, callback URL and
-//! authorization-request parameters before the browser opens, and never names a secret.
+//! A browser sign-in reports the hidden characters of its authorize URL, callback URL, state
+//! and authorization-request parameters before the browser opens, and never names a secret.
 
 use crate::common::bounded;
 use crate::oauth2_support::{
@@ -200,4 +200,14 @@ fn an_empty_state_lists_nothing() {
     let auth = authorization_code(PROVIDER, "    state: \"\"\n");
     let fx = fixture(&auth, ContextOptions::new());
     assert!(before_sign_in(&fx).is_empty());
+}
+
+// The state is sent trimmed, so a line break around it never reaches the browser.
+#[test]
+fn a_state_is_checked_as_it_is_sent() {
+    let auth = authorization_code(PROVIDER, "    state: \"{{st}}\"\n");
+    let fx = fixture(&auth, ContextOptions::new().env_var("st", "abc\n"));
+    assert!(before_sign_in(&fx).is_empty(), "{:?}", before_sign_in(&fx));
+    let fx = fixture(&auth, ContextOptions::new().env_var("st", "\u{2028}"));
+    assert!(before_sign_in(&fx).is_empty(), "{:?}", before_sign_in(&fx));
 }
