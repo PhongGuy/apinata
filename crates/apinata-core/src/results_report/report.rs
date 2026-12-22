@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use crate::contract::{ContractCheck, ContractCheckKind, ContractReport, ContractVerdict};
 use crate::{
     AssertionOutcome, ConsoleEntry, RequestResult, RunError, TestOutcome, VarOutcome, VarResult,
     Verdict,
@@ -102,6 +103,8 @@ pub(crate) struct ResultRow {
     pub assertions: Vec<AssertionRow>,
     pub post_response_vars: Vec<VarRow>,
     pub tests: Vec<TestRow>,
+    /// The contract checks made on the response; `null` when the request was not checked.
+    pub contract: Option<ContractRow>,
     pub console: Vec<ConsoleRow>,
     /// Each cookie set for the request, in the order it was set; absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -348,6 +351,31 @@ pub(crate) struct TestRow {
     pub script_error: bool,
 }
 
+/// The operation a request matched, when one was found, and each check made against it.
+#[derive(Serialize)]
+pub(crate) struct ContractRow {
+    pub operation: Option<String>,
+    pub checks: Vec<ContractCheckRow>,
+}
+
+/// One contract check; `reason` and `schema_path` are set only on a skipped check.
+#[derive(Serialize)]
+pub(crate) struct ContractCheckRow {
+    pub kind: &'static str,
+    pub verdict: &'static str,
+    pub reason: Option<String>,
+    pub schema_path: Option<String>,
+    pub failures: Vec<FailureRow>,
+}
+
+/// One place where the response broke the contract.
+#[derive(Serialize)]
+pub(crate) struct FailureRow {
+    pub instance_path: String,
+    pub schema_path: String,
+    pub reason: String,
+}
+
 /// One line a script logged.
 #[derive(Serialize)]
 pub(crate) struct ConsoleRow {
@@ -383,6 +411,9 @@ pub(crate) struct Summary {
     pub passed_tests: usize,
     pub failed_tests: usize,
     pub skipped_tests: usize,
+    pub contract_passed: usize,
+    pub contract_failed: usize,
+    pub contract_skipped: usize,
 }
 
 impl From<&AssertionOutcome> for AssertionRow {
@@ -439,6 +470,46 @@ impl TestRow {
         self.name = result.redact(&self.name);
         self.message = self.message.map(|m| result.redact(&m));
         self
+    }
+}
+
+impl ContractRow {
+    /// The row for `report`. Only an instance path is redacted by `result`: it holds body
+    /// keys, which the server chooses, while a reason or schema path never holds a body value.
+    fn new(report: &ContractReport, result: &RequestResult) -> ContractRow {
+        let check = |c: &ContractCheck| {
+            let (verdict, reason, schema_path) = match &c.verdict {
+                ContractVerdict::Pass => ("pass", None, None),
+                ContractVerdict::Fail => ("fail", None, None),
+                ContractVerdict::Skipped {
+                    reason,
+                    schema_path,
+                } => ("skipped", Some(reason.clone()), schema_path.clone()),
+            };
+            ContractCheckRow {
+                kind: match c.kind {
+                    ContractCheckKind::Operation => "operation",
+                    ContractCheckKind::Status => "status",
+                    ContractCheckKind::ContentType => "content_type",
+                    ContractCheckKind::Headers => "headers",
+                    ContractCheckKind::Body => "body",
+                },
+                verdict,
+                reason,
+                schema_path,
+                failures: (c.failures.iter())
+                    .map(|f| FailureRow {
+                        instance_path: result.redact(&f.instance_path),
+                        schema_path: f.schema_path.clone(),
+                        reason: f.reason.clone(),
+                    })
+                    .collect(),
+            }
+        };
+        ContractRow {
+            operation: report.operation.clone(),
+            checks: report.checks.iter().map(check).collect(),
+        }
     }
 }
 
@@ -551,6 +622,7 @@ impl From<&crate::RequestResult> for ResultRow {
             tests: (result.tests.iter())
                 .map(|t| TestRow::from(t).redacted(result))
                 .collect(),
+            contract: (result.contract.as_ref()).map(|c| ContractRow::new(c, result)),
             console: (result.redacted_console().iter())
                 .map(ConsoleRow::from)
                 .collect(),
@@ -627,6 +699,12 @@ impl Report {
                 .filter(|t| !t.script_error && t.status == status)
                 .count()
         };
+        let checks = |verdict: &str| {
+            (results.iter().filter_map(|r| r.contract.as_ref()))
+                .flat_map(|c| &c.checks)
+                .filter(|c| c.verdict == verdict)
+                .count()
+        };
         let summary = Summary {
             requests: results.len(),
             passed: count(Outcome::Passed),
@@ -643,6 +721,9 @@ impl Report {
             passed_tests: tests("pass"),
             failed_tests: tests("fail"),
             skipped_tests: tests("skipped"),
+            contract_passed: checks("pass"),
+            contract_failed: checks("fail"),
+            contract_skipped: checks("skipped"),
         };
         Report {
             apinata: REPORT_VERSION,
@@ -702,6 +783,14 @@ impl Report {
             for t in &r.tests {
                 let _ = writeln!(out, "   {}", t.line());
             }
+            for line in r
+                .contract
+                .iter()
+                .flat_map(|c| &c.checks)
+                .flat_map(ContractCheckRow::lines)
+            {
+                let _ = writeln!(out, "   {line}");
+            }
             for c in &r.console {
                 let _ = writeln!(out, "{}", c.lines());
             }
@@ -721,6 +810,14 @@ impl Report {
             "Tests: {} passed, {} failed, {} skipped",
             s.passed_tests, s.failed_tests, s.skipped_tests
         );
+        // A run that checked nothing against a contract says nothing about one.
+        if self.results.iter().any(|r| r.contract.is_some()) {
+            let _ = writeln!(
+                out,
+                "Contract: {} passed, {} failed, {} skipped",
+                s.contract_passed, s.contract_failed, s.contract_skipped
+            );
+        }
         out
     }
 }
@@ -852,6 +949,43 @@ impl TestRow {
     }
 }
 
+impl ContractCheckRow {
+    /// `operation`, `status`, `content type`, `required headers` or `body`.
+    pub(crate) fn label(&self) -> &'static str {
+        match self.kind {
+            "content_type" => "content type",
+            "headers" => "required headers",
+            kind => kind,
+        }
+    }
+
+    /// Each failure as `<instance_path>: <reason> (<schema_path>)`, without the first part
+    /// when the instance path is empty.
+    pub(crate) fn failure_lines(&self) -> Vec<String> {
+        (self.failures.iter())
+            .map(|f| match f.instance_path.as_str() {
+                "" => format!("{} ({})", f.reason, f.schema_path),
+                at => format!("{at}: {} ({})", f.reason, f.schema_path),
+            })
+            .collect()
+    }
+
+    /// A `✓`, `✕` or `-` mark and the label: one line per failure of a failed check, and the
+    /// reason after a skipped one.
+    fn lines(&self) -> Vec<String> {
+        let label = self.label();
+        match (self.verdict, &self.reason) {
+            ("pass", _) => vec![format!("✓ contract {label}")],
+            ("fail", _) if self.failures.is_empty() => vec![format!("✕ contract {label}")],
+            ("fail", _) => (self.failure_lines().iter())
+                .map(|f| format!("✕ contract {label}: {f}"))
+                .collect(),
+            (_, Some(reason)) => vec![format!("- contract {label} (skipped: {reason})")],
+            _ => vec![format!("- contract {label} (skipped)")],
+        }
+    }
+}
+
 impl ConsoleRow {
     /// `   [level] text`, each further line of the text indented under the text itself.
     fn lines(&self) -> String {
@@ -886,6 +1020,7 @@ pub(crate) fn sample() -> Report {
             assertions: vec![],
             post_response_vars: vec![],
             tests: vec![],
+            contract: None,
             console: vec![],
             cookies: vec![],
             tls_unverified: false,
@@ -1108,5 +1243,49 @@ mod skip_cause_tests {
         }
         let json = serde_json::to_value(&with(None).results).unwrap();
         assert!(json[3].get("skipped_by").is_none(), "{json}");
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::ResultRow;
+    use crate::contract::{
+        ContractCheck, ContractCheckKind, ContractReport, ContractVerdict, SchemaFailure,
+    };
+
+    #[test]
+    fn a_hidden_value_in_an_instance_path_is_masked() {
+        let path = crate::ItemPath::new("pets.yml").expect("item path");
+        let mut result = crate::RequestResult::from_parts(
+            path,
+            "List",
+            crate::Outcome::Failed,
+            None,
+            Vec::new(),
+        )
+        .hiding(&["s3cret"]);
+        result.contract = Some(ContractReport {
+            operation: Some("GET /pets".into()),
+            checks: vec![ContractCheck {
+                kind: ContractCheckKind::Body,
+                verdict: ContractVerdict::Fail,
+                failures: vec![SchemaFailure {
+                    instance_path: "/s3cret/id".into(),
+                    schema_path: "/s".into(),
+                    reason: "expected integer, found string".into(),
+                }],
+            }],
+        });
+        let row = ResultRow::from(&result);
+        let contract = row.contract.expect("contract row");
+        assert_eq!(
+            contract.checks[0].failures[0].instance_path,
+            "/[redacted]/id"
+        );
+        assert_eq!(contract.checks[0].label(), "body");
+        assert_eq!(
+            contract.checks[0].failure_lines(),
+            ["/[redacted]/id: expected integer, found string (/s)"]
+        );
     }
 }
