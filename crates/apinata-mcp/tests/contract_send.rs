@@ -316,3 +316,45 @@ async fn a_secret_body_key_is_masked_in_the_instance_path() {
     assert!(!text.contains("Zq9kWx7"), "{text}");
     assert!(!text.contains("Mv3Pp5"), "{text}");
 }
+
+#[tokio::test]
+async fn both_tools_advertise_the_argument_and_the_result() {
+    let server = TestServer::start(&[("opencollection.yml", ROOT)]).await;
+    let tools = server.tools().await;
+    for name in ["send_request", "run_folder"] {
+        let tool = tools.iter().find(|t| t.name == name).expect("listed");
+        let argument = &tool.input_schema["properties"]["contract"];
+        assert!(argument.is_object(), "{name}: no `contract` argument");
+        let described = tool.description.as_deref().unwrap_or_default();
+        for phrase in [
+            "`contract` checks",
+            "`extensions.apinata.contract.enabled`",
+            "one skipped `operation` check",
+            "nothing is sent",
+        ] {
+            assert!(described.contains(phrase), "{name} lacks {phrase:?}");
+        }
+        let schema = tool.output_schema.as_ref().expect("an output schema");
+        let text = serde_json::to_string(schema.as_ref()).expect("json");
+        assert!(text.contains("ContractDoc"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn the_guide_documents_the_servers_contract_checks() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../GUIDE.md");
+    let guide = std::fs::read_to_string(path).expect("GUIDE.md");
+    let section = guide
+        .split("### Contract checks")
+        .nth(1)
+        .expect("the section");
+    let section = section.split("\n### ").next().expect("its text");
+    assert!(section.contains("The MCP server's"), "no MCP paragraph");
+    for phrase in [
+        "`send_request`",
+        "`run_folder`",
+        "inside the collection folder",
+    ] {
+        assert!(section.contains(phrase), "the section lacks {phrase:?}");
+    }
+}

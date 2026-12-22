@@ -2504,7 +2504,18 @@ impl ApinataServer {
                        a run only: this send ignores it and `warnings` says so. \
                        The server's cookie jar is held in memory only: it lasts for the server \
                        process and is never loaded from or saved to disk. \
-                       Only local hosts and hosts the user trusts are sent to.",
+                       Only local hosts and hosts the user trusts are sent to. \
+                       `contract` checks the response against the collection's OpenAPI \
+                       description: its status, content type, required headers and JSON body. \
+                       Absent, the collection's `extensions.apinata.contract.enabled` decides. \
+                       The result's `contract` is null when nothing was checked, else `operation` \
+                       and `checks`, each check with `kind`, `verdict` (`pass`, `fail` or \
+                       `skipped`), a `reason` when skipped and `failures` (`instance_path`, \
+                       `schema_path`, `reason`). Only a request imported from the description, or \
+                       one whose URL starts with a variable such as `{{base}}/pets`, matches an \
+                       operation; any other gets one skipped `operation` check. A description \
+                       that cannot be loaded is an error and nothing is sent; a description link \
+                       on a host that is not local needs the user's approval like any other host.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2908,7 +2919,20 @@ impl ApinataServer {
                        assertions when any gave a pass or fail, and its result carries `mcp` \
                        (call, title, tool, is_error, duration_ms). Their before-request scripts \
                        do not run. MCP items that run a local command are skipped and never \
-                       started.",
+                       started. \
+                       `contract` checks each HTTP response against the collection's OpenAPI \
+                       description: its status, content type, required headers and JSON body. \
+                       Absent, the collection's `extensions.apinata.contract.enabled` decides. \
+                       The result's `contract` is null when nothing was checked, else `operation` \
+                       and `checks`, each check with `kind`, `verdict` (`pass`, `fail` or \
+                       `skipped`), a `reason` when skipped and `failures` (`instance_path`, \
+                       `schema_path`, `reason`). Only a request imported from the description, or \
+                       one whose URL starts with a variable such as `{{base}}/pets`, matches an \
+                       operation; any other gets one skipped `operation` check. A description \
+                       that cannot be loaded is an error and nothing is sent; a description link \
+                       on a host that is not local needs the user's approval like any other host. \
+                       A failed check fails its request, and the summary counts the checks as \
+                       contract_passed, contract_failed and contract_skipped.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
