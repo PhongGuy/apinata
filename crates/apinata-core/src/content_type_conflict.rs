@@ -69,7 +69,7 @@ pub(crate) fn restates_body_type(value: &str, body: &BodySpec) -> bool {
 }
 
 /// The media type of a `Content-Type` value, lowercased, without its parameters.
-fn media_type(value: &str) -> String {
+pub(crate) fn media_type(value: &str) -> String {
     value
         .split(';')
         .next()

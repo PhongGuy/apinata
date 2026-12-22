@@ -1,5 +1,6 @@
 //! Checking HTTP responses against the collection's OpenAPI description.
 
+mod checks;
 mod index;
 mod matcher;
 #[cfg(test)]
@@ -16,7 +17,9 @@ use crate::import::load::load;
 use crate::import::openapi::version::Version;
 use crate::import::{DocumentError, SpecBaseline};
 use crate::item_path::ItemPath;
+use crate::response::Response;
 use index::OperationIndex;
+use matcher::{Match, match_operation};
 use serde_json::Value;
 use std::fmt;
 use std::sync::Arc;
@@ -63,6 +66,43 @@ impl Contract {
     /// Whether the description is Swagger 2.0, whose responses are never checked.
     pub fn is_swagger2(&self) -> bool {
         self.inner.version == Version::Swagger2
+    }
+
+    /// Check `response` against the operation the request at `request_path` (its raw URL and
+    /// method) matches. Pure and synchronous.
+    pub fn check(
+        &self,
+        request_path: &ItemPath,
+        raw_url: &str,
+        method: &str,
+        response: &Response,
+    ) -> ContractReport {
+        let inner = &*self.inner;
+        let unmatched = |reason: &str| ContractReport {
+            operation: None,
+            checks: vec![checks::skipped(ContractCheckKind::Operation, reason, None)],
+        };
+        if self.is_swagger2() {
+            return unmatched("Swagger 2 descriptions are not checked");
+        }
+        let found = match_operation(
+            &inner.index,
+            inner.baseline.as_ref(),
+            &inner.folders,
+            request_path,
+            raw_url,
+            method,
+        );
+        match found {
+            Match::Skipped(reason) => unmatched(reason),
+            Match::Found(i) => {
+                let op = inner.index.get(i);
+                ContractReport {
+                    operation: Some(op.key.clone()),
+                    checks: checks::run(&inner.root, inner.version, &op.pointer, method, response),
+                }
+            }
+        }
     }
 }
 

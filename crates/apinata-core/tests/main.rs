@@ -91,6 +91,7 @@ mod connect_hint;
 mod context;
 mod context_secrets;
 mod context_strict_secrets;
+mod contract_check;
 mod contract_parse;
 mod cookie_jar;
 mod credential_headers;

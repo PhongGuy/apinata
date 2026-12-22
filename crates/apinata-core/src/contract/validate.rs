@@ -32,6 +32,8 @@ pub(crate) struct BodyResult {
     pub(crate) failures: Vec<SchemaFailure>,
     /// The root's Unknown: its reason and schema pointer; `None` unless the root was Unknown.
     pub(crate) unknown: Option<(String, String)>,
+    /// The visits spent, read by the bound tests and probes.
+    #[cfg(test)]
     pub(crate) visits: u64,
 }
 
@@ -85,6 +87,7 @@ pub(crate) fn validate(
     BodyResult {
         failures,
         unknown,
+        #[cfg(test)]
         visits: eval.visits,
     }
 }
@@ -334,16 +337,8 @@ impl<'a> Eval<'a> {
             return Tri::unknown("a `$ref` chain is too long to follow", &at.schema_path);
         }
         let hop = self.resolver.hop(schema, "");
-        let reason = match hop.cut {
-            Some(Cut::External) => Some("an external `$ref` is not followed"),
-            Some(Cut::Anchor) => Some("an anchor `$ref` is not followed"),
-            Some(Cut::Missing) => Some("a `$ref` points at nothing"),
-            Some(Cut::Cycle) => Some(CYCLE),
-            Some(Cut::TooLong) => Some("a `$ref` chain is too long to follow"),
-            None => None,
-        };
-        if let Some(reason) = reason {
-            return Tri::unknown(reason, &at.schema_path);
+        if let Some(cut) = hop.cut {
+            return Tri::unknown(cut_reason(cut), &at.schema_path);
         }
         let (Cow::Borrowed(target), Some(pointer)) = (hop.value, hop.followed.first()) else {
             return Tri::unknown("a `$ref` points at nothing", &at.schema_path);
@@ -783,6 +778,17 @@ impl<'a> Eval<'a> {
 }
 
 /// The JSON type name of `value`, where a number without a fraction is an `integer`.
+/// Why a `$ref` that was cut could not be checked, in plain words.
+pub(crate) fn cut_reason(cut: Cut) -> &'static str {
+    match cut {
+        Cut::External => "an external `$ref` is not followed",
+        Cut::Anchor => "an anchor `$ref` is not followed",
+        Cut::Missing => "a `$ref` points at nothing",
+        Cut::Cycle => CYCLE,
+        Cut::TooLong => "a `$ref` chain is too long to follow",
+    }
+}
+
 fn kind_of(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
