@@ -4485,7 +4485,8 @@ async fn exchange(
             return;
         }
     };
-    // How the written path fit is read now: a post-response capture may rewrite its variables.
+    // Read the written path's fit before the send, since a post-response capture may rewrite
+    // its variables.
     let path_fit = (opts.contract.is_some() && request.kind() == RequestKind::Http)
         .then(|| written_path_fit(request, ctx));
     // What the scripts read joins the request's secrets before the guard and the executor judge it.

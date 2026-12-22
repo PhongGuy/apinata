@@ -608,6 +608,7 @@ mod tests {
             got(WrittenPathFit::VariableHeldSlash),
             Match::Skipped(NO_FIT)
         );
+        assert!(matches!(got(WrittenPathFit::Exact), Match::Found(..)));
     }
 
     #[test]
