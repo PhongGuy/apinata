@@ -520,7 +520,7 @@ pub(crate) fn send_result(
         remote_addr: response.remote_addr().map(|a| a.to_string()),
         via_proxy: response.via_proxy(),
         tests: scripts::test_docs(r),
-        contract: crate::contract::doc(r),
+        contract: crate::contract::doc(r, redactor),
         console: scripts::console_docs(r),
         stream_end,
         events,

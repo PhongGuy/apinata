@@ -1941,7 +1941,7 @@ impl ApinataServer {
             exec_error(refused, result.path.as_str());
         }
         Ok(Json(McpCallDoc {
-            item: run::item_for(result, Some(&file), &ctx, &exec_error),
+            item: run::item_for(result, Some(&file), &ctx, &exec_error, &seen),
             tool,
             answer: (once.answer.as_ref()).map(|a| mcp_call::answer_doc(a, max_answer, &seen)),
         }))
@@ -3186,7 +3186,7 @@ impl ApinataServer {
         let items: Vec<_> = report
             .results
             .iter()
-            .map(|r| (r.iteration, run::item(r, &prepared, &exec_error)))
+            .map(|r| (r.iteration, run::item(r, &prepared, &exec_error, &seen)))
             .collect();
         let (results, iterations) = if data.is_some() || count.is_some() {
             (Vec::new(), Some(run::group(items, data.as_ref(), &seen)))

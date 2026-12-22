@@ -1,8 +1,11 @@
 //! `run_folder` with contract checks: every request is checked, the summary counts the checks,
 //! and an unloadable description stops the run before anything is sent.
 
-use crate::common::{TestServer, request};
-use crate::contract_send::{BROKEN, GOOD, ON, SPEC, check, hits, on_with, root, upstream};
+use crate::common::{TestServer, request, text};
+use crate::contract_send::{
+    BROKEN, GOOD, ON, SPEC, assert_key_masked, check, hits, on_with, root, session_knowing_the_key,
+    upstream,
+};
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -115,4 +118,24 @@ async fn an_iterated_run_carries_the_checks_in_each_pass() {
     }
     // Three checks (status, content type, body) on each of the two passes.
     assert_eq!(out["summary"]["contract_passed"], 6, "{out}");
+}
+
+#[tokio::test]
+async fn a_run_masks_a_body_key_the_session_learned_earlier() {
+    let (_up, server) = session_knowing_the_key().await;
+    let result = server
+        .call(
+            "run_folder",
+            json!({"path": "plain", "environment": "bare"}),
+        )
+        .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let out = result.structured_content.clone().expect("structured");
+    let body = check(&out["results"][0]["contract"], "body");
+    assert_eq!(body["verdict"], "fail", "{out}");
+    assert_eq!(
+        body["failures"][0]["reason"], "expected integer, found string",
+        "{out}"
+    );
+    assert_key_masked(&result);
 }

@@ -1,5 +1,6 @@
 //! The contract checks of a result, in the shape the tools return.
 
+use crate::redact::Redactor;
 use apinata_core::contract::{
     Contract, ContractCheckKind, ContractError, ContractVerdict, redact_pointer,
 };
@@ -82,12 +83,15 @@ pub(crate) struct ContractFailureDoc {
     pub reason: String,
 }
 
-/// `result`'s contract report for the agent; `None` when it was not checked.
-pub(crate) fn doc(result: &RequestResult) -> Option<ContractDoc> {
+/// `result`'s contract report for the agent; `None` when it was not checked. `seen` is the
+/// session redactor.
+pub(crate) fn doc(result: &RequestResult, seen: &Redactor) -> Option<ContractDoc> {
     let report = result.contract.as_ref()?;
-    // Only an instance path holds body keys, which the server chooses, so only it is redacted
-    // here, key by key with the result's own hidden values.
-    let redact = result.redactor();
+    // Only an instance path holds body keys, which the server chooses. Each key is masked
+    // unescaped, with the result's hidden values and the session's: a pointer writes `/` and
+    // `~` as escapes, which the scrub of the finished output cannot match.
+    let own = result.redactor();
+    let redact = |key: &str| seen.scrub(&own(key));
     let checks = (report.checks.iter())
         .map(|c| {
             let (verdict, reason, schema_path) = match &c.verdict {
@@ -114,7 +118,7 @@ pub(crate) fn doc(result: &RequestResult) -> Option<ContractDoc> {
                 schema_path,
                 failures: (c.failures.iter())
                     .map(|f| ContractFailureDoc {
-                        instance_path: redact_pointer(&f.instance_path, &redact),
+                        instance_path: redact_pointer(&f.instance_path, redact),
                         schema_path: f.schema_path.clone(),
                         reason: f.reason.clone(),
                     })
@@ -160,13 +164,14 @@ mod tests {
     fn an_unchecked_result_has_no_doc() {
         let mut result = checked("{{base}}/pets", "{}");
         result.contract = None;
-        assert!(doc(&result).is_none());
+        assert!(doc(&result, &Redactor::default()).is_none());
     }
 
     #[test]
     fn a_broken_body_is_a_failed_check_with_its_place_and_reason() {
         let result = checked("{{base}}/pets", r#"{"items":[{"id":1},{"id":"x"}]}"#);
-        let got = serde_json::to_value(doc(&result).expect("checked")).expect("json");
+        let got = serde_json::to_value(doc(&result, &Redactor::default()).expect("checked"))
+            .expect("json");
         assert_eq!(
             got,
             json!({"operation": "GET /pets", "checks": [
@@ -182,7 +187,8 @@ mod tests {
     #[test]
     fn a_request_that_matches_no_operation_is_one_skipped_check_with_its_reason() {
         let result = checked("http://127.0.0.1:1/pets", "{}");
-        let got = serde_json::to_value(doc(&result).expect("checked")).expect("json");
+        let got = serde_json::to_value(doc(&result, &Redactor::default()).expect("checked"))
+            .expect("json");
         assert_eq!(
             got,
             json!({"operation": null, "checks": [

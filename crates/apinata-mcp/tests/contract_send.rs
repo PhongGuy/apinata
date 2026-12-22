@@ -1,7 +1,7 @@
 //! `send_request` with contract checks: the switch, the sources, and the refusals that send
 //! nothing. Upstreams and description links are wiremock on 127.0.0.1.
 
-use crate::common::{ROOT, TestServer, request};
+use crate::common::{ROOT, TestServer, request, text};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -315,6 +315,60 @@ async fn a_secret_body_key_is_masked_in_the_instance_path() {
     let text = out.to_string();
     assert!(!text.contains("Zq9kWx7"), "{text}");
     assert!(!text.contains("Mv3Pp5"), "{text}");
+}
+
+/// A secret holding `/`, which a JSON pointer writes as `~1`.
+pub const SLASHED: &str = "Zq9kWx7/Mv3Pp5";
+
+/// A server whose session has learned `SLASHED`, the secret of the environment `dev`, with
+/// `plain/key.yml` and the environment `bare`, which hold no secret. The upstream answers
+/// `SLASHED` as a key that breaks the schema.
+pub async fn session_knowing_the_key() -> (MockServer, TestServer) {
+    let up = upstream(&format!(r#"{{"{SLASHED}":"x"}}"#)).await;
+    let root = root(&up.uri(), ON);
+    let key = request("key", 1, "GET", "{{base}}/tagged");
+    let dev = "name: dev\nvariables:\n  - name: tok\n    secret: true\n";
+    let server = TestServer::start(&[
+        ("opencollection.yml", root.as_str()),
+        ("openapi.json", SPEC),
+        ("environments/dev.yml", dev),
+        ("environments/bare.yml", "name: bare\nvariables: []\n"),
+        ("plain/key.yml", key.as_str()),
+    ])
+    .await;
+    server.set_secret("dev", "tok", SLASHED);
+    // Listing resources reads every environment's secrets into the session redactor.
+    server.resources().await;
+    (up, server)
+}
+
+/// Neither `SLASHED` nor its pointer-escaped form is anywhere in `result`.
+pub fn assert_key_masked(result: &rmcp::model::CallToolResult) {
+    let structured = result.structured_content.as_ref().expect("structured");
+    for shown in [text(result), structured.to_string()] {
+        assert!(!shown.contains(SLASHED), "{shown}");
+        assert!(!shown.contains("Zq9kWx7~1Mv3Pp5"), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_body_key_the_session_learned_earlier_is_masked_in_the_instance_path() {
+    let (_up, server) = session_knowing_the_key().await;
+    let result = server
+        .call(
+            "send_request",
+            json!({"path": "plain/key.yml", "environment": "bare"}),
+        )
+        .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    let out = result.structured_content.clone().expect("structured");
+    let body = check(&out["contract"], "body");
+    assert_eq!(body["verdict"], "fail", "{out}");
+    assert_eq!(
+        body["failures"][0]["reason"], "expected integer, found string",
+        "{out}"
+    );
+    assert_key_masked(&result);
 }
 
 #[tokio::test]
