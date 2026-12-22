@@ -115,3 +115,24 @@ fn a_variable_another_request_captures_names_that_request() {
         "{json}"
     );
 }
+
+#[test]
+fn a_defined_name_holding_a_hidden_character_is_hinted_without_a_value() {
+    let dev = "name: dev\nvariables:\n  - name: \"to\u{200b}ken\"\n    value: v4lue-of-it\n";
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", dev),
+        ("r.yml", &req("token")),
+    ]);
+    let (mut cmd, _home) = apinata();
+    let out = cmd
+        .args(["run", "--no-keychain", "--env", "dev"])
+        .arg(dir.path())
+        .output()
+        .expect("runs");
+    assert!(!out.status.success());
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    let hint = "environment dev defines a name that looks like token but holds hidden character U+200B; retype that name";
+    assert!(text.contains(&format!("\n   hint: {hint}\n")), "{text}");
+    assert!(!text.contains("v4lue"), "{text}");
+}

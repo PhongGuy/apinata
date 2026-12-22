@@ -21,7 +21,7 @@ use crate::environment::{EnvValue, ResolvedEnv, resolve_environment};
 use crate::error::{ContextError, UndefinedHint};
 use crate::file_access::{FileAccess, FileScope};
 use crate::global_env::GlobalEnvironments;
-use crate::hidden_place::{HiddenClass, first_hidden};
+use crate::hidden_place::{HiddenClass, first_hidden, without_hidden};
 use crate::interpolate::{Tracker, Vars, interpolate_lenient};
 use crate::iteration_data::IterationData;
 use crate::js;
@@ -1128,8 +1128,9 @@ impl VarContext {
         if let Some((code_point, more)) = first_hidden(name, HiddenClass::All) {
             return Some(UndefinedHint::HiddenCharacter { code_point, more });
         }
+        // Advice to define such a name would mislead, but a look-alike of it can still exist.
         if !definable_name(name) {
-            return None;
+            return self.look_alike_defined(req, name);
         }
         // A request cannot run before itself, so its own capture is no remedy.
         let own = fs::canonicalize(req.path()).ok();
@@ -1144,7 +1145,98 @@ impl VarContext {
         if !requests.is_empty() {
             return Some(UndefinedHint::CapturedElsewhere { requests });
         }
-        Some(UndefinedHint::Undeclared)
+        Some(
+            self.look_alike_defined(req, name)
+                .unwrap_or(UndefinedHint::Undeclared),
+        )
+    }
+
+    /// The hint for a defined name that reads as `name` once its hidden characters are taken
+    /// out: the nearest layer `req` sees first, then the other environments, then the `.env`
+    /// keys. Names only; the host's own environment is never searched.
+    pub(crate) fn look_alike_defined(
+        &self,
+        req: &RequestFile,
+        name: &str,
+    ) -> Option<UndefinedHint> {
+        self.look_alike(req, name, true)
+    }
+
+    /// [`Self::look_alike_defined`] with the selection left out of the order: the layers
+    /// that are no environment first, then the environments by name, so a check words one
+    /// cause the same whichever environment it runs under.
+    pub(crate) fn look_alike_in_any_environment(
+        &self,
+        req: &RequestFile,
+        name: &str,
+    ) -> Option<UndefinedHint> {
+        self.look_alike(req, name, false)
+    }
+
+    fn look_alike(
+        &self,
+        req: &RequestFile,
+        name: &str,
+        selection_first: bool,
+    ) -> Option<UndefinedHint> {
+        let hidden_in = |candidate: &str| {
+            let hidden = first_hidden(candidate, HiddenClass::All)?;
+            (without_hidden(candidate) == name).then_some(hidden)
+        };
+        let hint = |scope, environment: Option<&str>, (code_point, more)| {
+            UndefinedHint::LookAlikeDefined {
+                scope,
+                environment: environment.map(str::to_owned),
+                code_point,
+                more,
+            }
+        };
+        let selected = self.environment.as_deref().filter(|_| selection_first);
+        let captured = self.runtime_vars.snapshot();
+        let row = self.iteration_vars();
+        // Ranked as a lookup reads the layers, so the name a send would meet first is named.
+        let nearest = self
+            .vars_with(req, &captured)
+            .keys()
+            .filter_map(|key| {
+                let hidden = hidden_in(key)?;
+                let scope = if captured.contains_key(key) {
+                    VarScope::Runtime
+                } else if row.iter().any(|(n, _)| n == key) {
+                    VarScope::IterationData
+                } else {
+                    let layers = self.layers_of(req, key, &captured);
+                    let mut scopes = layers.iter().map(|(scope, _)| *scope);
+                    scopes.find(|s| selection_first || *s != VarScope::Environment)?
+                };
+                Some((scope, hidden))
+            })
+            .min_by_key(|(scope, _)| match scope {
+                VarScope::Runtime => 0,
+                VarScope::IterationData => 1,
+                VarScope::Request => 2,
+                VarScope::Folder => 3,
+                VarScope::Environment => 4,
+                VarScope::Collection => 5,
+                _ => 6,
+            });
+        if let Some((scope, hidden)) = nearest {
+            let environment = selected.filter(|_| scope == VarScope::Environment);
+            return Some(hint(scope, environment, hidden));
+        }
+        // A secret without a value is in no lookup map, so every environment's names are
+        // read here: the selected one first when the selection counts, then the rest by name.
+        let environments = (self.env_names.iter())
+            .filter(|(env, _)| selected == Some(env.as_str()))
+            .chain((self.env_names.iter()).filter(|(env, _)| selected != Some(env.as_str())));
+        for (env, names) in environments {
+            if let Some(hidden) = names.iter().find_map(|n| hidden_in(n)) {
+                return Some(hint(VarScope::Environment, Some(env), hidden));
+            }
+        }
+        (self.dotenv_keys.iter())
+            .find_map(|key| hidden_in(&format!("process.env.{key}")))
+            .map(|hidden| hint(VarScope::ProcessEnv, None, hidden))
     }
 
     /// Whether naming the undefined or cyclic variable `name` could reveal a sensitive value:
