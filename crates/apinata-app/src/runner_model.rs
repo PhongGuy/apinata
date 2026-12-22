@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
 use crate::command::Planned;
+use crate::contract_load::resolve_contract;
 use crate::executor;
 use crate::last_response::{self, SendExtra};
 use crate::mcp_launch::{self, LaunchAnswer, LaunchRow};
@@ -184,6 +185,8 @@ pub struct RunnerModel {
     waiting: bool,
     // The local-command question open for this run, withdrawn when the run is cancelled.
     asking: Option<(AnyWindowHandle, Question)>,
+    // Why this run went out unchecked though contract checks are switched on.
+    contract_note: Option<String>,
     task: Option<Task<()>>,
     // The saved plan with each request's effective tags and whether it checks anything,
     // unfiltered, and that filtered by the current tags and tests-only choice; refiltered on
@@ -287,6 +290,7 @@ impl RunnerModel {
             cancel: None,
             waiting: false,
             asking: None,
+            contract_note: None,
             task: None,
             planned: Vec::new(),
             preview: Vec::new(),
@@ -842,6 +846,12 @@ impl RunnerModel {
         matches!(self.state, RunState::Planning | RunState::Running)
     }
 
+    /// The run's "Not checked: <reason>" note; `None` when the run was checked or checking is
+    /// off. Cleared when a run starts.
+    pub fn contract_note(&self) -> Option<&str> {
+        self.contract_note.as_deref()
+    }
+
     /// Whether a prompt-variable or trust dialog is open for this run.
     pub fn is_waiting(&self) -> bool {
         self.waiting
@@ -895,6 +905,7 @@ impl RunnerModel {
         }
         // A re-run keeps the earlier run's rows and load errors, which it folds into.
         self.rerun_of = only.is_some().then(|| self.state.clone());
+        self.contract_note = None;
         if only.is_none() {
             self.rows.clear();
             self.load_errors.clear();
@@ -1120,6 +1131,19 @@ impl RunnerModel {
                 }
                 approved_for(picked, &launches)
             };
+            // One description serves the whole run, resolved before its first request and
+            // only when an HTTP request will be checked. A failed load leaves a note and the
+            // run goes out unchecked.
+            let http = (planned.plan.requests()).any(|r| r.kind() == RequestKind::Http);
+            let workspace = this.read_with(cx, |m, _| m.workspace.clone()).ok();
+            let contract = match workspace {
+                Some(workspace) if http => {
+                    let (contract, note) = resolve_contract(&workspace, &root, false, cx).await;
+                    let _ = this.update(cx, |m, _| m.contract_note = note);
+                    contract
+                }
+                _ => None,
+            };
             // One approved set serves the consent and the mid-run question, so a yes given
             // mid-run covers the later iterations' connects.
             let approved: Approved = Arc::new(Mutex::new(approved));
@@ -1240,6 +1264,7 @@ impl RunnerModel {
                 .mcp_ask(run_mid_ask(ask_tx))
                 .bail(bail)
                 .scripts(scripts)
+                .contract(contract)
                 .delay(Duration::from_millis(delay))
                 .retries(retries)
                 .retry_delay(Duration::from_millis(retry_delay))

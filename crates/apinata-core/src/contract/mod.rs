@@ -28,6 +28,7 @@ use index::OperationIndex;
 use matcher::{Match, match_operation};
 use serde_json::Value;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A parsed OpenAPI description, ready to check responses against. Cloning shares it.
@@ -47,9 +48,36 @@ struct Inner {
     folders: Vec<ItemPath>,
 }
 
+/// What a contract takes from its collection, copied out so a description can be read and
+/// parsed on another thread. Two contexts are equal when the same description would give
+/// the same contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContractContext {
+    root: PathBuf,
+    baseline: Option<SpecBaseline>,
+    folders: Vec<ItemPath>,
+}
+
+impl ContractContext {
+    /// The context of `c` as it stands now.
+    pub fn of(c: &Collection) -> ContractContext {
+        ContractContext {
+            root: c.root().to_path_buf(),
+            baseline: c.file().spec_baseline(),
+            folders: c.file().spec_baseline_folders(),
+        }
+    }
+}
+
 impl Contract {
     /// Parse a description with the importer's loader and limits and index its operations.
     pub fn parse(c: &Collection, bytes: &[u8]) -> Result<Contract, ContractError> {
+        Contract::parse_in(&ContractContext::of(c), bytes)
+    }
+
+    /// `parse` without the collection: `parse(c, b)` is `parse_in(&ContractContext::of(c), b)`.
+    pub fn parse_in(context: &ContractContext, bytes: &[u8]) -> Result<Contract, ContractError> {
         let loaded = load(bytes).map_err(ContractError::from)?;
         let version = Version::of(&loaded.value).map_err(ContractError::from)?;
         // Swagger 2 responses are never checked, so its operations are not indexed.
@@ -63,10 +91,23 @@ impl Contract {
                 root: loaded.value,
                 version,
                 index,
-                baseline: c.file().spec_baseline(),
-                folders: c.file().spec_baseline_folders(),
+                baseline: context.baseline.clone(),
+                folders: context.folders.clone(),
             }),
         })
+    }
+
+    /// Read the file `path` under `scope` on the calling thread, then `parse_in`. Errors as
+    /// `load` gives them for a file.
+    pub fn read_in(
+        context: &ContractContext,
+        path: &Path,
+        scope: FileAccess,
+    ) -> Result<Contract, ContractError> {
+        // The same byte cap a default `load` puts on a file.
+        let max = SourceFetch::default().max_bytes;
+        let bytes = read_file(&context.root, path, max, scope)?;
+        Contract::parse_in(context, &bytes)
     }
 
     /// The setting's source, else the collection's recorded import source.
@@ -224,28 +265,39 @@ pub fn redact_pointer(pointer: &str, redact: impl Fn(&str) -> String) -> String 
     redact(&out)
 }
 
-// The description file under `access`, on a blocking thread. One byte past `max` tells a file
-// over the cap from one exactly at it.
+// The description file under `access`, on a blocking thread.
 async fn read_spec(
     c: &Collection,
-    path: &std::path::Path,
+    path: &Path,
     max: u64,
     access: FileAccess,
 ) -> Result<Vec<u8>, ContractError> {
-    let scope = FileScope::new(c.root(), access);
+    let (root, path) = (c.root().to_path_buf(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || read_file(&root, &path, max, access))
+        .await
+        .map_err(|_| ContractError::Read("the read stopped before it finished".to_owned()))?
+}
+
+// The description file under `access`, read on the calling thread. One byte past `max` tells a
+// file over the cap from one exactly at it.
+fn read_file(
+    root: &Path,
+    path: &Path,
+    max: u64,
+    access: FileAccess,
+) -> Result<Vec<u8>, ContractError> {
+    let scope = FileScope::new(root, access);
     let given = match scope.relative(path) {
-        Some(given) => given.to_path_buf(),
-        None if access == FileAccess::Anywhere => path.to_path_buf(),
+        Some(given) => given,
+        None if access == FileAccess::Anywhere => path,
         None => return Err(ContractError::Outside),
     };
-    let read =
-        tokio::task::spawn_blocking(move || scope.read_limited(&given, max.saturating_add(1)))
-            .await
-            .map_err(|_| ContractError::Read("the read stopped before it finished".to_owned()))?;
-    let bytes = read.map_err(|e| match e {
-        FileReadError::Outside => ContractError::Outside,
-        FileReadError::Io(e) => ContractError::Read(read_reason(&e)),
-    })?;
+    let bytes = scope
+        .read_limited(given, max.saturating_add(1))
+        .map_err(|e| match e {
+            FileReadError::Outside => ContractError::Outside,
+            FileReadError::Io(e) => ContractError::Read(read_reason(&e)),
+        })?;
     if bytes.len() as u64 > max {
         return Err(ContractError::TooLarge {
             limit: max,
