@@ -9,7 +9,8 @@ const TYPE_AT: &str = "/paths/~1pets/get/responses/200/content/application~1json
 const NO_MATCH: &str = "no operation in the description matches this request";
 const BROKEN: &str = r#"{"items":[{"id":1},{"id":2},{"id":"x"}]}"#;
 
-/// `/pets` answers a page of items and requires `X-Rate`; `/keyed` answers a map of integers.
+/// `/pets` answers a page of items and requires `X-Rate`; `/keyed` answers a map of integers;
+/// `/closed` answers an object that allows no member.
 fn spec() -> Value {
     json!({"openapi": "3.0.3", "info": {"title": "p", "version": "1"}, "paths": {
         "/pets": {"get": {"responses": {"200": {"description": "ok",
@@ -19,7 +20,10 @@ fn spec() -> Value {
                     "required": ["id"], "properties": {"id": {"type": "integer"}}}}}}}}}}}},
         "/keyed": {"get": {"responses": {"200": {"description": "ok",
             "content": {"application/json": {"schema": {"type": "object",
-                "additionalProperties": {"type": "integer"}}}}}}}}
+                "additionalProperties": {"type": "integer"}}}}}}}},
+        "/closed": {"get": {"responses": {"200": {"description": "ok",
+            "content": {"application/json": {"schema": {"type": "object",
+                "additionalProperties": false}}}}}}}
     }})
 }
 
@@ -272,4 +276,30 @@ fn html_without_contract_checks_has_no_contract_section() {
         !html.contains("<h3>Contract</h3>") && !html.contains("Contract:"),
         "{html}"
     );
+}
+
+#[test]
+fn failures_keep_the_order_of_the_bodys_members() {
+    let closed = result("closed.yml", "/closed", 200, r#"{"y":"s","a":"t","m":"u"}"#);
+    let json = parsed(&ResultsReport::new([], [&closed]));
+    let checks = json["results"][0]["contract"]["checks"]
+        .as_array()
+        .expect("the checks");
+    let paths: Vec<&str> = (checks.iter())
+        .filter(|c| c["kind"] == "body")
+        .flat_map(|c| c["failures"].as_array().into_iter().flatten())
+        .filter_map(|f| f["instance_path"].as_str())
+        .collect();
+    assert_eq!(paths, ["/y", "/a", "/m"], "{json}");
+}
+
+#[test]
+fn junit_escapes_markup_in_a_body_key() {
+    let keyed = result("keyed.yml", "/keyed", 200, r#"{"<b>&\"x":"s"}"#);
+    let xml = ResultsReport::new([], [&keyed]).to_junit(TS, "h", false);
+    assert!(
+        xml.contains(r#"message="/&lt;b>&amp;&quot;x: expected integer, found string ("#),
+        "{xml}"
+    );
+    assert!(!xml.contains("<b>"), "{xml}");
 }
