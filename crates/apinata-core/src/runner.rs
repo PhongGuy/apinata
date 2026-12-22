@@ -4717,7 +4717,8 @@ fn cancelled(result: &mut RequestResult) {
     result.error = Some(RunError::Exec(ExecError::Cancelled));
 }
 
-/// Counts each outcome, every skipped assertion, script test and contract check across `results`.
+/// Counts each outcome, every skipped assertion, script test and contract check across
+/// `results`.
 fn summarize(results: &[Arc<RequestResult>]) -> Summary {
     Summary::of(results.iter().map(Arc::as_ref))
 }
