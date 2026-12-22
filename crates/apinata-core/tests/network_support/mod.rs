@@ -484,10 +484,7 @@ pub async fn tls_server_using(cert: &str, key: &str, client_auth: bool) -> TlsSe
     TlsServer { port, accepted }
 }
 
-#[path = "../common/refusing.rs"]
-mod refusing;
-
-/// A 127.0.0.1 port that refuses every connection; see [`refusing::dead_port`].
+/// A 127.0.0.1 port that refuses every connection; see [`crate::common::dead_port`].
 pub fn closed_port() -> u16 {
-    refusing::dead_port()
+    crate::common::dead_port()
 }
