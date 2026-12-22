@@ -6,7 +6,11 @@ use crate::import::openapi::refs::Resolver;
 use crate::import::openapi::version::Version;
 use crate::import::operation_key;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
+/// A server base path longer than this, after variable substitution, is not kept.
+const MAX_BASE_PATH: usize = 1024;
 
 /// One operation: its key and the JSON pointer of its operation object.
 #[derive(Debug)]
@@ -20,14 +24,23 @@ pub(crate) struct Operation {
 pub(crate) struct OperationIndex {
     ops: Vec<Operation>,
     by_key: HashMap<String, Vec<usize>>,
+    base_paths: Vec<Vec<String>>,
 }
 
 impl OperationIndex {
-    /// Index `root`'s `paths`. A `paths` that is not an object, and a path item whose `$ref`
-    /// cannot be followed, contribute no operations.
+    /// Index `root`'s `paths` and its server base paths. A `paths` that is not an object, and a
+    /// path item whose `$ref` cannot be followed, contribute no operations.
     pub(crate) fn build(root: &Value, version: Version) -> OperationIndex {
         let mut index = OperationIndex::default();
+        let mut bases = BasePaths::default();
+        bases.add_servers(root);
+        if version == Version::Swagger2
+            && let Some(base) = root.get("basePath").and_then(Value::as_str)
+        {
+            bases.add(base.to_owned());
+        }
         let Some(paths) = root.get("paths").and_then(Value::as_object) else {
+            index.base_paths = bases.list;
             return index;
         };
         let mut resolver = Resolver::new(root, version);
@@ -43,6 +56,7 @@ impl OperationIndex {
                 }
             };
             let url = format!("{{{{baseUrl}}}}{}", colon_params(path));
+            bases.add_servers(&resolved.value);
             for (key, value) in resolved.value.as_object().into_iter().flatten() {
                 let Some((_, method)) = METHODS
                     .iter()
@@ -53,11 +67,13 @@ impl OperationIndex {
                 if !value.is_object() {
                     continue;
                 }
+                bases.add_servers(value);
                 let mut pointer = item_pointer.clone();
                 push_segment(&mut pointer, key);
                 index.push(operation_key(method, &url), pointer);
             }
         }
+        index.base_paths = bases.list;
         index
     }
 
@@ -83,6 +99,84 @@ impl OperationIndex {
     pub(crate) fn lookup(&self, key: &str) -> &[usize] {
         self.by_key.get(key).map_or(&[], Vec::as_slice)
     }
+
+    /// Each server base path, as path segments, in discovery order without repeats.
+    pub(crate) fn base_paths(&self) -> &[Vec<String>] {
+        &self.base_paths
+    }
+}
+
+/// The distinct non-empty base paths met so far, in discovery order.
+#[derive(Default)]
+struct BasePaths {
+    list: Vec<Vec<String>>,
+    seen: HashSet<Vec<String>>,
+}
+
+impl BasePaths {
+    /// Add the base path of each entry in `holder`'s `servers`.
+    fn add_servers(&mut self, holder: &Value) {
+        let servers = holder.get("servers").and_then(Value::as_array);
+        for server in servers.into_iter().flatten() {
+            if let Some(url) = substitute(server) {
+                self.add(url);
+            }
+        }
+    }
+
+    /// Keep the path of `url`: after its authority when absolute, without query or fragment.
+    fn add(&mut self, url: String) {
+        let path = match url.split_once("://") {
+            Some((_, rest)) => rest.find('/').map_or("", |at| &rest[at..]),
+            None => url.as_str(),
+        };
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        if path.len() > MAX_BASE_PATH {
+            return;
+        }
+        let segments: Vec<String> = path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !segments.is_empty() && self.seen.insert(segments.clone()) {
+            self.list.push(segments);
+        }
+    }
+}
+
+/// A server's `url` with each `{name}` replaced by its variable's default, as text. A name
+/// with no default stays as written. `None` without a text `url`, or once the substitutions
+/// add more than a base path may hold, so a huge default is never copied far.
+fn substitute(server: &Value) -> Option<String> {
+    let url = server.get("url")?.as_str()?;
+    let vars = server.get("variables");
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push_str(&rest[open..]);
+            return Some(out);
+        };
+        let name = &after[..close];
+        let text = match vars
+            .and_then(|v| v.get(name))
+            .and_then(|v| v.get("default"))
+        {
+            Some(Value::String(text)) => Cow::Borrowed(text.as_str()),
+            Some(value @ (Value::Number(_) | Value::Bool(_))) => Cow::Owned(value.to_string()),
+            _ => Cow::Borrowed(&rest[open..open + close + 2]),
+        };
+        if out.len() + text.len() > url.len() + MAX_BASE_PATH {
+            return None;
+        }
+        out.push_str(&text);
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 #[cfg(test)]
@@ -126,6 +220,15 @@ mod tests {
             OperationIndex::build(&doc, Version::V30).lookup("GET /a/{}"),
             [0, 1]
         );
+    }
+
+    #[test]
+    fn a_swagger_base_path_and_an_unclosed_variable_are_kept_as_written() {
+        let doc =
+            json!({"swagger": "2.0", "basePath": "/api/v1", "servers": [{"url": "/x/{open"}]});
+        let index = OperationIndex::build(&doc, Version::Swagger2);
+        let bases: Vec<String> = index.base_paths().iter().map(|b| b.join("/")).collect();
+        assert_eq!(bases, ["x/{open", "api/v1"]);
     }
 
     #[test]

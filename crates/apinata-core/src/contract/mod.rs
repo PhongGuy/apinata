@@ -1,6 +1,7 @@
 //! Checking HTTP responses against the collection's OpenAPI description.
 
 mod index;
+mod matcher;
 #[cfg(test)]
 mod measure;
 mod report;
