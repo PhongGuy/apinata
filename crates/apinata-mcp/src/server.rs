@@ -2514,8 +2514,9 @@ impl ApinataServer {
                        `schema_path`, `reason`). Only a request imported from the description, or \
                        one whose URL starts with a variable such as `{{base}}/pets`, matches an \
                        operation; any other gets one skipped `operation` check. A description \
-                       that cannot be loaded is an error and nothing is sent; a description link \
-                       on a host that is not local needs the user's approval like any other host.",
+                       that cannot be loaded is an error and the request is not sent; a \
+                       description link on a host that is not local needs the user's approval \
+                       like any other host, and until it is approved nothing is sent.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2929,8 +2930,9 @@ impl ApinataServer {
                        `schema_path`, `reason`). Only a request imported from the description, or \
                        one whose URL starts with a variable such as `{{base}}/pets`, matches an \
                        operation; any other gets one skipped `operation` check. A description \
-                       that cannot be loaded is an error and nothing is sent; a description link \
-                       on a host that is not local needs the user's approval like any other host. \
+                       that cannot be loaded is an error and the run is not sent; a \
+                       description link on a host that is not local needs the user's approval \
+                       like any other host, and until it is approved nothing is sent. \
                        A failed check fails its request, and the summary counts the checks as \
                        contract_passed, contract_failed and contract_skipped.",
         annotations(
