@@ -175,3 +175,12 @@ fn the_question_says_fetch_allows_the_address_and_never_refuses_the_host() {
         "{idn}"
     );
 }
+
+#[test]
+fn the_question_for_a_link_with_no_address_claims_no_scope_and_hides_user_info() {
+    let ask = fetch_question("https://user:pw@specs.example.com/a");
+    let detail = ask.detail.as_ref().expect("a detail").to_string();
+    assert!(!detail.contains("Fetch also allows"), "{detail}");
+    assert!(!detail.contains("user:"), "{detail}");
+    assert!(!detail.contains("pw"), "{detail}");
+}

@@ -86,7 +86,7 @@ pub fn shown_link(link: &str) -> String {
     format!("{}://{host}{port}{}", url.scheme(), url.path())
 }
 
-/// The question asked before the first fetch from a host.
+/// The question asked before the first fetch from an address.
 pub fn fetch_question(link: &str) -> Ask {
     // The link gets its own line, so a long one wraps after the host and never between the
     // scheme and the host.
