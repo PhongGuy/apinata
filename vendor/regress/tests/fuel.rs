@@ -150,3 +150,74 @@ fn a_scan_that_fails_short_of_its_minimum_is_charged() {
         }
     }
 }
+
+#[test]
+fn a_lookaround_costs_four_and_its_groups_beside_its_body() {
+    let table = [
+        // 8 for the call, 5 to enter, the body with its own end, and the pattern's end.
+        ("(?=a)", "", "a", 8 + 5 + 2 + 1),
+        ("(?!a)", "", "b", 8 + 5 + 1 + 1),
+        // Two groups: in the setup, in the entry and in the match.
+        ("(?=(a)(b))", "", "ab", 10 + 7 + 7 + 1 + 2),
+        // Nothing lies behind the first start, so it fails after 6.
+        ("(?<=a)b", "", "ab", 8 + 6 + 7 + 2),
+        ("(?<!a)b", "", "b", 8 + 6 + 2),
+        // A scan backwards: starts 0 to 6 fall short after 1 to 7 characters, the eighth fits.
+        ("(?<=a{7})!", "", "aaaaaaa!", 8 + 7 * 6 + 28 + 16),
+    ];
+    for (pattern, flags, subject, want) in table {
+        let spent = need(pattern, flags, subject);
+        assert_eq!(spent, want, "{pattern} /{flags} on {subject}");
+    }
+}
+
+#[test]
+fn a_lookaround_that_runs_out_gives_no_answer() {
+    let subject = "x".to_owned() + &"a".repeat(30) + "!";
+    for pattern in [
+        "(?=(a+)+$)",
+        "x(?!(a+)+$)",
+        "(?<=^(a+)+)!",
+        "(?<!^(a+)+)!",
+        "x(?!(?=(a+)+$))",
+        "x(?=(?!(a+)+$))",
+    ] {
+        let got = spend(pattern, "", &subject, 100_000);
+        assert_eq!(got, (Err(Exhausted::Fuel), 100_000), "{pattern}");
+    }
+}
+
+/// Searches with a small need, each kind of charge and lookaround among them.
+const SMALL: [(&str, &str, &str); 16] = [
+    ("(a+)+$", "", "aaaaaa!"),
+    ("(?!(a+)+$)a", "", "aaaaaa!"),
+    ("(?!(a+)+!)a", "", "aaaaaa!"),
+    ("(?=(a+)+$)a", "", "aaaaaa!"),
+    ("(?=(a+)+!)a", "", "aaaaaa!"),
+    ("(?<=^(a+)+)!", "", "aaaaaa!"),
+    ("(?<!^(a+)+)!", "", "xaaaa!"),
+    ("(?<!(a+)+)!", "", "xaaaa!"),
+    ("a(?!(?=(a|b)*!))", "", "abab!"),
+    ("a{9}", "", "aaaaaa"),
+    ("a{2,4}?b", "", "aaaaab"),
+    ("(?!a{9})a", "", "aaaaaa"),
+    (r"(\w+)-\1", "i", "abc-ABC"),
+    ("(?<y>a|b)*$", "", "abab"),
+    ("(?:a|b)*c", "", "ababab"),
+    ("^", "", ""),
+];
+
+#[test]
+fn no_fuel_limit_turns_running_out_into_an_answer() {
+    for (pattern, flags, subject) in SMALL {
+        let re = Regex::with_flags(pattern, flags).unwrap();
+        let truth = re.find(subject).map(|m| m.range());
+        let need = need(pattern, flags, subject);
+        for fuel in 0..need {
+            let got = spend(pattern, flags, subject, fuel);
+            assert_eq!(got, (Err(Exhausted::Fuel), fuel), "{pattern} with {fuel}");
+        }
+        let got = spend(pattern, flags, subject, need);
+        assert_eq!(got, (Ok(truth), need), "{pattern}");
+    }
+}

@@ -82,6 +82,9 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
 /// FUEL: flat charge of one fuelled call, for its allocations and executor setup.
 const CALL_FUEL: u64 = 8;
 
+/// FUEL: flat charge of entering a lookaround, whose body gets a freshly allocated stack.
+const LOOKAROUND_FUEL: u64 = 4;
+
 /// FUEL: the charge of one class lookup, a binary search over its ranges.
 #[inline(always)]
 fn bracket_fuel(bc: &crate::types::BracketContents) -> u64 {
@@ -1007,14 +1010,23 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         end_group,
                         continuation,
                     } => {
-                        if self.run_lookaround::<Forward>(
+                        // FUEL: the body gets its own stack, and the groups are copied around it.
+                        if !self.charge(LOOKAROUND_FUEL + u64::from(end_group - start_group)) {
+                            return None;
+                        }
+                        let holds = self.run_lookaround::<Forward>(
                             input,
                             ip + 1,
                             pos,
                             start_group,
                             end_group,
                             negate,
-                        ) {
+                        );
+                        // FUEL: a body that ran out has no answer, negated or not.
+                        if self.exhausted {
+                            return None;
+                        }
+                        if holds {
                             ip = continuation as IP;
                             continue 'nextinsn;
                         } else {
@@ -1028,14 +1040,23 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         end_group,
                         continuation,
                     } => {
-                        if self.run_lookaround::<Backward>(
+                        // FUEL: the body gets its own stack, and the groups are copied around it.
+                        if !self.charge(LOOKAROUND_FUEL + u64::from(end_group - start_group)) {
+                            return None;
+                        }
+                        let holds = self.run_lookaround::<Backward>(
                             input,
                             ip + 1,
                             pos,
                             start_group,
                             end_group,
                             negate,
-                        ) {
+                        );
+                        // FUEL: a body that ran out has no answer, negated or not.
+                        if self.exhausted {
+                            return None;
+                        }
+                        if holds {
                             ip = continuation as IP;
                             continue 'nextinsn;
                         } else {
