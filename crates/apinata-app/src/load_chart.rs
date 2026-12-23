@@ -86,26 +86,27 @@ fn end_text(points: &[ChartPoint]) -> String {
 #[derive(Clone)]
 struct Row {
     label: SharedString,
-    target: f64,
-    active: f64,
+    target: usize,
+    active: Option<usize>,
     p95: Option<f64>,
-    users_tip: SharedString,
 }
 
 impl Row {
     fn new(point: &ChartPoint) -> Self {
-        let label = load_secs(point.end);
-        let mut users_tip = format!("{label}: target {}", point.target);
-        if let Some(seen) = &point.seen {
-            users_tip.push_str(&format!(", active {}", seen.active));
-        }
         Self {
-            label: label.into(),
-            target: point.target as f64,
-            active: point.seen.as_ref().map_or(0., |s| s.active as f64),
+            label: load_secs(point.end).into(),
+            target: point.target,
+            active: point.seen.as_ref().map(|s| s.active),
             p95: point.seen.as_ref().and_then(|s| s.p95_ms),
-            users_tip: users_tip.into(),
         }
+    }
+
+    fn users_tip(&self) -> SharedString {
+        let mut text = format!("{}: target {}", self.label, self.target);
+        if let Some(active) = self.active {
+            text.push_str(&format!(", active {active}"));
+        }
+        text.into()
     }
 
     fn p95_tip(&self) -> SharedString {
@@ -115,6 +116,11 @@ impl Row {
         }
         .into()
     }
+}
+
+// Whether a series has exactly one value to draw. A line needs two, so this one gets a dot.
+fn is_lone(values: impl IntoIterator<Item = Option<f64>>) -> bool {
+    values.into_iter().flatten().take(2).count() == 1
 }
 
 // The users axis ends on a multiple of its four steps, so every tick is a whole user.
@@ -176,24 +182,30 @@ fn users_chart(
         .max()
         .unwrap_or(0);
     let (n, top) = (rows.len(), user_axis_top(most) as f64);
-    let target = AreaChart::new(rows)
-        .x(|r: &Row| r.label.clone())
-        .y(|r: &Row| r.target)
-        .stroke(theme.chart_2)
-        .fill(theme.chart_2.opacity(0.25))
-        .step_after()
-        .y_domain(0., top)
-        .y_padding(0., 0.)
-        .y_axis(true)
-        .y_axis_label_placement(AxisLabelPlacement::Inside)
-        .point_count(n)
-        .x_tick_count(TIME_LABELS)
-        .appear(false)
-        .tooltip_content(|r: &Row, _, _| tip("load-chart-tip", r.users_tip.clone()));
+    let target = if is_lone(rows.iter().map(|r| Some(r.target as f64))) {
+        lone_target(rows, top, cx).into_any_element()
+    } else {
+        AreaChart::new(rows)
+            .x(|r: &Row| r.label.clone())
+            .y(|r: &Row| r.target as f64)
+            .stroke(theme.chart_2)
+            .fill(theme.chart_2.opacity(0.25))
+            .step_after()
+            .y_domain(0., top)
+            .y_padding(0., 0.)
+            .y_axis(true)
+            .y_axis_label_placement(AxisLabelPlacement::Inside)
+            .point_count(n)
+            .x_tick_count(TIME_LABELS)
+            .appear(false)
+            .tooltip_content(|r: &Row, _, _| tip("load-chart-tip", r.users_tip()))
+            .into_any_element()
+    };
+    let lone_active = is_lone(closed.iter().map(|r| r.active.map(|n| n as f64)));
     // The x axis stays on, without labels: turning it off would change the plot's height.
-    let active = LineChart::new(closed)
+    let mut active = LineChart::new(closed)
         .x(|r: &Row| r.label.clone())
-        .y(|r: &Row| r.active)
+        .y(|r: &Row| r.active.map_or(f64::NAN, |n| n as f64))
         .stroke(theme.chart_1)
         .linear()
         .y_domain(0., top)
@@ -203,6 +215,9 @@ fn users_chart(
         .x_tick_count(0)
         .interactive(false)
         .appear(false);
+    if lone_active {
+        active = active.dot();
+    }
     div()
         .id("load-chart-users")
         .test_support()
@@ -213,6 +228,25 @@ fn users_chart(
         .h(style::LOAD_CHART_HEIGHT)
         .child(layer("load-chart-target", target))
         .child(layer("load-chart-active", active))
+}
+
+// An area over one point has no width, so a run of one bucket shows its target as a dot. The
+// dashed line keeps the level in view where the active users' dot covers it.
+fn lone_target(rows: Vec<Row>, top: f64, cx: &App) -> impl IntoElement + use<> {
+    let level = rows.first().map_or(0., |r| r.target as f64);
+    LineChart::new(rows)
+        .x(|r: &Row| r.label.clone())
+        .y(|r: &Row| r.target as f64)
+        .stroke(cx.theme().chart_2)
+        .dot()
+        .reference_line(level)
+        .y_domain(0., top)
+        .y_padding(0., 0.)
+        .y_axis(true)
+        .y_axis_label_placement(AxisLabelPlacement::Inside)
+        .x_tick_count(TIME_LABELS)
+        .appear(false)
+        .tooltip_content(|r: &Row, _, _| tip("load-chart-tip", r.users_tip()))
 }
 
 // The kit shows no tip where a line has no value, so an unseen line that puts such a bucket at
@@ -229,7 +263,8 @@ fn p95_chart(closed: Vec<Row>, n: usize, name: String, cx: &App) -> impl IntoEle
         .x_tick_count(0)
         .appear(false)
         .tooltip_content(|r: &Row, _, _| tip("load-chart-p95-tip", r.p95_tip()));
-    let line = LineChart::new(closed)
+    let lone = is_lone(closed.iter().map(|r| r.p95));
+    let mut line = LineChart::new(closed)
         .x(|r: &Row| r.label.clone())
         .y(|r: &Row| r.p95.unwrap_or(f64::NAN))
         .stroke(cx.theme().chart_3)
@@ -242,6 +277,9 @@ fn p95_chart(closed: Vec<Row>, n: usize, name: String, cx: &App) -> impl IntoEle
         .x_tick_count(TIME_LABELS)
         .interactive(false)
         .appear(false);
+    if lone {
+        line = line.dot();
+    }
     v_flex()
         .w_full()
         .gap_1()
@@ -275,4 +313,18 @@ fn tip(id: &'static str, text: SharedString) -> impl IntoElement {
         .test_support()
         .aria_label(text.clone())
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_lone;
+
+    #[test]
+    fn only_a_series_with_exactly_one_value_is_lone() {
+        assert!(is_lone([Some(4.)]));
+        assert!(is_lone([None, Some(8.), None]), "gaps do not count");
+        assert!(!is_lone([None, None]));
+        assert!(!is_lone([]));
+        assert!(!is_lone([Some(4.), None, Some(4.)]), "a line joins these");
+    }
 }

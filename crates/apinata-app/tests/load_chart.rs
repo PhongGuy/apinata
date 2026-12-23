@@ -163,3 +163,43 @@ fn hovering_a_bucket_without_a_reply_says_so(cx: &mut TestAppContext) {
     frame(cx, win);
     assert_eq!(label(cx, win, "load-chart-p95-tip"), "3s: no replies");
 }
+
+#[gpui_kit::test]
+fn hovering_a_planned_bucket_names_the_target_alone(cx: &mut TestAppContext) {
+    let planned = |n| ChartPoint {
+        end: s(n),
+        target: 4,
+        seen: None,
+    };
+    let win = host(cx, (1..=5).map(planned).collect());
+    cx.update_window(win, |_, w, cx| w.hover("load-chart-users", cx))
+        .unwrap();
+    frame(cx, win);
+    frame(cx, win);
+    assert_eq!(label(cx, win, "load-chart-tip"), "3s: target 4");
+}
+
+#[gpui_kit::test]
+fn a_run_of_one_bucket_keeps_its_charts_and_tips(cx: &mut TestAppContext) {
+    let win = host(cx, vec![seen(1, 4, 3, Some(8.0))]);
+    let target = bounds_of(cx, win, "load-chart-target");
+    assert_eq!(target, bounds_of(cx, win, "load-chart-active"));
+    for (chart, tip, text) in [
+        (
+            "load-chart-users",
+            "load-chart-tip",
+            "1s: target 4, active 3",
+        ),
+        (
+            "load-chart-p95",
+            "load-chart-p95-tip",
+            "1s: p95 latency 8.0 ms",
+        ),
+    ] {
+        cx.update_window(win, |_, w, cx| w.hover(chart, cx))
+            .unwrap();
+        frame(cx, win);
+        frame(cx, win);
+        assert_eq!(label(cx, win, tip), text);
+    }
+}
