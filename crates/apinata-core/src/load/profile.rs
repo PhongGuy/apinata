@@ -124,8 +124,15 @@ impl LoadProfile {
         self.kind
     }
 
+    /// The ramp of the ramp-up kind, zero under any other kind.
+    pub(crate) fn ramp(&self) -> Duration {
+        match self.kind {
+            ProfileKind::RampUp => self.ramp,
+            _ => Duration::ZERO,
+        }
+    }
+
     /// The stages for `users` over a run of `duration`, or the first thing wrong.
-    #[cfg_attr(not(test), allow(dead_code))] // first called in Task 4
     pub(crate) fn resolve(
         &self,
         users: usize,
@@ -220,7 +227,6 @@ impl LoadProfile {
 }
 
 /// The sum of every stage's duration, saturating at `Duration::MAX`.
-#[cfg_attr(not(test), allow(dead_code))] // first called in Task 4
 pub(crate) fn stage_total(stages: &[LoadStage]) -> Duration {
     stages
         .iter()

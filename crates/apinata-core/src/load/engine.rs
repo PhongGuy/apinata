@@ -145,7 +145,7 @@ pub async fn run_load(
     on_event(LoadEvent::Started { users: load.users });
     let start = shared.start;
     let mut users = JoinSet::new();
-    let starts = schedule(&[LoadStage::new(load.ramp_up, load.users)])
+    let starts = schedule(&[LoadStage::new(load.shape().ramp_up, load.users)])
         .into_iter()
         .filter(|change| change.kind == ChangeKind::Start);
     for offset in starts.map(|change| change.at) {
