@@ -17,7 +17,7 @@ pub struct LoadPoint {
     pub width: Duration,
     /// The users the schedule wants at the bucket's end.
     pub target_users: usize,
-    /// The users running at the bucket's end.
+    /// The users running when the bucket closed.
     pub active_users: usize,
     /// Requests that completed in the bucket.
     pub counts: LoadCounts,
@@ -33,7 +33,7 @@ pub struct LoadTimeline {
     pub bucket: Duration,
     /// Whether the run outlasted the buckets kept, so the later ones were dropped.
     pub truncated: bool,
-    /// Samples that arrived after their bucket closed and were filed in a later one.
+    /// Samples that arrived after their bucket closed; they count in the totals and stage rows, not in any point.
     pub late: u64,
     /// The buckets, oldest first.
     pub points: Vec<LoadPoint>,
@@ -57,7 +57,7 @@ pub struct StageStats {
     pub latency: Percentiles,
 }
 
-/// How many buckets late samples may still be filed behind the newest closed one.
+/// Buckets kept open behind the current one, so a sample delivered that much after it completed still lands in its own bucket.
 #[allow(dead_code)] // first called in Task 8
 pub(crate) const SETTLE_BUCKETS: u32 = 1;
 
@@ -67,7 +67,7 @@ pub(crate) const SETTLE_BUCKETS: u32 = 1;
 pub(crate) fn bucket_width(bound: Option<Duration>, tick: Duration, points: usize) -> Duration {
     let Some(bound) = bound else { return tick };
     let span = bound.saturating_add(DEFAULT_GRACE).as_nanos();
-    let per_bucket = (tick.as_nanos() * points as u128).max(1);
+    let per_bucket = (tick.as_nanos().saturating_mul(points as u128)).max(1);
     let ticks = span.div_ceil(per_bucket).max(1);
     let nanos = tick.as_nanos().saturating_mul(ticks);
     let secs = u64::try_from(nanos / 1_000_000_000).unwrap_or(u64::MAX);
