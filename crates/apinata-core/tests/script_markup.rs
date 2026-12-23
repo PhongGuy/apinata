@@ -156,6 +156,24 @@ console.log(x.xml("r"));"##,
     );
 }
 
+/// Sorting deeply nested nodes once cost the square of the depth and more, so this ran into the
+/// time limit; both sides of the limit have a wide margin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cheerio_merges_deeply_nested_selections_within_the_time_limit() {
+    let code =
+        r#"const $ = cheerio.load("<d>".repeat(DEPTH) + "</d>".repeat(DEPTH), { xml: true });
+console.log($("d").add("d").length);"#
+            .replace("DEPTH", "3000");
+    let options = RunOptions::new().scripts(
+        ScriptOptions::new()
+            .enabled(true)
+            .timeout(Duration::from_secs(20)),
+    );
+    let result = run_with(&code, "", options).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", tests(&result));
+    assert_eq!(console(&result), ["log:3000"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn xml2js_parses_synchronously_by_promise_and_builds() {
     let code = r#"const xml2js = require("xml2js");
