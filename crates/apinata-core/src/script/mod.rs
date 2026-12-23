@@ -48,8 +48,8 @@ use crate::script_trust::script_hash;
 pub use capability::{CapabilityRefusal, RefusalReason, ScriptCapability, ScriptFs};
 pub(crate) use engine::Segment;
 pub use engine::own_script_line;
-pub(crate) use engine::{ENGINE_STACK_BUDGET, on_engine_stack};
 use engine::{Failure, RawVerdict};
+pub(crate) use engine::{capped_runtime, is_out_of_memory_text, on_engine_stack};
 pub use fs_rules::{WriteFolderError, check_write_folder};
 pub use grant_review::{GrantReview, grant_review};
 use host::HostState;
@@ -357,7 +357,8 @@ impl ScriptOptions {
         self
     }
 
-    /// The memory one phase's runtime may allocate, in bytes.
+    /// The memory one phase's runtime may allocate, in bytes. A value below 2 MiB is raised to
+    /// 2 MiB, enough for the engine and a small script, so 0 is not unlimited.
     pub fn memory_limit(mut self, bytes: u64) -> ScriptOptions {
         self.memory_limit = bytes;
         self

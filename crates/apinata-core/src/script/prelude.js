@@ -91,6 +91,40 @@
   };
   globalThis.console = console;
 
+  // A microtask that throws is reported and skipped, as a browser does, so the run carries on.
+  // A throw that is the memory limit is rethrown to end the run.
+  const uncaught = (e) => {
+    let text;
+    try {
+      text = str(e);
+    } catch (again) {
+      // The value refuses every way to read it, unless reading it was what ran out of memory.
+      if (again === null && host.outOfMemory("null")) throw again;
+      text = "(value without a text form)";
+    }
+    if (host.outOfMemory(text)) throw e;
+    emit("error", "Uncaught " + text);
+  };
+  const enqueue = globalThis.queueMicrotask;
+  const apply = Reflect.apply;
+  if (typeof enqueue === "function") {
+    const { queueMicrotask } = {
+      queueMicrotask(callback) {
+        if (typeof callback !== "function") return enqueue(callback);
+        return enqueue(function () {
+          "use strict";
+          try {
+            apply(callback, this, []);
+          } catch (e) {
+            uncaught(e);
+          }
+        });
+      },
+    };
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "queueMicrotask");
+    Object.defineProperty(globalThis, "queueMicrotask", { ...descriptor, value: queueMicrotask });
+  }
+
   // Unsupported members throw an ordinary Error with a hidden marker, so the host and `test`
   // can report them as skipped instead of failed.
   const unsupportedError = (message) => {

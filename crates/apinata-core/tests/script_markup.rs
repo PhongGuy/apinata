@@ -150,6 +150,16 @@ async fn a_large_body_ends_at_the_memory_limit_not_in_a_hang() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tiny_memory_limit_still_runs_a_small_script() {
+    for bytes in [0, 1, 32_768] {
+        let scripts = ScriptOptions::new().enabled(true).memory_limit(bytes);
+        let options = RunOptions::new().scripts(scripts);
+        let result = run_with("console.log(res.getStatus())", "{}", options).await;
+        assert_eq!(console(&result), ["log:200"], "{bytes}");
+    }
+}
+
 fn listed_with_hash(file: &str, name: &str, version: &str) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let listing = std::fs::read_to_string(root.join("THIRD-PARTY.md")).expect("THIRD-PARTY.md");
