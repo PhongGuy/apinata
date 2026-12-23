@@ -6,9 +6,9 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
-use apinata_core::Collection;
 use apinata_core::contract::{Contract, ContractContext, ContractError, ContractSetting};
 use apinata_core::import::SpecLocation;
+use apinata_core::{Collection, ContractAnswer};
 use async_channel::Sender;
 
 /// What a send is told about contract checks.
@@ -90,6 +90,8 @@ pub struct ContractCache {
     state: State,
     /// The last source the person typed into the settings in this session.
     typed: Option<String>,
+    /// Whether `typed` still waits for the first write of the collection file that holds it.
+    typed_unwritten: bool,
     /// Every source a file brought into the setting in this session, each as `bare` gives
     /// it; none is ever `typed`.
     arrived: HashSet<String>,
@@ -193,6 +195,21 @@ impl ContractCache {
         }
     }
 
+    /// Drops a kept failure for a link `answer` covered, so the next plan loads and asks
+    /// again. A loaded description, a load in progress and any other source stay as they are.
+    pub fn answer_removed(&mut self, answer: &ContractAnswer) {
+        let refused = matches!(
+            &self.state,
+            State::Kept {
+                key: Key { location: SpecLocation::Link(link), .. },
+                outcome: Err(_),
+            } if answer.covers(link)
+        );
+        if refused {
+            self.state = State::Empty;
+        }
+    }
+
     /// `forget`, when `path` is the kept or loading file source or a folder holding it.
     pub fn touched(&mut self, path: &Path) {
         let hit = match &self.state {
@@ -215,6 +232,7 @@ impl ContractCache {
         }
         self.typed = (setting.source.clone())
             .filter(|source| !source.is_empty() && !self.arrived.contains(&bare(source)));
+        self.typed_unwritten = self.typed.is_some();
     }
 
     /// The source the person typed in this session and the setting still holds, if any.
@@ -222,11 +240,18 @@ impl ContractCache {
         self.typed.as_deref()
     }
 
+    /// Whether the typed source, just written to the collection file, is written for the first
+    /// time since it was typed: true once, so a later save never repeats what it allowed.
+    pub fn first_write(&mut self) -> bool {
+        std::mem::take(&mut self.typed_unwritten)
+    }
+
     /// Notes the source the setting holds after something other than the person's edit of it
     /// changed it (the file as opened, a reload, a discarded edit). Whatever was typed before
     /// is forgotten, so a link is fetched unasked only while it stands as the person typed it.
     pub fn arrived(&mut self, source: Option<String>) {
         self.typed = None;
+        self.typed_unwritten = false;
         self.arrived.extend(source.as_deref().map(bare));
     }
 }

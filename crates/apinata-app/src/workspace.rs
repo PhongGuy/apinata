@@ -1235,6 +1235,46 @@ impl Workspace {
         .detach();
     }
 
+    // A saved typed link allows its address for later sessions, replacing a kept Never on its
+    // host. The write is off the main thread; a failure is only logged, and the next session asks.
+    fn remember_saved_links(&mut self, root: &Path, notices: &[Notice], cx: &mut Context<Self>) {
+        let origins: Vec<apinata_core::DescriptionOrigin> = (notices.iter())
+            .filter_map(|n| match &n.kind {
+                NoticeKind::ContractLinkSaved { origin } => Some(origin.clone()),
+                _ => None,
+            })
+            .collect();
+        if origins.is_empty() {
+            return;
+        }
+        let Some(approvals) = cx
+            .try_global::<crate::app::AppState>()
+            .map(|s| s.approvals.clone())
+        else {
+            return;
+        };
+        let Some(path) = approvals.read(cx).script_trust().map(Path::to_path_buf) else {
+            return;
+        };
+        let root = root.to_path_buf();
+        let written = cx.background_spawn(async move {
+            apinata_core::ScriptTrust::update(path, |t| {
+                for origin in &origins {
+                    t.set_contract_fetch_origin(&root, origin, Some(true));
+                }
+            })
+        });
+        // The views are told through the approvals, since the collection may close meanwhile.
+        cx.spawn(async move |_, cx| match written.await {
+            Ok(()) => approvals.update(cx, |a, cx| a.note_contract_answers(cx)),
+            Err(e) => {
+                let text = format!("the saved description link's address was not kept: {e}");
+                applog::report(log::Level::Warn, Area::Files, &text);
+            }
+        })
+        .detach();
+    }
+
     /// Whether the closed collection at `root` still has its team loop pushing.
     pub(crate) fn team_closing(&self, root: &Path) -> bool {
         self.team_closing.contains_key(root)
@@ -4057,7 +4097,7 @@ impl Workspace {
         self.check_busy(root, cx);
         let notices = model.update(cx, |m, _| m.take_notices());
         self.settle_approvals(root, &notices, cx);
-        remember_saved_links(root, &notices, cx);
+        self.remember_saved_links(root, &notices, cx);
         self.prune_tabs(root, &notices, cx);
         if !notices.is_empty() {
             cx.emit(WorkspaceEvent::Notices {
@@ -5458,40 +5498,6 @@ fn clashes_on_disk(root: &Path, team: &Team) -> Vec<Clash> {
 /// `root` made absolute, so roots given relative match the absolute ones `open` stores.
 pub(crate) fn absolute(root: &Path) -> PathBuf {
     std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())
-}
-
-// A saved typed link allows its address for later sessions, replacing a kept Never on its
-// host. The write is off the main thread; a failure is only logged, and the next session asks.
-fn remember_saved_links(root: &Path, notices: &[Notice], cx: &App) {
-    let origins: Vec<apinata_core::DescriptionOrigin> = (notices.iter())
-        .filter_map(|n| match &n.kind {
-            NoticeKind::ContractLinkSaved { origin } => Some(origin.clone()),
-            _ => None,
-        })
-        .collect();
-    if origins.is_empty() {
-        return;
-    }
-    let Some(path) = cx
-        .try_global::<crate::app::AppState>()
-        .and_then(|s| s.approvals.read(cx).script_trust().map(Path::to_path_buf))
-    else {
-        return;
-    };
-    let root = root.to_path_buf();
-    cx.background_executor()
-        .spawn(async move {
-            let kept = apinata_core::ScriptTrust::update(path, |t| {
-                for origin in &origins {
-                    t.set_contract_fetch_origin(&root, origin, Some(true));
-                }
-            });
-            if let Err(e) = kept {
-                let text = format!("the saved description link's address was not kept: {e}");
-                applog::report(log::Level::Warn, Area::Files, &text);
-            }
-        })
-        .detach();
 }
 
 // Kept responses follow in-app renames and moves and go with deletes, whatever the remember

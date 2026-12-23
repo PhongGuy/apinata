@@ -894,6 +894,8 @@ pub enum Command {
     },
     /// Drop the kept contract or failure; a load in progress is marked stale.
     ContractRetry,
+    /// The person took back `0`, a kept answer about fetching the description.
+    ContractAnswerRemoved(apinata_core::ContractAnswer),
     /// The folders (never the root) that carry a spec baseline of their own, in tree order.
     UpdateFolders {
         /// Where the answer goes.

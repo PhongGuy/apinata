@@ -382,7 +382,7 @@ pub use script::{
     plan_script_texts, plan_script_texts_across, script_texts, script_texts_for,
 };
 pub use script_snippets::{Snippet, SnippetPhase, script_snippets};
-pub use script_trust::{ModuleRecord, ScriptDecision, ScriptTrust, script_hash};
+pub use script_trust::{ContractAnswer, ModuleRecord, ScriptDecision, ScriptTrust, script_hash};
 pub use sealed::Persistence;
 pub use search::{
     SEARCH_HIT_CAP, SearchError, SearchField, SearchHit, SearchItem, SearchOptions, SearchPage,

@@ -435,6 +435,10 @@ impl Actor {
                 self.contracts.forget();
                 Ok(())
             }
+            Command::ContractAnswerRemoved(answer) => {
+                self.contracts.answer_removed(&answer);
+                Ok(())
+            }
             Command::UpdateFolders { reply } => {
                 let _ = reply.try_send(self.collection.baseline_folders());
                 Ok(())
@@ -2591,14 +2595,18 @@ impl Actor {
         result.map_err(|e| failed(target, e))
     }
 
-    // A write of the collection file that holds the link the person typed is their say for
-    // its address, which the workspace keeps for later sessions. Loopback links need no say.
+    // The first write of the collection file that holds the link the person typed is their say
+    // for its address, which the workspace keeps for later sessions. Later writes say nothing,
+    // so an answer removed or changed since stands. Loopback links need no say.
     fn note_saved_link(&mut self, id: u64, target: &Target, written: bool) {
         if !written || !matches!(target, Target::Collection) {
             return;
         }
         let source = self.collection.file().contract().source;
         if source.is_none() || source.as_deref() != self.contracts.typed() {
+            return;
+        }
+        if !self.contracts.first_write() {
             return;
         }
         // The setting's source is classified as a load would, so a path never names a host.
@@ -2918,6 +2926,7 @@ fn shapes_context(command: &Command) -> bool {
         | Command::Contract { .. }
         | Command::ContractLoaded { .. }
         | Command::ContractRetry
+        | Command::ContractAnswerRemoved(_)
         | Command::Network(_)
         | Command::ApplyImport { .. } => false,
         _ => true,
