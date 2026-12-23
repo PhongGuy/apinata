@@ -129,6 +129,7 @@ pub mod launch;
 pub mod legacy_convert;
 pub mod list_keys;
 pub mod live_stream;
+pub mod load_chart;
 pub mod load_model;
 pub mod load_view;
 pub mod log_feed;

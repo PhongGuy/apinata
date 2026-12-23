@@ -399,6 +399,14 @@ pub const EDITOR_MIN_HEIGHT: Rems = ui(200.);
 /// stand taller than the body's mode row, so a lower floor keeps the section fitting wherever
 /// the body does.
 pub const SCRIPT_EDITOR_MIN_HEIGHT: Rems = ui(120.);
+/// The height of a load test's users chart.
+pub const LOAD_CHART_HEIGHT: Rems = ui(160.);
+/// The height of a load test's p95 latency chart.
+pub const LOAD_P95_HEIGHT: Rems = ui(96.);
+/// The height of a load test's figures table before its rows scroll.
+pub const LOAD_TABLE_HEIGHT: Rems = ui(240.);
+/// The width of one column of a load test's figures table.
+pub const LOAD_COLUMN_WIDTH: Rems = ui(96.);
 /// The height of the bulk key-value editor, and the cap on an example's request text.
 pub const EDITOR_HEIGHT: Rems = ui(300.);
 /// The tallest the decoded JWT block in the auth section grows before its content scrolls.

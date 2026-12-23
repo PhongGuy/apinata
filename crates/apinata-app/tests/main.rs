@@ -467,6 +467,7 @@ mod layout_direction;
 mod legacy_convert;
 mod legacy_open;
 mod live_stream;
+mod load_chart;
 mod load_consent;
 mod load_model;
 mod load_runtime;
