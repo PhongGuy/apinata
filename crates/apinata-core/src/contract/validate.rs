@@ -3,6 +3,7 @@
 //! Each keyword passes, fails or is unknown; anything not checked in full is unknown, never a
 //! pass. `$ref`s are followed one hop at a time so a 3.1 ref's siblings apply at their own place.
 
+use super::pattern::{PatternOutcome, Patterns};
 use super::{ContractVerdict, SchemaFailure, push_segment};
 use crate::import::openapi::refs::{Cut, Resolver};
 use crate::import::openapi::version::Version;
@@ -18,10 +19,8 @@ pub(crate) struct EvalBounds {
     /// The match work one `pattern` check may do, in weight x (subject bytes + 1).
     pub(crate) pattern_work_each: u64,
     /// The longest `pattern` text that is parsed at all.
-    #[cfg_attr(not(test), allow(dead_code))] // first read in Task 8
     pub(crate) pattern_bytes_max: usize,
     /// The deepest group nesting a `pattern` may have.
-    #[cfg_attr(not(test), allow(dead_code))] // first read in Task 8
     pub(crate) pattern_depth_max: usize,
 }
 
@@ -80,6 +79,7 @@ pub(crate) fn validate(
         visits: 0,
         nodes: 0,
         on_path: HashSet::new(),
+        patterns: Patterns::default(),
     };
     let mut failures = Vec::new();
     let at = Place {
@@ -151,7 +151,6 @@ const NOT_CHECKED: &[&str] = &[
     "minContains",
     "maxContains",
     "propertyNames",
-    "pattern",
     "patternProperties",
 ];
 
@@ -239,6 +238,8 @@ struct Eval<'a> {
     nodes: u64,
     /// The `(schema, body)` pointer pairs being visited on the current path.
     on_path: HashSet<(String, String)>,
+    /// This body's compiled `pattern`s.
+    patterns: Patterns,
 }
 
 impl<'a> Eval<'a> {
@@ -320,6 +321,7 @@ impl<'a> Eval<'a> {
                 "minProperties" | "maxProperties" => {
                     count(key, value, body.as_object().map(Map::len), at, sink)
                 }
+                "pattern" => self.pattern(value, body, at, sink),
                 "uniqueItems" => self.unique_items(value, body, at, sink),
                 "allOf" => self.all_of(value, body, at, sink),
                 "anyOf" => self.any_of(value, body, at, sink),
@@ -334,6 +336,32 @@ impl<'a> Eval<'a> {
             results.push(result);
         }
         all(results)
+    }
+
+    /// `pattern`: a string body is searched for the expression anywhere; other values pass.
+    fn pattern(
+        &mut self,
+        value: &Value,
+        body: &Value,
+        at: &Place,
+        sink: &mut Vec<SchemaFailure>,
+    ) -> Tri {
+        let Some(pattern) = value.as_str() else {
+            return Tri::unknown(UNSUPPORTED, &at.keyword("pattern"));
+        };
+        let Some(subject) = body.as_str() else {
+            return Tri::Pass;
+        };
+        match self
+            .patterns
+            .test(pattern, subject, &self.bounds, &mut self.visits)
+        {
+            PatternOutcome::Match => Tri::Pass,
+            PatternOutcome::NoMatch => {
+                fail(sink, at, "pattern", "string does not match the pattern")
+            }
+            PatternOutcome::Skipped(reason) => Tri::unknown(reason, &at.keyword("pattern")),
+        }
     }
 
     /// Follow this schema's own `$ref` one hop and visit the target at its own pointer.
@@ -1206,12 +1234,15 @@ mod tests {
 
     #[test]
     fn an_unchecked_keyword_is_skipped_but_never_hides_a_failure() {
-        let v = verdict(json!({"type": "string", "pattern": "^a"}), json!("a"));
+        let v = verdict(
+            json!({"type": "string", "if": {"type": "string"}}),
+            json!("a"),
+        );
         assert_eq!(
             v,
             ContractVerdict::Skipped {
-                reason: "`pattern` is not checked".into(),
-                schema_path: Some("/components/schemas/S/pattern".into()),
+                reason: "`if` is not checked".into(),
+                schema_path: Some("/components/schemas/S/if".into()),
             }
         );
         let v = verdict(json!({"patternProperties": {"^a": {}}}), json!({"a": 1}));
@@ -1225,8 +1256,13 @@ mod tests {
             Some("a keyword this check does not support")
         );
         assert_eq!(
-            verdict(json!({"type": "integer", "pattern": "x"}), json!("a")),
+            verdict(json!({"type": "integer", "if": {}}), json!("a")),
             ContractVerdict::Fail
+        );
+        assert_eq!(
+            verdict(json!({"type": "integer", "pattern": "(?=x)"}), json!("a")),
+            ContractVerdict::Fail,
+            "a skipped pattern never hides a failure"
         );
     }
 
@@ -1260,7 +1296,7 @@ mod tests {
     fn each_combinator_follows_the_three_valued_table() {
         let p = json!({"type": "string"});
         let f = json!({"type": "integer"});
-        let u = json!({"pattern": "x"});
+        let u = json!({"pattern": "(?=x)"});
         let cases = [
             (json!({"allOf": [p, p]}), "pass"),
             (json!({"allOf": [p, f]}), "fail"),
@@ -1834,15 +1870,141 @@ mod tests {
             "DESCKEY5": 1234, "DESCKEY6": ["BODYVAL4", "BODYVAL4"], "DESCKEY7": {"BODYKEY1": 1},
             "DESCKEY8": "BODYVAL5", "DESCKEY9": "BODYVAL6"});
         let r = run(Version::V31, schemas, "S", body);
-        assert_eq!(r.failures.len(), 8, "{r:?}");
+        assert_eq!(r.failures.len(), 9, "{r:?}");
         let skipped = verdict(json!({"type": "string", "DESCKEYX": 1}), json!("BODYVAL7"));
         let mut reasons: Vec<String> = r.failures.iter().map(|f| f.reason.clone()).collect();
         reasons.extend(skipped_reason(&skipped).map(str::to_owned));
+        let deep = format!("{}DESCVAL8{}", "(".repeat(65), ")".repeat(65));
+        let long = "DESCVAL6".repeat(1100);
+        let wide = "BODYVAL9".repeat(300);
+        let patterns = [
+            ("DESCVAL4{", "BODYVAL8"),
+            ("(?=DESCVAL5)", "BODYVAL8"),
+            (long.as_str(), "BODYVAL8"),
+            ("DESCVAL7.{1,1024}", wide.as_str()),
+            (deep.as_str(), "BODYVAL8"),
+        ];
+        for (pattern, body) in patterns {
+            let v = verdict(json!({"type": "string", "pattern": pattern}), json!(body));
+            reasons.push(
+                skipped_reason(&v)
+                    .unwrap_or_else(|| panic!("{v:?}"))
+                    .to_owned(),
+            );
+        }
         for reason in &reasons {
             for needle in ["DESC", "BODY", "7777", "1234"] {
                 assert!(!reason.contains(needle), "{reason}");
             }
         }
+    }
+
+    #[test]
+    fn pattern_is_checked_with_ecmascript_meaning() {
+        let digits = json!({"type": "string", "pattern": "^\\d+$"});
+        assert_eq!(verdict(digits.clone(), json!("123")), ContractVerdict::Pass);
+        let r = run(Version::V31, json!({"S": digits}), "S", json!("12\u{663}"));
+        assert_eq!(
+            r.failures,
+            [failure(
+                "",
+                "/components/schemas/S/pattern",
+                "string does not match the pattern"
+            )]
+        );
+        assert_eq!(
+            verdict(json!({"pattern": "^.$"}), json!("\u{1F600}")),
+            ContractVerdict::Pass
+        );
+        assert_eq!(
+            verdict(json!({"pattern": "es"}), json!("test")),
+            ContractVerdict::Pass,
+            "unanchored"
+        );
+        assert_eq!(
+            verdict(json!({"pattern": "^a$"}), json!(5)),
+            ContractVerdict::Pass,
+            "a non-string passes"
+        );
+        assert_eq!(
+            skipped_reason(&verdict(json!({"pattern": 5}), json!("a"))),
+            Some("a keyword this check does not support")
+        );
+        assert_eq!(
+            verdict(json!({"pattern": "(?<=a)b"}), json!("ab")),
+            ContractVerdict::Skipped {
+                reason: "`pattern` uses a construct this check does not support".into(),
+                schema_path: Some("/components/schemas/S/pattern".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn one_body_compiles_at_most_16_distinct_patterns() {
+        let properties: Map<String, Value> = (0..17)
+            .map(|i| {
+                (
+                    format!("p{i}"),
+                    json!({"type": "string", "pattern": format!("^v{i}$")}),
+                )
+            })
+            .collect();
+        let body: Map<String, Value> = (0..17)
+            .map(|i| (format!("p{i}"), json!(format!("v{i}"))))
+            .collect();
+        assert_eq!(
+            verdict(json!({"properties": properties}), Value::Object(body)),
+            ContractVerdict::Skipped {
+                reason: "the body uses too many different patterns to check".into(),
+                schema_path: Some("/components/schemas/S/properties/p16/pattern".into()),
+            }
+        );
+        let items = Value::Array((0..100).map(|i| json!(format!("v{i}"))).collect());
+        assert_eq!(
+            verdict(json!({"items": {"pattern": "^v\\d+$"}}), items),
+            ContractVerdict::Pass
+        );
+    }
+
+    #[test]
+    fn a_deep_pattern_under_a_deep_schema_is_checked_within_a_small_stack() {
+        let got = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                // Quantified groups make both the parsed tree and the NFA compiler recurse.
+                let groups = EvalBounds::DEFAULT.pattern_depth_max;
+                let pattern = format!("^{}a{}$", "(?:".repeat(groups), ")?".repeat(groups));
+                let mut schema = json!({"type": "string", "pattern": pattern});
+                // Each `allOf` adds one level, so the pattern sits just under the depth cap.
+                for _ in 0..EvalBounds::DEFAULT.depth - 2 {
+                    schema = json!({"allOf": [schema]});
+                }
+                verdict(schema, json!("a"))
+            })
+            .expect("spawns")
+            .join()
+            .expect("no panic");
+        assert_eq!(got, ContractVerdict::Pass);
+    }
+
+    #[test]
+    fn pattern_work_is_charged_against_the_body_budget() {
+        let items = Value::Array((0..200).map(|_| json!("a".repeat(1000))).collect());
+        let tight = EvalBounds {
+            visits: 2_000,
+            ..EvalBounds::DEFAULT
+        };
+        let r = run_with(
+            Version::V31,
+            json!({"S": {"items": {"pattern": "^a+$"}}}),
+            "S",
+            items,
+            tight,
+        );
+        assert_eq!(
+            skipped_reason(&r.verdict()),
+            Some("the body is too large to check in full")
+        );
     }
 
     #[test]
