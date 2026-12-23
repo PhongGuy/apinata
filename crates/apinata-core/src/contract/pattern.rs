@@ -83,27 +83,46 @@ impl Patterns {
         match entry {
             Entry::Refused(reason) => PatternOutcome::Skipped(reason),
             Entry::Built { vm, weight } => {
-                // The work is known before the match, so a call too costly is refused unrun.
-                let work = weight.saturating_mul(subject.len() as u64 + 1);
-                if work > bounds.pattern_work_each {
-                    return PatternOutcome::Skipped(WORK);
-                }
-                *visits = visits.saturating_add(CALL_VISITS + work / UNITS_PER_VISIT);
-                if *visits > bounds.visits {
-                    return PatternOutcome::Skipped(BUDGET);
-                }
                 let cache = cache.get_or_insert_with(|| vm.create_cache());
                 vm.reset_cache(cache);
-                // A full leftmost search: earliest mode misjudges empty matches inside a code point.
-                if vm
-                    .search_slots(cache, &Input::new(subject), &mut [])
-                    .is_some()
-                {
-                    PatternOutcome::Match
-                } else {
-                    PatternOutcome::NoMatch
-                }
+                search(vm, cache, *weight, subject, bounds, visits)
             }
+        }
+    }
+}
+
+/// Runs full leftmost searches until a match lies on a code point boundary. A leftmost empty
+/// match inside a code point is no position in the string, so the search goes on one byte
+/// later; each search's work is charged before it runs and the call's total is held under the cap.
+fn search(
+    vm: &PikeVM,
+    cache: &mut pikevm::Cache,
+    weight: u64,
+    subject: &str,
+    bounds: &EvalBounds,
+    visits: &mut u64,
+) -> PatternOutcome {
+    let (mut start, mut total) = (0, 0u64);
+    loop {
+        let work = weight.saturating_mul((subject.len() - start) as u64 + 1);
+        total = total.saturating_add(work);
+        if total > bounds.pattern_work_each {
+            return PatternOutcome::Skipped(WORK);
+        }
+        *visits = visits.saturating_add(CALL_VISITS + work / UNITS_PER_VISIT);
+        if *visits > bounds.visits {
+            return PatternOutcome::Skipped(BUDGET);
+        }
+        let mut slots = [None, None];
+        let input = Input::new(subject).range(start..);
+        if vm.search_slots(cache, &input, &mut slots).is_none() {
+            return PatternOutcome::NoMatch;
+        }
+        match slots.map(|slot| slot.map(|at| at.get())) {
+            [Some(from), Some(to)] if from == to && !subject.is_char_boundary(to) => {
+                start = to + 1;
+            }
+            _ => return PatternOutcome::Match,
         }
     }
 }
@@ -138,8 +157,14 @@ fn first_sight(
         }
         // A refused build is charged its whole limit, so repeated near-misses use up the cap.
         let limit = NFA_SIZE_LIMIT.min(unused);
+        // Without UTF-8 mode the engine never re-searches past split empty matches unseen;
+        // `search` does that under the charge.
         let built = thompson::Compiler::new()
-            .configure(thompson::Config::new().nfa_size_limit(Some(limit)))
+            .configure(
+                thompson::Config::new()
+                    .nfa_size_limit(Some(limit))
+                    .utf8(false),
+            )
             .build_from_hir(&hir);
         let Ok(nfa) = built else {
             *nfa_bytes += limit;
@@ -189,7 +214,11 @@ mod tests {
         )
         .expect("parses");
         thompson::Compiler::new()
-            .configure(thompson::Config::new().nfa_size_limit(Some(4 << 20)))
+            .configure(
+                thompson::Config::new()
+                    .nfa_size_limit(Some(4 << 20))
+                    .utf8(false),
+            )
             .build_from_hir(&hir)
             .expect("builds")
     }
@@ -380,9 +409,9 @@ mod tests {
         let ab64: String = (0..65_536)
             .map(|i| if i % 3 == 0 { 'a' } else { 'b' })
             .collect();
-        let reviewer = format!("(?:{}a)+!", r"\B".repeat(500));
+        let boundaries = format!("(?:{}a)+!", r"\B".repeat(500));
         for (pattern, subject) in [
-            (reviewer.as_str(), a64.as_str()),
+            (boundaries.as_str(), a64.as_str()),
             (r"[ab]*a[ab]{8000}c", ab64.as_str()),
         ] {
             let (mut p, mut v) = (Patterns::default(), 0);
@@ -426,5 +455,36 @@ mod tests {
         assert_eq!(p.test("^a+$", &s, &tight, &mut v), Match);
         assert_eq!(p.test("^a+$", &s, &tight, &mut v), Skipped(BUDGET));
         assert_eq!(v, compile_charge("^a+$") + 2 * call);
+    }
+
+    #[test]
+    fn empty_matches_inside_a_code_point_are_searched_past_under_the_charge() {
+        let s = "aé".repeat(16_000);
+        let pattern = r"a[^!]*!|\B";
+        let (mut p, mut v) = (Patterns::default(), 0);
+        let started = std::time::Instant::now();
+        assert_eq!(p.test(pattern, &s, &BOUNDS, &mut v), Skipped(WORK));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+        assert!(v <= BOUNDS.visits);
+    }
+
+    #[test]
+    fn empty_matches_hold_only_at_code_point_boundaries() {
+        let cases = [
+            (r"\B|😀", "a😀b".to_owned(), Match),
+            (r"\B", "aéa".to_owned(), NoMatch),
+            (r"\B", "aé".repeat(3), Match),
+            (r"\B", format!("{}a", "aé".repeat(3)), NoMatch),
+            (r"\B", "é".to_owned(), Match),
+        ];
+        for (pattern, subject, want) in cases {
+            let (mut p, mut v) = (Patterns::default(), 0);
+            assert_eq!(
+                p.test(pattern, &subject, &BOUNDS, &mut v),
+                want,
+                "{pattern} on {subject:?}"
+            );
+        }
     }
 }
