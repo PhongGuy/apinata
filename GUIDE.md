@@ -835,9 +835,10 @@ every user at once, and `ramp-up` (or `--ramp-up` alone) starts them evenly over
 the way into `--duration` and lasts a sixth of it. `peak` rises from the base to
 every user over `--ramp-up`, holds for `--hold` and falls back over `--ramp-down`;
 by default the rise takes a quarter of `--duration`, the hold half of it, and the
-fall as long as the rise. The base load is `--base-users`, a tenth of `--users`
-(at least 1) by default, and must be below `--users`. A flag the chosen profile
-does not take is refused, as `--hold` is without `--profile peak`.
+fall as long as the rise. The base load is `--base-users` and must be below
+`--users`; by default it is a tenth of `--users`, at least 1, or 0 when `--users`
+is 1. A flag the chosen profile does not take is refused, as `--hold` is without
+`--profile peak`.
 
 `--stages` lists the steps yourself: each `T:N` moves to N users over T, and `0s`
 jumps at once, so `0s:5,30s:5,0s:50` holds 5 users for 30 seconds, then jumps to
@@ -904,11 +905,13 @@ hit, the same figures per request, any request file that failed to load, a
 `Limits:` block with each limit's verdict when limits are set, and why the run
 stopped. Under a spike, peak or stages profile the header names the profile, and
 a `Per stage:` table gives each stage's time range, target users, requests sent,
-error rate and p95 latency, with a `tail` row for the time after the stages. The
-JSON also carries the `profile` with its kind and resolved stages, a `timeline`
-of equal buckets with the target and active users, counts and latency in each,
-and, under those profiles, `by_stage` with the table's rows. It is always redacted: secret values never appear in it, not
-even in an error message or a host name. The text report goes to stdout.
+error rate and p95 latency, with a `tail` row for the time after the stages.
+Only a stage with a length gets a row, labelled by its place in the stage list,
+so a spike shows rows 2 and 4. The JSON also carries the `profile` with its kind
+and resolved stages, a `timeline` of equal buckets with the target and active
+users, counts and latency in each, and, under those profiles, `by_stage` with the
+table's rows. It is always redacted: secret values never appear in it, not even
+in an error message or a host name. The text report goes to stdout.
 `--format json` writes it as JSON instead, and `--reporter-json <PATH>` also
 writes the JSON to a file; with `--reporter-json -` the JSON goes to stdout and
 the text report moves to stderr.

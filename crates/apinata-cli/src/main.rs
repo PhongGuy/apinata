@@ -1786,7 +1786,7 @@ pub struct RunArgs {
     #[arg(long, value_name = "KIND", value_enum, requires = "users")]
     pub profile: Option<load_cmd::ProfileArg>,
     /// Load test: the users a spike or peak profile holds outside its burst or peak, below
-    /// --users; a tenth of --users (at least 1) by default.
+    /// --users; by default a tenth of --users, at least 1, or 0 when --users is 1.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(0..=apinata_core::MAX_USERS as u64), requires = "users")]
     pub base_users: Option<u64>,
     /// Load test: when the spike profile's burst starts; a third of --duration by default.
