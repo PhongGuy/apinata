@@ -12,8 +12,9 @@ use tokio::time::Instant;
 use super::aggregate::{Aggregator, Finish, LoadSnapshot, Sample};
 use super::checks::{precheck, resolved_checks};
 use super::gate::{GateRefusal, LoadGate, gate_refusal};
-use super::options::{LoadError, LoadOptions, start_offsets};
+use super::options::{LoadError, LoadOptions};
 use super::report::{LoadCounts, LoadReport, LoadStop};
+use super::schedule::{ChangeKind, LoadStage, schedule};
 use crate::runner::{RunStop, Walk};
 use crate::{
     CancelHandle, Executor, ItemPath, IterationData, RequestResult, RunEvent, RunOptions, RunPlan,
@@ -144,7 +145,10 @@ pub async fn run_load(
     on_event(LoadEvent::Started { users: load.users });
     let start = shared.start;
     let mut users = JoinSet::new();
-    for offset in start_offsets(load.users, load.ramp_up) {
+    let starts = schedule(&[LoadStage::new(load.ramp_up, load.users)])
+        .into_iter()
+        .filter(|change| change.kind == ChangeKind::Start);
+    for offset in starts.map(|change| change.at) {
         let exec = Arc::new(exec.load_user(Arc::new(start_jar.detached()), gate.clone()));
         users.spawn(user(
             Arc::clone(&shared),

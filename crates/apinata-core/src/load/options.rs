@@ -126,21 +126,6 @@ pub struct LoadShape {
     pub iterations: Option<u64>,
 }
 
-/// When each of `users` users starts: user k at k * ramp_up / users.
-pub(crate) fn start_offsets(users: usize, ramp_up: Duration) -> Vec<Duration> {
-    // Work in u128 nanoseconds: a ramp given beside only an iteration count is unbounded, and
-    // each offset is at most the ramp itself, so its whole seconds always fit back into a u64.
-    const NANOS: u128 = 1_000_000_000;
-    let total = users as u128;
-    (0..total)
-        .map(|k| {
-            let nanos = ramp_up.as_nanos() * k / total;
-            let secs = u64::try_from(nanos / NANOS).unwrap_or(u64::MAX);
-            Duration::new(secs, (nanos % NANOS) as u32)
-        })
-        .collect()
-}
-
 /// Why a load run was refused before it sent anything.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -268,25 +253,9 @@ mod tests {
     }
 
     #[test]
-    fn users_start_evenly_across_the_ramp() {
-        let ms = Duration::from_millis;
-        assert_eq!(
-            start_offsets(4, secs(2)),
-            [ms(0), ms(500), ms(1000), ms(1500)]
-        );
-        assert_eq!(start_offsets(3, Duration::ZERO), [Duration::ZERO; 3]);
-        assert_eq!(start_offsets(1, secs(5)), [Duration::ZERO]);
-        assert!(start_offsets(0, secs(5)).is_empty());
-    }
-
-    #[test]
     fn a_huge_ramp_with_only_iterations_spreads_starts_without_overflow() {
         let options = LoadOptions::new(4).iterations(5).ramp_up(Duration::MAX);
         assert_eq!(options.validate(), Ok(()));
-        let offsets = start_offsets(4, Duration::MAX);
-        assert_eq!(offsets[0], Duration::ZERO);
-        assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(offsets[2], Duration::MAX / 2);
     }
 
     #[test]

@@ -1167,3 +1167,31 @@ async fn sample_skew_under_backpressure() {
         at(1.0)
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ramp_with_an_iteration_bound_keeps_its_peak_and_stop() {
+    // User 0 holds iteration 0 from 0 to 600 ms and user 1 iteration 1 from 200 to 800 ms;
+    // user 2 starts at 400 ms past the limit, so three users are active at once.
+    let s = delayed(ms(600)).await;
+    let dir = single(&s);
+    let load = LoadOptions::new(4).ramp_up(ms(800)).iterations(2);
+    let (report, _) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    let report = report.unwrap();
+    assert_eq!(report.stop, LoadStop::Completed);
+    assert_eq!((report.iterations, report.counts.sent), (2, 2));
+    assert_eq!(report.peak_users, 3);
+    assert!(
+        report.elapsed >= ms(600) && report.elapsed < Duration::from_secs(3),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!(report.exit_code(), 0);
+}

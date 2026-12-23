@@ -9,6 +9,7 @@ mod latency;
 mod limits;
 mod options;
 mod report;
+mod schedule;
 mod tally;
 #[cfg(test)]
 pub(crate) mod testkit;
@@ -21,4 +22,5 @@ pub use latency::Percentiles;
 pub use limits::{LimitVerdict, LoadLimits, LoadMetric};
 pub use options::{LoadError, LoadOptions, LoadShape, MAX_USERS};
 pub use report::{LoadCounts, LoadReport, LoadStop, RequestStats};
+pub use schedule::LoadStage;
 pub use tally::{ErrorTally, LoadErrorKind};
