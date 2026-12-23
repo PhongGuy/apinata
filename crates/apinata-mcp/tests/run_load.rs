@@ -3,7 +3,7 @@
 use crate::common;
 
 use common::{ROOT, TestServer, request};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -350,4 +350,67 @@ async fn a_bad_limit_is_refused_before_anything_is_sent() {
     assert!(err.contains("`min_rps` must be above 0"), "{err}");
     assert!(s.received_requests().await.expect("recorded").is_empty());
     assert!(server.inbox().pending().expect("inbox").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spike_reports_each_stage_and_no_timeline_by_default() {
+    let s = ok_mock().await;
+    let server = start_one(&request("r", 1, "GET", &format!("{}/ok", s.uri()))).await;
+    let report = server
+        .ok(
+            "run_load",
+            json!({"path": "", "users": 4, "duration_secs": 3,
+            "profile": {"kind": "spike", "base_users": 1, "at_secs": 1, "for_secs": 1}}),
+        )
+        .await;
+    assert_eq!(report["profile"]["kind"], "spike");
+    assert_eq!(report["peak_users"], 4);
+    let labels: Vec<Value> = report["by_stage"]
+        .as_array()
+        .expect("by_stage")
+        .iter()
+        .map(|r| r["stage"].clone())
+        .collect();
+    assert_eq!(labels, [json!(2), json!(4), json!("tail")]);
+    assert!(report.get("timeline").is_none(), "{report}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_asked_for_timeline_holds_at_most_60_points() {
+    let s = ok_mock().await;
+    let server = start_one(&request("r", 1, "GET", &format!("{}/ok", s.uri()))).await;
+    let report = server
+        .ok("run_load", json!({"path": "", "users": 1, "duration_secs": 300, "iterations": 5, "timeline": true}))
+        .await;
+    // 300 s plus the 10 s grace over 60 points rounds up to 6 s buckets.
+    assert_eq!(report["timeline"]["bucket_ms"], 6000);
+    let points = report["timeline"]["points"].as_array().expect("points");
+    assert!(!points.is_empty() && points.len() <= 60, "{report}");
+}
+
+#[tokio::test]
+async fn a_bad_profile_is_refused_before_the_script_gate() {
+    let s = ok_mock().await;
+    let server = start_one(&scripted(&format!("{}/ok", s.uri()))).await;
+    let err = server
+        .err(
+            "run_load",
+            json!({"path": "", "users": 2, "duration_secs": 10,
+            "profile": {"kind": "stages", "stages": [{"secs": 0, "users": 3}]}}),
+        )
+        .await;
+    assert_eq!(err, "stage 1 targets 3 users, more than the run's 2 users");
+    assert!(server.inbox().pending_scripts().expect("inbox").is_empty());
+    assert!(s.received_requests().await.expect("recorded").is_empty());
+}
+
+#[tokio::test]
+async fn profile_and_timeline_are_optional_arguments() {
+    let server = start_one(&request("r", 1, "GET", "http://127.0.0.1:9/ok")).await;
+    let tools = server.tools().await;
+    let tool = tools.iter().find(|t| t.name == "run_load").expect("listed");
+    let props = tool.input_schema["properties"].as_object().expect("props");
+    assert!(props.contains_key("profile") && props.contains_key("timeline"));
+    let required = tool.input_schema.get("required").and_then(|r| r.as_array());
+    assert!(!required.is_some_and(|r| r.iter().any(|n| n == "profile" || n == "timeline")));
 }
