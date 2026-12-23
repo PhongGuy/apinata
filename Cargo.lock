@@ -595,6 +595,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "apinata-jsheap"
+version = "0.1.0"
+dependencies = [
+ "rquickjs",
+]
+
+[[package]]
 name = "apinata-mcp"
 version = "0.6.0"
 dependencies = [
