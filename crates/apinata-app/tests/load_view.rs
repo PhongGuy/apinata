@@ -5,8 +5,9 @@ use crate::support;
 use apinata_app::load_model::{LoadBound, LoadModel, LoadState};
 use apinata_core::ItemPath;
 use apinata_core::LoadLimits;
+use apinata_core::ProfileKind;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, Role, TestAppContext};
 use std::time::Duration;
 use support::*;
 use wiremock::ResponseTemplate;
@@ -43,6 +44,11 @@ pub(crate) fn load_tab(cx: &mut TestAppContext, s: &Started) -> Entity<LoadModel
     load_tab_and_runner(cx, s).0
 }
 
+fn pick(cx: &mut TestAppContext, s: &Started, id: &'static str) {
+    cx.update_window(s.win, |_, w, cx| w.click(id, cx)).unwrap();
+    frame(cx, s.win);
+}
+
 #[gpui_kit::test]
 fn a_selection_tab_has_no_load_mode(cx: &mut TestAppContext) {
     http_ready(cx);
@@ -65,7 +71,7 @@ fn load_mode_swaps_the_run_options_for_the_load_inputs(cx: &mut TestAppContext) 
     for id in [
         "load-users",
         "load-duration",
-        "load-ramp",
+        "load-profile-fixed",
         "load-delay",
         "load-hosts",
         "load-start",
@@ -87,6 +93,7 @@ fn the_inputs_write_the_model(cx: &mut TestAppContext) {
     let col = collection_for("http://127.0.0.1:9", "");
     let s = started(cx, &col);
     let m = load_tab(cx, &s);
+    pick(cx, &s, "load-profile-ramp-up");
     replace_input(cx, s.win, None, "load-users", "7");
     replace_input(cx, s.win, None, "load-duration", "45");
     replace_input(cx, s.win, None, "load-ramp", "5");
@@ -359,6 +366,7 @@ fn the_load_inputs_mark_hidden_characters(cx: &mut TestAppContext) {
     let col = collection_for("http://127.0.0.1:9", "");
     let s = started(cx, &col);
     load_tab(cx, &s);
+    pick(cx, &s, "load-profile-ramp-up");
     for id in [
         "load-users",
         "load-duration",
@@ -373,4 +381,165 @@ fn the_load_inputs_mark_hidden_characters(cx: &mut TestAppContext) {
     ] {
         assert_marks_hidden(cx, s.win, id);
     }
+    for (profile, ids) in [
+        (
+            "load-profile-spike",
+            ["load-base-users", "load-spike-at", "load-spike-for"],
+        ),
+        ("load-profile-peak", ["load-rise", "load-hold", "load-fall"]),
+    ] {
+        pick(cx, &s, profile);
+        for id in ids {
+            assert_marks_hidden(cx, s.win, id);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn each_profile_shows_its_own_named_fields(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    load_tab(cx, &s);
+    let all: [(&'static str, &str); 7] = [
+        ("load-ramp", "Ramp-up (s)"),
+        ("load-base-users", "Base users"),
+        ("load-spike-at", "Spike at (s)"),
+        ("load-spike-for", "Spike for (s)"),
+        ("load-rise", "Ramp-up (s)"),
+        ("load-hold", "Hold (s)"),
+        ("load-fall", "Ramp-down (s)"),
+    ];
+    let shown: [(&'static str, &[&str]); 4] = [
+        ("load-profile-fixed", &[]),
+        ("load-profile-ramp-up", &["load-ramp"]),
+        (
+            "load-profile-spike",
+            &["load-base-users", "load-spike-at", "load-spike-for"],
+        ),
+        (
+            "load-profile-peak",
+            &["load-base-users", "load-rise", "load-hold", "load-fall"],
+        ),
+    ];
+    for (profile, fields) in shown {
+        pick(cx, &s, profile);
+        for (id, name) in all {
+            assert_eq!(
+                present(cx, s.win, id),
+                fields.contains(&id),
+                "{profile}: {id}"
+            );
+            if fields.contains(&id) {
+                assert_eq!(element_text(cx, &s, id), name);
+            }
+        }
+    }
+    assert_eq!(element_text(cx, &s, "load-profile-group"), "Profile");
+    assert_eq!(element_text(cx, &s, "load-users"), "Users");
+}
+
+#[gpui_kit::test]
+fn the_profile_fields_write_the_model_and_clear_to_auto(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    pick(cx, &s, "load-profile-spike");
+    replace_input(cx, s.win, None, "load-base-users", "0");
+    replace_input(cx, s.win, None, "load-spike-at", "4");
+    replace_input(cx, s.win, None, "load-spike-for", "2");
+    pick(cx, &s, "load-profile-peak");
+    replace_input(cx, s.win, None, "load-rise", "5");
+    replace_input(cx, s.win, None, "load-hold", "6");
+    replace_input(cx, s.win, None, "load-fall", "7");
+    frame(cx, s.win);
+    let secs = |n| Some(Duration::from_secs(n));
+    m.read_with(cx, |m, _| {
+        let f = m.profile_fields();
+        assert_eq!(f.base_users, Some(0));
+        assert_eq!((f.spike_at, f.spike_for), (secs(4), secs(2)));
+        assert_eq!((f.rise, f.hold, f.fall), (secs(5), secs(6), secs(7)));
+    });
+    replace_input(cx, s.win, None, "load-hold", "soon");
+    frame(cx, s.win);
+    assert_eq!(m.read_with(cx, |m, _| m.profile_fields().hold), secs(6));
+    replace_input(cx, s.win, None, "load-hold", "");
+    frame(cx, s.win);
+    assert_eq!(m.read_with(cx, |m, _| m.profile_fields().hold), None);
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_pick_a_profile(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    tab_to(cx, s.win, "load-profile-fixed");
+    press_key(cx, s.win, "right");
+    press_key(cx, s.win, "right");
+    assert_eq!(m.read_with(cx, |m, _| m.profile()), ProfileKind::Spike);
+    assert!(holds_focus(cx, s.win, "load-profile-spike"));
+    press_key(cx, s.win, "left");
+    assert_eq!(m.read_with(cx, |m, _| m.profile()), ProfileKind::RampUp);
+}
+
+#[gpui_kit::test]
+fn the_preview_says_what_will_run_or_why_not(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    load_tab(cx, &s);
+    assert_eq!(element_text(cx, &s, "load-preview"), "10 users until 30s");
+    pick(cx, &s, "load-profile-spike");
+    assert_eq!(
+        element_text(cx, &s, "load-preview"),
+        "1 user for 10s, then 10 users for 5s, then 1 user until 30s"
+    );
+    let wrong = "the profile lasts 70s, longer than the duration 30s";
+    replace_input(cx, s.win, None, "load-spike-for", "60");
+    frame(cx, s.win);
+    assert_eq!(element_text(cx, &s, "load-preview"), wrong);
+    pick(cx, &s, "load-start");
+    assert_eq!(element_text(cx, &s, "load-error"), wrong);
+    assert!(
+        !present(cx, s.win, "load-preview"),
+        "the message shows once"
+    );
+}
+
+#[gpui_kit::test]
+fn the_ramp_up_field_shapes_the_run(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    pick(cx, &s, "load-profile-ramp-up");
+    replace_input(cx, s.win, None, "load-ramp", "5");
+    frame(cx, s.win);
+    assert_eq!(
+        element_text(cx, &s, "load-preview"),
+        "rise from 0 to 10 users over 5s, then 10 users until 30s"
+    );
+    let ramp = m.read_with(cx, |m, _| m.options().shape().ramp_up);
+    assert_eq!(ramp, Duration::from_secs(5));
+}
+
+// A label without a role gets no accessibility node, so each of these must have one.
+#[gpui_kit::test]
+fn the_picker_preview_and_refusal_reach_assistive_tech(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    let role = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(s.win, |_, w, _| w.find(id).role())
+            .unwrap()
+    };
+    assert_eq!(role(cx, "load-profile-group"), Some(Role::Group));
+    assert_eq!(role(cx, "load-preview"), Some(Role::Label));
+    m.update(cx, |m, cx| m.set_users(0, cx));
+    frame(cx, s.win);
+    pick(cx, &s, "load-start");
+    assert_eq!(role(cx, "load-error"), Some(Role::Alert));
 }

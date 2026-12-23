@@ -1,22 +1,24 @@
-//! The runner tab's Load test mode: the users, bound, ramp-up, delay and remote hosts inputs,
-//! Start and Cancel, the live figures of a run, its final report, and the message of a run
-//! that could not start.
+//! The runner tab's Load test mode: the users, bound, profile, delay and remote hosts inputs,
+//! a line saying what the profile will do, Start and Cancel, the live figures of a run, its
+//! final report, and the message of a run that could not start.
 
 use std::time::Duration;
 
-use apinata_core::{LoadCounts, LoadReport, LoadSnapshot, LoadStop};
+use apinata_core::{LoadCounts, LoadReport, LoadSnapshot, LoadStop, ProfileKind};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Entity, Subscription, TestSupportExt as _, Window, div,
+    AnyElement, App, ClipboardItem, Entity, Role, Subscription, TestSupportExt as _, Window, div,
     relative,
 };
 
 use crate::hidden_tokens::HiddenTokens as _;
-use crate::load_model::{LoadBound, LoadModel, LoadState};
+use crate::load_model::{
+    HOLD, LoadBound, LoadModel, LoadState, ProfileFields, RAMP_UP, SPIKE_AT, SPIKE_FOR,
+};
 use crate::runner_export::{ExportWhat, save_export};
 use crate::runner_model::RunnerModel;
 use crate::runner_view::{RunnerView, option_label, option_row, option_slot};
@@ -33,6 +35,15 @@ const DEFAULT_ITERATIONS: u64 = 100;
 const LOAD_BUSY: &str = "Another load test is running";
 // An empty limit field judges nothing.
 const LIMIT_PLACEHOLDER: &str = "None";
+// An empty spike or peak field takes core's default.
+const AUTO_PLACEHOLDER: &str = "Auto";
+// The picker's profiles in order, each with its segment's text and id.
+const PROFILES: [(ProfileKind, &str, &str); 4] = [
+    (ProfileKind::Fixed, "Fixed", "load-profile-fixed"),
+    (ProfileKind::RampUp, "Ramp-up", "load-profile-ramp-up"),
+    (ProfileKind::Spike, "Spike", "load-profile-spike"),
+    (ProfileKind::Peak, "Peak", "load-profile-peak"),
+];
 
 /// The load panel's text inputs, made on first render since they need a window.
 pub(crate) struct LoadInputs {
@@ -40,6 +51,12 @@ pub(crate) struct LoadInputs {
     duration: Entity<InputState>,
     iterations: Entity<InputState>,
     ramp: Entity<InputState>,
+    base_users: Entity<InputState>,
+    spike_at: Entity<InputState>,
+    spike_for: Entity<InputState>,
+    rise: Entity<InputState>,
+    hold: Entity<InputState>,
+    fall: Entity<InputState>,
     delay: Entity<InputState>,
     hosts: Entity<InputState>,
     max_p95: Entity<InputState>,
@@ -47,7 +64,7 @@ pub(crate) struct LoadInputs {
     max_avg: Entity<InputState>,
     max_error: Entity<InputState>,
     min_rps: Entity<InputState>,
-    _subs: [Subscription; 11],
+    _subs: Vec<Subscription>,
 }
 
 // A whole number typed as digits only; anything else is not a number.
@@ -58,13 +75,30 @@ fn number(text: &str) -> Option<u64> {
         .flatten()
 }
 
-// A limit field's text: `Some(None)` when empty clears the limit, `Some(Some(v))` sets it,
-// and `None` for text out of range leaves the model as it was.
-fn latency_limit(text: &str) -> Option<Option<u64>> {
+// An optional field's text: `Some(None)` when empty clears the value, `Some(Some(n))` sets it,
+// and `None` for text that is no number leaves the model as it was.
+fn optional_number(text: &str) -> Option<Option<u64>> {
     if text.trim().is_empty() {
         return Some(None);
     }
-    number(text).filter(|&n| n >= 1).map(Some)
+    number(text).map(Some)
+}
+
+// As `optional_number`, but a limit of 0 is refused like any other bad text.
+fn latency_limit(text: &str) -> Option<Option<u64>> {
+    optional_number(text).filter(|&n| n != Some(0))
+}
+
+// Writes a seconds field's text to the profile field `slot` picks.
+fn edit_secs(
+    m: &mut LoadModel,
+    text: &str,
+    slot: fn(&mut ProfileFields) -> &mut Option<Duration>,
+    cx: &mut Context<LoadModel>,
+) {
+    if let Some(n) = optional_number(text) {
+        m.edit_profile(|f| *slot(f) = n.map(Duration::from_secs), cx);
+    }
 }
 
 fn percent_limit(text: &str) -> Option<Option<f64>> {
@@ -85,8 +119,8 @@ fn decimal_limit(text: &str, in_range: fn(f64) -> bool) -> Option<Option<f64>> {
     (v.is_finite() && in_range(v)).then_some(Some(v))
 }
 
-// A limit's seed text: empty while the limit is off.
-fn limit_text<T: ToString>(v: Option<T>) -> String {
+// An optional field's seed text: empty while it holds no value.
+fn optional_text<T: ToString>(v: Option<T>) -> String {
     v.map(|v| v.to_string()).unwrap_or_default()
 }
 
@@ -103,24 +137,38 @@ impl LoadInputs {
             LoadBound::Duration(d) => (d.as_secs(), DEFAULT_ITERATIONS),
             LoadBound::Iterations(n) => (DEFAULT_SECONDS, *n),
         };
+        let fields = m.profile_fields();
+        let secs = |d: Option<Duration>| (optional_text(d.map(|d| d.as_secs())), AUTO_PLACEHOLDER);
         let texts = [
             (m.users().to_string(), "10"),
             (seconds.to_string(), "30"),
             (count.to_string(), "100"),
             (m.ramp_up().as_secs().to_string(), "0"),
+            (optional_text(fields.base_users), AUTO_PLACEHOLDER),
+            secs(fields.spike_at),
+            secs(fields.spike_for),
+            secs(fields.rise),
+            secs(fields.hold),
+            secs(fields.fall),
             (m.delay_ms().to_string(), "0"),
             (m.remote_hosts().to_owned(), HOSTS_PLACEHOLDER),
-            (limit_text(m.max_p95_ms()), LIMIT_PLACEHOLDER),
-            (limit_text(m.max_p99_ms()), LIMIT_PLACEHOLDER),
-            (limit_text(m.max_avg_ms()), LIMIT_PLACEHOLDER),
-            (limit_text(m.max_error_pct()), LIMIT_PLACEHOLDER),
-            (limit_text(m.min_rps()), LIMIT_PLACEHOLDER),
+            (optional_text(m.max_p95_ms()), LIMIT_PLACEHOLDER),
+            (optional_text(m.max_p99_ms()), LIMIT_PLACEHOLDER),
+            (optional_text(m.max_avg_ms()), LIMIT_PLACEHOLDER),
+            (optional_text(m.max_error_pct()), LIMIT_PLACEHOLDER),
+            (optional_text(m.min_rps()), LIMIT_PLACEHOLDER),
         ];
         let [
             users,
             duration,
             iterations,
             ramp,
+            base_users,
+            spike_at,
+            spike_for,
+            rise,
+            hold,
+            fall,
             delay,
             hosts,
             max_p95,
@@ -143,7 +191,7 @@ impl LoadInputs {
                 }
             })
         };
-        let subs = [
+        let subs = vec![
             watch(
                 &users,
                 |m, t, cx| {
@@ -181,6 +229,47 @@ impl LoadInputs {
                         m.set_ramp_up(Duration::from_secs(s), cx);
                     }
                 },
+                window,
+                cx,
+            ),
+            watch(
+                &base_users,
+                |m, t, cx| {
+                    let n = optional_number(t).map(|n| n.map(usize::try_from).transpose());
+                    if let Some(Ok(n)) = n {
+                        m.edit_profile(|f| f.base_users = n, cx);
+                    }
+                },
+                window,
+                cx,
+            ),
+            watch(
+                &spike_at,
+                |m, t, cx| edit_secs(m, t, |f| &mut f.spike_at, cx),
+                window,
+                cx,
+            ),
+            watch(
+                &spike_for,
+                |m, t, cx| edit_secs(m, t, |f| &mut f.spike_for, cx),
+                window,
+                cx,
+            ),
+            watch(
+                &rise,
+                |m, t, cx| edit_secs(m, t, |f| &mut f.rise, cx),
+                window,
+                cx,
+            ),
+            watch(
+                &hold,
+                |m, t, cx| edit_secs(m, t, |f| &mut f.hold, cx),
+                window,
+                cx,
+            ),
+            watch(
+                &fall,
+                |m, t, cx| edit_secs(m, t, |f| &mut f.fall, cx),
                 window,
                 cx,
             ),
@@ -256,6 +345,12 @@ impl LoadInputs {
             duration,
             iterations,
             ramp,
+            base_users,
+            spike_at,
+            spike_for,
+            rise,
+            hold,
+            fall,
             delay,
             hosts,
             max_p95,
@@ -268,8 +363,9 @@ impl LoadInputs {
     }
 }
 
-/// The Start row, then the inputs in the runner's option columns, then a failed start's
-/// message. Start narrows by the runner's tags and tests-only switch.
+/// The Start row, then the inputs in the runner's option columns with a preview line under the
+/// profile's, then a failed start's message. Start narrows by the runner's tags and tests-only
+/// switch.
 pub(crate) fn panel(
     load: &Entity<LoadModel>,
     runner: &Entity<RunnerModel>,
@@ -277,16 +373,22 @@ pub(crate) fn panel(
     cx: &App,
 ) -> AnyElement {
     let m = load.read(cx);
-    let field = |state: &Entity<InputState>, id: &'static str| {
-        ui::padded_input(
+    // One option slot: the label is both the caption beside the input and its accessible name.
+    let field = |state: &Entity<InputState>,
+                 id: &'static str,
+                 label_id: &'static str,
+                 label: &'static str| {
+        let input = ui::padded_input(
             Input::new(state)
                 .hidden_tokens()
                 .unmarked_badge(id, state, cx)
                 .id(id)
+                .aria_label(label)
                 .w(style::FORM_INPUT_WIDTH)
                 .bg(ui::field_fill(false, cx)),
             state,
-        )
+        );
+        option_slot(Some(option_label(label_id, label, cx)), input)
     };
     let by_time = matches!(m.bound(), LoadBound::Duration(_));
     // A switch of kind takes the number already in that kind's field.
@@ -314,15 +416,82 @@ pub(crate) fn panel(
         .ids(["load-bound-duration", "load-bound-iterations"])
     };
     let limit = if by_time {
-        option_slot(
-            Some(option_label("load-duration-label", "Duration (s)", cx)),
-            field(&inputs.duration, "load-duration"),
+        field(
+            &inputs.duration,
+            "load-duration",
+            "load-duration-label",
+            "Duration (s)",
         )
     } else {
-        option_slot(
-            Some(option_label("load-iterations-label", "Iterations", cx)),
-            field(&inputs.iterations, "load-iterations"),
+        field(
+            &inputs.iterations,
+            "load-iterations",
+            "load-iterations-label",
+            "Iterations",
         )
+    };
+    let picker = {
+        let load = load.clone();
+        // A profile without a segment selects none, so the picker never names a wrong one.
+        let picked = (PROFILES.iter())
+            .position(|(kind, ..)| *kind == m.profile())
+            .unwrap_or(PROFILES.len());
+        div()
+            .id("load-profile-group")
+            .test_support()
+            .role(Role::Group)
+            .aria_label("Profile")
+            .child(
+                ui::segmented(
+                    "load-profile",
+                    PROFILES.map(|(_, text, _)| text),
+                    picked,
+                    move |ix, _, cx| {
+                        if let Some((kind, ..)) = PROFILES.get(*ix) {
+                            load.update(cx, |m, cx| m.set_profile(*kind, cx));
+                        }
+                    },
+                )
+                .ids(PROFILES.map(|(.., id)| id)),
+            )
+    };
+    let base_users = || {
+        field(
+            &inputs.base_users,
+            "load-base-users",
+            "load-base-users-label",
+            "Base users",
+        )
+    };
+    let profile_fields = match m.profile() {
+        ProfileKind::RampUp => vec![field(&inputs.ramp, "load-ramp", "load-ramp-label", RAMP_UP)],
+        ProfileKind::Spike => vec![
+            base_users(),
+            field(
+                &inputs.spike_at,
+                "load-spike-at",
+                "load-spike-at-label",
+                SPIKE_AT,
+            ),
+            field(
+                &inputs.spike_for,
+                "load-spike-for",
+                "load-spike-for-label",
+                SPIKE_FOR,
+            ),
+        ],
+        ProfileKind::Peak => vec![
+            base_users(),
+            field(&inputs.rise, "load-rise", "load-rise-label", RAMP_UP),
+            field(&inputs.hold, "load-hold", "load-hold-label", HOLD),
+            field(
+                &inputs.fall,
+                "load-fall",
+                "load-fall-label",
+                "Ramp-down (s)",
+            ),
+        ],
+        _ => Vec::new(),
     };
     // Start gives way to Cancel once the users are running.
     let action = if matches!(
@@ -365,6 +534,7 @@ pub(crate) fn panel(
             div()
                 .id("load-error")
                 .test_support()
+                .role(Role::Alert)
                 .aria_label(why.clone())
                 .whitespace_normal()
                 .text_color(cx.theme().danger)
@@ -372,6 +542,24 @@ pub(crate) fn panel(
         ),
         _ => None,
     };
+    let preview = m.preview();
+    // A failed start already shows the refusal, so the preview does not repeat it.
+    let repeated = matches!((m.state(), &preview), (LoadState::Failed(why), Err(p)) if why == p);
+    let preview = (!repeated).then(|| {
+        let (text, colour) = match preview {
+            Ok(text) => (text, cx.theme().muted_foreground),
+            Err(why) => (why, cx.theme().danger),
+        };
+        div()
+            .id("load-preview")
+            .test_support()
+            .role(Role::Label)
+            .aria_label(text.clone())
+            .w_full()
+            .whitespace_normal()
+            .text_color(colour)
+            .child(text)
+    });
     v_flex()
         .id("load-panel")
         .test_support()
@@ -388,9 +576,11 @@ pub(crate) fn panel(
         )
         .child(
             option_row()
-                .child(option_slot(
-                    Some(option_label("load-users-label", "Users", cx)),
-                    field(&inputs.users, "load-users"),
+                .child(field(
+                    &inputs.users,
+                    "load-users",
+                    "load-users-label",
+                    "Users",
                 ))
                 .child(option_slot(
                     Some(option_label("load-bound-label", "Ends after", cx)),
@@ -401,43 +591,57 @@ pub(crate) fn panel(
         .child(
             option_row()
                 .child(option_slot(
-                    Some(option_label("load-ramp-label", "Ramp-up (s)", cx)),
-                    field(&inputs.ramp, "load-ramp"),
+                    Some(option_label("load-profile-label", "Profile", cx)),
+                    picker,
                 ))
-                .child(option_slot(
-                    Some(option_label("load-delay-label", "Delay (ms)", cx)),
-                    field(&inputs.delay, "load-delay"),
+                .child(field(
+                    &inputs.delay,
+                    "load-delay",
+                    "load-delay-label",
+                    "Delay (ms)",
                 )),
         )
-        .child(option_row().child(option_slot(
-            Some(option_label("load-hosts-label", "Remote hosts", cx)),
-            field(&inputs.hosts, "load-hosts"),
+        .when(!profile_fields.is_empty(), |panel| {
+            panel.child(option_row().children(profile_fields))
+        })
+        .children(preview)
+        .child(option_row().child(field(
+            &inputs.hosts,
+            "load-hosts",
+            "load-hosts-label",
+            "Remote hosts",
         )))
         .child(
             option_row()
-                .child(option_slot(
-                    Some(option_label("load-max-p95-label", "Max p95 (ms)", cx)),
-                    field(&inputs.max_p95, "load-max-p95"),
+                .child(field(
+                    &inputs.max_p95,
+                    "load-max-p95",
+                    "load-max-p95-label",
+                    "Max p95 (ms)",
                 ))
-                .child(option_slot(
-                    Some(option_label("load-max-p99-label", "Max p99 (ms)", cx)),
-                    field(&inputs.max_p99, "load-max-p99"),
+                .child(field(
+                    &inputs.max_p99,
+                    "load-max-p99",
+                    "load-max-p99-label",
+                    "Max p99 (ms)",
                 ))
-                .child(option_slot(
-                    Some(option_label("load-max-avg-label", "Max avg (ms)", cx)),
-                    field(&inputs.max_avg, "load-max-avg"),
+                .child(field(
+                    &inputs.max_avg,
+                    "load-max-avg",
+                    "load-max-avg-label",
+                    "Max avg (ms)",
                 ))
-                .child(option_slot(
-                    Some(option_label(
-                        "load-max-error-rate-label",
-                        "Max errors (%)",
-                        cx,
-                    )),
-                    field(&inputs.max_error, "load-max-error-rate"),
+                .child(field(
+                    &inputs.max_error,
+                    "load-max-error-rate",
+                    "load-max-error-rate-label",
+                    "Max errors (%)",
                 ))
-                .child(option_slot(
-                    Some(option_label("load-min-rps-label", "Min rps", cx)),
-                    field(&inputs.min_rps, "load-min-rps"),
+                .child(field(
+                    &inputs.min_rps,
+                    "load-min-rps",
+                    "load-min-rps-label",
+                    "Min rps",
                 )),
         )
         .children(error)
@@ -680,10 +884,15 @@ fn finished(m: &LoadModel, runner: &Entity<RunnerModel>, cx: &App) -> Option<Any
 
 #[cfg(test)]
 mod tests {
-    use super::{latency_limit, percent_limit, rps_limit};
+    use super::{latency_limit, optional_number, percent_limit, rps_limit};
 
     #[test]
     fn an_empty_field_clears_and_a_bad_one_changes_nothing() {
+        assert_eq!(optional_number(" "), Some(None));
+        assert_eq!(optional_number(" 0 "), Some(Some(0)));
+        for bad in ["soon", "1.5", "-3"] {
+            assert_eq!(optional_number(bad), None, "{bad}");
+        }
         assert_eq!(latency_limit(""), Some(None));
         assert_eq!(latency_limit(" 300 "), Some(Some(300)));
         for bad in ["fast", "0", "1.5", "-3"] {
