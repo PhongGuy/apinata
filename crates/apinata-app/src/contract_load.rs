@@ -98,7 +98,7 @@ pub fn fetch_question(link: &str) -> Ask {
     // Fetch covers the address, Never the whole host; a link with no origin never gets here.
     if let Some(origin) = DescriptionOrigin::of(link) {
         detail.push_str(&format!(
-            " Fetch also allows other links on {}; Never refuses every link on {}.",
+            " Fetch also allows other links on {}; choosing Never refuses every link on {}.",
             origin.shown(),
             display_host(origin.host())
         ));

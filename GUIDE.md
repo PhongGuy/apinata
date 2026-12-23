@@ -1211,22 +1211,29 @@ tab shows `Not checked` with the reason and a `Retry` button; the runner shows
 the same note for the run. Retry loads the description again and sends nothing,
 so send the request again to check it. A description link on another host is
 fetched only after the app asked, once per address for each collection. Fetch
-allows this address (scheme, host and port); Never refuses the whole host. So
-after Fetch, other links on the same address are fetched without asking, while
-a link on another port, or over `https` where you allowed `http`, is asked
-about again. Choosing Fetch for an address on a host you refused removes that
-whole-host refusal. A redirect of the description must stay on its address,
-except that an `http` link on the default port may move once to `https` on the
-same host and default port; a link to this computer may redirect only to other
-addresses on this computer. If you answered never, that host is not fetched
-from until you press `Retry` or `Fetch again` in the settings, which ask again;
-`Fetch again` also loads the description anew. A link to this computer
-(`localhost` or a loopback address such as `127.0.0.1` or `[::1]`) is fetched
-without asking, and so is one you typed into the settings once you press Enter,
-leave the box, save or press `Fetch again`; text still being typed is not used.
+allows this address (scheme, host and port); choosing Never refuses the whole
+host. So after Fetch, other links on the same address are fetched without
+asking, while a link on another port, or over `https` where you allowed `http`,
+is asked about again. Choosing Fetch for an address on a host you refused
+removes that whole-host refusal. A redirect of the description must stay on
+its address, except that an `http` link on the default port may move once to
+`https` on the same host and default port; a link to this computer
+may redirect only to other addresses on this computer. If you answered never,
+that host is not fetched from until you press `Retry` or `Fetch again` in the
+settings, which ask again; `Fetch again` also loads the description anew. A
+link to this computer (`localhost` or a loopback address such as `127.0.0.1` or
+`[::1]`) is fetched without asking, and so is one you typed into the settings
+once you press Enter, leave the box, save or press `Fetch again`; text still
+being typed is not used.
 The app remembers a typed link's address for later sessions only once you save
 the settings with that link, which also replaces an earlier never; a link you
-discard is not remembered.
+discard is not remembered. The Contract part lists these answers under
+`Remembered`: each allowed address and each refused host, with a `Remove`
+button. After you remove one, the app asks again before the next fetch from
+there, at a send or `Fetch again`, except for a link you typed since opening
+this collection: as above, that one is fetched without asking. A description
+already loaded stays in use until then. The answers are kept for you on this
+computer, not in the collection's files.
 
 ### Reports
 

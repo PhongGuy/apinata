@@ -4,11 +4,14 @@
 use crate::contract_answers::{remove, rows};
 use crate::contract_cache::{GOOD, SPEC};
 use crate::contract_consent as consent;
-use crate::contract_section::{contract_editor, press_fetch_again, status};
+use crate::contract_section::{
+    WHOLE, contract_editor, press_enter, press_fetch_again, status, typing_app,
+};
 use crate::support;
 
 use apinata_app::command::Command;
 use apinata_core::ScriptTrust;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use std::time::Duration;
 use support::*;
@@ -207,4 +210,27 @@ fn keyboard_removal_keeps_its_place(cx: &mut TestAppContext) {
     assert_eq!(rows(cx, win), ["http://b.example, Allowed"]);
     cx.update_window(win, |_, w, cx| w.focus_next(cx)).unwrap();
     assert!(holds_focus(cx, win, ("contract-answer-remove", 0usize)));
+}
+
+#[gpui_kit::test]
+fn a_link_typed_in_this_session_is_fetched_unasked_after_its_answer_is_removed(
+    cx: &mut TestAppContext,
+) {
+    let (a, win, section) = typing_app(cx);
+    replace_input(cx, win, Some("config-contract"), "contract-source", WHOLE);
+    press_enter(cx, win);
+    assert_eq!(rows(cx, win), Vec::<String>::new(), "unsaved");
+    cx.update_window(win, |_, w, cx| w.press(&key("s"), cx))
+        .unwrap();
+    wait_real(cx, |cx| rows(cx, win) == [ALLOWED]);
+    remove(cx, win, 0);
+    // Typing the link is the permission, and the note and the guide say so.
+    press_fetch_again(cx, win);
+    wait_real(cx, |cx| {
+        consent::asked(cx, &a) || status(cx, &section).is_some()
+    });
+    assert!(!consent::asked(cx, &a));
+    assert_eq!(status(cx, &section).as_deref(), Some("Description loaded"));
+    assert_eq!(consent::fetched(cx, &a).len(), 1);
+    assert_eq!(consent::kept(&a), None, "the answer stays removed");
 }
