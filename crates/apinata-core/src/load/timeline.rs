@@ -15,11 +15,13 @@ use super::schedule::{Change, ChangeKind, LoadStage, schedule};
 pub struct LoadPoint {
     /// When the bucket starts, after the run began.
     pub start: Duration,
-    /// How wide the bucket is.
+    /// How much time the point covers: the timeline's bucket, less when the run ended inside it,
+    /// or up to a tenth more when the last point took in the short remainder after it.
     pub width: Duration,
-    /// The users the schedule wants at the bucket's end.
+    /// The users the schedule wants at the bucket's end; a remainder the point took in does not
+    /// move that instant.
     pub target_users: usize,
-    /// The users running at the bucket's end.
+    /// The users running at the bucket's end, before any remainder the point took in.
     pub active_users: usize,
     /// Requests that completed in the bucket.
     pub counts: LoadCounts,
@@ -31,7 +33,7 @@ pub struct LoadPoint {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LoadTimeline {
-    /// The width of every bucket.
+    /// The width of every bucket; only the last point's own width may differ.
     pub bucket: Duration,
     /// Whether the run outlasted the buckets kept, so the later ones were dropped.
     pub truncated: bool,
@@ -77,6 +79,12 @@ pub(crate) fn bucket_width(
     let nanos = tick.as_nanos().saturating_mul(ticks);
     let secs = u64::try_from(nanos / 1_000_000_000).unwrap_or(u64::MAX);
     Duration::new(secs, (nanos % 1_000_000_000) as u32)
+}
+
+/// Whether what lies past the last whole bucket before `end` is too short for its own point.
+pub(crate) fn joins_previous(width: Duration, end: Duration) -> bool {
+    let (width, end) = (width.as_nanos().max(1), end.as_nanos());
+    end >= width && (end % width) * 10 < width
 }
 
 /// The users the schedule wants at `t`: starts minus retires strictly before it.
@@ -170,6 +178,16 @@ impl Tally {
         if let Some(latency) = sample.latency {
             self.latency.record(latency);
         }
+    }
+
+    /// Adds the figures of `other`; the active users stay those at this bucket's own end.
+    fn merge(&mut self, other: &Tally) {
+        self.counts.sent += other.counts.sent;
+        self.counts.passed += other.counts.passed;
+        self.counts.failed += other.counts.failed;
+        self.counts.errored += other.counts.errored;
+        self.counts.interrupted += other.counts.interrupted;
+        self.latency.merge(&other.latency);
     }
 }
 
@@ -336,17 +354,41 @@ impl Timeline {
         });
     }
 
+    /// Moves the figures from bucket `full` on into the one before it, which must still be open.
+    fn fold_into_previous(&mut self, full: usize) {
+        // Buckets open only as far as the samples and snapshots reached, so there may be no tail.
+        let keep = (full - self.closed.len()).min(self.open.len());
+        let tail = self.open.split_off(keep);
+        if let Some(last) = self.open.back_mut() {
+            tail.iter().for_each(|tally| last.merge(tally));
+        }
+    }
+
     /// Closes every bucket up to `elapsed` and any later one a sample opened, within the cap.
+    /// A remainder too short for its own point joins the last whole bucket.
     pub(crate) fn finish(mut self, elapsed: Duration) -> TimelineReport {
         let span = elapsed.as_nanos().div_ceil(self.frame.width.as_nanos());
         let span = usize::try_from(span).unwrap_or(usize::MAX);
         if span > self.frame.points {
             self.truncated = true;
         }
-        let opened = self.closed.len() + self.open.len();
-        let want = span.max(opened).min(self.frame.points);
+        let full = self.frame.index(elapsed);
+        let joins = joins_previous(self.frame.width, elapsed)
+            && full < self.frame.points
+            && self.closed.len() < full;
+        let want = if joins {
+            self.fold_into_previous(full);
+            full
+        } else {
+            let opened = self.closed.len() + self.open.len();
+            span.max(opened).min(self.frame.points)
+        };
         while self.closed.len() < want {
             self.close_next(Some(elapsed));
+        }
+        // Widened only once closed, so its target stays that of the bucket's regular end.
+        if joins && let Some(last) = self.closed.last_mut() {
+            last.width = elapsed - last.start;
         }
         // A run cut short ends its rows at `elapsed`: a stage it never reached has no row, and
         // the tail has one only once the run passed every stage. A row holding a sample stays,
@@ -502,5 +544,124 @@ mod tests {
         assert_eq!(rows(s(30), s(30)), [first, (Some(3), s(30), s(30), 1)]);
         let spike = (Some(3), s(30), s(40), 0);
         assert_eq!(rows(s(40), s(40)), [first, spike, (None, s(40), s(40), 1)]);
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Ticks once a second as the engine does, then finishes: the points streamed, and the timeline.
+    fn ran(
+        mut timeline: Timeline,
+        samples: &[(u64, u64)],
+        end: u64,
+    ) -> (Vec<LoadPoint>, LoadTimeline) {
+        let mut streamed = Vec::new();
+        let mut left = samples.iter().peekable();
+        let mut record = |timeline: &mut Timeline, until: u64| {
+            while let Some((at, latency)) = left.next_if(|(at, _)| *at < until) {
+                timeline.record(&Sample {
+                    item: 0,
+                    class: SampleClass::Passed,
+                    latency: Some(ms(*latency)),
+                    status: Some(200),
+                    at: ms(*at),
+                });
+            }
+        };
+        for second in 1..=end / 1000 {
+            record(&mut timeline, second * 1000);
+            streamed.extend(timeline.snapshot(s(second), 4).2);
+        }
+        record(&mut timeline, u64::MAX);
+        (streamed, timeline.finish(ms(end)).timeline)
+    }
+
+    fn fixed(points: usize) -> Timeline {
+        let stages = vec![LoadStage::new(Duration::ZERO, 4)];
+        Timeline::new(Frame::new(
+            ProfileKind::Fixed,
+            stages,
+            s(1),
+            points,
+            Some(s(60)),
+        ))
+    }
+
+    fn ends(points: &[LoadPoint]) -> Vec<u128> {
+        points
+            .iter()
+            .map(|p| (p.start + p.width).as_millis())
+            .collect()
+    }
+
+    #[test]
+    fn a_short_remainder_joins_the_last_point_and_a_longer_one_stays() {
+        // The frame lasts 60 s, so each of these is also a run cancelled at that time.
+        let cases: [(u64, &[u128]); 9] = [
+            (0, &[]),
+            (40, &[40]),
+            (1003, &[1003]),
+            (3000, &[1000, 2000, 3000]),
+            (3003, &[1000, 2000, 3003]),
+            (3099, &[1000, 2000, 3099]),
+            (3100, &[1000, 2000, 3000, 3100]),
+            (3500, &[1000, 2000, 3000, 3500]),
+            (3950, &[1000, 2000, 3000, 3950]),
+        ];
+        for (end, want) in cases {
+            let (streamed, timeline) = ran(fixed(100), &[], end);
+            assert_eq!(ends(&timeline.points), want, "{end} ms");
+            assert!(timeline.points.starts_with(&streamed), "{end} ms");
+        }
+    }
+
+    #[test]
+    fn a_joined_point_counts_and_measures_both_parts() {
+        // Two slow replies in the remainder must not become the p95 of a hundred fast ones.
+        let mut samples: Vec<(u64, u64)> = (0..100).map(|n| (2000 + n * 10, 10)).collect();
+        samples.insert(0, (500, 7));
+        samples.extend([(3001, 500), (3002, 500)]);
+        let (streamed, timeline) = ran(fixed(100), &samples, 3003);
+        let sent: Vec<u64> = timeline.points.iter().map(|p| p.counts.sent).collect();
+        assert_eq!((sent, timeline.late), (vec![1, 0, 102], 0));
+        assert_eq!(streamed.len(), 2, "the joined point was never sent before");
+        assert!(timeline.points.starts_with(&streamed));
+        let mut both = Latency::new();
+        (samples[1..].iter()).for_each(|(_, latency)| both.record(ms(*latency)));
+        assert_eq!(timeline.points[2].latency, Some(both.percentiles()));
+        assert!(both.percentiles().p95 < ms(20));
+    }
+
+    #[test]
+    fn a_reply_at_the_exact_end_joins_the_last_point() {
+        let (_, timeline) = ran(fixed(100), &[(2500, 10), (3000, 20)], 3000);
+        assert_eq!(ends(&timeline.points), [1000, 2000, 3000]);
+        assert_eq!(timeline.points[2].counts.sent, 2);
+    }
+
+    #[test]
+    fn a_joined_point_keeps_the_target_of_its_own_bucket() {
+        let z = Duration::ZERO;
+        let stages = [(z, 1), (s(2), 1), (z, 4), (s(1), 4), (z, 1)];
+        let stages = stages.map(|(d, n)| LoadStage::new(d, n)).to_vec();
+        let frame = Frame::new(ProfileKind::Spike, stages, s(1), 100, Some(s(3)));
+        let (_, timeline) = ran(Timeline::new(frame), &[], 3003);
+        let targets: Vec<usize> = timeline.points.iter().map(|p| p.target_users).collect();
+        assert_eq!(
+            targets,
+            [1, 1, 4],
+            "the burst is not lost to the drop at 3 s"
+        );
+    }
+
+    #[test]
+    fn a_remainder_past_the_cap_is_dropped_as_before() {
+        let (_, timeline) = ran(fixed(3), &[(3001, 10)], 3003);
+        assert_eq!(
+            (ends(&timeline.points), timeline.truncated),
+            (vec![1000, 2000, 3000], true)
+        );
+        assert_eq!(timeline.points[2].counts.sent, 0);
     }
 }
