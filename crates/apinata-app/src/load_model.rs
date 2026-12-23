@@ -337,8 +337,9 @@ impl LoadModel {
                 let peak = set(peak, fields.hold, LoadProfile::hold);
                 options.profile(set(peak, fields.fall, LoadProfile::fall))
             }
-            // The panel offers no other kind.
-            _ => options,
+            ProfileKind::Fixed => options,
+            // The panel has no field for any other kind; without stages core refuses it.
+            _ => options.profile(LoadProfile::stages(Vec::new())),
         }
     }
 
@@ -583,8 +584,8 @@ pub fn refusal(e: &LoadError) -> String {
     format!("the {profile} profile needs {field} when the run has no duration")
 }
 
-/// The stages as one sentence, ending with what the users do until `bound` when the stages end
-/// before it.
+/// The stages as one sentence. When they end before `bound`, it closes with the users kept until
+/// then, or with the end of the run when none are left.
 pub fn profile_text(stages: &[LoadStage], bound: &LoadBound) -> String {
     let mut parts = Vec::new();
     let mut users = 0;
@@ -600,7 +601,7 @@ pub fn profile_text(stages: &[LoadStage], bound: &LoadBound) -> String {
         let over = load_secs(over);
         parts.push(match users.cmp(&from) {
             Ordering::Equal => format!("{} for {over}", users_text(users)),
-            Ordering::Greater => format!("rise from {from} to {users} users over {over}"),
+            Ordering::Greater => format!("rise from {from} to {} over {over}", users_text(users)),
             Ordering::Less => format!("fall from {from} to {users} users over {over}"),
         });
     }
@@ -610,7 +611,11 @@ pub fn profile_text(stages: &[LoadStage], bound: &LoadBound) -> String {
         LoadBound::Iterations(n) => Some(format!("{n} iterations are done")),
     };
     if let Some(until) = until {
-        parts.push(format!("{} until {until}", users_text(users)));
+        // Core ends a run whose profile leaves no users, whatever its bound.
+        parts.push(match users {
+            0 => "the run ends".to_owned(),
+            n => format!("{} until {until}", users_text(n)),
+        });
     }
     parts.join(", then ")
 }

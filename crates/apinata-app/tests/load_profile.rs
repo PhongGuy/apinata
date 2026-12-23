@@ -104,6 +104,33 @@ fn a_profile_reads_as_one_sentence() {
     }
 }
 
+#[test]
+fn a_profile_that_ends_without_users_ends_the_run() {
+    let spike = stages(&[(0, 0), (1, 0), (0, 1), (1, 1), (0, 0)]);
+    let want = "0 users for 1s, then 1 user for 1s, then the run ends";
+    for bound in [LoadBound::Duration(s(30)), LoadBound::Iterations(1000)] {
+        assert_eq!(profile_text(&spike, &bound), want, "{bound:?}");
+    }
+}
+
+#[test]
+fn one_user_and_one_iteration_read_as_singular() {
+    assert_eq!(
+        profile_text(&stages(&[(5, 1)]), &LoadBound::Iterations(1)),
+        "rise from 0 to 1 user over 5s, then 1 user until 1 iteration is done"
+    );
+}
+
+#[gpui_kit::test]
+fn a_kind_the_panel_does_not_offer_is_refused(cx: &mut TestAppContext) {
+    let (m, _server, _keep) = model(cx);
+    m.update(cx, |m, cx| m.set_profile(ProfileKind::Stages, cx));
+    assert_eq!(
+        m.read_with(cx, |m, _| m.preview()),
+        Err("a load profile takes 1 to 32 stages, not 0".into())
+    );
+}
+
 #[gpui_kit::test]
 fn the_preview_uses_cores_defaults_and_the_panels_words(cx: &mut TestAppContext) {
     let (m, _server, _keep) = model(cx);
