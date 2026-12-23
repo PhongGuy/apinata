@@ -910,9 +910,10 @@ Only a stage with a length gets a row, labelled by its place in the stage list,
 so a spike shows rows 2 and 4. The JSON also carries the `profile` with its kind
 and resolved stages, a `timeline` of equal buckets with the target and active
 users, counts and latency in each (the last one ends with the run, so it can be
-shorter or slightly longer), and, under those profiles, `by_stage` with the
-table's rows. It is always redacted: secret values never appear in it, not even
-in an error message or a host name. The text report goes to stdout.
+shorter or slightly longer, unless `truncated` is true: the run then outlasted
+the timeline), and, under those profiles, `by_stage` with the table's rows. It is
+always redacted: secret values never appear in it, not even in an error message or
+a host name. The text report goes to stdout.
 `--format json` writes it as JSON instead, and `--reporter-json <PATH>` also
 writes the JSON to a file; with `--reporter-json -` the JSON goes to stdout and
 the text report moves to stderr.
