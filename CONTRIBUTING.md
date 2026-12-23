@@ -164,8 +164,9 @@ request:
 - **macos-clippy**: clippy on macOS, for the macOS-only code;
 - **windows**: the core git stop and script file tests on Windows.
 
-A separate `advisories` workflow runs `cargo deny check advisories` when a
-manifest or lockfile changes, daily and on demand. It is not a required check.
+A separate `advisories` workflow runs `cargo deny check advisories`, and asks
+OSV about the vendored `regress`, when a manifest or lockfile changes, daily and
+on demand. It is not a required check.
 
 ## Conventions
 
