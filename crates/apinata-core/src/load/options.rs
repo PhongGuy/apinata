@@ -106,6 +106,13 @@ impl LoadOptions {
         }
     }
 
+    /// The duration, else the stage total when no iteration count ends the run either.
+    #[cfg_attr(not(test), allow(dead_code))] // first called in Task 6
+    pub(crate) fn bound(&self, stages: &[LoadStage]) -> Option<Duration> {
+        self.duration
+            .or_else(|| self.iterations.is_none().then(|| stage_total(stages)))
+    }
+
     /// Checks users first, then the profile, the bounds and the ramp, then the limits.
     pub(crate) fn validate(&self) -> Result<(), LoadError> {
         self.resolved_stages().map(drop)
@@ -277,6 +284,17 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn the_bound_is_the_duration_else_the_stages_when_nothing_else_ends_the_run() {
+        let stages = [LoadStage::new(secs(3), 2), LoadStage::new(secs(4), 2)];
+        assert_eq!(
+            LoadOptions::new(2).duration(secs(10)).bound(&stages),
+            Some(secs(10))
+        );
+        assert_eq!(LoadOptions::new(2).iterations(5).bound(&stages), None);
+        assert_eq!(LoadOptions::new(2).bound(&stages), Some(secs(7)));
     }
 
     #[test]

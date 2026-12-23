@@ -10,6 +10,7 @@ mod limits;
 mod options;
 mod profile;
 mod report;
+mod roster;
 mod schedule;
 mod tally;
 #[cfg(test)]
