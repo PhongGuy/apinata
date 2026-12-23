@@ -248,3 +248,12 @@ async fn hits_count_the_connections_refused_at_the_limit() {
     let log = server.ok("mock_hits", json!({})).await;
     assert_eq!(log["refused_connections"], 0, "{log}");
 }
+
+#[tokio::test]
+async fn hits_count_the_answers_dropped_unread() {
+    let server = TestServer::start(MOCK_ITEMS).await;
+    let started = server.ok("mock_start", json!({"env": "dev"})).await;
+    http_get(port_of(started["url"].as_str().unwrap()), "/ping").await;
+    let log = server.ok("mock_hits", json!({})).await;
+    assert_eq!(log["unread_answers"], 0, "{log}");
+}

@@ -347,6 +347,7 @@ async fn a_cut_whose_client_never_reads_still_ends_the_connection() {
     assert!(seen.len() < 14_000_000, "{}", seen.len());
     assert!(seen.starts_with(b"HTTP/1.1 200"));
     assert_eq!(last(&h).body_sent, Some(14_000_000));
+    assert_eq!(h.unread_answers(), 1);
 }
 
 /// Opens `count` connections that each send a request under `scenario`, and waits until the

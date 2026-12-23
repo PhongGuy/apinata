@@ -955,17 +955,18 @@ impl ApinataServer {
         Parameters(args): Parameters<MockHitsArgs>,
     ) -> Result<Json<MockHits>, String> {
         // The lock is held only long enough to copy the log.
-        let (log, refused) = self
+        let (log, refused, unread) = self
             .mock
             .lock()
             .await
             .as_ref()
-            .map(|h| (h.hits(), h.refused_connections()))
+            .map(|h| (h.hits(), h.refused_connections(), h.unread_answers()))
             .ok_or_else(|| "no mock server is running".to_owned())?;
         Ok(Json(mock::hits_since(
             log,
             args.since.unwrap_or(0),
             refused,
+            unread,
         )))
     }
 

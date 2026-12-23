@@ -28,7 +28,8 @@ pub(super) const HEAD_WAIT: Duration = Duration::from_secs(30);
 /// How long a request body may take to arrive in full.
 pub(super) const BODY_WAIT: Duration = Duration::from_secs(30);
 
-/// The least time between two warnings that connections are being refused.
+/// The least time between two warnings that connections are being refused, and between two
+/// that answers went unread.
 const REFUSED_WARN_EVERY: Duration = Duration::from_secs(10);
 
 /// Everything a connection needs, shared across tasks; only the route table is ever replaced.
@@ -45,13 +46,31 @@ pub(super) struct Shared {
     pub max_connections: usize,
     pub head_wait: Duration,
     pub body_wait: Duration,
+    pub write_wait: Duration,
     /// Connections closed unanswered because no slot was free.
     pub refused: std::sync::atomic::AtomicU64,
+    /// Answers given up on because the client stopped reading them.
+    pub unread: std::sync::atomic::AtomicU64,
+    /// When the last unread-answer warning went out.
+    pub unread_warned: std::sync::Mutex<Option<Instant>>,
 }
 
 impl Shared {
     pub fn faults(&self) -> std::sync::MutexGuard<'_, Faults> {
         self.faults.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Counts an answer given up on unread, warning at most once per [`REFUSED_WARN_EVERY`].
+    fn count_unread(&self) {
+        let unread = self.unread.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut warned = self.unread_warned.lock().unwrap_or_else(|e| e.into_inner());
+        if warned.is_none_or(|at| at.elapsed() >= REFUSED_WARN_EVERY) {
+            *warned = Some(Instant::now());
+            tracing::warn!(
+                unread,
+                "mock server gave up on an answer its client stopped reading"
+            );
+        }
     }
 }
 
@@ -93,11 +112,12 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                 };
                 let shared = Arc::clone(&shared);
                 conns.spawn(async move {
-                    let _slot = slot;
                     let head_wait = shared.head_wait;
                     let conn = ConnFault::new();
-                    let io = hyper_util::rt::TokioIo::new(FaultIo::new(stream, Arc::clone(&conn)));
+                    let io = FaultIo::new(stream, Arc::clone(&conn), shared.write_wait);
+                    let io = hyper_util::rt::TokioIo::new(io);
                     let deadline = Arc::clone(&conn);
+                    let counter = Arc::clone(&shared);
                     // An `Err` from the service makes hyper drop the connection unanswered.
                     let service = hyper::service::service_fn(move |req| {
                         let shared = Arc::clone(&shared);
@@ -112,9 +132,15 @@ pub(super) async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                         .serve_connection(io, service);
                     // A cut the client never reads is given up on: leaving here drops the
                     // connection with whatever was not flushed.
-                    tokio::select! {
-                        _ = serving => {}
-                        () = deadline.cut_overdue() => {}
+                    let cut_overdue = tokio::select! {
+                        _ = serving => false,
+                        () = deadline.cut_overdue() => true,
+                    };
+                    // The slot is free before the count moves, so whoever sees the count can
+                    // connect again.
+                    drop(slot);
+                    if cut_overdue || deadline.unread() {
+                        counter.count_unread();
                     }
                 });
             }

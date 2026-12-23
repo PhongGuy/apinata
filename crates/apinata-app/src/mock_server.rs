@@ -125,28 +125,40 @@ fn scenario_part(hit: &mock::MockHit) -> String {
         .map_or_else(String::new, |at| line[at..].to_owned())
 }
 
-/// How often the open received list rereads the refused count, which changes without a hit.
+/// How often the open received list rereads the refused and unread counts, which change
+/// without a hit.
 pub const REFUSED_TICK: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// How many connections a running server refused, and the limit it refused them at.
+/// How many connections a running server refused, the limit it refused them at, and how many
+/// answers it dropped unread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refused {
     /// Connections closed unanswered so far.
     pub count: u64,
     /// How many connections the server keeps open at once.
     pub limit: usize,
+    /// Answers dropped because the client stopped reading them.
+    pub unread: u64,
 }
 
 /// The received list's warning once a server refused connections, worded as the command
 /// line's stop line; `None` while nothing was refused.
 pub fn refused_line(refused: Refused) -> Option<String> {
-    let Refused { count, limit } = refused;
+    let Refused { count, limit, .. } = refused;
     let noun = if count == 1 {
         "connection"
     } else {
         "connections"
     };
     (count > 0).then(|| format!("{count} {noun} refused at the limit of {limit}"))
+}
+
+/// The received list's warning once a server dropped answers its clients stopped reading,
+/// worded as the command line's stop line; `None` while none was.
+pub fn unread_line(refused: Refused) -> Option<String> {
+    let count = refused.unread;
+    let noun = if count == 1 { "answer" } else { "answers" };
+    (count > 0).then(|| format!("{count} {noun} dropped because the client stopped reading"))
 }
 
 /// The fault scenarios a running mock offers: the usable ones in file order, and the declared
@@ -271,6 +283,7 @@ impl MockServers {
             Some(Slot::On { handle, .. }) => Some(Refused {
                 count: handle.refused_connections(),
                 limit: handle.max_connections(),
+                unread: handle.unread_answers(),
             }),
             _ => None,
         }

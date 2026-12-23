@@ -134,12 +134,16 @@ pub fn run(args: &MockArgs) -> ExitCode {
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
         let refused = handle.refused_connections();
+        let unread = handle.unread_answers();
         handle.stop().await;
         if refused > 0 {
             eprintln!(
                 "{refused} connections refused at the limit of {}",
                 args.max_connections
             );
+        }
+        if let Some(line) = unread_line(unread) {
+            eprintln!("{line}");
         }
         ExitCode::SUCCESS
     })
@@ -149,4 +153,28 @@ pub fn run(args: &MockArgs) -> ExitCode {
 fn announce(addr: std::net::SocketAddr) -> std::io::Result<()> {
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "Listening on http://{addr}").and_then(|()| stdout.flush())
+}
+
+/// The stop line counting answers dropped because their client stopped reading; `None` for 0.
+fn unread_line(count: u64) -> Option<String> {
+    let noun = if count == 1 { "answer" } else { "answers" };
+    (count > 0).then(|| format!("{count} {noun} dropped because the client stopped reading"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unread_line;
+
+    #[test]
+    fn the_unread_stop_line_counts_answers_and_is_left_out_at_zero() {
+        assert_eq!(unread_line(0), None);
+        assert_eq!(
+            unread_line(1).as_deref(),
+            Some("1 answer dropped because the client stopped reading")
+        );
+        assert_eq!(
+            unread_line(3).as_deref(),
+            Some("3 answers dropped because the client stopped reading")
+        );
+    }
 }
