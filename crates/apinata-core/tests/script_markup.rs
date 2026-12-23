@@ -55,6 +55,107 @@ for (const name of ["fromURL", "loadBuffer", "stringStream", "decodeStream"]) {
     );
 }
 
+/// A document with each kind of node that a script can meet, for the traversal and rendering checks.
+const PAGE: &str = r#"<!DOCTYPE html><!-- top --><html><head><title>T</title><style>p > a { }</style></head><body><div id="a" class="x y"><p>one <b>two</b></p><!-- note --><p class="z" title="q &quot;1&quot;">three &amp; four</p><script>if (1 < 2 && 3) { }</script></div><ul><li>1</li><li class="z">2<br></li></ul></body></html>"#;
+
+async fn run_page(code: &str) -> Vec<String> {
+    let code = format!("const $ = cheerio.load(res.getBody());\n{code}");
+    let result = run_with(&code, PAGE, on()).await;
+    assert_eq!(result.outcome, Outcome::Passed, "{:?}", tests(&result));
+    console(&result)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cheerio_reads_text_and_attributes() {
+    let logs = run_page(
+        r##"console.log($("#a p").text());
+console.log($("#a").attr("class"), $("p.z").attr("title"), $("p").attr("none"));
+console.log(JSON.stringify($("ul").prop("innerText")), JSON.stringify($("ul").prop("textContent")));
+console.log(JSON.stringify($("#a").prop("innerText")));
+console.log($("[toString]").length, $("[title]").length, $("[class~=y]").length);
+$("p.z").attr("title", "n").removeAttr("class");
+console.log($.html($("p").last()));"##,
+    )
+    .await;
+    assert_eq!(
+        logs,
+        [
+            "log:one twothree & four",
+            r#"log:x y q "1" undefined"#,
+            r#"log:"12" "12""#,
+            r#"log:"one twothree & four""#,
+            "log:0 1 1",
+            r#"log:<p title="n">three &amp; four</p>"#,
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cheerio_walks_and_filters_a_selection() {
+    let logs = run_page(
+        r##"const names = (s) => s.get().map((e) => e.name + (e.attribs.class ? "." + e.attribs.class : "")).join();
+console.log(names($("body").find("p, li")));
+console.log(names($("b").closest("div")), names($("b").parent()), names($("b").parents()));
+console.log(names($("p, li").not(".z")), names($("body > *").has("b")), names($("div:has(> script)")));
+console.log(names($("li:first-child")), names($("p + p, p ~ script")), names($("li:eq(1)")), names($("p:contains('three')")));
+console.log(names($("li").first().siblings()), names($("p").first().next()), names($("script").prevAll()));"##,
+    )
+    .await;
+    assert_eq!(
+        logs,
+        [
+            "log:p,p.z,li,li.z",
+            "log:div.x y p p,div.x y,body,html",
+            "log:p,li div.x y div.x y",
+            "log:li p.z,script li.z p.z",
+            "log:li.z p.z p.z,p",
+        ]
+    );
+}
+
+/// Covers a short selection and one past the 32 nodes where domutils changes how it sorts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cheerio_merges_selections_in_document_order_without_repeats() {
+    let logs = run_page(
+        r##"const order = (s) => s.get().map((e) => e.name).join();
+console.log(order($("ul").add("li").add("b").add("div").add("li")));
+const list = cheerio.load("<ol>" + "<li><i>x</i></li>".repeat(40) + "</ol>");
+list("li").each((i, e) => { list(e).attr("n", i); });
+const merged = list("i").add(list("li").get().reverse()).add("ol");
+const expected = ["ol"].concat(...Array.from({ length: 40 }, (_, i) => ["li" + i, "i"]));
+const found = merged.get().map((e) => e.name + (e.attribs.n || ""));
+console.log(merged.length, found.join() === expected.join());"##,
+    )
+    .await;
+    assert_eq!(logs, ["log:div,b,ul,li,li", "log:81 true"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cheerio_renders_every_kind_of_node_and_removes_nodes() {
+    let logs = run_page(
+        r##"console.log($.html() === res.getBody());
+$("b, script, li:last-child").remove();
+$("p").first().contents().last().remove();
+console.log($.html($("body")));
+const x = cheerio.load('<?xml version="1.0"?><r><![CDATA[a < b]]><!-- c --><e k="1"/>&lt;</r>', { xml: true });
+console.log(x.xml());
+console.log(x("r").text());
+x("e").replaceWith("<f>&amp;</f>");
+console.log(x.xml("r"));"##,
+    )
+    .await;
+    assert_eq!(
+        logs,
+        [
+            "log:true",
+            r#"log:<body><div id="a" class="x y"><p></p><!-- note --><p class="z" title="q &quot;1&quot;">three &amp; four</p></div><ul><li>1</li></ul></body>"#,
+            r#"log:<?xml version="1.0"?><r><![CDATA[a < b]]><!-- c --><e k="1"/>&lt;</r>"#,
+            "log:a < b<",
+            "log:<r><![CDATA[a < b]]><!-- c --><f>&amp;</f>&lt;</r>",
+        ]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn xml2js_parses_synchronously_by_promise_and_builds() {
     let code = r#"const xml2js = require("xml2js");
