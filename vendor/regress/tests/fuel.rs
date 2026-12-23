@@ -112,3 +112,41 @@ fn a_pattern_that_backtracks_forever_spends_exactly_its_budget() {
         }
     }
 }
+
+#[test]
+fn a_scan_costs_the_characters_it_tried_times_the_class_weight() {
+    let class = format!("[^{}]*", sixteen_ranges());
+    let table = [
+        // Ten for the call, the loop and the end; five characters match and one fails.
+        ("a*", "", "aaaaa!", 10 + 6),
+        ("a*", "", "aaaaa", 10 + 6),
+        (class.as_str(), "", "aaaaa", 10 + 6 * 3),
+        // The lazy loop scans ahead once, then the `!` is tried at six places.
+        ("a*?!", "", "aaaaa!", 8 + 1 + 6 + 6 + 1),
+        // Up to five repeats are unrolled into plain instructions; seven are a loop.
+        ("a{7}", "", "aaaaaaaa", 10 + 7),
+        // It falls short at every start: 4, 3, 2 and 1 characters tried.
+        ("a{7}", "", "aaa", 8 + 4 + 10),
+    ];
+    for (pattern, flags, subject, want) in table {
+        let spent = need(pattern, flags, subject);
+        assert_eq!(spent, want, "{pattern} /{flags} on {subject}");
+    }
+}
+
+#[test]
+fn a_scan_that_fails_short_of_its_minimum_is_charged() {
+    let subject = "a".repeat(10_000);
+    for pattern in [
+        "a{2000000}",
+        r"[\s\S]{2000000}",
+        "a{2000000,}?",
+        "(?<=a{2000000})",
+        "(?!a{2000000})b",
+    ] {
+        for flags in ["", "i"] {
+            let got = spend(pattern, flags, &subject, 500_000);
+            assert_eq!(got, (Err(Exhausted::Fuel), 500_000), "{pattern} /{flags}");
+        }
+    }
+}

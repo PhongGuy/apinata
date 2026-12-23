@@ -132,6 +132,20 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         true
     }
 
+    // FUEL: charge a single-character scan that tried `tried` characters.
+    #[inline(always)]
+    fn charge_scan(&mut self, tried: usize, ip: IP) -> bool {
+        self.charge((tried as u64).saturating_mul(self.scan_weight(ip)))
+    }
+
+    #[inline(always)]
+    fn scan_weight(&self, ip: IP) -> u64 {
+        match self.re.insns.iat(ip + 1) {
+            &Insn::Bracket(idx) => bracket_fuel(&self.re.brackets[idx]),
+            _ => 1,
+        }
+    }
+
     #[inline(always)]
     fn push_backtrack(&mut self, bt: BacktrackInsn<Input>) {
         self.bts.push(bt)
@@ -232,26 +246,33 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         min: usize,
         max: usize,
         dir: Dir,
+        tried: &mut usize,
         matcher: Scm,
     ) -> Option<(Input::Position, Input::Position)> {
         debug_assert!(min <= max, "min should be <= max");
         // Drive the iteration min times.
         // That tells us the min position.
-        for _ in 0..min {
+        for i in 0..min {
             if !matcher.matches(input, dir, &mut pos) {
+                // FUEL: a scan that fails short of min did the work too.
+                *tried += i + 1;
                 return None;
             }
         }
+        *tried += min;
         let min_pos = pos;
 
         // Drive it up to the max.
-        for _ in 0..(max - min) {
+        let mut more = max - min;
+        for i in 0..(max - min) {
             let saved = pos;
             if !matcher.matches(input, dir, &mut pos) {
                 pos = saved;
+                more = i + 1;
                 break;
             }
         }
+        *tried += more;
         let max_pos = pos;
         Some((min_pos, max_pos))
     }
@@ -263,20 +284,25 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         mut pos: Input::Position,
         limit: usize,
         dir: Dir,
+        tried: &mut usize,
         matcher: Scm,
     ) -> Input::Position {
-        for _ in 0..limit {
+        let mut more = limit;
+        for i in 0..limit {
             let saved = pos;
             if !matcher.matches(input, dir, &mut pos) {
                 pos = saved;
+                more = i + 1;
                 break;
             }
         }
+        *tried += more;
         pos
     }
 
     // Helper function to extract the duplicated match blocks that handle different instruction types
     // with different matcher functions. This significantly reduces code duplication and compile times.
+    #[allow(clippy::too_many_arguments)]
     fn with_scm_loop_impl<Dir: Direction>(
         re: &CompiledRegex,
         input: &Input,
@@ -284,16 +310,17 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         min: usize,
         max: usize,
         dir: Dir,
+        tried: &mut usize,
         ip: IP,
     ) -> Option<(Input::Position, Input::Position)> {
         match re.insns.iat(ip + 1) {
             &Insn::Char(c) => {
                 let c = <<Input as InputIndexer>::Element as ElementType>::try_from(c)?;
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::Char { c })
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::Char { c })
             }
             &Insn::Bracket(idx) => {
                 let bc = &re.brackets[idx];
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::Bracket { bc })
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::Bracket { bc })
             }
             Insn::AsciiBracket(bitmap) => Self::run_scm_loop_impl(
                 input,
@@ -301,10 +328,11 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 min,
                 max,
                 dir,
+                tried,
                 scm::MatchByteSet { bytes: bitmap },
             ),
             Insn::MatchAny => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchAny::new())
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::MatchAny::new())
             }
             Insn::MatchAnyExceptLineTerminator => Self::run_scm_loop_impl(
                 input,
@@ -312,37 +340,56 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 min,
                 max,
                 dir,
+                tried,
                 scm::MatchAnyExceptLineTerminator::new(),
             ),
             Insn::CharSet(chars) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::CharSet { chars })
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::CharSet { chars })
             }
-            &Insn::ByteSet2(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteArraySet(bytes))
-            }
-            &Insn::ByteSet3(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteArraySet(bytes))
-            }
-            &Insn::ByteSet4(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteArraySet(bytes))
-            }
+            &Insn::ByteSet2(bytes) => Self::run_scm_loop_impl(
+                input,
+                pos,
+                min,
+                max,
+                dir,
+                tried,
+                scm::MatchByteArraySet(bytes),
+            ),
+            &Insn::ByteSet3(bytes) => Self::run_scm_loop_impl(
+                input,
+                pos,
+                min,
+                max,
+                dir,
+                tried,
+                scm::MatchByteArraySet(bytes),
+            ),
+            &Insn::ByteSet4(bytes) => Self::run_scm_loop_impl(
+                input,
+                pos,
+                min,
+                max,
+                dir,
+                tried,
+                scm::MatchByteArraySet(bytes),
+            ),
             Insn::ByteSeq1(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq2(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq3(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq4(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq5(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq6(bytes) => {
-                Self::run_scm_loop_impl(input, pos, min, max, dir, scm::MatchByteSeq(bytes))
+                Self::run_scm_loop_impl(input, pos, min, max, dir, tried, scm::MatchByteSeq(bytes))
             }
             _ => {
                 unreachable!("Missing SCM: {:?}", re.insns.iat(ip + 1));
@@ -357,57 +404,66 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         pos: Input::Position,
         limit: usize,
         dir: Dir,
+        tried: &mut usize,
         ip: IP,
     ) -> Option<Input::Position> {
         let result = match re.insns.iat(ip + 1) {
             &Insn::Char(c) => {
                 let c = <<Input as InputIndexer>::Element as ElementType>::try_from(c)?;
-                Self::compute_max_pos(input, pos, limit, dir, scm::Char { c })
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::Char { c })
             }
             &Insn::Bracket(idx) => {
                 let bc = &re.brackets[idx];
-                Self::compute_max_pos(input, pos, limit, dir, scm::Bracket { bc })
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::Bracket { bc })
             }
-            Insn::AsciiBracket(bitmap) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSet { bytes: bitmap })
+            Insn::AsciiBracket(bitmap) => Self::compute_max_pos(
+                input,
+                pos,
+                limit,
+                dir,
+                tried,
+                scm::MatchByteSet { bytes: bitmap },
+            ),
+            Insn::MatchAny => {
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchAny::new())
             }
-            Insn::MatchAny => Self::compute_max_pos(input, pos, limit, dir, scm::MatchAny::new()),
             Insn::MatchAnyExceptLineTerminator => Self::compute_max_pos(
                 input,
                 pos,
                 limit,
                 dir,
+                tried,
                 scm::MatchAnyExceptLineTerminator::new(),
             ),
             Insn::CharSet(chars) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::CharSet { chars })
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::CharSet { chars })
             }
             &Insn::ByteSet2(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteArraySet(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteArraySet(bytes))
             }
             &Insn::ByteSet3(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteArraySet(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteArraySet(bytes))
             }
             &Insn::ByteSet4(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteArraySet(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteArraySet(bytes))
             }
             Insn::ByteSeq1(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSeq(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq2(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSeq(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq3(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSeq(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq4(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSeq(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq5(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSeq(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteSeq(bytes))
             }
             Insn::ByteSeq6(bytes) => {
-                Self::compute_max_pos(input, pos, limit, dir, scm::MatchByteSeq(bytes))
+                Self::compute_max_pos(input, pos, limit, dir, tried, scm::MatchByteSeq(bytes))
             }
             _ => {
                 unreachable!("Missing SCM: {:?}", re.insns.iat(ip + 1));
@@ -432,24 +488,32 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         ip: IP,
         greedy: bool,
     ) -> Option<IP> {
-        // For non-greedy loops, we can avoid computing the maximum match eagerly.
-        // We'll only compute it when we need to set up backtracking.
-        let (min_pos, max_pos) = if greedy {
-            // For greedy loops, compute both min and max positions
-            Self::with_scm_loop_impl(self.re, input, *pos, min, max, dir, ip)?
-        } else {
-            // For non-greedy loops, initially only compute the minimum position
-            let (min_pos, _) = Self::with_scm_loop_impl(self.re, input, *pos, min, min, dir, ip)?;
-
-            // For non-greedy loops, we only compute the max position if we need to set up backtracking
-            let max_pos = if min < max {
-                // We need to compute the max for backtracking purposes
-                Self::with_scm_compute_max(self.re, input, min_pos, max - min, dir, ip)?
-            } else {
-                min_pos
-            };
-            (min_pos, max_pos)
-        };
+        // FUEL: never scan further than the fuel could pay for; one character past it makes
+        // the charge below fail, so a clamped scan is never read as an answer.
+        let room = usize::try_from(self.fuel / self.scan_weight(ip))
+            .unwrap_or(usize::MAX)
+            .saturating_add(1);
+        let (min, max) = (min.min(room), max.min(room));
+        let mut tried = 0;
+        // For non-greedy loops, only the minimum is matched first; the maximum is computed
+        // when backtracking is possible.
+        let first_max = if greedy { max } else { min };
+        let found =
+            Self::with_scm_loop_impl(self.re, input, *pos, min, first_max, dir, &mut tried, ip);
+        // FUEL: charged whether the scan succeeded or failed.
+        if !self.charge_scan(tried, ip) {
+            return None;
+        }
+        let (min_pos, mut max_pos) = found?;
+        if !greedy && min < max {
+            let mut tried = 0;
+            let reached =
+                Self::with_scm_compute_max(self.re, input, min_pos, max - min, dir, &mut tried, ip);
+            if !self.charge_scan(tried, ip) {
+                return None;
+            }
+            max_pos = reached?;
+        }
 
         debug_assert!(
             if Dir::FORWARD {
@@ -1025,6 +1089,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         {
                             ip = next_ip;
                             continue 'nextinsn;
+                        } else if self.exhausted {
+                            return None;
                         } else {
                             break 'backtrack;
                         }
