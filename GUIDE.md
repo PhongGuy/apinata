@@ -798,13 +798,21 @@ of one line per request.
 apinata run ./api --users 20 --duration 1m
 apinata run ./api --users 50 --duration 5m --ramp-up 10s --env staging --load-host api.example.com
 apinata run ./api --users 5 --iterations 100 --delay 250 --format json
+apinata run ./api --users 50 --duration 90s --profile spike --base-users 5 --spike-at 30s --spike-for 10s
 ```
 
 | Flag | Meaning |
 | --- | --- |
 | `--users <N>` | Run N virtual users at once, 1 to 256. |
 | `--duration <T>` | End the run after this long, ramp-up included: `30s`, `5m`, `1h` or bare seconds. |
-| `--ramp-up <T>` | Start the users evenly over this time instead of all at once. It must be shorter than `--duration`. |
+| `--ramp-up <T>` | Start the users evenly over this time instead of all at once. It must be shorter than `--duration`. Under `--profile peak` it is the rise to every user. |
+| `--profile <KIND>` | How the users rise and fall: `fixed`, `ramp-up`, `spike` or `peak`. |
+| `--base-users <N>` | The users a spike or peak holds outside its burst or peak, below `--users`. |
+| `--spike-at <T>` | When the spike's burst starts. |
+| `--spike-for <T>` | How long the spike's burst lasts. |
+| `--hold <T>` | How long the peak holds every user. |
+| `--ramp-down <T>` | How long the peak takes to fall back to the base. |
+| `--stages <T:N,...>` | Run these stages in order instead of a profile, such as `0s:5,30s:5,0s:50`. |
 | `--iterations <N>` | End the run after N passes over the requests in total, across all users, not N per user. |
 | `--delay <MS>` | Each user's think time: how long it waits after one request before it sends the next. |
 | `--load-host <HOST>` | Confirm one non-local host the run may reach. Repeat it for each host. |
@@ -814,10 +822,29 @@ apinata run ./api --users 5 --iterations 100 --delay 250 --format json
 | `--max-error-rate <PCT>` | Fail the run when more than PCT percent (0 to 100) of completed requests fail or error. |
 | `--min-rps <N>` | Fail the run when fewer than N requests per second complete, counted over the whole run including ramp-up. |
 
-A load test needs `--duration`, `--iterations` or both; with both, whichever is
-reached first ends it. `--duration`, `--ramp-up` and `--load-host` work only
-with `--users`. When the run ends, requests still in flight get 10 seconds to
+A load test needs `--duration`, `--iterations` or both, unless a spike, peak or
+`--stages` profile bounds it; with both, whichever is reached first ends it.
+`--duration`, `--ramp-up`, `--load-host` and the profile flags work only with
+`--users`. When the run ends, requests still in flight get 10 seconds to
 finish and then count as interrupted.
+
+A profile sets how many users are active over time. `fixed`, the default, starts
+every user at once, and `ramp-up` (or `--ramp-up` alone) starts them evenly over
+`--ramp-up`. `spike` holds a base load, jumps to every user at `--spike-at` for
+`--spike-for`, then drops back to the base; by default the burst starts a third of
+the way into `--duration` and lasts a sixth of it. `peak` rises from the base to
+every user over `--ramp-up`, holds for `--hold` and falls back over `--ramp-down`;
+by default the rise takes a quarter of `--duration`, the hold half of it, and the
+fall as long as the rise. The base load is `--base-users`, a tenth of `--users`
+(at least 1) by default, and must be below `--users`. A flag the chosen profile
+does not take is refused, as `--hold` is without `--profile peak`.
+
+`--stages` lists the steps yourself: each `T:N` moves to N users over T, and `0s`
+jumps at once, so `0s:5,30s:5,0s:50` holds 5 users for 30 seconds, then jumps to
+50. It takes 1 to 32 stages, and no stage may target more than `--users`. The
+stages run first and the last target holds until `--duration`; with no other
+bound, a spike, peak or stages run ends with its stages. A profile that lasts
+longer than `--duration` is refused before anything is sent.
 
 The five limit flags also work only with `--users`. The report lists each
 limit with its measured value and whether it was met, and a limit not met
@@ -875,7 +902,12 @@ their share, latency in milliseconds (p50, p95, p99 and max), a count per status
 code, each kind of error with how often it happened and the first request it
 hit, the same figures per request, any request file that failed to load, a
 `Limits:` block with each limit's verdict when limits are set, and why the run
-stopped. It is always redacted: secret values never appear in it, not
+stopped. Under a spike, peak or stages profile the header names the profile, and
+a `Per stage:` table gives each stage's time range, target users, requests sent,
+error rate and p95 latency, with a `tail` row for the time after the stages. The
+JSON also carries the `profile` with its kind and resolved stages, a `timeline`
+of equal buckets with the target and active users, counts and latency in each,
+and, under those profiles, `by_stage` with the table's rows. It is always redacted: secret values never appear in it, not
 even in an error message or a host name. The text report goes to stdout.
 `--format json` writes it as JSON instead, and `--reporter-json <PATH>` also
 writes the JSON to a file; with `--reporter-json -` the JSON goes to stdout and
@@ -3180,7 +3212,7 @@ Sending, examples and exports:
 - `grpc_methods`: list a gRPC request's services and methods with their kinds, and one method's example input (the request's own method by default), from its proto file or by reflection; the list is capped at 256 KiB, a proto file reaches no host, and reflection to a host other than a local or trusted one needs approval as for `send_request`.
 - `mcp_call`: call one saved call or one named tool of an HTTP MCP request, and return its result row with its tests and assertions and the tool's answer, cut at 32 KiB by default (1 MiB at most); arguments are at most 1 MiB, scripts run once approved, a stdio request is refused, and a host other than a local or trusted one needs approval as for `send_request`.
 - `run_folder`: run every request under a folder; `parallel` sends up to that many of each iteration at once, as `--parallel` does, and every send still needs a trusted host. `contract` checks each HTTP response against the collection's OpenAPI description, and a failed check fails its request; see [Contract checks](#contract-checks). gRPC requests are called with their saved messages; their call hooks, assertions and tests run as in `apinata run`, the hooks once approved like other scripts, and a request whose checks gave no verdict passes on status OK. Each result whose call started carries `grpc` with the method, status, status name, message, message counts and duration. MCP requests over HTTP run each saved call as its own result, in order on one session, with their scripts, assertions and tests; a call passes unless the tool reports an error, or by its checks when any gave a pass or a fail, and its result carries `mcp` with the call, title, tool, error flag and duration. They run only one at a time, so a run with `parallel` above 1 skips them, and an MCP request that runs a local command is skipped and never started. A skipped result carries `skipped_by` with what skipped it: `bail`, `script_stop`, `script` or `cancel`.
-- `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users N --duration T --format json`. A remote host is refused and no approval is filed, even for a trusted host.
+- `run_load`: a load test of local hosts only, 1 to 64 users for at most 300 seconds; it returns the same JSON report as `apinata run --users` with `--format json` and the same settings. A remote host is refused and no approval is filed, even for a trusted host.
 - `generate_code`: write a request as code, sending nothing.
 - `oauth2_token`: show, fetch, refresh or clear a request's or folder's OAuth 2.0 token, never returning the token.
 - `save_example`, `rename_example` and `delete_example`: keep the last response as a saved example, or rename or remove one.

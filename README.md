@@ -115,7 +115,9 @@ source under MIT or Apache-2.0.
 
 - **Load testing.** Run a collection with many virtual users from
   `apinata run --users`, the app's runner or the MCP server's `run_load` tool,
-  and read throughput, error rate and latency percentiles. On the command
+  and read throughput, error rate and latency percentiles. Shape the load as
+  a ramp, a spike, a peak or your own stages, and read a per-stage table of
+  each step's requests, errors and latency. On the command
   line, `--max-p95`, `--max-p99`, `--max-avg` and `--max-error-rate` set
   limits that fail the run when it goes over them, for CI.
 
