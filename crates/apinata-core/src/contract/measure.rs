@@ -208,6 +208,7 @@ fn validate_a_10_mb_body() {
     let unbounded = EvalBounds {
         visits: u64::MAX,
         depth: EvalBounds::DEFAULT.depth,
+        ..EvalBounds::DEFAULT
     };
     let start = Instant::now();
     let result = validate(
@@ -265,6 +266,7 @@ fn depth_cap_stack_probe() {
             let bounds = EvalBounds {
                 visits: u64::MAX,
                 depth,
+                ..EvalBounds::DEFAULT
             };
             validate(
                 &root,
@@ -289,6 +291,7 @@ fn comparison_heavy_shapes() {
     let unbounded = EvalBounds {
         visits: u64::MAX,
         depth: EvalBounds::DEFAULT.depth,
+        ..EvalBounds::DEFAULT
     };
     // Each shape runs unbounded, then under the default bounds.
     let run = |schema: Value, body: &Value| {

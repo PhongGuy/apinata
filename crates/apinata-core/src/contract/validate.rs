@@ -15,6 +15,15 @@ use std::collections::HashSet;
 pub(crate) struct EvalBounds {
     pub(crate) visits: u64,
     pub(crate) depth: usize,
+    /// The match work one `pattern` check may do, in weight x (subject bytes + 1).
+    #[allow(dead_code)] // first read in Task 7
+    pub(crate) pattern_work_each: u64,
+    /// The longest `pattern` text that is parsed at all.
+    #[cfg_attr(not(test), allow(dead_code))] // first read in Task 8
+    pub(crate) pattern_bytes_max: usize,
+    /// The deepest group nesting a `pattern` may have.
+    #[cfg_attr(not(test), allow(dead_code))] // first read in Task 8
+    pub(crate) pattern_depth_max: usize,
 }
 
 impl EvalBounds {
@@ -23,6 +32,9 @@ impl EvalBounds {
     pub(crate) const DEFAULT: EvalBounds = EvalBounds {
         visits: 3_000_000,
         depth: 256,
+        pattern_work_each: 27_000_000,
+        pattern_bytes_max: 8192,
+        pattern_depth_max: 64,
     };
 }
 
@@ -95,7 +107,7 @@ pub(crate) fn validate(
 /// Nodes JSON equality compares in about the time one visit takes, in release.
 const NODES_PER_VISIT: u64 = 64;
 
-const BUDGET: &str = "the body is too large to check in full";
+pub(super) const BUDGET: &str = "the body is too large to check in full";
 const DEEP: &str = "the body or schema nests too deeply to check";
 const CYCLE: &str = "the schema refers back to itself at the same place in the body";
 const UNSUPPORTED: &str = "a keyword this check does not support";
@@ -919,6 +931,7 @@ mod tests {
     const ROOMY: EvalBounds = EvalBounds {
         visits: 1_000_000,
         depth: 400,
+        ..EvalBounds::DEFAULT
     };
 
     /// Validate `body` against `components.schemas[name]` of a document holding `schemas`.
@@ -1339,6 +1352,7 @@ mod tests {
         let tight = EvalBounds {
             visits: 10,
             depth: 400,
+            ..EvalBounds::DEFAULT
         };
         let r = run_with(Version::V31, schemas.clone(), "S", strings, tight);
         assert_eq!(
@@ -1368,6 +1382,7 @@ mod tests {
         let shallow = EvalBounds {
             visits: 1_000_000,
             depth: 5,
+            ..EvalBounds::DEFAULT
         };
         let r = run_with(Version::V31, schemas, "Nest", body, shallow);
         assert_eq!(
@@ -1771,6 +1786,7 @@ mod tests {
         let tight = EvalBounds {
             visits: 50,
             depth: 400,
+            ..EvalBounds::DEFAULT
         };
         let r = run_with(
             Version::V31,
@@ -1837,6 +1853,7 @@ mod tests {
         let tight = EvalBounds {
             visits: 10,
             depth: 400,
+            ..EvalBounds::DEFAULT
         };
         let r = run_with(Version::V31, schemas, "S", Value::Object(extra), tight);
         assert!(r.failures.len() < 10, "{} failures", r.failures.len());
@@ -1925,6 +1942,7 @@ mod tests {
         let tight = EvalBounds {
             visits: 1000,
             depth: 400,
+            ..EvalBounds::DEFAULT
         };
         let r = run_with(
             Version::V31,
@@ -1946,6 +1964,7 @@ mod tests {
         let tight = EvalBounds {
             visits: 1000,
             depth: 400,
+            ..EvalBounds::DEFAULT
         };
         let r = run_with(
             Version::V31,
@@ -1967,6 +1986,7 @@ mod tests {
         let tight = EvalBounds {
             visits: 1000,
             depth: 400,
+            ..EvalBounds::DEFAULT
         };
         let schemas = json!({"S": {"items": {"enum": allowed}}});
         let r = run_with(Version::V31, schemas.clone(), "S", body, tight);
@@ -1975,6 +1995,7 @@ mod tests {
         let tighter = EvalBounds {
             visits: 100,
             depth: 400,
+            ..EvalBounds::DEFAULT
         };
         let r = run_with(Version::V31, schemas, "S", json!(["w"]), tighter);
         assert_eq!(

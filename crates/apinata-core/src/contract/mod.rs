@@ -9,6 +9,8 @@ mod index;
 mod matcher;
 #[cfg(test)]
 mod measure;
+#[cfg_attr(not(test), allow(dead_code))] // first called in Task 8
+mod pattern;
 mod report;
 mod setting;
 mod validate;
