@@ -6,6 +6,7 @@ use crate::load::testkit::{
     ROOT, load_in, names, oauth2_cc, ok_server, pac_path, plain, recorded, req, write_tree,
 };
 use crate::load::{LoadLimits, LoadMetric};
+use crate::load::{LoadProfile, LoadStage};
 use std::collections::BTreeSet;
 use wiremock::matchers::path;
 use wiremock::matchers::path_regex;
@@ -1194,4 +1195,155 @@ async fn a_ramp_with_an_iteration_bound_keeps_its_peak_and_stop() {
         report.elapsed
     );
     assert_eq!(report.exit_code(), 0);
+}
+
+fn shaped(users: usize, stages: &[(u64, usize)]) -> LoadOptions {
+    let stages = stages
+        .iter()
+        .map(|&(d, n)| LoadStage::new(ms(d), n))
+        .collect();
+    LoadOptions::new(users).profile(LoadProfile::stages(stages))
+}
+
+async fn run(
+    dir: &std::path::Path,
+    load: LoadOptions,
+    cancel: CancelHandle,
+) -> (LoadReport, Vec<LoadEvent>) {
+    let (report, events) = bounded(load_in(
+        dir,
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        cancel,
+    ))
+    .await;
+    (report.unwrap(), events)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn active_users_follow_a_one_four_one_profile() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let load = shaped(4, &[(0, 1), (300, 1), (0, 4), (400, 4), (0, 1)])
+        .duration(ms(1200))
+        .tick(ms(50));
+    let (report, events) = run(dir.path(), load, CancelHandle::new()).await;
+    let seen = ticks(&events);
+    let active = |from: u64, to: u64| -> Vec<usize> {
+        seen.iter()
+            .filter(|t| t.elapsed >= ms(from) && t.elapsed < ms(to))
+            .map(|t| t.active_users)
+            .collect()
+    };
+    assert!(
+        active(0, 250).iter().all(|&n| n <= 1),
+        "{:?}",
+        active(0, 250)
+    );
+    assert_eq!(seen.iter().map(|t| t.active_users).max(), Some(4));
+    let tail = active(900, 1200);
+    assert!(!tail.is_empty() && tail.iter().all(|&n| n <= 1), "{tail:?}");
+    assert_eq!(
+        (report.peak_users, report.stop.clone()),
+        (4, LoadStop::Completed)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ramp_down_lets_the_request_in_flight_finish() {
+    // The newest user retires at 100 ms in the middle of its first 400 ms request.
+    let s = delayed(ms(400)).await;
+    let dir = single(&s);
+    let load = shaped(2, &[(0, 2), (100, 2), (0, 1)]).duration(ms(1500));
+    let (report, _) = run(dir.path(), load, CancelHandle::new()).await;
+    let c = report.counts;
+    assert_eq!((c.interrupted, c.passed), (0, c.sent), "{c:?}");
+    assert!((4..=6).contains(&c.sent), "{c:?}");
+    assert_eq!(report.peak_users, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_mid_spike_ends_as_today() {
+    let s = delayed(Duration::from_secs(30)).await;
+    let dir = single(&s);
+    let cancel = CancelHandle::new();
+    let later = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(ms(600)).await;
+        later.cancel();
+    });
+    let load =
+        shaped(3, &[(0, 1), (200, 1), (0, 3), (5000, 3), (0, 1)]).duration(Duration::from_secs(10));
+    let (report, _) = run(dir.path(), load, cancel).await;
+    assert_eq!(report.stop, LoadStop::Cancelled);
+    assert_eq!(
+        (
+            report.counts.sent,
+            report.counts.interrupted,
+            report.peak_users
+        ),
+        (3, 3, 3)
+    );
+    assert!(
+        report.elapsed < Duration::from_secs(4),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!(report.exit_code(), 130);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_refusal_mid_ramp_drops_the_later_starts() {
+    let s = MockServer::start().await;
+    Mock::given(path("/away"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "http://remote.test/x"))
+        .mount(&s)
+        .await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{}/away", s.uri()), "")),
+    ]);
+    let load = LoadOptions::new(4)
+        .ramp_up(Duration::from_secs(2))
+        .iterations(1000);
+    let (report, _) = run(dir.path(), load, CancelHandle::new()).await;
+    assert_eq!(
+        report.stop,
+        LoadStop::HostRefused {
+            host: "remote.test".into()
+        }
+    );
+    assert_eq!(report.peak_users, 1);
+    assert!(
+        report.elapsed < Duration::from_secs(1),
+        "{:?}",
+        report.elapsed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_that_ends_at_zero_completes_early_and_stages_alone_bound_a_run() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let early = shaped(2, &[(0, 2), (300, 2), (0, 0)]).duration(Duration::from_secs(5));
+    let (report, _) = run(dir.path(), early, CancelHandle::new()).await;
+    assert!(report.elapsed < ms(2000), "{:?}", report.elapsed);
+    assert_eq!(
+        (
+            report.stop.clone(),
+            report.peak_users,
+            report.counts.interrupted
+        ),
+        (LoadStop::Completed, 2, 0)
+    );
+    let staged = shaped(2, &[(0, 2), (400, 2)]);
+    let (report, _) = run(dir.path(), staged, CancelHandle::new()).await;
+    assert!(
+        report.elapsed >= ms(400) && report.elapsed < ms(2000),
+        "{:?}",
+        report.elapsed
+    );
+    assert_eq!(report.stop, LoadStop::Completed);
 }

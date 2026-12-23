@@ -107,7 +107,6 @@ impl LoadOptions {
     }
 
     /// The duration, else the stage total when no iteration count ends the run either.
-    #[cfg_attr(not(test), allow(dead_code))] // first called in Task 6
     pub(crate) fn bound(&self, stages: &[LoadStage]) -> Option<Duration> {
         self.duration
             .or_else(|| self.iterations.is_none().then(|| stage_total(stages)))

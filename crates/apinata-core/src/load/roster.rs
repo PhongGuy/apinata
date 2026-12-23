@@ -1,5 +1,4 @@
 //! The live users of a staged load run, and the starts owed at the user cap.
-#![cfg_attr(not(test), allow(dead_code))] // first called in Task 6
 
 /// Live users in start order, whether each is retiring, and the starts owed at the cap.
 pub(crate) struct Roster<K> {

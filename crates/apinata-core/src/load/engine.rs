@@ -1,20 +1,23 @@
 //! The load engine: virtual users looping over a plan, folded into one report.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
+use tokio_util::sync::DropGuard;
 
 use super::aggregate::{Aggregator, Finish, LoadSnapshot, Sample};
 use super::checks::{precheck, resolved_checks};
 use super::gate::{GateRefusal, LoadGate, gate_refusal};
 use super::options::{LoadError, LoadOptions};
 use super::report::{LoadCounts, LoadReport, LoadStop};
-use super::schedule::{ChangeKind, LoadStage, schedule};
+use super::roster::Roster;
+use super::schedule::{ChangeKind, schedule};
 use crate::runner::{RunStop, Walk};
 use crate::{
     CancelHandle, Executor, ItemPath, IterationData, RequestResult, RunEvent, RunOptions, RunPlan,
@@ -89,6 +92,8 @@ pub async fn run_load(
 ) -> Result<LoadReport, LoadError> {
     let gate = LoadGate::new(&load.confirmed, exec.host_policy());
     precheck(&plan, &ctx, exec.network(), &run, &load, &gate)?;
+    let stages = load.resolved_stages()?;
+    let changes = schedule(&stages);
     // Dropping this future drops the guard, which cancels every user's sends.
     let (inner, _guard) = cancel.child_until_dropped();
     // Tokens are fetched once, through the gate, before any user starts; the fetcher then goes,
@@ -141,38 +146,58 @@ pub async fn run_load(
         inner: inner.clone(),
         halt: CancelHandle::new(),
     });
-    let (tx, mut rx) = mpsc::channel(SAMPLE_BUFFER);
+    let (tx, mut rx) = mpsc::channel::<Sample>(SAMPLE_BUFFER);
+    let mut tx = Some(tx);
     on_event(LoadEvent::Started { users: load.users });
     let start = shared.start;
     let mut users = JoinSet::new();
-    let starts = schedule(&[LoadStage::new(load.shape().ramp_up, load.users)])
-        .into_iter()
-        .filter(|change| change.kind == ChangeKind::Start);
-    for offset in starts.map(|change| change.at) {
+    let mut halts: HashMap<Id, CancelHandle> = HashMap::new();
+    let mut roster = Roster::new(load.users);
+    // Each user gets its own child of the run's halt, so a retire stops that user alone.
+    let spawn = |users: &mut JoinSet<()>,
+                 halts: &mut HashMap<Id, CancelHandle>,
+                 tx: &mpsc::Sender<Sample>| {
         let exec = Arc::new(exec.load_user(Arc::new(start_jar.detached()), gate.clone()));
-        users.spawn(user(
-            Arc::clone(&shared),
-            ctx.fork_variables(),
-            exec,
-            offset,
-            tx.clone(),
-        ));
-    }
-    // The channel closes once every user has dropped its sender, which ends the loop.
-    drop(tx);
+        let (halt, guard) = shared.halt.child_until_dropped();
+        let id = users
+            .spawn(user(
+                Arc::clone(&shared),
+                halt.clone(),
+                guard,
+                ctx.fork_variables(),
+                exec,
+                tx.clone(),
+            ))
+            .id();
+        halts.insert(id, halt);
+        id
+    };
     let mut aggregator = Aggregator::new(items);
-    // A duration past what the clock can schedule is as good as none, so it waits out FAR.
-    let deadline = load
-        .duration
+    // A bound past what the clock can schedule is as good as none, so it waits out FAR.
+    let bound = load.bound(&stages);
+    let deadline = bound
         .and_then(|d| start.checked_add(d))
         .unwrap_or(start + FAR);
+    let instant = |i: usize| {
+        changes.get(i).map_or(start + FAR, |c| {
+            start.checked_add(c.at).unwrap_or(start + FAR)
+        })
+    };
+    let mut next = 0;
+    let last_start = changes.iter().rposition(|c| c.kind == ChangeKind::Start);
     let mut ticks = tokio::time::interval_at(start + load.tick, load.tick);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let deadline_sleep = tokio::time::sleep_until(deadline);
     let grace_sleep = tokio::time::sleep_until(start + FAR);
-    tokio::pin!(deadline_sleep, grace_sleep);
+    let change_sleep = tokio::time::sleep_until(instant(next));
+    tokio::pin!(deadline_sleep, grace_sleep, change_sleep);
     let (mut cancelled, mut grace_armed) = (false, false);
     loop {
+        // Once no start can come or is owed, only the users hold the channel, and its close
+        // when the last one exits ends the loop.
+        if last_start.is_none_or(|i| next > i) && roster.owed() == 0 {
+            tx = None;
+        }
         tokio::select! {
             sample = rx.recv() => match sample {
                 Some(sample) => {
@@ -182,15 +207,49 @@ pub async fn run_load(
                 }
                 None => break,
             },
+            _ = &mut change_sleep, if next < changes.len() => {
+                let now = Instant::now();
+                while next < changes.len() && instant(next) <= now {
+                    match changes[next].kind {
+                        ChangeKind::Start => {
+                            if let Some(tx) = &tx {
+                                roster.start(|| spawn(&mut users, &mut halts, tx));
+                            }
+                        }
+                        ChangeKind::Retire => {
+                            if let Some(halt) = roster.retire().and_then(|id| halts.get(&id)) {
+                                halt.cancel();
+                            }
+                        }
+                    }
+                    next += 1;
+                }
+                change_sleep.as_mut().reset(instant(next));
+            }
+            Some(joined) = users.join_next_with_id() => {
+                let id = match joined {
+                    Ok((id, ())) => id,
+                    Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+                    Err(e) => e.id(),
+                };
+                halts.remove(&id);
+                roster.exited(id);
+                if let Some(tx) = &tx {
+                    roster.refill(|| spawn(&mut users, &mut halts, tx));
+                }
+            }
             _ = ticks.tick() => {
                 let active = shared.active.load(SeqCst);
                 on_event(LoadEvent::Tick(aggregator.snapshot(start.elapsed(), active)));
             }
-            _ = &mut deadline_sleep, if load.duration.is_some() && !shared.halt.is_cancelled() => shared.halt.cancel(),
-            // Whatever halted the run, requests in flight get the grace before they are cut.
+            _ = &mut deadline_sleep, if bound.is_some() && !shared.halt.is_cancelled() => shared.halt.cancel(),
+            // Whatever halted the run, requests in flight get the grace before they are cut,
+            // and no scheduled or owed start comes any more.
             _ = shared.halt.run(std::future::pending::<()>()), if !grace_armed => {
                 grace_armed = true;
                 grace_sleep.as_mut().reset(Instant::now() + load.grace);
+                next = changes.len();
+                roster.halt();
             }
             _ = &mut grace_sleep, if grace_armed && !inner.is_cancelled() => inner.cancel(),
             _ = cancel.run(std::future::pending::<()>()), if !cancelled => {
@@ -232,15 +291,18 @@ pub async fn run_load(
     Ok(report)
 }
 
-/// One virtual user: waits out its ramp offset, then draws iterations until the bound or a halt.
+/// One virtual user: draws iterations until the bound, a halt of the run or its own retire.
+/// `guard` keeps `halt`, the user's own child of the run's halt, alive as long as the user.
 async fn user(
     shared: Arc<Shared>,
+    halt: CancelHandle,
+    guard: DropGuard,
     ctx: VarContext,
     exec: Arc<Executor>,
-    offset: Duration,
     tx: mpsc::Sender<Sample>,
 ) {
-    if shared.halt.run(tokio::time::sleep(offset)).await.is_none() {
+    let _guard = guard;
+    if halt.is_cancelled() {
         return;
     }
     let now = shared.active.fetch_add(1, SeqCst) + 1;
@@ -274,11 +336,11 @@ async fn user(
             }
         }
     };
-    let mut walk = Walk::for_load(Box::new(sink), shared.halt.clone());
+    let mut walk = Walk::for_load(Box::new(sink), halt.clone());
     let total = shared
         .limit
         .map_or(0, |l| usize::try_from(l).unwrap_or(usize::MAX));
-    'iterations: while !shared.halt.is_cancelled() {
+    'iterations: while !halt.is_cancelled() {
         let i = shared.draws.fetch_add(1, SeqCst);
         if shared.limit.is_some_and(|limit| i >= limit) {
             break;
