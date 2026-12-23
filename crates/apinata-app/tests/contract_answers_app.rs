@@ -4,8 +4,9 @@
 use crate::contract_answers::{remove, rows};
 use crate::contract_cache::{GOOD, SPEC};
 use crate::contract_consent as consent;
+use crate::contract_remember::{kept_after_settling, reopen, save, save_other_change, type_link};
 use crate::contract_section::{
-    WHOLE, contract_editor, press_enter, press_fetch_again, status, typing_app,
+    WHOLE, asked_or_fetched, contract_editor, press_enter, press_fetch_again, status, typing_app,
 };
 use crate::support;
 
@@ -233,4 +234,38 @@ fn a_link_typed_in_this_session_is_fetched_unasked_after_its_answer_is_removed(
     assert_eq!(status(cx, &section).as_deref(), Some("Description loaded"));
     assert_eq!(consent::fetched(cx, &a).len(), 1);
     assert_eq!(consent::kept(&a), None, "the answer stays removed");
+}
+
+#[gpui_kit::test]
+fn a_removed_answer_for_a_typed_link_stays_removed_on_later_saves(cx: &mut TestAppContext) {
+    let (a, win, _section) = typing_app(cx);
+    type_link(cx, win, WHOLE);
+    save(cx, win);
+    wait_real(cx, |cx| rows(cx, win) == [ALLOWED]);
+    remove(cx, win, 0);
+    save_other_change(cx, &a);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
+    assert_eq!(rows(cx, win), Vec::<String>::new());
+    reopen(cx, &a);
+    consent::start_send(cx, &a);
+    asked_or_fetched(cx, &a);
+    assert!(consent::asked(cx, &a), "nothing was typed in this session");
+    assert!(consent::fetched(cx, &a).is_empty());
+    consent::answer(cx, &a, "contract-fetch-skip");
+    finished(cx, &a.model);
+}
+
+#[gpui_kit::test]
+fn typing_a_link_again_after_its_answer_is_removed_keeps_it_again(cx: &mut TestAppContext) {
+    let (a, win, _section) = typing_app(cx);
+    type_link(cx, win, WHOLE);
+    save(cx, win);
+    wait_real(cx, |cx| rows(cx, win) == [ALLOWED]);
+    remove(cx, win, 0);
+    type_link(cx, win, "http://other.example.invalid/openapi.json");
+    type_link(cx, win, WHOLE);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), None, "unsaved");
+    save(cx, win);
+    wait_real(cx, |cx| rows(cx, win) == [ALLOWED]);
+    assert_eq!(consent::kept(&a), Some(true));
 }

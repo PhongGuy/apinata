@@ -9,7 +9,7 @@ use crate::contract_section::{
 };
 use crate::support;
 
-use apinata_app::command::{Command, Target};
+use apinata_app::command::{Command, Edit, Target};
 use apinata_core::ScriptTrust;
 use apinata_core::contract::ContractSetting;
 use gpui_kit::test::TestWindowExt as _;
@@ -19,7 +19,7 @@ use support::*;
 use wiremock::ResponseTemplate;
 
 /// What the trust file keeps for `link`'s address once nothing more is under way.
-fn kept_after_settling(cx: &mut TestAppContext, a: &consent::App, link: &str) -> Option<bool> {
+pub fn kept_after_settling(cx: &mut TestAppContext, a: &consent::App, link: &str) -> Option<bool> {
     let until = Instant::now() + Duration::from_millis(200);
     while Instant::now() < until {
         cx.run_until_parked();
@@ -28,15 +28,37 @@ fn kept_after_settling(cx: &mut TestAppContext, a: &consent::App, link: &str) ->
     consent::kept_for(a, link)
 }
 
-fn type_link(cx: &mut TestAppContext, win: AnyWindowHandle, link: &str) {
+pub fn type_link(cx: &mut TestAppContext, win: AnyWindowHandle, link: &str) {
     replace_input(cx, win, Some("config-contract"), "contract-source", link);
     press_enter(cx, win);
 }
 
 /// The settings' Save, by its key.
-fn save(cx: &mut TestAppContext, win: AnyWindowHandle) {
+pub fn save(cx: &mut TestAppContext, win: AnyWindowHandle) {
     cx.update_window(win, |_, w, cx| w.press(&key("s"), cx))
         .unwrap();
+    cx.run_until_parked();
+}
+
+/// Changes the collection's docs, which has nothing to do with the link, and saves them.
+pub fn save_other_change(cx: &mut TestAppContext, a: &consent::App) {
+    let edit = Command::Edit {
+        target: Target::Collection,
+        edit: Edit::Docs("an unrelated change".into()),
+    };
+    for command in [edit, Command::Save(Target::Collection)] {
+        a.s.ws.update(cx, |w, cx| w.send(&a.s.root, command, cx));
+        cx.run_until_parked();
+    }
+    let text = std::fs::read_to_string(root_file(a)).unwrap();
+    assert!(text.contains("an unrelated change"), "{text}");
+}
+
+/// Closes the collection and opens it again: the new session knows nothing typed.
+pub fn reopen(cx: &mut TestAppContext, a: &consent::App) {
+    a.s.ws.update(cx, |w, cx| w.close(&a.s.root, cx));
+    cx.run_until_parked();
+    a.s.ws.update(cx, |w, cx| w.open(a.s.root.clone(), cx));
     cx.run_until_parked();
 }
 
@@ -99,10 +121,7 @@ fn a_saved_typed_link_is_remembered_and_not_asked_about_after_reopening(cx: &mut
     assert_eq!(on_disk(&a).source.as_deref(), Some(WHOLE));
     wait_real(cx, |_| consent::kept(&a) == Some(true));
     // A new session of the collection knows nothing typed, only what was kept.
-    a.s.ws.update(cx, |w, cx| w.close(&a.s.root, cx));
-    cx.run_until_parked();
-    a.s.ws.update(cx, |w, cx| w.open(a.s.root.clone(), cx));
-    cx.run_until_parked();
+    reopen(cx, &a);
     consent::start_send(cx, &a);
     assert!(finished(cx, &a.model).contract.is_some());
     assert!(!consent::asked(cx, &a), "a saved link is not asked about");
@@ -144,8 +163,8 @@ fn a_save_that_fails_remembers_nothing(cx: &mut TestAppContext) {
     let (a, win, _section) = typing_app(cx);
     type_link(cx, win, WHOLE);
     let before = std::fs::read_to_string(root_file(&a)).unwrap();
-    let _file = ModeGuard::set(root_file(&a), 0o444);
-    let _dir = ModeGuard::set(&a.s.root, 0o555);
+    let file = ModeGuard::set(root_file(&a), 0o444);
+    let dir = ModeGuard::set(&a.s.root, 0o555);
     if std::fs::write(a.s.root.join("probe"), "").is_ok() {
         // Permissions are not enforced for this user, so no write can be made to fail.
         return;
@@ -155,6 +174,11 @@ fn a_save_that_fails_remembers_nothing(cx: &mut TestAppContext) {
     let typed = ContractSetting::new(true, Some(WHOLE.into()));
     assert_eq!(held(cx, &a.s.ws, &a.s.root), (typed, true), "still unsaved");
     assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
+    // The failed write used nothing up: the next one that succeeds remembers the link.
+    drop((dir, file));
+    save(cx, win);
+    assert_eq!(on_disk(&a).source.as_deref(), Some(WHOLE));
+    wait_real(cx, |_| consent::kept(&a) == Some(true));
 }
 
 #[gpui_kit::test]
@@ -249,4 +273,19 @@ fn a_saved_typed_link_tells_the_views_once_it_is_kept(cx: &mut TestAppContext) {
     assert!(!seen.borrow().contains(&Some(true)), "unsaved");
     save(cx, win);
     wait_real(cx, |_| seen.borrow().contains(&Some(true)));
+}
+
+#[gpui_kit::test]
+fn a_later_save_leaves_a_never_chosen_after_the_typed_link_was_saved(cx: &mut TestAppContext) {
+    let (a, win, _section) = typing_app(cx);
+    type_link(cx, win, WHOLE);
+    save(cx, win);
+    wait_real(cx, |_| consent::kept(&a) == Some(true));
+    let refused = consent::origin(consent::LINK);
+    ScriptTrust::update(&a.trust, |t| {
+        t.set_contract_fetch_origin(&a.s.root, &refused, Some(false))
+    })
+    .unwrap();
+    save_other_change(cx, &a);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), Some(false));
 }
