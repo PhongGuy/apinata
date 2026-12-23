@@ -1,0 +1,15 @@
+[package]
+name = "apinata-jsheap"
+version = "0.1.0"
+description = "Apinata's capped heap for the JavaScript engine: refuses allocations past a byte cap and records it"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rquickjs.workspace = true
+
+[lints]
+workspace = true
