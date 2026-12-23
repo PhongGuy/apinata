@@ -2,6 +2,9 @@
 use std::time::Duration;
 
 use super::limits::{LoadLimits, LoadMetric};
+use super::profile::{LoadProfile, ProfileKind, stage_total};
+use super::report::setting_secs;
+use super::schedule::LoadStage;
 use crate::ItemPath;
 
 /// The most virtual users one load run may start.
@@ -12,18 +15,22 @@ pub(crate) const DEFAULT_GRACE: Duration = Duration::from_secs(10);
 /// How often a running load reports its figures so far.
 pub(crate) const DEFAULT_TICK: Duration = Duration::from_secs(1);
 
+/// The most points a run's timeline holds unless the options say otherwise.
+pub(crate) const DEFAULT_POINTS: usize = 3600;
+
 /// How many virtual users a load run starts, how they ramp up and when it ends.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LoadOptions {
     pub(crate) users: usize,
-    pub(crate) ramp_up: Duration,
+    pub(crate) profile: LoadProfile,
     pub(crate) duration: Option<Duration>,
     pub(crate) iterations: Option<u64>,
     pub(crate) confirmed: Vec<String>,
     pub(crate) grace: Duration,
     pub(crate) tick: Duration,
     pub(crate) limits: LoadLimits,
+    pub(crate) timeline_points: usize,
 }
 
 impl LoadOptions {
@@ -31,13 +38,14 @@ impl LoadOptions {
     pub fn new(users: usize) -> LoadOptions {
         LoadOptions {
             users,
-            ramp_up: Duration::ZERO,
+            profile: LoadProfile::fixed(),
             duration: None,
             iterations: None,
             confirmed: Vec::new(),
             grace: DEFAULT_GRACE,
             tick: DEFAULT_TICK,
             limits: LoadLimits::new(),
+            timeline_points: DEFAULT_POINTS,
         }
     }
 
@@ -53,15 +61,29 @@ impl LoadOptions {
         self
     }
 
-    /// Spreads the start of the users evenly over this long.
-    pub fn ramp_up(mut self, d: Duration) -> LoadOptions {
-        self.ramp_up = d;
+    /// Spreads the start of the users evenly over this long; zero keeps every user starting at once.
+    pub fn ramp_up(self, d: Duration) -> LoadOptions {
+        if d.is_zero() {
+            return self.profile(LoadProfile::fixed());
+        }
+        self.profile(LoadProfile::ramp_up(d))
+    }
+
+    /// Runs the users on this profile in place of the fixed one.
+    pub fn profile(mut self, p: LoadProfile) -> LoadOptions {
+        self.profile = p;
         self
     }
 
     /// Judges the run against these limits once it ends.
     pub fn limits(mut self, limits: LoadLimits) -> LoadOptions {
         self.limits = limits;
+        self
+    }
+
+    /// Keeps at most `n` timeline points, at least 1; the bucket widens to fit the bound.
+    pub fn timeline_points(mut self, n: usize) -> LoadOptions {
+        self.timeline_points = n.max(1);
         self
     }
 
@@ -89,26 +111,53 @@ impl LoadOptions {
     pub fn shape(&self) -> LoadShape {
         LoadShape {
             users: self.users,
-            ramp_up: self.ramp_up,
+            ramp_up: self.profile.ramp(),
             duration: self.duration,
             iterations: self.iterations,
         }
     }
 
-    /// Checks users first, then the bounds, then the ramp, then the limits.
+    /// The duration, else the stage total when no iteration count ends the run either.
+    pub(crate) fn bound(&self, stages: &[LoadStage]) -> Option<Duration> {
+        self.duration
+            .or_else(|| self.iterations.is_none().then(|| stage_total(stages)))
+    }
+
+    /// Checks users first, then the profile, the bounds and the ramp, then the limits.
     pub(crate) fn validate(&self) -> Result<(), LoadError> {
+        self.resolved_stages().map(drop)
+    }
+
+    /// The stages the run follows, after every check of the options.
+    pub fn resolved_stages(&self) -> Result<Vec<LoadStage>, LoadError> {
         if !(1..=MAX_USERS).contains(&self.users) {
             return Err(LoadError::Users { n: self.users });
         }
+        let stages = self.profile.resolve(self.users, self.duration)?;
+        let total = stage_total(&stages);
         // A bound that is given must be above zero, so a zero beside a real one is refused too.
         let zero_given = self.duration.is_some_and(|d| d.is_zero()) || self.iterations == Some(0);
-        if zero_given || (self.duration.is_none() && self.iterations.is_none()) {
+        let self_bounded = matches!(
+            self.profile.kind(),
+            ProfileKind::Spike | ProfileKind::Peak | ProfileKind::Stages
+        ) && !total.is_zero();
+        if zero_given || (self.duration.is_none() && self.iterations.is_none() && !self_bounded) {
             return Err(LoadError::NoBound);
         }
-        if self.duration.is_some_and(|d| self.ramp_up >= d) {
-            return Err(LoadError::RampNotShorter);
+        if let Some(duration) = self.duration {
+            if self.profile.kind() == ProfileKind::RampUp {
+                if self.profile.ramp() >= duration {
+                    return Err(LoadError::RampNotShorter);
+                }
+            } else if total > duration {
+                return Err(LoadError::ProfileTooLong {
+                    profile: total,
+                    duration,
+                });
+            }
         }
-        self.limits.check()
+        self.limits.check()?;
+        Ok(stages)
     }
 }
 
@@ -124,21 +173,6 @@ pub struct LoadShape {
     pub duration: Option<Duration>,
     /// The iteration limit across all users.
     pub iterations: Option<u64>,
-}
-
-/// When each of `users` users starts: user k at k * ramp_up / users.
-pub(crate) fn start_offsets(users: usize, ramp_up: Duration) -> Vec<Duration> {
-    // Work in u128 nanoseconds: a ramp given beside only an iteration count is unbounded, and
-    // each offset is at most the ramp itself, so its whole seconds always fit back into a u64.
-    const NANOS: u128 = 1_000_000_000;
-    let total = users as u128;
-    (0..total)
-        .map(|k| {
-            let nanos = ramp_up.as_nanos() * k / total;
-            let secs = u64::try_from(nanos / NANOS).unwrap_or(u64::MAX);
-            Duration::new(secs, (nanos % NANOS) as u32)
-        })
-        .collect()
 }
 
 /// Why a load run was refused before it sent anything.
@@ -191,12 +225,66 @@ pub enum LoadError {
         /// The metric the limit bounds.
         metric: LoadMetric,
     },
+    /// A profile has no stages, or more than the allowed number.
+    #[error("a load profile takes 1 to 32 stages, not {n}")]
+    Stages {
+        /// The stage count given.
+        n: usize,
+    },
+    /// A stage targets more users than the run has.
+    #[error("stage {stage} targets {n} users, more than the run's {users} users")]
+    StageUsers {
+        /// The offending stage, counted from 1.
+        stage: usize,
+        /// The users the stage targets.
+        n: usize,
+        /// The run's user count.
+        users: usize,
+    },
+    /// A profile never reaches a user.
+    #[error("a load profile must reach at least 1 user")]
+    ProfileIdle,
+    /// An explicit base load is not below the run's user count.
+    #[error("the base load must be below the peak of {users} users")]
+    BaseNotBelow {
+        /// The run's user count.
+        users: usize,
+    },
+    /// The profile's stages outlast the run's duration.
+    #[error("the profile lasts {}, longer than the duration {}", secs_text(.profile), secs_text(.duration))]
+    ProfileTooLong {
+        /// The sum of the stage durations.
+        profile: Duration,
+        /// The run's duration.
+        duration: Duration,
+    },
+    /// A profile option the chosen profile does not take.
+    #[error("{option} cannot be used with the {profile} profile")]
+    ProfileOption {
+        /// The refused option.
+        option: &'static str,
+        /// The profile that refuses it.
+        profile: &'static str,
+    },
+    /// A timing the profile needs, absent when the run has no duration to derive it from.
+    #[error("the {profile} profile needs {option} when the run has no duration")]
+    ProfileTiming {
+        /// The missing option.
+        option: &'static str,
+        /// The profile that needs it.
+        profile: &'static str,
+    },
     /// There is nothing to run.
     #[error("{message}")]
     Empty {
         /// What is missing.
         message: String,
     },
+}
+
+/// A duration as the report prints a setting.
+fn secs_text(d: &Duration) -> String {
+    setting_secs(*d)
 }
 
 #[cfg(test)]
@@ -206,6 +294,76 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn the_stage_count_message_names_the_profile_limit() {
+        let message = LoadError::Stages { n: 0 }.to_string();
+        assert!(
+            message.contains(&format!("1 to {}", crate::load::profile::MAX_STAGES)),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn the_bound_is_the_duration_else_the_stages_when_nothing_else_ends_the_run() {
+        let stages = [LoadStage::new(secs(3), 2), LoadStage::new(secs(4), 2)];
+        assert_eq!(
+            LoadOptions::new(2).duration(secs(10)).bound(&stages),
+            Some(secs(10))
+        );
+        assert_eq!(LoadOptions::new(2).iterations(5).bound(&stages), None);
+        assert_eq!(LoadOptions::new(2).bound(&stages), Some(secs(7)));
+    }
+
+    #[test]
+    fn profile_errors_name_what_was_refused() {
+        let cases = [
+            (
+                LoadError::ProfileTiming {
+                    option: "at",
+                    profile: "spike",
+                },
+                "the spike profile needs at when the run has no duration",
+            ),
+            (
+                LoadError::ProfileOption {
+                    option: "rise",
+                    profile: "spike",
+                },
+                "rise cannot be used with the spike profile",
+            ),
+            (
+                LoadError::Stages { n: 33 },
+                "a load profile takes 1 to 32 stages, not 33",
+            ),
+            (
+                LoadError::StageUsers {
+                    stage: 2,
+                    n: 11,
+                    users: 10,
+                },
+                "stage 2 targets 11 users, more than the run's 10 users",
+            ),
+            (
+                LoadError::ProfileIdle,
+                "a load profile must reach at least 1 user",
+            ),
+            (
+                LoadError::BaseNotBelow { users: 10 },
+                "the base load must be below the peak of 10 users",
+            ),
+            (
+                LoadError::ProfileTooLong {
+                    profile: secs(100),
+                    duration: Duration::from_millis(1500),
+                },
+                "the profile lasts 100s, longer than the duration 1.5s",
+            ),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
     }
 
     #[test]
@@ -268,25 +426,9 @@ mod tests {
     }
 
     #[test]
-    fn users_start_evenly_across_the_ramp() {
-        let ms = Duration::from_millis;
-        assert_eq!(
-            start_offsets(4, secs(2)),
-            [ms(0), ms(500), ms(1000), ms(1500)]
-        );
-        assert_eq!(start_offsets(3, Duration::ZERO), [Duration::ZERO; 3]);
-        assert_eq!(start_offsets(1, secs(5)), [Duration::ZERO]);
-        assert!(start_offsets(0, secs(5)).is_empty());
-    }
-
-    #[test]
     fn a_huge_ramp_with_only_iterations_spreads_starts_without_overflow() {
         let options = LoadOptions::new(4).iterations(5).ramp_up(Duration::MAX);
         assert_eq!(options.validate(), Ok(()));
-        let offsets = start_offsets(4, Duration::MAX);
-        assert_eq!(offsets[0], Duration::ZERO);
-        assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(offsets[2], Duration::MAX / 2);
     }
 
     #[test]
@@ -409,5 +551,112 @@ mod tests {
         for (error, text) in cases {
             assert_eq!(error.to_string(), text);
         }
+    }
+
+    #[test]
+    fn a_profile_is_checked_after_users_and_before_the_bounds() {
+        assert_eq!(
+            LoadOptions::new(0).profile(LoadProfile::spike()).validate(),
+            Err(LoadError::Users { n: 0 })
+        );
+        assert_eq!(
+            LoadOptions::new(10)
+                .profile(LoadProfile::spike())
+                .validate(),
+            Err(LoadError::ProfileTiming {
+                option: "at",
+                profile: "spike"
+            })
+        );
+        assert_eq!(
+            LoadOptions::new(10)
+                .profile(LoadProfile::stages(Vec::new()))
+                .duration(Duration::ZERO)
+                .validate(),
+            Err(LoadError::Stages { n: 0 })
+        );
+    }
+
+    #[test]
+    fn stages_bound_a_run_that_has_no_other_bound() {
+        let shaped = |p| LoadOptions::new(10).profile(p).validate();
+        assert_eq!(
+            shaped(LoadProfile::stages(vec![LoadStage::new(secs(5), 10)])),
+            Ok(())
+        );
+        assert_eq!(
+            shaped(LoadProfile::spike().at(secs(5)).hold(secs(1))),
+            Ok(())
+        );
+        assert_eq!(
+            shaped(LoadProfile::stages(vec![LoadStage::new(
+                Duration::ZERO,
+                10
+            )])),
+            Err(LoadError::NoBound)
+        );
+        assert_eq!(
+            shaped(LoadProfile::ramp_up(secs(5))),
+            Err(LoadError::NoBound)
+        );
+        assert_eq!(shaped(LoadProfile::fixed()), Err(LoadError::NoBound));
+    }
+
+    #[test]
+    fn a_profile_must_fit_the_duration_and_only_the_ramp_keeps_its_own_error() {
+        let within = |p, d| LoadOptions::new(10).profile(p).duration(d).validate();
+        let spike = LoadProfile::spike().at(secs(60)).hold(secs(40));
+        let too_long = LoadError::ProfileTooLong {
+            profile: secs(100),
+            duration: secs(90),
+        };
+        assert_eq!(within(spike.clone(), secs(90)), Err(too_long.clone()));
+        assert_eq!(within(spike.clone(), secs(100)), Ok(()));
+        let peak = LoadProfile::peak().rise(secs(10)).hold(secs(10));
+        assert_eq!(
+            within(peak, secs(29)),
+            Err(LoadError::ProfileTooLong {
+                profile: secs(30),
+                duration: secs(29)
+            })
+        );
+        assert_eq!(
+            within(LoadProfile::ramp_up(secs(10)), secs(10)),
+            Err(LoadError::RampNotShorter)
+        );
+        let bad_limit = LoadOptions::new(10)
+            .profile(spike)
+            .duration(secs(90))
+            .limits(LoadLimits::new().min_rps(-1.0));
+        assert_eq!(bad_limit.validate(), Err(too_long));
+    }
+
+    #[test]
+    fn the_shape_names_the_ramp_only_under_the_ramp_up_kind() {
+        assert_eq!(
+            LoadOptions::new(4).ramp_up(secs(3)).shape().ramp_up,
+            secs(3)
+        );
+        let peak = LoadProfile::peak().rise(secs(3)).hold(secs(1));
+        assert_eq!(
+            LoadOptions::new(4).profile(peak).shape().ramp_up,
+            Duration::ZERO
+        );
+        assert_eq!(
+            LoadOptions::new(4).ramp_up(Duration::ZERO).profile.kind(),
+            ProfileKind::Fixed
+        );
+        assert_eq!(
+            LoadOptions::new(40)
+                .duration(secs(60))
+                .profile(LoadProfile::peak())
+                .resolved_stages(),
+            Ok(vec![
+                LoadStage::new(Duration::ZERO, 4),
+                LoadStage::new(secs(15), 40),
+                LoadStage::new(secs(30), 40),
+                LoadStage::new(secs(15), 4),
+            ])
+        );
     }
 }
