@@ -16,7 +16,6 @@ pub(crate) struct EvalBounds {
     pub(crate) visits: u64,
     pub(crate) depth: usize,
     /// The match work one `pattern` check may do, in weight x (subject bytes + 1).
-    #[allow(dead_code)] // first read in Task 7
     pub(crate) pattern_work_each: u64,
     /// The longest `pattern` text that is parsed at all.
     #[cfg_attr(not(test), allow(dead_code))] // first read in Task 8

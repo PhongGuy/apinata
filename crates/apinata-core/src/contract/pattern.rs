@@ -21,6 +21,12 @@ const NFA_BYTES_MAX: usize = 2 << 20;
 /// The most distinct patterns one body compiles.
 const PATTERNS_MAX: usize = 16;
 const TOO_MANY: &str = "the body uses too many different patterns to check";
+/// Hashing the pattern text to find its entry costs about a visit per KiB.
+const LOOKUP_BYTES_PER_VISIT: u64 = 1024;
+/// A match's work in weight x (subject bytes + 1), and the visits each call costs on top.
+const UNITS_PER_VISIT: u64 = 58;
+const CALL_VISITS: u64 = 4;
+const WORK: &str = "`pattern` needs too much work to check against this string";
 
 /// What checking one string against one pattern found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,11 +38,7 @@ pub(super) enum PatternOutcome {
 
 /// A pattern's first-sight outcome, kept so it is never compiled again.
 enum Entry {
-    Built {
-        vm: PikeVM,
-        #[allow(dead_code)] // first read in Task 7
-        weight: u64,
-    },
+    Built { vm: PikeVM, weight: u64 },
     Refused(&'static str),
 }
 
@@ -61,6 +63,10 @@ impl Patterns {
         if pattern.len() > bounds.pattern_bytes_max {
             return PatternOutcome::Skipped(Refusal::TooLong.reason());
         }
+        *visits = visits.saturating_add(pattern.len() as u64 / LOOKUP_BYTES_PER_VISIT);
+        if *visits > bounds.visits {
+            return PatternOutcome::Skipped(BUDGET);
+        }
         let Patterns {
             table,
             nfa_bytes,
@@ -76,7 +82,16 @@ impl Patterns {
         };
         match entry {
             Entry::Refused(reason) => PatternOutcome::Skipped(reason),
-            Entry::Built { vm, .. } => {
+            Entry::Built { vm, weight } => {
+                // The work is known before the match, so a call too costly is refused unrun.
+                let work = weight.saturating_mul(subject.len() as u64 + 1);
+                if work > bounds.pattern_work_each {
+                    return PatternOutcome::Skipped(WORK);
+                }
+                *visits = visits.saturating_add(CALL_VISITS + work / UNITS_PER_VISIT);
+                if *visits > bounds.visits {
+                    return PatternOutcome::Skipped(BUDGET);
+                }
                 let cache = cache.get_or_insert_with(|| vm.create_cache());
                 vm.reset_cache(cache);
                 // A full leftmost search: earliest mode misjudges empty matches inside a code point.
@@ -184,7 +199,10 @@ mod tests {
         let (mut p, mut v) = (Patterns::default(), 0);
         assert_eq!(p.test("^ab", "abc", &BOUNDS, &mut v), Match);
         assert_eq!(p.nfa_bytes, nfa_of("^ab").memory_usage());
-        assert_eq!(v, compile_charge("^ab"), "Task 6 charges the compile only");
+        assert_eq!(
+            v,
+            compile_charge("^ab") + CALL_VISITS + weight(&nfa_of("^ab")) * 4 / UNITS_PER_VISIT
+        );
     }
 
     #[test]
@@ -314,5 +332,99 @@ mod tests {
         for (pattern, want) in cases {
             assert_eq!(weight(&nfa_of(pattern)), want, "{pattern}");
         }
+    }
+
+    #[test]
+    fn every_call_pays_its_lookup_by_pattern_length() {
+        let (mut p, mut v) = (Patterns::default(), 0);
+        let long = format!("(?={})", "a".repeat(7995));
+        let lookup = long.len() as u64 / LOOKUP_BYTES_PER_VISIT;
+        assert_eq!(lookup, 7);
+        assert_eq!(
+            p.test(&long, "a", &BOUNDS, &mut v),
+            Skipped(Refusal::Unsupported.reason())
+        );
+        assert_eq!(v, lookup + compile_charge(&long));
+        assert_eq!(
+            p.test(&long, "a", &BOUNDS, &mut v),
+            Skipped(Refusal::Unsupported.reason())
+        );
+        assert_eq!(
+            v,
+            2 * lookup + compile_charge(&long),
+            "a repeat pays the lookup only"
+        );
+    }
+
+    #[test]
+    fn a_first_call_pays_the_compile_and_every_call_its_work() {
+        let (mut p, mut v) = (Patterns::default(), 0);
+        let call = CALL_VISITS + weight(&nfa_of("^ab")) * 4 / UNITS_PER_VISIT;
+        assert_eq!(p.test("^ab", "abc", &BOUNDS, &mut v), Match);
+        assert_eq!(v, compile_charge("^ab") + call);
+        assert_eq!(
+            p.test("^ab", "xab", &BOUNDS, &mut v),
+            NoMatch,
+            "unanchored, but ^ holds"
+        );
+        assert_eq!(
+            v,
+            compile_charge("^ab") + 2 * call,
+            "a second call pays no compile"
+        );
+    }
+
+    #[test]
+    fn work_over_the_cap_is_refused_unrun_and_uncharged() {
+        let a64 = "a".repeat(65_536);
+        let ab64: String = (0..65_536)
+            .map(|i| if i % 3 == 0 { 'a' } else { 'b' })
+            .collect();
+        let reviewer = format!("(?:{}a)+!", r"\B".repeat(500));
+        for (pattern, subject) in [
+            (reviewer.as_str(), a64.as_str()),
+            (r"[ab]*a[ab]{8000}c", ab64.as_str()),
+        ] {
+            let (mut p, mut v) = (Patterns::default(), 0);
+            assert_eq!(
+                p.test(pattern, subject, &BOUNDS, &mut v),
+                Skipped(WORK),
+                "{pattern}"
+            );
+            assert_eq!(
+                v,
+                compile_charge(pattern) + pattern.len() as u64 / LOOKUP_BYTES_PER_VISIT,
+                "only the lookup and compile"
+            );
+        }
+    }
+
+    #[test]
+    fn the_four_slow_patterns_are_checked_on_1_kib() {
+        let s = format!("{}!", "a".repeat(1024));
+        let cases = [
+            ("(a+)+$", NoMatch),
+            ("(a|aa)+$", NoMatch),
+            ("(.*a){20}", Match),
+            (r"^(\w+\s?)*$", NoMatch),
+        ];
+        for (pattern, want) in cases {
+            let (mut p, mut v) = (Patterns::default(), 0);
+            assert_eq!(p.test(pattern, &s, &BOUNDS, &mut v), want, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_call_past_the_budget_is_charged_then_refused_unrun() {
+        let s = "a".repeat(1024);
+        let call = CALL_VISITS + weight(&nfa_of("^a+$")) * 1025 / UNITS_PER_VISIT;
+        let tight = EvalBounds {
+            visits: compile_charge("^a+$") + call,
+            ..EvalBounds::DEFAULT
+        };
+        let (mut p, mut v) = (Patterns::default(), 0);
+        assert_eq!(p.test("^a+$", &s, &tight, &mut v), Match);
+        assert_eq!(p.test("^a+$", &s, &tight, &mut v), Skipped(BUDGET));
+        assert_eq!(v, compile_charge("^a+$") + 2 * call);
     }
 }
