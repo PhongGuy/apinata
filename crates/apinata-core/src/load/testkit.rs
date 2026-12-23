@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tempfile::TempDir;
 use wiremock::matchers::any;
@@ -179,4 +180,14 @@ pub(crate) fn oauth2_cc(token_url: &str) -> String {
     format!(
         "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: \"{token_url}\"\n    credentials:\n      clientId: app\n      clientSecret: cs-77aa-SECRET\n      placement: body\n    tokenConfig:\n      id: main\n      placement:\n        header: Bearer\n"
     )
+}
+
+/// Arrival lag of each sample, collected only while a measurement holds `Some`.
+pub(crate) static SKEW: Mutex<Option<Vec<Duration>>> = Mutex::new(None);
+
+/// Notes how long after its completion a sample reached the aggregator.
+pub(crate) fn note_skew(at: Duration, arrived: Duration) {
+    if let Some(skew) = SKEW.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        skew.push(arrived.saturating_sub(at));
+    }
 }
