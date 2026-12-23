@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::script::{ENGINE_STACK_BUDGET, on_engine_stack};
+use crate::script::{capped_runtime, is_out_of_memory_text, on_engine_stack};
+use apinata_jsheap::HeapGuard;
 use rquickjs::context::EvalOptions;
-use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Function, Runtime, Value};
+use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Function, Value};
 
 /// How long each of the two steps (the top level, then the call) may run.
 pub(crate) const STEP_LIMIT: Duration = Duration::from_secs(1);
@@ -79,9 +80,7 @@ fn evaluate_here(
 ) -> Result<String, EvalError> {
     let no_host =
         |e: rquickjs::Error| EvalError::Script(format!("the PAC sandbox could not start: {e}"));
-    let rt = Runtime::new().map_err(no_host)?;
-    rt.set_memory_limit(MEMORY_LIMIT);
-    rt.set_max_stack_size(ENGINE_STACK_BUDGET);
+    let (rt, heap) = capped_runtime(MEMORY_LIMIT).map_err(no_host)?;
     // One deadline, moved forward before the call; `hit` tells a timeout from a throw.
     let deadline = Arc::new(Mutex::new(Instant::now() + step));
     let hit = Arc::new(AtomicBool::new(false));
@@ -98,10 +97,10 @@ fn evaluate_here(
         install(&ctx, resolve, in_flight, &deadline).map_err(no_host)?;
         ctx.eval_with_options::<(), _>(HELPERS, sloppy())
             .catch(&ctx)
-            .map_err(|e| failed(&hit, EvalError::Script, e))?;
+            .map_err(|e| failed(&hit, &heap, EvalError::Script, e))?;
         ctx.eval_with_options::<(), _>(script, sloppy())
             .catch(&ctx)
-            .map_err(|e| failed(&hit, EvalError::Compile, e))?;
+            .map_err(|e| failed(&hit, &heap, EvalError::Compile, e))?;
         let find: Value = ctx
             .globals()
             .get("FindProxyForURL")
@@ -115,7 +114,7 @@ fn evaluate_here(
         let answer: Value = find
             .call((url, host))
             .catch(&ctx)
-            .map_err(|e| failed(&hit, EvalError::Script, e))?;
+            .map_err(|e| failed(&hit, &heap, EvalError::Script, e))?;
         Ok(answer
             .into_string()
             .and_then(|s| s.to_string().ok())
@@ -130,13 +129,36 @@ fn sloppy() -> EvalOptions {
     options
 }
 
-/// A timeout when the interrupt fired, else `kind` with the thrown message.
-fn failed(hit: &AtomicBool, kind: fn(String) -> EvalError, error: CaughtError<'_>) -> EvalError {
+/// A timeout when the interrupt fired, the memory limit when the heap refused and the engine
+/// failed or threw its out-of-memory value, else `kind` with the thrown message.
+fn failed(
+    hit: &AtomicBool,
+    heap: &HeapGuard,
+    kind: fn(String) -> EvalError,
+    error: CaughtError<'_>,
+) -> EvalError {
     if hit.load(Relaxed) {
-        EvalError::Timeout
-    } else {
-        kind(describe(error))
+        return EvalError::Timeout;
     }
+    let out_of_memory = || match &error {
+        CaughtError::Error(_) => true,
+        CaughtError::Exception(e) => reads_as_out_of_memory(e.as_value()),
+        CaughtError::Value(value) => reads_as_out_of_memory(value),
+    };
+    if heap.refused() && out_of_memory() {
+        return kind(format!(
+            "the PAC script exceeded the {} MiB memory limit",
+            MEMORY_LIMIT >> 20
+        ));
+    }
+    kind(describe(error))
+}
+
+/// Whether `String(thrown)` is one of the engine's out-of-memory texts.
+fn reads_as_out_of_memory(thrown: &Value<'_>) -> bool {
+    thrown
+        .get::<Coerced<String>>()
+        .is_ok_and(|text| is_out_of_memory_text(&text.0))
 }
 
 /// The thrown message without a stack; an empty one becomes a generic phrase.
@@ -447,7 +469,20 @@ mod tests {
     fn memory_and_stack_exhaustion_are_script_failures() {
         assert_eq!(MEMORY_LIMIT, 16 << 20);
         let bomb = run("var a = []; while (true) a.push(new Array(1e5).fill(1));");
-        assert!(matches!(bomb, Err(EvalError::Script(_))), "{bomb:?}");
+        let message = "the PAC script exceeded the 16 MiB memory limit".to_owned();
+        assert_eq!(bomb, Err(EvalError::Script(message)));
+        for code in [
+            "'a'.repeat(4e6).replace(/^(?:a|b)*c/g, '')",
+            "new RegExp('a'.repeat(6e6))",
+            "/^(?:a|b)*c/.test('a'.repeat(4e6))",
+        ] {
+            let bomb = run(code);
+            let message = "the PAC script exceeded the 16 MiB memory limit".to_owned();
+            assert_eq!(bomb, Err(EvalError::Script(message)), "{code}");
+        }
+        let own = run("function fill() { var h = null; for (;;) h = { h: h }; }
+            try { fill(); } catch (e) {} throw new Error('out of memory');");
+        assert_eq!(own, Err(EvalError::Script("out of memory".to_owned())));
         let deep = run("function f() { return f() + 1; } return f();");
         assert!(matches!(deep, Err(EvalError::Script(_))), "{deep:?}");
     }

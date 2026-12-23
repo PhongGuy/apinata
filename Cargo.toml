@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/apinata-core", "crates/apinata-format", "crates/apinata-cli", "crates/apinata-app", "crates/apinata-mcp", "crates/xtask", "crates/apinata-rules"]
+members = ["crates/apinata-core", "crates/apinata-format", "crates/apinata-jsheap", "crates/apinata-cli", "crates/apinata-app", "crates/apinata-mcp", "crates/xtask", "crates/apinata-rules"]
 exclude = ["tools/apinata-pilot"]
 resolver = "3"
 
@@ -93,7 +93,7 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false }
 # A real Socket.IO server for tests only; never a normal dependency.
 socketioxide = { version = "=0.18.9", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-rquickjs = { version = "=0.14.0", default-features = false, features = ["std", "futures", "parallel"] }
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std", "futures", "parallel"] }
 wiremock = "0.6.5"
 flate2 = "1"
 tar = { version = "0.4.46", default-features = false }
