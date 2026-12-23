@@ -8,6 +8,15 @@ expression: scrubbed(json_of(&stdout))
   "ramp_up_ms": 0,
   "duration_ms": null,
   "iteration_limit": 4,
+  "profile": {
+    "kind": "fixed",
+    "stages": [
+      {
+        "duration_ms": 0,
+        "users": 2
+      }
+    ]
+  },
   "elapsed_ms": "[scrubbed]",
   "peak_users": "[scrubbed]",
   "iterations": 4,
@@ -45,6 +54,12 @@ expression: scrubbed(json_of(&stdout))
       "latency_ms": "[scrubbed]"
     }
   ],
+  "timeline": {
+    "bucket_ms": 1000,
+    "truncated": false,
+    "late": "[scrubbed]",
+    "points": "[scrubbed]"
+  },
   "statuses": {
     "200": 8
   },

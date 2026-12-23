@@ -190,6 +190,10 @@ impl LoadReport {
                 ));
             }
         }
+        if !self.by_stage.is_empty() {
+            lines.push("Per stage:".into());
+            lines.extend(stage_lines(&self.by_stage));
+        }
         if !self.limits.is_empty() {
             lines.push("Limits:".into());
             lines.extend(self.limits.iter().map(limit_line));
@@ -230,6 +234,13 @@ impl LoadReport {
             "ramp_up_ms": whole_ms(self.shape.ramp_up),
             "duration_ms": self.shape.duration.map(whole_ms),
             "iteration_limit": self.shape.iterations,
+            "profile": {
+                "kind": self.profile.as_str(),
+                "stages": self.stages.iter().map(|s| json!({
+                    "duration_ms": whole_ms(s.duration()),
+                    "users": s.users(),
+                })).collect::<Vec<_>>(),
+            },
             "elapsed_ms": ms(self.elapsed),
             "peak_users": self.peak_users,
             "iterations": self.iterations,
@@ -242,6 +253,7 @@ impl LoadReport {
                 "counts": counts_json(&s.counts),
                 "latency_ms": latency_json(&s.latency),
             })).collect::<Vec<_>>(),
+            "timeline": timeline_json(&self.timeline),
             "statuses": statuses,
             "errors": self.errors.iter().map(|t| json!({
                 "kind": kind_name(t),
@@ -255,6 +267,10 @@ impl LoadReport {
                 "message": e.message(),
             })).collect::<Vec<_>>(),
         });
+        // Stage rows exist only for spike, peak and stages runs; the rest print none.
+        if !self.by_stage.is_empty() {
+            value["by_stage"] = self.by_stage.iter().map(stage_json).collect();
+        }
         // Skipped files are a note, present only when there is one.
         if !self.skipped_files.is_empty() {
             value["skipped_files"] = self
@@ -312,6 +328,12 @@ impl LoadReport {
         };
         if !shape.ramp_up.is_zero() {
             let _ = write!(out, ", ramp-up {}", setting_secs(shape.ramp_up));
+        }
+        if matches!(
+            self.profile,
+            ProfileKind::Spike | ProfileKind::Peak | ProfileKind::Stages
+        ) {
+            let _ = write!(out, ", {} profile", self.profile.as_str());
         }
         match (shape.duration, shape.iterations) {
             (Some(d), Some(n)) => {
@@ -396,6 +418,72 @@ fn latency_json(p: &Percentiles) -> Value {
     })
 }
 
+/// The quantiles a timeline point carries: `latency_json` without min and mean.
+fn point_latency_json(p: &Percentiles) -> Value {
+    json!({"p50": ms(p.p50), "p95": ms(p.p95), "p99": ms(p.p99), "max": ms(p.max)})
+}
+
+fn timeline_json(t: &LoadTimeline) -> Value {
+    json!({
+        "bucket_ms": whole_ms(t.bucket),
+        "truncated": t.truncated,
+        "late": t.late,
+        "points": t.points.iter().map(|p| json!({
+            "start_ms": whole_ms(p.start),
+            "width_ms": whole_ms(p.width),
+            "target_users": p.target_users,
+            "active_users": p.active_users,
+            "counts": counts_json(&p.counts),
+            "latency_ms": p.latency.as_ref().map(point_latency_json),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// A stage row names its stage 1-based, or `"tail"` past the last stage.
+fn stage_json(row: &StageStats) -> Value {
+    json!({
+        "stage": row.stage.map_or_else(|| json!("tail"), |i| json!(i + 1)),
+        "start_ms": whole_ms(row.start),
+        "end_ms": whole_ms(row.end),
+        "target_users": row.target_users,
+        "counts": counts_json(&row.counts),
+        "error_rate": row.counts.error_rate(),
+        "p95_ms": ms(row.latency.p95),
+    })
+}
+
+/// The `Per stage:` rows, with the label, range and users columns padded to line up.
+fn stage_lines(rows: &[StageStats]) -> Vec<String> {
+    let cells: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|row| {
+            let label = row
+                .stage
+                .map_or_else(|| "tail".into(), |i| (i + 1).to_string());
+            let range = format!("{}-{}", setting_secs(row.start), setting_secs(row.end));
+            let users = match row.target_users {
+                1 => "1 user".to_string(),
+                n => format!("{n} users"),
+            };
+            (label, range, users)
+        })
+        .collect();
+    let width = |pick: fn(&(String, String, String)) -> &String| {
+        cells.iter().map(|c| pick(c).len()).max().unwrap_or(0)
+    };
+    let (lw, rw, uw) = (width(|c| &c.0), width(|c| &c.1), width(|c| &c.2));
+    (rows.iter().zip(&cells))
+        .map(|(row, (label, range, users))| {
+            format!(
+                "  {label:<lw$} {range:>rw$}  {users:<uw$}  sent {}  errors {:.1}%  p95 {:.1}",
+                row.counts.sent,
+                row.counts.error_rate() * 100.0,
+                ms(row.latency.p95)
+            )
+        })
+        .collect()
+}
+
 /// One indented verdict line: the figure, the limit, and met, failed by the overshoot, or no data.
 fn limit_line(v: &LimitVerdict) -> String {
     // Error rates are fractions shown as percentages; latency and rps print as they are.
@@ -440,6 +528,7 @@ fn iterations(n: u64) -> String {
 mod tests {
     use super::*;
     use crate::load::tally::LoadErrorKind;
+    use crate::load::{LoadPoint, LoadStage, LoadTimeline, ProfileKind, StageStats};
     use serde_json::{Value, json};
     use std::path::Path;
 
@@ -645,6 +734,7 @@ Per request:
             "ramp_up_ms": 2000,
             "duration_ms": 10000,
             "iteration_limit": null,
+            "profile": {"kind": "ramp-up", "stages": [{"duration_ms": 2000, "users": 4}]},
             "elapsed_ms": 10000.0,
             "peak_users": 4,
             "iterations": 30,
@@ -656,6 +746,7 @@ Per request:
                 {"item": "users/list.yml", "counts": counts(30, 0, 0, 1), "latency_ms": latency(10.0)},
                 {"item": "users/create.yml", "counts": counts(20, 6, 4, 0), "latency_ms": latency(20.0)},
             ],
+            "timeline": {"bucket_ms": 1000, "truncated": false, "late": 0, "points": []},
             "statuses": {"200": 50, "500": 6},
             "errors": [{"kind": "transport", "message": "connection refused", "count": 4, "first_item": "users/create.yml"}],
             "stop": {"reason": "completed"},
@@ -818,5 +909,141 @@ Stopped: cancelled
                 {"metric": "error_rate", "limit": 0.05, "actual": null, "passed": false},
             ])
         );
+    }
+
+    fn row(
+        stage: Option<usize>,
+        start: u64,
+        end: u64,
+        users: usize,
+        counts: LoadCounts,
+        p95_us: u64,
+    ) -> StageStats {
+        let latency = Percentiles {
+            p95: Duration::from_micros(p95_us),
+            ..Percentiles::default()
+        };
+        StageStats {
+            stage,
+            start: ms(start),
+            end: ms(end),
+            target_users: users,
+            counts,
+            latency,
+        }
+    }
+
+    fn point(
+        start: u64,
+        active: usize,
+        counts: LoadCounts,
+        latency: Option<Percentiles>,
+    ) -> LoadPoint {
+        LoadPoint {
+            start: ms(start),
+            width: ms(1000),
+            target_users: 5,
+            active_users: active,
+            counts,
+            latency,
+        }
+    }
+
+    /// The spec's first example: 5 users for 30 s, 50 for 10 s, then 5 for 50 s.
+    fn spike_report() -> LoadReport {
+        let mut r = fixture();
+        r.shape = LoadShape {
+            users: 50,
+            ramp_up: Duration::ZERO,
+            duration: Some(ms(90_000)),
+            iterations: None,
+        };
+        r.profile = ProfileKind::Spike;
+        let st = |d, n| LoadStage::new(ms(d), n);
+        r.stages = vec![st(0, 5), st(30_000, 5), st(0, 50), st(10_000, 50), st(0, 5)];
+        r.by_stage = vec![
+            row(Some(1), 0, 30_000, 5, counts(150, 0, 0, 0), 12_100),
+            row(Some(3), 30_000, 40_000, 50, counts(809, 0, 3, 0), 18_200),
+            row(None, 40_000, 90_000, 5, counts(251, 0, 0, 0), 11_800),
+        ];
+        let points = vec![
+            point(0, 5, counts(3, 0, 0, 0), Some(pct(10))),
+            point(1000, 4, counts(0, 0, 1, 0), None),
+        ];
+        r.timeline = LoadTimeline {
+            bucket: ms(1000),
+            truncated: false,
+            late: 2,
+            points,
+        };
+        r
+    }
+
+    #[test]
+    fn a_shaped_run_names_its_profile_and_prints_a_row_per_stage() {
+        let mut report = spike_report();
+        let text = report.to_text();
+        assert!(
+            text.starts_with("Load test: 50 users, spike profile, for 90s, closed model\n"),
+            "{text}"
+        );
+        let table = "\nPer stage:\n  2     0s-30s  5 users   sent 150  errors 0.0%  p95 12.1\n  4    30s-40s  50 users  sent 812  errors 0.4%  p95 18.2\n  tail 40s-90s  5 users   sent 251  errors 0.0%  p95 11.8\n";
+        assert!(text.contains(table), "{text}");
+        report.limits = vec![limit(LoadMetric::P95, 300.0, Some(18.2), true)];
+        let text = report.to_text();
+        let at = |s: &str| text.find(s).unwrap();
+        assert!(
+            at("Per request:") < at("Per stage:") && at("Per stage:") < at("Limits:"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn fixed_and_ramp_up_text_is_unchanged_and_names_no_profile() {
+        let mut fixed = fixture();
+        fixed.shape.ramp_up = Duration::ZERO;
+        fixed.profile = ProfileKind::Fixed;
+        fixed.stages = vec![LoadStage::new(Duration::ZERO, 4)];
+        assert!(
+            fixed
+                .to_text()
+                .starts_with("Load test: 4 users, for 10s, closed model\n")
+        );
+        for report in [fixed, fixture()] {
+            let text = report.to_text();
+            assert!(
+                !text.contains("profile") && !text.contains("Per stage:"),
+                "{text}"
+            );
+            let json: Value = serde_json::from_str(&report.to_json()).unwrap();
+            assert!(json.get("by_stage").is_none(), "{json}");
+        }
+    }
+
+    #[test]
+    fn the_json_report_carries_the_profile_timeline_and_stage_rows() {
+        let json: Value = serde_json::from_str(&spike_report().to_json()).unwrap();
+        let stage = |d: u64, n: u64| json!({"duration_ms": d, "users": n});
+        assert_eq!(
+            json["profile"],
+            json!({"kind": "spike", "stages": [stage(0, 5), stage(30000, 5), stage(0, 50), stage(10000, 50), stage(0, 5)]})
+        );
+        let c = |p: u64, e: u64| json!({"sent": p + e, "passed": p, "failed": 0, "errored": e, "interrupted": 0});
+        assert_eq!(
+            json["timeline"],
+            json!({"bucket_ms": 1000, "truncated": false, "late": 2, "points": [
+                {"start_ms": 0, "width_ms": 1000, "target_users": 5, "active_users": 5, "counts": c(3, 0),
+                 "latency_ms": {"p50": 20.0, "p95": 40.0, "p99": 50.0, "max": 60.0}},
+                {"start_ms": 1000, "width_ms": 1000, "target_users": 5, "active_users": 4, "counts": c(0, 1), "latency_ms": null},
+            ]})
+        );
+        assert_eq!(
+            json["by_stage"][0],
+            json!({"stage": 2, "start_ms": 0, "end_ms": 30000, "target_users": 5,
+            "counts": c(150, 0), "error_rate": 0.0, "p95_ms": 12.1})
+        );
+        assert_eq!(json["by_stage"][1]["error_rate"], json!(3.0 / 812.0));
+        assert_eq!(json["by_stage"][2]["stage"], json!("tail"));
+        assert_eq!(json["ramp_up_ms"], json!(0));
     }
 }

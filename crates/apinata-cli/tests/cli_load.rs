@@ -388,7 +388,12 @@ fn scrubbed(mut report: Value) -> Value {
                 for (key, value) in map.iter_mut() {
                     if matches!(
                         key.as_str(),
-                        "latency_ms" | "elapsed_ms" | "requests_per_second" | "peak_users"
+                        "latency_ms"
+                            | "elapsed_ms"
+                            | "requests_per_second"
+                            | "peak_users"
+                            | "points"
+                            | "late"
                     ) {
                         *value = Value::String("[scrubbed]".into());
                     } else {
