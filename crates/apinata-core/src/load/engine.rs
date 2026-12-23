@@ -67,6 +67,8 @@ struct Shared {
     peak: AtomicUsize,
     /// Why the first gate refusal stops the run, its host redacted.
     refused: OnceLock<LoadStop>,
+    /// When the run started; samples are stamped relative to it.
+    start: Instant,
     inner: CancelHandle,
     /// Stops every user before its next request, without cutting one in flight.
     halt: CancelHandle,
@@ -134,12 +136,13 @@ pub async fn run_load(
         active: AtomicUsize::new(0),
         peak: AtomicUsize::new(0),
         refused: OnceLock::new(),
+        start: Instant::now(),
         inner: inner.clone(),
         halt: CancelHandle::new(),
     });
     let (tx, mut rx) = mpsc::channel(SAMPLE_BUFFER);
     on_event(LoadEvent::Started { users: load.users });
-    let start = Instant::now();
+    let start = shared.start;
     let mut users = JoinSet::new();
     for offset in start_offsets(load.users, load.ramp_up) {
         let exec = Arc::new(exec.load_user(Arc::new(start_jar.detached()), gate.clone()));
@@ -168,7 +171,11 @@ pub async fn run_load(
     loop {
         tokio::select! {
             sample = rx.recv() => match sample {
-                Some(sample) => aggregator.record(sample),
+                Some(sample) => {
+                    #[cfg(test)]
+                    super::testkit::note_skew(sample.at, start.elapsed());
+                    aggregator.record(sample)
+                }
                 None => break,
             },
             _ = ticks.tick() => {
@@ -236,7 +243,7 @@ async fn user(
     shared.peak.fetch_max(now, SeqCst);
     let buffer: Arc<Mutex<Vec<Sample>>> = Arc::default();
     let sink = {
-        let (buffer, shared) = (Arc::clone(&buffer), Arc::clone(&shared));
+        let (buffer, shared, tx) = (Arc::clone(&buffer), Arc::clone(&shared), tx.clone());
         move |index: usize, result: &RequestResult| {
             // The first refusal names the stop; every user then stops starting requests.
             if let Some(refusal) = gate_refusal(result) {
@@ -249,11 +256,17 @@ async fn user(
                 let _ = shared.refused.set(stop);
                 shared.halt.cancel();
             }
-            if let Some(sample) = Sample::of(index, result) {
-                buffer
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(sample);
+            if let Some(mut sample) = Sample::of(index, result) {
+                sample.at = shared.start.elapsed();
+                // Send at once so the figures follow each request; a full channel parks the
+                // sample until the iteration ends, when the user waits for room.
+                match tx.try_send(sample) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+                    Err(mpsc::error::TrySendError::Full(sample)) => buffer
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(sample),
+                }
             }
         }
     };

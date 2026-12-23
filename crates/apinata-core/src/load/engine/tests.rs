@@ -1099,3 +1099,71 @@ async fn a_bad_limit_refuses_the_run_before_anything_is_sent() {
     assert!(events.is_empty(), "{events:?}");
     assert!(s.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_request_reaches_the_figures_before_its_iteration_ends() {
+    let fast = ok_server().await;
+    let slow = delayed(ms(800)).await;
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &req("a", 1, &format!("{}/a", fast.uri()), "")),
+        ("b.yml", &req("b", 2, &format!("{}/b", slow.uri()), "")),
+    ]);
+    let load = LoadOptions::new(1).iterations(1).tick(ms(50));
+    let (report, events) = bounded(load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        load,
+        plain(),
+        CancelHandle::new(),
+    ))
+    .await;
+    assert_eq!(report.unwrap().counts.sent, 2);
+    let sent: Vec<u64> = ticks(&events).iter().map(|t| t.counts.sent).collect();
+    assert!(sent.contains(&1), "{sent:?}");
+}
+
+/// How late samples reach the aggregator under backpressure: arrival minus completion time.
+/// A measurement, run by hand; its result sets the settle buckets of the timeline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, run by hand with --ignored --nocapture"]
+async fn sample_skew_under_backpressure() {
+    let s = ok_server().await;
+    let u = s.uri();
+    let files: Vec<(String, String)> = (1..=5u32)
+        .map(|i| {
+            (
+                format!("r{i}.yml"),
+                req(&format!("r{i}"), i, &format!("{u}/r{i}"), ""),
+            )
+        })
+        .collect();
+    let mut tree: Vec<(&str, &str)> = vec![("opencollection.yml", ROOT)];
+    tree.extend(files.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let dir = write_tree(&tree);
+    *crate::load::testkit::SKEW.lock().unwrap() = Some(Vec::new());
+    let run = load_in(
+        dir.path(),
+        ContextOptions::new(),
+        RunOptions::new(),
+        LoadOptions::new(256).duration(Duration::from_secs(20)),
+        plain(),
+        CancelHandle::new(),
+    );
+    let (report, _) = tokio::time::timeout(Duration::from_secs(90), run)
+        .await
+        .expect("the measurement hung");
+    let mut skew = crate::load::testkit::SKEW.lock().unwrap().take().unwrap();
+    assert!(!skew.is_empty());
+    skew.sort();
+    let at = |q: f64| skew[((skew.len() - 1) as f64 * q) as usize];
+    eprintln!(
+        "samples {} sent {} p50 {:?} p99 {:?} max {:?}",
+        skew.len(),
+        report.unwrap().counts.sent,
+        at(0.50),
+        at(0.99),
+        at(1.0)
+    );
+}

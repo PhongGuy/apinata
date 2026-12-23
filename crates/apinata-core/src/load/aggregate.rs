@@ -28,6 +28,8 @@ pub(crate) struct Sample {
     pub(crate) class: SampleClass,
     pub(crate) latency: Option<Duration>,
     pub(crate) status: Option<u16>,
+    /// When the request completed, since the run started; the sink sets it.
+    pub(crate) at: Duration,
 }
 
 impl Sample {
@@ -57,6 +59,7 @@ impl Sample {
             class,
             latency: response.map(|r| r.response_time()),
             status: response.map(|r| r.status()),
+            at: Duration::ZERO,
         })
     }
 }
@@ -249,7 +252,8 @@ mod tests {
                 item: 0,
                 class: SampleClass::Passed,
                 latency: Some(ms(12)),
-                status: Some(200)
+                status: Some(200),
+                at: Duration::ZERO,
             }
         );
         let failed = Sample::of(1, &reply("b.yml", Outcome::Failed, 500, 7)).unwrap();
@@ -269,6 +273,7 @@ mod tests {
                 },
                 latency: None,
                 status: None,
+                at: Duration::ZERO,
             }
         );
         let unknown = Sample::of(0, &failure("a.yml", Outcome::Errored, None)).unwrap();
