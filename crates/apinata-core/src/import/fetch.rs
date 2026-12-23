@@ -12,8 +12,9 @@ use reqwest::header::{ACCEPT, LOCATION};
 use reqwest::redirect::Policy;
 use url::Url;
 
+use crate::DescriptionOrigin;
 use crate::execute::{ConnectCause, chain, connect_cause};
-use crate::host_guard::{Guard, HostPolicy, Refusal, SystemLookup, judge, refusal_in};
+use crate::host_guard::{Guard, HostPolicy, Refusal, SystemLookup, is_local, judge, refusal_in};
 use crate::network::{
     FetchOptions, GlobalProxy, NetworkSettings, PAC_CACHE, PacSend, ProxyRule, RequestProxy,
     SystemProxy, apply_rule, read_ca, resolve_hop, route, rule_for,
@@ -41,6 +42,7 @@ pub struct SourceFetch {
     proxy: GlobalProxy,
     force_no_proxy: bool,
     admit_proxy: bool,
+    same_origin: bool,
 }
 
 impl Default for SourceFetch {
@@ -56,6 +58,7 @@ impl Default for SourceFetch {
             proxy: GlobalProxy::Off,
             force_no_proxy: false,
             admit_proxy: false,
+            same_origin: false,
         }
     }
 }
@@ -73,6 +76,7 @@ impl std::fmt::Debug for SourceFetch {
             .field("proxy", &self.proxy)
             .field("force_no_proxy", &self.force_no_proxy)
             .field("admit_proxy", &self.admit_proxy)
+            .field("same_origin", &self.same_origin)
             .finish()
     }
 }
@@ -115,6 +119,27 @@ impl SourceFetch {
         self.admit_proxy = true;
         self
     }
+
+    /// When the first URL is not local, every redirect hop must keep its origin (one move from
+    /// http to https on default ports, same host, is allowed and then pinned); a local first
+    /// URL may move among local addresses. Checked before any request for the hop.
+    #[must_use]
+    pub fn same_origin(mut self) -> Self {
+        self.same_origin = true;
+        self
+    }
+}
+
+/// The origin a redirect to `hop` pins next: the same one, or https when `pinned` is http on
+/// the default port and the hop is https on the default port of the same host. `None` refuses.
+fn next_pin(pinned: &DescriptionOrigin, hop: &Url) -> Option<DescriptionOrigin> {
+    let next = DescriptionOrigin::of(hop.as_str())?;
+    let upgrade = pinned.scheme() == "http"
+        && pinned.port().is_none()
+        && next.scheme() == "https"
+        && next.port().is_none()
+        && next.host() == pinned.host();
+    (next == *pinned || upgrade).then_some(next)
 }
 
 /// The policy for reaching `address`, a hop's proxy or the PAC file: `base`, plus that one
@@ -183,6 +208,12 @@ pub enum FetchError {
         /// The listener's port.
         port: u16,
     },
+    /// A redirect left the first link's address under `same_origin`.
+    #[error("a redirect left the description's address (request {hop} of the redirect chain)")]
+    OriginChanged {
+        /// The number of redirects followed, counting this one.
+        hop: usize,
+    },
 }
 
 /// Fetches `url` with GET and returns the body. Only http and https URLs without a user name
@@ -232,6 +263,10 @@ async fn follow(
     system: Arc<SystemProxy>,
 ) -> Result<Vec<u8>, FetchError> {
     let mut hop = 0;
+    // A first URL without an origin would carry credentials, which `checked` already refused;
+    // should one slip through, `held` still refuses its every redirect.
+    let held = opts.same_origin && !is_local(&url);
+    let mut pinned = DescriptionOrigin::of(url.as_str()).filter(|_| held);
     loop {
         let refused =
             |r: Refusal| listener_or(hop, r, |r| FetchError::HostNotAllowed { host: r.host, hop });
@@ -312,6 +347,11 @@ async fn follow(
                 .map_err(|_| FetchError::Scheme("a redirect target is not a valid URL".into()))?;
             url = checked(next)?;
             hop += 1;
+            // The address is held before the policy or any request sees the hop.
+            if held {
+                let next = pinned.as_ref().and_then(|origin| next_pin(origin, &url));
+                pinned = Some(next.ok_or(FetchError::OriginChanged { hop })?);
+            }
             continue;
         }
         if !status.is_success() {
@@ -464,5 +504,61 @@ mod tests {
         assert!(judge(&url("http://api.test/"), &admitting).is_ok());
         let refused = judge(&url("http://other.test/"), &admitting).expect_err("only the proxy");
         assert_eq!(refused.host, "other.test");
+    }
+
+    fn origin(text: &str) -> DescriptionOrigin {
+        DescriptionOrigin::of(text).expect("an origin")
+    }
+
+    #[test]
+    fn a_hop_keeps_the_origin_or_moves_once_from_http_to_https() {
+        let http = origin("http://h.test/a");
+        assert_eq!(
+            next_pin(&http, &url("http://h.test/b?x=1")),
+            Some(http.clone())
+        );
+        assert_eq!(
+            next_pin(&http, &url("http://H.test./b")),
+            Some(http.clone())
+        );
+        let upgraded = next_pin(&http, &url("https://h.test/a")).expect("the upgrade passes");
+        assert_eq!(upgraded.to_string(), "https://h.test");
+        assert_eq!(
+            next_pin(&http, &url("https://h.test:443/a")),
+            Some(upgraded.clone())
+        );
+        assert_eq!(
+            next_pin(&origin("http://h.test:80/a"), &url("https://h.test/a")),
+            Some(upgraded.clone())
+        );
+        // From then on the https origin is the one every hop must keep.
+        assert_eq!(
+            next_pin(&upgraded, &url("https://h.test/c")),
+            Some(upgraded.clone())
+        );
+        assert_eq!(next_pin(&upgraded, &url("http://h.test/a")), None);
+    }
+
+    #[test]
+    fn a_hop_to_another_scheme_port_or_host_is_refused() {
+        assert_eq!(
+            next_pin(&origin("https://h.test/a"), &url("http://h.test/a")),
+            None
+        );
+        let http = origin("http://h.test/a");
+        for hop in [
+            "https://h.test:8443/a",
+            "http://h.test:8080/a",
+            "https://other.test/a",
+            "http://other.test/a",
+            "http://127.0.0.1/a",
+            "http://localhost/a",
+        ] {
+            assert_eq!(next_pin(&http, &url(hop)), None, "{hop}");
+        }
+        // The upgrade is only between the two default ports.
+        let odd = origin("http://h.test:8080/a");
+        assert_eq!(next_pin(&odd, &url("https://h.test:8080/a")), None);
+        assert_eq!(next_pin(&odd, &url("https://h.test/a")), None);
     }
 }

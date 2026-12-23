@@ -774,3 +774,96 @@ async fn a_pac_server_on_a_reused_port_is_fetched_at_its_fresh_path() {
     assert_eq!(got, Ok(b"new".to_vec()));
     assert_eq!(new.received_requests().await.expect("recording").len(), 1);
 }
+
+// Under `same_origin`: a remote link keeps its address on every hop; a local one stays local.
+
+/// A remote link fetched through the loopback stand-in `proxy`; a hop to 127.0.0.1 bypasses
+/// it. Only `api.test` passes the policy.
+fn remote_via(proxy: &MockServer) -> SourceFetch {
+    through(manual(proxy.address().port(), "127.0.0.1"))
+        .host_policy(|host| host == "api.test")
+        .admit_configured_proxy()
+}
+
+#[tokio::test]
+async fn under_same_origin_a_redirect_along_the_path_is_followed() {
+    let proxy = forward_proxy(found("/v2/openapi.json")).await;
+    Mock::given(path("/v2/openapi.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("spec"))
+        .mount(&proxy)
+        .await;
+    let got = fetch_source(LINK, &remote_via(&proxy).same_origin()).await;
+    assert_eq!(got, Ok(b"spec".to_vec()));
+    assert_eq!(
+        carried(&proxy).await,
+        ["api.test /openapi.json", "api.test /v2/openapi.json"]
+    );
+}
+
+#[tokio::test]
+async fn under_same_origin_a_remote_link_may_not_leave_its_address() {
+    let local = serving(
+        "/openapi.json",
+        ResponseTemplate::new(200).set_body_string("local"),
+    )
+    .await;
+    for to in [
+        format!("{}/openapi.json", local.uri()),
+        "http://localhost:9/openapi.json".to_owned(),
+        "http://api.test:8080/openapi.json".to_owned(),
+        "https://api.test:8443/openapi.json".to_owned(),
+        "http://other.test/openapi.json".to_owned(),
+    ] {
+        let proxy = forward_proxy(found(&to)).await;
+        let got = fetch_source(LINK, &remote_via(&proxy).same_origin()).await;
+        assert_eq!(got, Err(FetchError::OriginChanged { hop: 1 }), "{to}");
+        assert_eq!(carried(&proxy).await, ["api.test /openapi.json"], "{to}");
+    }
+    assert!(
+        local
+            .received_requests()
+            .await
+            .expect("recording")
+            .is_empty()
+    );
+    assert_eq!(
+        FetchError::OriginChanged { hop: 1 }.to_string(),
+        "a redirect left the description's address (request 1 of the redirect chain)"
+    );
+}
+
+#[tokio::test]
+async fn without_same_origin_a_remote_link_may_still_redirect_to_loopback() {
+    let local = serving(
+        "/openapi.json",
+        ResponseTemplate::new(200).set_body_string("local"),
+    )
+    .await;
+    let proxy = forward_proxy(found(&format!("{}/openapi.json", local.uri()))).await;
+    let got = fetch_source(LINK, &remote_via(&proxy)).await;
+    assert_eq!(got, Ok(b"local".to_vec()));
+    assert_eq!(carried(&proxy).await, ["api.test /openapi.json"]);
+}
+
+#[tokio::test]
+async fn under_same_origin_a_local_link_may_move_among_local_addresses() {
+    let second = serving("/spec", ResponseTemplate::new(200).set_body_string("ok")).await;
+    let first = MockServer::start().await;
+    redirect(&first, "/a", &format!("{}/spec", second.uri())).await;
+    let o = opts().host_policy(|_| false).same_origin();
+    let got = fetch_source(&format!("{}/a", first.uri()), &o).await;
+    assert_eq!(got, Ok(b"ok".to_vec()));
+}
+
+#[tokio::test]
+async fn under_same_origin_a_local_link_sent_to_a_remote_host_is_refused_by_the_policy() {
+    let server = MockServer::start().await;
+    redirect(&server, "/a", "http://elsewhere.test/spec").await;
+    let o = opts().host_policy(|_| false).same_origin();
+    let got = fetch_source(&format!("{}/a", server.uri()), &o).await;
+    let refused = FetchError::HostNotAllowed {
+        host: "elsewhere.test".into(),
+        hop: 1,
+    };
+    assert_eq!(got, Err(refused));
+}
