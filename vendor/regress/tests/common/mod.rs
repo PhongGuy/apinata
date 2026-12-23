@@ -1,3 +1,4 @@
+// Modified by the Apinata project; UPSTREAM.toml lists the changed files.
 #![allow(clippy::uninlined_format_args)]
 
 /// Test that \p pattern fails to parse with default flags.

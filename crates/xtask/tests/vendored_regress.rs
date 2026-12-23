@@ -76,6 +76,20 @@ fn the_copy_differs_from_the_release_only_where_the_record_says() {
 }
 
 #[test]
+fn every_changed_file_says_at_its_top_that_we_changed_it() {
+    // Apache-2.0 section 4(b) asks for a prominent notice in each modified file.
+    let record = parse("vendor/regress/UPSTREAM.toml");
+    for name in record["changed"].as_table().unwrap().keys() {
+        let text = String::from_utf8(read(&format!("{DIR}/{name}"))).unwrap();
+        let first = text.lines().next().unwrap_or_default();
+        assert!(
+            first.contains("Modified by the Apinata project"),
+            "{name} does not say we modified it: {first}"
+        );
+    }
+}
+
+#[test]
 fn both_workspaces_build_the_vendored_copy() {
     let vendored = parse("vendor/regress/Cargo.toml");
     assert!(

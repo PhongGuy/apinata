@@ -9,9 +9,9 @@
 #    (git log -1 --format=%h -G '^version = ' -- vendor/regress/UPSTREAM.toml), and B, the last
 #    commit before you start.
 # 2. Download the new .crate and check it against the sha256 crates.io lists. Replace the files
-#    here with it, minus `left_out`; append the [workspace] table to its Cargo.toml again. Record
-#    it: the new version and hashes, only Cargo.toml under [changed], nothing under [added].
-#    Commit that alone; it is A for the next bump.
+#    here with it, minus `left_out`; put our first line and the [workspace] table back in its
+#    Cargo.toml. Record it: the new version and hashes, only Cargo.toml under [changed], nothing
+#    under [added]. Commit that alone; it is A for the next bump.
 # 3. Apply the saved diff, by hand where it no longer fits, and record those files again.
 # 4. Read what the release changed in the matcher: a new instruction or scan needs a charge, a
 #    new push or buffer needs the stack limit.
@@ -26,10 +26,10 @@ crate_sha256 = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1
 left_out = [".github/dependabot.yml", ".github/workflows/rust.yml", ".gitignore"]
 
 [changed]
-"Cargo.toml" = "73b9da61a2ddc791ec7cd7fbcbf533d50ddb2f75effa0d25c7a37e4693e33df5"
-"src/api.rs" = "bcfbde00f25cc55a9cfa702393b1c6adac6aac0101e7079a78f2f2874283ffb8"
-"src/classicalbacktrack.rs" = "f402178a157ff6280cda983951100c5a8c74dcc0d1bae0fed18c627929b82596"
-"tests/common/mod.rs" = "84cc27afb876affe2aaefccce95afb349cb96614ab55798bf6502b587805c2f2"
+"Cargo.toml" = "3e3d6942f9d44520424dd675427020d198f6f716f0e8c3118f809697c5c444cb"
+"src/api.rs" = "47c97f560ed3fe75d4ce638ebf7e80c79adda274b46a27cae002cd8db3c367b8"
+"src/classicalbacktrack.rs" = "6459592c1de93fc0367f5a94b856ffe6b6e477d8628e0226375684b6e72826d6"
+"tests/common/mod.rs" = "8899d0a933bf665e5176943651c49aca289e45cf1e716c4a6bd354b23b17634b"
 
 [added]
 "tests/fuel.rs" = "afa4d985f25d18d7a94e7dd4a9daba2bac3ce68b7d6ba129aeca420dfe876a44"
