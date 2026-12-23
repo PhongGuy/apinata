@@ -1114,6 +1114,15 @@ run. A request whose every check was skipped, with no assertion or test that
 reached a verdict, counts as `unverified` in the summary (see
 [Reports](#reports)).
 
+A schema's `pattern` is checked as a JavaScript regular expression with the
+`u` flag, searched anywhere in the string as JSON Schema does. It is skipped,
+with the reason, when it is not a valid expression; when it uses lookaround, a
+backreference, a `\p{...}` property or another construct the check does not
+support; when it is too long, nests too deeply or would build too large a
+matcher; when checking it against one string would take too much work; or when
+one body uses more than 16 different patterns. `patternProperties` is not
+checked.
+
 The switch and the description's source live in the root `opencollection.yml`:
 
 ```yaml

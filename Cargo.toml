@@ -36,6 +36,8 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 log = "0.4"
 similar = "2.7"
 regress = { version = "0.12", features = ["utf16"] }
+regex-automata = { version = "0.4.18", default-features = false, features = ["std", "syntax", "nfa-pikevm"] }
+regex-syntax = { version = "0.8.11", default-features = false, features = ["std"] }
 markdown = "=1.0.0"
 base64 = "0.23"
 rpassword = "7"

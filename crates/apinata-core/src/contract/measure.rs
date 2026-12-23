@@ -208,6 +208,7 @@ fn validate_a_10_mb_body() {
     let unbounded = EvalBounds {
         visits: u64::MAX,
         depth: EvalBounds::DEFAULT.depth,
+        ..EvalBounds::DEFAULT
     };
     let start = Instant::now();
     let result = validate(
@@ -265,6 +266,7 @@ fn depth_cap_stack_probe() {
             let bounds = EvalBounds {
                 visits: u64::MAX,
                 depth,
+                ..EvalBounds::DEFAULT
             };
             validate(
                 &root,
@@ -289,6 +291,7 @@ fn comparison_heavy_shapes() {
     let unbounded = EvalBounds {
         visits: u64::MAX,
         depth: EvalBounds::DEFAULT.depth,
+        ..EvalBounds::DEFAULT
     };
     // Each shape runs unbounded, then under the default bounds.
     let run = |schema: Value, body: &Value| {
@@ -441,4 +444,262 @@ fn what_url_normalisation_does_to_a_path_segment() {
             Err(e) => println!("{segment:?} -> error {e}"),
         }
     }
+}
+
+use super::ecma::{Limits, parse as parse_pattern};
+use regex_automata::Input;
+use regex_automata::nfa::thompson::{self, pikevm::PikeVM};
+use regex_syntax::hir::Hir;
+
+const PROBE_LIMITS: Limits = Limits {
+    bytes_max: 8192,
+    depth_max: 64,
+};
+
+/// The median of `runs` timings of `f`, in nanoseconds.
+fn median_ns(runs: usize, mut f: impl FnMut()) -> f64 {
+    let mut times: Vec<f64> = (0..runs)
+        .map(|_| {
+            let start = Instant::now();
+            f();
+            start.elapsed().as_nanos() as f64
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times[times.len() / 2]
+}
+
+/// Transition-weighted NFA size: a sparse state counts its transitions, a union its alternates.
+fn probe_weight(nfa: &thompson::NFA) -> u64 {
+    nfa.states()
+        .iter()
+        .map(|state| match state {
+            thompson::State::Sparse(t) => t.transitions.len().max(1) as u64,
+            thompson::State::Union { alternates } => alternates.len().max(1) as u64,
+            _ => 1,
+        })
+        .sum()
+}
+
+fn probe_build(hir: &Hir, limit: usize) -> Result<thompson::NFA, String> {
+    thompson::Compiler::new()
+        .configure(thompson::Config::new().nfa_size_limit(Some(limit)))
+        .build_from_hir(hir)
+        .map_err(|e| e.to_string())
+}
+
+fn load_average() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn astral_class() -> String {
+    let points: String = (0..880u32)
+        .map(|i| format!("\\u{{{:X}}}", 0x10000 + 2 * i))
+        .collect();
+    format!("[{points}]")
+}
+
+fn bmp_class() -> String {
+    let points: String = (0..1300u32)
+        .map(|i| format!("\\u{:04X}", 0x4E00 + 2 * i))
+        .collect();
+    format!("[{points}]")
+}
+
+#[test]
+#[ignore = "timing probe; run in release with --nocapture"]
+fn pattern_parse_cost_per_byte() {
+    println!("load {}", load_average());
+    let neg: String = (0..1300u32)
+        .map(|i| format!("\\u{:04X}", 0x100 + 3 * i))
+        .collect();
+    let words: Vec<String> = (0..1300).map(|i| format!("w{i}")).collect();
+    let astral_alt: Vec<String> = (0..800u32)
+        .map(|i| format!("\\u{{{:X}}}", 0x10000 + 7 * i))
+        .collect();
+    let cases = [
+        ("\\S x4096", r"\S".repeat(4096)),
+        ("\\W x4096", r"\W".repeat(4096)),
+        ("\\D x4096", r"\D".repeat(4096)),
+        (". x8192", ".".repeat(8192)),
+        ("[\\S\\W\\D] x1000", r"[\S\W\D]".repeat(1000)),
+        ("astral 880 scattered class", astral_class()),
+        ("bmp 1300 scattered class", bmp_class()),
+        ("negated 1300 scattered", format!("[^{neg}]")),
+        ("1300-word alternation", words.join("|")),
+        ("800 astral alternation", astral_alt.join("|")),
+        (
+            "64 nested groups",
+            format!("{}a{}", "(?:".repeat(64), ")".repeat(64)),
+        ),
+        (
+            "64 nested {2}",
+            format!("{}a{}", "(?:".repeat(64), "){2}".repeat(64)),
+        ),
+    ];
+    let mut worst = (0.0, "");
+    for (label, pattern) in &cases {
+        assert!(
+            pattern.len() <= PROBE_LIMITS.bytes_max,
+            "{label} is {} bytes",
+            pattern.len()
+        );
+        let ns = median_ns(5, || {
+            let _ = std::hint::black_box(parse_pattern(pattern, PROBE_LIMITS));
+        });
+        let per_byte = ns / pattern.len() as f64;
+        println!(
+            "{label:32} bytes={:>5} parse={:>9.3}ms ns/byte={per_byte:>7.0}",
+            pattern.len(),
+            ns / 1e6
+        );
+        if per_byte > worst.0 {
+            worst = (per_byte, *label);
+        }
+    }
+    println!(
+        "pattern-probe parse_us_per_byte={:.3} ({})",
+        worst.0 / 1e3,
+        worst.1
+    );
+}
+
+#[test]
+#[ignore = "timing probe; run in release with --nocapture; PATTERN_PROBE_KIB sets the subjects' size"]
+fn pattern_match_cost_per_unit() {
+    let kib: usize =
+        std::env::var("PATTERN_PROBE_KIB").map_or(64, |v| v.parse().expect("a number"));
+    let n = kib << 10;
+    println!("load {}, subjects {n} bytes", load_average());
+    let mut rnd = 12345u64;
+    let ab: String = (0..n)
+        .map(|_| {
+            rnd ^= rnd << 13;
+            rnd ^= rnd >> 7;
+            rnd ^= rnd << 17;
+            if rnd & 1 == 0 { 'a' } else { 'b' }
+        })
+        .collect();
+    let a = "a".repeat(n);
+    let a_bang = format!("{a}!");
+    let tilde = "~".repeat(n);
+    let ae = "aé".repeat(n / 3);
+    let c48: String = (0x20u32..=0x7E)
+        .step_by(2)
+        .map(|b| format!("\\x{b:02X}"))
+        .collect();
+    let words: Vec<String> = (0..200).map(|i| format!("a{i}")).collect();
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "(?:[a-z]{1,100}){1,100}!",
+            "(?:[a-z]{1,100}){1,100}!".into(),
+            a.as_str(),
+        ),
+        ("[ab]*a[ab]{8000}c", "[ab]*a[ab]{8000}c".into(), ab.as_str()),
+        (
+            "(?:\\B x500 a)+!",
+            format!("(?:{}a)+!", r"\B".repeat(500)),
+            a.as_str(),
+        ),
+        (
+            "[48 ranges]*~[48]{2000}c",
+            format!("[{c48}]*~[{c48}]{{2000}}c"),
+            tilde.as_str(),
+        ),
+        (
+            "(?:200 words)*!",
+            format!("(?:a|{})*!", words.join("|")),
+            a.as_str(),
+        ),
+        ("(a+)+$ on a..a!", "(a+)+$".into(), a_bang.as_str()),
+        ("\\B on (aé)*", r"\B".into(), ae.as_str()),
+    ];
+    let mut worst = (0.0, "");
+    for (label, pattern, subject) in &cases {
+        let hir = parse_pattern(pattern, PROBE_LIMITS).expect("probe pattern parses");
+        let nfa = match probe_build(&hir, 4 << 20) {
+            Ok(nfa) => nfa,
+            Err(e) => {
+                println!("{label:32} refused: {e}");
+                continue;
+            }
+        };
+        let weight = probe_weight(&nfa);
+        let vm = PikeVM::new_from_nfa(nfa).expect("a PikeVM");
+        let mut cache = vm.create_cache();
+        let mut matched = false;
+        let ns = median_ns(3, || {
+            matched = vm
+                .search_slots(&mut cache, &Input::new(*subject), &mut [])
+                .is_some()
+        });
+        let per_unit = ns / (weight as f64 * (subject.len() as f64 + 1.0));
+        println!(
+            "{label:32} weight={weight:>7} bytes={:>6} match={:>9.3}ms m={matched:<5} ns/unit={per_unit:>6.3}",
+            subject.len(),
+            ns / 1e6
+        );
+        if per_unit > worst.0 {
+            worst = (per_unit, *label);
+        }
+    }
+    println!(
+        "pattern-probe match_ns_per_unit={:.3} ({})",
+        worst.0, worst.1
+    );
+}
+
+#[test]
+#[ignore = "timing probe; run in release with --nocapture"]
+fn pattern_build_cost_per_byte() {
+    const LIMIT: usize = 1 << 20;
+    println!("load {}, nfa_size_limit {LIMIT}", load_average());
+    let (astral, bmp) = (astral_class(), bmp_class());
+    let mut cases: Vec<(String, String)> = Vec::new();
+    // The astral class repeated until the limit refuses it, since its cost per NFA byte was still rising at 128.
+    let mut n = 8u32;
+    while n <= 65_536 {
+        cases.push((format!("astral class {{{n}}}"), format!("{astral}{{{n}}}")));
+        n *= 2;
+    }
+    for n in [8u32, 256, 4096] {
+        cases.push((format!("bmp class {{{n}}}"), format!("{bmp}{{{n}}}")));
+    }
+    for n in [1000u32, 4000, 16000] {
+        cases.push((format!("\\S{{{n}}}"), format!(r"\S{{{n}}}")));
+        cases.push((format!(".{{1,{n}}}"), format!(".{{1,{n}}}")));
+    }
+    cases.push((
+        "astral class in 8 nested {2}".into(),
+        format!("{}{astral}{}", "(?:".repeat(8), "){2}".repeat(8)),
+    ));
+    cases.push((
+        "64 nested {2}".into(),
+        format!("{}a{}", "(?:".repeat(64), "){2}".repeat(64)),
+    ));
+    let mut worst = (0.0, String::new());
+    for (label, pattern) in &cases {
+        let hir = parse_pattern(pattern, PROBE_LIMITS).expect("probe pattern parses");
+        let mut built = None;
+        let ns = median_ns(5, || built = Some(probe_build(&hir, LIMIT)));
+        let (bytes, what) = match built {
+            Some(Ok(nfa)) => (nfa.memory_usage(), "admitted"),
+            _ => (LIMIT, "REFUSED"),
+        };
+        let per_byte = ns / bytes as f64;
+        println!(
+            "{label:32} {what:8} build={:>8.3}ms bytes={bytes:>8} ns/byte={per_byte:>6.1}",
+            ns / 1e6
+        );
+        if per_byte > worst.0 {
+            worst = (per_byte, label.clone());
+        }
+    }
+    println!(
+        "pattern-probe build_ns_per_byte={:.1} ({})",
+        worst.0, worst.1
+    );
 }

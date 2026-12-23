@@ -373,3 +373,54 @@ async fn a_path_held_in_one_variable_is_skipped_with_its_reason() {
         "{stdout}"
     );
 }
+
+fn pattern_spec() -> String {
+    json!({"openapi": "3.0.3", "info": {"title": "p", "version": "1"}, "paths": {
+        "/pets": {"get": {"responses": {"200": {"description": "ok",
+            "content": {"application/json": {"schema": {"type": "object", "required": ["code", "note"],
+                "properties": {"code": {"type": "string", "pattern": "^[A-Z]{3}-\\d{4}$"},
+                    "note": {"type": "string", "pattern": "^.{1,1024}$"}}}}}}}}}
+    }})
+    .to_string()
+}
+
+async fn pattern_run(body: Value) -> (i32, Value) {
+    let s = pets(200, &body.to_string()).await;
+    let root = format!(
+        "{ROOT}request:\n  variables:\n    - name: base\n      value: \"{}\"\n{ON}",
+        s.uri()
+    );
+    let dir = write_tree(&[
+        ("opencollection.yml", &root),
+        ("spec.json", &pattern_spec()),
+        ("pets.yml", &request("pets", 1)),
+    ]);
+    run_json(dir.path(), &[])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pattern_is_checked_and_a_costly_one_is_skipped() {
+    let (code, report) = pattern_run(json!({"code": "ABC-1234", "note": "short"})).await;
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(
+        verdicts(&report),
+        ["status pass", "content_type pass", "body pass"]
+    );
+
+    let (code, report) = pattern_run(json!({"code": "abc-1234", "note": "short"})).await;
+    assert_eq!(code, 1, "{report}");
+    let failure = &report["results"][0]["contract"]["checks"][2]["failures"][0];
+    assert_eq!(failure["instance_path"], "/code");
+    assert_eq!(failure["reason"], "string does not match the pattern");
+
+    let (code, report) = pattern_run(json!({"code": "ABC-1234", "note": "n".repeat(2000)})).await;
+    assert_eq!(code, 0, "{report}");
+    let body = &report["results"][0]["contract"]["checks"][2];
+    assert_eq!(body["verdict"], "skipped", "{report}");
+    assert_eq!(
+        body["reason"],
+        "`pattern` needs too much work to check against this string"
+    );
+    let at = body["schema_path"].as_str().expect("a schema path");
+    assert!(at.ends_with("/properties/note/pattern"), "{at}");
+}

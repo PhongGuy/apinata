@@ -1,10 +1,14 @@
 //! Checking HTTP responses against the collection's OpenAPI description.
 
 mod checks;
+mod ecma;
+#[cfg(test)]
+mod ecma_oracle;
 mod index;
 mod matcher;
 #[cfg(test)]
 mod measure;
+mod pattern;
 mod report;
 mod setting;
 mod validate;
