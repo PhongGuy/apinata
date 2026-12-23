@@ -226,7 +226,7 @@ fn hand_edited_addresses_load_only_in_canonical_form_and_save_without_paths_or_c
     k.write_entry(json!({"contract_origins": "https://specs.example.com"}));
     assert_eq!(k.answer("https://specs.example.com/a"), None);
     k.write_entry(json!({"contract_origins": [
-        "https://specs.example.com/openapi.json?token=secret",
+        "https://query.example.com/openapi.json?token=secret",
         "https://specs.example.com",
         "https://user:pass@other.example.com",
         "ftp://files.example.com",
@@ -234,11 +234,13 @@ fn hand_edited_addresses_load_only_in_canonical_form_and_save_without_paths_or_c
     ]}));
     assert_eq!(k.answer("https://specs.example.com/a"), Some(true));
     assert_eq!(k.answer("https://other.example.com/a"), None);
+    assert_eq!(k.answer("https://query.example.com/a"), None);
     k.set("https://third.example.com/a", Some(true));
     assert_eq!(
         k.entry_on_disk()["contract_origins"],
         json!(["https://specs.example.com", "https://third.example.com"])
     );
+    assert!(!k.entry_on_disk().to_string().contains("query.example.com"));
 }
 
 #[test]
