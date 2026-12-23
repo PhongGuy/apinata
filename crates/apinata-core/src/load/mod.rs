@@ -15,6 +15,7 @@ mod schedule;
 mod tally;
 #[cfg(test)]
 pub(crate) mod testkit;
+mod timeline;
 
 pub use aggregate::LoadSnapshot;
 pub use engine::{LoadEvent, LoadSummary, run_load};
@@ -27,3 +28,4 @@ pub use profile::{LoadProfile, ProfileKind};
 pub use report::{LoadCounts, LoadReport, LoadStop, RequestStats};
 pub use schedule::LoadStage;
 pub use tally::{ErrorTally, LoadErrorKind};
+pub use timeline::{LoadPoint, LoadTimeline, StageStats};
