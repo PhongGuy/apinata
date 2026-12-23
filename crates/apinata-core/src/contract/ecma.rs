@@ -1,0 +1,500 @@
+//! ECMAScript `pattern` text parsed into a regex-syntax Hir.
+//!
+//! The grammar is ES2024's Pattern with `[+UnicodeMode]` and no flags, read by recursive
+//! descent over code points. An invalid construct stops the parse at once; an unsupported one is
+//! noted and the parse goes on, so a pattern that is invalid anywhere is reported as invalid.
+
+use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, Look};
+
+/// The caps a pattern is parsed under.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Limits {
+    pub(super) bytes_max: usize,
+    pub(super) depth_max: usize,
+}
+
+/// Why a pattern is not checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refusal {
+    Invalid,
+    Unsupported,
+    TooLong,
+    TooDeep,
+    #[cfg_attr(test, allow(dead_code))] // first constructed in Task 3
+    TooLarge,
+}
+
+impl Refusal {
+    /// The fixed skip reason; it never quotes the pattern.
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Refusal::Invalid => "`pattern` is not a valid ECMAScript regular expression",
+            Refusal::Unsupported => "`pattern` uses a construct this check does not support",
+            Refusal::TooLong => "`pattern` is too long to check",
+            Refusal::TooDeep => "`pattern` nests too deeply to check",
+            Refusal::TooLarge => "`pattern` is too large to check",
+        }
+    }
+}
+
+const LINE_TERMINATORS: &[(u32, u32)] = &[(0x0A, 0x0A), (0x0D, 0x0D), (0x2028, 0x2029)];
+const DIGIT: &[(u32, u32)] = &[(0x30, 0x39)];
+const WORD: &[(u32, u32)] = &[(0x30, 0x39), (0x41, 0x5A), (0x5F, 0x5F), (0x61, 0x7A)];
+const SPACE: &[(u32, u32)] = &[
+    (0x09, 0x0D),
+    (0x20, 0x20),
+    (0xA0, 0xA0),
+    (0x1680, 0x1680),
+    (0x2000, 0x200A),
+    (0x2028, 0x2029),
+    (0x202F, 0x202F),
+    (0x205F, 0x205F),
+    (0x3000, 0x3000),
+    (0xFEFF, 0xFEFF),
+];
+
+/// The characters a `\` may escape to stand for themselves outside a class.
+const SYNTAX: &str = "^$\\.*+?()[]{}|/";
+
+/// The scalar values in `lo..=hi`: the surrogate block is cut out, so a lone surrogate keeps
+/// only what a string can hold, which is nothing.
+fn scalar_ranges(lo: u32, hi: u32) -> impl Iterator<Item = ClassUnicodeRange> {
+    [(lo, hi.min(0xD7FF)), (lo.max(0xE000), hi)]
+        .into_iter()
+        .filter(|&(a, b)| a <= b)
+        .filter_map(|(a, b)| {
+            Some(ClassUnicodeRange::new(
+                char::from_u32(a)?,
+                char::from_u32(b)?,
+            ))
+        })
+}
+
+/// The class of `set`'s ranges, negated when `negate` is set.
+fn set_class(set: &[(u32, u32)], negate: bool) -> ClassUnicode {
+    let mut class = ClassUnicode::new(set.iter().flat_map(|&(lo, hi)| scalar_ranges(lo, hi)));
+    if negate {
+        class.negate();
+    }
+    class
+}
+
+/// The atom matching the one code point (or code unit) `cp`.
+fn code_point(cp: u32) -> Hir {
+    Hir::class(Class::Unicode(ClassUnicode::new(scalar_ranges(cp, cp))))
+}
+
+/// Parse `pattern` as an ES2024 Pattern with `[+UnicodeMode]` and no flags.
+pub(super) fn parse(pattern: &str, limits: Limits) -> Result<Hir, Refusal> {
+    if pattern.len() > limits.bytes_max {
+        return Err(Refusal::TooLong);
+    }
+    let mut parser = Parser {
+        chars: pattern.chars().collect(),
+        pos: 0,
+        limits,
+        unsupported: false,
+        group_count: 0,
+        group_names: Vec::new(),
+        numbered_refs: Vec::new(),
+        named_refs: Vec::new(),
+    };
+    let hir = parser.disjunction(0)?;
+    if parser.pos < parser.chars.len() {
+        return Err(Refusal::Invalid);
+    }
+    parser.finish()?;
+    Ok(hir)
+}
+
+/// A name inside `<` `>`, as the parser classifies it.
+enum Name {
+    Ascii(String),
+    Unsupported,
+}
+
+struct Parser {
+    chars: Vec<char>,
+    pos: usize,
+    limits: Limits,
+    /// Set by a construct that is valid but not checked; reported once the parse ends cleanly.
+    unsupported: bool,
+    group_count: usize,
+    group_names: Vec<String>,
+    numbered_refs: Vec<u64>,
+    named_refs: Vec<String>,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        let hit = self.peek() == Some(c);
+        if hit {
+            self.pos += 1;
+        }
+        hit
+    }
+
+    /// Backreferences are settled at the end, since they may name a group that comes later:
+    /// one to no group is invalid, one to a real group is unsupported.
+    fn finish(&self) -> Result<(), Refusal> {
+        let count = self.group_count as u64;
+        if self.numbered_refs.iter().any(|&n| n > count)
+            || self
+                .named_refs
+                .iter()
+                .any(|n| !self.group_names.contains(n))
+        {
+            return Err(Refusal::Invalid);
+        }
+        if self.unsupported || !self.numbered_refs.is_empty() || !self.named_refs.is_empty() {
+            return Err(Refusal::Unsupported);
+        }
+        Ok(())
+    }
+
+    /// Alternatives split on `|` up to the end or a `)`, which is left for the caller.
+    fn disjunction(&mut self, depth: usize) -> Result<Hir, Refusal> {
+        if depth > self.limits.depth_max {
+            return Err(Refusal::TooDeep);
+        }
+        let mut alternatives = vec![self.alternative()?];
+        while self.eat('|') {
+            alternatives.push(self.alternative()?);
+        }
+        Ok(Hir::alternation(alternatives))
+    }
+
+    fn alternative(&mut self) -> Result<Hir, Refusal> {
+        let mut terms = Vec::new();
+        while let Some(c) = self.peek() {
+            if c == '|' || c == ')' {
+                break;
+            }
+            terms.push(self.term(c)?);
+        }
+        Ok(Hir::concat(terms))
+    }
+
+    fn term(&mut self, c: char) -> Result<Hir, Refusal> {
+        self.pos += 1;
+        match c {
+            '^' => Ok(Hir::look(Look::Start)),
+            '$' => Ok(Hir::look(Look::End)),
+            '.' => Ok(Hir::class(Class::Unicode(set_class(
+                LINE_TERMINATORS,
+                true,
+            )))),
+            '\\' => self.atom_escape(),
+            ']' | '{' | '}' => Err(Refusal::Invalid),
+            '(' | '*' | '+' | '?' | '[' => Err(Refusal::Unsupported),
+            c => Ok(code_point(u32::from(c))),
+        }
+    }
+
+    /// The escape after a `\` outside a class; the whole escape body is consumed.
+    fn atom_escape(&mut self) -> Result<Hir, Refusal> {
+        let Some(c) = self.peek() else {
+            return Err(Refusal::Invalid);
+        };
+        self.pos += 1;
+        let set = |set, negate| Ok(Hir::class(Class::Unicode(set_class(set, negate))));
+        match c {
+            'b' => Ok(Hir::look(Look::WordAscii)),
+            'B' => Ok(Hir::look(Look::WordAsciiNegate)),
+            'd' | 'D' => set(DIGIT, c == 'D'),
+            'w' | 'W' => set(WORD, c == 'W'),
+            's' | 'S' => set(SPACE, c == 'S'),
+            'p' | 'P' => {
+                self.property_body()?;
+                self.unsupported = true;
+                Ok(Hir::empty())
+            }
+            '1'..='9' => {
+                let mut n = u64::from(c as u32 - u32::from('0'));
+                while let Some(d) = self.peek().and_then(|d| d.to_digit(10)) {
+                    self.pos += 1;
+                    n = n.saturating_mul(10).saturating_add(u64::from(d));
+                }
+                self.numbered_refs.push(n);
+                Ok(Hir::empty())
+            }
+            'k' => {
+                if !self.eat('<') {
+                    return Err(Refusal::Invalid);
+                }
+                match self.group_name()? {
+                    Name::Ascii(name) => self.named_refs.push(name),
+                    Name::Unsupported => self.unsupported = true,
+                }
+                Ok(Hir::empty())
+            }
+            c => self.character_escape(c).map(code_point),
+        }
+    }
+
+    /// The code point a character escape names, `c` being the code point after the `\`.
+    fn character_escape(&mut self, c: char) -> Result<u32, Refusal> {
+        match c {
+            'f' => Ok(0x0C),
+            'n' => Ok(0x0A),
+            'r' => Ok(0x0D),
+            't' => Ok(0x09),
+            'v' => Ok(0x0B),
+            'c' => match self.peek() {
+                Some(l) if l.is_ascii_alphabetic() => {
+                    self.pos += 1;
+                    Ok(u32::from(l) % 32)
+                }
+                _ => Err(Refusal::Invalid),
+            },
+            '0' if self.peek().is_some_and(|d| d.is_ascii_digit()) => Err(Refusal::Invalid),
+            '0' => Ok(0),
+            'x' => self.hex_digits(2).ok_or(Refusal::Invalid),
+            'u' => self.unicode_escape(),
+            c if SYNTAX.contains(c) => Ok(u32::from(c)),
+            _ => Err(Refusal::Invalid),
+        }
+    }
+
+    /// Exactly `n` hex digits, consumed only when all are there.
+    fn hex_digits(&mut self, n: usize) -> Option<u32> {
+        let digits = self.chars.get(self.pos..self.pos + n)?;
+        let value = digits
+            .iter()
+            .try_fold(0u32, |acc, d| Some(acc * 16 + d.to_digit(16)?))?;
+        self.pos += n;
+        Some(value)
+    }
+
+    /// The body after `\u`: four hex digits, a surrogate pair of two such escapes, or braces.
+    fn unicode_escape(&mut self) -> Result<u32, Refusal> {
+        if self.eat('{') {
+            let mut value: u32 = 0;
+            let mut digits = 0;
+            while let Some(d) = self.peek().and_then(|d| d.to_digit(16)) {
+                self.pos += 1;
+                digits += 1;
+                value = value.saturating_mul(16).saturating_add(d);
+            }
+            if digits == 0 || !self.eat('}') || value > 0x10FFFF {
+                return Err(Refusal::Invalid);
+            }
+            return Ok(value);
+        }
+        let lead = self.hex_digits(4).ok_or(Refusal::Invalid)?;
+        // A lead surrogate pairs with a trail written directly after it as another `\u` escape.
+        if (0xD800..=0xDBFF).contains(&lead)
+            && self.chars.get(self.pos..self.pos + 2) == Some(&['\\', 'u'][..])
+        {
+            let save = self.pos;
+            self.pos += 2;
+            match self.hex_digits(4) {
+                Some(trail) if (0xDC00..=0xDFFF).contains(&trail) => {
+                    return Ok(0x10000 + ((lead - 0xD800) << 10) + (trail - 0xDC00));
+                }
+                _ => self.pos = save,
+            }
+        }
+        Ok(lead)
+    }
+
+    /// The `{...}` after `\p` or `\P`, consumed whole; the property itself is not checked.
+    fn property_body(&mut self) -> Result<(), Refusal> {
+        if !self.eat('{') {
+            return Err(Refusal::Invalid);
+        }
+        let start = self.pos;
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            if c == '}' {
+                return if self.pos - 1 > start {
+                    Ok(())
+                } else {
+                    Err(Refusal::Invalid)
+                };
+            }
+            if !(c.is_ascii_alphanumeric() || c == '_' || c == '=') {
+                return Err(Refusal::Invalid);
+            }
+        }
+        Err(Refusal::Invalid)
+    }
+
+    /// A group name up to and including its `>`: an ASCII identifier, or unsupported when it
+    /// holds a non-ASCII character or a `\`. Empty, a digit first, another ASCII character or no
+    /// `>` is invalid.
+    fn group_name(&mut self) -> Result<Name, Refusal> {
+        let start = self.pos;
+        let end = self.chars[start..]
+            .iter()
+            .position(|&c| c == '>')
+            .map(|i| start + i)
+            .ok_or(Refusal::Invalid)?;
+        self.pos = end + 1;
+        let name = &self.chars[start..end];
+        let Some(&first) = name.first() else {
+            return Err(Refusal::Invalid);
+        };
+        if name.iter().any(|&c| !c.is_ascii() || c == '\\') {
+            return Ok(Name::Unsupported);
+        }
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+        if first.is_ascii_digit() || !name.iter().all(|&c| ident(c)) {
+            return Err(Refusal::Invalid);
+        }
+        Ok(Name::Ascii(name.iter().collect()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use regex_automata::Input;
+    use regex_automata::nfa::thompson::{self, pikevm::PikeVM};
+
+    const LIMITS: Limits = Limits {
+        bytes_max: 8192,
+        depth_max: 64,
+    };
+
+    fn refusal(pattern: &str) -> Option<Refusal> {
+        parse(pattern, LIMITS).err()
+    }
+
+    /// Whether `pattern` matches somewhere in `subject`, through a Thompson NFA and the PikeVM.
+    fn matches(pattern: &str, subject: &str) -> bool {
+        let hir = parse(pattern, LIMITS).unwrap_or_else(|r| panic!("{pattern:?} refused: {r:?}"));
+        let nfa = thompson::Compiler::new()
+            .build_from_hir(&hir)
+            .expect("builds");
+        let vm = PikeVM::new_from_nfa(nfa).expect("a PikeVM");
+        let mut cache = vm.create_cache();
+        vm.is_match(&mut cache, Input::new(subject))
+    }
+
+    fn table(pattern: &str, yes: &[&str], no: &[&str]) {
+        for s in yes {
+            assert!(matches(pattern, s), "{pattern:?} should match {s:?}");
+        }
+        for s in no {
+            assert!(!matches(pattern, s), "{pattern:?} should not match {s:?}");
+        }
+    }
+
+    #[test]
+    fn dot_is_any_scalar_value_but_a_line_terminator() {
+        table(
+            "^.$",
+            &["a", "\u{85}", "\u{1F600}", "\u{FEFF}", "\0"],
+            &["\n", "\r", "\u{2028}", "\u{2029}", "", "ab"],
+        );
+    }
+
+    #[test]
+    fn s_is_the_ecmascript_white_space_and_line_terminator_set() {
+        let space = [
+            "\t", "\n", "\u{B}", "\u{C}", "\r", " ", "\u{A0}", "\u{1680}", "\u{2000}", "\u{2005}",
+            "\u{200A}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}", "\u{FEFF}",
+        ];
+        let other = ["a", "\u{85}", "\u{180E}", "\u{200B}", "\u{1F600}", "_"];
+        table(r"^\s$", &space, &other);
+        table(r"^\S$", &other, &space);
+    }
+
+    #[test]
+    fn d_and_w_are_ascii_only() {
+        table(r"^\d$", &["0", "9"], &["\u{660}", "\u{FF10}", "a"]);
+        table(r"^\D$", &["\u{660}", "a"], &["5"]);
+        table(r"^\w$", &["a", "Z", "0", "_"], &["é", "-", "\u{1F600}"]);
+        table(r"^\W$", &["é", "-"], &["_"]);
+    }
+
+    #[test]
+    fn word_boundaries_use_the_ascii_word_set() {
+        table(r"\bfoo\b", &["foo", "a foo b", "éfooé"], &["afoo", "foo_"]);
+        table(r"a\Bb", &["ab"], &["a b"]);
+        table(r"\B", &["", "é", "éé"], &["a", "aéa"]);
+    }
+
+    #[test]
+    fn escapes_name_their_code_points() {
+        table(r"^\0$", &["\0"], &["0"]);
+        table(r"^\cJ\cj$", &["\n\n"], &["cJcj"]);
+        table(r"^\x41\u0042\u{43}\u{0000044}$", &["ABCD"], &["abcd"]);
+        table(r"^\t\n\v\f\r$", &["\t\n\u{B}\u{C}\r"], &[""]);
+        table(r"^\u{1F600}$", &["\u{1F600}"], &["\u{FFFD}"]);
+        table(r"^\uD83D\uDE00$", &["\u{1F600}"], &["\u{FFFD}", ""]);
+        table("^\u{1F600}$", &["\u{1F600}"], &["\u{1F600}\u{1F600}"]);
+        table(
+            r"^\.\/\\\^\$\|\(\)\[\]\{\}\*\+\?$",
+            &["./\\^$|()[]{}*+?"],
+            &["a"],
+        );
+    }
+
+    #[test]
+    fn a_lone_surrogate_atom_matches_nothing() {
+        table(
+            r"\uD800",
+            &[],
+            &["", "\u{FFFD}", "\u{D7FF}", "\u{E000}", "\u{10000}"],
+        );
+        table(r"a|\uDFFF", &["a"], &["b", "\u{FFFD}"]);
+        table(r"\u{D83D}\u{DE00}", &[], &["\u{1F600}"]);
+    }
+
+    #[test]
+    fn anchors_alternation_and_an_unanchored_search() {
+        table("^a$", &["a"], &["ba", "ab", ""]);
+        table("es", &["test", "es"], &["e s"]);
+        table("", &["", "x"], &[]);
+        table("a|", &["", "b"], &[]);
+        table("^a|b$", &["ax", "xb"], &["xa", "bx"]);
+    }
+
+    #[test]
+    fn escapes_are_classified_left_to_right() {
+        let invalid = [
+            r"\a",
+            r"\-",
+            r"\c1",
+            r"\c",
+            r"\x4",
+            r"\xZZ",
+            r"\u12",
+            r"\u{110000}",
+            r"\u{}",
+            r"\u{12",
+            r"\00",
+            r"\01",
+            "]",
+            "}",
+            "{",
+            r"\",
+        ];
+        for p in invalid {
+            assert_eq!(refusal(p), Some(Refusal::Invalid), "{p:?}");
+        }
+        for p in [r"\1", r"\9", r"\k<n>", r"\k"] {
+            assert_eq!(
+                refusal(p),
+                Some(Refusal::Invalid),
+                "{p:?}: no group to refer to"
+            );
+        }
+        for p in [r"\p{L}", r"\P{L}"] {
+            assert_eq!(refusal(p), Some(Refusal::Unsupported), "{p:?}");
+        }
+        let valid = [
+            r"\0", r"\cJ", r"\x41", r"\u0041", r"\u{41}", r"\/", "/", "a|", "|", "", "-",
+        ];
+        for p in valid {
+            assert_eq!(refusal(p), None, "{p:?}");
+        }
+        assert_ne!(Refusal::Invalid.reason(), Refusal::Unsupported.reason());
+    }
+}

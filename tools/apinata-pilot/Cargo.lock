@@ -466,6 +466,8 @@ dependencies = [
  "publicsuffix",
  "rand 0.9.5",
  "rcgen",
+ "regex-automata",
+ "regex-syntax",
  "regress",
  "reqwest 0.13.5",
  "rmcp",

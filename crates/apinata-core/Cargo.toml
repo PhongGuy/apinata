@@ -21,6 +21,9 @@ uppsala.workspace = true
 ryu-js.workspace = true
 hdrhistogram.workspace = true
 regress.workspace = true
+# ECMAScript `pattern` checks: the parsed Hir compiles to a Thompson NFA run by the PikeVM.
+regex-automata.workspace = true
+regex-syntax.workspace = true
 # Grapheme clusters, to tell a hidden character standing alone from one inside a sequence.
 unicode-segmentation.workspace = true
 # Script, emoji and Hangul data, to tell a joiner or filler doing its job from a disguise.
