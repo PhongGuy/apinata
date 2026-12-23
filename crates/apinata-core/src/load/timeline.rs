@@ -334,15 +334,19 @@ impl Timeline {
         while self.closed.len() < want {
             self.close_next(Some(elapsed));
         }
+        // A run cut short ends its rows at `elapsed`: a stage it never reached has no row, and
+        // the tail has one only once the run passed every stage.
         let total = stage_total(&self.frame.stages);
         let lasts = self.frame.duration.is_some_and(|d| d > total);
         let by_stage = (self.rows.iter_mut())
             .filter_map(|row| {
                 if row.stage.is_some() {
-                    return Some(row.stats());
+                    row.end = row.end.min(elapsed);
+                    return (row.start < elapsed).then(|| row.stats());
                 }
                 row.end = elapsed;
-                (lasts || row.tally.counts.sent > 0).then(|| row.stats())
+                let reached = elapsed > total;
+                (reached && (lasts || row.tally.counts.sent > 0)).then(|| row.stats())
             })
             .collect();
         TimelineReport {
@@ -427,5 +431,21 @@ mod tests {
             stage_at(&[LoadStage::new(Duration::ZERO, 4)], Duration::ZERO),
             None
         );
+    }
+
+    #[test]
+    fn a_run_cancelled_mid_stage_ends_its_rows_at_the_elapsed_time() {
+        let spans = |elapsed| {
+            let frame = Frame::new(ProfileKind::Spike, example_one(), s(1), 100, Some(s(90)));
+            let report = Timeline::new(frame).finish(elapsed);
+            (report.by_stage.iter())
+                .map(|row| (row.stage, row.start, row.end))
+                .collect::<Vec<_>>()
+        };
+        let (first, spike) = ((Some(1), s(0), s(30)), (Some(3), s(30), s(40)));
+        assert_eq!(spans(s(35)), [first, (Some(3), s(30), s(35))]);
+        assert_eq!(spans(s(20)), [(Some(1), s(0), s(20))]);
+        assert_eq!(spans(s(40)), [first, spike]);
+        assert_eq!(spans(s(50)), [first, spike, (None, s(40), s(50))]);
     }
 }
