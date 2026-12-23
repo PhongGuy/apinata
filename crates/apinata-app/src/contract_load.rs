@@ -293,9 +293,10 @@ async fn ask_fetch(link: &str, cx: &mut AsyncApp) -> Option<&'static str> {
 }
 
 /// `fetch` as a description is fetched with it: given up after `FETCH_TIMEOUT`, and admitting
-/// no host but `link`'s own, so a redirect elsewhere fails; the proxy the person configured
-/// may still carry it. A link whose host cannot be named the way the policy names hosts
-/// admits none.
+/// no host but `link`'s own, so a redirect elsewhere fails. A remote link's fetch is held to
+/// its address (scheme, host and port), with one http to https upgrade on default ports; the
+/// proxy the person configured may still carry it. A link whose host cannot be named the
+/// way the policy names hosts admits none.
 pub fn description_fetch(mut fetch: SourceFetch, link: &str) -> SourceFetch {
     fetch.timeout = FETCH_TIMEOUT;
     let allowed = link_host(link).and_then(|host| normalize_bare_host(&host));
