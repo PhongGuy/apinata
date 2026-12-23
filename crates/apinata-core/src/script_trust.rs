@@ -320,15 +320,17 @@ impl ScriptTrust {
                 };
                 let packages = entry.packages.as_ref().and_then(|v| v.as_str()) == Some("allowed");
                 let fs = entry.fs.as_ref().map_or(ScriptFs::Off, fs_grant);
-                // Only a boolean under an already lower-case host is an answer; anything
-                // else reads as never answered, so the person is asked again.
+                // Only a boolean under a host already in its bare written form is an answer;
+                // anything else reads as never answered, so the person is asked again.
                 let contract_hosts: BTreeMap<String, bool> = entry
                     .contract_hosts
                     .as_ref()
                     .and_then(|v| v.as_object())
                     .into_iter()
                     .flatten()
-                    .filter(|(host, _)| !host.is_empty() && **host == host.to_ascii_lowercase())
+                    .filter(|(host, _)| {
+                        crate::trust::normalize_bare_host(host).as_deref() == Some(host.as_str())
+                    })
                     .filter_map(|(host, answer)| Some((host.clone(), answer.as_bool()?)))
                     .collect();
                 // Each stored address is re-derived, so a hand-edited path, query or user
@@ -342,7 +344,9 @@ impl ScriptTrust {
                     .into_iter()
                     .flatten()
                     .filter_map(|v| v.as_str())
-                    .filter_map(DescriptionOrigin::of)
+                    .filter_map(|text| {
+                        DescriptionOrigin::of(text).filter(|o| o.to_string() == text)
+                    })
                     .filter(|o| contract_hosts.get(o.host()) != Some(&false))
                     .collect();
                 (

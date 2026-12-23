@@ -221,12 +221,13 @@ fn never_wins_over_an_address_allowed_by_hand() {
 }
 
 #[test]
-fn hand_edited_addresses_load_loosely_and_save_without_paths_or_credentials() {
+fn hand_edited_addresses_load_only_in_canonical_form_and_save_without_paths_or_credentials() {
     let k = kept();
     k.write_entry(json!({"contract_origins": "https://specs.example.com"}));
     assert_eq!(k.answer("https://specs.example.com/a"), None);
     k.write_entry(json!({"contract_origins": [
         "https://specs.example.com/openapi.json?token=secret",
+        "https://specs.example.com",
         "https://user:pass@other.example.com",
         "ftp://files.example.com",
         7
@@ -249,4 +250,38 @@ fn an_address_stored_under_a_refused_host_stays_refused_after_another_port_is_al
     }));
     k.set("http://specs.example.com:9090/a", Some(true));
     assert_ne!(k.answer("http://specs.example.com:8080/a"), Some(true));
+}
+
+#[test]
+fn an_answer_not_in_its_own_written_form_reads_as_unanswered() {
+    let k = kept();
+    k.write_entry(json!({
+        "contract_hosts": {
+            "Other.example.com": false,
+            "a..b": false,
+            "third.example.com.": false,
+            "kept.example.com": false
+        },
+        "contract_origins": [
+            "https://Specs.example.com",
+            "https://specs.example.com:443",
+            "https://specs.example.com/",
+            "ftp://specs.example.com",
+            "https://u@specs.example.com",
+            7,
+            "http://kept.example.org:8080"
+        ]
+    }));
+    assert_eq!(k.answer("https://other.example.com/a"), None);
+    assert_eq!(k.answer("https://third.example.com/a"), None);
+    assert_eq!(k.answer("https://specs.example.com/a"), None);
+    assert_eq!(k.answer("https://kept.example.com/a"), Some(false));
+    assert_eq!(k.answer("http://kept.example.org:8080/a"), Some(true));
+    ScriptTrust::update(&k.file, |_| ()).unwrap();
+    let entry = k.entry_on_disk();
+    assert_eq!(entry["contract_hosts"], json!({"kept.example.com": false}));
+    assert_eq!(
+        entry["contract_origins"],
+        json!(["http://kept.example.org:8080"])
+    );
 }
