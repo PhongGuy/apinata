@@ -3,8 +3,9 @@
 use crate::load_model::{load, start};
 use crate::support;
 
-use apinata_app::load_model::{LoadBound, LoadModel, LoadState, profile_text};
-use apinata_core::{LoadOptions, LoadProfile, LoadStage, ProfileKind};
+use apinata_app::load_chart::ChartPoint;
+use apinata_app::load_model::{LoadBound, LoadModel, LoadState, event_relay, profile_text};
+use apinata_core::{LoadEvent, LoadOptions, LoadProfile, LoadStage, ProfileKind};
 use gpui_kit::{Entity, TestAppContext};
 use std::time::Duration;
 use support::*;
@@ -197,4 +198,172 @@ fn a_refused_profile_fails_at_once_and_sends_nothing(cx: &mut TestAppContext) {
         "the refusal frees the slot"
     );
     assert!(served(cx, &server).is_empty());
+}
+
+fn wait_points(cx: &mut TestAppContext, m: &Entity<LoadModel>) {
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.points().is_empty()));
+}
+
+fn finished(cx: &mut TestAppContext, m: &Entity<LoadModel>) -> Box<apinata_core::LoadReport> {
+    match crate::load_model::finished(cx, m) {
+        LoadState::Finished(report) => report,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn a_spike_shows_its_plan_then_what_it_measured(cx: &mut TestAppContext) {
+    let (m, _server, _keep) = model(cx);
+    m.update(cx, |m, cx| {
+        m.set_users(3, cx);
+        m.set_bound(LoadBound::Duration(s(5)), cx);
+        m.set_delay_ms(20, cx);
+        m.set_profile(ProfileKind::Spike, cx);
+        m.edit_profile(
+            |f| {
+                f.base_users = Some(1);
+                f.spike_at = Some(s(1));
+                f.spike_for = Some(s(2));
+            },
+            cx,
+        );
+    });
+    let plan = m.read_with(cx, |m, _| m.figures());
+    let targets = |points: &[ChartPoint]| points.iter().map(|p| p.target).collect::<Vec<_>>();
+    assert_eq!(targets(&plan), [1, 3, 3, 1, 1]);
+    assert!(plan.iter().all(|p| p.seen.is_none()));
+    start(cx, &m);
+    wait_points(cx, &m);
+    m.read_with(cx, |m, _| {
+        assert!(m.is_running());
+        let live = m.figures();
+        assert_eq!(
+            targets(&live),
+            targets(&plan),
+            "the plan stays drawn to the duration"
+        );
+        assert!(live[0].seen.is_some() && live[4].seen.is_none());
+    });
+    let report = finished(cx, &m);
+    assert_eq!(report.profile, ProfileKind::Spike);
+    m.read_with(cx, |m, _| {
+        let points = &report.timeline.points;
+        assert!(
+            points.starts_with(m.points()),
+            "a closed point never changes"
+        );
+        let shown = m.figures();
+        let drawn = |p: &ChartPoint| (p.end, p.target, p.seen.as_ref().map(|s| s.active));
+        assert_eq!(
+            shown.iter().map(drawn).collect::<Vec<_>>(),
+            (points.iter())
+                .map(|p| (p.start + p.width, p.target_users, Some(p.active_users)))
+                .collect::<Vec<_>>(),
+            "the finished chart shows exactly the report's points"
+        );
+        assert!(!m.figures_cut());
+    });
+}
+
+#[gpui_kit::test]
+fn the_running_chart_keeps_the_runs_own_settings(cx: &mut TestAppContext) {
+    let (m, _server, _keep) = model(cx);
+    m.update(cx, |m, cx| {
+        m.set_users(2, cx);
+        m.set_bound(LoadBound::Duration(s(60)), cx);
+        m.set_delay_ms(20, cx);
+        m.set_profile(ProfileKind::Peak, cx);
+    });
+    start(cx, &m);
+    wait_points(cx, &m);
+    m.update(cx, |m, cx| {
+        m.set_users(200, cx);
+        m.set_bound(LoadBound::Iterations(1), cx);
+        m.set_profile(ProfileKind::Fixed, cx);
+    });
+    let peak = |m: &LoadModel| {
+        let all = m.figures();
+        (all.len(), all.iter().map(|p| p.target).max())
+    };
+    assert_eq!(m.read_with(cx, |m, _| peak(m)), (60, Some(2)));
+    m.update(cx, |m, cx| {
+        m.cancel(cx);
+        assert_eq!(peak(m), (60, Some(2)), "stopping keeps the chart");
+    });
+    let report = finished(cx, &m);
+    assert!(matches!(report.stop, apinata_core::LoadStop::Cancelled));
+    assert!(m.read_with(cx, |m, _| m.figures().iter().all(|p| p.seen.is_some())));
+}
+
+#[gpui_kit::test]
+fn an_iteration_run_draws_only_what_it_has(cx: &mut TestAppContext) {
+    let (m, _server, _keep) = model(cx);
+    m.update(cx, |m, cx| {
+        m.set_users(1, cx);
+        m.set_bound(LoadBound::Iterations(100_000), cx);
+        m.set_delay_ms(20, cx);
+    });
+    start(cx, &m);
+    wait_points(cx, &m);
+    m.read_with(cx, |m, _| {
+        assert_eq!(m.figures().len(), m.points().len());
+    });
+    m.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &m);
+    m.update(cx, |m, cx| m.set_bound(LoadBound::Iterations(1), cx));
+    start(cx, &m);
+    assert!(
+        m.read_with(cx, |m, _| m.points().is_empty()),
+        "a new run starts empty"
+    );
+    finished(cx, &m);
+}
+
+#[gpui_kit::test]
+fn a_reader_that_stalls_gets_every_point_once_and_in_order(cx: &mut TestAppContext) {
+    let (m, _server, _keep) = model(cx);
+    m.update(cx, |m, cx| {
+        m.set_users(1, cx);
+        m.set_bound(LoadBound::Duration(s(60)), cx);
+        m.set_delay_ms(20, cx);
+    });
+    start(cx, &m);
+    wait_points(cx, &m);
+    // Only core can make these values, so a real run lends one of each.
+    let (tick, point) = m.read_with(cx, |m, _| match m.state() {
+        LoadState::Running {
+            snapshot: Some(now),
+            ..
+        } => (now.clone(), m.points()[0].clone()),
+        other => panic!("{other:?}"),
+    });
+    m.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &m);
+
+    let (mut send, events) = event_relay();
+    let mut at = |second: u64| {
+        let (mut now, mut p) = (tick.clone(), point.clone());
+        p.start = s(second);
+        now.elapsed = s(second);
+        now.points = vec![p];
+        send(LoadEvent::Tick(now));
+    };
+    (0..50).for_each(&mut at);
+    let mut got = Vec::new();
+    let mut read = || {
+        let mut ticks = 0;
+        while let Ok(event) = events.try_recv() {
+            if let LoadEvent::Tick(now) = event {
+                ticks += 1;
+                got.extend(now.points.iter().map(|p| p.start.as_secs()));
+            }
+        }
+        ticks
+    };
+    assert_eq!(read(), 16, "the channel stays bounded");
+    at(50);
+    assert_eq!(read(), 1);
+    at(51);
+    assert_eq!(read(), 1);
+    assert_eq!(got, (0..52).collect::<Vec<u64>>());
 }

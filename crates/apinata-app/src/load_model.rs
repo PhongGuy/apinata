@@ -7,16 +7,16 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadProfile,
-    LoadReport, LoadSnapshot, LoadStage, PlanOptions, ProfileKind, RunOptions, TagFilter,
-    load_secs,
+    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadPoint,
+    LoadProfile, LoadReport, LoadSnapshot, LoadStage, PlanOptions, PlannedPoint, ProfileKind,
+    RunOptions, TagFilter, load_secs,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity};
 
 use crate::command::Planned;
 use crate::confirm::{self, Ask, Choice};
 use crate::executor;
-use crate::load_chart::users_text;
+use crate::load_chart::{ChartPoint, Seen, users_text};
 use crate::prompt_vars::prompt_answers;
 use crate::run_prep;
 use crate::runner_model::{PLAN_UNANSWERED, RunTarget};
@@ -75,11 +75,19 @@ pub enum LoadState {
         users: usize,
         /// When the run ends.
         bound: LoadBound,
+        /// The buckets the run will have; empty when only iterations end it.
+        planned: Vec<PlannedPoint>,
     },
     /// Cancelled; waiting for the partial report.
     Stopping {
         /// The figures when Cancel was pressed, then each later tick.
         snapshot: Option<LoadSnapshot>,
+        /// The users the run started.
+        users: usize,
+        /// When the run would have ended.
+        bound: LoadBound,
+        /// The buckets the run would have had; empty when only iterations end it.
+        planned: Vec<PlannedPoint>,
     },
     /// The run ended, cancelled or not.
     Finished(Box<LoadReport>),
@@ -111,6 +119,8 @@ pub struct LoadModel {
     max_error_pct: Option<f64>,
     min_rps: Option<f64>,
     state: LoadState,
+    // The timeline points taken out of each tick, so the snapshot holds none.
+    points: Vec<LoadPoint>,
     // Requests in the running plan, which an iteration bound's progress counts against.
     plan_requests: usize,
     cancel: Option<CancelHandle>,
@@ -141,6 +151,7 @@ impl LoadModel {
             max_error_pct: None,
             min_rps: None,
             state: LoadState::Idle,
+            points: Vec::new(),
             plan_requests: 0,
             cancel: None,
             task: None,
@@ -356,6 +367,35 @@ impl LoadModel {
         &self.state
     }
 
+    /// The points received in the current or last run, oldest first.
+    pub fn points(&self) -> &[LoadPoint] {
+        &self.points
+    }
+
+    /// What the chart shows: the plan before a run, the run so far and the plan ahead while it
+    /// goes, and the report's timeline after it.
+    pub fn figures(&self) -> Vec<ChartPoint> {
+        match &self.state {
+            // Both lists start at the first bucket and share its width, so the plan carries on
+            // where the measured points stop.
+            LoadState::Running { planned, .. } | LoadState::Stopping { planned, .. } => {
+                let ahead = planned.get(self.points.len()..).unwrap_or_default();
+                (self.points.iter().map(measured))
+                    .chain(ahead.iter().map(unmeasured))
+                    .collect()
+            }
+            LoadState::Finished(report) => report.timeline.points.iter().map(measured).collect(),
+            _ => (self.options().planned_points())
+                .map(|plan| plan.iter().map(unmeasured).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether the finished run outlasted the buckets core keeps.
+    pub fn figures_cut(&self) -> bool {
+        matches!(&self.state, LoadState::Finished(report) if report.timeline.truncated)
+    }
+
     /// The requests one iteration of the current or last run sends.
     pub fn plan_requests(&self) -> usize {
         self.plan_requests
@@ -387,12 +427,16 @@ impl LoadModel {
         {
             return false;
         }
+        self.points.clear();
         // Settings core refuses fail here, before a plan, a prompt or a consent question.
         let options = self.options();
-        if let Err(e) = options.resolved_stages() {
-            self.set_state(LoadState::Failed(refusal(&e)), cx);
-            return true;
-        }
+        let ahead = match options.planned_points() {
+            Ok(ahead) => ahead,
+            Err(e) => {
+                self.set_state(LoadState::Failed(refusal(&e)), cx);
+                return true;
+            }
+        };
         cx.set_global(LoadSlot(Some(id)));
         if !self.release_hooked {
             self.release_hooked = true;
@@ -465,6 +509,7 @@ impl LoadModel {
                 snapshot: None,
                 users,
                 bound,
+                planned: ahead,
             };
             let requests = planned.plan.requests().count();
             let begin = |m: &mut LoadModel, cx: &mut Context<LoadModel>| {
@@ -474,9 +519,7 @@ impl LoadModel {
             if this.update(cx, begin).is_err() {
                 return;
             }
-            // Ticks that find the channel full are dropped: the next one carries newer figures.
-            let (tx, rx) = async_channel::bounded::<LoadEvent>(16);
-            let on_event = Box::new(move |event: LoadEvent| drop(tx.try_send(event)));
+            let (on_event, rx) = event_relay();
             let Planned { plan, context } = planned;
             let run = apinata_core::run_load(plan, context, exec, opts, load, cancel, on_event);
             let run = cx.update(|cx| tokio_bridge::spawn_load(cx, run));
@@ -504,32 +547,45 @@ impl LoadModel {
     /// Cancels the run: before the users start it is dropped and the panel returns to idle;
     /// while they run they stop and the run ends with its partial report.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        match &self.state {
+        match &mut self.state {
             LoadState::Planning | LoadState::Confirming => {
                 self.task = None;
                 self.cancel = None;
                 self.set_state(LoadState::Idle, cx);
             }
-            LoadState::Running { snapshot, .. } => {
-                let snapshot = snapshot.clone();
+            LoadState::Running {
+                snapshot,
+                users,
+                bound,
+                planned,
+            } => {
+                let stopping = LoadState::Stopping {
+                    snapshot: snapshot.take(),
+                    users: *users,
+                    bound: bound.clone(),
+                    planned: std::mem::take(planned),
+                };
                 if let Some(cancel) = &self.cancel {
                     cancel.cancel();
                 }
-                self.set_state(LoadState::Stopping { snapshot }, cx);
+                self.set_state(stopping, cx);
             }
             _ => {}
         }
     }
 
-    // `Started` fixes the user count and each tick replaces the figures; the report itself
-    // comes from the run's result, so `Finished` is ignored.
+    // `Started` fixes the user count; each tick replaces the figures and adds its points. The
+    // report comes from the run's result, so `Finished` is ignored.
     fn apply(&mut self, event: LoadEvent, cx: &mut Context<Self>) {
         match (&mut self.state, event) {
             (LoadState::Running { users, .. }, LoadEvent::Started { users: n }) => *users = n,
             (
-                LoadState::Running { snapshot, .. } | LoadState::Stopping { snapshot },
-                LoadEvent::Tick(now),
-            ) => *snapshot = Some(now),
+                LoadState::Running { snapshot, .. } | LoadState::Stopping { snapshot, .. },
+                LoadEvent::Tick(mut now),
+            ) => {
+                self.points.append(&mut now.points);
+                *snapshot = Some(now);
+            }
             _ => return,
         }
         cx.notify();
@@ -542,6 +598,52 @@ impl LoadModel {
             free_slot(cx.entity_id(), cx);
         }
         cx.notify();
+    }
+}
+
+/// A run's event callback and the bounded channel it feeds. An event that finds the channel full
+/// is dropped, but a tick's points wait for the next tick.
+pub fn event_relay() -> (
+    Box<dyn FnMut(LoadEvent) + Send>,
+    async_channel::Receiver<LoadEvent>,
+) {
+    let (tx, rx) = async_channel::bounded(16);
+    // Core caps a run's points, which bounds this too. Points still here at the end are in the
+    // report, which is all the finished chart reads.
+    let mut held: Vec<LoadPoint> = Vec::new();
+    let relay = move |mut event: LoadEvent| {
+        // Points that waited are older, so they go ahead of the tick's own.
+        if let LoadEvent::Tick(now) = &mut event {
+            held.append(&mut now.points);
+            std::mem::swap(&mut held, &mut now.points);
+        }
+        if let Err(refused) = tx.try_send(event)
+            && let LoadEvent::Tick(now) = refused.into_inner()
+        {
+            held = now.points;
+        }
+    };
+    (Box::new(relay), rx)
+}
+
+fn measured(point: &LoadPoint) -> ChartPoint {
+    ChartPoint {
+        end: point.start.saturating_add(point.width),
+        target: point.target_users,
+        seen: Some(Seen {
+            active: point.active_users,
+            sent: point.counts.sent,
+            error_pct: point.counts.error_rate() * 100.0,
+            p95_ms: (point.latency.as_ref()).map(|l| l.p95.as_secs_f64() * 1000.0),
+        }),
+    }
+}
+
+fn unmeasured(point: &PlannedPoint) -> ChartPoint {
+    ChartPoint {
+        end: point.end,
+        target: point.target_users,
+        seen: None,
     }
 }
 

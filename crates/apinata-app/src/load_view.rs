@@ -454,8 +454,14 @@ fn live(m: &LoadModel, cx: &App) -> Option<AnyElement> {
             snapshot,
             users,
             bound,
+            ..
+        }
+        | LoadState::Stopping {
+            snapshot,
+            users,
+            bound,
+            ..
         } => (snapshot.as_ref(), *users, bound),
-        LoadState::Stopping { snapshot } => (snapshot.as_ref(), m.users(), m.bound()),
         _ => return None,
     };
     let done = snapshot.map_or(0.0, |s| progress(s, bound, m.plan_requests()));
