@@ -388,7 +388,12 @@ fn scrubbed(mut report: Value) -> Value {
                 for (key, value) in map.iter_mut() {
                     if matches!(
                         key.as_str(),
-                        "latency_ms" | "elapsed_ms" | "requests_per_second" | "peak_users"
+                        "latency_ms"
+                            | "elapsed_ms"
+                            | "requests_per_second"
+                            | "peak_users"
+                            | "points"
+                            | "late"
                     ) {
                         *value = Value::String("[scrubbed]".into());
                     } else {
@@ -754,6 +759,280 @@ fn run_help_documents_the_limits() {
         "--max-error-rate <PCT>",
         "--min-rps <N>",
         "limit not met",
+    ] {
+        assert!(help.contains(needle), "{needle} missing from:\n{help}");
+    }
+}
+
+#[test]
+fn profile_flags_need_users_and_refuse_bad_values() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let run = ["--users", "4", "--duration", "60s"];
+    let alone: &[&[&str]] = &[
+        &["--profile", "spike"],
+        &["--base-users", "2"],
+        &["--spike-at", "5s"],
+        &["--spike-for", "5s"],
+        &["--hold", "5s"],
+        &["--ramp-down", "5s"],
+        &["--stages", "0s:2"],
+    ];
+    let bad: &[&[&str]] = &[
+        &["--profile", "wave"],
+        &["--base-users", "x"],
+        &["--base-users", "257"],
+        &["--spike-at", "1.5s"],
+        &["--stages", "5x:3"],
+        &["--stages", ""],
+    ];
+    let mut cases: Vec<Vec<&str>> = alone.iter().map(|a| a.to_vec()).collect();
+    cases.extend(bad.iter().map(|b| [&run[..], *b].concat()));
+    for args in cases {
+        let (code, stdout, stderr) = load(dir.path(), &args);
+        assert_eq!(code, 3, "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+    }
+}
+
+#[test]
+fn a_flag_outside_its_profile_is_refused_in_its_own_words() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["--profile", "peak", "--spike-at", "5s"],
+            "--spike-at cannot be used with the peak profile",
+        ),
+        (
+            &["--profile", "peak", "--spike-for", "5s"],
+            "--spike-for cannot be used with the peak profile",
+        ),
+        (
+            &["--profile", "spike", "--ramp-up", "5s"],
+            "--ramp-up cannot be used with the spike profile",
+        ),
+        (
+            &["--profile", "spike", "--ramp-down", "5s"],
+            "--ramp-down cannot be used with the spike profile",
+        ),
+        (
+            &["--profile", "fixed", "--ramp-up", "5s"],
+            "--ramp-up cannot be used with the fixed profile",
+        ),
+        (
+            &["--profile", "fixed", "--base-users", "2"],
+            "--base-users cannot be used with the fixed profile",
+        ),
+        (
+            &["--hold", "5s"],
+            "--hold cannot be used with the fixed profile",
+        ),
+        (
+            &["--ramp-up", "2s", "--ramp-down", "2s"],
+            "--ramp-down cannot be used with the ramp-up profile",
+        ),
+        (
+            &["--profile", "ramp-up"],
+            "--profile ramp-up needs --ramp-up",
+        ),
+    ];
+    for (flags, message) in cases {
+        let args = [&["--users", "10", "--duration", "60s"][..], *flags].concat();
+        let (code, stdout, stderr) = load(dir.path(), &args);
+        assert_eq!(code, 3, "{flags:?}: {stderr}");
+        assert!(stderr.contains(message), "{flags:?}: {stderr}");
+        assert!(stdout.is_empty(), "{flags:?}: {stdout}");
+    }
+}
+
+#[test]
+fn stages_conflict_with_the_profile_flags() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    for flags in [
+        &["--profile", "spike"][..],
+        &["--ramp-up", "1s"],
+        &["--base-users", "1"],
+        &["--spike-at", "1s"],
+        &["--spike-for", "1s"],
+        &["--hold", "1s"],
+        &["--ramp-down", "1s"],
+    ] {
+        let args = [
+            &["--users", "4", "--duration", "60s", "--stages", "0s:2"][..],
+            flags,
+        ]
+        .concat();
+        let (code, _, stderr) = load(dir.path(), &args);
+        assert_eq!(code, 3, "{flags:?}: {stderr}");
+        assert!(
+            stderr.contains("cannot be used with"),
+            "{flags:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_shape_core_refuses_is_named_before_anything_is_sent() {
+    let dir = collection("http://127.0.0.1:9/ok", 1);
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "--users",
+                "10",
+                "--duration",
+                "30s",
+                "--profile",
+                "spike",
+                "--spike-at",
+                "25s",
+                "--spike-for",
+                "10s",
+            ],
+            "the profile lasts 35s, longer than the duration 30s",
+        ),
+        (
+            &["--users", "4", "--iterations", "10", "--profile", "spike"],
+            "the spike profile needs --spike-at when the run has no duration",
+        ),
+        (
+            &[
+                "--users",
+                "4",
+                "--iterations",
+                "10",
+                "--profile",
+                "peak",
+                "--ramp-up",
+                "1s",
+            ],
+            "the peak profile needs --hold when the run has no duration",
+        ),
+        (
+            &["--users", "5", "--duration", "10s", "--stages", "0s:6"],
+            "stage 1 targets 6 users, more than the run's 5 users",
+        ),
+        (
+            &[
+                "--users",
+                "10",
+                "--duration",
+                "60s",
+                "--profile",
+                "spike",
+                "--base-users",
+                "10",
+            ],
+            "the base load must be below the peak of 10 users",
+        ),
+        (
+            &["--users", "3", "--duration", "10s", "--stages", "0s:0"],
+            "a load profile must reach at least 1 user",
+        ),
+    ];
+    for (args, message) in cases {
+        let (code, stdout, stderr) = load(dir.path(), args);
+        assert_eq!(code, 3, "{args:?}: {stderr}");
+        assert!(stderr.contains(message), "{args:?}: {stderr}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spike_runs_its_stages_and_reports_each() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &[
+            "--users",
+            "4",
+            "--duration",
+            "3s",
+            "--profile",
+            "spike",
+            "--base-users",
+            "1",
+            "--spike-at",
+            "1s",
+            "--spike-for",
+            "1s",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let report = json_of(&stdout);
+    let stage = |d: u64, n: u64| serde_json::json!({"duration_ms": d, "users": n});
+    assert_eq!(report["profile"]["kind"], "spike");
+    assert_eq!(
+        report["profile"]["stages"],
+        serde_json::json!([
+            stage(0, 1),
+            stage(1000, 1),
+            stage(0, 4),
+            stage(1000, 4),
+            stage(0, 1)
+        ])
+    );
+    let labels: Vec<Value> = report["by_stage"]
+        .as_array()
+        .expect("by_stage")
+        .iter()
+        .map(|r| r["stage"].clone())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            serde_json::json!(2),
+            serde_json::json!(4),
+            serde_json::json!("tail")
+        ]
+    );
+    assert_eq!(report["peak_users"], 4);
+    assert_eq!(report["timeline"]["bucket_ms"], 1000);
+    let (code, stdout, stderr) = load(dir.path(), &["--users", "2", "--stages", "1s:2"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.starts_with("Load test: 2 users, stages profile, closed model\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\nPer stage:\n  1 "), "{stdout}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_zero_ramp_up_profile_runs_as_the_fixed_one() {
+    let s = server().await;
+    let dir = collection(&format!("{}/ok", s.uri()), 1);
+    let (code, stdout, stderr) = load(
+        dir.path(),
+        &[
+            "--users",
+            "2",
+            "--iterations",
+            "2",
+            "--profile",
+            "ramp-up",
+            "--ramp-up",
+            "0s",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(json_of(&stdout)["profile"]["kind"], "fixed");
+}
+
+#[test]
+fn run_help_documents_the_profiles() {
+    let out = apinata().args(["run", "--help"]).output().expect("runs");
+    let help = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "--profile <KIND>",
+        "--base-users <N>",
+        "--spike-at <T>",
+        "--spike-for <T>",
+        "--hold <T>",
+        "--ramp-down <T>",
+        "--stages <T:N,...>",
     ] {
         assert!(help.contains(needle), "{needle} missing from:\n{help}");
     }

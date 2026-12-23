@@ -19,7 +19,7 @@ pub struct LoadPoint {
     pub width: Duration,
     /// The users the schedule wants at the bucket's end.
     pub target_users: usize,
-    /// The users running when the bucket closed.
+    /// The users running at the bucket's end.
     pub active_users: usize,
     /// Requests that completed in the bucket.
     pub counts: LoadCounts,
@@ -152,6 +152,8 @@ fn nanos(n: u128) -> Duration {
 struct Tally {
     counts: LoadCounts,
     latency: Latency,
+    /// The users active at the first snapshot at or after the bucket's end.
+    active: Option<usize>,
 }
 
 impl Tally {
@@ -159,6 +161,7 @@ impl Tally {
         Tally {
             counts: LoadCounts::default(),
             latency: Latency::new(),
+            active: None,
         }
     }
 
@@ -291,13 +294,24 @@ impl Timeline {
             }
             self.close_next(None);
         }
+        // The settle buckets that ended by now take this count; they close a snapshot later.
+        let ended = usize::try_from(elapsed.as_nanos() / width).unwrap_or(usize::MAX);
+        let ended = ended
+            .min(self.frame.points)
+            .saturating_sub(self.closed.len());
+        while self.open.len() < ended {
+            self.open.push_back(Tally::new());
+        }
+        for tally in self.open.iter_mut().take(ended) {
+            tally.active.get_or_insert(active);
+        }
         let target = target_at(&self.frame.changes, elapsed);
         let stage = stage_at(&self.frame.stages, elapsed);
         (target, stage, self.closed[from..].to_vec())
     }
 
-    /// Closes the next bucket with the active count of the last snapshot; a bucket that holds
-    /// `cut` ends there.
+    /// Closes the next bucket with the users active at its end, or the last snapshot's count
+    /// when no snapshot reached its end; a bucket that holds `cut` ends there.
     fn close_next(&mut self, cut: Option<Duration>) {
         let start = self.frame.start_of(self.closed.len());
         let full = self.frame.width;
@@ -316,7 +330,7 @@ impl Timeline {
             start,
             width,
             target_users: target_at(&self.frame.changes, start.saturating_add(width)),
-            active_users: self.active,
+            active_users: tally.as_ref().and_then(|t| t.active).unwrap_or(self.active),
             counts,
             latency,
         });
@@ -334,15 +348,23 @@ impl Timeline {
         while self.closed.len() < want {
             self.close_next(Some(elapsed));
         }
+        // A run cut short ends its rows at `elapsed`: a stage it never reached has no row, and
+        // the tail has one only once the run passed every stage. A row holding a sample stays,
+        // so the rows always add up to the totals.
         let total = stage_total(&self.frame.stages);
         let lasts = self.frame.duration.is_some_and(|d| d > total);
         let by_stage = (self.rows.iter_mut())
             .filter_map(|row| {
-                if row.stage.is_some() {
-                    return Some(row.stats());
-                }
-                row.end = elapsed;
-                (lasts || row.tally.counts.sent > 0).then(|| row.stats())
+                let held = row.tally.counts.sent > 0;
+                let reached = if row.stage.is_some() {
+                    row.end = row.end.min(elapsed);
+                    row.start < elapsed
+                } else {
+                    row.end = elapsed;
+                    elapsed > total && lasts
+                };
+                row.end = row.end.max(row.start);
+                (reached || held).then(|| row.stats())
             })
             .collect();
         TimelineReport {
@@ -361,6 +383,7 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
+    use super::super::aggregate::SampleClass;
     use super::super::options::DEFAULT_GRACE;
     use super::*;
 
@@ -427,5 +450,57 @@ mod tests {
             stage_at(&[LoadStage::new(Duration::ZERO, 4)], Duration::ZERO),
             None
         );
+    }
+
+    #[test]
+    fn a_run_cancelled_mid_stage_ends_its_rows_at_the_elapsed_time() {
+        let spans = |elapsed| {
+            let frame = Frame::new(ProfileKind::Spike, example_one(), s(1), 100, Some(s(90)));
+            let report = Timeline::new(frame).finish(elapsed);
+            (report.by_stage.iter())
+                .map(|row| (row.stage, row.start, row.end))
+                .collect::<Vec<_>>()
+        };
+        let (first, spike) = ((Some(1), s(0), s(30)), (Some(3), s(30), s(40)));
+        assert_eq!(spans(s(35)), [first, (Some(3), s(30), s(35))]);
+        assert_eq!(spans(s(20)), [(Some(1), s(0), s(20))]);
+        assert_eq!(spans(s(40)), [first, spike]);
+        assert_eq!(spans(s(50)), [first, spike, (None, s(40), s(50))]);
+    }
+
+    #[test]
+    fn a_point_counts_the_users_active_at_its_end_not_when_it_closes() {
+        let stages = vec![LoadStage::new(Duration::ZERO, 2)];
+        let frame = Frame::new(ProfileKind::Fixed, stages, s(1), 100, None);
+        let mut timeline = Timeline::new(frame);
+        let ms = Duration::from_millis;
+        for (at, active) in [(1000, 2), (2000, 20), (3000, 5), (3200, 7)] {
+            timeline.snapshot(ms(at), active);
+        }
+        let points = timeline.finish(ms(3500)).timeline.points;
+        let active: Vec<usize> = points.iter().map(|p| p.active_users).collect();
+        assert_eq!(active, [2, 20, 5, 7]);
+    }
+
+    #[test]
+    fn a_sample_completing_at_the_finish_on_a_stage_start_keeps_its_row() {
+        let rows = |at, elapsed| {
+            let frame = Frame::new(ProfileKind::Spike, example_one(), s(1), 100, None);
+            let mut timeline = Timeline::new(frame);
+            timeline.record(&Sample {
+                item: 0,
+                class: SampleClass::Passed,
+                latency: Some(Duration::from_millis(5)),
+                status: Some(200),
+                at,
+            });
+            (timeline.finish(elapsed).by_stage.iter())
+                .map(|row| (row.stage, row.start, row.end, row.counts.sent))
+                .collect::<Vec<_>>()
+        };
+        let first = (Some(1), s(0), s(30), 0);
+        assert_eq!(rows(s(30), s(30)), [first, (Some(3), s(30), s(30), 1)]);
+        let spike = (Some(3), s(30), s(40), 0);
+        assert_eq!(rows(s(40), s(40)), [first, spike, (None, s(40), s(40), 1)]);
     }
 }

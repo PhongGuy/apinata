@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use apinata_core::{LoadLimits, LoadOptions, StatusRule, TagFilter};
+use apinata_core::{LoadLimits, LoadOptions, LoadProfile, LoadStage, StatusRule, TagFilter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,9 @@ pub(crate) const MCP_MAX_USERS: usize = 64;
 
 /// The longest one `run_load` call may run, in seconds.
 pub(crate) const MCP_MAX_DURATION_SECS: u64 = 300;
+
+/// The most timeline points a `run_load` report carries.
+const TIMELINE_POINTS: usize = 60;
 
 /// The most iterations one `run_load` call may make across all users.
 pub(crate) const MCP_MAX_LOAD_ITERATIONS: u64 = 100_000;
@@ -74,6 +77,112 @@ pub(crate) struct LoadArgs {
     pub max_error_rate_pct: Option<f64>,
     /// Fail the run when fewer requests per second complete, ramp-up included; above 0.
     pub min_rps: Option<f64>,
+    /// How the users rise and fall over the run: `spike`, `peak` or `stages`, fitting within
+    /// `duration_secs`. Every user starts at once when omitted, unless `ramp_up_secs` is set;
+    /// not with a non-zero `ramp_up_secs`.
+    #[serde(default)]
+    pub profile: Option<ProfileDoc>,
+    /// Add the report's `timeline`: users, counts and latency over time, at most 60 points.
+    #[serde(default)]
+    pub timeline: bool,
+}
+
+/// A load profile, by its `kind`. Omitted fields take the core defaults.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ProfileDoc {
+    /// A base load, then every user at once for a while, then the base again.
+    Spike {
+        /// Users held outside the spike.
+        base_users: Option<usize>,
+        /// Seconds into the run when the spike starts.
+        at_secs: Option<u64>,
+        /// Seconds the spike lasts.
+        for_secs: Option<u64>,
+    },
+    /// A rise from the base to every user, a hold, and a fall back.
+    Peak {
+        /// Users at the start and the end.
+        base_users: Option<usize>,
+        /// Seconds the rise takes.
+        rise_secs: Option<u64>,
+        /// Seconds the peak holds.
+        hold_secs: Option<u64>,
+        /// Seconds the fall takes; the rise when omitted.
+        fall_secs: Option<u64>,
+    },
+    /// Exactly these stages, each moving to its users over its seconds.
+    Stages {
+        /// The stages in order.
+        stages: Vec<StageDoc>,
+    },
+}
+
+/// One stage: reach `users` over `secs` seconds (0 jumps at once).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StageDoc {
+    /// Seconds the move takes.
+    pub secs: u64,
+    /// Users at the stage's end.
+    pub users: usize,
+}
+
+impl ProfileDoc {
+    /// Core's profile; the core defaults fill what was left out.
+    fn profile(&self) -> LoadProfile {
+        let secs = Duration::from_secs;
+        match self {
+            ProfileDoc::Spike {
+                base_users,
+                at_secs,
+                for_secs,
+            } => {
+                let mut p = LoadProfile::spike();
+                if let Some(n) = base_users {
+                    p = p.base(*n);
+                }
+                if let Some(s) = at_secs {
+                    p = p.at(secs(*s));
+                }
+                if let Some(s) = for_secs {
+                    p = p.hold(secs(*s));
+                }
+                p
+            }
+            ProfileDoc::Peak {
+                base_users,
+                rise_secs,
+                hold_secs,
+                fall_secs,
+            } => {
+                let mut p = LoadProfile::peak();
+                if let Some(n) = base_users {
+                    p = p.base(*n);
+                }
+                let timings = [
+                    (
+                        rise_secs,
+                        LoadProfile::rise as fn(LoadProfile, Duration) -> LoadProfile,
+                    ),
+                    (hold_secs, LoadProfile::hold),
+                    (fall_secs, LoadProfile::fall),
+                ];
+                for (value, set) in timings {
+                    if let Some(s) = value {
+                        p = set(p, secs(*s));
+                    }
+                }
+                p
+            }
+            ProfileDoc::Stages { stages } => LoadProfile::stages(
+                stages
+                    .iter()
+                    .map(|s| LoadStage::new(secs(s.secs), s.users))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 impl LoadArgs {
@@ -87,13 +196,27 @@ impl LoadArgs {
                 "`duration_secs` must be 1 to {MCP_MAX_DURATION_SECS}"
             ));
         }
+        if self.profile.is_some() && self.ramp_up_secs > 0 {
+            return Err(
+                "`ramp_up_secs` cannot be used with `profile`; use `rise_secs` under peak"
+                    .to_owned(),
+            );
+        }
         // Core refuses this too, but only after the script gate has filed its approval.
         if self.ramp_up_secs >= self.duration_secs {
             return Err("`ramp_up_secs` must be shorter than `duration_secs`".to_owned());
         }
-        let mut options = LoadOptions::new(self.users)
-            .duration(Duration::from_secs(self.duration_secs))
-            .ramp_up(Duration::from_secs(self.ramp_up_secs));
+        let mut options =
+            LoadOptions::new(self.users).duration(Duration::from_secs(self.duration_secs));
+        if self.ramp_up_secs > 0 {
+            options = options.ramp_up(Duration::from_secs(self.ramp_up_secs));
+        }
+        if let Some(profile) = &self.profile {
+            options = options.profile(profile.profile());
+        }
+        if self.timeline {
+            options = options.timeline_points(TIMELINE_POINTS);
+        }
         if let Some(n) = self.iterations {
             if !(1..=MCP_MAX_LOAD_ITERATIONS).contains(&n) {
                 return Err(format!(
@@ -102,7 +225,21 @@ impl LoadArgs {
             }
             options = options.iterations(n);
         }
-        Ok(options.limits(self.limits()?))
+        let options = options.limits(self.limits()?);
+        // Resolved here so a bad profile is refused before the script gate files an approval.
+        options.resolved_stages().map_err(|e| e.to_string())?;
+        Ok(options)
+    }
+
+    /// The tool's result from the report object: `timeline` only when asked for.
+    pub(crate) fn reply(
+        &self,
+        mut report: serde_json::Map<String, serde_json::Value>,
+    ) -> LoadResult {
+        if !self.timeline {
+            report.remove("timeline");
+        }
+        LoadResult(report)
     }
 
     /// The pass/fail limits, or the message naming the field out of range. Percent becomes a
@@ -206,11 +343,118 @@ pub(crate) fn tick_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apinata_core::LoadStage;
     use serde_json::json;
     use std::time::Duration;
 
     fn args(value: serde_json::Value) -> LoadArgs {
         serde_json::from_value(value).expect("args")
+    }
+
+    #[test]
+    fn a_profile_maps_to_the_core_stages() {
+        let stages = |v| {
+            args(v)
+                .options()
+                .expect("options")
+                .resolved_stages()
+                .expect("stages")
+        };
+        let (z, s) = (Duration::ZERO, Duration::from_secs);
+        assert_eq!(
+            stages(json!({"path": "", "users": 50, "duration_secs": 90,
+                "profile": {"kind": "spike", "base_users": 5, "at_secs": 30, "for_secs": 10}})),
+            [
+                LoadStage::new(z, 5),
+                LoadStage::new(s(30), 5),
+                LoadStage::new(z, 50),
+                LoadStage::new(s(10), 50),
+                LoadStage::new(z, 5)
+            ]
+        );
+        let peak = [
+            LoadStage::new(z, 4),
+            LoadStage::new(s(15), 40),
+            LoadStage::new(s(30), 40),
+            LoadStage::new(s(15), 4),
+        ];
+        assert_eq!(
+            stages(
+                json!({"path": "", "users": 40, "duration_secs": 60, "profile": {"kind": "peak"}})
+            ),
+            peak
+        );
+        assert_eq!(
+            stages(
+                json!({"path": "", "users": 40, "duration_secs": 60, "profile": {"kind": "peak",
+                "base_users": 4, "rise_secs": 15, "hold_secs": 30, "fall_secs": 15}})
+            ),
+            peak
+        );
+        assert_eq!(
+            stages(
+                json!({"path": "", "users": 5, "duration_secs": 60, "profile": {"kind": "stages",
+                "stages": [{"secs": 0, "users": 5}, {"secs": 30, "users": 5}]}})
+            ),
+            [LoadStage::new(z, 5), LoadStage::new(s(30), 5)]
+        );
+        assert_eq!(
+            stages(json!({"path": "", "users": 5, "duration_secs": 60})),
+            [LoadStage::new(z, 5)]
+        );
+        assert_eq!(
+            stages(json!({"path": "", "users": 5, "duration_secs": 60, "ramp_up_secs": 10})),
+            [LoadStage::new(s(10), 5)]
+        );
+    }
+
+    #[test]
+    fn a_bad_profile_is_refused_with_its_reason() {
+        let cases = [
+            (
+                json!({"path": "", "users": 4, "duration_secs": 60, "ramp_up_secs": 5, "profile": {"kind": "peak"}}),
+                "`ramp_up_secs` cannot be used with `profile`; use `rise_secs` under peak",
+            ),
+            (
+                json!({"path": "", "users": 64, "duration_secs": 60, "profile": {"kind": "stages", "stages": [{"secs": 0, "users": 65}]}}),
+                "stage 1 targets 65 users, more than the run's 64 users",
+            ),
+            (
+                json!({"path": "", "users": 4, "duration_secs": 10, "profile": {"kind": "spike", "at_secs": 8, "for_secs": 5}}),
+                "the profile lasts 13s, longer than the duration 10s",
+            ),
+        ];
+        for (value, message) in cases {
+            assert_eq!(
+                args(value.clone()).options().expect_err("refused"),
+                message,
+                "{value}"
+            );
+        }
+        args(json!({"path": "", "users": 4, "duration_secs": 60, "ramp_up_secs": 0, "profile": {"kind": "peak"}}))
+            .options()
+            .expect("a zero ramp beside a profile is no ramp");
+        for profile in [
+            json!({"kind": "spike", "rise_secs": 3}),
+            json!({"kind": "fixed"}),
+        ] {
+            let value = json!({"path": "", "users": 4, "duration_secs": 60, "profile": profile});
+            assert!(
+                serde_json::from_value::<LoadArgs>(value).is_err(),
+                "{profile}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_reply_drops_the_timeline_unless_asked() {
+        let report = json!({"users": 1, "timeline": {"points": []}, "by_stage": []});
+        let report = report.as_object().expect("object").clone();
+        let plain = args(json!({"path": "", "users": 1, "duration_secs": 5})).reply(report.clone());
+        assert!(!plain.0.contains_key("timeline") && plain.0.contains_key("by_stage"));
+        let asked = args(json!({"path": "", "users": 1, "duration_secs": 5, "timeline": true}))
+            .reply(report);
+        assert!(asked.0.contains_key("timeline"));
     }
 
     #[test]

@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use apinata_core::{Executor, LoadError, LoadEvent, LoadLimits, LoadOptions, PlanOptions};
+use apinata_core::{
+    Executor, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadProfile, LoadStage, PlanOptions,
+};
 
 use crate::interrupt::Interrupt;
 use crate::run::{NothingToRun, base_exec, base_options, data_file, note_untested, tag_filter};
@@ -77,9 +79,7 @@ async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
     if let Some(d) = args.duration {
         load = load.duration(d);
     }
-    if let Some(d) = args.ramp_up {
-        load = load.ramp_up(d);
-    }
+    load = with_profile(load, args)?;
     // The count is a total across users, so it never reaches the per-run iteration count.
     if let Some(n) = args.iterations {
         load = load.iterations(u64::from(n));
@@ -123,7 +123,101 @@ async fn load(args: &RunArgs) -> anyhow::Result<apinata_core::LoadReport> {
         on_event,
     )
     .await;
-    Ok(report?)
+    // Core names its own option; the shell names the flag that sets it.
+    match report {
+        Err(LoadError::ProfileTiming {
+            option, profile, ..
+        }) => Err(anyhow::anyhow!(
+            "the {profile} profile needs {} when the run has no duration",
+            timing_flag(profile, option)
+        )),
+        other => Ok(other?),
+    }
+}
+
+/// A load profile's shape on the command line.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ProfileArg {
+    /// Every user starts at once.
+    Fixed,
+    /// Users start evenly over --ramp-up.
+    RampUp,
+    /// A base load with a short burst of every user.
+    Spike,
+    /// A rise to every user, a hold and a fall back to the base.
+    Peak,
+}
+
+/// The stages `--stages` lists, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageList(pub Vec<LoadStage>);
+
+/// The flag that sets core's profile `option`, for its own error message.
+fn timing_flag(profile: &str, option: &str) -> &'static str {
+    match (profile, option) {
+        ("spike", "at") => "--spike-at",
+        ("spike", "hold") => "--spike-for",
+        ("peak", "rise") => "--ramp-up",
+        ("peak", "hold") => "--hold",
+        _ => "a timing",
+    }
+}
+
+/// Map the profile flags onto core's profile. The shell refuses only a flag the chosen profile
+/// does not take; every range and timing check is core's.
+fn with_profile(load: LoadOptions, args: &RunArgs) -> anyhow::Result<LoadOptions> {
+    if let Some(stages) = &args.stages {
+        return Ok(load.profile(LoadProfile::stages(stages.0.clone())));
+    }
+    let given = [
+        ("--ramp-up", args.ramp_up.is_some()),
+        ("--base-users", args.base_users.is_some()),
+        ("--spike-at", args.spike_at.is_some()),
+        ("--spike-for", args.spike_for.is_some()),
+        ("--hold", args.hold.is_some()),
+        ("--ramp-down", args.ramp_down.is_some()),
+    ];
+    let (kind, takes): (&str, &[&str]) = match args.profile {
+        None if args.ramp_up.is_some() => ("ramp-up", &["--ramp-up"]),
+        None | Some(ProfileArg::Fixed) => ("fixed", &[]),
+        Some(ProfileArg::RampUp) => ("ramp-up", &["--ramp-up"]),
+        Some(ProfileArg::Spike) => ("spike", &["--base-users", "--spike-at", "--spike-for"]),
+        Some(ProfileArg::Peak) => (
+            "peak",
+            &["--base-users", "--ramp-up", "--hold", "--ramp-down"],
+        ),
+    };
+    if let Some((flag, _)) = given.iter().find(|(f, set)| *set && !takes.contains(f)) {
+        anyhow::bail!("{flag} cannot be used with the {kind} profile");
+    }
+    let base = |p: LoadProfile| match args.base_users {
+        Some(n) => p.base(n as usize),
+        None => p,
+    };
+    let set = |p: LoadProfile, d: Option<Duration>, f: fn(LoadProfile, Duration) -> LoadProfile| {
+        match d {
+            Some(d) => f(p, d),
+            None => p,
+        }
+    };
+    Ok(match args.profile {
+        // A zero ramp stays the fixed profile, as core's own ramp-up option keeps it.
+        None | Some(ProfileArg::RampUp) => match args.ramp_up {
+            Some(d) => load.ramp_up(d),
+            None if args.profile.is_some() => anyhow::bail!("--profile ramp-up needs --ramp-up"),
+            None => load,
+        },
+        Some(ProfileArg::Fixed) => load.profile(LoadProfile::fixed()),
+        Some(ProfileArg::Spike) => {
+            let p = set(base(LoadProfile::spike()), args.spike_at, LoadProfile::at);
+            load.profile(set(p, args.spike_for, LoadProfile::hold))
+        }
+        Some(ProfileArg::Peak) => {
+            let p = set(base(LoadProfile::peak()), args.ramp_up, LoadProfile::rise);
+            let p = set(p, args.hold, LoadProfile::hold);
+            load.profile(set(p, args.ramp_down, LoadProfile::fall))
+        }
+    })
 }
 
 /// Parse a load-test time: a whole number followed by `s`, `m` or `h`, or bare seconds.
@@ -148,6 +242,31 @@ pub(crate) fn parse_duration(s: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
+/// Parse `--stages`: comma-separated `T:N` pairs, each a time as `parse_duration` takes it and
+/// a whole user count. Every refusal carries the expected form.
+pub(crate) fn parse_stages(s: &str) -> Result<StageList, String> {
+    let refuse = |why: String| {
+        format!("invalid stages `{s}`: {why}; expected T:N,... such as 0s:5,30s:5,0s:50")
+    };
+    let stage = |part: &str| {
+        let (time, users) = part
+            .split_once(':')
+            .ok_or_else(|| format!("`{part}` is not a T:N pair"))?;
+        let duration = parse_duration(time)?;
+        // usize::from_str accepts a leading `+`, so require plain digits first.
+        let users = Some(users)
+            .filter(|u| !u.is_empty() && u.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|u| u.parse::<usize>().ok())
+            .ok_or_else(|| format!("`{users}` is not a whole user count"))?;
+        Ok(LoadStage::new(duration, users))
+    };
+    s.split(',')
+        .map(stage)
+        .collect::<Result<Vec<_>, String>>()
+        .map(StageList)
+        .map_err(refuse)
+}
+
 /// Parse a load-test percentage: a finite number from 0 to 100.
 pub(crate) fn parse_percent(s: &str) -> Result<f64, String> {
     s.parse::<f64>()
@@ -166,8 +285,32 @@ pub(crate) fn parse_rps(s: &str) -> Result<f64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_duration, parse_percent, parse_rps};
+    use super::{parse_duration, parse_percent, parse_rps, parse_stages};
+    use apinata_core::LoadStage;
     use std::time::Duration;
+
+    #[test]
+    fn stages_take_time_and_user_pairs() {
+        let z = Duration::ZERO;
+        assert_eq!(
+            parse_stages("0s:5,30s:5,0s:50").map(|s| s.0),
+            Ok(vec![
+                LoadStage::new(z, 5),
+                LoadStage::new(Duration::from_secs(30), 5),
+                LoadStage::new(z, 50)
+            ])
+        );
+        assert_eq!(
+            parse_stages("2m:10").map(|s| s.0),
+            Ok(vec![LoadStage::new(Duration::from_secs(120), 10)])
+        );
+        for bad in [
+            "", "5", "5s", "5s:", ":5", "5s:x", "5x:3", "5s:3,", "5s:-1", "1s:2:3",
+        ] {
+            let err = parse_stages(bad).expect_err(bad);
+            assert!(err.contains("T:N"), "{bad}: {err}");
+        }
+    }
 
     #[test]
     fn durations_take_seconds_minutes_hours_or_bare_seconds() {

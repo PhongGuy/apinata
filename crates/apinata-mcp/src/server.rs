@@ -3225,8 +3225,12 @@ impl ApinataServer {
                        empty loads the whole collection): `users` virtual users (1 to 64) each \
                        send the requests in turn for `duration_secs` (1 to 300), or until \
                        `iterations` (1 to 100000) across all users, starting evenly over \
-                       `ramp_up_secs`. Returns the CLI's JSON report: counts, latency \
-                       percentiles, errors and why the run stopped. Only local hosts are \
+                       `ramp_up_secs`, or following `profile`: `spike` (`base_users`, \
+                       `at_secs`, `for_secs`), `peak` (`base_users`, `rise_secs`, `hold_secs`, \
+                       `fall_secs`) or `stages` (each `secs` and `users`). Returns the CLI's \
+                       JSON report: counts, latency percentiles, errors, why the run stopped \
+                       and, for a profile, `by_stage`; `timeline: true` adds the report's \
+                       timeline of at most 60 points. Only local hosts are \
                        reached: a load run sends far more than one approval could cover, so a \
                        plan reaching any other host, trusted or not, is refused before anything \
                        is sent or filed. Keep `duration_secs` under the client's tool timeout. \
@@ -3388,7 +3392,7 @@ impl ApinataServer {
                 e => e.to_string(),
             })?;
         let parsed = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
-        Ok(Json(LoadResult(parsed)))
+        Ok(Json(args.reply(parsed)))
     }
 
     #[tool(

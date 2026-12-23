@@ -1759,8 +1759,8 @@ pub struct RunArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub iterations: Option<u32>,
     /// Load test: run N virtual users (1 to 256), each looping over the requests until
-    /// --duration or --iterations is reached, and print throughput, error rate and latency
-    /// percentiles.
+    /// --duration or --iterations is reached, or a spike, peak or --stages profile ends, and
+    /// print throughput, error rate and latency percentiles.
     #[arg(
         long,
         value_name = "N",
@@ -1776,9 +1776,43 @@ pub struct RunArgs {
     /// Load test wall time, ramp-up included: 30s, 5m, 1h or bare seconds.
     #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
     pub duration: Option<std::time::Duration>,
-    /// Load test: start the users evenly over this time instead of all at once.
+    /// Load test: start the users evenly over this time instead of all at once. Under
+    /// --profile peak, how long the rise to every user takes.
     #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
     pub ramp_up: Option<std::time::Duration>,
+    /// Load test: how the users rise and fall. fixed starts them all at once, ramp-up over
+    /// --ramp-up, spike holds a base load with a short burst of every user, and peak rises to
+    /// every user, holds and falls back to the base.
+    #[arg(long, value_name = "KIND", value_enum, requires = "users")]
+    pub profile: Option<load_cmd::ProfileArg>,
+    /// Load test: the users a spike or peak profile holds outside its burst or peak, below
+    /// --users; by default a tenth of --users, at least 1, or 0 when --users is 1.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(0..=apinata_core::MAX_USERS as u64), requires = "users")]
+    pub base_users: Option<u64>,
+    /// Load test: when the spike profile's burst starts; a third of --duration by default.
+    #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
+    pub spike_at: Option<std::time::Duration>,
+    /// Load test: how long the spike profile's burst lasts; a sixth of --duration by default.
+    #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
+    pub spike_for: Option<std::time::Duration>,
+    /// Load test: how long the peak profile holds every user; half of --duration by default.
+    #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
+    pub hold: Option<std::time::Duration>,
+    /// Load test: how long the peak profile takes to fall back to the base; the rise by default.
+    #[arg(long, value_name = "T", value_parser = load_cmd::parse_duration, requires = "users")]
+    pub ramp_down: Option<std::time::Duration>,
+    /// Load test: run these stages in order, each moving to N users over T (0s jumps at once),
+    /// such as 0s:5,30s:5,0s:50; up to 32 stages, and the last count holds until --duration.
+    #[arg(
+        long,
+        value_name = "T:N,...",
+        value_parser = load_cmd::parse_stages,
+        requires = "users",
+        conflicts_with_all = [
+            "profile", "ramp_up", "base_users", "spike_at", "spike_for", "hold", "ramp_down",
+        ]
+    )]
+    pub stages: Option<load_cmd::StageList>,
     /// Load test: confirm one non-local host the run may reach; repeat for each host. Local
     /// hosts need no confirmation.
     #[arg(long, value_name = "HOST", requires = "users")]
