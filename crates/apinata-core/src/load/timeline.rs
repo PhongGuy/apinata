@@ -427,6 +427,7 @@ impl Timeline {
 mod tests {
     use super::super::aggregate::SampleClass;
     use super::super::options::DEFAULT_GRACE;
+    use super::super::tally::LoadErrorKind;
     use super::*;
 
     fn s(n: u64) -> Duration {
@@ -631,6 +632,50 @@ mod tests {
         (samples[1..].iter()).for_each(|(_, latency)| both.record(ms(*latency)));
         assert_eq!(timeline.points[2].latency, Some(both.percentiles()));
         assert!(both.percentiles().p95 < ms(20));
+    }
+
+    #[test]
+    fn a_joined_point_counts_every_outcome_of_both_parts() {
+        let mut timeline = fixed(100);
+        // Each outcome its own number of times, so one filed under another shows.
+        let mut add = |at: u64, class: SampleClass, times: usize| {
+            for _ in 0..times {
+                timeline.record(&Sample {
+                    item: 0,
+                    class: class.clone(),
+                    latency: None,
+                    status: None,
+                    at: ms(at),
+                });
+            }
+        };
+        let errored = SampleClass::Errored {
+            kind: LoadErrorKind::Transport,
+            message: "timed out".to_owned(),
+        };
+        for (at, more) in [(2500, 0), (3001, 1)] {
+            add(at, SampleClass::Passed, 1 + more);
+            add(at, SampleClass::Failed, 3 + more);
+            add(at, errored.clone(), 5 + more);
+            add(at, SampleClass::Interrupted, 7 + more);
+        }
+        let points = timeline.finish(ms(3003)).timeline.points;
+        let c = points[2].counts;
+        assert_eq!(
+            (c.sent, c.passed, c.failed, c.errored, c.interrupted),
+            (36, 3, 7, 11, 15)
+        );
+    }
+
+    #[test]
+    fn a_joined_point_keeps_the_active_users_of_its_own_bucket() {
+        let mut timeline = fixed(100);
+        for (at, active) in [(1000, 1), (2000, 2), (3000, 4), (3002, 0)] {
+            timeline.snapshot(ms(at), active);
+        }
+        let points = timeline.finish(ms(3003)).timeline.points;
+        let active: Vec<usize> = points.iter().map(|p| p.active_users).collect();
+        assert_eq!(active, [1, 2, 4], "the users left after 3 s, not before");
     }
 
     #[test]
