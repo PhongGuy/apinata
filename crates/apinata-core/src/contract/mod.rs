@@ -3,6 +3,8 @@
 mod checks;
 #[cfg_attr(not(test), allow(dead_code))] // first called in Task 8
 mod ecma;
+#[cfg(test)]
+mod ecma_oracle;
 mod index;
 mod matcher;
 #[cfg(test)]
