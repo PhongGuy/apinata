@@ -291,7 +291,7 @@ pub enum LoadError {
         users: usize,
     },
     /// The profile's stages outlast the run's duration.
-    #[error("the profile lasts {}, longer than the duration {}", secs_text(.profile), secs_text(.duration))]
+    #[error("{}", too_long_text(*.profile, *.duration))]
     ProfileTooLong {
         /// The sum of the stage durations.
         profile: Duration,
@@ -322,9 +322,20 @@ pub enum LoadError {
     },
 }
 
-/// A duration as the report prints a setting.
-fn secs_text(d: &Duration) -> String {
-    load_secs(*d)
+/// The refusal of a profile that outlasts its run. Both times read as the report prints them,
+/// unless rounding makes them the same: then each shows every digit it has.
+fn too_long_text(profile: Duration, duration: Duration) -> String {
+    let (mut lasts, mut limit) = (load_secs(profile), load_secs(duration));
+    if lasts == limit {
+        (lasts, limit) = (exact_secs(profile), exact_secs(duration));
+    }
+    format!("the profile lasts {lasts}, longer than the duration {limit}")
+}
+
+/// A duration in seconds without rounding: "10.03s", or "10s" for a whole number.
+fn exact_secs(d: Duration) -> String {
+    let text = format!("{}.{:09}", d.as_secs(), d.subsec_nanos());
+    format!("{}s", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
 #[cfg(test)]
@@ -403,6 +414,30 @@ mod tests {
         ];
         for (error, text) in cases {
             assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_profile_just_over_the_duration_reads_as_longer() {
+        let ms = Duration::from_millis;
+        for (profile, duration, text) in [
+            (ms(10_030), secs(10), "10.03s, longer than the duration 10s"),
+            (
+                ms(10_049),
+                ms(10_020),
+                "10.049s, longer than the duration 10.02s",
+            ),
+            (
+                secs(10) + Duration::from_nanos(1),
+                secs(10),
+                "10.000000001s, longer than the duration 10s",
+            ),
+            // Two labels that already differ stay as short as elsewhere.
+            (ms(10_060), secs(10), "10.1s, longer than the duration 10s"),
+            (secs(35), secs(30), "35s, longer than the duration 30s"),
+        ] {
+            let error = LoadError::ProfileTooLong { profile, duration };
+            assert_eq!(error.to_string(), format!("the profile lasts {text}"));
         }
     }
 
