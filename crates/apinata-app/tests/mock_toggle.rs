@@ -1208,6 +1208,78 @@ fn the_refused_count_redraws_the_open_list_without_a_hit(cx: &mut TestAppContext
     );
 }
 
+// A collection whose `/big` answer is far more than the system buffers for a client that
+// is not reading, with a scenario that cuts it partway.
+fn mocked_big() -> tempfile::TempDir {
+    let root = format!(
+        "{ROOT}extensions:\n  apinata:\n    mockScenarios:\n      - name: cut-big\n        disconnect: {{percent: 100, mode: close, afterBytes: 14000000}}\n"
+    );
+    let big = format!(
+        "{}examples:\n  - name: ok\n    response:\n      status: 200\n      body:\n        type: json\n        data: '\"{}\"'\n",
+        request("big", "http://api.test/big"),
+        "a".repeat(16_000_000)
+    );
+    write_tree(&[("opencollection.yml", &root), ("big.yml", &big)])
+}
+
+// Asks for the cut `/big` answer through a small fixed receive buffer and never reads it.
+fn ask_and_never_read(addr: SocketAddr) -> TcpStream {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    socket.set_recv_buffer_size(64 * 1024).unwrap();
+    socket
+        .connect_timeout(&addr.into(), Duration::from_secs(5))
+        .unwrap();
+    let mut s: TcpStream = socket.into();
+    write!(
+        s,
+        "GET /big HTTP/1.1\r\nHost: {addr}\r\nx-mock-scenario: cut-big\r\n\r\n"
+    )
+    .unwrap();
+    s
+}
+
+fn core_unread(cx: &mut TestAppContext, s: &Started) -> u64 {
+    s.ws.read_with(cx, |w, _| w.mock_refused(&s.root).map(|r| r.unread))
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn an_answer_dropped_unread_is_counted_in_the_open_list(cx: &mut TestAppContext) {
+    let col = mocked_big();
+    let s = start(cx, &col);
+    let root = s.root.clone();
+    s.ws.update(cx, |w, cx| w.set_mock(&root, true, cx));
+    let addr = running(cx, &s.ws, &s.root);
+    frame(cx, s.win);
+    open_received(cx, &s);
+    assert!(!present(cx, s.win, "mock-unread"));
+    let _stalled = ask_and_never_read(addr);
+    wait_real(cx, |cx| core_unread(cx, &s) == 1);
+    // No hit comes with it, so only the open list's tick redraws for it.
+    cx.executor()
+        .advance_clock(apinata_app::mock_server::REFUSED_TICK);
+    cx.run_until_parked();
+    assert_eq!(
+        label(cx, s.win, "mock-unread").as_deref(),
+        Some("1 answer dropped because the client stopped reading")
+    );
+}
+
+#[test]
+fn the_unread_line_counts_answers_and_is_left_out_at_zero() {
+    use apinata_app::mock_server::{Refused, unread_line};
+    let refused = |unread| Refused {
+        count: 0,
+        limit: 1,
+        unread,
+    };
+    assert_eq!(unread_line(refused(0)), None);
+    assert_eq!(
+        unread_line(refused(2)).as_deref(),
+        Some("2 answers dropped because the client stopped reading")
+    );
+}
+
 #[gpui_kit::test]
 fn a_new_server_starts_with_no_refused_line(cx: &mut TestAppContext) {
     let col = mocked();
