@@ -135,6 +135,45 @@ pub fn arrives(cx: &mut TestAppContext, a: &App, link: &str) {
     cx.run_until_parked();
 }
 
+/// What the trust file keeps for `LINK`'s address each time the app's approvals tell their
+/// views to look again, oldest first.
+pub fn told(
+    cx: &mut TestAppContext,
+    a: &App,
+) -> std::rc::Rc<std::cell::RefCell<Vec<Option<bool>>>> {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (log, trust, root) = (seen.clone(), a.trust.clone(), a.s.root.clone());
+    cx.update(|cx| {
+        let approvals = cx.global::<apinata_app::app::AppState>().approvals.clone();
+        cx.observe(&approvals, move |_, _| {
+            let kept = ScriptTrust::load(&trust)
+                .ok()
+                .and_then(|t| t.contract_fetch_origin(&root, &origin(LINK)));
+            log.borrow_mut().push(kept);
+        })
+        .detach();
+    });
+    seen
+}
+
+#[gpui_kit::test]
+fn a_kept_answer_tells_the_views_once_it_is_written(cx: &mut TestAppContext) {
+    for (button, answered) in [
+        ("contract-fetch-allow", true),
+        ("contract-fetch-never", false),
+    ] {
+        let a = app(cx);
+        let seen = told(cx, &a);
+        start_send(cx, &a);
+        wait_real(cx, |cx| asked(cx, &a));
+        assert!(!seen.borrow().contains(&Some(answered)), "{button}");
+        answer(cx, &a, button);
+        finished(cx, &a.model);
+        cx.run_until_parked();
+        assert!(seen.borrow().contains(&Some(answered)), "{button}");
+    }
+}
+
 /// Every description fetch that reached the stand-in server, as the host it was asked for
 /// and the path.
 pub fn fetched(cx: &mut TestAppContext, a: &App) -> Vec<(String, String)> {

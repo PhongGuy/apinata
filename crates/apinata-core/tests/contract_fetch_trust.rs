@@ -1,7 +1,7 @@
 //! The answers to "fetch this collection's OpenAPI description?", kept in the script trust
 //! file: addresses allowed, and hosts refused as a whole.
 
-use apinata_core::{DescriptionOrigin, ScriptDecision, ScriptTrust};
+use apinata_core::{ContractAnswer, DescriptionOrigin, ScriptDecision, ScriptTrust};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::PathBuf;
@@ -292,4 +292,134 @@ fn an_answer_not_in_its_own_written_form_reads_as_unanswered() {
         entry["contract_origins"],
         json!(["http://kept.example.org:8080"])
     );
+}
+
+impl Kept {
+    fn listed(&self) -> Vec<ContractAnswer> {
+        let trust = ScriptTrust::load(&self.file).unwrap();
+        trust.contract_answers(self.coll.path())
+    }
+
+    fn forget(&self, answer: &ContractAnswer) {
+        let path = self.coll.path();
+        ScriptTrust::update(&self.file, |t| t.forget_contract_answer(path, answer)).unwrap();
+    }
+}
+
+fn allowed(link: &str) -> ContractAnswer {
+    ContractAnswer::Allowed(origin(link))
+}
+
+fn never(host: &str) -> ContractAnswer {
+    ContractAnswer::Never(host.to_owned())
+}
+
+#[test]
+fn answers_list_allowed_addresses_then_refused_hosts_each_by_text() {
+    let k = kept();
+    assert_eq!(k.listed(), []);
+    for link in [
+        "https://a.example:8443/x",
+        "https://a.example.org/x",
+        "https://a.example/x",
+        "http://b.example:8080/x",
+    ] {
+        k.set(link, Some(true));
+    }
+    k.set("https://z.example/x", Some(false));
+    k.set("https://m.example/x", Some(false));
+    assert_eq!(
+        k.listed(),
+        [
+            allowed("http://b.example:8080"),
+            allowed("https://a.example"),
+            allowed("https://a.example.org"),
+            allowed("https://a.example:8443"),
+            never("m.example"),
+            never("z.example"),
+        ]
+    );
+    let elsewhere = TempDir::new().unwrap();
+    let trust = ScriptTrust::load(&k.file).unwrap();
+    assert_eq!(trust.contract_answers(elsewhere.path()), []);
+}
+
+#[test]
+fn an_address_and_a_host_are_shown_in_one_spelling() {
+    assert_eq!(
+        allowed("https://Specs.Example.com.:443/a?t=1").shown(),
+        "https://specs.example.com"
+    );
+    assert_eq!(
+        allowed("https://bücher.example/a").shown(),
+        "https://xn--bcher-kva.example"
+    );
+    assert_eq!(
+        allowed("http://[::ffff:10.0.0.1]:8080/a").shown(),
+        "http://[::ffff:10.0.0.1]:8080"
+    );
+    // A refused host is listed as it was stored, and shown the way an address shows it.
+    let k = kept();
+    k.set("http://[::ffff:10.0.0.1]:8080/a", Some(false));
+    let shown: Vec<String> = k.listed().iter().map(ContractAnswer::shown).collect();
+    assert_eq!(shown, ["[::ffff:10.0.0.1]"]);
+}
+
+#[test]
+fn an_answer_covers_its_address_or_its_whole_host() {
+    for (link, by_address, by_host) in [
+        ("https://specs.example.com/v2?t=1", true, true),
+        ("https://SPECS.example.com.:443/", true, true),
+        ("https://specs.example.com:8443/", false, true),
+        ("http://specs.example.com/", false, true),
+        ("https://other.example.com/", false, false),
+        ("https://u:p@specs.example.com/", false, false),
+        ("not a link", false, false),
+    ] {
+        assert_eq!(
+            allowed("https://specs.example.com").covers(link),
+            by_address,
+            "{link}"
+        );
+        assert_eq!(never("specs.example.com").covers(link), by_host, "{link}");
+    }
+}
+
+#[test]
+fn forgetting_a_listed_answer_removes_that_entry_only() {
+    let k = kept();
+    k.set("https://specs.example.com/a", Some(true));
+    k.set("https://specs.example.com:8443/a", Some(true));
+    k.set("https://other.example.com/a", Some(false));
+    k.forget(&allowed("https://specs.example.com"));
+    assert_eq!(k.answer("https://specs.example.com/a"), None);
+    assert_eq!(k.answer("https://specs.example.com:8443/a"), Some(true));
+    assert_eq!(k.answer("https://other.example.com/a"), Some(false));
+    k.forget(&never("other.example.com"));
+    assert_eq!(k.answer("https://other.example.com/a"), None);
+    assert_eq!(k.listed(), [allowed("https://specs.example.com:8443")]);
+}
+
+#[test]
+fn forgetting_an_answer_that_is_gone_changes_nothing() {
+    let k = kept();
+    k.set("https://specs.example.com/a", Some(true));
+    // Refused since: the allowance is gone, and forgetting it must not lift the Never.
+    k.set("https://specs.example.com/a", Some(false));
+    k.forget(&allowed("https://specs.example.com"));
+    assert_eq!(k.listed(), [never("specs.example.com")]);
+    // Nor does forgetting a Never that is gone drop an address allowed since.
+    k.set("https://specs.example.com/a", Some(true));
+    k.forget(&never("specs.example.com"));
+    assert_eq!(k.listed(), [allowed("https://specs.example.com")]);
+}
+
+#[test]
+fn a_hand_edited_address_with_a_path_or_token_is_not_listed() {
+    let k = kept();
+    k.write_entry(json!({"contract_origins": [
+        "https://query.example.com/openapi.json?token=s3cr3t",
+        "https://specs.example.com"
+    ]}));
+    assert_eq!(k.listed(), [allowed("https://specs.example.com")]);
 }

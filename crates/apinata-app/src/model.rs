@@ -185,6 +185,7 @@ impl CollectionModel {
                 | Command::Contract { .. }
                 | Command::ContractLoaded { .. }
                 | Command::ContractRetry
+                | Command::ContractAnswerRemoved(_)
         );
         let fields = match &command {
             Command::Edit { target, edit } => vec![(target.clone(), edit.field())],

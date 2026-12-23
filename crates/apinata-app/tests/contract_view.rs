@@ -293,7 +293,11 @@ fn the_guide_states_what_fetch_and_never_cover() {
     let section = section.split_whitespace().collect::<Vec<_>>().join(" ");
     for phrase in [
         "once per address for each collection",
-        "Fetch allows this address (scheme, host and port); Never refuses the whole host",
+        "Fetch allows this address (scheme, host and port); choosing Never refuses the whole host",
+        "lists these answers under `Remembered`",
+        "the app asks again before the next fetch",
+        "except for a link you typed since opening this collection",
+        "A description already loaded stays in use until then",
         "removes that whole-host refusal",
         "A redirect of the description must stay on its address",
         "remembers a typed link's address",

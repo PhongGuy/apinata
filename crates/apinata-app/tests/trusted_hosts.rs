@@ -243,7 +243,7 @@ fn a_user_at_host_refusal_never_names_the_host_after_the_at(cx: &mut TestAppCont
 }
 
 // One mouse click with the platform's `count` at the centre of element `id`.
-fn mouse_click(
+pub fn mouse_click(
     cx: &mut TestAppContext,
     win: AnyWindowHandle,
     id: (&'static str, usize),
