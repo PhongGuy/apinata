@@ -82,8 +82,17 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
 /// FUEL: flat charge of one fuelled call, for its allocations and executor setup.
 const CALL_FUEL: u64 = 8;
 
+/// FUEL: the charge of one class lookup, a binary search over its ranges.
+#[inline(always)]
+fn bracket_fuel(bc: &crate::types::BracketContents) -> u64 {
+    1 + u64::from(bc.cps.intervals().len().max(1).ilog2() / 2)
+}
+
 /// FUEL: charge per group name copied into a match, an allocation each.
 const NAME_FUEL: u64 = 4;
+
+/// FUEL: charge per unit of a case-folding backreference.
+const ICASE_UNIT_FUEL: u64 = 3;
 
 impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     pub(crate) fn new(re: &'a CompiledRegex, entry: Input::Position) -> Self {
@@ -110,6 +119,17 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             self.exhausted = true;
             false
         }
+    }
+
+    // FUEL: charge one dispatch.
+    #[inline(always)]
+    fn charge_dispatch(&mut self) -> bool {
+        if self.fuel == 0 {
+            self.exhausted = true;
+            return false;
+        }
+        self.fuel -= 1;
+        true
     }
 
     #[inline(always)]
@@ -668,6 +688,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // to.
         #[allow(clippy::never_loop)]
         'nextinsn: loop {
+            // FUEL: every dispatch, first try or after a backtrack, costs one unit.
+            if !self.charge_dispatch() {
+                return None;
+            }
             'backtrack: loop {
                 // Helper macro to either increment ip and go to the next insn, or backtrack.
                 macro_rules! next_or_bt {
@@ -760,6 +784,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     ),
 
                     &Insn::Bracket(idx) => {
+                        let extra = bracket_fuel(&self.re.brackets[idx]) - 1;
+                        if extra != 0 && !self.charge(extra) {
+                            return None;
+                        }
                         next_or_bt!(
                             scm::Bracket {
                                 bc: &self.re.brackets[idx]
@@ -879,12 +907,23 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         group: cg_idx,
                         icase,
                     } => {
-                        let cg = self.s.groups.mat(cg_idx as usize);
+                        let cg = *self.s.groups.mat(cg_idx as usize);
                         // Backreferences to a capture group that did not match always succeed (ES5
                         // 15.10.2.9).
                         // Note we may be in the capture group we are examining, e.g. /(abc\1)/.
                         let matched;
                         if let Some(orig_range) = cg.as_range() {
+                            // FUEL: at most the group's length or the input left is compared.
+                            let left = if Dir::FORWARD {
+                                input.right_end() - pos
+                            } else {
+                                pos - input.left_end()
+                            };
+                            let units = left.min(orig_range.end - orig_range.start) as u64;
+                            let each = if icase { ICASE_UNIT_FUEL } else { 1 };
+                            if !self.charge(units * each) {
+                                return None;
+                            }
                             if icase {
                                 matched = matchers::backref_icase(input, dir, orig_range, &mut pos);
                             } else {
@@ -1136,7 +1175,13 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             // Don't try this unless CODE_UNITS_ARE_BYTES - i.e. don't do byte searches
             // on UTF-16 or UCS2.
             if Input::CODE_UNITS_ARE_BYTES {
-                pos = inp.find_bytes(pos, prefix_search)?;
+                // FUEL: the scan is charged whether or not it finds a place to start.
+                let found = inp.find_bytes(pos, prefix_search);
+                let skipped = found.unwrap_or_else(|| inp.right_end()) - pos;
+                if skipped != 0 && !self.matcher.charge(skipped as u64) {
+                    return None;
+                }
+                pos = found?;
             }
             if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
                 // If we matched the empty string, we have to increment.
@@ -1149,6 +1194,10 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                     return None;
                 }
                 return Some(self.successful_match(pos, end));
+            }
+            // FUEL: no later start position is tried with nothing left.
+            if self.matcher.exhausted {
+                return None;
             }
             // Didn't find it at this position, try the next one.
             pos = inp.next_right_pos(pos)?;

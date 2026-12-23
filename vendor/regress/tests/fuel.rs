@@ -69,3 +69,46 @@ fn running_out_is_an_error_with_a_message() {
     let stack = Exhausted::Stack.to_string();
     assert_eq!(stack, "the search ran out of backtrack stack");
 }
+
+/// The inside of a class of sixteen ranges past ASCII: a binary search, so its weight is
+/// 1 + floor(log2(16)) / 2 = 3.
+fn sixteen_ranges() -> String {
+    let apart = (0..16).map(|i| char::from_u32(0x4e00 + 2 * i));
+    apart.collect::<Option<String>>().unwrap()
+}
+
+#[test]
+fn every_instruction_costs_one_unit_and_a_class_or_backreference_more() {
+    let class = format!("[{}]", sixteen_ranges());
+    let table = [
+        // 8 for the call, then a unit for each instruction tried, the last a success.
+        ("a", "", "a", 8 + 2),
+        ("a", "", "bbba", 8 + 5),
+        ("a", "", "bbbb", 8 + 5),
+        ("ab|ac", "", "ac", 8 + 6),
+        ("(?:ab)*", "", "abab", 9 + 9),
+        ("(a)(b)", "", "ab", 10 + 7 + 2),
+        // Five places to start, each one lookup in a class of weight 3.
+        (class.as_str(), "", "aaaa", 8 + 5 * 3),
+        // The reference compares two characters, at three times the price with `i`.
+        (r"(ab)\1", "", "abab", 9 + 6 + 2 + 1),
+        (r"(ab)\1", "i", "abAB", 9 + 6 + 2 * 3 + 1),
+        // One character is left for it to compare; three more starts follow.
+        (r"(ab)\1", "", "aba", 9 + 5 + 1 + 7),
+    ];
+    for (pattern, flags, subject, want) in table {
+        let spent = need(pattern, flags, subject);
+        assert_eq!(spent, want, "{pattern} /{flags} on {subject}");
+    }
+}
+
+#[test]
+fn a_pattern_that_backtracks_forever_spends_exactly_its_budget() {
+    let subject = "a".repeat(30) + "!";
+    for pattern in ["(a+)+$", "(?:a|a)*$", "(a*)*b"] {
+        for fuel in [1_000, 100_000, 1_000_000] {
+            let got = spend(pattern, "", &subject, fuel);
+            assert_eq!(got, (Err(Exhausted::Fuel), fuel), "{pattern}");
+        }
+    }
+}
