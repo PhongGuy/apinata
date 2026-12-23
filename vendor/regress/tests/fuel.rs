@@ -221,3 +221,59 @@ fn no_fuel_limit_turns_running_out_into_an_answer() {
         assert_eq!(got, (Ok(truth), need), "{pattern}");
     }
 }
+
+/// The answer with ample fuel and at most `stack` entries.
+fn stacked(pattern: &str, subject: &str, stack: usize) -> Answer {
+    let re = Regex::new(pattern).unwrap();
+    search(&re, subject, SearchLimits { stack, ..AMPLE }).0
+}
+
+#[test]
+fn a_backtrack_stack_past_the_limit_has_its_own_reason() {
+    // Fuel alone would let a one-character subject hold gigabytes.
+    let groups = format!("(?:{}){{2000000000}}", "()".repeat(200));
+    assert_eq!(stacked(&groups, "a", 1 << 21), Err(Exhausted::Stack));
+}
+
+#[test]
+fn no_stack_limit_turns_running_out_into_an_answer() {
+    let subject = "ab".repeat(50) + "!";
+    for pattern in [
+        "^(?:a|b)*!",
+        "^(?:a|b)*$",
+        "(?=(?:a|b)*!)",
+        "(?!(?:a|b)*!)",
+        "(?!(?:a|b)*x)",
+        "(?<=^(?:a|b)*)!",
+        "(?<!^(?:a|b)*)!",
+        "(?!(?=(?:a|b)*!))",
+    ] {
+        let truth = Regex::new(pattern).unwrap().find(&subject);
+        let truth = Ok(truth.map(|m| m.range()));
+        // Below the first limit that is enough every one runs out, and from it on none does.
+        let enough = (0..2_000).find(|&n| stacked(pattern, &subject, n).is_ok());
+        let enough = enough.unwrap();
+        assert!(enough > 64, "{pattern} never left the uncounted stack");
+        for stack in 0..2 * enough {
+            let want = if stack < enough {
+                Err(Exhausted::Stack)
+            } else {
+                truth.clone()
+            };
+            assert_eq!(
+                stacked(pattern, &subject, stack),
+                want,
+                "{pattern} with {stack}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drained_stack_still_counts_against_the_limit() {
+    // The first arm fills the stack and drains it; the lookahead then needs one of its own.
+    let subject = "ab".repeat(5_000);
+    let (alone, after) = ("(?=(?:a|b)*$)", "(?:(?:a|b)*!|(?=(?:a|b)*$))");
+    assert_eq!(stacked(alone, &subject, 40_000), Ok(Some(0..0)));
+    assert_eq!(stacked(after, &subject, 40_000), Err(Exhausted::Stack));
+}

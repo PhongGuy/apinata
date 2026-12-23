@@ -26,13 +26,14 @@ crate_sha256 = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1
 left_out = [".github/dependabot.yml", ".github/workflows/rust.yml", ".gitignore"]
 
 [changed]
-"Cargo.toml" = "403b0723e130f5e7fefab20a1028af2be623af0cf023453fea86ec534d4e31c3"
+"Cargo.toml" = "73b9da61a2ddc791ec7cd7fbcbf533d50ddb2f75effa0d25c7a37e4693e33df5"
 "src/api.rs" = "bcfbde00f25cc55a9cfa702393b1c6adac6aac0101e7079a78f2f2874283ffb8"
-"src/classicalbacktrack.rs" = "0fd4cbfb7827406b4833da0262846ddfe040aa54327a3fbd1d088e17b2f5496d"
+"src/classicalbacktrack.rs" = "f402178a157ff6280cda983951100c5a8c74dcc0d1bae0fed18c627929b82596"
 "tests/common/mod.rs" = "84cc27afb876affe2aaefccce95afb349cb96614ab55798bf6502b587805c2f2"
 
 [added]
-"tests/fuel.rs" = "6f09393a8ee69e82629460ce778551da0660311a6818f99beebff0ecde978585"
+"tests/fuel.rs" = "afa4d985f25d18d7a94e7dd4a9daba2bac3ce68b7d6ba129aeca420dfe876a44"
+"tests/fuel_alloc.rs" = "31b0005ca619938f89a1f41f3a7919449a0d4bb0631586e7d634ece7fda23653"
 "tests/fuel_prefix.rs" = "d73170abe5a7512506e125063f8b92fc847cb9d452966b117ce137392c14502f"
 
 [files]

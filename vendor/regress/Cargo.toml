@@ -63,6 +63,10 @@ name = "fuel"
 path = "tests/fuel.rs"
 
 [[test]]
+name = "fuel_alloc"
+path = "tests/fuel_alloc.rs"
+
+[[test]]
 name = "fuel_prefix"
 path = "tests/fuel_prefix.rs"
 

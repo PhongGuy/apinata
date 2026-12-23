@@ -71,7 +71,7 @@ struct State<Position: PositionType> {
 #[derive(Debug)]
 pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
-    bts: Vec<BacktrackInsn<Input>>,
+    bts: Stack<Input>,
     s: State<Input::Position>,
     // FUEL: what is left to spend; u64::MAX for the unfuelled API.
     fuel: u64,
@@ -81,6 +81,90 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
 
 /// FUEL: flat charge of one fuelled call, for its allocations and executor setup.
 const CALL_FUEL: u64 = 8;
+
+/// FUEL: a stack this small is never counted, so a lookaround body can always start.
+const SMALL_STACK: usize = 64;
+
+#[inline]
+fn counted(cap: usize) -> usize {
+    if cap <= SMALL_STACK { 0 } else { cap }
+}
+
+/// FUEL: the backtrack stack. What is limited is the room reserved, over this stack and those
+/// set aside by enclosing lookarounds, because a drained stack keeps its memory.
+#[derive(Debug)]
+struct Stack<Input: InputIndexer> {
+    entries: Vec<BacktrackInsn<Input>>,
+    // The room asked for; the vector's own capacity may be larger and may differ by target.
+    cap: usize,
+    // Room of the stacks set aside, small ones left out.
+    held: usize,
+    // usize::MAX for the unfuelled API, which grows as a plain vector does.
+    limit: usize,
+    // Sticky: an entry was dropped, so the search has no answer.
+    full: bool,
+}
+
+impl<Input: InputIndexer> Stack<Input> {
+    fn new() -> Self {
+        Self {
+            entries: vec![BacktrackInsn::Exhausted],
+            cap: 1,
+            held: 0,
+            limit: usize::MAX,
+            full: false,
+        }
+    }
+
+    #[inline(always)]
+    fn push(&mut self, entry: BacktrackInsn<Input>) {
+        if self.entries.len() == self.cap && !self.grow() {
+            return;
+        }
+        self.entries.push(entry);
+    }
+
+    // Doubles the room, cut to what the limit leaves. False drops the entry: `full` is set,
+    // and the next dispatch ends the search.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self) -> bool {
+        if self.full {
+            return false;
+        }
+        let mut cap = self.cap.saturating_mul(2).max(4);
+        if cap > SMALL_STACK {
+            cap = cap.min(self.limit - self.held);
+            if cap <= self.cap {
+                self.full = true;
+                return false;
+            }
+        }
+        let more = cap - self.entries.len();
+        if self.limit == usize::MAX {
+            self.entries.reserve_exact(more);
+        } else if self.entries.try_reserve_exact(more).is_err() {
+            self.full = true;
+            return false;
+        }
+        self.cap = cap;
+        true
+    }
+
+    // Starts an empty stack for a lookaround body; `put_back` restores the one returned.
+    fn set_aside(&mut self) -> (Vec<BacktrackInsn<Input>>, usize) {
+        let cap = core::mem::replace(&mut self.cap, 1);
+        self.held += counted(cap);
+        let fresh = vec![BacktrackInsn::Exhausted];
+        (core::mem::replace(&mut self.entries, fresh), cap)
+    }
+
+    fn put_back(&mut self, (entries, cap): (Vec<BacktrackInsn<Input>>, usize)) {
+        self.held -= counted(cap);
+        self.cap = cap;
+        self.entries = entries;
+    }
+}
 
 /// FUEL: flat charge of entering a lookaround, whose body gets a freshly allocated stack.
 const LOOKAROUND_FUEL: u64 = 4;
@@ -101,7 +185,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     pub(crate) fn new(re: &'a CompiledRegex, entry: Input::Position) -> Self {
         Self {
             re,
-            bts: vec![BacktrackInsn::Exhausted],
+            bts: Stack::new(),
             s: State {
                 loops: vec![LoopData::new(entry); re.loops as usize],
                 groups: vec![GroupData::new(); re.groups as usize],
@@ -124,10 +208,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         }
     }
 
-    // FUEL: charge one dispatch.
+    // FUEL: charge one dispatch, and refuse to go on once the stack dropped an entry.
     #[inline(always)]
     fn charge_dispatch(&mut self) -> bool {
-        if self.fuel == 0 {
+        if self.fuel == 0 || self.bts.full {
             self.exhausted = true;
             return false;
         }
@@ -157,16 +241,16 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     #[inline(always)]
     fn pop_backtrack(&mut self) {
         // Note we never pop the last instruction so this will never be empty.
-        debug_assert!(!self.bts.is_empty());
+        debug_assert!(!self.bts.entries.is_empty());
         if cfg!(feature = "prohibit-unsafe") {
-            self.bts.pop();
+            self.bts.entries.pop();
         } else {
-            unsafe { self.bts.set_len(self.bts.len() - 1) }
+            unsafe { self.bts.entries.set_len(self.bts.entries.len() - 1) }
         }
     }
 
     fn prepare_to_enter_loop(
-        bts: &mut Vec<BacktrackInsn<Input>>,
+        bts: &mut Stack<Input>,
         pos: Input::Position,
         loop_fields: &LoopFields,
         loop_data: &mut LoopData<Input::Position>,
@@ -576,14 +660,13 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
         // Start with an "empty" backtrack stack.
         // TODO: consider using a stack-allocated array.
-        let mut saved_bts = vec![BacktrackInsn::Exhausted];
-        core::mem::swap(&mut self.bts, &mut saved_bts);
+        let saved_bts = self.bts.set_aside();
 
         // Enter into the lookaround's instruction stream.
         let matched = self.try_at_pos(*input, ip, pos, Dir::new()).is_some();
 
         // Put back our bts.
-        core::mem::swap(&mut self.bts, &mut saved_bts);
+        self.bts.put_back(saved_bts);
 
         // If we are a positive lookahead that successfully matched, retain the
         // capture groups (but we need to set up backtracking). Otherwise restore
@@ -614,8 +697,11 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         loop {
             // We always have a single Exhausted instruction backstopping our stack,
             // so we do not need to check for empty bts.
-            debug_assert!(!self.bts.is_empty(), "Backtrack stack should not be empty");
-            let bt = match self.bts.last_mut() {
+            debug_assert!(
+                !self.bts.entries.is_empty(),
+                "Backtrack stack should not be empty"
+            );
+            let bt = match self.bts.entries.last_mut() {
                 Some(bt) => bt,
                 None => rs_unreachable!("BT stack should never be empty"),
             };
@@ -684,7 +770,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     // otherwise move opposite the direction of the cursor.
                     if *max == *min {
                         // We have backtracked this loop as far as possible.
-                        self.bts.pop();
+                        self.bts.entries.pop();
                         continue;
                     }
                     let newmax = if Dir::FORWARD {
@@ -714,7 +800,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     );
                     if *max == *min {
                         // We have backtracked this loop as far as possible.
-                        self.bts.pop();
+                        self.bts.entries.pop();
                         continue;
                     }
                     // Move in the direction of the cursor.
@@ -745,7 +831,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         dir: Dir,
     ) -> Option<Input::Position> {
         debug_assert!(
-            self.bts.len() == 1,
+            self.bts.entries.len() == 1,
             "Should be only initial exhausted backtrack insn"
         );
         // TODO: we are inconsistent about passing Input by reference or value.
@@ -1119,7 +1205,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
                     Insn::Goal => {
                         // Keep all but the initial give-up bts.
-                        self.bts.truncate(1);
+                        self.bts.entries.truncate(1);
                         return Some(pos);
                     }
 
@@ -1135,7 +1221,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 continue 'nextinsn;
             } else {
                 // We have exhausted the backtracking stack.
-                debug_assert!(self.bts.len() == 1, "Should have exhausted backtrack stack");
+                debug_assert!(
+                    self.bts.entries.len() == 1,
+                    "Should have exhausted backtrack stack"
+                );
                 return None;
             }
         }
@@ -1173,6 +1262,7 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
     ) -> Result<Option<Match>, Exhausted> {
         use crate::exec::MatchProducer;
         self.matcher.fuel = limits.fuel;
+        self.matcher.bts.limit = limits.stack;
         let re = self.matcher.re;
         // Building the matcher allocates per loop and per group.
         let setup = CALL_FUEL + u64::from(re.loops) + u64::from(re.groups);
@@ -1183,7 +1273,9 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             None
         };
         limits.fuel = self.matcher.fuel;
-        if self.matcher.exhausted {
+        if self.matcher.bts.full {
+            Err(Exhausted::Stack)
+        } else if self.matcher.exhausted {
             Err(Exhausted::Fuel)
         } else {
             Ok(found)
