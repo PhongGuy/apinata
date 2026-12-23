@@ -215,12 +215,10 @@ fn a_selected_row_stands_out_in_every_theme(cx: &mut TestAppContext) {
             ("bar on a hovered row", contrast(bar, hover), 3.0),
             ("text on fill", contrast(text, fill), floor),
         ] {
-            eprintln!("{name} {what}: {ratio:.2}");
             if ratio < least {
                 fails.push(format!("{name} {what}: {ratio:.2} under {least}"));
             }
         }
-        eprintln!("{name} fill on hover: {:.2}", contrast(fill, hover));
         assert_ne!(fill, hover, "{name}");
         assert_ne!(hover, page, "{name}: the pointer rests on the second row");
         assert!(
