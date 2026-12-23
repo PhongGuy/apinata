@@ -113,6 +113,12 @@ enum Name {
     Unsupported,
 }
 
+/// A class member before it is unioned in.
+enum Member {
+    Point(u32),
+    Set(ClassUnicode),
+}
+
 struct Parser {
     chars: Vec<char>,
     pos: usize,
@@ -190,7 +196,8 @@ impl Parser {
             )))),
             '\\' => self.atom_escape(),
             ']' | '{' | '}' => Err(Refusal::Invalid),
-            '(' | '*' | '+' | '?' | '[' => Err(Refusal::Unsupported),
+            '[' => self.class(),
+            '(' | '*' | '+' | '?' => Err(Refusal::Unsupported),
             c => Ok(code_point(u32::from(c))),
         }
     }
@@ -233,6 +240,78 @@ impl Parser {
                 Ok(Hir::empty())
             }
             c => self.character_escape(c).map(code_point),
+        }
+    }
+
+    /// A class after its `[`, through its `]`. Each member is unioned in; a `-` between two
+    /// members forms a range unless a `]` follows it, so `[a-]` holds `-` and `[--/]` is a range.
+    fn class(&mut self) -> Result<Hir, Refusal> {
+        let negate = self.eat('^');
+        let mut class = ClassUnicode::empty();
+        loop {
+            match self.peek() {
+                None => return Err(Refusal::Invalid),
+                Some(']') => {
+                    self.pos += 1;
+                    break;
+                }
+                Some(_) => {}
+            }
+            let lo = self.class_atom()?;
+            let ranged =
+                self.peek() == Some('-') && self.chars.get(self.pos + 1).is_some_and(|&n| n != ']');
+            let member = if ranged {
+                self.pos += 1;
+                match (lo, self.class_atom()?) {
+                    (Member::Point(a), Member::Point(b)) if a <= b => {
+                        ClassUnicode::new(scalar_ranges(a, b))
+                    }
+                    _ => return Err(Refusal::Invalid),
+                }
+            } else {
+                match lo {
+                    Member::Point(cp) => ClassUnicode::new(scalar_ranges(cp, cp)),
+                    Member::Set(set) => set,
+                }
+            };
+            class.union(&member);
+        }
+        if negate {
+            class.negate();
+        }
+        if class.ranges().is_empty() {
+            return Ok(Hir::fail());
+        }
+        Ok(Hir::class(Class::Unicode(class)))
+    }
+
+    /// One class member: a code point, or a class escape's set, which can never end a range.
+    fn class_atom(&mut self) -> Result<Member, Refusal> {
+        let Some(c) = self.peek() else {
+            return Err(Refusal::Invalid);
+        };
+        self.pos += 1;
+        if c != '\\' {
+            return Ok(Member::Point(u32::from(c)));
+        }
+        let Some(e) = self.peek() else {
+            return Err(Refusal::Invalid);
+        };
+        self.pos += 1;
+        let set = |set, negate| Ok(Member::Set(set_class(set, negate)));
+        match e {
+            'b' => Ok(Member::Point(0x08)),
+            '-' => Ok(Member::Point(u32::from('-'))),
+            'd' | 'D' => set(DIGIT, e == 'D'),
+            'w' | 'W' => set(WORD, e == 'W'),
+            's' | 'S' => set(SPACE, e == 'S'),
+            'p' | 'P' => {
+                self.property_body()?;
+                self.unsupported = true;
+                Ok(Member::Set(ClassUnicode::empty()))
+            }
+            'B' | 'k' | '1'..='9' => Err(Refusal::Invalid),
+            e => self.character_escape(e).map(Member::Point),
         }
     }
 
@@ -496,5 +575,72 @@ mod tests {
             assert_eq!(refusal(p), None, "{p:?}");
         }
         assert_ne!(Refusal::Invalid.reason(), Refusal::Unsupported.reason());
+    }
+
+    #[test]
+    fn a_lone_surrogate_member_is_nothing_and_cuts_a_range() {
+        table(r"^[\uD800a]$", &["a"], &["\u{FFFD}", "\u{E000}"]);
+        table(
+            r"^[\u0000-\uDFFF]$",
+            &["\0", "a", "\u{D7FF}"],
+            &["\u{E000}", "\u{1F600}"],
+        );
+        table(
+            r"^[\uD800-\uFFFF]$",
+            &["\u{E000}", "\u{FFFF}"],
+            &["\u{D7FF}", "\u{1F600}"],
+        );
+        table(r"[\u{D800}-\u{DFFF}]", &[], &["a", "\u{D7FF}", "\u{E000}"]);
+        table(r"^[^\uD800]$", &["a", "\u{1F600}"], &[""]);
+    }
+
+    #[test]
+    fn classes_ranges_and_negation() {
+        table("^[a-c]$", &["a", "b", "c"], &["d", "A"]);
+        table("^[^a-c]$", &["d", "\n", "\u{1F600}"], &["b", ""]);
+        table(r"^[\d_]$", &["5", "_"], &["a"]);
+        table(r"^[\b]$", &["\u{8}"], &["b"]);
+        table("^[a-]$", &["a", "-"], &["b"]);
+        table("^[-a]$", &["a", "-"], &["b"]);
+        table(r"^[a\-z]$", &["a", "-", "z"], &["b"]);
+        table(r"^[\]]$", &["]"], &["\\"]);
+        table("^[(?=]$", &["(", "?", "="], &["a"]);
+        table("^[^]$", &["\n", "\u{1F600}", "a"], &["", "ab"]);
+        table("[]", &[], &["", "a"]);
+        table("a[]|b", &["b"], &["a"]);
+        table("^[é-ü]$", &["é", "ü"], &["e"]);
+        table(r"^[\uD83D\uDE00]$", &["\u{1F600}"], &["a"]);
+        table(r"^[\s]$", &["\u{FEFF}", "\u{3000}", "\n"], &["a", "\u{85}"]);
+        table(r"^[^\s]$", &["a", "\u{85}"], &["\u{FEFF}", "\n"]);
+    }
+
+    #[test]
+    fn classes_are_classified_left_to_right() {
+        let invalid = [
+            "[b-a]",
+            r"[\d-z]",
+            r"[a-\w]",
+            "[",
+            "[a",
+            "[\\",
+            r"[\B]",
+            r"[\k]",
+            r"[\1]",
+            r"[\c1]",
+            r"[\uDC00-\uD800]",
+            r"[\a]",
+            r"[\00]",
+        ];
+        for p in invalid {
+            assert_eq!(refusal(p), Some(Refusal::Invalid), "{p:?}");
+        }
+        assert_eq!(refusal(r"[\p{L}]"), Some(Refusal::Unsupported));
+        let valid = [
+            "[(?=]", r"[\-]", r"[\b]", "[a-]", "[-a]", r"[\]]", "[^]", "[]", r"[\0]", r"[\/]",
+            "[--/]",
+        ];
+        for p in valid {
+            assert_eq!(refusal(p), None, "{p:?}");
+        }
     }
 }
