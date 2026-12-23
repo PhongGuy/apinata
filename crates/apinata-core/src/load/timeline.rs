@@ -19,7 +19,7 @@ pub struct LoadPoint {
     pub width: Duration,
     /// The users the schedule wants at the bucket's end.
     pub target_users: usize,
-    /// The users running when the bucket closed.
+    /// The users running at the bucket's end.
     pub active_users: usize,
     /// Requests that completed in the bucket.
     pub counts: LoadCounts,
@@ -152,6 +152,8 @@ fn nanos(n: u128) -> Duration {
 struct Tally {
     counts: LoadCounts,
     latency: Latency,
+    /// The users active at the first snapshot at or after the bucket's end.
+    active: Option<usize>,
 }
 
 impl Tally {
@@ -159,6 +161,7 @@ impl Tally {
         Tally {
             counts: LoadCounts::default(),
             latency: Latency::new(),
+            active: None,
         }
     }
 
@@ -291,13 +294,24 @@ impl Timeline {
             }
             self.close_next(None);
         }
+        // The settle buckets that ended by now take this count; they close a snapshot later.
+        let ended = usize::try_from(elapsed.as_nanos() / width).unwrap_or(usize::MAX);
+        let ended = ended
+            .min(self.frame.points)
+            .saturating_sub(self.closed.len());
+        while self.open.len() < ended {
+            self.open.push_back(Tally::new());
+        }
+        for tally in self.open.iter_mut().take(ended) {
+            tally.active.get_or_insert(active);
+        }
         let target = target_at(&self.frame.changes, elapsed);
         let stage = stage_at(&self.frame.stages, elapsed);
         (target, stage, self.closed[from..].to_vec())
     }
 
-    /// Closes the next bucket with the active count of the last snapshot; a bucket that holds
-    /// `cut` ends there.
+    /// Closes the next bucket with the users active at its end, or the last snapshot's count
+    /// when no snapshot reached its end; a bucket that holds `cut` ends there.
     fn close_next(&mut self, cut: Option<Duration>) {
         let start = self.frame.start_of(self.closed.len());
         let full = self.frame.width;
@@ -316,7 +330,7 @@ impl Timeline {
             start,
             width,
             target_users: target_at(&self.frame.changes, start.saturating_add(width)),
-            active_users: self.active,
+            active_users: tally.as_ref().and_then(|t| t.active).unwrap_or(self.active),
             counts,
             latency,
         });
@@ -452,6 +466,20 @@ mod tests {
         assert_eq!(spans(s(20)), [(Some(1), s(0), s(20))]);
         assert_eq!(spans(s(40)), [first, spike]);
         assert_eq!(spans(s(50)), [first, spike, (None, s(40), s(50))]);
+    }
+
+    #[test]
+    fn a_point_counts_the_users_active_at_its_end_not_when_it_closes() {
+        let stages = vec![LoadStage::new(Duration::ZERO, 2)];
+        let frame = Frame::new(ProfileKind::Fixed, stages, s(1), 100, None);
+        let mut timeline = Timeline::new(frame);
+        let ms = Duration::from_millis;
+        for (at, active) in [(1000, 2), (2000, 20), (3000, 5), (3200, 7)] {
+            timeline.snapshot(ms(at), active);
+        }
+        let points = timeline.finish(ms(3500)).timeline.points;
+        let active: Vec<usize> = points.iter().map(|p| p.active_users).collect();
+        assert_eq!(active, [2, 20, 5, 7]);
     }
 
     #[test]
