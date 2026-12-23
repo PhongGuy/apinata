@@ -1,6 +1,6 @@
 //! The runner tab's Load test mode: the users, bound, profile, delay and remote hosts inputs,
 //! a line saying what the profile will do, Start and Cancel, the live figures of a run, its
-//! final report, and the message of a run that could not start.
+//! figures over time, its final report, and the message of a run that could not start.
 
 use std::time::Duration;
 
@@ -11,11 +11,12 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Entity, Role, Subscription, TestSupportExt as _, Window, div,
-    relative,
+    AnyElement, App, ClipboardItem, Entity, Role, ScrollHandle, SharedString, Subscription,
+    TestSupportExt as _, Window, div, relative,
 };
 
 use crate::hidden_tokens::HiddenTokens as _;
+use crate::load_figures::LoadFigures;
 use crate::load_model::{
     HOLD, LoadBound, LoadModel, LoadState, ProfileFields, RAMP_UP, SPIKE_AT, SPIKE_FOR,
 };
@@ -25,7 +26,7 @@ use crate::runner_view::{RunnerView, option_label, option_row, option_slot};
 use crate::style;
 use crate::ui;
 use crate::ui::LockButton as _;
-use crate::ui::SolidRing as _;
+use crate::ui::{RingRoom as _, RingSides, SolidRing as _};
 
 const HOSTS_PLACEHOLDER: &str = "Hosts reached only by redirect or script, e.g. api.example.com";
 // What a switch to a bound kind uses while its field holds no number.
@@ -45,7 +46,8 @@ const PROFILES: [(ProfileKind, &str, &str); 4] = [
     (ProfileKind::Peak, "Peak", "load-profile-peak"),
 ];
 
-/// The load panel's text inputs, made on first render since they need a window.
+/// What the load panel keeps between frames: its text inputs, the figures over time and the
+/// scroll position. Made on first render, since the inputs and figures need a window.
 pub(crate) struct LoadInputs {
     users: Entity<InputState>,
     duration: Entity<InputState>,
@@ -64,6 +66,8 @@ pub(crate) struct LoadInputs {
     max_avg: Entity<InputState>,
     max_error: Entity<InputState>,
     min_rps: Entity<InputState>,
+    figures: Entity<LoadFigures>,
+    scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -126,7 +130,7 @@ fn optional_text<T: ToString>(v: Option<T>) -> String {
 
 impl LoadInputs {
     /// Inputs seeded from `model`, each edit written straight to it; a field that does not
-    /// hold a number leaves the model as it was.
+    /// hold a number leaves the model as it was. The figures follow the model from here on.
     pub(crate) fn new(
         model: &Entity<LoadModel>,
         window: &mut Window,
@@ -191,7 +195,17 @@ impl LoadInputs {
                 }
             })
         };
+        let figures = cx.new(|cx| LoadFigures::new(window, cx));
+        // Listing the points can recompute the plan, so it happens once per change to the model
+        // and never while drawing.
+        let follow = figures.update(cx, |figures, cx| {
+            show_figures(figures, model, cx);
+            cx.observe(model, |figures, model, cx| {
+                show_figures(figures, &model, cx)
+            })
+        });
         let subs = vec![
+            follow,
             watch(
                 &users,
                 |m, t, cx| {
@@ -358,14 +372,42 @@ impl LoadInputs {
             max_avg,
             max_error,
             min_rps,
+            figures,
+            scroll: ScrollHandle::new(),
             _subs: subs,
         }
     }
 }
 
-/// The Start row, then the inputs in the runner's option columns with a preview line under the
-/// profile's, then a failed start's message. Start narrows by the runner's tags and tests-only
-/// switch.
+fn show_figures(
+    figures: &mut LoadFigures,
+    model: &Entity<LoadModel>,
+    cx: &mut Context<LoadFigures>,
+) {
+    let m = model.read(cx);
+    let (points, cut) = (m.figures(), m.figures_cut());
+    figures.set(points, cut, cx);
+}
+
+// Plain text that a screen reader reads out.
+fn spoken(
+    id: &'static str,
+    text: impl Into<SharedString>,
+) -> impl IntoElement + ParentElement + StatefulInteractiveElement + Styled {
+    let text = text.into();
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Label)
+        .aria_label(text.clone())
+        // Screen readers name a `Label` node by its value.
+        .aria_value(text)
+}
+
+/// The Start row over a scrolling body: the inputs in the runner's option columns with a preview
+/// line under the profile's, a failed start's message, the live strip, a finished run's
+/// headline, the figures over time and the report. Start narrows by the runner's tags and
+/// tests-only switch.
 pub(crate) fn panel(
     load: &Entity<LoadModel>,
     runner: &Entity<RunnerModel>,
@@ -550,32 +592,26 @@ pub(crate) fn panel(
             Ok(text) => (text, cx.theme().muted_foreground),
             Err(why) => (why, cx.theme().danger),
         };
-        div()
-            .id("load-preview")
-            .test_support()
-            .role(Role::Label)
-            .aria_label(text.clone())
-            // Screen readers name a `Label` node by its value.
-            .aria_value(text.clone())
+        spoken("load-preview", text.clone())
             .w_full()
             .whitespace_normal()
             .text_color(colour)
             .child(text)
     });
-    v_flex()
-        .id("load-panel")
+    let (headline_row, report) = finished(m, runner, cx).unzip();
+    let body = v_flex()
+        .id("load-body")
         .test_support()
-        .w_full()
+        .flex_1()
+        .min_h_0()
+        // An input's focus ring paints outside its box, where this clip would cut it. The left
+        // side grows outward, so the inputs stay in line with the switch above.
+        .ring_outset(RingSides::LEFT)
+        .py(style::FOCUS_RING_ROOM)
+        .pr(style::SCROLLBAR_GUTTER)
+        .overflow_y_scroll()
+        .track_scroll(&inputs.scroll)
         .gap_2()
-        .child(
-            h_flex()
-                .id("load-actions")
-                .test_support()
-                .w_full()
-                .flex_none()
-                .justify_end()
-                .child(action),
-        )
         .child(
             option_row()
                 .child(field(
@@ -648,7 +684,36 @@ pub(crate) fn panel(
         )
         .children(error)
         .children(live(m, cx))
-        .children(finished(m, runner, cx))
+        .children(headline_row)
+        // In one place in every state: an element is known by its path of ids, so moving the
+        // figures would drop the keyboard focus on them when the run ends.
+        .child(div().w_full().flex_none().child(inputs.figures.clone()))
+        .children(report);
+    v_flex()
+        .id("load-panel")
+        .test_support()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .gap_2()
+        .child(
+            h_flex()
+                .id("load-actions")
+                .test_support()
+                .w_full()
+                .flex_none()
+                .justify_end()
+                .child(action),
+        )
+        .child(
+            v_flex()
+                .relative()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .child(body)
+                .children(ui::scroll_bar_y("load-scrollbar", &inputs.scroll)),
+        )
         .into_any_element()
 }
 
@@ -687,10 +752,10 @@ fn live(m: &LoadModel, cx: &App) -> Option<AnyElement> {
                 .bg(cx.theme().primary),
         );
     Some(
-        v_flex()
-            .id("load-live")
-            .test_support()
-            .aria_label(text.clone())
+        // Not a live region: the figures change several times a second.
+        spoken("load-live", text.clone())
+            .flex()
+            .flex_col()
             .w_full()
             .gap_1()
             .child(bar)
@@ -799,9 +864,13 @@ fn limits_suffix(r: &LoadReport) -> Option<(String, bool)> {
     })
 }
 
-// A finished run: the headline, Copy and Export JSON, then the report exactly as the CLI
-// prints it.
-fn finished(m: &LoadModel, runner: &Entity<RunnerModel>, cx: &App) -> Option<AnyElement> {
+// A finished run's two parts, which the figures sit between: the headline with Copy and Export
+// JSON, and the report exactly as the CLI prints it.
+fn finished(
+    m: &LoadModel,
+    runner: &Entity<RunnerModel>,
+    cx: &App,
+) -> Option<(AnyElement, AnyElement)> {
     let LoadState::Finished(report) = m.state() else {
         return None;
     };
@@ -846,42 +915,26 @@ fn finished(m: &LoadModel, runner: &Entity<RunnerModel>, cx: &App) -> Option<Any
                 save_export(&root, what, move || report.to_json(), window, cx);
             })
     };
-    Some(
-        v_flex()
-            .id("load-result")
-            .test_support()
-            .w_full()
-            .gap_2()
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .id("load-headline")
-                            .test_support()
-                            .aria_label(label)
-                            .flex_1()
-                            .whitespace_normal()
-                            .child(h_flex().flex_wrap().child(headline).children(verdict)),
-                    )
-                    .child(copy)
-                    .child(export),
-            )
-            .child(
-                div()
-                    .id("load-report")
-                    .test_support()
-                    .aria_label(text.clone())
-                    .w_full()
-                    .overflow_x_scroll()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_size(cx.theme().mono_font_size)
-                    .child(text),
-            )
-            .into_any_element(),
-    )
+    let headline_row = h_flex()
+        .w_full()
+        .gap_2()
+        .items_center()
+        .child(
+            spoken("load-headline", label)
+                .flex_1()
+                .whitespace_normal()
+                .child(h_flex().flex_wrap().child(headline).children(verdict)),
+        )
+        .child(copy)
+        .child(export);
+    let report = spoken("load-report", text.clone())
+        .w_full()
+        .flex_none()
+        .overflow_x_scroll()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(cx.theme().mono_font_size)
+        .child(text);
+    Some((headline_row.into_any_element(), report.into_any_element()))
 }
 
 #[cfg(test)]

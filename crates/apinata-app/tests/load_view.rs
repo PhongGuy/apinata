@@ -167,6 +167,17 @@ fn element_text(cx: &mut TestAppContext, s: &Started, id: &'static str) -> Strin
     .unwrap_or_else(|| panic!("no label for {id}"))
 }
 
+// A plain text element is spoken only as a `Label` node, which is named by its value.
+fn assert_spoken(cx: &mut TestAppContext, s: &Started, id: &'static str) {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let text = w.find(id);
+        assert_eq!(text.role(), Some(Role::Label), "{id}");
+        assert_eq!(text.value(), text.label(), "{id}");
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn the_live_strip_shows_figures_and_cancel_stops(cx: &mut TestAppContext) {
     http_ready(cx);
@@ -198,6 +209,7 @@ fn the_live_strip_shows_figures_and_cancel_stops(cx: &mut TestAppContext) {
     let live = element_text(cx, &s, "load-live");
     assert!(live.contains("/2 users"), "{live}");
     assert!(live.contains("p95"), "{live}");
+    assert_spoken(cx, &s, "load-live");
     cx.update_window(s.win, |_, w, cx| w.click("load-cancel", cx))
         .unwrap();
     wait_real(cx, |cx| {
@@ -232,6 +244,8 @@ fn the_report_is_the_cli_text(cx: &mut TestAppContext) {
         element_text(cx, &s, "load-report").trim_end(),
         expected.trim_end()
     );
+    assert_spoken(cx, &s, "load-headline");
+    assert_spoken(cx, &s, "load-report");
     assert!(present(cx, s.win, "load-copy"));
     assert!(present(cx, s.win, "load-export-json"));
 }
@@ -548,4 +562,115 @@ fn the_picker_preview_and_refusal_reach_assistive_tech(cx: &mut TestAppContext) 
     frame(cx, s.win);
     pick(cx, &s, "load-start");
     assert_eq!(role(cx, "load-error"), Some(Role::Alert));
+}
+
+#[gpui_kit::test]
+fn a_profile_run_draws_live_and_ends_as_a_table(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    assert_eq!(
+        element_text(cx, &s, "load-chart-users"),
+        "Users over time to 30s: target up to 10",
+        "the plan is drawn before the run"
+    );
+    m.update(cx, |m, cx| {
+        m.set_users(4, cx);
+        m.set_bound(LoadBound::Duration(Duration::from_secs(5)), cx);
+        m.set_delay_ms(20, cx);
+        m.set_profile(ProfileKind::Peak, cx);
+    });
+    frame(cx, s.win);
+    pick(cx, &s, "load-start");
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.points().is_empty()));
+    assert!(m.read_with(cx, |m, _| m.is_running()));
+    let live = element_text(cx, &s, "load-chart-users");
+    assert!(
+        live.starts_with("Users over time to 5s: target up to 4, active up to "),
+        "{live}"
+    );
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| matches!(m.state(), LoadState::Finished(_)))
+    });
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "load-chart-users"));
+    assert!(element_text(cx, &s, "load-report").contains("Per stage:"));
+    tab_to(cx, s.win, "load-figures-table");
+    press_key(cx, s.win, "enter");
+    let row = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.within("load-points").find(("row", 0usize));
+            row.label().unwrap_or_default().to_owned()
+        })
+        .unwrap();
+    assert!(
+        row.starts_with("1s: target ") && row.contains(", active "),
+        "{row}"
+    );
+}
+
+#[gpui_kit::test]
+fn focus_on_the_figures_survives_the_end_of_a_run(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    m.update(cx, |m, cx| {
+        m.set_users(1, cx);
+        m.set_bound(LoadBound::Duration(Duration::from_secs(60)), cx);
+        m.set_delay_ms(20, cx);
+    });
+    frame(cx, s.win);
+    pick(cx, &s, "load-start");
+    wait_real(cx, |cx| m.read_with(cx, |m, _| !m.points().is_empty()));
+    let focused = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            w.find("load-figures-table").focused()
+        })
+        .unwrap()
+    };
+    tab_to(cx, s.win, "load-figures-table");
+    assert!(m.read_with(cx, |m, _| m.is_running()));
+    m.update(cx, |m, cx| m.cancel(cx));
+    assert_eq!(focused(cx), Some(true), "while stopping");
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| matches!(m.state(), LoadState::Finished(_)))
+    });
+    frame(cx, s.win);
+    assert_eq!(focused(cx), Some(true), "after the end");
+    press_key(cx, s.win, "enter");
+    assert!(present(cx, s.win, "load-points"));
+}
+
+#[gpui_kit::test]
+fn a_short_window_scrolls_below_the_start_row(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    load_tab(cx, &s);
+    let chart = bounds_of(cx, s.win, "load-chart-users").size.height;
+    cx.simulate_window_resize(
+        s.win,
+        gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)),
+    );
+    pick(cx, &s, "load-profile-peak");
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "load-scrollbar"));
+    let start = bounds_of(cx, s.win, "load-start");
+    let body = bounds_of(cx, s.win, "load-body");
+    assert!(
+        start.bottom() <= body.top(),
+        "Start sits above what scrolls"
+    );
+    let shrunk = bounds_of(cx, s.win, "load-chart-users").size.height;
+    assert_eq!(shrunk, chart, "the chart scrolls instead of shrinking");
+    let visible = cx
+        .update_window(s.win, |_, w, _| w.find("load-start").visible())
+        .unwrap();
+    assert!(visible);
 }
