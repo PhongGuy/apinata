@@ -1,5 +1,6 @@
 //! What lets a scenario end a connection: a body that stops partway, and the socket wrapper
-//! that tells it when its bytes have left and resets the connection when asked.
+//! that tells it when its bytes have left, resets the connection when asked and gives up on a
+//! client that stops reading.
 
 use std::convert::Infallible;
 use std::io;
@@ -14,15 +15,21 @@ use hyper::body::{Body, Bytes, Frame, SizeHint};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
+use tokio::time::Sleep;
 
 /// How long a cut may wait for its bytes to be flushed before the connection is ended
 /// anyway, so a client that never reads cannot hold it open.
 pub(super) const CUT_WAIT: Duration = Duration::from_secs(5);
 
+/// How long a write may go without the client taking a single byte before the connection is
+/// ended. Longer than the head wait, since giving up here throws away an answer asked for.
+pub(super) const WRITE_WAIT: Duration = Duration::from_secs(60);
+
 /// One connection's fault state, shared by its socket wrapper and the bodies it sends.
 #[derive(Default)]
 pub(super) struct ConnFault {
     reset: AtomicBool,
+    unread: AtomicBool,
     flush: Mutex<Flush>,
     cut_started: Notify,
 }
@@ -41,6 +48,11 @@ impl ConnFault {
     /// Makes the connection end with a reset, whenever and however its socket is dropped.
     pub fn arm_reset(&self) {
         self.reset.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the connection was ended because the client stopped reading its answer.
+    pub fn unread(&self) -> bool {
+        self.unread.load(Ordering::Relaxed)
     }
 
     fn flush(&self) -> std::sync::MutexGuard<'_, Flush> {
@@ -73,11 +85,61 @@ impl ConnFault {
 pub(super) struct FaultIo {
     stream: TcpStream,
     fault: Arc<ConnFault>,
+    write_wait: Duration,
+    /// The clock a stalled write runs against; kept between stalls and reset, not rebuilt.
+    stall: Option<Pin<Box<Sleep>>>,
+    stalled: bool,
 }
 
 impl FaultIo {
-    pub fn new(stream: TcpStream, fault: Arc<ConnFault>) -> Self {
-        FaultIo { stream, fault }
+    pub fn new(stream: TcpStream, fault: Arc<ConnFault>, write_wait: Duration) -> Self {
+        FaultIo {
+            stream,
+            fault,
+            write_wait,
+            stall: None,
+            stalled: false,
+        }
+    }
+
+    /// Runs the write wait around one write: a write the system cannot take starts the clock,
+    /// any byte taken stops it, and once it runs out the write fails so the connection ends.
+    /// Only writes start it, so a delay or an idle keep-alive never does.
+    fn timed(
+        &mut self,
+        cx: &mut Context<'_>,
+        written: Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        match written {
+            Poll::Pending => {
+                let deadline = tokio::time::Instant::now() + self.write_wait;
+                let stall = match &mut self.stall {
+                    Some(stall) if self.stalled => stall,
+                    Some(stall) => {
+                        stall.as_mut().reset(deadline);
+                        stall
+                    }
+                    None => self
+                        .stall
+                        .insert(Box::pin(tokio::time::sleep_until(deadline))),
+                };
+                self.stalled = true;
+                // Polled on every stall, so the latest waker is the one woken.
+                if stall.as_mut().poll(cx).is_ready() {
+                    self.fault.unread.store(true, Ordering::Relaxed);
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the client stopped reading the answer",
+                    )));
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Ok(n)) if n > 0 => {
+                self.stalled = false;
+                written
+            }
+            other => other,
+        }
     }
 }
 
@@ -106,7 +168,8 @@ impl AsyncWrite for FaultIo {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
+        let written = Pin::new(&mut self.stream).poll_write(cx, buf);
+        self.timed(cx, written)
     }
 
     fn poll_write_vectored(
@@ -114,7 +177,8 @@ impl AsyncWrite for FaultIo {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+        let written = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
+        self.timed(cx, written)
     }
 
     fn is_write_vectored(&self) -> bool {
