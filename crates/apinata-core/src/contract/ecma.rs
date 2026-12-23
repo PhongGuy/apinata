@@ -570,7 +570,8 @@ mod tests {
             .expect("builds");
         let vm = PikeVM::new_from_nfa(nfa).expect("a PikeVM");
         let mut cache = vm.create_cache();
-        vm.is_match(&mut cache, Input::new(subject))
+        vm.search_slots(&mut cache, &Input::new(subject), &mut [])
+            .is_some()
     }
 
     fn table(pattern: &str, yes: &[&str], no: &[&str]) {

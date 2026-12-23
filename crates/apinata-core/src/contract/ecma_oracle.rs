@@ -120,8 +120,6 @@ fn compare(ctx: &Ctx<'_>, pattern: &str, subjects: &[String], out: &mut Vec<Stri
                 .expect("a corpus pattern builds");
             PikeVM::new_from_nfa(nfa).expect("a PikeVM")
         }
-        // A refusal the plan defines as Unsupported is not a verdict on matching.
-        Err(Refusal::Unsupported) => return,
         Err(r) => return out.push(format!("{pattern:?}: refused as {r:?}")),
     };
     let mut cache = vm.create_cache();
