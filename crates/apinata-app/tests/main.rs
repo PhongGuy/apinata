@@ -471,6 +471,7 @@ mod load_chart;
 mod load_consent;
 mod load_figures;
 mod load_model;
+mod load_profile;
 mod load_runtime;
 mod load_view;
 mod local_time;

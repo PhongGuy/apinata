@@ -1,19 +1,22 @@
 //! A runner tab's load test: plan the target as the runner does, run it as many virtual users
 //! on the load runtime, show the figures as they arrive, and keep the final report.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadReport,
-    LoadSnapshot, PlanOptions, RunOptions, TagFilter,
+    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadProfile,
+    LoadReport, LoadSnapshot, LoadStage, PlanOptions, ProfileKind, RunOptions, TagFilter,
+    load_secs,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity};
 
 use crate::command::Planned;
 use crate::confirm::{self, Ask, Choice};
 use crate::executor;
+use crate::load_chart::users_text;
 use crate::prompt_vars::prompt_answers;
 use crate::run_prep;
 use crate::runner_model::{PLAN_UNANSWERED, RunTarget};
@@ -23,6 +26,12 @@ use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
 
+// The profile fields' labels, shared so a refusal names a field as the panel shows it.
+pub(crate) const SPIKE_AT: &str = "Spike at (s)";
+pub(crate) const SPIKE_FOR: &str = "Spike for (s)";
+pub(crate) const RAMP_UP: &str = "Ramp-up (s)";
+pub(crate) const HOLD: &str = "Hold (s)";
+
 /// When a load run ends: after a time, or after a number of iterations across all users.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoadBound {
@@ -30,6 +39,23 @@ pub enum LoadBound {
     Duration(Duration),
     /// Iterations in total across all users.
     Iterations(u64),
+}
+
+/// The optional fields of a spike or peak; `None` takes core's default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileFields {
+    /// The users outside the burst or peak.
+    pub base_users: Option<usize>,
+    /// When the spike starts.
+    pub spike_at: Option<Duration>,
+    /// How long the spike lasts.
+    pub spike_for: Option<Duration>,
+    /// How long the rise to the peak takes.
+    pub rise: Option<Duration>,
+    /// How long the peak holds.
+    pub hold: Option<Duration>,
+    /// How long the fall from the peak takes.
+    pub fall: Option<Duration>,
 }
 
 /// Where a load run stands.
@@ -74,7 +100,9 @@ pub struct LoadModel {
     target: ItemPath,
     users: usize,
     bound: LoadBound,
+    profile: ProfileKind,
     ramp_up: Duration,
+    profile_fields: ProfileFields,
     delay_ms: u64,
     remote_hosts: String,
     max_p95_ms: Option<u64>,
@@ -94,7 +122,7 @@ pub struct LoadModel {
 
 impl LoadModel {
     /// A model for a load test of `target` in the collection at `root`, with the defaults:
-    /// 10 users for 30 seconds, no ramp-up and no delay.
+    /// 10 users for 30 seconds, the fixed profile and no delay.
     pub fn new(workspace: Entity<Workspace>, root: PathBuf, target: ItemPath) -> Self {
         Self {
             workspace,
@@ -102,7 +130,9 @@ impl LoadModel {
             target,
             users: 10,
             bound: LoadBound::Duration(Duration::from_secs(30)),
+            profile: ProfileKind::Fixed,
             ramp_up: Duration::ZERO,
+            profile_fields: ProfileFields::default(),
             delay_ms: 0,
             remote_hosts: String::new(),
             max_p95_ms: None,
@@ -145,7 +175,29 @@ impl LoadModel {
         cx.notify();
     }
 
-    /// How long the users take to all start.
+    /// How the users rise and fall over the run.
+    pub fn profile(&self) -> ProfileKind {
+        self.profile
+    }
+
+    /// Picks the profile; the fields of the others keep their values but no longer count.
+    pub fn set_profile(&mut self, kind: ProfileKind, cx: &mut Context<Self>) {
+        self.profile = kind;
+        cx.notify();
+    }
+
+    /// The spike and peak fields.
+    pub fn profile_fields(&self) -> &ProfileFields {
+        &self.profile_fields
+    }
+
+    /// Changes the spike and peak fields unchecked; core refuses a bad one when the run starts.
+    pub fn edit_profile(&mut self, edit: impl FnOnce(&mut ProfileFields), cx: &mut Context<Self>) {
+        edit(&mut self.profile_fields);
+        cx.notify();
+    }
+
+    /// How long the users take to all start under the ramp-up profile.
     pub fn ramp_up(&self) -> Duration {
         self.ramp_up
     }
@@ -255,6 +307,49 @@ impl LoadModel {
         limits
     }
 
+    /// The run as core takes it: users, bound, the picked profile with only its own fields, and
+    /// limits. Confirmed hosts are not part of it.
+    pub fn options(&self) -> LoadOptions {
+        let options = LoadOptions::new(self.users).limits(self.limits());
+        let options = match self.bound {
+            LoadBound::Duration(d) => options.duration(d),
+            LoadBound::Iterations(n) => options.iterations(n),
+        };
+        let fields = &self.profile_fields;
+        let set = |profile, value, with: fn(LoadProfile, Duration) -> LoadProfile| match value {
+            Some(d) => with(profile, d),
+            None => profile,
+        };
+        let based = |profile: LoadProfile| match fields.base_users {
+            Some(n) => profile.base(n),
+            None => profile,
+        };
+        match self.profile {
+            ProfileKind::RampUp => options.ramp_up(self.ramp_up),
+            ProfileKind::Spike => {
+                let spike = based(LoadProfile::spike());
+                let spike = set(spike, fields.spike_at, LoadProfile::at);
+                options.profile(set(spike, fields.spike_for, LoadProfile::hold))
+            }
+            ProfileKind::Peak => {
+                let peak = based(LoadProfile::peak());
+                let peak = set(peak, fields.rise, LoadProfile::rise);
+                let peak = set(peak, fields.hold, LoadProfile::hold);
+                options.profile(set(peak, fields.fall, LoadProfile::fall))
+            }
+            // The panel offers no other kind.
+            _ => options,
+        }
+    }
+
+    /// What the run would do as one sentence, or why core refuses it.
+    pub fn preview(&self) -> Result<String, String> {
+        match self.options().resolved_stages() {
+            Ok(stages) => Ok(profile_text(&stages, &self.bound)),
+            Err(e) => Err(refusal(&e)),
+        }
+    }
+
     /// Where the run stands.
     pub fn state(&self) -> &LoadState {
         &self.state
@@ -291,6 +386,12 @@ impl LoadModel {
         {
             return false;
         }
+        // Settings core refuses fail here, before a plan, a prompt or a consent question.
+        let options = self.options();
+        if let Err(e) = options.resolved_stages() {
+            self.set_state(LoadState::Failed(refusal(&e)), cx);
+            return true;
+        }
         cx.set_global(LoadSlot(Some(id)));
         if !self.release_hooked {
             self.release_hooked = true;
@@ -313,9 +414,10 @@ impl LoadModel {
         self.cancel = Some(cancel.clone());
         self.set_state(LoadState::Planning, cx);
         let root = self.root.clone();
-        let (users, bound, ramp) = (self.users, self.bound.clone(), self.ramp_up);
+        let (users, bound, kind) = (self.users, self.bound.clone(), self.profile);
+        // The ramp the run really has: zero unless the ramp-up profile is picked.
+        let ramp = options.shape().ramp_up;
         let delay = Duration::from_millis(self.delay_ms);
-        let limits = self.limits();
         let typed = parse_hosts(&self.remote_hosts);
         self.task = Some(cx.spawn(async move |this, cx| {
             let planned = match answer.recv().await {
@@ -344,7 +446,7 @@ impl LoadModel {
             }
             planned.context = cx.update(|cx| settings::with_send_settings(&planned.context, cx));
             // Consent comes before the script question, so a refused run records no trust.
-            let question = |hosts: &[String]| load_hosts_ask(hosts, users, &bound, ramp);
+            let question = |hosts: &[String]| load_hosts_ask(hosts, users, &bound, kind, ramp);
             let hosts = match consent(&this, &planned, &exec, typed, question, cx).await {
                 Ok(hosts) => hosts,
                 Err(why) => {
@@ -356,13 +458,7 @@ impl LoadModel {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => question.ask(cx).await,
             };
-            let load = match bound.clone() {
-                LoadBound::Duration(d) => LoadOptions::new(users).duration(d),
-                LoadBound::Iterations(n) => LoadOptions::new(users).iterations(n),
-            }
-            .ramp_up(ramp)
-            .confirm_hosts(hosts)
-            .limits(limits);
+            let load = options.confirm_hosts(hosts);
             let opts = RunOptions::new().delay(delay).scripts(scripts);
             let running = LoadState::Running {
                 snapshot: None,
@@ -469,8 +565,64 @@ pub fn parse_hosts(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Why core refused the settings; a missing timing is named by its field in the panel.
+pub fn refusal(e: &LoadError) -> String {
+    let LoadError::ProfileTiming {
+        option, profile, ..
+    } = e
+    else {
+        return e.to_string();
+    };
+    let field = match *option {
+        "at" => SPIKE_AT,
+        "hold" if *profile == ProfileKind::Spike.as_str() => SPIKE_FOR,
+        "hold" => HOLD,
+        "rise" => RAMP_UP,
+        _ => return e.to_string(),
+    };
+    format!("the {profile} profile needs {field} when the run has no duration")
+}
+
+/// The stages as one sentence, ending with what the users do until `bound` when the stages end
+/// before it.
+pub fn profile_text(stages: &[LoadStage], bound: &LoadBound) -> String {
+    let mut parts = Vec::new();
+    let mut users = 0;
+    let mut total = Duration::ZERO;
+    for stage in stages {
+        let (from, over) = (users, stage.duration());
+        users = stage.users();
+        total = total.saturating_add(over);
+        // A stage without length is a step: it only sets the count the next part starts from.
+        if over.is_zero() {
+            continue;
+        }
+        let over = load_secs(over);
+        parts.push(match users.cmp(&from) {
+            Ordering::Equal => format!("{} for {over}", users_text(users)),
+            Ordering::Greater => format!("rise from {from} to {users} users over {over}"),
+            Ordering::Less => format!("fall from {from} to {users} users over {over}"),
+        });
+    }
+    let until = match bound {
+        LoadBound::Duration(d) => (total < *d).then(|| load_secs(*d)),
+        LoadBound::Iterations(1) => Some("1 iteration is done".to_owned()),
+        LoadBound::Iterations(n) => Some(format!("{n} iterations are done")),
+    };
+    if let Some(until) = until {
+        parts.push(format!("{} until {until}", users_text(users)));
+    }
+    parts.join(", then ")
+}
+
 /// The per-run consent question; Cancel is the default and the escape answer.
-pub fn load_hosts_ask(hosts: &[String], users: usize, bound: &LoadBound, ramp: Duration) -> Ask {
+pub fn load_hosts_ask(
+    hosts: &[String],
+    users: usize,
+    bound: &LoadBound,
+    kind: ProfileKind,
+    ramp: Duration,
+) -> Ask {
     let n = hosts.len();
     let bound = match bound {
         LoadBound::Duration(d) => format!("for {} s", d.as_secs()),
@@ -481,10 +633,12 @@ pub fn load_hosts_ask(hosts: &[String], users: usize, bound: &LoadBound, ramp: D
         detail.push_str(host);
         detail.push('\n');
     }
-    detail.push_str(&format!(
-        "{users} users, {bound}, ramp-up {} s",
-        ramp.as_secs()
-    ));
+    detail.push_str(&match kind {
+        ProfileKind::Fixed | ProfileKind::RampUp => {
+            format!("{users} users, {bound}, ramp-up {} s", ramp.as_secs())
+        }
+        kind => format!("up to {users} users, {bound}, {} profile", kind.as_str()),
+    });
     Ask {
         title: format!(
             "Send load to {n} remote host{}?",
