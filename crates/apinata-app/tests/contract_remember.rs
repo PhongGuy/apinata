@@ -18,14 +18,14 @@ use std::time::{Duration, Instant};
 use support::*;
 use wiremock::ResponseTemplate;
 
-/// What the trust file keeps for `host` once nothing more is under way.
-fn kept_after_settling(cx: &mut TestAppContext, a: &consent::App, host: &str) -> Option<bool> {
+/// What the trust file keeps for `link`'s address once nothing more is under way.
+fn kept_after_settling(cx: &mut TestAppContext, a: &consent::App, link: &str) -> Option<bool> {
     let until = Instant::now() + Duration::from_millis(200);
     while Instant::now() < until {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
-    consent::kept_for(a, host)
+    consent::kept_for(a, link)
 }
 
 fn type_link(cx: &mut TestAppContext, win: AnyWindowHandle, link: &str) {
@@ -49,15 +49,6 @@ fn on_disk(a: &consent::App) -> ContractSetting {
     written.file().contract()
 }
 
-/// Another program writes the collection file with `link` as its description, and the
-/// collection reloads it.
-fn arrives(cx: &mut TestAppContext, a: &consent::App, link: &str) {
-    std::fs::write(root_file(a), format!("{ROOT}{}", on_with(link))).unwrap();
-    let reload = Command::Reload(vec![root_file(a)]);
-    a.s.ws.update(cx, |w, cx| w.send(&a.s.root, reload, cx));
-    cx.run_until_parked();
-}
-
 #[gpui_kit::test]
 fn a_typed_link_fetched_then_discarded_leaves_its_host_unallowed(cx: &mut TestAppContext) {
     let (a, win, section) = typing_app(cx);
@@ -70,9 +61,9 @@ fn a_typed_link_fetched_then_discarded_leaves_its_host_unallowed(cx: &mut TestAp
     let revert = Command::Revert(Target::Collection);
     a.s.ws.update(cx, |w, cx| w.send(&a.s.root, revert, cx));
     cx.run_until_parked();
-    assert_eq!(kept_after_settling(cx, &a, consent::HOST), None);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
     // A link on that host that later comes with the file is asked about.
-    arrives(cx, &a, consent::LINK);
+    consent::arrives(cx, &a, consent::LINK);
     consent::start_send(cx, &a);
     asked_or_fetched(cx, &a);
     assert!(consent::asked(cx, &a), "the pulled link is asked about");
@@ -95,7 +86,7 @@ fn a_typed_link_is_fetched_unasked_on_every_send_and_kept_for_none(cx: &mut Test
         assert!(!consent::asked(cx, &a), "a typed link is not asked about");
     }
     assert_eq!(consent::fetched(cx, &a).len(), 1, "the description is kept");
-    assert_eq!(kept_after_settling(cx, &a, consent::HOST), None);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
     let typed = ContractSetting::new(true, Some(WHOLE.into()));
     assert_eq!(held(cx, &a.s.ws, &a.s.root), (typed, true), "still unsaved");
 }
@@ -144,7 +135,7 @@ fn a_save_that_meets_a_changed_file_remembers_nothing(cx: &mut TestAppContext) {
     std::fs::write(root_file(&a), &theirs).unwrap();
     save(cx, win);
     assert_eq!(std::fs::read_to_string(root_file(&a)).unwrap(), theirs);
-    assert_eq!(kept_after_settling(cx, &a, consent::HOST), None);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
 }
 
 #[cfg(unix)]
@@ -163,20 +154,20 @@ fn a_save_that_fails_remembers_nothing(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(root_file(&a)).unwrap(), before);
     let typed = ContractSetting::new(true, Some(WHOLE.into()));
     assert_eq!(held(cx, &a.s.ws, &a.s.root), (typed, true), "still unsaved");
-    assert_eq!(kept_after_settling(cx, &a, consent::HOST), None);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
 }
 
 #[gpui_kit::test]
 fn a_saved_loopback_link_remembers_nothing(cx: &mut TestAppContext) {
     let (a, win, _section) = typing_app(cx);
-    for (link, host) in [
-        ("http://localhost:9/openapi.json", "localhost"),
-        ("http://127.0.0.1:9/openapi.json", "127.0.0.1"),
+    for link in [
+        "http://localhost:9/openapi.json",
+        "http://127.0.0.1:9/openapi.json",
     ] {
         type_link(cx, win, link);
         save(cx, win);
         assert_eq!(on_disk(&a).source.as_deref(), Some(link));
-        assert_eq!(kept_after_settling(cx, &a, host), None, "{link}");
+        assert_eq!(kept_after_settling(cx, &a, link), None, "{link}");
     }
 }
 
@@ -184,8 +175,9 @@ fn a_saved_loopback_link_remembers_nothing(cx: &mut TestAppContext) {
 fn saving_a_typed_link_replaces_a_kept_never(cx: &mut TestAppContext) {
     let (a, win, _section) = typing_app(cx);
     let (trust, root) = (a.trust.clone(), a.s.root.clone());
+    let refused = consent::origin(consent::LINK);
     ScriptTrust::update(&trust, |t| {
-        t.set_contract_fetch(&root, consent::HOST, Some(false))
+        t.set_contract_fetch_origin(&root, &refused, Some(false))
     })
     .unwrap();
     assert_eq!(consent::kept(&a), Some(false));
@@ -214,7 +206,7 @@ fn saving_after_ticking_on_a_link_from_the_file_remembers_nothing(cx: &mut TestA
     a.s.ws.update(cx, |w, cx| w.send(&a.s.root, save, cx));
     cx.run_until_parked();
     assert_eq!(on_disk(&a), ticked);
-    assert_eq!(kept_after_settling(cx, &a, consent::HOST), None);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
 }
 
 #[gpui_kit::test]
@@ -226,5 +218,25 @@ fn saving_another_file_while_a_typed_link_is_unsaved_remembers_nothing(cx: &mut 
     cx.run_until_parked();
     let typed = ContractSetting::new(true, Some(WHOLE.into()));
     assert_eq!(held(cx, &a.s.ws, &a.s.root), (typed, true), "still unsaved");
-    assert_eq!(kept_after_settling(cx, &a, consent::HOST), None);
+    assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
+}
+
+#[gpui_kit::test]
+fn a_saved_typed_link_allows_its_address_and_nothing_else_on_the_host(cx: &mut TestAppContext) {
+    let (a, win, _section) = typing_app(cx);
+    type_link(cx, win, WHOLE);
+    save(cx, win);
+    wait_real(cx, |_| consent::kept(&a) == Some(true));
+    for other in [consent::OTHER_PORT, consent::HTTPS_LINK] {
+        assert_eq!(consent::kept_for(&a, other), None, "{other}");
+    }
+    let text = std::fs::read_to_string(&a.trust).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries: Vec<&serde_json::Value> =
+        file["collections"].as_object().unwrap().values().collect();
+    assert_eq!(entries.len(), 1, "{text}");
+    assert_eq!(
+        entries[0]["contract_origins"],
+        serde_json::json!(["http://specs.example.invalid"])
+    );
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use apinata_core::contract::{Contract, ContractError};
 use apinata_core::import::{SourceFetch, SpecLocation, fetch_source};
-use apinata_core::{FileAccess, ScriptTrust, normalize_bare_host};
+use apinata_core::{DescriptionOrigin, FileAccess, ScriptTrust, display_host, normalize_bare_host};
 use gpui_kit::{AppContext as _, AsyncApp, Entity, WeakEntity};
 use url::Url;
 
@@ -86,15 +86,23 @@ pub fn shown_link(link: &str) -> String {
     format!("{}://{host}{port}{}", url.scheme(), url.path())
 }
 
-/// The question asked before the first fetch from a host.
+/// The question asked before the first fetch from an address.
 pub fn fetch_question(link: &str) -> Ask {
     // The link gets its own line, so a long one wraps after the host and never between the
     // scheme and the host.
-    let detail = format!(
+    let mut detail = format!(
         "This collection checks responses against:\n{}\nFetch it only if you trust where this \
          collection came from.",
         shown_link(link)
     );
+    // Fetch covers the address, Never the whole host; a link with no origin never gets here.
+    if let Some(origin) = DescriptionOrigin::of(link) {
+        detail.push_str(&format!(
+            " Fetch also allows other links on {}; Never refuses every link on {}.",
+            origin.shown(),
+            display_host(origin.host())
+        ));
+    }
     Ask {
         title: "Fetch this collection's OpenAPI description?".into(),
         detail: Some(detail.into()),
@@ -216,14 +224,21 @@ async fn run_load(
         _ => return Err(ContractError::NoSource.to_string()),
     };
     let fetch_error = |text: &str| ContractError::Fetch(text.to_owned()).to_string();
-    let Some(host) = link_host(&link) else {
+    // The gate, the kept answer and the write all go by the link's normalised address, so a
+    // Never on the host also covers its spellings with a trailing dot or a default port.
+    let Some(origin) = DescriptionOrigin::of(&link) else {
         return Err(fetch_error("not a valid URL"));
     };
+    let host = origin.host().to_owned();
     let trust = trust_path(cx);
     let answer = match trust.clone() {
         Some(path) => {
-            let (root, host) = (root.to_path_buf(), host.clone());
-            let read = move || ScriptTrust::load(path).ok()?.contract_fetch(&root, &host);
+            let (root, origin) = (root.to_path_buf(), origin.clone());
+            let read = move || {
+                ScriptTrust::load(path)
+                    .ok()?
+                    .contract_fetch_origin(&root, &origin)
+            };
             cx.background_spawn(async move { read() }).await
         }
         None => None,
@@ -242,10 +257,11 @@ async fn run_load(
                 Some("contract-fetch-never") => false,
                 _ => return Err(refusal(&host)),
             };
-            let (root, kept) = (root.to_path_buf(), host.clone());
+            let (root, kept) = (root.to_path_buf(), origin.clone());
             cx.background_spawn(async move {
-                let _ =
-                    ScriptTrust::update(path, |t| t.set_contract_fetch(&root, &kept, Some(allow)));
+                let _ = ScriptTrust::update(path, |t| {
+                    t.set_contract_fetch_origin(&root, &kept, Some(allow))
+                });
             })
             .await;
             if !allow {
@@ -260,7 +276,7 @@ async fn run_load(
     let Some(fetch) = ready else {
         return Err(fetch_error("the app's network is not ready"));
     };
-    // A typed link allows its host for later sessions only once a save writes it.
+    // A typed link allows its address for later sessions only once a save writes it.
     let fetch = description_fetch(fetch, &link);
     let fetched = tokio_bridge::spawn(cx, async move { fetch_source(&link, &fetch).await }).await;
     let bytes = match fetched {
@@ -285,13 +301,15 @@ async fn ask_fetch(link: &str, cx: &mut AsyncApp) -> Option<&'static str> {
 }
 
 /// `fetch` as a description is fetched with it: given up after `FETCH_TIMEOUT`, and admitting
-/// no host but `link`'s own, so a redirect elsewhere fails; the proxy the person configured
-/// may still carry it. A link whose host cannot be named the way the policy names hosts
-/// admits none.
+/// no host but `link`'s own, so a redirect elsewhere fails. A remote link's fetch is held to
+/// its address (scheme, host and port), with one http to https upgrade on default ports; the
+/// proxy the person configured may still carry it. A link whose host cannot be named the
+/// way the policy names hosts admits none.
 pub fn description_fetch(mut fetch: SourceFetch, link: &str) -> SourceFetch {
     fetch.timeout = FETCH_TIMEOUT;
     let allowed = link_host(link).and_then(|host| normalize_bare_host(&host));
     fetch
+        .same_origin()
         .host_policy(move |host| allowed.as_deref() == Some(host))
         .admit_configured_proxy()
 }

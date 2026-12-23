@@ -28,6 +28,7 @@ mod credential_names;
 mod curl_export;
 mod decomment;
 mod default_headers;
+mod description_origin;
 mod digest;
 mod digest_key;
 mod document;
@@ -201,6 +202,7 @@ pub use credential_names::{
 };
 pub use curl_export::to_curl;
 pub use default_headers::{DefaultHeader, default_headers};
+pub use description_origin::DescriptionOrigin;
 pub use digest_key::DigestKey;
 pub use document::DiskState;
 pub use dotenv_names::{

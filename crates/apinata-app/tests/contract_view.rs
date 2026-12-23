@@ -279,3 +279,25 @@ fn the_guide_documents_the_apps_contract_checks() {
         assert!(section.contains(phrase), "the section lacks {phrase:?}");
     }
 }
+
+#[test]
+fn the_guide_states_what_fetch_and_never_cover() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../GUIDE.md");
+    let guide = std::fs::read_to_string(path).expect("GUIDE.md");
+    let section = guide
+        .split("### Contract checks")
+        .nth(1)
+        .expect("the section");
+    let section = section.split("\n### ").next().expect("its text");
+    // The paragraph is wrapped, so it is read with its line breaks as spaces.
+    let section = section.split_whitespace().collect::<Vec<_>>().join(" ");
+    for phrase in [
+        "once per address for each collection",
+        "Fetch allows this address (scheme, host and port); Never refuses the whole host",
+        "removes that whole-host refusal",
+        "A redirect of the description must stay on its address",
+        "remembers a typed link's address",
+    ] {
+        assert!(section.contains(phrase), "the section lacks {phrase:?}");
+    }
+}

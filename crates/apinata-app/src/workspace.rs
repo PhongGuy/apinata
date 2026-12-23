@@ -5460,16 +5460,16 @@ pub(crate) fn absolute(root: &Path) -> PathBuf {
     std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
-// A saved typed link allows its host for later sessions, replacing a kept Never. The write is
-// off the main thread; a failure is only logged, and the next session asks again.
+// A saved typed link allows its address for later sessions, replacing a kept Never on its
+// host. The write is off the main thread; a failure is only logged, and the next session asks.
 fn remember_saved_links(root: &Path, notices: &[Notice], cx: &App) {
-    let hosts: Vec<String> = (notices.iter())
+    let origins: Vec<apinata_core::DescriptionOrigin> = (notices.iter())
         .filter_map(|n| match &n.kind {
-            NoticeKind::ContractLinkSaved { host } => Some(host.clone()),
+            NoticeKind::ContractLinkSaved { origin } => Some(origin.clone()),
             _ => None,
         })
         .collect();
-    if hosts.is_empty() {
+    if origins.is_empty() {
         return;
     }
     let Some(path) = cx
@@ -5482,12 +5482,12 @@ fn remember_saved_links(root: &Path, notices: &[Notice], cx: &App) {
     cx.background_executor()
         .spawn(async move {
             let kept = apinata_core::ScriptTrust::update(path, |t| {
-                for host in &hosts {
-                    t.set_contract_fetch(&root, host, Some(true));
+                for origin in &origins {
+                    t.set_contract_fetch_origin(&root, origin, Some(true));
                 }
             });
             if let Err(e) = kept {
-                let text = format!("the saved description link's host was not kept: {e}");
+                let text = format!("the saved description link's address was not kept: {e}");
                 applog::report(log::Level::Warn, Area::Files, &text);
             }
         })

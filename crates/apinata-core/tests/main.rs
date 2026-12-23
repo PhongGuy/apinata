@@ -114,6 +114,7 @@ mod demo_collection;
 mod derived_credentials;
 mod derived_credentials_logged;
 mod derived_credentials_oauth2;
+mod description_origin;
 mod digest_key;
 mod dotenv_write;
 mod draft_copy;

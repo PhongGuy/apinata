@@ -23,6 +23,16 @@ pub(crate) fn is_local_name(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost")
 }
 
+/// Whether `url`'s host is a loopback literal or a local name; false when it has no host.
+pub(crate) fn is_local(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => is_loopback(ip.into()),
+        Some(Host::Ipv6(ip)) => is_loopback(ip.into()),
+        Some(Host::Domain(domain)) => normalize_host(domain).is_some_and(|n| is_local_name(&n)),
+        None => false,
+    }
+}
+
 /// Passes `url` when its host is a loopback literal, a local name or one `policy` trusts;
 /// otherwise refuses with the normalised host, empty when the URL has none. The policy is never
 /// asked about loopback or local hosts, and one of those on a capture listener's port is refused
@@ -38,12 +48,10 @@ pub(crate) fn judge(url: &Url, policy: &HostPolicy) -> Result<(), Refusal> {
         };
     }
     let name = url.host_str().and_then(normalize_host).unwrap_or_default();
-    let local = match url.host() {
-        Some(Host::Ipv4(ip)) => is_loopback(ip.into()),
-        Some(Host::Ipv6(ip)) => is_loopback(ip.into()),
-        Some(Host::Domain(_)) => is_local_name(&name),
-        None => return Err(Refusal::host(name)),
-    };
+    if url.host().is_none() {
+        return Err(Refusal::host(name));
+    }
+    let local = is_local(url);
     // A send policy exists to keep a client from feeding its own capture proxy, so a local hop
     // to a listening capture port is refused however trusted the host is.
     if local && let Some(port) = url.port_or_known_default().filter(|&p| is_listener_port(p)) {
