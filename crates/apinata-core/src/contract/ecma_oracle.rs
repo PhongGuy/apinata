@@ -2,8 +2,8 @@
 //! an oracle only: `new RegExp(p, 'u').test(s)` over a fixed seeded corpus.
 
 use super::ecma::{Limits, Refusal, parse};
-use regex_automata::Input;
-use regex_automata::nfa::thompson::{self, pikevm::PikeVM};
+use super::pattern::{PatternOutcome, Patterns};
+use super::validate::EvalBounds;
 use rquickjs::{Context, Ctx, Runtime};
 
 const LIMITS: Limits = Limits {
@@ -104,28 +104,26 @@ fn oracle(ctx: &Ctx<'_>, pattern: &str, subject: &str) -> Option<bool> {
     }
 }
 
-/// A full leftmost search. `is_match` stops at the first empty match, which can split a code
-/// point and is then discarded, hiding a real match that starts earlier.
-fn found(vm: &PikeVM, cache: &mut thompson::pikevm::Cache, subject: &str) -> bool {
-    vm.search_slots(cache, &Input::new(subject), &mut [])
-        .is_some()
-}
+/// Bounds wide enough that no corpus case is skipped for its work or the body budget.
+const BOUNDS: EvalBounds = EvalBounds {
+    visits: u64::MAX,
+    pattern_work_each: u64::MAX,
+    ..EvalBounds::DEFAULT
+};
 
-/// Every subject on which the parser's matcher and the oracle disagree, or the refusal.
+/// Every subject on which the production matcher and the oracle disagree; a skip of any kind,
+/// a parser refusal included, counts as a mismatch.
 fn compare(ctx: &Ctx<'_>, pattern: &str, subjects: &[String], out: &mut Vec<String>) {
-    let vm = match parse(pattern, LIMITS) {
-        Ok(hir) => {
-            let nfa = thompson::Compiler::new()
-                .build_from_hir(&hir)
-                .expect("a corpus pattern builds");
-            PikeVM::new_from_nfa(nfa).expect("a PikeVM")
-        }
-        Err(r) => return out.push(format!("{pattern:?}: refused as {r:?}")),
-    };
-    let mut cache = vm.create_cache();
+    let (mut patterns, mut visits) = (Patterns::default(), 0);
     for s in subjects {
         let want = oracle(ctx, pattern, s);
-        let got = found(&vm, &mut cache, s);
+        let got = match patterns.test(pattern, s, &BOUNDS, &mut visits) {
+            PatternOutcome::Match => true,
+            PatternOutcome::NoMatch => false,
+            PatternOutcome::Skipped(reason) => {
+                return out.push(format!("{pattern:?}: skipped as {reason:?}"));
+            }
+        };
         if want != Some(got) {
             out.push(format!(
                 "{pattern:?} on {s:?}: oracle {want:?}, parser {got}"
