@@ -138,3 +138,40 @@ fn lookalike_hosts_are_asked() {
         Some("evil.example")
     );
 }
+
+#[test]
+fn the_question_says_fetch_allows_the_address_and_never_refuses_the_host() {
+    let detail = |link: &str| {
+        let ask = fetch_question(link);
+        ask.detail.as_ref().expect("a detail").to_string()
+    };
+    let shown = detail("https://specs.example.com:8443/v1/openapi.json?token=s3cr3t");
+    assert!(
+        shown.ends_with(
+            "\nFetch it only if you trust where this collection came from. Fetch also allows \
+             other links on https://specs.example.com:8443; Never refuses every link on \
+             specs.example.com."
+        ),
+        "{shown}"
+    );
+    let default_port = detail("https://specs.example.com:443/openapi.json");
+    assert!(
+        default_port.contains("other links on https://specs.example.com; Never"),
+        "{default_port}"
+    );
+    assert!(!default_port.contains(":443"), "{default_port}");
+    let mapped = detail("http://[::ffff:10.0.0.1]:8080/openapi.json");
+    assert!(
+        mapped.contains(
+            "other links on http://[::ffff:10.0.0.1]:8080; Never refuses every link on [::ffff:10.0.0.1]."
+        ),
+        "{mapped}"
+    );
+    let idn = detail("https://bücher.example/openapi.json");
+    assert!(
+        idn.contains(
+            "other links on https://xn--bcher-kva.example; Never refuses every link on xn--bcher-kva.example."
+        ),
+        "{idn}"
+    );
+}

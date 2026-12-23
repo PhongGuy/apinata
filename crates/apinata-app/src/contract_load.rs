@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use apinata_core::contract::{Contract, ContractError};
 use apinata_core::import::{SourceFetch, SpecLocation, fetch_source};
-use apinata_core::{DescriptionOrigin, FileAccess, ScriptTrust, normalize_bare_host};
+use apinata_core::{DescriptionOrigin, FileAccess, ScriptTrust, display_host, normalize_bare_host};
 use gpui_kit::{AppContext as _, AsyncApp, Entity, WeakEntity};
 use url::Url;
 
@@ -90,11 +90,19 @@ pub fn shown_link(link: &str) -> String {
 pub fn fetch_question(link: &str) -> Ask {
     // The link gets its own line, so a long one wraps after the host and never between the
     // scheme and the host.
-    let detail = format!(
+    let mut detail = format!(
         "This collection checks responses against:\n{}\nFetch it only if you trust where this \
          collection came from.",
         shown_link(link)
     );
+    // Fetch covers the address, Never the whole host; a link with no origin never gets here.
+    if let Some(origin) = DescriptionOrigin::of(link) {
+        detail.push_str(&format!(
+            " Fetch also allows other links on {}; Never refuses every link on {}.",
+            origin.shown(),
+            display_host(origin.host())
+        ));
+    }
     Ask {
         title: "Fetch this collection's OpenAPI description?".into(),
         detail: Some(detail.into()),
