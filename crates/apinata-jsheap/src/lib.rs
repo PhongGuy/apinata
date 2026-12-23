@@ -1,6 +1,6 @@
 //! A capped heap for the JavaScript engine. [`capped`] returns an allocator that refuses any
-//! request past a byte cap and a [`HeapGuard`] that reports whether it ever refused, so a caller
-//! can tell a memory-limit failure from a script's own `throw null`.
+//! request past a byte cap and a [`HeapGuard`] that counts the refusals, so a caller can tell a
+//! memory-limit failure from a script's own `throw null`.
 //!
 //! Every operation is delegated to the engine's own Rust allocator. [`CappedAllocator`] exists
 //! only to be handed to the engine's runtime constructors, so this crate is internal to Apinata.
@@ -8,7 +8,7 @@
 #![deny(missing_docs)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use rquickjs::allocator::{Allocator, RustAllocator};
 
@@ -17,31 +17,37 @@ pub struct CappedAllocator {
     inner: RustAllocator,
     cap: usize,
     used: Arc<AtomicUsize>,
-    refused: Arc<AtomicBool>,
+    refusals: Arc<AtomicUsize>,
 }
 
-/// The caller's view of a [`CappedAllocator`]: its cap, its live bytes and whether it refused.
+/// The caller's view of a [`CappedAllocator`]: its cap, its live bytes and its refusals.
 #[derive(Clone, Debug)]
 pub struct HeapGuard {
     cap: usize,
     used: Arc<AtomicUsize>,
-    refused: Arc<AtomicBool>,
+    refusals: Arc<AtomicUsize>,
 }
 
-/// An allocator that refuses requests past `cap` bytes, and the guard that watches it.
+/// The smallest cap [`capped`] applies, about twice what a trivial script needs with every host
+/// function installed. The engine crashes when it cannot allocate its own runtime.
+pub const MIN_CAP: usize = 2 << 20;
+
+/// An allocator that refuses requests past `cap` bytes, and the guard that watches it. A `cap`
+/// below [`MIN_CAP`], 0 included, is raised to it.
 pub fn capped(cap: usize) -> (CappedAllocator, HeapGuard) {
+    let cap = cap.max(MIN_CAP);
     let used = Arc::new(AtomicUsize::new(0));
-    let refused = Arc::new(AtomicBool::new(false));
+    let refusals = Arc::new(AtomicUsize::new(0));
     let guard = HeapGuard {
         cap,
         used: Arc::clone(&used),
-        refused: Arc::clone(&refused),
+        refusals: Arc::clone(&refusals),
     };
     let allocator = CappedAllocator {
         inner: RustAllocator,
         cap,
         used,
-        refused,
+        refusals,
     };
     (allocator, guard)
 }
@@ -59,7 +65,13 @@ impl HeapGuard {
 
     /// Whether the allocator has refused a request since it was made.
     pub fn refused(&self) -> bool {
-        self.refused.load(Relaxed)
+        self.refusals() > 0
+    }
+
+    /// How many requests the allocator has refused, so a caller can tell a new refusal from an
+    /// earlier one.
+    pub fn refusals(&self) -> usize {
+        self.refusals.load(Relaxed)
     }
 }
 
@@ -71,7 +83,7 @@ impl CappedAllocator {
     fn admit(&self, extra: usize) -> bool {
         let fits = self.used.load(Relaxed).saturating_add(extra) <= self.cap;
         if !fits {
-            self.refused.store(true, Relaxed);
+            self.refusals.fetch_add(1, Relaxed);
         }
         fits
     }
@@ -94,6 +106,9 @@ impl CappedAllocator {
     }
 }
 
+// SAFETY: every non-null block comes unmodified from `RustAllocator`, so its size, alignment and
+// `usable_size` are that allocator's own. A refusal returns null and leaves the old block live,
+// and the counters never affect a pointer.
 unsafe impl Allocator for CappedAllocator {
     fn alloc(&mut self, size: usize) -> *mut u8 {
         if !self.admit(size) {
@@ -106,7 +121,7 @@ unsafe impl Allocator for CappedAllocator {
     fn calloc(&mut self, count: usize, size: usize) -> *mut u8 {
         // The inner allocator panics on an overflowing size, which must never cross into C.
         let Some(total) = count.checked_mul(size) else {
-            self.refused.store(true, Relaxed);
+            self.refusals.fetch_add(1, Relaxed);
             return std::ptr::null_mut();
         };
         if !self.admit(total) {
@@ -190,15 +205,16 @@ mod tests {
 
     #[test]
     fn a_request_past_the_cap_is_refused_and_recorded() {
-        let (mut heap, guard) = capped(1024);
+        let (mut heap, guard) = capped(MIN_CAP);
         let small = heap.alloc(64);
         assert!(!small.is_null(), "a request under the cap succeeds");
         assert!(!guard.refused(), "an admitted request sets no flag");
         assert!(
-            heap.alloc(2000).is_null(),
+            heap.alloc(MIN_CAP).is_null(),
             "a request past the cap is refused"
         );
         assert!(guard.refused(), "the refusal is recorded");
+        assert_eq!(guard.refusals(), 1, "each refusal counts once");
         assert_eq!(guard.used(), 72, "the refused request is not charged");
         // SAFETY: `small` came from `heap` and is freed once.
         unsafe { heap.dealloc(small) };
@@ -206,10 +222,10 @@ mod tests {
 
     #[test]
     fn a_realloc_past_the_cap_is_refused_and_keeps_the_block() {
-        let (mut heap, guard) = capped(1024);
+        let (mut heap, guard) = capped(MIN_CAP);
         let block = heap.alloc(16);
         // SAFETY: `block` came from `heap`; a refused realloc leaves it in place.
-        let grown = unsafe { heap.realloc(block, 4096) };
+        let grown = unsafe { heap.realloc(block, MIN_CAP + 16) };
         assert!(grown.is_null(), "growing past the cap is refused");
         assert!(guard.refused(), "the refusal is recorded");
         assert_eq!(guard.used(), 24, "the old block keeps its charge");
@@ -234,6 +250,18 @@ mod tests {
         assert!(guard.refused(), "the overflow counts as a refusal");
         // SAFETY: `block` came from `heap` and is freed once.
         unsafe { heap.dealloc(block) };
+    }
+
+    #[test]
+    fn a_cap_below_the_floor_is_raised_to_it() {
+        for cap in [0, 1, 32_768, MIN_CAP - 1, MIN_CAP] {
+            assert_eq!(capped(cap).1.cap(), MIN_CAP, "{cap}");
+        }
+        assert_eq!(
+            capped(MIN_CAP + 1).1.cap(),
+            MIN_CAP + 1,
+            "a larger cap is kept"
+        );
     }
 
     #[test]
