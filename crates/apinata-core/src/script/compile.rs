@@ -67,11 +67,13 @@ fn problems_with(ctx: &Ctx<'_>, segments: &[Segment], heap: Option<&HeapGuard>) 
 fn problem(ctx: &Ctx<'_>, segment: &Segment, heap: Option<&HeapGuard>) -> Option<Problem> {
     let one = std::slice::from_ref(segment);
     let (source, starts) = wrap(one);
+    let before = heap.map(HeapGuard::refusals);
     let error = Module::declare(ctx.clone(), SCRIPT_FILE, source.clone())
         .catch(ctx)
         .err()?;
-    // A parse runs no code, so a failure after the heap refused is the memory limit.
-    if let Some(heap) = heap.filter(|heap| heap.refused()) {
+    // A parse runs no code, so a failure during which the heap refused is the memory limit. The
+    // heap outlives the segment, so a refusal from an earlier one must not count.
+    if let Some(heap) = heap.filter(|heap| Some(heap.refusals()) != before) {
         let text = memory_limit_message(heap.cap());
         return Some(Problem {
             level: segment.level.clone(),
@@ -249,6 +251,29 @@ mod tests {
             message.contains("exceeded the 2 MiB memory limit"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn a_refused_segment_does_not_colour_the_segments_after_it() {
+        let Bounded { rt, heap, .. } = bounded_runtime(None, 2 << 20).expect("engine starts");
+        let ctx = Context::full(&rt).expect("context starts");
+        let huge = format!("const a = [{}];", "{ b: [1, 2, 3] },".repeat(200_000));
+        let segments = [
+            seg("collection", &huge),
+            seg("folder a", "let ok = 1;\nlet a = ;"),
+            seg("request", "var static = 1;"),
+        ];
+        let problems = ctx.with(|c| problems_with(&c, &segments, Some(&heap)));
+        let [refused, broken, sloppy] = problems.as_slice() else {
+            panic!("each segment is one problem, got {}", problems.len());
+        };
+        let limit = "collection script: script exceeded the 2 MiB memory limit";
+        assert_eq!(refused.message, limit);
+        assert!(!refused.sloppy_only, "the limit is an error");
+        let message = &broken.message;
+        assert!(message.starts_with("folder a script, line 2:"), "{message}");
+        assert!(!broken.sloppy_only, "a syntax error is an error");
+        assert!(sloppy.sloppy_only, "{}", sloppy.message);
     }
 
     /// A segment that closes the wrapper and runs code of its own.
