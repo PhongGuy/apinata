@@ -525,7 +525,7 @@ fn the_ramp_up_field_shapes_the_run(cx: &mut TestAppContext) {
     assert_eq!(ramp, Duration::from_secs(5));
 }
 
-// A label without a role gets no accessibility node, so each of these must have one.
+// A label without a role gets no accessibility node, and a `Label` node is named by its value.
 #[gpui_kit::test]
 fn the_picker_preview_and_refusal_reach_assistive_tech(cx: &mut TestAppContext) {
     http_ready(cx);
@@ -538,6 +538,12 @@ fn the_picker_preview_and_refusal_reach_assistive_tech(cx: &mut TestAppContext) 
     };
     assert_eq!(role(cx, "load-profile-group"), Some(Role::Group));
     assert_eq!(role(cx, "load-preview"), Some(Role::Label));
+    let spoken = cx
+        .update_window(s.win, |_, w, _| {
+            w.find("load-preview").value().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(spoken.as_deref(), Some("10 users until 30s"));
     m.update(cx, |m, cx| m.set_users(0, cx));
     frame(cx, s.win);
     pick(cx, &s, "load-start");

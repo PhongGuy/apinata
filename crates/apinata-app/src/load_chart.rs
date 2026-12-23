@@ -148,6 +148,7 @@ pub fn charts(points: &[ChartPoint], cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+// The colour key. It has no role on purpose: the chart's spoken summary already names both series.
 fn legend(cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let entry = |colour: Hsla, word: &'static str| {

@@ -6,7 +6,9 @@ use apinata_core::load_secs;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Pixels, SharedString, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    App, Context, Entity, Pixels, Role, SharedString, TestSupportExt as _, Window, div,
+};
 
 use crate::load_chart::{self, ChartPoint};
 use crate::{style, ui};
@@ -148,7 +150,10 @@ fn cut_note(end: &str, cx: &App) -> impl IntoElement + use<> {
     div()
         .id("load-figures-cut")
         .test_support()
+        .role(Role::Label)
         .aria_label(text.clone())
+        // Screen readers name a `Label` node by its value.
+        .aria_value(text.clone())
         .text_size(style::TEXT_SMALL)
         .text_color(cx.theme().muted_foreground)
         .child(text)

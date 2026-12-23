@@ -112,6 +112,8 @@ fn the_two_series_share_one_box_and_one_name(cx: &mut TestAppContext) {
         assert_eq!(w.find("load-chart-users").role(), Some(Role::Image));
         assert_eq!(w.find("load-chart-p95").role(), Some(Role::Image));
         assert_eq!(w.find("load-chart-legend").label(), Some("Target, Active"));
+        // The chart's own name tells the two series apart, so the colour key is not read again.
+        assert_eq!(w.find("load-chart-legend").role(), None);
     })
     .unwrap();
 }

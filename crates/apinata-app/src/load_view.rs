@@ -555,6 +555,8 @@ pub(crate) fn panel(
             .test_support()
             .role(Role::Label)
             .aria_label(text.clone())
+            // Screen readers name a `Label` node by its value.
+            .aria_value(text.clone())
             .w_full()
             .whitespace_normal()
             .text_color(colour)

@@ -5,7 +5,7 @@ use crate::support;
 use apinata_app::load_chart::{ChartPoint, Seen};
 use apinata_app::load_figures::LoadFigures;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext, WindowOptions};
 use std::time::Duration;
 use support::*;
 
@@ -118,7 +118,11 @@ fn a_run_past_the_last_bucket_says_so(cx: &mut TestAppContext) {
     let note = cx
         .update_window(win, |_, w, cx| {
             w.render_frame(cx);
-            w.find("load-figures-cut").label().map(str::to_owned)
+            let note = w.find("load-figures-cut");
+            // A `Label` node is named by its value.
+            assert_eq!(note.role(), Some(Role::Label));
+            assert_eq!(note.value(), note.label());
+            note.label().map(str::to_owned)
         })
         .unwrap();
     assert_eq!(
