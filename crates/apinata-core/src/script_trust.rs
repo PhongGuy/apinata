@@ -322,7 +322,7 @@ impl ScriptTrust {
                 let fs = entry.fs.as_ref().map_or(ScriptFs::Off, fs_grant);
                 // Only a boolean under an already lower-case host is an answer; anything
                 // else reads as never answered, so the person is asked again.
-                let contract_hosts = entry
+                let contract_hosts: BTreeMap<String, bool> = entry
                     .contract_hosts
                     .as_ref()
                     .and_then(|v| v.as_object())
@@ -332,7 +332,9 @@ impl ScriptTrust {
                     .filter_map(|(host, answer)| Some((host.clone(), answer.as_bool()?)))
                     .collect();
                 // Each stored address is re-derived, so a hand-edited path, query or user
-                // name never survives and anything that is no http(s) address is dropped.
+                // name never survives and anything that is no http(s) address is dropped. An
+                // address under a refused host is dropped too, so lifting the Never later never
+                // revives an answer nobody gave.
                 let contract_origins = entry
                     .contract_origins
                     .as_ref()
@@ -341,6 +343,7 @@ impl ScriptTrust {
                     .flatten()
                     .filter_map(|v| v.as_str())
                     .filter_map(DescriptionOrigin::of)
+                    .filter(|o| contract_hosts.get(o.host()) != Some(&false))
                     .collect();
                 (
                     root,

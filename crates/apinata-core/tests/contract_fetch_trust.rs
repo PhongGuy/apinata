@@ -239,3 +239,14 @@ fn hand_edited_addresses_load_loosely_and_save_without_paths_or_credentials() {
         json!(["https://specs.example.com", "https://third.example.com"])
     );
 }
+
+#[test]
+fn an_address_stored_under_a_refused_host_stays_refused_after_another_port_is_allowed() {
+    let k = kept();
+    k.write_entry(json!({
+        "contract_hosts": {"specs.example.com": false},
+        "contract_origins": ["http://specs.example.com:8080"]
+    }));
+    k.set("http://specs.example.com:9090/a", Some(true));
+    assert_ne!(k.answer("http://specs.example.com:8080/a"), Some(true));
+}
