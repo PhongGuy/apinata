@@ -2150,6 +2150,13 @@ not arrived in full within 30 seconds is answered 408 and the connection
 closed; the log line reads `408 (body timed out)`. Neither wait cuts a delay:
 an answer that `--delay` or a scenario's latency holds back still goes out.
 
+An answer the client stops reading is given up on. Once the server has not been
+able to send a single byte of it for 60 seconds, it closes the connection, so a
+client that asks for a large answer and never reads it cannot hold a connection
+for good. A client that reads slowly but keeps reading gets the whole answer,
+and a delay never counts toward the 60 seconds. On stop, `apinata mock` prints
+`N answers dropped because the client stopped reading` on stderr when any were.
+
 ## Capturing traffic
 
 `apinata capture` runs a recording proxy on your machine, prints what passes
@@ -2610,7 +2617,9 @@ number to see the routes served and, under Received, the latest calls, newest
 first, each with the example it got; choosing a call opens that example. Once
 the server has closed connections past its [limit](#connection-limits-and-timeouts),
 a warning under Received counts them while it runs, for example
-`12 connections refused at the limit of 1024`. The
+`12 connections refused at the limit of 1024`. Another warning there counts
+answers dropped because the client stopped reading them, for example
+`1 answer dropped because the client stopped reading`. The
 server picks up saved edits by itself, and Stop mock server (or the Mock
 button again) stops it.
 
@@ -3285,7 +3294,8 @@ answer; `status` is then the status that would have been sent. An answer that
 had no body to cut and so went out whole shows as `closed` with a `body_sent`
 of 0, also under a `reset` scenario. The `mock_hits` result also carries
 `refused_connections`, how many connections were closed unanswered at the
-[connection limit](#connection-limits-and-timeouts).
+[connection limit](#connection-limits-and-timeouts), and `unread_answers`, how
+many answers were dropped because the client stopped reading them.
 The agent can record another app's traffic the way `apinata capture` does.
 `capture_start` names the hosts the proxy may reach, a time limit of 1 to 60
 minutes (10 by default) and, for a reverse proxy, the `upstream` URL. The first
