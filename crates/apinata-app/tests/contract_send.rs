@@ -409,3 +409,15 @@ fn the_not_checked_note_survives_a_re_check(cx: &mut TestAppContext) {
     assert_eq!(after.outcome, Outcome::Passed);
     assert_eq!(note(cx, &s).as_deref(), Some(UNREADABLE));
 }
+
+#[test]
+fn the_fetch_holds_a_link_to_its_address() {
+    let fetch = description_fetch(
+        SourceFetch::default(),
+        "https://specs.example.com/openapi.json",
+    );
+    let shown = format!("{fetch:?}");
+    assert!(shown.contains("same_origin: true"), "{shown}");
+    let plain = format!("{:?}", SourceFetch::default());
+    assert!(plain.contains("same_origin: false"), "{plain}");
+}

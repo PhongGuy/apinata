@@ -405,3 +405,132 @@ fn a_run_checks_each_request_and_a_failed_load_runs_unchecked(cx: &mut TestAppCo
     });
     assert_eq!(served(cx, &server).len(), 2);
 }
+
+pub const OTHER_PORT: &str = "http://specs.example.invalid:8081/openapi.json";
+pub const HTTPS_LINK: &str = "https://specs.example.invalid/openapi.json";
+
+#[gpui_kit::test]
+fn an_allowed_address_covers_another_path_but_not_another_port_or_https(cx: &mut TestAppContext) {
+    let a = app(cx);
+    start_send(cx, &a);
+    wait_real(cx, |cx| asked(cx, &a));
+    answer(cx, &a, "contract-fetch-allow");
+    finished(cx, &a.model);
+    wait_real(cx, |_| kept(&a) == Some(true));
+    arrives(cx, &a, "http://specs.example.invalid/v2/openapi.json");
+    start_send(cx, &a);
+    finished(cx, &a.model);
+    assert!(
+        !asked(cx, &a),
+        "another path on the address is not asked about"
+    );
+    let fetched_path = |p: &str| (HOST.to_owned(), p.to_owned());
+    let two = vec![
+        fetched_path("/openapi.json"),
+        fetched_path("/v2/openapi.json"),
+    ];
+    assert_eq!(fetched(cx, &a), two);
+    for link in [OTHER_PORT, HTTPS_LINK] {
+        arrives(cx, &a, link);
+        start_send(cx, &a);
+        wait_real(cx, |cx| asked(cx, &a));
+        nothing_more_goes_out_while_asked(cx, &a, &two);
+        answer(cx, &a, "contract-fetch-skip");
+        finished(cx, &a.model);
+        assert_eq!(note(cx, &a).as_deref(), Some(REFUSED), "{link}");
+        // Asked once: the session keeps the Not now.
+        start_send(cx, &a);
+        finished(cx, &a.model);
+        assert!(!asked(cx, &a), "{link}");
+        assert_eq!(kept_for(&a, link), None, "{link}");
+    }
+    assert_eq!(fetched(cx, &a), two);
+}
+
+/// Holds the open question a while and asserts no description fetch beyond `before` went out.
+#[track_caller]
+fn nothing_more_goes_out_while_asked(
+    cx: &mut TestAppContext,
+    a: &App,
+    before: &[(String, String)],
+) {
+    let until = std::time::Instant::now() + Duration::from_millis(300);
+    while std::time::Instant::now() < until {
+        cx.run_until_parked();
+        assert_eq!(
+            fetched(cx, a),
+            before,
+            "nothing is fetched before the answer"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(asked(cx, a), "the question is still open");
+}
+
+#[gpui_kit::test]
+fn never_refuses_another_port_on_the_host_without_asking(cx: &mut TestAppContext) {
+    let a = app(cx);
+    start_send(cx, &a);
+    wait_real(cx, |cx| asked(cx, &a));
+    answer(cx, &a, "contract-fetch-never");
+    finished(cx, &a.model);
+    wait_real(cx, |_| kept(&a) == Some(false));
+    for link in [OTHER_PORT, HTTPS_LINK] {
+        arrives(cx, &a, link);
+        start_send(cx, &a);
+        finished(cx, &a.model);
+        assert!(!asked(cx, &a), "{link}");
+        assert_eq!(note(cx, &a).as_deref(), Some(REFUSED), "{link}");
+    }
+    assert!(served(cx, &a.specs).is_empty(), "never fetches nothing");
+}
+
+#[gpui_kit::test]
+fn an_allowance_an_older_build_kept_for_the_host_asks_once(cx: &mut TestAppContext) {
+    let a = app_serving(cx, BROKEN, ResponseTemplate::new(200).set_body_string(SPEC));
+    let (trust, root) = (a.trust.clone(), a.s.root.clone());
+    ScriptTrust::update(&trust, |t| {
+        t.set_contract_fetch_origin(&root, &origin(LINK), Some(false))
+    })
+    .unwrap();
+    // The older build's file: the same host entry, answered yes.
+    let text = std::fs::read_to_string(&trust).unwrap();
+    let (no, yes) = (
+        "\"specs.example.invalid\": false",
+        "\"specs.example.invalid\": true",
+    );
+    assert!(text.contains(no), "{text}");
+    std::fs::write(&trust, text.replace(no, yes)).unwrap();
+    assert_eq!(
+        kept(&a),
+        None,
+        "a yes for the host is no answer for an address"
+    );
+    start_send(cx, &a);
+    wait_real(cx, |cx| asked(cx, &a));
+    answer(cx, &a, "contract-fetch-allow");
+    assert!(finished(cx, &a.model).contract_failed());
+    wait_real(cx, |_| kept(&a) == Some(true));
+    let text = std::fs::read_to_string(&trust).unwrap();
+    assert!(!text.contains("\"contract_hosts\""), "{text}");
+    a.s.ws
+        .update(cx, |w, cx| w.send(&a.s.root, Command::ContractRetry, cx));
+    cx.run_until_parked();
+    start_send(cx, &a);
+    assert!(finished(cx, &a.model).contract_failed());
+    assert!(!asked(cx, &a), "asked once, then not again");
+    assert_eq!(served(cx, &a.specs).len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_link_with_user_info_is_no_address_and_is_never_asked_about(cx: &mut TestAppContext) {
+    let description = ResponseTemplate::new(200).set_body_string(SPEC);
+    let link = "http://user:pw@specs.example.invalid/openapi.json";
+    let a = app_over(cx, GOOD, description, &on_with(link));
+    start_send(cx, &a);
+    assert!(finished(cx, &a.model).contract.is_none());
+    assert!(!asked(cx, &a));
+    let invalid = "Not checked: the OpenAPI description could not be fetched: not a valid URL";
+    assert_eq!(note(cx, &a).as_deref(), Some(invalid));
+    assert!(served(cx, &a.specs).is_empty());
+}

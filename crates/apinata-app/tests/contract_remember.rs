@@ -220,3 +220,23 @@ fn saving_another_file_while_a_typed_link_is_unsaved_remembers_nothing(cx: &mut 
     assert_eq!(held(cx, &a.s.ws, &a.s.root), (typed, true), "still unsaved");
     assert_eq!(kept_after_settling(cx, &a, consent::LINK), None);
 }
+
+#[gpui_kit::test]
+fn a_saved_typed_link_allows_its_address_and_nothing_else_on_the_host(cx: &mut TestAppContext) {
+    let (a, win, _section) = typing_app(cx);
+    type_link(cx, win, WHOLE);
+    save(cx, win);
+    wait_real(cx, |_| consent::kept(&a) == Some(true));
+    for other in [consent::OTHER_PORT, consent::HTTPS_LINK] {
+        assert_eq!(consent::kept_for(&a, other), None, "{other}");
+    }
+    let text = std::fs::read_to_string(&a.trust).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries: Vec<&serde_json::Value> =
+        file["collections"].as_object().unwrap().values().collect();
+    assert_eq!(entries.len(), 1, "{text}");
+    assert_eq!(
+        entries[0]["contract_origins"],
+        serde_json::json!(["http://specs.example.invalid"])
+    );
+}

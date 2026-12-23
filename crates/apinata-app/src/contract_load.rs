@@ -300,6 +300,7 @@ pub fn description_fetch(mut fetch: SourceFetch, link: &str) -> SourceFetch {
     fetch.timeout = FETCH_TIMEOUT;
     let allowed = link_host(link).and_then(|host| normalize_bare_host(&host));
     fetch
+        .same_origin()
         .host_policy(move |host| allowed.as_deref() == Some(host))
         .admit_configured_proxy()
 }
