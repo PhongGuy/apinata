@@ -92,7 +92,19 @@
   globalThis.console = console;
 
   // A microtask that throws is reported and skipped, as a browser does, so the run carries on.
-  // Once the heap has refused, the throw is the memory limit, so it is rethrown to end the run.
+  // A throw that is the memory limit is rethrown to end the run.
+  const uncaught = (e) => {
+    let text;
+    try {
+      text = str(e);
+    } catch (again) {
+      // The value refuses every way to read it, unless reading it was what ran out of memory.
+      if (again === null && host.outOfMemory("null")) throw again;
+      text = "(value without a text form)";
+    }
+    if (host.outOfMemory(text)) throw e;
+    emit("error", "Uncaught " + text);
+  };
   const enqueue = globalThis.queueMicrotask;
   const apply = Reflect.apply;
   if (typeof enqueue === "function") {
@@ -104,8 +116,7 @@
           try {
             apply(callback, this, []);
           } catch (e) {
-            if (host.heapRefused()) throw e;
-            emit("error", "Uncaught " + str(e));
+            uncaught(e);
           }
         });
       },

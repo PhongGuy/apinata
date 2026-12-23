@@ -311,7 +311,7 @@ async fn drive(
     }
     if memory_limit_hit(&guard, &outcome) {
         return Some(Failure::Limit {
-            message: memory_limit_message(limits.memory),
+            message: memory_limit_message(guard.cap()),
         });
     }
     let (text, position, segment) = match outcome {
@@ -396,9 +396,18 @@ fn memory_limit_hit(heap: &HeapGuard, outcome: &Outcome) -> bool {
         }
 }
 
-/// The texts the engine's out-of-memory throw reads as.
-fn is_out_of_memory_text(text: &str) -> bool {
-    text == "null" || text == "InternalError: out of memory"
+/// Whether `text` is one an out-of-memory throw of the engine reads as. A script can throw the
+/// same text, so it means the memory limit only when the heap also refused.
+pub(crate) fn is_out_of_memory_text(text: &str) -> bool {
+    match text.split_once(": ") {
+        // The engine had no room for the error object, or none for its message.
+        None => matches!(text, "null" | "InternalError"),
+        Some((_, "Invalid error message")) => true,
+        Some((name, "out of memory")) => matches!(name, "InternalError" | "SyntaxError"),
+        Some((name, message)) => {
+            name == "InternalError" && message == "out of memory in regexp execution"
+        }
+    }
 }
 
 /// A fresh synchronous runtime on a heap capped at `memory` bytes, with the engine's stack budget.
@@ -507,7 +516,7 @@ fn eval_here(
         }
         Err(outcome) if memory_limit_hit(&heap, &outcome) => {
             return Err(Failure::Limit {
-                message: memory_limit_message(limits.memory),
+                message: memory_limit_message(heap.cap()),
             });
         }
         Err(Outcome::Threw {
@@ -710,12 +719,10 @@ fn install<'js>(
     heap: HeapGuard,
 ) -> rquickjs::Result<()> {
     let host = Object::new(ctx.clone())?;
-    // A microtask's catch-all rethrows once the heap has refused, so a memory limit still ends
-    // the run instead of reading as an ordinary uncaught error.
-    host.set(
-        "heapRefused",
-        Function::new(ctx.clone(), move || heap.refused())?,
-    )?;
+    // A microtask's catch-all rethrows what this accepts, so a memory limit still ends the run
+    // instead of reading as an ordinary uncaught error.
+    let out_of_memory = move |text: String| heap.refused() && is_out_of_memory_text(&text);
+    host.set("outOfMemory", Function::new(ctx.clone(), out_of_memory)?)?;
     let logs = Arc::clone(&sink);
     let log = move |level: String, text: String| lock(&logs).log(&level, text);
     host.set("log", Function::new(ctx.clone(), log)?)?;
@@ -1121,11 +1128,212 @@ mod tests {
 
     #[tokio::test]
     async fn an_allocation_loop_in_an_unawaited_async_function_stops_at_the_memory_limit() {
-        // The engine's out-of-memory error is uncatchable, so it is no silent rejection.
+        // This loop leaves room to build the engine's out-of-memory error, which is uncatchable
+        // and so ends the run; a loop that leaves none throws `null`, an ordinary rejection.
         let code = format!("(async () => {{ {GROW} }})(); console.log('after')");
         let out = on_small_heap(&code).await;
         assert_eq!(out.failure, memory_limit());
         assert!(out.console.is_empty(), "{:?}", texts(&out));
+    }
+
+    /// Fills the heap to its last bytes, so the engine cannot build its error and throws `null`.
+    const LINK: &str = "let h = null; for (;;) h = { h };";
+
+    /// Catches the `null` of [`LINK`], whose function has returned its memory by then.
+    const CATCH_LINK: &str = "const fill = () => { let h = null; for (;;) h = { h }; };
+        try { fill() } catch (e) { console.log('caught', e) }";
+
+    /// Out-of-memory throws that become promise rejections nobody handles.
+    fn unhandled_refusals() -> [String; 3] {
+        [
+            format!("(async () => {{ {LINK} }})(); console.log('after')"),
+            format!("Promise.resolve().then(() => {{ {LINK} }}); console.log('after')"),
+            "(async () => new RegExp('a'.repeat(6e6)))(); console.log('after')".to_owned(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_catchable_out_of_memory_in_an_unhandled_promise_is_a_silent_rejection() {
+        for code in unhandled_refusals() {
+            let out = on_small_heap(&code).await;
+            assert_eq!(out.failure, None, "{code}");
+            assert_eq!(texts(&out), ["log:after"], "{code}");
+        }
+    }
+
+    #[test]
+    fn a_silent_out_of_memory_rejection_stays_under_the_cap() {
+        for code in unhandled_refusals() {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let bounded = bounded_runtime(Some(deadline), 16 << 20).expect("engine starts");
+            let context = Context::full(&bounded.rt).expect("context starts");
+            let sink = Arc::new(Mutex::new(Capture {
+                budget: 10,
+                run: PhaseRun::default(),
+            }));
+            context.with(|ctx| {
+                install(&ctx, Vec::new(), sink, bounded.heap.clone()).expect("prelude installs");
+                ctx.eval::<(), _>(code.as_str()).expect("the script runs");
+            });
+            while bounded.rt.is_job_pending() {
+                let _ = context.with(|ctx| ctx.drain_jobs());
+            }
+            assert!(bounded.heap.refused(), "the heap refused: {code}");
+            assert!(!bounded.timed_out.load(Relaxed), "not at the time: {code}");
+            assert!(bounded.heap.used() <= bounded.heap.cap(), "{code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn out_of_memory_reaches_a_catch_only_as_null_or_a_syntax_error() {
+        let out = on_small_heap(CATCH_LINK).await;
+        assert_eq!(out.failure, None);
+        assert_eq!(texts(&out), ["log:caught null"]);
+
+        let code = format!("try {{ {GROW} }} catch (e) {{ console.log('caught', e) }}");
+        let out = on_small_heap(&code).await;
+        assert_eq!(out.failure, memory_limit());
+        assert!(out.console.is_empty(), "{:?}", texts(&out));
+
+        let code = "try { new RegExp('a'.repeat(6e6)) } catch (e) { console.log(String(e)) }";
+        let out = on_small_heap(code).await;
+        assert_eq!(out.failure, None);
+        assert_eq!(texts(&out), ["log:SyntaxError: out of memory"]);
+    }
+
+    #[tokio::test]
+    async fn a_stack_overflow_reaches_a_catch() {
+        let code = "const f = () => f() + 1; try { f() } catch (e) { console.log(e.name) }";
+        let out = run(code).await;
+        assert_eq!(out.failure, None);
+        assert_eq!(texts(&out), ["log:RangeError"]);
+    }
+
+    #[tokio::test]
+    async fn a_linked_list_that_fills_the_heap_is_the_memory_limit() {
+        for code in [
+            LINK.to_owned(),
+            "globalThis.h = null; for (;;) h = { h };".to_owned(),
+            format!("queueMicrotask(() => {{ {LINK} }})"),
+            "queueMicrotask(() => { globalThis.h = null; for (;;) h = { h }; })".to_owned(),
+            format!("{CATCH_LINK} queueMicrotask(() => {{ {LINK} }})"),
+        ] {
+            let out = on_small_heap(&code).await;
+            assert_eq!(out.failure, memory_limit(), "{code}");
+        }
+    }
+
+    /// Matches whose backtracking outgrows the heap, and a pattern too large to compile.
+    const REGEXP_BOMBS: [&str; 3] = [
+        "'a'.repeat(4e6).replace(/^(?:a|b)*c/g, '')",
+        "/^(?:a|b)*c/.test('a'.repeat(4e6))",
+        "new RegExp('a'.repeat(6e6))",
+    ];
+
+    #[tokio::test]
+    async fn a_regexp_that_exhausts_the_heap_is_the_memory_limit() {
+        for code in REGEXP_BOMBS {
+            let out = on_small_heap(code).await;
+            assert_eq!(out.failure, memory_limit(), "{code}");
+            let out = on_small_heap(&format!("queueMicrotask(() => {{ {code} }})")).await;
+            assert_eq!(out.failure, memory_limit(), "in a microtask: {code}");
+        }
+    }
+
+    #[test]
+    fn every_out_of_memory_text_of_the_engine_is_recognised() {
+        for text in [
+            "null",
+            "InternalError: out of memory",
+            "InternalError: out of memory in regexp execution",
+            "SyntaxError: out of memory",
+            // The heap had room for the error but not for its message.
+            "InternalError: Invalid error message",
+            "SyntaxError: Invalid error message",
+            "InternalError",
+        ] {
+            assert!(is_out_of_memory_text(text), "{text}");
+        }
+        for text in ["", "Error: out of memory", "Error: null", "SyntaxError"] {
+            assert!(!is_out_of_memory_text(text), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_out_of_memory_text_without_a_refusal_is_a_throw() {
+        for (name, message) in [
+            ("SyntaxError", "out of memory"),
+            ("InternalError", "out of memory"),
+            ("InternalError", "out of memory in regexp execution"),
+        ] {
+            let code = format!("const e = new Error('{message}'); e.name = '{name}'; throw e");
+            let out = on_small_heap(&code).await;
+            let message = format!("this request's script, line 1: {name}: {message}");
+            assert_eq!(out.failure, Some(Failure::Thrown { message }));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_microtask_throw_after_a_caught_refusal_is_logged() {
+        let code = format!(
+            "{CATCH_LINK}
+             queueMicrotask(() => {{ throw new Error('tick') }}); await null; console.log('after')"
+        );
+        let out = on_small_heap(&code).await;
+        assert_eq!(out.failure, None);
+        assert_eq!(
+            texts(&out),
+            ["log:caught null", "error:Uncaught Error: tick", "log:after"]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_uncatchable_error_in_a_microtask_ends_the_run() {
+        let code = "queueMicrotask(() => { let s = 'x'.repeat(1 << 20); for (;;) s += s; })";
+        match run(code).await.failure {
+            Some(Failure::Thrown { message }) => assert!(
+                message.ends_with("InternalError: string too long"),
+                "{message}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_microtask_throw_without_any_text_is_logged() {
+        let code = "const no = () => { throw new Error('no text') };
+            const hostile = { toString: no, get [Symbol.toStringTag]() { return no(); } };
+            queueMicrotask(() => { throw hostile }); await null; console.log('after')";
+        let out = run(code).await;
+        assert_eq!(out.failure, None);
+        assert_eq!(
+            texts(&out),
+            ["error:Uncaught (value without a text form)", "log:after"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tiny_memory_limit_is_raised_and_ends_cleanly() {
+        let small = |memory| Limits {
+            memory,
+            ..limits(10_000, 0)
+        };
+        for memory in [0, 1, 32_768] {
+            let run = |code: &str| {
+                let segments = vec![seg("request", code)];
+                run_phase(segments, Vec::new(), small(memory), CancelHandle::new())
+            };
+            let out = run("console.log('ok')").await;
+            assert_eq!(out.failure, None, "{memory}");
+            assert_eq!(texts(&out), ["log:ok"], "{memory}");
+            // The message names the cap that applied, not the smaller one asked for.
+            let message = "script exceeded the 2 MiB memory limit".to_owned();
+            let limit = Some(Failure::Limit { message });
+            assert_eq!(run(GROW).await.failure, limit, "{memory}");
+            let code = format!("(() => {{ {GROW} }})()");
+            let out = eval_expression(&code, &serde_json::Map::new(), Vec::new(), &small(memory));
+            assert_eq!(out.err(), limit, "{memory}");
+        }
     }
 
     #[test]

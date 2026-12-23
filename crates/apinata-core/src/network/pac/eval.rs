@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::script::{capped_runtime, on_engine_stack};
+use crate::script::{capped_runtime, is_out_of_memory_text, on_engine_stack};
 use apinata_jsheap::HeapGuard;
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, CaughtError, Coerced, Context, Ctx, Function, Value};
@@ -140,18 +140,25 @@ fn failed(
     if hit.load(Relaxed) {
         return EvalError::Timeout;
     }
-    let out_of_memory = match &error {
+    let out_of_memory = || match &error {
         CaughtError::Error(_) => true,
-        CaughtError::Exception(e) => e.message().as_deref() == Some("out of memory"),
-        CaughtError::Value(v) => v.is_null(),
+        CaughtError::Exception(e) => reads_as_out_of_memory(e.as_value()),
+        CaughtError::Value(value) => reads_as_out_of_memory(value),
     };
-    if heap.refused() && out_of_memory {
+    if heap.refused() && out_of_memory() {
         return kind(format!(
             "the PAC script exceeded the {} MiB memory limit",
             MEMORY_LIMIT >> 20
         ));
     }
     kind(describe(error))
+}
+
+/// Whether `String(thrown)` is one of the engine's out-of-memory texts.
+fn reads_as_out_of_memory(thrown: &Value<'_>) -> bool {
+    thrown
+        .get::<Coerced<String>>()
+        .is_ok_and(|text| is_out_of_memory_text(&text.0))
 }
 
 /// The thrown message without a stack; an empty one becomes a generic phrase.
@@ -464,6 +471,18 @@ mod tests {
         let bomb = run("var a = []; while (true) a.push(new Array(1e5).fill(1));");
         let message = "the PAC script exceeded the 16 MiB memory limit".to_owned();
         assert_eq!(bomb, Err(EvalError::Script(message)));
+        for code in [
+            "'a'.repeat(4e6).replace(/^(?:a|b)*c/g, '')",
+            "new RegExp('a'.repeat(6e6))",
+            "/^(?:a|b)*c/.test('a'.repeat(4e6))",
+        ] {
+            let bomb = run(code);
+            let message = "the PAC script exceeded the 16 MiB memory limit".to_owned();
+            assert_eq!(bomb, Err(EvalError::Script(message)), "{code}");
+        }
+        let own = run("function fill() { var h = null; for (;;) h = { h: h }; }
+            try { fill(); } catch (e) {} throw new Error('out of memory');");
+        assert_eq!(own, Err(EvalError::Script("out of memory".to_owned())));
         let deep = run("function f() { return f() + 1; } return f();");
         assert!(matches!(deep, Err(EvalError::Script(_))), "{deep:?}");
     }

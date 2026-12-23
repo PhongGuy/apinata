@@ -1703,9 +1703,16 @@ apinata run ./my-api --no-scripts
 ```
 
 A `queueMicrotask` callback that throws does not end the script: the error appears as a
-console error line, `Uncaught <error>`, and the script carries on. Errors the script engine
-raises itself, such as running out of memory or making a string longer than its maximum
-length, cannot be caught with `try`/`catch` and end the script with that error.
+console error line, `Uncaught <error>`, and the script carries on. A callback that runs out of
+time or memory, or builds a string past its maximum length, still ends the script.
+
+`try`/`catch` stops most errors the script engine raises, a stack overflow included. It does
+not stop a string growing past its maximum length, and it usually does not stop running out
+of memory: both end the script. Two cases of running out of memory can be caught. With no
+memory left to describe the failure, `catch` receives a plain `null`, and a regular expression
+too large to compile throws `SyntaxError: out of memory`. In a promise that nothing handles,
+either one is dropped like any other rejection. A script that carries on after one is still
+held to its memory limit.
 
 Scripts can `require("crypto")` for Node's hashes and HMACs, random bytes, `pbkdf2` and `scrypt`, AES-CBC, AES-CTR and AES-GCM ciphers, RSA (PKCS#1 v1.5 and PSS), ECDSA (P-256, P-384 and P-521) and Ed25519 signatures, and `KeyObject`s made from PEM, DER or JWK keys (RSA, P-256, P-384, P-521 and Ed25519; `export({ format: "jwk" })` too). RSA-PSS keys open from PEM or DER, encrypted or not, and report their hash, MGF1 hash and salt length in `asymmetricKeyDetails`; they sign and verify only within those parameters, as in Node, and have no JWK form. Encrypted PKCS#8 private keys open with `passphrase`, if they use PBES2 with PBKDF2 (SHA-1 or SHA-224 to SHA-512) or scrypt and AES or 3DES (DES-EDE3-CBC); other schemes, including Camellia and legacy `Proc-Type` PEM, are refused by name. `export({ format: "pem", type: "pkcs8", cipher, passphrase })` writes encrypted PKCS#8 with PBES2, PBKDF2-HMAC-SHA256 and AES-128, AES-192 or AES-256 in CBC mode, as Node does; other ciphers are refused by name. Key derivation cannot be stopped by the script timeout once it starts, so it is capped: PBKDF2 takes at most 10,000,000 iterations, and iterations x ceil(key length / digest length) must be at most 16,777,216; scrypt needs N x r x p at most 33,554,432 and `maxmem` at most 256 MiB; derived keys are at most 65,536 bytes. An encrypted key whose file asks for more is refused before any derivation. RSA-PSS signatures made with a plain RSA key and no `saltLength` use a salt as long as the digest; RSA-PSS keys salt as Node does. Other members throw an error that names them, and `require("crypto-js")` covers more algorithms.
 
