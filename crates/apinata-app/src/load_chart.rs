@@ -15,8 +15,11 @@ use gpui_kit::{
 
 use crate::style;
 
-// Labels along the time axis, from the first bucket to the last.
+// Labels along the time axis, from zero to the last bucket's end.
 const TIME_LABELS: usize = 5;
+
+// The latency chart is too low for more ticks: each label needs its own line of text.
+const P95_TICKS: usize = 3;
 
 /// One bucket of a run: the planned target at its end and, once closed, what was measured.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,16 +91,16 @@ fn end_text(points: &[ChartPoint]) -> String {
     load_secs(points.last().map_or(Duration::ZERO, |p| p.end))
 }
 
-// A point with its time label made once, since the charts ask for it on every pass.
+// One bucket's figures with its time label made once, since the charts ask for it on every pass.
 #[derive(Clone)]
-struct Row {
+struct Bucket {
     label: SharedString,
     target: usize,
     active: Option<usize>,
     p95: Option<f64>,
 }
 
-impl Row {
+impl Bucket {
     fn new(point: &ChartPoint) -> Self {
         Self {
             label: load_secs(point.end).into(),
@@ -124,6 +127,44 @@ impl Row {
     }
 }
 
+// A moment where buckets meet. A step drawn from it carries the bucket it opens, so a bucket
+// fills its own width; its tip and its p95 belong to the bucket that ended there.
+#[derive(Clone)]
+struct Row {
+    label: SharedString,
+    target: usize,
+    active: Option<usize>,
+    p95: Option<f64>,
+    ended: Bucket,
+}
+
+impl Row {
+    fn new(label: SharedString, ended: &Bucket, opened: &Bucket, p95: Option<f64>) -> Self {
+        Self {
+            label,
+            target: opened.target,
+            active: opened.active,
+            p95,
+            ended: ended.clone(),
+        }
+    }
+}
+
+// The run's start and every bucket's end. The start has no p95, and its tip names the first
+// bucket; the last end repeats the last bucket, which has nothing after it.
+fn boundary_rows(points: &[ChartPoint]) -> Vec<Row> {
+    let buckets: Vec<Bucket> = points.iter().map(Bucket::new).collect();
+    let Some(first) = buckets.first() else {
+        return Vec::new();
+    };
+    let start = Row::new(load_secs(Duration::ZERO).into(), first, first, None);
+    let ends = buckets.iter().enumerate().map(|(i, ended)| {
+        let opened = buckets.get(i + 1).unwrap_or(ended);
+        Row::new(ended.label.clone(), ended, opened, ended.p95)
+    });
+    std::iter::once(start).chain(ends).collect()
+}
+
 // Whether a series has exactly one value to draw. A line needs two, so this one gets a dot.
 fn is_lone(values: impl IntoIterator<Item = Option<f64>>) -> bool {
     values.into_iter().flatten().take(2).count() == 1
@@ -137,13 +178,10 @@ fn user_axis_top(most: usize) -> usize {
 /// The legend, the users chart and, once a bucket had a reply, the latency chart. Both span
 /// the same width, so a time sits at the same x in each.
 pub fn charts(points: &[ChartPoint], cx: &App) -> AnyElement {
-    let rows: Vec<Row> = points.iter().map(Row::new).collect();
-    let closed: Vec<Row> = points
-        .iter()
-        .zip(&rows)
-        .take_while(|(p, _)| p.seen.is_some())
-        .map(|(_, row)| row.clone())
-        .collect();
+    let rows = boundary_rows(points);
+    // Its own rows, not a slice of the full ones: the last closed bucket needs an end to reach.
+    let ran = points.iter().take_while(|p| p.seen.is_some()).count();
+    let closed = boundary_rows(&points[..ran]);
     let latency = p95_summary(points).map(|name| p95_chart(closed.clone(), rows.len(), name, cx));
     v_flex()
         .w_full()
@@ -174,8 +212,9 @@ fn legend(cx: &App) -> impl IntoElement + use<> {
         .child(entry(theme.chart_1, "Active"))
 }
 
-// Two charts of the same geometry on top of each other: the target as a filled step, the
-// active users as a line over it. Only the lower one answers the mouse.
+// Three charts of the same geometry on top of each other: the target as a filled step, the
+// active users as a stepped line over it, and an unseen line at the targets the tips name.
+// Only that one answers the mouse, since a step already carries the next bucket's value.
 fn users_chart(
     points: &[ChartPoint],
     rows: Vec<Row>,
@@ -189,32 +228,38 @@ fn users_chart(
         .max()
         .unwrap_or(0);
     let (n, top) = (rows.len(), user_axis_top(most) as f64);
-    let target = if is_lone(rows.iter().map(|r| Some(r.target as f64))) {
-        lone_target(rows, top, cx).into_any_element()
-    } else {
-        AreaChart::new(rows)
-            .x(|r: &Row| r.label.clone())
-            .y(|r: &Row| r.target as f64)
-            .stroke(theme.chart_2)
-            .fill(theme.chart_2.opacity(0.25))
-            .step_after()
-            .y_domain(0., top)
-            .y_padding(0., 0.)
-            .y_axis(true)
-            .y_axis_label_placement(AxisLabelPlacement::Inside)
-            .point_count(n)
-            .x_tick_count(TIME_LABELS)
-            .appear(false)
-            .tooltip_content(|r: &Row, _, _| tip("load-chart-tip", r.users_tip()))
-            .into_any_element()
-    };
-    let lone_active = is_lone(closed.iter().map(|r| r.active.map(|n| n as f64)));
+    let hover = LineChart::new(rows.clone())
+        .x(|r: &Row| r.label.clone())
+        .y(|r: &Row| r.ended.target as f64)
+        .stroke(transparent_black())
+        .linear()
+        .y_domain(0., top)
+        .y_padding(0., 0.)
+        .grid(false)
+        .point_count(n)
+        .x_tick_count(0)
+        .appear(false)
+        .tooltip_content(|r: &Row, _, _| tip("load-chart-tip", r.ended.users_tip()));
+    let target = AreaChart::new(rows)
+        .x(|r: &Row| r.label.clone())
+        .y(|r: &Row| r.target as f64)
+        .stroke(theme.chart_2)
+        .fill(theme.chart_2.opacity(0.25))
+        .step_after()
+        .y_domain(0., top)
+        .y_padding(0., 0.)
+        .y_axis(true)
+        .y_axis_label_placement(AxisLabelPlacement::Inside)
+        .point_count(n)
+        .x_tick_count(TIME_LABELS)
+        .interactive(false)
+        .appear(false);
     // The x axis stays on, without labels: turning it off would change the plot's height.
-    let mut active = LineChart::new(closed)
+    let active = LineChart::new(closed)
         .x(|r: &Row| r.label.clone())
         .y(|r: &Row| r.active.map_or(f64::NAN, |n| n as f64))
         .stroke(theme.chart_1)
-        .linear()
+        .step_after()
         .y_domain(0., top)
         .y_padding(0., 0.)
         .grid(false)
@@ -222,9 +267,6 @@ fn users_chart(
         .x_tick_count(0)
         .interactive(false)
         .appear(false);
-    if lone_active {
-        active = active.dot();
-    }
     div()
         .id("load-chart-users")
         .test_support()
@@ -235,25 +277,7 @@ fn users_chart(
         .h(style::LOAD_CHART_HEIGHT)
         .child(layer("load-chart-target", target))
         .child(layer("load-chart-active", active))
-}
-
-// An area over one point has no width, so a run of one bucket shows its target as a dot. The
-// dashed line keeps the level in view where the active users' dot covers it.
-fn lone_target(rows: Vec<Row>, top: f64, cx: &App) -> impl IntoElement + use<> {
-    let level = rows.first().map_or(0., |r| r.target as f64);
-    LineChart::new(rows)
-        .x(|r: &Row| r.label.clone())
-        .y(|r: &Row| r.target as f64)
-        .stroke(cx.theme().chart_2)
-        .dot()
-        .reference_line(level)
-        .y_domain(0., top)
-        .y_padding(0., 0.)
-        .y_axis(true)
-        .y_axis_label_placement(AxisLabelPlacement::Inside)
-        .x_tick_count(TIME_LABELS)
-        .appear(false)
-        .tooltip_content(|r: &Row, _, _| tip("load-chart-tip", r.users_tip()))
+        .child(layer("load-chart-hover", hover))
 }
 
 // The kit shows no tip where a line has no value, so an unseen line that puts such a bucket at
@@ -261,7 +285,7 @@ fn lone_target(rows: Vec<Row>, top: f64, cx: &App) -> impl IntoElement + use<> {
 fn p95_chart(closed: Vec<Row>, n: usize, name: String, cx: &App) -> impl IntoElement + use<> {
     let hover = LineChart::new(closed.clone())
         .x(|r: &Row| r.label.clone())
-        .y(|r: &Row| r.p95.unwrap_or(0.))
+        .y(|r: &Row| r.ended.p95.unwrap_or(0.))
         .stroke(transparent_black())
         .linear()
         .y_padding(0., 0.)
@@ -269,7 +293,7 @@ fn p95_chart(closed: Vec<Row>, n: usize, name: String, cx: &App) -> impl IntoEle
         .point_count(n)
         .x_tick_count(0)
         .appear(false)
-        .tooltip_content(|r: &Row, _, _| tip("load-chart-p95-tip", r.p95_tip()));
+        .tooltip_content(|r: &Row, _, _| tip("load-chart-p95-tip", r.ended.p95_tip()));
     let lone = is_lone(closed.iter().map(|r| r.p95));
     let mut line = LineChart::new(closed)
         .x(|r: &Row| r.label.clone())
@@ -279,6 +303,7 @@ fn p95_chart(closed: Vec<Row>, n: usize, name: String, cx: &App) -> impl IntoEle
         .y_padding(0., 0.)
         .y_axis(true)
         .y_axis_label_placement(AxisLabelPlacement::Inside)
+        .y_tick_count(P95_TICKS)
         .y_tick_format(|ms| format!("{ms:.1}"))
         .point_count(n)
         .x_tick_count(TIME_LABELS)
@@ -324,8 +349,77 @@ fn tip(id: &'static str, text: SharedString) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_lone, latency_ms};
+    use super::{ChartPoint, Row, Seen, boundary_rows, is_lone, latency_ms};
     use std::time::Duration;
+
+    // One-second buckets with these targets; the first `closed` of them ran at their target,
+    // with their number as the p95.
+    fn points(targets: &[usize], closed: usize) -> Vec<ChartPoint> {
+        let point = |(i, &target): (usize, &usize)| ChartPoint {
+            end: Duration::from_secs(i as u64 + 1),
+            target,
+            seen: (i < closed).then_some(Seen {
+                active: target,
+                sent: 1,
+                error_pct: 0.0,
+                p95_ms: Some(i as f64 + 1.0),
+            }),
+        };
+        targets.iter().enumerate().map(point).collect()
+    }
+
+    fn labels(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|r| r.label.as_ref()).collect()
+    }
+
+    #[test]
+    fn a_plan_steps_where_its_stages_change() {
+        let plan = [vec![2; 10], vec![20; 5], vec![2; 5]].concat();
+        let rows = boundary_rows(&points(&plan, 0));
+        assert_eq!(rows.len(), 21);
+        let steps: Vec<_> = rows
+            .windows(2)
+            .filter(|w| w[0].target != w[1].target)
+            .map(|w| (w[1].label.as_ref(), w[1].target))
+            .collect();
+        assert_eq!(steps, [("10s", 20), ("15s", 2)]);
+        assert_eq!(rows[10].ended.users_tip(), "10s: target 2");
+        assert_eq!(rows[11].ended.users_tip(), "11s: target 20");
+    }
+
+    #[test]
+    fn a_closed_prefix_fills_its_last_buckets_width() {
+        let points = points(&[1, 2, 3, 4, 5], 3);
+        let active = |rows: &[Row]| rows.iter().map(|r| r.active).collect::<Vec<_>>();
+        assert_eq!(
+            active(&boundary_rows(&points[..3])),
+            [Some(1), Some(2), Some(3), Some(3)]
+        );
+    }
+
+    #[test]
+    fn the_axis_runs_from_zero_to_the_last_end() {
+        assert!(boundary_rows(&[]).is_empty());
+        let one = boundary_rows(&points(&[4], 1));
+        assert_eq!(labels(&one), ["0s", "1s"]);
+        assert!(one.iter().all(|r| (r.target, r.active) == (4, Some(4))));
+        let mut thirty = points(&[1; 30], 0);
+        thirty[29].end = Duration::from_millis(30_200);
+        let rows = boundary_rows(&thirty);
+        assert_eq!(rows.len(), 31);
+        assert_eq!((labels(&rows)[0], labels(&rows)[30]), ("0s", "30.2s"));
+    }
+
+    #[test]
+    fn a_p95_stays_at_its_buckets_end() {
+        let mut points = points(&[1; 3], 3);
+        points[1].seen.as_mut().unwrap().p95_ms = None;
+        let rows = boundary_rows(&points);
+        let p95: Vec<_> = rows.iter().map(|r| r.p95).collect();
+        assert_eq!(p95, [None, Some(1.), None, Some(3.)]);
+        assert_eq!(rows[0].ended.p95_tip(), "1s: p95 latency 1.0 ms");
+        assert_eq!(rows[2].ended.p95_tip(), "2s: no replies");
+    }
 
     #[test]
     fn a_latency_keeps_its_whole_microseconds() {
