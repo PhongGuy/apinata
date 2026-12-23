@@ -332,7 +332,7 @@ fn percent(part: u64, whole: u64) -> f64 {
 }
 
 /// A setting prints as whole seconds when it has no fraction, else with one decimal.
-fn setting_secs(d: Duration) -> String {
+pub(crate) fn setting_secs(d: Duration) -> String {
     if d.subsec_nanos() == 0 {
         format!("{}s", d.as_secs())
     } else {

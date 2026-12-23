@@ -312,8 +312,8 @@ pub use lazy_keychain::{
 pub use list_items::{ItemList, ItemPage, ListItemsError, ListOptions, ListedItem, ListedKind};
 pub use load::{
     ErrorTally, LimitVerdict, LoadCounts, LoadError, LoadErrorKind, LoadEvent, LoadLimits,
-    LoadMetric, LoadOptions, LoadReport, LoadShape, LoadSnapshot, LoadStage, LoadStop, LoadSummary,
-    MAX_USERS, Percentiles, RequestStats, load_hosts, run_load,
+    LoadMetric, LoadOptions, LoadProfile, LoadReport, LoadShape, LoadSnapshot, LoadStage, LoadStop,
+    LoadSummary, MAX_USERS, Percentiles, ProfileKind, RequestStats, load_hosts, run_load,
 };
 pub use mcp::command_line::{CommandLineError, split_command_line};
 pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};

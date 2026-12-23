@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use super::limits::{LoadLimits, LoadMetric};
+use super::report::setting_secs;
 use crate::ItemPath;
 
 /// The most virtual users one load run may start.
@@ -176,12 +177,66 @@ pub enum LoadError {
         /// The metric the limit bounds.
         metric: LoadMetric,
     },
+    /// A profile has no stages, or more than the allowed number.
+    #[error("a load profile takes 1 to 32 stages, not {n}")]
+    Stages {
+        /// The stage count given.
+        n: usize,
+    },
+    /// A stage targets more users than the run has.
+    #[error("stage {stage} targets {n} users, more than the run's {users} users")]
+    StageUsers {
+        /// The offending stage, counted from 1.
+        stage: usize,
+        /// The users the stage targets.
+        n: usize,
+        /// The run's user count.
+        users: usize,
+    },
+    /// A profile never reaches a user.
+    #[error("a load profile must reach at least 1 user")]
+    ProfileIdle,
+    /// An explicit base load is not below the run's user count.
+    #[error("the base load must be below the peak of {users} users")]
+    BaseNotBelow {
+        /// The run's user count.
+        users: usize,
+    },
+    /// The profile's stages outlast the run's duration.
+    #[error("the profile lasts {}, longer than the duration {}", secs_text(.profile), secs_text(.duration))]
+    ProfileTooLong {
+        /// The sum of the stage durations.
+        profile: Duration,
+        /// The run's duration.
+        duration: Duration,
+    },
+    /// A profile option the chosen profile does not take.
+    #[error("{option} cannot be used with the {profile} profile")]
+    ProfileOption {
+        /// The refused option.
+        option: &'static str,
+        /// The profile that refuses it.
+        profile: &'static str,
+    },
+    /// A timing the profile needs, absent when the run has no duration to derive it from.
+    #[error("the {profile} profile needs {option} when the run has no duration")]
+    ProfileTiming {
+        /// The missing option.
+        option: &'static str,
+        /// The profile that needs it.
+        profile: &'static str,
+    },
     /// There is nothing to run.
     #[error("{message}")]
     Empty {
         /// What is missing.
         message: String,
     },
+}
+
+/// A duration as the report prints a setting.
+fn secs_text(d: &Duration) -> String {
+    setting_secs(*d)
 }
 
 #[cfg(test)]
@@ -191,6 +246,56 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn profile_errors_name_what_was_refused() {
+        let cases = [
+            (
+                LoadError::ProfileTiming {
+                    option: "at",
+                    profile: "spike",
+                },
+                "the spike profile needs at when the run has no duration",
+            ),
+            (
+                LoadError::ProfileOption {
+                    option: "rise",
+                    profile: "spike",
+                },
+                "rise cannot be used with the spike profile",
+            ),
+            (
+                LoadError::Stages { n: 33 },
+                "a load profile takes 1 to 32 stages, not 33",
+            ),
+            (
+                LoadError::StageUsers {
+                    stage: 2,
+                    n: 11,
+                    users: 10,
+                },
+                "stage 2 targets 11 users, more than the run's 10 users",
+            ),
+            (
+                LoadError::ProfileIdle,
+                "a load profile must reach at least 1 user",
+            ),
+            (
+                LoadError::BaseNotBelow { users: 10 },
+                "the base load must be below the peak of 10 users",
+            ),
+            (
+                LoadError::ProfileTooLong {
+                    profile: secs(100),
+                    duration: Duration::from_millis(1500),
+                },
+                "the profile lasts 100s, longer than the duration 1.5s",
+            ),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
     }
 
     #[test]
