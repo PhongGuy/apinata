@@ -219,7 +219,7 @@ struct Entry {
     fs: ScriptFs,
     modules: ModuleRecord,
     launches: BTreeSet<String>,
-    contract_hosts: BTreeMap<String, bool>,
+    contract_never: BTreeSet<String>,
     contract_origins: BTreeSet<DescriptionOrigin>,
 }
 
@@ -320,18 +320,21 @@ impl ScriptTrust {
                 };
                 let packages = entry.packages.as_ref().and_then(|v| v.as_str()) == Some("allowed");
                 let fs = entry.fs.as_ref().map_or(ScriptFs::Off, fs_grant);
-                // Only a boolean under a host already in its bare written form is an answer;
-                // anything else reads as never answered, so the person is asked again.
-                let contract_hosts: BTreeMap<String, bool> = entry
+                // Only a `false` under a host already in its bare written form is a Never. A
+                // `true` there reads as unanswered, since an allowance covers one address and
+                // never a whole host, so the person is asked again; so does anything else.
+                let contract_never: BTreeSet<String> = entry
                     .contract_hosts
                     .as_ref()
                     .and_then(|v| v.as_object())
                     .into_iter()
                     .flatten()
-                    .filter(|(host, _)| {
-                        crate::trust::normalize_bare_host(host).as_deref() == Some(host.as_str())
+                    .filter(|(host, answer)| {
+                        answer.as_bool() == Some(false)
+                            && crate::trust::normalize_bare_host(host).as_deref()
+                                == Some(host.as_str())
                     })
-                    .filter_map(|(host, answer)| Some((host.clone(), answer.as_bool()?)))
+                    .map(|(host, _)| host.clone())
                     .collect();
                 // Only an address in its own written form is kept; a path, query, user name or
                 // other scheme reads as unanswered. An address under a refused host is dropped
@@ -346,7 +349,7 @@ impl ScriptTrust {
                     .filter_map(|text| {
                         DescriptionOrigin::of(text).filter(|o| o.to_string() == text)
                     })
-                    .filter(|o| contract_hosts.get(o.host()) != Some(&false))
+                    .filter(|o| !contract_never.contains(o.host()))
                     .collect();
                 (
                     root,
@@ -359,7 +362,7 @@ impl ScriptTrust {
                         fs,
                         modules,
                         launches,
-                        contract_hosts,
+                        contract_never,
                         contract_origins,
                     },
                 )
@@ -604,35 +607,6 @@ impl ScriptTrust {
         }
     }
 
-    /// Whether the person allowed (`Some(true)`) or refused (`Some(false)`) fetching the
-    /// collection's OpenAPI description from `host`; `None` when never answered. The host is
-    /// compared without regard to case.
-    pub fn contract_fetch(&self, collection: &Path, host: &str) -> Option<bool> {
-        self.collections
-            .get(&key(collection))?
-            .contract_hosts
-            .get(&host.to_ascii_lowercase())
-            .copied()
-    }
-
-    /// Record or, with `None`, forget the answer for `host`. An empty host is ignored. Saved
-    /// by `save`.
-    pub fn set_contract_fetch(&mut self, collection: &Path, host: &str, answer: Option<bool>) {
-        let host = host.to_ascii_lowercase();
-        match answer {
-            Some(_) if host.is_empty() => {}
-            Some(answer) => {
-                let entry = self.collections.entry(key(collection)).or_default();
-                entry.contract_hosts.insert(host, answer);
-            }
-            None => {
-                if let Some(entry) = self.collections.get_mut(&key(collection)) {
-                    entry.contract_hosts.remove(&host);
-                }
-            }
-        }
-    }
-
     /// Whether fetching the collection's OpenAPI description from `origin` was refused
     /// (`Some(false)`, a Never on its host) or allowed (`Some(true)`, that address only);
     /// `None` when never answered. A Never wins over any allowed address on the host.
@@ -642,7 +616,7 @@ impl ScriptTrust {
         origin: &DescriptionOrigin,
     ) -> Option<bool> {
         let entry = self.collections.get(&key(collection))?;
-        if entry.contract_hosts.get(origin.host()) == Some(&false) {
+        if entry.contract_never.contains(origin.host()) {
             return Some(false);
         }
         entry.contract_origins.contains(origin).then_some(true)
@@ -661,17 +635,17 @@ impl ScriptTrust {
         match answer {
             Some(true) => {
                 let entry = self.collections.entry(key(collection)).or_default();
-                entry.contract_hosts.remove(host);
+                entry.contract_never.remove(host);
                 entry.contract_origins.insert(origin.clone());
             }
             Some(false) => {
                 let entry = self.collections.entry(key(collection)).or_default();
                 entry.contract_origins.retain(|kept| kept.host() != host);
-                entry.contract_hosts.insert(host.to_owned(), false);
+                entry.contract_never.insert(host.to_owned());
             }
             None => {
                 if let Some(entry) = self.collections.get_mut(&key(collection)) {
-                    entry.contract_hosts.remove(host);
+                    entry.contract_never.remove(host);
                     entry.contract_origins.remove(origin);
                 }
             }
@@ -694,7 +668,7 @@ impl ScriptTrust {
                     || !e.granted.is_empty()
                     || !e.modules.is_empty()
                     || !e.launches.is_empty()
-                    || !e.contract_hosts.is_empty()
+                    || !e.contract_never.is_empty()
                     || !e.contract_origins.is_empty()
             })
             .map(|(root, e)| {
@@ -709,8 +683,13 @@ impl ScriptTrust {
                     resolutions,
                     modules,
                     approved_launches: e.launches.iter().map(|h| h.as_str().into()).collect(),
-                    contract_hosts: (!e.contract_hosts.is_empty())
-                        .then(|| serde_json::json!(e.contract_hosts)),
+                    contract_hosts: (!e.contract_never.is_empty()).then(|| {
+                        let never: serde_json::Map<String, serde_json::Value> =
+                            (e.contract_never.iter())
+                                .map(|h| (h.clone(), false.into()))
+                                .collect();
+                        serde_json::Value::Object(never)
+                    }),
                     contract_origins: (!e.contract_origins.is_empty()).then(|| {
                         let keys: Vec<String> =
                             e.contract_origins.iter().map(ToString::to_string).collect();

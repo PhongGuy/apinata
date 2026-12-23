@@ -5,9 +5,11 @@ use crate::contract_cache::{BROKEN, GOOD, ON, PETS, SPEC, on_with, tree};
 use crate::contract_send::json_server;
 use crate::support;
 
+use apinata_app::command::Command;
 use apinata_app::runner_model::{RowState, RunState, RunnerModel};
 use apinata_app::send_model::SendModel;
 use apinata_app::settings::{ProxyMode, ProxyPrefs, Settings};
+use apinata_core::DescriptionOrigin;
 use apinata_core::{MemoryStore, Outcome, ScriptTrust};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
@@ -107,14 +109,30 @@ pub fn answer(cx: &mut TestAppContext, a: &App, id: &'static str) {
 }
 
 pub fn kept(a: &App) -> Option<bool> {
-    kept_for(a, HOST)
+    kept_for(a, LINK)
 }
 
-/// The fetch answer the trust file keeps for `host`.
-pub fn kept_for(a: &App, host: &str) -> Option<bool> {
+/// The origin of `link`, for the trust file's answers.
+pub fn origin(link: &str) -> DescriptionOrigin {
+    DescriptionOrigin::of(link).unwrap_or_else(|| panic!("no origin for {link}"))
+}
+
+/// The fetch answer the trust file keeps for `link`'s address.
+pub fn kept_for(a: &App, link: &str) -> Option<bool> {
+    let origin = origin(link);
     ScriptTrust::load(&a.trust)
         .ok()
-        .and_then(|t| t.contract_fetch(&a.s.root, host))
+        .and_then(|t| t.contract_fetch_origin(&a.s.root, &origin))
+}
+
+/// Another program writes the collection file with `link` as its description, and the
+/// collection reloads it.
+pub fn arrives(cx: &mut TestAppContext, a: &App, link: &str) {
+    let file = a.s.root.join("opencollection.yml");
+    std::fs::write(&file, format!("{ROOT}{}", on_with(link))).unwrap();
+    let reload = Command::Reload(vec![file]);
+    a.s.ws.update(cx, |w, cx| w.send(&a.s.root, reload, cx));
+    cx.run_until_parked();
 }
 
 /// Every description fetch that reached the stand-in server, as the host it was asked for

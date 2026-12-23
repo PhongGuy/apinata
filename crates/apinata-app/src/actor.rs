@@ -2592,7 +2592,7 @@ impl Actor {
     }
 
     // A write of the collection file that holds the link the person typed is their say for
-    // its host, which the workspace keeps for later sessions. Loopback links need no say.
+    // its address, which the workspace keeps for later sessions. Loopback links need no say.
     fn note_saved_link(&mut self, id: u64, target: &Target, written: bool) {
         if !written || !matches!(target, Target::Collection) {
             return;
@@ -2605,12 +2605,12 @@ impl Actor {
         let Some(SpecLocation::Link(link)) = Contract::source(&self.collection) else {
             return;
         };
-        let Some(host) = crate::contract_load::link_host(&link)
-            .filter(|h| !crate::contract_load::is_loopback_host(h))
+        let Some(origin) = apinata_core::DescriptionOrigin::of(&link)
+            .filter(|o| !crate::contract_load::is_loopback_host(o.host()))
         else {
             return;
         };
-        let kind = NoticeKind::ContractLinkSaved { host };
+        let kind = NoticeKind::ContractLinkSaved { origin };
         self.notices.push(Notice { command: id, kind });
     }
 

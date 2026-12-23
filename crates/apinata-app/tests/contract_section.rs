@@ -11,7 +11,6 @@ use apinata_app::config_editor::{ConfigEditor, ConfigSection, ConfigTarget};
 use apinata_app::contract_cache::{ContractLoad, ContractPlan};
 use apinata_app::contract_section::ContractSection;
 use apinata_app::model::CollectionModel;
-use apinata_core::ScriptTrust;
 use apinata_core::contract::ContractSetting;
 use apinata_core::import::SpecLocation;
 use gpui_kit::test::TestWindowExt as _;
@@ -24,7 +23,6 @@ type Host = Entity<SectionHost<ContractSection>>;
 // A link on its way to being typed, and the link it becomes. Neither name is looked up: the
 // tests that fetch them send every request to a loopback stand-in.
 const HALF: &str = "http://specs.example.inv";
-const HALF_HOST: &str = "specs.example.inv";
 pub const WHOLE: &str = "http://specs.example.invalid/openapi.json";
 
 // Only stored, shown and compared in the tests that use them: no load of them is carried out.
@@ -469,10 +467,11 @@ fn a_link_typed_into_the_setting_is_fetched_without_the_question(cx: &mut TestAp
     assert!(!consent::asked(cx, &a), "a typed link is not asked about");
     assert_eq!(served(cx, &a.specs), ["/typed.json"]);
     // Nothing is kept for later sessions until the link is saved.
-    let kept = ScriptTrust::load(&a.trust)
-        .ok()
-        .and_then(|t| t.contract_fetch(&a.s.root, "typed.example.invalid"));
-    assert_eq!(kept, None, "an unsaved typed link allows nothing for good");
+    assert_eq!(
+        consent::kept_for(&a, typed),
+        None,
+        "an unsaved typed link allows nothing for good"
+    );
     assert_eq!(consent::kept(&a), None);
 }
 
@@ -494,8 +493,8 @@ type Reached = (Vec<(String, String)>, Option<bool>, Option<bool>);
 fn reached(cx: &mut TestAppContext, a: &consent::App) -> Reached {
     (
         consent::fetched(cx, a),
-        consent::kept_for(a, HALF_HOST),
-        consent::kept_for(a, consent::HOST),
+        consent::kept_for(a, HALF),
+        consent::kept_for(a, consent::LINK),
     )
 }
 

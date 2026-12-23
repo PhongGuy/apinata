@@ -1,80 +1,11 @@
-//! The per-host answer to "fetch this collection's OpenAPI description?", kept in the script
-//! trust file.
+//! The answers to "fetch this collection's OpenAPI description?", kept in the script trust
+//! file: addresses allowed, and hosts refused as a whole.
 
 use apinata_core::{DescriptionOrigin, ScriptDecision, ScriptTrust};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
-
-#[test]
-fn answers_round_trip_per_collection_and_host() {
-    let state = TempDir::new().unwrap();
-    let (one, two) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-    let file = state.path().join("script-trust.json");
-    let mut trust = ScriptTrust::empty(&file);
-    assert_eq!(trust.contract_fetch(one.path(), "specs.example.com"), None);
-    trust.set_contract_fetch(one.path(), "Specs.Example.com", Some(true));
-    trust.set_contract_fetch(one.path(), "other.example.com", Some(false));
-    trust.save().unwrap();
-    let back = ScriptTrust::load(&file).unwrap();
-    assert_eq!(
-        back.contract_fetch(one.path(), "specs.example.com"),
-        Some(true)
-    );
-    assert_eq!(
-        back.contract_fetch(one.path(), "SPECS.example.com"),
-        Some(true)
-    );
-    assert_eq!(
-        back.contract_fetch(one.path(), "other.example.com"),
-        Some(false)
-    );
-    assert_eq!(back.contract_fetch(one.path(), "third.example.com"), None);
-    assert_eq!(back.contract_fetch(two.path(), "specs.example.com"), None);
-    // The answer is its own permission: it decides nothing about scripts.
-    assert_eq!(back.decision(one.path()), None);
-}
-
-#[test]
-fn forgetting_an_answer_removes_it_and_leaves_the_rest() {
-    let state = TempDir::new().unwrap();
-    let coll = TempDir::new().unwrap();
-    let file = state.path().join("script-trust.json");
-    ScriptTrust::update(&file, |t| {
-        t.set_decision(coll.path(), Some(ScriptDecision::Allowed));
-        t.set_contract_fetch(coll.path(), "specs.example.com", Some(false));
-    })
-    .unwrap();
-    ScriptTrust::update(&file, |t| {
-        t.set_contract_fetch(coll.path(), "specs.example.com", None)
-    })
-    .unwrap();
-    let back = ScriptTrust::load(&file).unwrap();
-    assert_eq!(back.contract_fetch(coll.path(), "specs.example.com"), None);
-    assert_eq!(back.decision(coll.path()), Some(ScriptDecision::Allowed));
-    assert!(
-        !fs::read_to_string(&file)
-            .unwrap()
-            .contains("contract_hosts")
-    );
-}
-
-#[test]
-fn a_hand_edited_answer_that_is_no_boolean_reads_as_unanswered() {
-    let state = TempDir::new().unwrap();
-    let coll = TempDir::new().unwrap();
-    let file = state.path().join("script-trust.json");
-    ScriptTrust::update(&file, |t| {
-        t.set_contract_fetch(coll.path(), "specs.example.com", Some(true))
-    })
-    .unwrap();
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("\"contract_hosts\""), "{text}");
-    fs::write(&file, text.replace("true", "\"yes\"")).unwrap();
-    let back = ScriptTrust::load(&file).unwrap();
-    assert_eq!(back.contract_fetch(coll.path(), "specs.example.com"), None);
-}
 
 fn origin(link: &str) -> DescriptionOrigin {
     DescriptionOrigin::of(link).unwrap_or_else(|| panic!("no origin for {link}"))
@@ -132,6 +63,79 @@ impl Kept {
     fn entry_on_disk(&self) -> Value {
         self.on_disk()["collections"][self.key().as_str()].clone()
     }
+}
+
+#[test]
+fn answers_round_trip_per_collection_and_origin() {
+    let k = kept();
+    let two = TempDir::new().unwrap();
+    assert_eq!(k.answer("https://specs.example.com/openapi.json"), None);
+    k.set("https://Specs.Example.com:443/openapi.json", Some(true));
+    k.set("https://other.example.com/openapi.json", Some(false));
+    assert_eq!(k.answer("https://SPECS.example.com./b"), Some(true));
+    assert_eq!(k.answer("https://other.example.com:8443/a"), Some(false));
+    assert_eq!(k.answer("https://third.example.com/a"), None);
+    let back = ScriptTrust::load(&k.file).unwrap();
+    let elsewhere = origin("https://specs.example.com");
+    assert_eq!(back.contract_fetch_origin(two.path(), &elsewhere), None);
+    // The answer is its own permission: it decides nothing about scripts.
+    assert_eq!(back.decision(k.coll.path()), None);
+}
+
+#[test]
+fn forgetting_an_answer_removes_it_and_leaves_the_rest() {
+    let k = kept();
+    let refused = origin("https://specs.example.com/a");
+    ScriptTrust::update(&k.file, |t| {
+        t.set_decision(k.coll.path(), Some(ScriptDecision::Allowed));
+        t.set_contract_fetch_origin(k.coll.path(), &refused, Some(false));
+    })
+    .unwrap();
+    // Forgetting through any address on the host forgets the host's Never.
+    k.set("https://specs.example.com:8443/b", None);
+    assert_eq!(k.answer("https://specs.example.com/a"), None);
+    let back = ScriptTrust::load(&k.file).unwrap();
+    assert_eq!(back.decision(k.coll.path()), Some(ScriptDecision::Allowed));
+    assert!(
+        !fs::read_to_string(&k.file)
+            .unwrap()
+            .contains("contract_hosts")
+    );
+    k.set("https://specs.example.com/a", Some(true));
+    k.set("https://specs.example.com/a", None);
+    assert_eq!(k.answer("https://specs.example.com/a"), None);
+    assert!(
+        !fs::read_to_string(&k.file)
+            .unwrap()
+            .contains("contract_origins")
+    );
+}
+
+#[test]
+fn a_hand_edited_answer_that_is_no_boolean_reads_as_unanswered() {
+    let k = kept();
+    k.set("https://specs.example.com/a", Some(false));
+    let text = fs::read_to_string(&k.file).unwrap();
+    assert!(text.contains("\"contract_hosts\""), "{text}");
+    fs::write(&k.file, text.replace("false", "\"no\"")).unwrap();
+    assert_eq!(k.answer("https://specs.example.com/a"), None);
+}
+
+#[test]
+fn a_legacy_allowance_for_a_host_is_dropped_on_read_and_on_save() {
+    let k = kept();
+    k.write_entry(json!({
+        "scripts": "allowed",
+        "contract_hosts": {"specs.example.com": true, "other.example.com": false}
+    }));
+    assert_eq!(k.answer("https://specs.example.com/a"), None);
+    // A legacy Never is already host scope and reads as it is.
+    assert_eq!(k.answer("https://other.example.com:8443/a"), Some(false));
+    ScriptTrust::update(&k.file, |_| ()).unwrap();
+    let entry = k.entry_on_disk();
+    assert_eq!(entry["contract_hosts"], json!({"other.example.com": false}));
+    assert_eq!(entry["scripts"], "allowed");
+    assert_eq!(k.on_disk()["version"], 1);
 }
 
 #[test]
