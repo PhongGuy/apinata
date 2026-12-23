@@ -76,7 +76,7 @@ fn the_question_names_the_link_without_its_query_and_defaults_to_not_now() {
     );
     let detail = ask.detail.as_ref().expect("a detail").to_string();
     assert!(
-        detail.contains("https://specs.example.com/openapi.json."),
+        detail.contains("\nhttps://specs.example.com/openapi.json\n"),
         "{detail}"
     );
     assert!(!detail.contains("s3cr3t"), "{detail}");
@@ -90,6 +90,21 @@ fn the_question_names_the_link_without_its_query_and_defaults_to_not_now() {
         ]
     );
     assert_eq!((ask.default, ask.cancel), (2, 2));
+}
+
+#[test]
+fn the_link_sits_on_its_own_line_so_scheme_and_host_stay_together() {
+    let ask = fetch_question("https://specs.example.com/v1/openapi.json?token=s3cr3t");
+    let detail = ask.detail.as_ref().expect("a detail").to_string();
+    let line = detail
+        .lines()
+        .find(|l| l.contains("specs.example.com"))
+        .expect("a line with the host");
+    assert_eq!(
+        line, "https://specs.example.com/v1/openapi.json",
+        "{detail}"
+    );
+    assert!(!line.contains(char::is_whitespace), "{line}");
 }
 
 #[test]
