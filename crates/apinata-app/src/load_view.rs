@@ -23,6 +23,7 @@ use crate::load_model::{
 use crate::runner_export::{ExportWhat, save_export};
 use crate::runner_model::RunnerModel;
 use crate::runner_view::{RunnerView, option_label, option_row, option_slot};
+use crate::scroll_follow::{FocusFollow, Followed};
 use crate::style;
 use crate::ui;
 use crate::ui::LockButton as _;
@@ -68,6 +69,8 @@ pub(crate) struct LoadInputs {
     min_rps: Entity<InputState>,
     figures: Entity<LoadFigures>,
     scroll: ScrollHandle,
+    // Brings a control that Tab reaches below the fold into view.
+    follow: FocusFollow,
     _subs: Vec<Subscription>,
 }
 
@@ -195,7 +198,12 @@ impl LoadInputs {
                 }
             })
         };
-        let figures = cx.new(|cx| LoadFigures::new(window, cx));
+        let focus = FocusFollow::default();
+        let figures = cx.new(|cx| {
+            let mut figures = LoadFigures::new(window, cx);
+            figures.set_follow(focus.clone());
+            figures
+        });
         // Listing the points can recompute the plan, so it happens once per change to the model
         // and never while drawing.
         let follow = figures.update(cx, |figures, cx| {
@@ -374,6 +382,7 @@ impl LoadInputs {
             min_rps,
             figures,
             scroll: ScrollHandle::new(),
+            follow: focus,
             _subs: subs,
         }
     }
@@ -415,6 +424,10 @@ pub(crate) fn panel(
     cx: &App,
 ) -> AnyElement {
     let m = load.read(cx);
+    let followed = |id: &'static str, control: AnyElement| {
+        let id = SharedString::from(format!("{id}-follow"));
+        Followed::new(id, &inputs.follow, control)
+    };
     // One option slot: the label is both the caption beside the input and its accessible name.
     let field = |state: &Entity<InputState>,
                  id: &'static str,
@@ -430,6 +443,7 @@ pub(crate) fn panel(
                 .bg(ui::field_fill(false, cx)),
             state,
         );
+        let input = followed(id, input.into_any_element());
         option_slot(Some(option_label(label_id, label, cx)), input)
     };
     let by_time = matches!(m.bound(), LoadBound::Duration(_));
@@ -598,7 +612,7 @@ pub(crate) fn panel(
             .text_color(colour)
             .child(text)
     });
-    let (headline_row, report) = finished(m, runner, cx).unzip();
+    let (headline_row, report) = finished(m, runner, &inputs.follow, cx).unzip();
     let body = v_flex()
         .id("load-body")
         .test_support()
@@ -622,7 +636,7 @@ pub(crate) fn panel(
                 ))
                 .child(option_slot(
                     Some(option_label("load-bound-label", "Ends after", cx)),
-                    bound_kind,
+                    followed("load-bound", bound_kind.into_any_element()),
                 ))
                 .child(limit),
         )
@@ -630,7 +644,7 @@ pub(crate) fn panel(
             option_row()
                 .child(option_slot(
                     Some(option_label("load-profile-label", "Profile", cx)),
-                    picker,
+                    followed("load-profile", picker.into_any_element()),
                 ))
                 .child(field(
                     &inputs.delay,
@@ -688,7 +702,8 @@ pub(crate) fn panel(
         // In one place in every state: an element is known by its path of ids, so moving the
         // figures would drop the keyboard focus on them when the run ends.
         .child(div().w_full().flex_none().child(inputs.figures.clone()))
-        .children(report);
+        .children(report)
+        .child(inputs.follow.watch(&inputs.scroll));
     v_flex()
         .id("load-panel")
         .test_support()
@@ -869,6 +884,7 @@ fn limits_suffix(r: &LoadReport) -> Option<(String, bool)> {
 fn finished(
     m: &LoadModel,
     runner: &Entity<RunnerModel>,
+    follow: &FocusFollow,
     cx: &App,
 ) -> Option<(AnyElement, AnyElement)> {
     let LoadState::Finished(report) = m.state() else {
@@ -925,8 +941,8 @@ fn finished(
                 .whitespace_normal()
                 .child(h_flex().flex_wrap().child(headline).children(verdict)),
         )
-        .child(copy)
-        .child(export);
+        .child(Followed::new("load-copy-follow", follow, copy))
+        .child(Followed::new("load-export-json-follow", follow, export));
     let report = spoken("load-report", text.clone())
         .w_full()
         .flex_none()

@@ -674,3 +674,84 @@ fn a_short_window_scrolls_below_the_start_row(cx: &mut TestAppContext) {
         .unwrap();
     assert!(visible);
 }
+
+fn shrink(cx: &mut TestAppContext, s: &Started) {
+    cx.simulate_window_resize(
+        s.win,
+        gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)),
+    );
+    frame(cx, s.win);
+}
+
+// Whether `id` lies wholly inside the part of the load body that shows.
+fn in_view(cx: &mut TestAppContext, s: &Started, id: &'static str) -> bool {
+    let body = bounds_of(cx, s.win, "load-body");
+    let at = bounds_of(cx, s.win, id);
+    at.top() >= body.top() && at.bottom() <= body.bottom()
+}
+
+#[gpui_kit::test]
+fn tab_brings_every_load_control_into_view(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    load_tab(cx, &s);
+    shrink(cx, &s);
+    pick(cx, &s, "load-profile-peak");
+    for id in ["load-min-rps", "load-figures-chart"] {
+        assert!(!in_view(cx, &s, id), "{id} starts below the fold");
+    }
+    for id in [
+        "load-users",
+        "load-bound-duration",
+        "load-duration",
+        "load-profile-peak",
+        "load-delay",
+        "load-base-users",
+        "load-rise",
+        "load-hold",
+        "load-fall",
+        "load-hosts",
+        "load-max-p95",
+        "load-max-p99",
+        "load-max-avg",
+        "load-max-error-rate",
+        "load-min-rps",
+        "load-figures-chart",
+    ] {
+        tab_to(cx, s.win, id);
+        assert!(in_view(cx, &s, id), "{id}");
+    }
+    press_key(cx, s.win, "right");
+    assert!(in_view(cx, &s, "load-figures-table"));
+    tab_to(cx, s.win, "table");
+    assert!(in_view(cx, &s, "load-points"));
+    tab_to(cx, s.win, "load-users");
+    assert!(in_view(cx, &s, "load-users"), "back to the top");
+}
+
+#[gpui_kit::test]
+fn tab_brings_the_report_buttons_into_view(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    m.update(cx, |m, cx| {
+        m.set_users(1, cx);
+        m.set_bound(LoadBound::Iterations(2), cx);
+    });
+    shrink(cx, &s);
+    pick(cx, &s, "load-start");
+    wait_real(cx, |cx| {
+        m.read_with(cx, |m, _| matches!(m.state(), LoadState::Finished(_)))
+    });
+    frame(cx, s.win);
+    for id in ["load-copy", "load-export-json"] {
+        assert!(!in_view(cx, &s, id), "{id} starts below the fold");
+    }
+    for id in ["load-copy", "load-export-json"] {
+        tab_to(cx, s.win, id);
+        assert!(in_view(cx, &s, id), "{id}");
+    }
+}

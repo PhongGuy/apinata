@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use crate::load_chart::{self, ChartPoint};
+use crate::scroll_follow::{FocusFollow, Followed};
 use crate::{style, ui};
 
 // The table's columns, left to right: the key the kit knows each by and its heading.
@@ -32,6 +33,7 @@ pub struct LoadFigures {
     cut: bool,
     // Holds the points for both views, so the two can never disagree.
     table: Entity<TableState<Rows>>,
+    follow: FocusFollow,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -58,7 +60,14 @@ impl LoadFigures {
             mode: Mode::Chart,
             cut: false,
             table,
+            follow: FocusFollow::default(),
         }
+    }
+
+    /// Reports the switch and the table to the scroll area around them, so Tab brings each
+    /// into view.
+    pub fn set_follow(&mut self, follow: FocusFollow) {
+        self.follow = follow;
     }
 
     /// Shows `points`; `cut` says the run outlasted the buckets core keeps. Equal input is a
@@ -128,7 +137,10 @@ impl Render for LoadFigures {
         };
         let body = match self.mode {
             Mode::Chart => load_chart::charts(points, cx),
-            Mode::Table => self.table(window, cx).into_any_element(),
+            Mode::Table => {
+                let table = self.table(window, cx);
+                Followed::new("load-points-follow", &self.follow, table).into_any_element()
+            }
         };
         let note = self.cut.then(|| cut_note(&load_secs(end), cx));
         v_flex()
@@ -136,7 +148,11 @@ impl Render for LoadFigures {
             .test_support()
             .w_full()
             .gap_2()
-            .child(self.switch(cx))
+            .child(Followed::new(
+                "load-figures-mode-follow",
+                &self.follow,
+                self.switch(cx),
+            ))
             .child(body)
             .children(note)
             .into_any_element()
