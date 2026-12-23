@@ -170,6 +170,8 @@ fn never_covers_every_address_on_the_host() {
         "https://specs.example.com/a",
         "http://specs.example.com/a",
         "https://specs.example.com:8443/a",
+        "https://specs.example.com./a",
+        "https://SPECS.Example.com./a",
     ] {
         assert_eq!(k.answer(link), Some(false), "{link}");
     }
