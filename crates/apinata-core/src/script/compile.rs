@@ -6,9 +6,11 @@ use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Module, Runtime};
 
 use super::engine::{
-    SCRIPT_FILE, Segment, attribute, bounded_runtime, error_line, on_engine_stack, wrap,
+    Bounded, SCRIPT_FILE, Segment, attribute, bounded_runtime, error_line, memory_limit_message,
+    on_engine_stack, wrap,
 };
 use crate::ScriptOptions;
+use apinata_jsheap::HeapGuard;
 
 /// One compile problem of one segment. `sloppy_only` is true when the code is valid for the
 /// engine (sloppy mode) and fails only a stricter parse, so the caller reports a Warning.
@@ -23,9 +25,9 @@ pub(crate) struct Problem {
 /// engine cannot start, so the caller can say the scripts went unchecked.
 pub(crate) fn syntax_problems(segments: &[Segment]) -> Result<Vec<Problem>, rquickjs::Error> {
     on_engine_stack(|| {
-        let rt = check_runtime()?;
+        let Bounded { rt, heap, .. } = bounded_check_runtime()?;
         let ctx = Context::full(&rt)?;
-        Ok(ctx.with(|ctx| syntax_problems_in(&ctx, segments)))
+        Ok(ctx.with(|ctx| problems_with(&ctx, segments, Some(&heap))))
     })
 }
 
@@ -36,28 +38,48 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 /// a short deadline, so a check that went wrong can neither hang nor exhaust memory. The
 /// deadline bounds running bytecode only, not parse time; only the memory limit bounds a parse.
 pub(crate) fn check_runtime() -> Result<Runtime, rquickjs::Error> {
-    let memory = ScriptOptions::default().limits(0).memory;
-    bounded_runtime(Instant::now().checked_add(CHECK_TIMEOUT), memory).map(|(rt, _)| rt)
+    bounded_check_runtime().map(|bounded| bounded.rt)
 }
 
-/// The same on a caller-supplied context (a fresh one in `syntax_problems`), so a test can
-/// inject a context that holds a probe global.
+/// [`check_runtime`] with the guard of its capped heap.
+fn bounded_check_runtime() -> Result<Bounded, rquickjs::Error> {
+    let memory = ScriptOptions::default().limits(0).memory;
+    bounded_runtime(Instant::now().checked_add(CHECK_TIMEOUT), memory)
+}
+
+/// The same on a caller-supplied context without a heap guard, so a test can inject a context
+/// that holds a probe global.
+#[cfg(test)]
 pub(crate) fn syntax_problems_in(ctx: &Ctx<'_>, segments: &[Segment]) -> Vec<Problem> {
+    problems_with(ctx, segments, None)
+}
+
+/// The same, where a parse the capped `heap` refused is a problem rather than a pass.
+fn problems_with(ctx: &Ctx<'_>, segments: &[Segment], heap: Option<&HeapGuard>) -> Vec<Problem> {
     segments
         .iter()
-        .filter_map(|segment| problem(ctx, segment))
+        .filter_map(|segment| problem(ctx, segment, heap))
         .collect()
 }
 
 /// Declares one wrapped segment as a module, which parses it without running anything. Module
 /// code is strict, so a failure that the engine's sloppy parse accepts is `sloppy_only`.
-fn problem(ctx: &Ctx<'_>, segment: &Segment) -> Option<Problem> {
+fn problem(ctx: &Ctx<'_>, segment: &Segment, heap: Option<&HeapGuard>) -> Option<Problem> {
     let one = std::slice::from_ref(segment);
     let (source, starts) = wrap(one);
-    let CaughtError::Exception(e) = Module::declare(ctx.clone(), SCRIPT_FILE, source.clone())
+    let error = Module::declare(ctx.clone(), SCRIPT_FILE, source.clone())
         .catch(ctx)
-        .err()?
-    else {
+        .err()?;
+    // A parse runs no code, so a failure after the heap refused is the memory limit.
+    if let Some(heap) = heap.filter(|heap| heap.refused()) {
+        let text = memory_limit_message(heap.cap());
+        return Some(Problem {
+            level: segment.level.clone(),
+            message: attribute(one, &starts, None, 0, &text),
+            sloppy_only: false,
+        });
+    }
+    let CaughtError::Exception(e) = error else {
         return None;
     };
     let text = e.message().unwrap_or_default();
@@ -214,6 +236,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_parse_that_exhausts_the_heap_is_a_problem() {
+        let Bounded { rt, heap, .. } = bounded_runtime(None, 2 << 20).expect("engine starts");
+        let ctx = Context::full(&rt).expect("context starts");
+        let huge = format!("const a = [{}];", "{ b: [1, 2, 3] },".repeat(200_000));
+        let problems = ctx.with(|c| problems_with(&c, &[seg("request", &huge)], Some(&heap)));
+        assert!(heap.refused(), "the parse hit the cap");
+        assert_eq!(problems.len(), 1, "the refused parse is a problem");
+        let message = &problems[0].message;
+        assert!(
+            message.contains("exceeded the 2 MiB memory limit"),
+            "{message}"
+        );
+    }
+
     /// A segment that closes the wrapper and runs code of its own.
     const BREAKOUT: &str = "})(); globalThis.__ran = true; (function(){";
 
@@ -263,17 +300,16 @@ mod tests {
         // The loop runs on its own thread so a missing interrupt fails the test, never hangs it.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let rt = check_runtime().expect("engine starts");
-            let limit = rt.memory_usage().malloc_limit;
+            let Bounded { rt, heap, .. } = bounded_check_runtime().expect("engine starts");
             let ctx = Context::full(&rt).expect("context starts");
             let looped = ctx.with(|c| c.eval::<(), _>("for (;;) {}").is_err());
-            let _ = tx.send((limit, looped));
+            let _ = tx.send((heap.cap(), looped));
         });
         let (limit, stopped) = rx
             .recv_timeout(std::time::Duration::from_secs(30))
             .expect("the interrupt stops an endless loop");
         let trusted = crate::ScriptOptions::default().limits(0).memory;
-        assert_eq!(usize::try_from(limit).ok(), Some(trusted), "memory limit");
+        assert_eq!(limit, trusted, "memory limit");
         assert!(stopped, "the loop ends in an error");
     }
 

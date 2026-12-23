@@ -91,6 +91,29 @@
   };
   globalThis.console = console;
 
+  // A microtask that throws is reported and skipped, as a browser does, so the run carries on.
+  // Once the heap has refused, the throw is the memory limit, so it is rethrown to end the run.
+  const enqueue = globalThis.queueMicrotask;
+  const apply = Reflect.apply;
+  if (typeof enqueue === "function") {
+    const { queueMicrotask } = {
+      queueMicrotask(callback) {
+        if (typeof callback !== "function") return enqueue(callback);
+        return enqueue(function () {
+          "use strict";
+          try {
+            apply(callback, this, []);
+          } catch (e) {
+            if (host.heapRefused()) throw e;
+            emit("error", "Uncaught " + str(e));
+          }
+        });
+      },
+    };
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "queueMicrotask");
+    Object.defineProperty(globalThis, "queueMicrotask", { ...descriptor, value: queueMicrotask });
+  }
+
   // Unsupported members throw an ordinary Error with a hidden marker, so the host and `test`
   // can report them as skipped instead of failed.
   const unsupportedError = (message) => {

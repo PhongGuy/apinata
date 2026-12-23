@@ -482,6 +482,7 @@ version = "0.6.0"
 dependencies = [
  "aes-gcm",
  "apinata-format",
+ "apinata-jsheap",
  "apollo-compiler",
  "apollo-parser",
  "apple-native-keyring-store",
