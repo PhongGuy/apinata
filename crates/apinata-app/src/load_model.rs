@@ -686,8 +686,9 @@ pub fn refusal(e: &LoadError) -> String {
     format!("the {profile} profile needs {field} when the run has no duration")
 }
 
-/// The stages as one sentence. When they end before `bound`, it closes with the users kept until
-/// then, or with the end of the run when none are left.
+/// The stages as one sentence that starts with a capital or a count. When they end before
+/// `bound`, it closes with the users kept until then, or with the end of the run when none are
+/// left.
 pub fn profile_text(stages: &[LoadStage], bound: &LoadBound) -> String {
     let mut parts = Vec::new();
     let mut users = 0;
@@ -720,7 +721,12 @@ pub fn profile_text(stages: &[LoadStage], bound: &LoadBound) -> String {
             (n, _) => format!("{} until {until}", users_text(n)),
         });
     }
-    parts.join(", then ")
+    let mut text = parts.join(", then ");
+    // A sentence that opens with a count has no letter to raise.
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
 }
 
 /// The per-run consent question; Cancel is the default and the escape answer.

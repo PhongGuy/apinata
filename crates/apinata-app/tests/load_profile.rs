@@ -83,7 +83,7 @@ fn a_profile_reads_as_one_sentence() {
         (
             vec![(5, 10)],
             &thirty,
-            "rise from 0 to 10 users over 5s, then 10 users until 30s",
+            "Rise from 0 to 10 users over 5s, then 10 users until 30s",
         ),
         (
             vec![(0, 1), (10, 1), (0, 10), (5, 10), (0, 1)],
@@ -91,9 +91,14 @@ fn a_profile_reads_as_one_sentence() {
             "1 user for 10s, then 10 users for 5s, then 1 user until 30s",
         ),
         (
+            vec![(0, 2), (10, 2), (5, 20)],
+            &thirty,
+            "2 users for 10s, then rise from 2 to 20 users over 5s, then 20 users until 30s",
+        ),
+        (
             vec![(0, 1), (8, 10), (14, 10), (8, 1)],
             &thirty,
-            "rise from 1 to 10 users over 8s, then 10 users for 14s, then fall from 10 to 1 users over 8s",
+            "Rise from 1 to 10 users over 8s, then 10 users for 14s, then fall from 10 to 1 users over 8s",
         ),
         (
             vec![(0, 3)],
@@ -124,7 +129,7 @@ fn a_profile_that_ends_without_users_ends_the_run() {
 fn one_user_and_one_iteration_read_as_singular() {
     assert_eq!(
         profile_text(&stages(&[(5, 1)]), &LoadBound::Iterations(1)),
-        "rise from 0 to 1 user over 5s, then 1 user until 1 iteration is done"
+        "Rise from 0 to 1 user over 5s, then 1 user until 1 iteration is done"
     );
 }
 

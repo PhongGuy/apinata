@@ -533,7 +533,7 @@ fn the_ramp_up_field_shapes_the_run(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert_eq!(
         element_text(cx, &s, "load-preview"),
-        "rise from 0 to 10 users over 5s, then 10 users until 30s"
+        "Rise from 0 to 10 users over 5s, then 10 users until 30s"
     );
     let ramp = m.read_with(cx, |m, _| m.options().shape().ramp_up);
     assert_eq!(ramp, Duration::from_secs(5));
