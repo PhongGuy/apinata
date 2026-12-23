@@ -78,7 +78,8 @@ pub(crate) struct LoadArgs {
     /// Fail the run when fewer requests per second complete, ramp-up included; above 0.
     pub min_rps: Option<f64>,
     /// How the users rise and fall over the run: `spike`, `peak` or `stages`, fitting within
-    /// `duration_secs`. Every user starts at once when omitted; not with `ramp_up_secs`.
+    /// `duration_secs`. Every user starts at once when omitted, unless `ramp_up_secs` is set;
+    /// not with a non-zero `ramp_up_secs`.
     #[serde(default)]
     pub profile: Option<ProfileDoc>,
     /// Add the report's `timeline`: users, counts and latency over time, at most 60 points.

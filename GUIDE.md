@@ -945,14 +945,16 @@ duration), `delay_ms`, `skip_scripts`, `fail_on_status` (`error`, `4xx` or `5xx`
 limits `max_p95_ms`, `max_p99_ms`, `max_avg_ms`, `max_error_rate_pct` (0 to 100)
 and `min_rps` (above 0), whose verdicts come back in the report's `limits`.
 `profile` shapes the users over the run, and must fit within `duration_secs`:
-`{"kind": "spike"}` with `base_users`, `at_secs` and `for_secs`, `{"kind": "peak"}` with
-`base_users`, `rise_secs`, `hold_secs` and `fall_secs`, or `{"kind": "stages", "stages": [...]}`
-where each stage has `secs` and `users`. Omitted fields take the same defaults as the CLI's
-flags. A non-zero `ramp_up_secs` cannot be used with `profile`; use `rise_secs` under peak.
-With a profile the report adds `by_stage`, one row per stage. `timeline: true` adds the
-report's `timeline`, at most 60 points; it is left out by default. It reaches local hosts only, reports progress about once a
-second, stops when the client cancels, and runs one load test at a time per
-server.
+`{"kind": "spike"}` with `base_users`, `at_secs` and `for_secs`,
+`{"kind": "peak"}` with `base_users`, `rise_secs`, `hold_secs` and `fall_secs`, or
+`{"kind": "stages", "stages": [...]}` where each stage has `secs` and `users`.
+Omitted fields take the same defaults as the CLI's flags. A non-zero
+`ramp_up_secs` cannot be used with `profile`; use `rise_secs` under peak. With a
+profile the report adds `by_stage`: a row for each stage that has a length, plus
+a `tail` row when the run outlasts the stages. `timeline: true` adds the
+report's `timeline`, at most 60 points; it is left out by default. It reaches
+local hosts only, reports progress about once a second, stops when the client
+cancels, and runs one load test at a time per server.
 
 ### Variables and environments
 
