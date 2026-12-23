@@ -8,7 +8,7 @@ use crate::file_access::FileAccess;
 use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key, revoke_consents};
 use crate::mcp::target::McpTarget;
 use crate::script::{ScriptFs, WriteFolderError};
-use crate::trust::{TrustError, key, symlink_target, write_atomic};
+use crate::trust::{TrustError, display_host, key, symlink_target, write_atomic};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -197,6 +197,34 @@ impl ScriptDecision {
             ScriptDecision::Allowed => "allowed",
             ScriptDecision::Blocked => "blocked",
         }
+    }
+}
+
+/// One kept answer about fetching a collection's OpenAPI description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContractAnswer {
+    /// Links on this address are fetched without asking.
+    Allowed(DescriptionOrigin),
+    /// Nothing is fetched from this host, whatever the scheme or port.
+    Never(String),
+}
+
+impl ContractAnswer {
+    /// The address or host as a person reads it.
+    pub fn shown(&self) -> String {
+        match self {
+            ContractAnswer::Allowed(origin) => origin.shown(),
+            ContractAnswer::Never(host) => display_host(host),
+        }
+    }
+
+    /// Whether this answer decides about fetching `link`; never for a link with no origin.
+    pub fn covers(&self, link: &str) -> bool {
+        DescriptionOrigin::of(link).is_some_and(|of_link| match self {
+            ContractAnswer::Allowed(origin) => *origin == of_link,
+            ContractAnswer::Never(host) => host == of_link.host(),
+        })
     }
 }
 
@@ -650,6 +678,33 @@ impl ScriptTrust {
                 }
             }
         }
+    }
+
+    /// `collection`'s kept description fetch answers: allowed addresses first, then refused
+    /// hosts, each sorted by its stored text.
+    pub fn contract_answers(&self, collection: &Path) -> Vec<ContractAnswer> {
+        let Some(entry) = self.collections.get(&key(collection)) else {
+            return Vec::new();
+        };
+        // The set orders a host before its port, which is not the order of the written text.
+        let mut origins: Vec<_> = entry.contract_origins.iter().cloned().collect();
+        origins.sort_by_cached_key(ToString::to_string);
+        let never = entry.contract_never.iter().cloned();
+        (origins.into_iter().map(ContractAnswer::Allowed))
+            .chain(never.map(ContractAnswer::Never))
+            .collect()
+    }
+
+    /// Removes exactly `answer` from `collection`'s answers, leaving any other answer on the
+    /// same host; does nothing when it is gone. Saved by `save`.
+    pub fn forget_contract_answer(&mut self, collection: &Path, answer: &ContractAnswer) {
+        let Some(entry) = self.collections.get_mut(&key(collection)) else {
+            return;
+        };
+        match answer {
+            ContractAnswer::Allowed(origin) => entry.contract_origins.remove(origin),
+            ContractAnswer::Never(host) => entry.contract_never.remove(host),
+        };
     }
 
     /// Write the file atomically as pretty JSON, creating the directory and dropping
