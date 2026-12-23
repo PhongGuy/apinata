@@ -335,18 +335,22 @@ impl Timeline {
             self.close_next(Some(elapsed));
         }
         // A run cut short ends its rows at `elapsed`: a stage it never reached has no row, and
-        // the tail has one only once the run passed every stage.
+        // the tail has one only once the run passed every stage. A row holding a sample stays,
+        // so the rows always add up to the totals.
         let total = stage_total(&self.frame.stages);
         let lasts = self.frame.duration.is_some_and(|d| d > total);
         let by_stage = (self.rows.iter_mut())
             .filter_map(|row| {
-                if row.stage.is_some() {
+                let held = row.tally.counts.sent > 0;
+                let reached = if row.stage.is_some() {
                     row.end = row.end.min(elapsed);
-                    return (row.start < elapsed).then(|| row.stats());
-                }
-                row.end = elapsed;
-                let reached = elapsed > total;
-                (reached && (lasts || row.tally.counts.sent > 0)).then(|| row.stats())
+                    row.start < elapsed
+                } else {
+                    row.end = elapsed;
+                    elapsed > total && lasts
+                };
+                row.end = row.end.max(row.start);
+                (reached || held).then(|| row.stats())
             })
             .collect();
         TimelineReport {
@@ -365,6 +369,7 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
+    use super::super::aggregate::SampleClass;
     use super::super::options::DEFAULT_GRACE;
     use super::*;
 
@@ -447,5 +452,27 @@ mod tests {
         assert_eq!(spans(s(20)), [(Some(1), s(0), s(20))]);
         assert_eq!(spans(s(40)), [first, spike]);
         assert_eq!(spans(s(50)), [first, spike, (None, s(40), s(50))]);
+    }
+
+    #[test]
+    fn a_sample_completing_at_the_finish_on_a_stage_start_keeps_its_row() {
+        let rows = |at, elapsed| {
+            let frame = Frame::new(ProfileKind::Spike, example_one(), s(1), 100, None);
+            let mut timeline = Timeline::new(frame);
+            timeline.record(&Sample {
+                item: 0,
+                class: SampleClass::Passed,
+                latency: Some(Duration::from_millis(5)),
+                status: Some(200),
+                at,
+            });
+            (timeline.finish(elapsed).by_stage.iter())
+                .map(|row| (row.stage, row.start, row.end, row.counts.sent))
+                .collect::<Vec<_>>()
+        };
+        let first = (Some(1), s(0), s(30), 0);
+        assert_eq!(rows(s(30), s(30)), [first, (Some(3), s(30), s(30), 1)]);
+        let spike = (Some(3), s(30), s(40), 0);
+        assert_eq!(rows(s(40), s(40)), [first, spike, (None, s(40), s(40), 1)]);
     }
 }
