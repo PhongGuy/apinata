@@ -3,6 +3,7 @@
 //! it, whether its scripts may load packages and reach its files, which scripts a person
 //! reviewed for that, and what those scripts loaded, keyed by canonical collection root.
 
+use crate::description_origin::DescriptionOrigin;
 use crate::file_access::FileAccess;
 use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key, revoke_consents};
 use crate::mcp::target::McpTarget;
@@ -219,6 +220,7 @@ struct Entry {
     modules: ModuleRecord,
     launches: BTreeSet<String>,
     contract_hosts: BTreeMap<String, bool>,
+    contract_origins: BTreeSet<DescriptionOrigin>,
 }
 
 // Values are read loosely so a hand-edited entry degrades to "absent" rather than failing
@@ -252,6 +254,8 @@ struct EntryFile {
     approved_launches: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     contract_hosts: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contract_origins: Option<serde_json::Value>,
 }
 
 impl ScriptTrust {
@@ -327,6 +331,17 @@ impl ScriptTrust {
                     .filter(|(host, _)| !host.is_empty() && **host == host.to_ascii_lowercase())
                     .filter_map(|(host, answer)| Some((host.clone(), answer.as_bool()?)))
                     .collect();
+                // Each stored address is re-derived, so a hand-edited path, query or user
+                // name never survives and anything that is no http(s) address is dropped.
+                let contract_origins = entry
+                    .contract_origins
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .filter_map(DescriptionOrigin::of)
+                    .collect();
                 (
                     root,
                     Entry {
@@ -339,6 +354,7 @@ impl ScriptTrust {
                         modules,
                         launches,
                         contract_hosts,
+                        contract_origins,
                     },
                 )
             })
@@ -611,6 +627,51 @@ impl ScriptTrust {
         }
     }
 
+    /// Whether fetching the collection's OpenAPI description from `origin` was refused
+    /// (`Some(false)`, a Never on its host) or allowed (`Some(true)`, that address only);
+    /// `None` when never answered. A Never wins over any allowed address on the host.
+    pub fn contract_fetch_origin(
+        &self,
+        collection: &Path,
+        origin: &DescriptionOrigin,
+    ) -> Option<bool> {
+        let entry = self.collections.get(&key(collection))?;
+        if entry.contract_hosts.get(origin.host()) == Some(&false) {
+            return Some(false);
+        }
+        entry.contract_origins.contains(origin).then_some(true)
+    }
+
+    /// `Some(true)` allows `origin` and drops any answer kept for its host; `Some(false)`
+    /// refuses its whole host and drops every address allowed on it; `None` forgets the
+    /// address and its host's answer. Saved by `save`.
+    pub fn set_contract_fetch_origin(
+        &mut self,
+        collection: &Path,
+        origin: &DescriptionOrigin,
+        answer: Option<bool>,
+    ) {
+        let host = origin.host();
+        match answer {
+            Some(true) => {
+                let entry = self.collections.entry(key(collection)).or_default();
+                entry.contract_hosts.remove(host);
+                entry.contract_origins.insert(origin.clone());
+            }
+            Some(false) => {
+                let entry = self.collections.entry(key(collection)).or_default();
+                entry.contract_origins.retain(|kept| kept.host() != host);
+                entry.contract_hosts.insert(host.to_owned(), false);
+            }
+            None => {
+                if let Some(entry) = self.collections.get_mut(&key(collection)) {
+                    entry.contract_hosts.remove(host);
+                    entry.contract_origins.remove(origin);
+                }
+            }
+        }
+    }
+
     /// Write the file atomically as pretty JSON, creating the directory and dropping
     /// collections with no decision, no approvals or grants, files kept inside, no capability
     /// grants, no module record, no approved launches and no description fetch answers.
@@ -628,6 +689,7 @@ impl ScriptTrust {
                     || !e.modules.is_empty()
                     || !e.launches.is_empty()
                     || !e.contract_hosts.is_empty()
+                    || !e.contract_origins.is_empty()
             })
             .map(|(root, e)| {
                 let (resolutions, modules) = record_values(&e.modules);
@@ -643,6 +705,11 @@ impl ScriptTrust {
                     approved_launches: e.launches.iter().map(|h| h.as_str().into()).collect(),
                     contract_hosts: (!e.contract_hosts.is_empty())
                         .then(|| serde_json::json!(e.contract_hosts)),
+                    contract_origins: (!e.contract_origins.is_empty()).then(|| {
+                        let keys: Vec<String> =
+                            e.contract_origins.iter().map(ToString::to_string).collect();
+                        serde_json::json!(keys)
+                    }),
                 };
                 (root.clone(), entry)
             })

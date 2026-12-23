@@ -1,8 +1,10 @@
 //! The per-host answer to "fetch this collection's OpenAPI description?", kept in the script
 //! trust file.
 
-use apinata_core::{ScriptDecision, ScriptTrust};
+use apinata_core::{DescriptionOrigin, ScriptDecision, ScriptTrust};
+use serde_json::{Map, Value, json};
 use std::fs;
+use std::path::PathBuf;
 use tempfile::TempDir;
 
 #[test]
@@ -72,4 +74,168 @@ fn a_hand_edited_answer_that_is_no_boolean_reads_as_unanswered() {
     fs::write(&file, text.replace("true", "\"yes\"")).unwrap();
     let back = ScriptTrust::load(&file).unwrap();
     assert_eq!(back.contract_fetch(coll.path(), "specs.example.com"), None);
+}
+
+fn origin(link: &str) -> DescriptionOrigin {
+    DescriptionOrigin::of(link).unwrap_or_else(|| panic!("no origin for {link}"))
+}
+
+/// A trust file in its own folder and a collection folder to key it by.
+struct Kept {
+    _state: TempDir,
+    coll: TempDir,
+    file: PathBuf,
+}
+
+fn kept() -> Kept {
+    let state = TempDir::new().unwrap();
+    let file = state.path().join("script-trust.json");
+    Kept {
+        _state: state,
+        coll: TempDir::new().unwrap(),
+        file,
+    }
+}
+
+impl Kept {
+    fn answer(&self, link: &str) -> Option<bool> {
+        let trust = ScriptTrust::load(&self.file).unwrap();
+        trust.contract_fetch_origin(self.coll.path(), &origin(link))
+    }
+
+    fn set(&self, link: &str, answer: Option<bool>) {
+        let o = origin(link);
+        let path = self.coll.path();
+        ScriptTrust::update(&self.file, |t| {
+            t.set_contract_fetch_origin(path, &o, answer)
+        })
+        .unwrap();
+    }
+
+    fn key(&self) -> String {
+        let root = fs::canonicalize(self.coll.path()).unwrap();
+        root.to_string_lossy().into_owned()
+    }
+
+    /// Writes the file by hand, holding `entry` for the collection.
+    fn write_entry(&self, entry: Value) {
+        let mut collections = Map::new();
+        collections.insert(self.key(), entry);
+        let file = json!({"version": 1, "collections": collections});
+        fs::write(&self.file, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    }
+
+    fn on_disk(&self) -> Value {
+        serde_json::from_str(&fs::read_to_string(&self.file).unwrap()).unwrap()
+    }
+
+    fn entry_on_disk(&self) -> Value {
+        self.on_disk()["collections"][self.key().as_str()].clone()
+    }
+}
+
+#[test]
+fn an_allowed_address_answers_for_itself_only() {
+    let k = kept();
+    k.set("https://Specs.Example.com:443/openapi.json", Some(true));
+    assert_eq!(
+        k.answer("https://specs.example.com/v2/x.yaml?ref=main"),
+        Some(true)
+    );
+    for link in [
+        "https://specs.example.com:8443/openapi.json",
+        "http://specs.example.com/openapi.json",
+        "https://other.example.com/openapi.json",
+    ] {
+        assert_eq!(k.answer(link), None, "{link}");
+    }
+    assert_eq!(
+        k.entry_on_disk()["contract_origins"],
+        json!(["https://specs.example.com"])
+    );
+    assert_eq!(k.entry_on_disk().get("contract_hosts"), None);
+    assert_eq!(k.on_disk()["version"], 1);
+}
+
+#[test]
+fn never_covers_every_address_on_the_host() {
+    let k = kept();
+    k.set("http://specs.example.com:8080/openapi.json", Some(false));
+    for link in [
+        "http://specs.example.com:8080/a",
+        "https://specs.example.com/a",
+        "http://specs.example.com/a",
+        "https://specs.example.com:8443/a",
+    ] {
+        assert_eq!(k.answer(link), Some(false), "{link}");
+    }
+    assert_eq!(k.answer("https://other.example.com/a"), None);
+    assert_eq!(
+        k.entry_on_disk()["contract_hosts"],
+        json!({"specs.example.com": false})
+    );
+    assert_eq!(k.entry_on_disk().get("contract_origins"), None);
+}
+
+#[test]
+fn allowing_an_address_lifts_the_never_on_its_host() {
+    let k = kept();
+    k.set("https://specs.example.com/a", Some(false));
+    k.set("https://specs.example.com:8443/a", Some(true));
+    assert_eq!(k.answer("https://specs.example.com:8443/b"), Some(true));
+    // The rest of the host is asked about again, not allowed.
+    assert_eq!(k.answer("https://specs.example.com/a"), None);
+    assert_eq!(k.entry_on_disk().get("contract_hosts"), None);
+}
+
+#[test]
+fn never_on_a_host_drops_every_address_allowed_on_it() {
+    let k = kept();
+    for link in [
+        "https://specs.example.com/a",
+        "https://specs.example.com:8443/a",
+        "https://other.example.com/a",
+    ] {
+        k.set(link, Some(true));
+    }
+    k.set("http://specs.example.com/a", Some(false));
+    assert_eq!(
+        k.entry_on_disk()["contract_origins"],
+        json!(["https://other.example.com"])
+    );
+    // Allowing one address again brings back that address only.
+    k.set("https://specs.example.com/a", Some(true));
+    assert_eq!(k.answer("https://specs.example.com/b"), Some(true));
+    assert_eq!(k.answer("https://specs.example.com:8443/b"), None);
+    assert_eq!(k.answer("https://other.example.com/b"), Some(true));
+}
+
+#[test]
+fn never_wins_over_an_address_allowed_by_hand() {
+    let k = kept();
+    k.write_entry(json!({
+        "contract_hosts": {"specs.example.com": false},
+        "contract_origins": ["https://specs.example.com"]
+    }));
+    assert_eq!(k.answer("https://specs.example.com/a"), Some(false));
+}
+
+#[test]
+fn hand_edited_addresses_load_loosely_and_save_without_paths_or_credentials() {
+    let k = kept();
+    k.write_entry(json!({"contract_origins": "https://specs.example.com"}));
+    assert_eq!(k.answer("https://specs.example.com/a"), None);
+    k.write_entry(json!({"contract_origins": [
+        "https://specs.example.com/openapi.json?token=secret",
+        "https://user:pass@other.example.com",
+        "ftp://files.example.com",
+        7
+    ]}));
+    assert_eq!(k.answer("https://specs.example.com/a"), Some(true));
+    assert_eq!(k.answer("https://other.example.com/a"), None);
+    k.set("https://third.example.com/a", Some(true));
+    assert_eq!(
+        k.entry_on_disk()["contract_origins"],
+        json!(["https://specs.example.com", "https://third.example.com"])
+    );
 }
