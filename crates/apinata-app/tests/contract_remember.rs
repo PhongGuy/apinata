@@ -240,3 +240,13 @@ fn a_saved_typed_link_allows_its_address_and_nothing_else_on_the_host(cx: &mut T
         serde_json::json!(["http://specs.example.invalid"])
     );
 }
+
+#[gpui_kit::test]
+fn a_saved_typed_link_tells_the_views_once_it_is_kept(cx: &mut TestAppContext) {
+    let (a, win, _section) = typing_app(cx);
+    let seen = consent::told(cx, &a);
+    type_link(cx, win, WHOLE);
+    assert!(!seen.borrow().contains(&Some(true)), "unsaved");
+    save(cx, win);
+    wait_real(cx, |_| seen.borrow().contains(&Some(true)));
+}

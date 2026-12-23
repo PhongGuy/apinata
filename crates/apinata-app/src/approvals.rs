@@ -210,6 +210,11 @@ impl Approvals {
         cx.emit(ApprovalsEvent::LaunchesForgotten(root.to_path_buf()));
     }
 
+    /// Tells every view that an answer about fetching a description was kept or removed.
+    pub fn note_contract_answers(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
     /// The inbox directory this model reads.
     pub fn inbox_dir(&self) -> &Path {
         &self.inbox_dir

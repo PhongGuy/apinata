@@ -258,12 +258,23 @@ async fn run_load(
                 _ => return Err(refusal(&host)),
             };
             let (root, kept) = (root.to_path_buf(), origin.clone());
-            cx.background_spawn(async move {
-                let _ = ScriptTrust::update(path, |t| {
-                    t.set_contract_fetch_origin(&root, &kept, Some(allow))
+            let written = cx
+                .background_spawn(async move {
+                    ScriptTrust::update(path, |t| {
+                        t.set_contract_fetch_origin(&root, &kept, Some(allow))
+                    })
+                })
+                .await;
+            // An answer that could not be kept still holds for this load.
+            if written.is_ok() {
+                cx.update(|cx| {
+                    let Some(state) = cx.try_global::<AppState>() else {
+                        return;
+                    };
+                    let approvals = state.approvals.clone();
+                    approvals.update(cx, |a, cx| a.note_contract_answers(cx));
                 });
-            })
-            .await;
+            }
             if !allow {
                 return Err(refusal(&host));
             }
