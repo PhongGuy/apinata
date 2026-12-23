@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use crate::command::Edit;
+use crate::contract_answers::ContractAnswersView;
 use crate::hidden_tokens::HiddenTokens as _;
 use crate::section::SectionEdit;
 use crate::style;
@@ -34,6 +35,7 @@ pub struct ContractSection {
     shown: String,
     // The line under the button, with the box's text it describes.
     status: Option<Status>,
+    answers: Option<Entity<ContractAnswersView>>,
     _sub: Subscription,
 }
 
@@ -63,8 +65,15 @@ impl ContractSection {
             last: ContractSetting::default(),
             shown: String::new(),
             status: None,
+            answers: None,
             _sub: sub,
         }
+    }
+
+    /// Shows `answers` under the status line; without one the section has no such list.
+    pub fn set_answers(&mut self, answers: Entity<ContractAnswersView>, cx: &mut Context<Self>) {
+        self.answers = Some(answers);
+        cx.notify();
     }
 
     /// Shows `setting` without emitting an edit.
@@ -238,5 +247,6 @@ impl Render for ContractSection {
             )
             .child(h_flex().child(refetch))
             .children(status)
+            .children(self.answers.clone())
     }
 }

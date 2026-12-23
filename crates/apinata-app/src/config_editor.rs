@@ -22,6 +22,7 @@ use crate::app::AppState;
 use crate::auth_section::{AuthMode, AuthScope, AuthSection};
 use crate::banner::{self, Banner, Choice};
 use crate::command::{Command, Edit, Field, Notice, NoticeKind, Target};
+use crate::contract_answers::{AnswerRemoved, ContractAnswersView};
 use crate::contract_load;
 use crate::contract_section::{ContractRefetch, ContractSection};
 use crate::edit_history::EditHistory;
@@ -280,6 +281,7 @@ impl ConfigEditor {
             .try_global::<AppState>()
             .and_then(|s| s.approvals.read(cx).script_trust().map(Path::to_path_buf));
         let scripts = script_trust
+            .clone()
             .filter(|_| target == ConfigTarget::Collection)
             .map(|file| {
                 let root = root.clone();
@@ -297,6 +299,12 @@ impl ConfigEditor {
         });
         let contract = (target == ConfigTarget::Collection)
             .then(|| cx.new(|cx| ContractSection::new(window, cx)));
+        let answers = contract.as_ref().zip(script_trust).map(|(section, file)| {
+            let root = root.clone();
+            let answers = cx.new(|cx| ContractAnswersView::new(file, root, cx));
+            section.update(cx, |s, cx| s.set_answers(answers.clone(), cx));
+            answers
+        });
         let mut subs = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
@@ -438,6 +446,16 @@ impl ConfigEditor {
                     this.refetch_contract(section, cx);
                 }),
             );
+        }
+        if let Some(answers) = &answers {
+            // The session may still hold the refusal the removed answer caused, so it is told
+            // to look again.
+            subs.push(cx.subscribe(answers, |this, _, e: &AnswerRemoved, cx| {
+                let command = Command::ContractAnswerRemoved(e.0.clone());
+                let root = this.root.clone();
+                this.workspace
+                    .update(cx, |w, cx| w.send(&root, command, cx));
+            }));
         }
         let mut editor = ConfigEditor {
             workspace,

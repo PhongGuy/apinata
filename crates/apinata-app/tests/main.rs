@@ -222,6 +222,7 @@ mod console_dock_tabs;
 mod console_view;
 mod content_type_notice;
 mod contract_answers;
+mod contract_answers_app;
 mod contract_cache;
 mod contract_consent;
 mod contract_kept;
