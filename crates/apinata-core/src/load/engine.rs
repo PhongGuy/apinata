@@ -113,7 +113,7 @@ pub async fn run_load(
     let frame = Frame::new(
         load.profile.kind(),
         stages.clone(),
-        bucket_width(bound, load.tick, load.timeline_points),
+        bucket_width(bound, load.grace, load.tick, load.timeline_points),
         load.timeline_points,
         load.duration,
     );
@@ -160,6 +160,7 @@ pub async fn run_load(
     on_event(LoadEvent::Started { users: load.users });
     let start = shared.start;
     let mut users = JoinSet::new();
+    // Only reaches each live user's cancel handle; the roster owns the counts.
     let mut halts: HashMap<Id, CancelHandle> = HashMap::new();
     let mut roster = Roster::new(load.users);
     // Each user gets its own child of the run's halt, so a retire stops that user alone.

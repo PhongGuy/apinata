@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use super::aggregate::{Sample, bump};
 use super::latency::{Latency, Percentiles};
-use super::options::DEFAULT_GRACE;
 use super::profile::{ProfileKind, stage_total};
 use super::report::LoadCounts;
 use super::schedule::{Change, ChangeKind, LoadStage, schedule};
@@ -65,9 +64,14 @@ pub(crate) const SETTLE_BUCKETS: u32 = 1;
 
 /// The narrowest bucket, a whole number of ticks, that keeps the bound and the grace within
 /// `points` buckets; one tick when the run has no bound.
-pub(crate) fn bucket_width(bound: Option<Duration>, tick: Duration, points: usize) -> Duration {
+pub(crate) fn bucket_width(
+    bound: Option<Duration>,
+    grace: Duration,
+    tick: Duration,
+    points: usize,
+) -> Duration {
     let Some(bound) = bound else { return tick };
-    let span = bound.saturating_add(DEFAULT_GRACE).as_nanos();
+    let span = bound.saturating_add(grace).as_nanos();
     let per_bucket = (tick.as_nanos().saturating_mul(points as u128)).max(1);
     let ticks = span.div_ceil(per_bucket).max(1);
     let nanos = tick.as_nanos().saturating_mul(ticks);
@@ -357,6 +361,7 @@ impl Timeline {
 
 #[cfg(test)]
 mod tests {
+    use super::super::options::DEFAULT_GRACE;
     use super::*;
 
     fn s(n: u64) -> Duration {
@@ -376,16 +381,26 @@ mod tests {
 
     #[test]
     fn the_bucket_is_the_fewest_ticks_that_fit_the_bound_and_grace() {
-        assert_eq!(bucket_width(Some(s(60)), s(1), 3600), s(1));
-        assert_eq!(bucket_width(Some(s(3590)), s(1), 3600), s(1));
-        assert_eq!(bucket_width(Some(s(300)), s(1), 60), s(6));
-        assert_eq!(bucket_width(Some(s(36_000)), s(1), 3600), s(11));
+        assert_eq!(bucket_width(Some(s(60)), DEFAULT_GRACE, s(1), 3600), s(1));
+        assert_eq!(bucket_width(Some(s(3590)), DEFAULT_GRACE, s(1), 3600), s(1));
+        assert_eq!(bucket_width(Some(s(300)), DEFAULT_GRACE, s(1), 60), s(6));
         assert_eq!(
-            bucket_width(Some(s(50)), Duration::from_millis(50), 60),
+            bucket_width(Some(s(36_000)), DEFAULT_GRACE, s(1), 3600),
+            s(11)
+        );
+        assert_eq!(
+            bucket_width(Some(s(50)), DEFAULT_GRACE, Duration::from_millis(50), 60),
             s(1)
         );
-        assert_eq!(bucket_width(None, s(1), 3600), s(1));
-        assert!(bucket_width(Some(Duration::from_secs(u64::MAX)), s(1), 3600) > s(1));
+        assert_eq!(bucket_width(None, DEFAULT_GRACE, s(1), 3600), s(1));
+        assert!(
+            bucket_width(
+                Some(Duration::from_secs(u64::MAX)),
+                DEFAULT_GRACE,
+                s(1),
+                3600
+            ) > s(1)
+        );
     }
 
     #[test]

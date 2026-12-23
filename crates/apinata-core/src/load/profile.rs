@@ -4,7 +4,7 @@ use std::time::Duration;
 use super::options::LoadError;
 use super::schedule::LoadStage;
 
-const MAX_STAGES: usize = 32;
+pub(crate) const MAX_STAGES: usize = 32;
 
 /// Which shape a load profile has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

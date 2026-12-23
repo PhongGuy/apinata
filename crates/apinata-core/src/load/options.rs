@@ -61,7 +61,7 @@ impl LoadOptions {
         self
     }
 
-    /// Spreads the start of the users evenly over this long.
+    /// Spreads the start of the users evenly over this long; zero keeps every user starting at once.
     pub fn ramp_up(self, d: Duration) -> LoadOptions {
         if d.is_zero() {
             return self.profile(LoadProfile::fixed());
@@ -294,6 +294,15 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn the_stage_count_message_names_the_profile_limit() {
+        let message = LoadError::Stages { n: 0 }.to_string();
+        assert!(
+            message.contains(&format!("1 to {}", crate::load::profile::MAX_STAGES)),
+            "{message}"
+        );
     }
 
     #[test]

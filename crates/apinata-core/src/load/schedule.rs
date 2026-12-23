@@ -1,3 +1,4 @@
+//! Load schedules: the starts and retires that move a run's user count through its stages.
 use std::time::Duration;
 
 /// One step of a load profile: move to `users` over `duration`.
@@ -42,8 +43,7 @@ pub(crate) struct Change {
 const NANOS: u128 = 1_000_000_000;
 
 fn instant(nanos: u128) -> Duration {
-    // Whole seconds of anything at most the sum of stage durations fit a u64 except for
-    // sums of huge stages, which saturate.
+    // Whole seconds fit a u64 unless huge stages sum past it; those saturate.
     let secs = u64::try_from(nanos / NANOS).unwrap_or(u64::MAX);
     Duration::new(secs, (nanos % NANOS) as u32)
 }

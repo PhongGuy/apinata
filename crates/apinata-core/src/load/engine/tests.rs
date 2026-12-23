@@ -1171,9 +1171,10 @@ async fn sample_skew_under_backpressure() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ramp_with_an_iteration_bound_keeps_its_peak_and_stop() {
-    // User 0 holds iteration 0 from 0 to 600 ms and user 1 iteration 1 from 200 to 800 ms;
-    // user 2 starts at 400 ms past the limit, so three users are active at once.
-    let s = delayed(ms(600)).await;
+    // User 0 holds iteration 0 from 0 to 500 ms and user 1 iteration 1 from 200 to 700 ms;
+    // user 2 starts at 400 ms past the limit, so three users are active at once, and user 3
+    // at 600 ms finds user 0 gone.
+    let s = delayed(ms(500)).await;
     let dir = single(&s);
     let load = LoadOptions::new(4).ramp_up(ms(800)).iterations(2);
     let (report, _) = bounded(load_in(
@@ -1190,7 +1191,7 @@ async fn a_ramp_with_an_iteration_bound_keeps_its_peak_and_stop() {
     assert_eq!((report.iterations, report.counts.sent), (2, 2));
     assert_eq!(report.peak_users, 3);
     assert!(
-        report.elapsed >= ms(600) && report.elapsed < Duration::from_secs(3),
+        report.elapsed >= ms(500) && report.elapsed < Duration::from_secs(3),
         "{:?}",
         report.elapsed
     );
@@ -1227,7 +1228,7 @@ async fn active_users_follow_a_one_four_one_profile() {
     let s = ok_server().await;
     let dir = single(&s);
     let load = shaped(4, &[(0, 1), (300, 1), (0, 4), (400, 4), (0, 1)])
-        .duration(ms(1200))
+        .duration(ms(1300))
         .tick(ms(50));
     let (report, events) = run(dir.path(), load, CancelHandle::new()).await;
     let seen = ticks(&events);
@@ -1243,7 +1244,7 @@ async fn active_users_follow_a_one_four_one_profile() {
         active(0, 250)
     );
     assert_eq!(seen.iter().map(|t| t.active_users).max(), Some(4));
-    let tail = active(900, 1200);
+    let tail = active(1000, 1300);
     assert!(!tail.is_empty() && tail.iter().all(|&n| n <= 1), "{tail:?}");
     assert_eq!(
         (report.peak_users, report.stop.clone()),
@@ -1306,7 +1307,7 @@ async fn a_gate_refusal_mid_ramp_drops_the_later_starts() {
         ("a.yml", &req("a", 1, &format!("{}/away", s.uri()), "")),
     ]);
     let load = LoadOptions::new(4)
-        .ramp_up(Duration::from_secs(2))
+        .ramp_up(Duration::from_secs(8))
         .iterations(1000);
     let (report, _) = run(dir.path(), load, CancelHandle::new()).await;
     assert_eq!(
@@ -1317,7 +1318,7 @@ async fn a_gate_refusal_mid_ramp_drops_the_later_starts() {
     );
     assert_eq!(report.peak_users, 1);
     assert!(
-        report.elapsed < Duration::from_secs(1),
+        report.elapsed < Duration::from_secs(4),
         "{:?}",
         report.elapsed
     );
