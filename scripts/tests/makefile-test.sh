@@ -21,7 +21,7 @@ expect() {
   [[ $got == "$want" ]] || fail "make -n $* printed [$got], want [$want]"
 }
 
-GATE=$'cargo fmt --check\ncargo clippy --all-targets --all-features --locked -- -Dwarnings\nenv -u WAYLAND_DISPLAY -u DISPLAY cargo test --workspace --locked\ncargo check -p apinata-core --no-default-features --locked\nRUSTDOCFLAGS=-Dwarnings cargo doc --no-deps -p apinata-core --features update --locked\nbash scripts/readme-images-check.sh'
+GATE=$'cargo fmt --check\ncargo clippy --all-targets --all-features --locked -- -Dwarnings\nenv -u WAYLAND_DISPLAY -u DISPLAY cargo test --workspace --locked\ncargo check -p apinata-core --no-default-features --locked\nRUSTDOCFLAGS=-Dwarnings cargo doc --no-deps -p apinata-core --features update --locked\ncargo test --locked --manifest-path vendor/regress/Cargo.toml --features utf16\nbash scripts/readme-images-check.sh'
 
 test_check_runs_format_lint_and_tests_in_order() {
   expect "$GATE" check
@@ -32,6 +32,7 @@ test_single_targets_print_their_one_command() {
   expect 'cargo fmt --check' fmt-check
   expect 'cargo clippy --all-targets --all-features --locked -- -Dwarnings' lint
   expect 'env -u WAYLAND_DISPLAY -u DISPLAY cargo test --workspace --locked' test
+  expect 'cargo test --locked --manifest-path vendor/regress/Cargo.toml --features utf16' vendor-check
   expect 'scripts/package-linux.sh' package
   expect 'bash scripts/release.sh package' package-release
   expect 'cargo clean' clean

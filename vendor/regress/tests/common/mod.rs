@@ -66,6 +66,39 @@ impl VecTestHelpers for Vec<&str> {
     }
 }
 
+/// FUEL: every match the fuelled API finds from `start`, stepping past an empty match as the
+/// iterator does; it must agree with the unfuelled one.
+fn check_fueled(
+    want: &[regress::Match],
+    start: usize,
+    step: impl Fn(usize) -> Option<usize>,
+    find: impl Fn(
+        usize,
+        &mut regress::SearchLimits,
+    ) -> Result<Option<regress::Match>, regress::Exhausted>,
+) {
+    let (mut got, mut at) = (Vec::new(), Some(start));
+    let mut limits = regress::SearchLimits {
+        fuel: u64::MAX,
+        stack: 1 << 21,
+    };
+    while let Some(from) = at {
+        let Some(m) = find(from, &mut limits).expect("ample limits") else {
+            break;
+        };
+        at = if m.range().is_empty() {
+            step(m.end())
+        } else {
+            Some(m.end())
+        };
+        got.push(m);
+    }
+    let shape = |ms: &[regress::Match]| -> Vec<_> {
+        ms.iter().map(|m| (m.range(), m.captures.clone())).collect()
+    };
+    assert_eq!(shape(&got), shape(want), "fuelled and unfuelled disagree");
+}
+
 /// A compiled regex which remembers a TestConfig.
 #[derive(Debug, Clone)]
 pub struct TestCompiledRegex {
@@ -109,7 +142,15 @@ impl TestCompiledRegex {
             }
 
             (false, Backend::Backtracking) => {
-                rbe::find::<rbe::BacktrackExecutor>(&self.re, input, start).collect()
+                let found: Vec<_> =
+                    rbe::find::<rbe::BacktrackExecutor>(&self.re, input, start).collect();
+                check_fueled(
+                    &found,
+                    start,
+                    |at| input[at..].chars().next().map(|c| at + c.len_utf8()),
+                    |at, limits| self.re.find_from_limited(input, at, limits),
+                );
+                found
             }
         }
     }
@@ -140,6 +181,12 @@ impl TestCompiledRegex {
         let u16_start = input[..start].chars().map(char::len_utf16).sum();
         let u16_input = to_utf16(input);
         let mut matches: Vec<_> = self.re.find_from_ucs2(&u16_input, u16_start).collect();
+        check_fueled(
+            &matches,
+            u16_start,
+            |at| (at < u16_input.len()).then_some(at + 1),
+            |at, limits| self.re.find_from_ucs2_limited(&u16_input, at, limits),
+        );
         // Convert any ranges back to UTF8.
         for matc in matches.iter_mut() {
             matc.range = range_from_utf16(&u16_input, matc.range());

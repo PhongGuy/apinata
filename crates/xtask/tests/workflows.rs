@@ -974,16 +974,23 @@ fn the_gate_holds_the_lock_and_builds_core_without_its_default_features() {
         .lines()
         .find_map(|l| l.strip_prefix("check:"))
         .expect("a check target");
-    assert!(
-        prereqs.split_whitespace().any(|t| t == "core-check"),
-        "make check skips core-check: {prereqs}"
-    );
+    for part in ["core-check", "vendor-check"] {
+        assert!(
+            prereqs.split_whitespace().any(|t| t == part),
+            "make check skips {part}: {prereqs}"
+        );
+    }
     assert_eq!(
         make_recipe("core-check"),
         [
             "$(CARGO) check -p apinata-core --no-default-features --locked",
             "RUSTDOCFLAGS=-Dwarnings $(CARGO) doc --no-deps -p apinata-core --features update --locked",
         ]
+    );
+    // Nothing else runs the vendored engine's tests: it is a workspace of its own.
+    assert_eq!(
+        make_recipe("vendor-check"),
+        ["$(CARGO) test --locked --manifest-path vendor/regress/Cargo.toml --features utf16"]
     );
 }
 

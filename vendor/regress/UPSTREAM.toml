@@ -29,6 +29,7 @@ left_out = [".github/dependabot.yml", ".github/workflows/rust.yml", ".gitignore"
 "Cargo.toml" = "9f1d027db8a3e05779b05890d21b1d6ff984f1ec2295ccc95916af18376e73cf"
 "src/api.rs" = "bcfbde00f25cc55a9cfa702393b1c6adac6aac0101e7079a78f2f2874283ffb8"
 "src/classicalbacktrack.rs" = "d0aade45a8fd80ef0b816d58000e4ca08f53b2ca6086b059095e3017d5d0aaa8"
+"tests/common/mod.rs" = "84cc27afb876affe2aaefccce95afb349cb96614ab55798bf6502b587805c2f2"
 
 [added]
 "tests/fuel.rs" = "68e9073fc7f7ce9fd1b5b6e8308885fb5c4c57bb5d4df31ac7ba00bad616a23c"
