@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use crate::hidden_tokens::HiddenTokens as _;
+use crate::load_chart::latency_ms;
 use crate::load_figures::LoadFigures;
 use crate::load_model::{
     HOLD, LoadBound, LoadModel, LoadState, ProfileFields, RAMP_UP, SPIKE_AT, SPIKE_FOR,
@@ -830,7 +831,7 @@ fn error_percent(c: &LoadCounts) -> f64 {
 }
 
 fn ms(d: Duration) -> String {
-    format!("{:.1}", d.as_micros() as f64 / 1000.0)
+    format!("{:.1}", latency_ms(d))
 }
 
 /// The one line over a finished run's report: requests, rate, error rate and p95, then why it

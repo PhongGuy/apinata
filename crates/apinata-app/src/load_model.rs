@@ -16,7 +16,7 @@ use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntit
 use crate::command::Planned;
 use crate::confirm::{self, Ask, Choice};
 use crate::executor;
-use crate::load_chart::{ChartPoint, Seen, users_text};
+use crate::load_chart::{ChartPoint, Seen, latency_ms, users_text};
 use crate::prompt_vars::prompt_answers;
 use crate::run_prep;
 use crate::runner_model::{PLAN_UNANSWERED, RunTarget};
@@ -634,7 +634,7 @@ fn measured(point: &LoadPoint) -> ChartPoint {
             active: point.active_users,
             sent: point.counts.sent,
             error_pct: point.counts.error_rate() * 100.0,
-            p95_ms: (point.latency.as_ref()).map(|l| l.p95.as_secs_f64() * 1000.0),
+            p95_ms: (point.latency.as_ref()).map(|l| latency_ms(l.p95)),
         }),
     }
 }

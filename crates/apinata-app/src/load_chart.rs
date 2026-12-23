@@ -42,6 +42,12 @@ pub struct Seen {
     pub p95_ms: Option<f64>,
 }
 
+/// A latency in milliseconds, for every figure the load panel shows.
+pub(crate) fn latency_ms(d: Duration) -> f64 {
+    // Whole microseconds first: seconds times 1000 can drift across a rounding edge.
+    d.as_micros() as f64 / 1000.0
+}
+
 /// "1 user" or "4 users".
 pub fn users_text(n: usize) -> String {
     match n {
@@ -318,7 +324,16 @@ fn tip(id: &'static str, text: SharedString) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::is_lone;
+    use super::{is_lone, latency_ms};
+    use std::time::Duration;
+
+    #[test]
+    fn a_latency_keeps_its_whole_microseconds() {
+        let text = |us| format!("{:.1}", latency_ms(Duration::from_micros(us)));
+        for us in (50..20_000).step_by(100) {
+            assert_eq!(text(us), format!("{:.1}", us as f64 / 1000.0), "{us} us");
+        }
+    }
 
     #[test]
     fn only_a_series_with_exactly_one_value_is_lone() {

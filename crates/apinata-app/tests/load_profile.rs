@@ -261,6 +261,14 @@ fn a_spike_shows_its_plan_then_what_it_measured(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>(),
             "the finished chart shows exactly the report's points"
         );
+        let p95s = shown.iter().map(|p| p.seen.as_ref().and_then(|s| s.p95_ms));
+        assert_eq!(
+            p95s.collect::<Vec<_>>(),
+            (points.iter())
+                .map(|p| (p.latency.as_ref()).map(|l| l.p95.as_micros() as f64 / 1000.0))
+                .collect::<Vec<_>>(),
+            "the p95 is the one the headline and the report round"
+        );
         assert!(!m.figures_cut());
     });
 }
