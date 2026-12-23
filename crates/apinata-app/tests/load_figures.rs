@@ -4,8 +4,12 @@ use crate::support;
 
 use apinata_app::load_chart::{ChartPoint, Seen};
 use apinata_app::load_figures::LoadFigures;
+use apinata_app::theme;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext, WindowOptions};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Entity, Hsla, Role, TestAppContext, WindowOptions,
+};
 use std::time::Duration;
 use support::*;
 
@@ -146,4 +150,106 @@ fn fewer_points_drop_a_selection_past_the_last_row(cx: &mut TestAppContext) {
     view.update(cx, |f, cx| f.set(points()[..1].to_vec(), false, cx));
     press_key(cx, win, "up");
     assert_eq!(selected(cx, 0), Some(true), "one key reaches a row again");
+}
+
+const THEMES: [&str; 4] = [theme::DARK, theme::LIGHT, theme::HC_DARK, theme::HC_LIGHT];
+
+// What the last frame painted in row `ix`: its fills as wide as the row, and the colours of
+// the narrow bars on its leading edge.
+fn row_paint(cx: &mut TestAppContext, win: AnyWindowHandle, ix: usize) -> (Vec<Hsla>, Vec<Hsla>) {
+    frame(cx, win);
+    cx.update_window(win, |_, w, _| {
+        let scale = w.scale_factor();
+        let row = w.within("load-points").find(("row", ix)).bounds();
+        let (left, top) = (row.left().as_f32() * scale, row.top().as_f32() * scale);
+        let (width, height) = (row.size.width.as_f32(), row.size.height.as_f32());
+        let (mut fills, mut bars) = (Vec::new(), Vec::new());
+        for q in whole_quads(w) {
+            // The row's rule is a strip of a quad as tall as the row, so only what shows counts.
+            let shown = q.bounds.intersect(&q.content_mask.bounds);
+            let (o, s) = (shown.origin, shown.size);
+            let inside = (o.x.0 - left).abs() < 1.
+                && (o.y.0 - top).abs() < 1.
+                && (s.height.0 / scale - height).abs() < 2.;
+            let Some(colour) = q.background.as_solid().filter(|c| c.a > 0.) else {
+                continue;
+            };
+            if inside && (s.width.0 / scale - width).abs() < 1. {
+                fills.push(colour);
+            } else if inside && s.width.0 / scale <= 4. {
+                bars.push(colour);
+            }
+        }
+        (fills, bars)
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_selected_row_stands_out_in_every_theme(cx: &mut TestAppContext) {
+    let (win, view) = figures(cx);
+    view.update(cx, |f, cx| f.set(points(), false, cx));
+    show_table(cx, win);
+    tab_to(cx, win, "table");
+    press_key(cx, win, "home");
+    let mut fails = Vec::new();
+    for name in THEMES {
+        use_theme(cx, name);
+        cx.update_window(win, |_, w, cx| w.hover(("row", 1usize), cx))
+            .unwrap();
+        let (selected, bars) = row_paint(cx, win, 0);
+        let (hovered, hovered_bars) = row_paint(cx, win, 1);
+        let (page, text) = cx.update(|cx| (cx.theme().table, cx.theme().foreground));
+        let over = |fills: &[Hsla]| fills.iter().fold(page, |under, c| under.blend(*c));
+        let (fill, hover) = (over(&selected), over(&hovered));
+        let bar = bars.first().copied().unwrap_or(fill);
+        let floor = if matches!(name, theme::HC_DARK | theme::HC_LIGHT) {
+            7.0
+        } else {
+            4.5
+        };
+        for (what, ratio, least) in [
+            ("fill on page", contrast(fill, page), 1.3),
+            ("bar on page", contrast(bar, page), 3.0),
+            ("bar on fill", contrast(bar, fill), 3.0),
+            ("bar on a hovered row", contrast(bar, hover), 3.0),
+            ("text on fill", contrast(text, fill), floor),
+        ] {
+            eprintln!("{name} {what}: {ratio:.2}");
+            if ratio < least {
+                fails.push(format!("{name} {what}: {ratio:.2} under {least}"));
+            }
+        }
+        eprintln!("{name} fill on hover: {:.2}", contrast(fill, hover));
+        assert_ne!(fill, hover, "{name}");
+        assert_ne!(hover, page, "{name}: the pointer rests on the second row");
+        assert!(
+            hovered_bars.is_empty(),
+            "{name}: only a selected row has a bar"
+        );
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+#[gpui_kit::test]
+fn the_selected_rows_bar_follows_the_selection(cx: &mut TestAppContext) {
+    let (win, view) = figures(cx);
+    view.update(cx, |f, cx| f.set(points(), false, cx));
+    show_table(cx, win);
+    tab_to(cx, win, "table");
+    let marked = |cx: &mut TestAppContext, n: usize| -> Vec<usize> {
+        (0..n)
+            .filter(|ix| !row_paint(cx, win, *ix).1.is_empty())
+            .collect()
+    };
+    assert!(marked(cx, 3).is_empty());
+    press_key(cx, win, "home");
+    assert_eq!(marked(cx, 3), [0]);
+    press_key(cx, win, "down");
+    assert_eq!(marked(cx, 3), [1]);
+    view.update(cx, |f, cx| f.set(points()[..1].to_vec(), false, cx));
+    assert!(
+        marked(cx, 1).is_empty(),
+        "a dropped selection takes its bar along"
+    );
 }

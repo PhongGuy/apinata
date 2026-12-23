@@ -109,7 +109,6 @@ fn key_map() -> Vec<(String, String)> {
             "secondary.background",
             "button.background",
             "button.secondary.background",
-            "table.active.background",
             "sidebar.accent.background",
         ],
     ));
@@ -140,6 +139,8 @@ fn key_map() -> Vec<(String, String)> {
             "caret",
             "link",
             "list.highlight.foreground",
+            // The kit draws it at a fifth of its strength, too faint for a surface tone.
+            "table.active.background",
             "table.active.border",
             "progress.bar.background",
             "slider.thumb.background",

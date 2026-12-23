@@ -405,6 +405,8 @@ pub const LOAD_CHART_HEIGHT: Rems = ui(160.);
 pub const LOAD_P95_HEIGHT: Rems = ui(96.);
 /// The height of a load test's figures table before its rows scroll.
 pub const LOAD_TABLE_HEIGHT: Rems = ui(240.);
+/// The width of the bar that leads the selected row of a load test's figures table.
+pub const LOAD_ROW_BAR_WIDTH: Rems = ui(3.);
 /// The width of one column of a load test's figures table.
 pub const LOAD_COLUMN_WIDTH: Rems = ui(96.);
 /// The height of the bulk key-value editor, and the cap on an example's request text.

@@ -7,7 +7,8 @@ use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, Pixels, Role, SharedString, TestSupportExt as _, Window, div,
+    App, Context, Div, Entity, Pixels, Role, SharedString, Stateful, TestSupportExt as _, Window,
+    div,
 };
 
 use crate::load_chart::{self, ChartPoint};
@@ -47,6 +48,7 @@ impl LoadFigures {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rows = Rows {
             points: Vec::new(),
+            selected: None,
             column_width: style::resolve(style::LOAD_COLUMN_WIDTH, window),
         };
         let table = cx.new(|cx| {
@@ -56,6 +58,13 @@ impl LoadFigures {
                 .col_resizable(false)
                 .col_selectable(false)
         });
+        // A row draws while the kit holds the table, so the delegate keeps its own copy.
+        cx.observe(&table, |_, table, cx| {
+            table.update(cx, |table, _| {
+                table.delegate_mut().selected = table.selected_row();
+            });
+        })
+        .detach();
         Self {
             mode: Mode::Chart,
             cut: false,
@@ -178,6 +187,7 @@ fn cut_note(end: &str, cx: &App) -> impl IntoElement + use<> {
 // The table's data: one row per point, oldest first.
 struct Rows {
     points: Vec<ChartPoint>,
+    selected: Option<usize>,
     column_width: Pixels,
 }
 
@@ -219,6 +229,26 @@ impl TableDelegate for Rows {
         } else {
             column.text_right()
         }
+    }
+
+    // The kit's tint alone is too faint to find the selected row by, so a bar leads it.
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let bar = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .h_full()
+            .w(style::LOAD_ROW_BAR_WIDTH)
+            .bg(cx.theme().table_active_border);
+        div()
+            .id(("row", row_ix))
+            .relative()
+            .when(self.selected == Some(row_ix), |row| row.child(bar))
     }
 
     fn render_td(
