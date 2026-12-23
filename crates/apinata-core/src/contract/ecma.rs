@@ -4,7 +4,7 @@
 //! descent over code points. An invalid construct stops the parse at once; an unsupported one is
 //! noted and the parse goes on, so a pattern that is invalid anywhere is reported as invalid.
 
-use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, Look};
+use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, Look, Repetition};
 
 /// The caps a pattern is parsed under.
 #[derive(Debug, Clone, Copy)]
@@ -20,7 +20,6 @@ pub(super) enum Refusal {
     Unsupported,
     TooLong,
     TooDeep,
-    #[cfg_attr(test, allow(dead_code))] // first constructed in Task 3
     TooLarge,
 }
 
@@ -162,44 +161,163 @@ impl Parser {
         Ok(())
     }
 
-    /// Alternatives split on `|` up to the end or a `)`, which is left for the caller.
+    /// Alternatives split on `|` up to the end or a `)`, which is left for the caller; `depth`
+    /// is the number of groups open around it.
     fn disjunction(&mut self, depth: usize) -> Result<Hir, Refusal> {
-        if depth > self.limits.depth_max {
-            return Err(Refusal::TooDeep);
-        }
-        let mut alternatives = vec![self.alternative()?];
+        let mut alternatives = vec![self.alternative(depth)?];
         while self.eat('|') {
-            alternatives.push(self.alternative()?);
+            alternatives.push(self.alternative(depth)?);
         }
         Ok(Hir::alternation(alternatives))
     }
 
-    fn alternative(&mut self) -> Result<Hir, Refusal> {
+    fn alternative(&mut self, depth: usize) -> Result<Hir, Refusal> {
         let mut terms = Vec::new();
         while let Some(c) = self.peek() {
             if c == '|' || c == ')' {
                 break;
             }
-            terms.push(self.term(c)?);
+            terms.push(self.term(c, depth)?);
         }
         Ok(Hir::concat(terms))
     }
 
-    fn term(&mut self, c: char) -> Result<Hir, Refusal> {
-        self.pos += 1;
-        match c {
-            '^' => Ok(Hir::look(Look::Start)),
-            '$' => Ok(Hir::look(Look::End)),
-            '.' => Ok(Hir::class(Class::Unicode(set_class(
-                LINE_TERMINATORS,
-                true,
-            )))),
-            '\\' => self.atom_escape(),
-            ']' | '{' | '}' => Err(Refusal::Invalid),
-            '[' => self.class(),
-            '(' | '*' | '+' | '?' => Err(Refusal::Unsupported),
-            c => Ok(code_point(u32::from(c))),
+    /// One atom and the quantifier after it. Laziness is read and dropped, since only whether
+    /// a match exists is asked; a quantifier on an assertion or on nothing is invalid.
+    fn term(&mut self, c: char, depth: usize) -> Result<Hir, Refusal> {
+        let (atom, quantifiable) = self.atom(c, depth)?;
+        let Some((min, max)) = self.quantifier()? else {
+            return Ok(atom);
+        };
+        if !quantifiable {
+            return Err(Refusal::Invalid);
         }
+        self.eat('?');
+        Ok(Hir::repetition(Repetition {
+            min,
+            max,
+            greedy: true,
+            sub: Box::new(atom),
+        }))
+    }
+
+    /// An atom or assertion, and whether a quantifier may follow it.
+    fn atom(&mut self, c: char, depth: usize) -> Result<(Hir, bool), Refusal> {
+        self.pos += 1;
+        let hir = match c {
+            '^' => return Ok((Hir::look(Look::Start), false)),
+            '$' => return Ok((Hir::look(Look::End), false)),
+            '\\' if matches!(self.peek(), Some('b' | 'B')) => {
+                return Ok((self.atom_escape()?, false));
+            }
+            '(' => return self.group(depth),
+            '.' => Hir::class(Class::Unicode(set_class(LINE_TERMINATORS, true))),
+            '\\' => self.atom_escape()?,
+            ']' | '{' | '}' | '*' | '+' | '?' => return Err(Refusal::Invalid),
+            '[' => self.class()?,
+            c => code_point(u32::from(c)),
+        };
+        Ok((hir, true))
+    }
+
+    /// A quantifier's bounds when one starts here. In Unicode mode a `{` that does not complete
+    /// a quantifier is invalid; a count past `u32::MAX` is too large, read saturating.
+    fn quantifier(&mut self) -> Result<Option<(u32, Option<u32>)>, Refusal> {
+        let bounds = match self.peek() {
+            Some('*') => (0, None),
+            Some('+') => (1, None),
+            Some('?') => (0, Some(1)),
+            Some('{') => {
+                self.pos += 1;
+                let min = self.count().ok_or(Refusal::Invalid)?;
+                let max = if self.eat(',') {
+                    if self.peek() == Some('}') {
+                        None
+                    } else {
+                        Some(self.count().ok_or(Refusal::Invalid)?)
+                    }
+                } else {
+                    Some(min)
+                };
+                if !self.eat('}') {
+                    return Err(Refusal::Invalid);
+                }
+                let big = u64::from(u32::MAX);
+                if min > big || max.is_some_and(|m| m > big) {
+                    return Err(Refusal::TooLarge);
+                }
+                if max.is_some_and(|m| min > m) {
+                    return Err(Refusal::Invalid);
+                }
+                let narrow = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+                return Ok(Some((narrow(min), max.map(narrow))));
+            }
+            _ => return Ok(None),
+        };
+        self.pos += 1;
+        Ok(Some(bounds))
+    }
+
+    /// The decimal digits here, saturating; none when there is no digit.
+    fn count(&mut self) -> Option<u64> {
+        let mut value: Option<u64> = None;
+        while let Some(d) = self.peek().and_then(|d| d.to_digit(10)) {
+            self.pos += 1;
+            value = Some(
+                value
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(u64::from(d)),
+            );
+        }
+        value
+    }
+
+    /// A group after its `(`, through its `)`, as its inner Hir and whether it may be
+    /// quantified. The depth is checked before recursing, so it bounds the parser's own stack.
+    fn group(&mut self, depth: usize) -> Result<(Hir, bool), Refusal> {
+        if depth + 1 > self.limits.depth_max {
+            return Err(Refusal::TooDeep);
+        }
+        let mut quantifiable = true;
+        let mut lookaround = false;
+        if self.eat('?') {
+            match self.peek() {
+                Some(':') => self.pos += 1,
+                Some('=' | '!') => {
+                    self.pos += 1;
+                    lookaround = true;
+                }
+                Some('<') if matches!(self.chars.get(self.pos + 1), Some('=' | '!')) => {
+                    self.pos += 2;
+                    lookaround = true;
+                }
+                Some('<') => {
+                    self.pos += 1;
+                    self.group_count += 1;
+                    match self.group_name()? {
+                        Name::Ascii(name) if self.group_names.contains(&name) => {
+                            self.unsupported = true;
+                        }
+                        Name::Ascii(name) => self.group_names.push(name),
+                        Name::Unsupported => self.unsupported = true,
+                    }
+                }
+                // Any other `(?` form is not checked; its rest parses as the group's body.
+                _ => self.unsupported = true,
+            }
+        } else {
+            self.group_count += 1;
+        }
+        if lookaround {
+            self.unsupported = true;
+            quantifiable = false;
+        }
+        let inner = self.disjunction(depth + 1)?;
+        if !self.eat(')') {
+            return Err(Refusal::Invalid);
+        }
+        Ok((if lookaround { Hir::empty() } else { inner }, quantifiable))
     }
 
     /// The escape after a `\` outside a class; the whole escape body is consumed.
@@ -641,6 +759,156 @@ mod tests {
         ];
         for p in valid {
             assert_eq!(refusal(p), None, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn groups_and_quantifiers_build_the_expected_language() {
+        table("^(ab)+$", &["ab", "abab"], &["", "aba"]);
+        table("^(?:ab)*$", &["", "abab"], &["a"]);
+        table(
+            "^a?b{2}c{1,2}d{2,}$",
+            &["bbcdd", "abbccddd"],
+            &["bbcd", "bbcccdd"],
+        );
+        table("^a{0}$", &[""], &["a"]);
+        table("^a*?b+?c??$", &["b", "aabbc"], &["c"]);
+        table(r"^(?<year>\d{4})-(?<m>\d\d)$", &["2026-12"], &["26-12"]);
+        table("^(?:^)*a$", &["a"], &["ba"]);
+        table(r"^(?:\b)+a", &["a"], &[" a"]);
+        table("^(a|bc)+$", &["abca"], &["ab"]);
+        table("^(?:)$|^()x$", &["", "x"], &["y"]);
+    }
+
+    #[test]
+    fn groups_and_quantifiers_are_classified_left_to_right() {
+        let invalid = [
+            "*a",
+            "a|*",
+            "(*)",
+            "a**",
+            "a{2}{3}",
+            "a*??",
+            "^*",
+            r"\b+",
+            "$?",
+            "{2}",
+            "a{",
+            "a{1",
+            "a{1,",
+            "a{,2}",
+            "a{x}",
+            "a{3,2}",
+            "(",
+            "(a",
+            ")",
+            "a)",
+            "(?<>a)",
+            "(?<1a>a)",
+            "(?<a-b>a)",
+            "(?<a",
+            r"\(?=a)",
+            r"(a)\2",
+            r"(?:a)\1",
+            r"(?<n>a)\k<m>",
+            r"(?<n>a)\k",
+        ];
+        for p in invalid {
+            assert_eq!(refusal(p), Some(Refusal::Invalid), "{p:?}");
+        }
+        let unsupported = [
+            "(?=a)",
+            "(?!a)",
+            "(?<=a)",
+            "(?<!a)",
+            r"\\(?=a)",
+            "(?i:a)",
+            "(?-i:a)",
+            "(?<é>a)",
+            "(?<a>x)(?<a>y)",
+            "(?<a>x)|(?<a>y)",
+            r"(?<n>a)\k<n>",
+            r"(a)\1",
+            r"\1(a)",
+            r"\k<n>(?<n>a)",
+        ];
+        for p in unsupported {
+            assert_eq!(refusal(p), Some(Refusal::Unsupported), "{p:?}");
+        }
+        let valid = [
+            "(?<name>a)",
+            "(?<$a_1>a)",
+            "(?<a>x)(?<b>y)",
+            r"\\",
+            r"\\(a)",
+            "a{2}?",
+            "a{0,4294967295}",
+            "(?:)",
+            "()",
+        ];
+        for p in valid {
+            assert_eq!(refusal(p), None, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn limits_refuse_long_deep_and_huge_patterns() {
+        let nest = |n: usize| format!("{}a{}", "(".repeat(n), ")".repeat(n));
+        assert_eq!(refusal(&nest(64)), None);
+        assert_eq!(refusal(&nest(65)), Some(Refusal::TooDeep));
+        assert_eq!(
+            refusal(&"(?:".repeat(65)),
+            Some(Refusal::TooDeep),
+            "checked before the group closes"
+        );
+        assert_eq!(refusal(&"a".repeat(8192)), None);
+        assert_eq!(refusal(&"a".repeat(8193)), Some(Refusal::TooLong));
+        assert_eq!(
+            refusal(&"é".repeat(4097)),
+            Some(Refusal::TooLong),
+            "the cap counts UTF-8 bytes"
+        );
+        assert_eq!(refusal("a{4294967296}"), Some(Refusal::TooLarge));
+        assert_eq!(refusal("a{1,4294967296}"), Some(Refusal::TooLarge));
+        assert_eq!(
+            refusal(&format!("a{{{}}}", "9".repeat(5000))),
+            Some(Refusal::TooLarge)
+        );
+        let shallow = Limits {
+            bytes_max: 8192,
+            depth_max: 1,
+        };
+        assert_eq!(parse("(a)", shallow).err(), None);
+        assert_eq!(parse("((a))", shallow).err(), Some(Refusal::TooDeep));
+        let short = Limits {
+            bytes_max: 3,
+            depth_max: 64,
+        };
+        assert_eq!(parse("abcd", short).err(), Some(Refusal::TooLong));
+    }
+
+    #[test]
+    fn the_hir_equals_regex_syntax_on_the_same_patterns_spelled_out() {
+        const DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
+        const SPACE: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+        let uuid = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+        let email = r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$";
+        let cases = [
+            (uuid.to_owned(), uuid.to_owned()),
+            (email.to_owned(), email.to_owned()),
+            (
+                r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:\d{2})$".to_owned(),
+                r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+\-][0-9]{2}:[0-9]{2})$".to_owned(),
+            ),
+            (r"^.{1,255}$".to_owned(), format!("^{DOT}{{1,255}}$")),
+            (r"^(?:\w+\s?)*$".to_owned(), format!("^(?:[0-9A-Za-z_]+[{SPACE}]?)*$")),
+            (r"\bfoo\B".to_owned(), r"(?-u:\b)foo(?-u:\B)".to_owned()),
+            ("[^]".to_owned(), r"[\x{0}-\x{10FFFF}]".to_owned()),
+            (r"^\S*\u{1F600}$".to_owned(), format!(r"^[^{SPACE}]*\x{{1F600}}$")),
+        ];
+        for (ecma, spelled) in cases {
+            let want = regex_syntax::parse(&spelled).expect("the spelled-out form parses");
+            assert_eq!(parse(&ecma, LIMITS).expect("parses"), want, "{ecma}");
         }
     }
 }
