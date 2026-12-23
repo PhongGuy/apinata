@@ -6,9 +6,9 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
-use apinata_core::Collection;
 use apinata_core::contract::{Contract, ContractContext, ContractError, ContractSetting};
 use apinata_core::import::SpecLocation;
+use apinata_core::{Collection, ContractAnswer};
 use async_channel::Sender;
 
 /// What a send is told about contract checks.
@@ -190,6 +190,21 @@ impl ContractCache {
         match &mut self.state {
             State::Loading { stale, .. } => *stale = true,
             state => *state = State::Empty,
+        }
+    }
+
+    /// Drops a kept failure for a link `answer` covered, so the next plan loads and asks
+    /// again. A loaded description, a load in progress and any other source stay as they are.
+    pub fn answer_removed(&mut self, answer: &ContractAnswer) {
+        let refused = matches!(
+            &self.state,
+            State::Kept {
+                key: Key { location: SpecLocation::Link(link), .. },
+                outcome: Err(_),
+            } if answer.covers(link)
+        );
+        if refused {
+            self.state = State::Empty;
         }
     }
 

@@ -435,6 +435,10 @@ impl Actor {
                 self.contracts.forget();
                 Ok(())
             }
+            Command::ContractAnswerRemoved(answer) => {
+                self.contracts.answer_removed(&answer);
+                Ok(())
+            }
             Command::UpdateFolders { reply } => {
                 let _ = reply.try_send(self.collection.baseline_folders());
                 Ok(())
@@ -2918,6 +2922,7 @@ fn shapes_context(command: &Command) -> bool {
         | Command::Contract { .. }
         | Command::ContractLoaded { .. }
         | Command::ContractRetry
+        | Command::ContractAnswerRemoved(_)
         | Command::Network(_)
         | Command::ApplyImport { .. } => false,
         _ => true,

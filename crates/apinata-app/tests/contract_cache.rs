@@ -9,7 +9,7 @@ use apinata_core::contract::{
     Contract, ContractCheckKind, ContractSetting, ContractVerdict, WrittenPathFit,
 };
 use apinata_core::import::SpecLocation;
-use apinata_core::{Collection, Response};
+use apinata_core::{Collection, ContractAnswer, DescriptionOrigin, Response};
 use gpui_kit::TestAppContext;
 use support::*;
 use tempfile::TempDir;
@@ -369,6 +369,75 @@ fn the_actor_plans_keeps_and_forgets(cx: &mut TestAppContext) {
         &model,
         Command::Reload(vec![dir.path().join("openapi.json")]),
     );
+    cx.run_until_parked();
+    load(plan(cx));
+}
+
+const REMOTE: &str = "https://specs.example.invalid/openapi.json";
+
+fn allowed(link: &str) -> ContractAnswer {
+    ContractAnswer::Allowed(DescriptionOrigin::of(link).expect("an address"))
+}
+
+fn never(host: &str) -> ContractAnswer {
+    ContractAnswer::Never(host.to_owned())
+}
+
+#[test]
+fn a_removed_answer_drops_only_the_failure_of_a_link_it_covered() {
+    let dir = tree("http://127.0.0.1:1", &on_with(REMOTE), SPEC, PETS);
+    let c = opened(&dir);
+    for (answer, drops) in [
+        (never("specs.example.invalid"), true),
+        (allowed(REMOTE), true),
+        (never("other.example.invalid"), false),
+        (allowed("https://specs.example.invalid:8443/a"), false),
+    ] {
+        let mut cache = ContractCache::default();
+        let first = load(ask(&mut cache, &c));
+        cache.loaded(&c, first.ticket, Err("refused".into()));
+        cache.answer_removed(&answer);
+        match ask(&mut cache, &c) {
+            Some(ContractPlan::Load(_)) => assert!(drops, "{answer:?}"),
+            Some(ContractPlan::Failed(_)) => assert!(!drops, "{answer:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_removed_answer_keeps_a_loaded_description_and_a_load_under_way() {
+    let dir = tree("http://127.0.0.1:1", &on_with(REMOTE), SPEC, PETS);
+    let c = opened(&dir);
+    let mut cache = ContractCache::default();
+    let first = load(ask(&mut cache, &c));
+    cache.answer_removed(&allowed(REMOTE));
+    cache.loaded(&c, first.ticket, Ok(parsed(&c, SPEC)));
+    ready(ask(&mut cache, &c));
+    cache.answer_removed(&allowed(REMOTE));
+    ready(ask(&mut cache, &c));
+    // The next load is a new one, for the gate to ask about.
+    cache.forget();
+    load(ask(&mut cache, &c));
+}
+
+#[gpui_kit::test]
+fn the_actor_drops_a_refusal_when_its_answer_is_removed(cx: &mut TestAppContext) {
+    let dir = tree("http://127.0.0.1:1", &on_with(REMOTE), SPEC, PETS);
+    let model = open(cx, &dir);
+    let plan = |cx: &mut TestAppContext| {
+        let (reply, answer) = async_channel::bounded(1);
+        send(cx, &model, Command::Contract { reply });
+        cx.run_until_parked();
+        answer.try_recv().ok()
+    };
+    let ticket = load(plan(cx)).ticket;
+    let outcome = Err("refused".to_owned());
+    send(cx, &model, Command::ContractLoaded { ticket, outcome });
+    cx.run_until_parked();
+    assert_eq!(failed(plan(cx)), "refused");
+    let removed = Command::ContractAnswerRemoved(never("specs.example.invalid"));
+    send(cx, &model, removed);
     cx.run_until_parked();
     load(plan(cx));
 }
