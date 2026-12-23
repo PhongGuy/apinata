@@ -107,9 +107,15 @@ fn a_profile_reads_as_one_sentence() {
 #[test]
 fn a_profile_that_ends_without_users_ends_the_run() {
     let spike = stages(&[(0, 0), (1, 0), (0, 1), (1, 1), (0, 0)]);
-    let want = "0 users for 1s, then 1 user for 1s, then the run ends";
-    for bound in [LoadBound::Duration(s(30)), LoadBound::Iterations(1000)] {
-        assert_eq!(profile_text(&spike, &bound), want, "{bound:?}");
+    let ends = "0 users for 1s, then 1 user for 1s, then the run ends";
+    assert_eq!(profile_text(&spike, &LoadBound::Duration(s(30))), ends);
+    // The iterations can run out while the profile still has users, so they stay named.
+    for (n, sooner) in [
+        (5, "or sooner once 5 iterations are done"),
+        (1, "or sooner once 1 iteration is done"),
+    ] {
+        let text = profile_text(&spike, &LoadBound::Iterations(n));
+        assert_eq!(text, format!("{ends}, {sooner}"));
     }
 }
 

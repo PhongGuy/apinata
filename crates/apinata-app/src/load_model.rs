@@ -611,10 +611,11 @@ pub fn profile_text(stages: &[LoadStage], bound: &LoadBound) -> String {
         LoadBound::Iterations(n) => Some(format!("{n} iterations are done")),
     };
     if let Some(until) = until {
-        // Core ends a run whose profile leaves no users, whatever its bound.
-        parts.push(match users {
-            0 => "the run ends".to_owned(),
-            n => format!("{} until {until}", users_text(n)),
+        // Core ends a run whose profile leaves no users, yet its iterations can run out first.
+        parts.push(match (users, bound) {
+            (0, LoadBound::Duration(_)) => "the run ends".to_owned(),
+            (0, LoadBound::Iterations(_)) => format!("the run ends, or sooner once {until}"),
+            (n, _) => format!("{} until {until}", users_text(n)),
         });
     }
     parts.join(", then ")
