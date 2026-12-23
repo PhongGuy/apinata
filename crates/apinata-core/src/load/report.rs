@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use super::latency::Percentiles;
 use super::limits::{LimitVerdict, LoadMetric};
 use super::options::LoadShape;
+use super::profile::ProfileKind;
+use super::schedule::LoadStage;
 use super::tally::ErrorTally;
+use super::timeline::{LoadTimeline, StageStats};
 use crate::{FileError, ItemPath};
 
 /// How many requests a load run, or one of its requests, sent and how they ended.
@@ -102,6 +105,14 @@ pub struct LoadReport {
     pub skipped_files: Vec<FileError>,
     /// One verdict per limit set for the run, p95, p99, mean, error rate, rps; empty without limits.
     pub limits: Vec<LimitVerdict>,
+    /// The profile's kind.
+    pub profile: ProfileKind,
+    /// The stages the profile resolved to.
+    pub stages: Vec<LoadStage>,
+    /// The run's figures in buckets of time.
+    pub timeline: LoadTimeline,
+    /// One row per stage with a length, then the tail; empty for fixed and ramp-up runs.
+    pub by_stage: Vec<StageStats>,
 }
 
 impl LoadReport {
@@ -520,6 +531,13 @@ mod tests {
             load_errors: Vec::new(),
             skipped_files: Vec::new(),
             limits: Vec::new(),
+            profile: ProfileKind::RampUp,
+            stages: vec![LoadStage::new(ms(2000), 4)],
+            timeline: LoadTimeline {
+                bucket: ms(1000),
+                ..LoadTimeline::default()
+            },
+            by_stage: Vec::new(),
         }
     }
 

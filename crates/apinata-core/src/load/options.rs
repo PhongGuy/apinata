@@ -15,6 +15,9 @@ pub(crate) const DEFAULT_GRACE: Duration = Duration::from_secs(10);
 /// How often a running load reports its figures so far.
 pub(crate) const DEFAULT_TICK: Duration = Duration::from_secs(1);
 
+/// The most points a run's timeline holds unless the options say otherwise.
+pub(crate) const DEFAULT_POINTS: usize = 3600;
+
 /// How many virtual users a load run starts, how they ramp up and when it ends.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -27,6 +30,7 @@ pub struct LoadOptions {
     pub(crate) grace: Duration,
     pub(crate) tick: Duration,
     pub(crate) limits: LoadLimits,
+    pub(crate) timeline_points: usize,
 }
 
 impl LoadOptions {
@@ -41,6 +45,7 @@ impl LoadOptions {
             grace: DEFAULT_GRACE,
             tick: DEFAULT_TICK,
             limits: LoadLimits::new(),
+            timeline_points: DEFAULT_POINTS,
         }
     }
 
@@ -73,6 +78,12 @@ impl LoadOptions {
     /// Judges the run against these limits once it ends.
     pub fn limits(mut self, limits: LoadLimits) -> LoadOptions {
         self.limits = limits;
+        self
+    }
+
+    /// Keeps at most `n` timeline points, at least 1; the bucket widens to fit the bound.
+    pub fn timeline_points(mut self, n: usize) -> LoadOptions {
+        self.timeline_points = n.max(1);
         self
     }
 

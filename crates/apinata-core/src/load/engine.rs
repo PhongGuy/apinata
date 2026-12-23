@@ -18,6 +18,7 @@ use super::options::{LoadError, LoadOptions};
 use super::report::{LoadCounts, LoadReport, LoadStop};
 use super::roster::Roster;
 use super::schedule::{ChangeKind, schedule};
+use super::timeline::{Frame, bucket_width};
 use crate::runner::{RunStop, Walk};
 use crate::{
     CancelHandle, Executor, ItemPath, IterationData, RequestResult, RunEvent, RunOptions, RunPlan,
@@ -108,9 +109,17 @@ pub async fn run_load(
     let items: Vec<ItemPath> = plan.items().cloned().collect();
     let load_errors = plan.load_errors().to_vec();
     let skipped_files = plan.skipped_files().to_vec();
+    let bound = load.bound(&stages);
+    let frame = Frame::new(
+        load.profile.kind(),
+        stages.clone(),
+        bucket_width(bound, load.tick, load.timeline_points),
+        load.timeline_points,
+        load.duration,
+    );
     // A cancel during the fetch ends the run here, with no user started.
     if cancel.is_cancelled() {
-        let report = Aggregator::new(items).finish(Finish {
+        let report = Aggregator::new(items).framed(frame).finish(Finish {
             shape: load.shape(),
             elapsed: Duration::ZERO,
             peak_users: 0,
@@ -172,9 +181,8 @@ pub async fn run_load(
         halts.insert(id, halt);
         id
     };
-    let mut aggregator = Aggregator::new(items);
+    let mut aggregator = Aggregator::new(items).framed(frame);
     // A bound past what the clock can schedule is as good as none, so it waits out FAR.
-    let bound = load.bound(&stages);
     let deadline = bound
         .and_then(|d| start.checked_add(d))
         .unwrap_or(start + FAR);

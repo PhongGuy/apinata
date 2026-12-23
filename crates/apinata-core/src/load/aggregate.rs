@@ -4,9 +4,11 @@ use std::time::Duration;
 
 use super::latency::{Latency, Percentiles};
 use super::limits::LoadLimits;
-use super::options::LoadShape;
+use super::options::{DEFAULT_POINTS, DEFAULT_TICK, LoadShape};
+use super::profile::ProfileKind;
 use super::report::{LoadCounts, LoadReport, LoadStop, RequestStats};
 use super::tally::{LoadErrorKind, Tallies, classify, tally_text};
+use super::timeline::{Frame, LoadPoint, Timeline};
 use crate::{FileError, ItemPath, Outcome, RequestResult};
 
 /// How one request of a load run ended, with an error already classified and redacted.
@@ -76,6 +78,12 @@ pub struct LoadSnapshot {
     pub counts: LoadCounts,
     /// Reply latencies so far, across every request.
     pub latency: Percentiles,
+    /// The users the schedule wants right now.
+    pub target_users: usize,
+    /// The 0-based index of the stage running now; `None` in the tail.
+    pub stage: Option<usize>,
+    /// Every timeline point closed since the previous snapshot, oldest first.
+    pub points: Vec<LoadPoint>,
 }
 
 /// What the engine knows at the end of a run and the aggregator does not.
@@ -104,10 +112,11 @@ pub(crate) struct Aggregator {
     latency: Latency,
     statuses: BTreeMap<u16, u64>,
     tallies: Tallies,
+    timeline: Timeline,
 }
 
 impl Aggregator {
-    /// One slot per plan item, in plan order.
+    /// One slot per plan item, in plan order, on a fixed frame of one-second buckets.
     pub(crate) fn new(items: Vec<ItemPath>) -> Aggregator {
         let slots = (items.into_iter())
             .map(|item| Slot {
@@ -122,10 +131,24 @@ impl Aggregator {
             latency: Latency::new(),
             statuses: BTreeMap::new(),
             tallies: Tallies::default(),
+            timeline: Timeline::new(Frame::new(
+                ProfileKind::Fixed,
+                Vec::new(),
+                DEFAULT_TICK,
+                DEFAULT_POINTS,
+                None,
+            )),
         }
     }
 
+    /// Lays the timeline against `frame` in place of the default one.
+    pub(crate) fn framed(mut self, frame: Frame) -> Aggregator {
+        self.timeline = Timeline::new(frame);
+        self
+    }
+
     pub(crate) fn record(&mut self, sample: Sample) {
+        self.timeline.record(&sample);
         bump(&mut self.counts, &sample.class);
         if let Some(latency) = sample.latency {
             self.latency.record(latency);
@@ -146,12 +169,17 @@ impl Aggregator {
         }
     }
 
-    pub(crate) fn snapshot(&self, elapsed: Duration, active_users: usize) -> LoadSnapshot {
+    /// The figures so far; it closes the timeline's settled buckets and carries them.
+    pub(crate) fn snapshot(&mut self, elapsed: Duration, active_users: usize) -> LoadSnapshot {
+        let (target_users, stage, points) = self.timeline.snapshot(elapsed, active_users);
         LoadSnapshot {
             elapsed,
             active_users,
             counts: self.counts,
             latency: self.latency.percentiles(),
+            target_users,
+            stage,
+            points,
         }
     }
 
@@ -166,6 +194,7 @@ impl Aggregator {
         let latency = self.latency.percentiles();
         let replies = self.latency.count();
         let limits = (finish.limits).judge(&self.counts, &latency, replies, finish.elapsed);
+        let timeline = self.timeline.finish(finish.elapsed);
         LoadReport {
             shape: finish.shape,
             elapsed: finish.elapsed,
@@ -180,12 +209,16 @@ impl Aggregator {
             load_errors: finish.load_errors,
             skipped_files: finish.skipped_files,
             limits,
+            profile: timeline.profile,
+            stages: timeline.stages,
+            timeline: timeline.timeline,
+            by_stage: timeline.by_stage,
         }
     }
 }
 
 /// Counts one more request sent, under the way it ended.
-fn bump(counts: &mut LoadCounts, class: &SampleClass) {
+pub(super) fn bump(counts: &mut LoadCounts, class: &SampleClass) {
     counts.sent += 1;
     match class {
         SampleClass::Passed => counts.passed += 1,
@@ -200,6 +233,8 @@ mod tests {
     use super::*;
     use crate::load::limits::LoadLimits;
     use crate::load::options::LoadOptions;
+    use crate::load::timeline::{Frame, SETTLE_BUCKETS};
+    use crate::load::{LoadStage, ProfileKind};
     use crate::{ExecError, Outcome, Response, RunError, ScriptPhase};
 
     const SECRET: &str = "s3cr3t-value";
@@ -454,5 +489,207 @@ mod tests {
         let report = agg.finish(f);
         assert_eq!(report.limits[0].actual, None);
         assert!(!report.limits[0].passed);
+    }
+
+    fn passed(at: u64, latency: u64) -> Sample {
+        Sample {
+            item: 0,
+            class: SampleClass::Passed,
+            latency: Some(ms(latency)),
+            status: Some(200),
+            at: ms(at),
+        }
+    }
+
+    fn errored(at: u64) -> Sample {
+        let class = SampleClass::Errored {
+            kind: LoadErrorKind::Transport,
+            message: "reset".into(),
+        };
+        Sample {
+            item: 0,
+            class,
+            latency: None,
+            status: None,
+            at: ms(at),
+        }
+    }
+
+    fn framed(
+        kind: ProfileKind,
+        stages: Vec<LoadStage>,
+        points: usize,
+        duration: Option<u64>,
+    ) -> Aggregator {
+        let frame = Frame::new(kind, stages, ms(1000), points, duration.map(ms));
+        Aggregator::new(vec![path("a.yml")]).framed(frame)
+    }
+
+    fn fixed(users: usize, points: usize) -> Aggregator {
+        framed(
+            ProfileKind::Fixed,
+            vec![LoadStage::new(Duration::ZERO, users)],
+            points,
+            Some(10_000),
+        )
+    }
+
+    /// A spike from 1 to 4 users for 2 s, starting at 2.5 s: stages 1 and 3 have a length.
+    fn short_spike(duration: Option<u64>) -> Aggregator {
+        let st = |d, n| LoadStage::new(ms(d), n);
+        framed(
+            ProfileKind::Spike,
+            vec![st(0, 1), st(2500, 1), st(0, 4), st(2000, 4), st(0, 1)],
+            3600,
+            duration,
+        )
+    }
+
+    fn finish_at(elapsed: u64) -> Finish {
+        let mut f = finish();
+        f.elapsed = ms(elapsed);
+        f
+    }
+
+    #[test]
+    fn samples_fall_in_the_bucket_of_their_completion_time() {
+        let mut agg = fixed(2, 3600);
+        for sample in [
+            passed(0, 10),
+            passed(999, 20),
+            passed(1000, 30),
+            errored(2500),
+        ] {
+            agg.record(sample);
+        }
+        let report = agg.finish(finish_at(2500));
+        let t = &report.timeline;
+        let got: Vec<(Duration, Duration, u64)> = t
+            .points
+            .iter()
+            .map(|p| (p.start, p.width, p.counts.sent))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (ms(0), ms(1000), 2),
+                (ms(1000), ms(1000), 1),
+                (ms(2000), ms(500), 1)
+            ]
+        );
+        assert_eq!(t.points[0].latency.map(|l| l.max), Some(ms(20)));
+        assert_eq!((t.points[2].latency, t.points[2].counts.errored), (None, 1));
+        assert_eq!(t.points[0].target_users, 2);
+        assert_eq!((t.bucket, t.truncated, t.late), (ms(1000), false, 0));
+        assert_eq!(
+            (report.profile, report.by_stage.len()),
+            (ProfileKind::Fixed, 0)
+        );
+    }
+
+    #[test]
+    fn a_snapshot_closes_all_but_the_settle_buckets_and_a_late_sample_counts_in_totals_only() {
+        let mut agg = fixed(1, 3600);
+        agg.record(passed(500, 10));
+        let edge = (u64::from(SETTLE_BUCKETS) + 2) * 1000;
+        let snap = agg.snapshot(ms(edge), 1);
+        assert_eq!(snap.points.len(), 2);
+        assert_eq!(
+            (snap.points[0].counts.sent, snap.points[0].active_users),
+            (1, 1)
+        );
+        assert!(agg.snapshot(ms(edge + 10), 1).points.is_empty());
+        agg.record(passed(200, 10));
+        let report = agg.finish(finish_at(edge + 10));
+        assert_eq!(report.timeline.late, 1);
+        assert_eq!(report.timeline.points[0].counts.sent, 1);
+        assert_eq!(report.counts.sent, 2);
+    }
+
+    #[test]
+    fn an_iteration_only_run_stops_adding_points_at_the_cap_and_keeps_counting() {
+        let mut agg = framed(
+            ProfileKind::Fixed,
+            vec![LoadStage::new(Duration::ZERO, 1)],
+            3,
+            None,
+        );
+        for at in [100, 1100, 2100, 3100, 4100] {
+            agg.record(passed(at, 10));
+        }
+        let report = agg.finish(finish_at(5000));
+        assert_eq!(
+            (report.timeline.points.len(), report.timeline.truncated),
+            (3, true)
+        );
+        assert_eq!(report.counts.sent, 5);
+    }
+
+    #[test]
+    fn stage_rows_are_exact_and_a_short_spike_covers_an_aligned_bucket() {
+        let mut agg = short_spike(Some(6000));
+        for at in [100, 2400, 2500, 3000, 4499, 4500, 5900] {
+            agg.record(passed(at, 10));
+        }
+        agg.record(errored(4000));
+        let report = agg.finish(finish_at(6000));
+        let rows: Vec<(Option<usize>, Duration, Duration, usize, u64, u64)> = report
+            .by_stage
+            .iter()
+            .map(|r| {
+                (
+                    r.stage,
+                    r.start,
+                    r.end,
+                    r.target_users,
+                    r.counts.sent,
+                    r.counts.errored,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Some(1), ms(0), ms(2500), 1, 2, 0),
+                (Some(3), ms(2500), ms(4500), 4, 4, 1),
+                (None, ms(4500), ms(6000), 1, 2, 0),
+            ]
+        );
+        assert_eq!(report.by_stage[1].latency.max, ms(10));
+        assert_eq!(report.timeline.points[3].target_users, 4);
+        assert_eq!(
+            (report.profile, report.stages.len()),
+            (ProfileKind::Spike, 5)
+        );
+    }
+
+    #[test]
+    fn the_tail_row_appears_only_when_the_run_outlasts_its_stages() {
+        let mut agg = short_spike(Some(4500));
+        agg.record(passed(100, 10));
+        let report = agg.finish(finish_at(4500));
+        assert_eq!(
+            report.by_stage.iter().map(|r| r.stage).collect::<Vec<_>>(),
+            [Some(1), Some(3)]
+        );
+        let mut agg = short_spike(None);
+        agg.record(passed(4600, 10));
+        let report = agg.finish(finish_at(4700));
+        assert_eq!(
+            report.by_stage.last().map(|r| (r.stage, r.counts.sent)),
+            Some((None, 1))
+        );
+    }
+
+    #[test]
+    fn a_snapshot_names_the_target_and_the_stage_at_its_time() {
+        let mut agg = short_spike(Some(6000));
+        let snap = agg.snapshot(ms(3000), 4);
+        assert_eq!(
+            (snap.target_users, snap.stage, snap.active_users),
+            (4, Some(3), 4)
+        );
+        let snap = agg.snapshot(ms(5000), 1);
+        assert_eq!((snap.target_users, snap.stage), (1, None));
     }
 }

@@ -1347,3 +1347,29 @@ async fn a_profile_that_ends_at_zero_completes_early_and_stages_alone_bound_a_ru
     );
     assert_eq!(report.stop, LoadStop::Completed);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ticks_carry_each_closed_point_once_and_the_report_holds_them_all() {
+    let s = ok_server().await;
+    let dir = single(&s);
+    let load = LoadOptions::new(1).duration(ms(600)).tick(ms(50));
+    let (report, events) = run(dir.path(), load, CancelHandle::new()).await;
+    let streamed: Vec<crate::load::LoadPoint> =
+        ticks(&events).into_iter().flat_map(|t| t.points).collect();
+    let all = &report.timeline.points;
+    assert!(
+        !streamed.is_empty() && streamed.len() <= all.len(),
+        "{} of {}",
+        streamed.len(),
+        all.len()
+    );
+    assert_eq!(&all[..streamed.len()], &streamed[..]);
+    assert!(
+        all.iter()
+            .enumerate()
+            .all(|(i, p)| p.start == ms(50) * i as u32)
+    );
+    let in_points: u64 = all.iter().map(|p| p.counts.sent).sum();
+    assert_eq!(in_points + report.timeline.late, report.counts.sent);
+    assert_eq!(report.timeline.bucket, ms(50));
+}

@@ -1,11 +1,14 @@
 //! A load run's figures in fixed-width buckets of time, and the rules that place a bucket.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
-use super::latency::Percentiles;
+use super::aggregate::{Sample, bump};
+use super::latency::{Latency, Percentiles};
 use super::options::DEFAULT_GRACE;
+use super::profile::{ProfileKind, stage_total};
 use super::report::LoadCounts;
-use super::schedule::{Change, ChangeKind, LoadStage};
+use super::schedule::{Change, ChangeKind, LoadStage, schedule};
 
 /// One bucket of a load run's timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,12 +61,10 @@ pub struct StageStats {
 }
 
 /// Buckets kept open behind the current one, so a sample delivered that much after it completed still lands in its own bucket.
-#[allow(dead_code)] // first called in Task 8
 pub(crate) const SETTLE_BUCKETS: u32 = 1;
 
 /// The narrowest bucket, a whole number of ticks, that keeps the bound and the grace within
 /// `points` buckets; one tick when the run has no bound.
-#[cfg_attr(not(test), allow(dead_code))] // first called in Task 8
 pub(crate) fn bucket_width(bound: Option<Duration>, tick: Duration, points: usize) -> Duration {
     let Some(bound) = bound else { return tick };
     let span = bound.saturating_add(DEFAULT_GRACE).as_nanos();
@@ -75,7 +76,6 @@ pub(crate) fn bucket_width(bound: Option<Duration>, tick: Duration, points: usiz
 }
 
 /// The users the schedule wants at `t`: starts minus retires strictly before it.
-#[cfg_attr(not(test), allow(dead_code))] // first called in Task 8
 pub(crate) fn target_at(changes: &[Change], t: Duration) -> usize {
     let (mut starts, mut retires) = (0usize, 0usize);
     for change in changes.iter().take_while(|c| c.at < t) {
@@ -88,7 +88,6 @@ pub(crate) fn target_at(changes: &[Change], t: Duration) -> usize {
 }
 
 /// The stage with a non-zero duration that holds `t`; `None` from the stage total on.
-#[cfg_attr(not(test), allow(dead_code))] // first called in Task 8
 pub(crate) fn stage_at(stages: &[LoadStage], t: Duration) -> Option<usize> {
     let mut begin = Duration::ZERO;
     for (index, stage) in stages.iter().enumerate() {
@@ -101,10 +100,264 @@ pub(crate) fn stage_at(stages: &[LoadStage], t: Duration) -> Option<usize> {
     None
 }
 
+/// What a run's timeline is laid against: its profile, its schedule and the bucket grid.
+pub(crate) struct Frame {
+    kind: ProfileKind,
+    stages: Vec<LoadStage>,
+    changes: Vec<Change>,
+    width: Duration,
+    points: usize,
+    duration: Option<Duration>,
+}
+
+impl Frame {
+    /// A frame of `points` buckets `width` wide over `stages`; a zero width counts as 1 ns.
+    pub(crate) fn new(
+        kind: ProfileKind,
+        stages: Vec<LoadStage>,
+        width: Duration,
+        points: usize,
+        duration: Option<Duration>,
+    ) -> Frame {
+        let changes = schedule(&stages);
+        Frame {
+            kind,
+            stages,
+            changes,
+            width: width.max(Duration::from_nanos(1)),
+            points: points.max(1),
+            duration,
+        }
+    }
+
+    fn index(&self, at: Duration) -> usize {
+        usize::try_from(at.as_nanos() / self.width.as_nanos()).unwrap_or(usize::MAX)
+    }
+
+    fn start_of(&self, index: usize) -> Duration {
+        nanos(self.width.as_nanos().saturating_mul(index as u128))
+    }
+}
+
+fn nanos(n: u128) -> Duration {
+    let secs = u64::try_from(n / 1_000_000_000).unwrap_or(u64::MAX);
+    Duration::new(secs, (n % 1_000_000_000) as u32)
+}
+
+/// The running figures of one open bucket or one stage row.
+struct Tally {
+    counts: LoadCounts,
+    latency: Latency,
+}
+
+impl Tally {
+    fn new() -> Tally {
+        Tally {
+            counts: LoadCounts::default(),
+            latency: Latency::new(),
+        }
+    }
+
+    fn add(&mut self, sample: &Sample) {
+        bump(&mut self.counts, &sample.class);
+        if let Some(latency) = sample.latency {
+            self.latency.record(latency);
+        }
+    }
+}
+
+/// One stage's span and figures; `stage` is `None` for the tail.
+struct Row {
+    stage: Option<usize>,
+    start: Duration,
+    end: Duration,
+    users: usize,
+    tally: Tally,
+}
+
+impl Row {
+    fn stats(&self) -> StageStats {
+        StageStats {
+            stage: self.stage,
+            start: self.start,
+            end: self.end,
+            target_users: self.users,
+            counts: self.tally.counts,
+            latency: self.tally.latency.percentiles(),
+        }
+    }
+}
+
+/// What the timeline adds to a finished report.
+pub(crate) struct TimelineReport {
+    pub(crate) profile: ProfileKind,
+    pub(crate) stages: Vec<LoadStage>,
+    pub(crate) timeline: LoadTimeline,
+    pub(crate) by_stage: Vec<StageStats>,
+}
+
+/// Files samples into buckets by completion time and into stage rows. Only buckets from the
+/// next one to close keep a histogram; a closed point keeps its quantiles alone.
+pub(crate) struct Timeline {
+    frame: Frame,
+    closed: Vec<LoadPoint>,
+    open: VecDeque<Tally>,
+    /// One row per stage with a length, then the tail; empty for fixed and ramp-up runs.
+    rows: Vec<Row>,
+    truncated: bool,
+    late: u64,
+    active: usize,
+}
+
+impl Timeline {
+    pub(crate) fn new(frame: Frame) -> Timeline {
+        let mut rows = Vec::new();
+        if matches!(
+            frame.kind,
+            ProfileKind::Spike | ProfileKind::Peak | ProfileKind::Stages
+        ) {
+            let mut begin = Duration::ZERO;
+            for (index, stage) in frame.stages.iter().enumerate() {
+                let end = begin.saturating_add(stage.duration());
+                if !stage.duration().is_zero() {
+                    rows.push(Row {
+                        stage: Some(index),
+                        start: begin,
+                        end,
+                        users: stage.users(),
+                        tally: Tally::new(),
+                    });
+                }
+                begin = end;
+            }
+            rows.push(Row {
+                stage: None,
+                start: stage_total(&frame.stages),
+                end: Duration::ZERO,
+                users: frame.stages.last().map_or(0, LoadStage::users),
+                tally: Tally::new(),
+            });
+        }
+        Timeline {
+            frame,
+            closed: Vec::new(),
+            open: VecDeque::new(),
+            rows,
+            truncated: false,
+            late: 0,
+            active: 0,
+        }
+    }
+
+    pub(crate) fn record(&mut self, sample: &Sample) {
+        let index = self.frame.index(sample.at);
+        let base = self.closed.len();
+        if index < base {
+            self.late += 1;
+        } else if index >= self.frame.points {
+            self.truncated = true;
+        } else {
+            let slot = index - base;
+            while self.open.len() <= slot {
+                self.open.push_back(Tally::new());
+            }
+            self.open[slot].add(sample);
+        }
+        // The tail row is last, so a sample past every stage falls through to it.
+        let stage = stage_at(&self.frame.stages, sample.at);
+        if let Some(row) = (self.rows.iter_mut()).find(|r| r.stage == stage || r.stage.is_none()) {
+            row.tally.add(sample);
+        }
+    }
+
+    /// The target and stage at `elapsed`, and the points this call closed: every bucket but
+    /// the settle buckets behind `elapsed`.
+    pub(crate) fn snapshot(
+        &mut self,
+        elapsed: Duration,
+        active: usize,
+    ) -> (usize, Option<usize>, Vec<LoadPoint>) {
+        self.active = active;
+        let from = self.closed.len();
+        let width = self.frame.width.as_nanos();
+        while self.closed.len() < self.frame.points {
+            let ends = (self.closed.len() as u128).saturating_add(1 + u128::from(SETTLE_BUCKETS));
+            if ends.saturating_mul(width) > elapsed.as_nanos() {
+                break;
+            }
+            self.close_next(None);
+        }
+        let target = target_at(&self.frame.changes, elapsed);
+        let stage = stage_at(&self.frame.stages, elapsed);
+        (target, stage, self.closed[from..].to_vec())
+    }
+
+    /// Closes the next bucket with the active count of the last snapshot; a bucket that holds
+    /// `cut` ends there.
+    fn close_next(&mut self, cut: Option<Duration>) {
+        let start = self.frame.start_of(self.closed.len());
+        let full = self.frame.width;
+        let width = match cut {
+            Some(end) if start < end && start.saturating_add(full) > end => end - start,
+            _ => full,
+        };
+        let tally = self.open.pop_front();
+        let counts = tally
+            .as_ref()
+            .map_or_else(LoadCounts::default, |t| t.counts);
+        let latency = (tally.as_ref())
+            .filter(|t| t.latency.count() > 0)
+            .map(|t| t.latency.percentiles());
+        self.closed.push(LoadPoint {
+            start,
+            width,
+            target_users: target_at(&self.frame.changes, start.saturating_add(width)),
+            active_users: self.active,
+            counts,
+            latency,
+        });
+    }
+
+    /// Closes every bucket up to `elapsed` and any later one a sample opened, within the cap.
+    pub(crate) fn finish(mut self, elapsed: Duration) -> TimelineReport {
+        let span = elapsed.as_nanos().div_ceil(self.frame.width.as_nanos());
+        let span = usize::try_from(span).unwrap_or(usize::MAX);
+        if span > self.frame.points {
+            self.truncated = true;
+        }
+        let opened = self.closed.len() + self.open.len();
+        let want = span.max(opened).min(self.frame.points);
+        while self.closed.len() < want {
+            self.close_next(Some(elapsed));
+        }
+        let total = stage_total(&self.frame.stages);
+        let lasts = self.frame.duration.is_some_and(|d| d > total);
+        let by_stage = (self.rows.iter_mut())
+            .filter_map(|row| {
+                if row.stage.is_some() {
+                    return Some(row.stats());
+                }
+                row.end = elapsed;
+                (lasts || row.tally.counts.sent > 0).then(|| row.stats())
+            })
+            .collect();
+        TimelineReport {
+            profile: self.frame.kind,
+            stages: self.frame.stages,
+            timeline: LoadTimeline {
+                bucket: self.frame.width,
+                truncated: self.truncated,
+                late: self.late,
+                points: self.closed,
+            },
+            by_stage,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::load::schedule::schedule;
 
     fn s(n: u64) -> Duration {
         Duration::from_secs(n)
