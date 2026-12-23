@@ -3255,9 +3255,9 @@ impl Shell {
     }
 
     // While the list is drawn open over a running server, one light tick at a time rereads
-    // the refused count, which moves without a hit, and redraws once it moved. A close, a stop
-    // or the redraw ends the tick; the next open draw arms it again, for whichever collection
-    // is current then.
+    // the refused and unread counts, which move without a hit, and redraws once one moved.
+    // A close, a stop or the redraw ends the tick; the next open draw arms it again, for
+    // whichever collection is current then.
     fn watch_refused(
         armed: &Rc<Cell<bool>>,
         workspace: &Entity<Workspace>,
@@ -3363,20 +3363,24 @@ impl Shell {
 
     // The calls the running mock answered, newest first and read from core on every draw, so
     // a hit (which notifies the workspace) shows at once. A matched row opens its example.
-    // Connections refused at the limit are no hits, so a warning above the rows counts them.
+    // Connections refused at the limit and answers dropped unread are no hits, so warnings
+    // above the rows count them.
     fn mock_received(workspace: &Entity<Workspace>, root: &Path, cx: &App) -> impl IntoElement {
-        let refused = workspace
-            .read(cx)
-            .mock_refused(root)
+        let counts = workspace.read(cx).mock_refused(root);
+        let warning = |id: &'static str, line: String| {
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(line.clone())
+                .text_color(cx.theme().warning)
+                .child(line)
+        };
+        let refused = counts
             .and_then(crate::mock_server::refused_line)
-            .map(|line| {
-                div()
-                    .id("mock-refused")
-                    .test_support()
-                    .aria_label(line.clone())
-                    .text_color(cx.theme().warning)
-                    .child(line)
-            });
+            .map(|line| warning("mock-refused", line));
+        let unread = counts
+            .and_then(crate::mock_server::unread_line)
+            .map(|line| warning("mock-unread", line));
         let hits = workspace.read(cx).mock_hits(root).unwrap_or_default();
         let more = crate::mock_server::received_more(hits.len());
         let empty = hits.is_empty();
@@ -3408,6 +3412,7 @@ impl Shell {
                     .child(clear),
             )
             .children(refused)
+            .children(unread)
             .children(rows.enumerate().map(|(ix, hit)| {
                 let line = crate::mock_server::received_line(&hit);
                 let (workspace, root) = (workspace.clone(), root.to_path_buf());

@@ -82,6 +82,8 @@ pub(crate) struct MockHits {
     /// How many connections the mock closed unanswered because it had reached its limit of
     /// open connections.
     pub refused_connections: u64,
+    /// How many answers the mock dropped because the client stopped reading them.
+    pub unread_answers: u64,
 }
 
 /// One request the mock answered.
@@ -172,11 +174,17 @@ impl From<MockHit> for MockHitDoc {
 }
 
 /// The hits after the first `since`, with the log length as the next offset.
-pub(crate) fn hits_since(log: Vec<MockHit>, since: usize, refused_connections: u64) -> MockHits {
+pub(crate) fn hits_since(
+    log: Vec<MockHit>,
+    since: usize,
+    refused_connections: u64,
+    unread_answers: u64,
+) -> MockHits {
     let next = log.len();
     MockHits {
         hits: log.into_iter().skip(since).map(Into::into).collect(),
         next,
         refused_connections,
+        unread_answers,
     }
 }

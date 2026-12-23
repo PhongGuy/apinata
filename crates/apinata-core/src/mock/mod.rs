@@ -36,9 +36,10 @@ pub struct MockOptions {
     scenario: Option<String>,
     seed: Option<u64>,
     max_connections: usize,
-    /// The head and body waits; only tests shorten them.
+    /// The head, body and write waits; only tests shorten them.
     head_wait: Duration,
     body_wait: Duration,
+    write_wait: Duration,
 }
 
 impl Default for MockOptions {
@@ -61,6 +62,7 @@ impl MockOptions {
             max_connections: DEFAULT_MAX_CONNECTIONS,
             head_wait: server::HEAD_WAIT,
             body_wait: server::BODY_WAIT,
+            write_wait: conn::WRITE_WAIT,
         }
     }
 
@@ -112,6 +114,13 @@ impl MockOptions {
     pub(crate) fn waits(mut self, head: Duration, body: Duration) -> Self {
         self.head_wait = head;
         self.body_wait = body;
+        self
+    }
+
+    /// Shortens how long a stalled write may wait for the client to read.
+    #[cfg(test)]
+    pub(crate) fn write_wait(mut self, wait: Duration) -> Self {
+        self.write_wait = wait;
         self
     }
 
@@ -204,6 +213,13 @@ impl MockHandle {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// How many answers were given up on because the client stopped reading them.
+    pub fn unread_answers(&self) -> u64 {
+        self.shared
+            .unread
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Forgets every hit so far; later hits are recorded as usual.
     pub fn clear_hits(&self) {
         self.log.clear();
@@ -290,7 +306,10 @@ pub async fn start(
         max_connections: options.max_connections,
         head_wait: options.head_wait,
         body_wait: options.body_wait,
+        write_wait: options.write_wait,
         refused: std::sync::atomic::AtomicU64::new(0),
+        unread: std::sync::atomic::AtomicU64::new(0),
+        unread_warned: std::sync::Mutex::new(None),
     });
     let task = tokio::spawn(server::accept_loop(listener, Arc::clone(&shared)));
     Ok(MockHandle {
