@@ -380,6 +380,35 @@ impl<'m> Iterator for NamedGroups<'m> {
 impl<'m> ExactSizeIterator for NamedGroups<'m> {}
 impl<'m> FusedIterator for NamedGroups<'m> {}
 
+/// FUEL: why a limited search ended without an answer; whether the pattern matches is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exhausted {
+    /// The fuel ran out.
+    Fuel,
+    /// The backtrack stack reached its limit, or memory for it could not be had.
+    Stack,
+}
+
+impl fmt::Display for Exhausted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Exhausted::Fuel => "the search ran out of fuel",
+            Exhausted::Stack => "the search ran out of backtrack stack",
+        })
+    }
+}
+
+impl core::error::Error for Exhausted {}
+
+/// FUEL: what one search may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchLimits {
+    /// Fuel to spend; the search leaves what it did not.
+    pub fuel: u64,
+    /// The most backtrack entries that may be reserved, over all stacks of the search.
+    pub stack: usize,
+}
+
 /// A Regex is the compiled version of a pattern.
 #[derive(Debug, Clone)]
 pub struct Regex {
@@ -531,6 +560,37 @@ impl Regex {
             ),
             start,
         )
+    }
+
+    /// FUEL: the first match at or after index `start` of `text`, as `find_from_ucs2` would
+    /// yield it, within `limits`.
+    #[cfg(feature = "utf16")]
+    pub fn find_from_ucs2_limited(
+        &self,
+        text: &[u16],
+        start: usize,
+        limits: &mut SearchLimits,
+    ) -> Result<Option<Match>, Exhausted> {
+        let input = Ucs2Input::new(text, self.cr.flags.unicode);
+        let matcher = MatchAttempter::new(&self.cr, input.left_end());
+        super::classicalbacktrack::BacktrackExecutor::new(input, matcher)
+            .find_limited(start, limits)
+    }
+
+    /// FUEL: the first match at or after byte `start` of `text`, as `find_from` would yield
+    /// it, within `limits`.
+    pub fn find_from_limited(
+        &self,
+        text: &str,
+        start: usize,
+        limits: &mut SearchLimits,
+    ) -> Result<Option<Match>, Exhausted> {
+        assert!(
+            start >= text.len() || text.is_char_boundary(start),
+            "start index is not on a char boundary"
+        );
+        <backends::BacktrackExecutor<'_, '_> as exec::Executor>::new(&self.cr, text)
+            .find_limited(start, limits)
     }
 
     /// Replaces the first match of the regex in `text` with the replacement string.

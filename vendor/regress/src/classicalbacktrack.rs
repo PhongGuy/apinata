@@ -1,6 +1,6 @@
 //! Classical backtracking execution engine
 
-use crate::api::Match;
+use crate::api::{Exhausted, Match, SearchLimits};
 use crate::bytesearch;
 use crate::cursor;
 use crate::cursor::{Backward, Direction, Forward};
@@ -73,7 +73,17 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
     bts: Vec<BacktrackInsn<Input>>,
     s: State<Input::Position>,
+    // FUEL: what is left to spend; u64::MAX for the unfuelled API.
+    fuel: u64,
+    // FUEL: sticky; once set, a "no match" from this matcher means nothing.
+    exhausted: bool,
 }
+
+/// FUEL: flat charge of one fuelled call, for its allocations and executor setup.
+const CALL_FUEL: u64 = 8;
+
+/// FUEL: charge per group name copied into a match, an allocation each.
+const NAME_FUEL: u64 = 4;
 
 impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     pub(crate) fn new(re: &'a CompiledRegex, entry: Input::Position) -> Self {
@@ -84,6 +94,21 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 loops: vec![LoopData::new(entry); re.loops as usize],
                 groups: vec![GroupData::new(); re.groups as usize],
             },
+            fuel: u64::MAX,
+            exhausted: false,
+        }
+    }
+
+    // FUEL: spend n, or set the sticky flag and leave nothing.
+    #[inline(always)]
+    fn charge(&mut self, n: u64) -> bool {
+        if n <= self.fuel {
+            self.fuel -= n;
+            true
+        } else {
+            self.fuel = 0;
+            self.exhausted = true;
+            false
         }
     }
 
@@ -1013,6 +1038,39 @@ impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
 }
 
 impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
+    /// FUEL: the first match at or after `start` within `limits`, whose fuel is left holding
+    /// what was not spent.
+    pub(crate) fn find_limited(
+        mut self,
+        start: usize,
+        limits: &mut SearchLimits,
+    ) -> Result<Option<Match>, Exhausted> {
+        use crate::exec::MatchProducer;
+        self.matcher.fuel = limits.fuel;
+        let re = self.matcher.re;
+        // Building the matcher allocates per loop and per group.
+        let setup = CALL_FUEL + u64::from(re.loops) + u64::from(re.groups);
+        let found = if self.matcher.charge(setup) {
+            self.initial_position(start)
+                .and_then(|pos| self.next_match(pos, &mut None))
+        } else {
+            None
+        };
+        limits.fuel = self.matcher.fuel;
+        if self.matcher.exhausted {
+            Err(Exhausted::Fuel)
+        } else {
+            Ok(found)
+        }
+    }
+
+    // FUEL: a match copies every group, and a pattern with names copies each name.
+    fn charge_match(&mut self) -> bool {
+        let re = self.matcher.re;
+        let names = NAME_FUEL * re.group_names.len() as u64;
+        self.matcher.charge(u64::from(re.groups) + names)
+    }
+
     fn successful_match(&mut self, start: Input::Position, end: Input::Position) -> Match {
         // We want to simultaneously map our groups to offsets, and clear the groups.
         // A for loop is the easiest way to do this while satisfying the borrow checker.
@@ -1054,6 +1112,9 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             } else {
                 *next_start = inp.next_right_pos(end);
             }
+            if !self.charge_match() {
+                return None;
+            }
             Some(self.successful_match(pos, end))
         } else {
             // Anchored regex failed to match at this position, no more matches
@@ -1083,6 +1144,9 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                     *next_start = Some(end)
                 } else {
                     *next_start = inp.next_right_pos(end);
+                }
+                if !self.charge_match() {
+                    return None;
                 }
                 return Some(self.successful_match(pos, end));
             }

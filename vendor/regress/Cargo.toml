@@ -57,6 +57,11 @@ path = "tests/anchored_optimization.rs"
 name = "escape_tests"
 path = "tests/escape_tests.rs"
 
+# FUEL: our own tests of the limited API.
+[[test]]
+name = "fuel"
+path = "tests/fuel.rs"
+
 [[test]]
 name = "pattern_tests"
 path = "tests/pattern_tests.rs"

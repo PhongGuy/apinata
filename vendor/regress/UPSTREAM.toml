@@ -26,9 +26,12 @@ crate_sha256 = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1
 left_out = [".github/dependabot.yml", ".github/workflows/rust.yml", ".gitignore"]
 
 [changed]
-"Cargo.toml" = "099b4732c4dcccb07f7a54e04219d4a63712d96ead8b6e552a5fad5907137d33"
+"Cargo.toml" = "9f1d027db8a3e05779b05890d21b1d6ff984f1ec2295ccc95916af18376e73cf"
+"src/api.rs" = "bcfbde00f25cc55a9cfa702393b1c6adac6aac0101e7079a78f2f2874283ffb8"
+"src/classicalbacktrack.rs" = "d0aade45a8fd80ef0b816d58000e4ca08f53b2ca6086b059095e3017d5d0aaa8"
 
 [added]
+"tests/fuel.rs" = "68e9073fc7f7ce9fd1b5b6e8308885fb5c4c57bb5d4df31ac7ba00bad616a23c"
 
 [files]
 ".cargo_vcs_info.json" = "ed0d0421a9d899c07642f5a05844341a8ceb3bdcc5a634ce8655695d18ef4542"
