@@ -230,9 +230,9 @@ mod tests {
         ctx.with(|c| c.eval::<bool, _>("globalThis.__ran === true").unwrap())
     }
 
-    fn drain(rt: &Runtime) {
+    fn drain(rt: &Runtime, ctx: &Context) {
         while rt.is_job_pending() {
-            let _ = rt.execute_pending_job();
+            let _ = ctx.with(|c| c.drain_jobs());
         }
     }
 
@@ -245,7 +245,7 @@ mod tests {
         ctx.with(|c| {
             let _ = c.eval::<rquickjs::Value, _>(source);
         });
-        drain(&rt);
+        drain(&rt, &ctx);
         assert!(ran(&ctx), "control: evaluation must run the breakout");
 
         // Under test: checking the same segment in a fresh probe context leaves the flag false.
@@ -254,7 +254,7 @@ mod tests {
         ctx.with(|c| {
             let _ = syntax_problems_in(&c, &[seg("request", BREAKOUT)]);
         });
-        drain(&rt);
+        drain(&rt, &ctx);
         assert!(!ran(&ctx), "checking must not run the segment");
     }
 
@@ -291,7 +291,7 @@ mod tests {
             let rt = check_runtime().unwrap();
             let ctx = probe_context(&rt);
             let problems = ctx.with(|c| syntax_problems_in(&c, &[seg("request", code)]));
-            drain(&rt);
+            drain(&rt, &ctx);
             assert_eq!(problems.len(), 1, "the strict parse rejects {code}");
             assert!(problems[0].sloppy_only, "the sloppy parse accepts {code}");
             assert!(!ran(&ctx), "checking must not run {code}");
@@ -314,7 +314,7 @@ mod tests {
                 let rt = check_runtime().expect("engine starts");
                 let ctx = probe_context(&rt);
                 let parsed = ctx.with(|c| parses_as_template_in(&c, code));
-                drain(&rt);
+                drain(&rt, &ctx);
                 let _ = tx.send((parsed, ran(&ctx), parses_as_template(code)));
             });
             let (parsed, ran, public) = rx

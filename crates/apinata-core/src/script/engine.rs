@@ -258,8 +258,16 @@ async fn drive(
     };
 
     let (source, starts) = wrap(&segments);
-    let evaluation =
-        context.async_with(async move |ctx| evaluate(&ctx, source, installers, sink).await);
+    // A queued job that threw cancels the evaluation, so the run ends as that job's throw.
+    let evaluation = async {
+        match context
+            .async_with(async move |ctx| evaluate(&ctx, source, installers, sink).await)
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(job) => context.with(|ctx| job_outcome(&ctx, &job)).await,
+        }
+    };
     let budget = deadline.map_or(limits.timeout, |d| {
         d.saturating_duration_since(Instant::now())
     });
@@ -282,7 +290,9 @@ async fn drive(
         let remaining = deadline.map_or(limits.timeout, |d| {
             d.saturating_duration_since(Instant::now())
         });
-        if tokio::time::timeout(remaining, rt.idle()).await.is_err() {
+        // A leftover job that throws is skipped and the rest of the queue still runs.
+        let settle = async { while rt.idle().await.is_err() {} };
+        if tokio::time::timeout(remaining, settle).await.is_err() {
             timed_out.store(true, Relaxed);
         }
     }
@@ -638,6 +648,17 @@ fn caught<'js>(ctx: &Ctx<'js>, error: CaughtError<'js>) -> Outcome {
             unsupported: false,
         },
         CaughtError::Error(e) => Outcome::Aborted {
+            text: e.to_string(),
+        },
+    }
+}
+
+/// Describes a failed queued job as the throw it raised, or as an engine failure if the
+/// exception is gone.
+fn job_outcome<'js>(ctx: &Ctx<'js>, job: &rquickjs::JobError) -> Outcome {
+    match job.into_value(ctx) {
+        Ok(value) => caught(ctx, CaughtError::from_error(ctx, ctx.throw(value))),
+        Err(e) => Outcome::Aborted {
             text: e.to_string(),
         },
     }
