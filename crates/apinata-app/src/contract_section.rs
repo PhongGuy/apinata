@@ -59,7 +59,7 @@ impl ContractSection {
             window,
             |this, _, event: &InputEvent, window, cx| {
                 match event {
-                    // The blur a close prompt causes keeps the typing; only its Save commits it.
+                    // The blur a close or discard prompt causes keeps the typing uncommitted.
                     InputEvent::Blur if crate::closing::asking(window, cx) => {}
                     InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit(cx),
                     InputEvent::Change => {

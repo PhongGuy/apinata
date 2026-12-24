@@ -1729,14 +1729,16 @@ impl TabArea {
         // Text still in a box has no unsaved edit to revert yet, but goes all the same.
         let typed = self.settings_unsent(&entry, cx);
         let title = format!("Discard changes to \"{}\"?", self.tab_label(&entry, cx));
+        closing::hold(window, cx);
         let answer = confirm::ask(confirm::discard_ask(title), window, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if answer.recv().await == Ok(1) {
                 this.update(cx, |area, cx| {
                     area.send_owed(&entry, Command::Revert, typed, cx);
                 })
                 .ok();
             }
+            cx.update(closing::unhold).ok();
         })
         .detach();
     }

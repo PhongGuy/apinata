@@ -7,7 +7,7 @@ use apinata_app::command::{Command, Edit, Target};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection};
 use apinata_app::tabs::TabKind;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use support::*;
 
 const SAVED: &str = "openapi.json";
@@ -201,17 +201,60 @@ fn save_all_writes_the_source_still_being_typed(cx: &mut TestAppContext) {
     assert!(!saves(cx, &s));
 }
 
-#[gpui_kit::test]
-fn discarding_the_tab_drops_a_source_only_typed(cx: &mut TestAppContext) {
-    let (_col, s, ed) = typing(cx);
-    retype(cx, &s, "missing.json");
-    cx.dispatch_action(s.win, apinata_app::keymap::DiscardChanges);
+/// Both ways to discard: the tab's own command and the button beside Save.
+fn ask_to_discard(cx: &mut TestAppContext, s: &Started, button: bool) {
+    if button {
+        cx.update_window(s.win, |_, w, cx| w.click("config-discard-button", cx))
+            .unwrap();
+    } else {
+        cx.dispatch_action(s.win, apinata_app::keymap::DiscardChanges);
+    }
     cx.run_until_parked();
-    answer_confirm(cx, "confirm-discard");
-    frame(cx, s.win);
-    assert_eq!(sources(cx, &s), both(SAVED));
-    let section = ed.read_with(cx, |e, _| e.contract().cloned()).unwrap();
-    let shown = section.read_with(cx, |c, cx| c.setting(cx).source);
-    assert_eq!(shown.as_deref(), Some(SAVED));
-    assert!(!saves(cx, &s));
+}
+
+#[gpui_kit::test]
+fn discarding_a_source_only_typed_commits_nothing_whatever_the_answer(cx: &mut TestAppContext) {
+    for button in [false, true] {
+        let (_col, s, ed) = typing(cx);
+        let section = ed.read_with(cx, |e, _| e.contract().cloned()).unwrap();
+        let shown = |cx: &mut TestAppContext| section.read_with(cx, |c, cx| c.setting(cx).source);
+        retype(cx, &s, "missing.json");
+        ask_to_discard(cx, &s, button);
+        frame(cx, s.win);
+        assert_eq!(sources(cx, &s), both(SAVED), "asking commits nothing");
+        answer_confirm(cx, "confirm-cancel");
+        frame(cx, s.win);
+        assert_eq!(sources(cx, &s), both(SAVED), "nor does Cancel");
+        assert_eq!(shown(cx).as_deref(), Some("missing.json"));
+        assert!(saves(cx, &s), "still there to save");
+        ask_to_discard(cx, &s, button);
+        answer_confirm(cx, "confirm-discard");
+        frame(cx, s.win);
+        assert_eq!(sources(cx, &s), both(SAVED));
+        assert_eq!(shown(cx).as_deref(), Some(SAVED));
+        assert!(!saves(cx, &s));
+        // The prompt over, leaving the box commits again.
+        cx.update_window(s.win, |_, w, cx| {
+            w.within("config-contract").click("contract-source", cx)
+        })
+        .unwrap();
+        retype(cx, &s, "missing.json");
+        cx.update_window(s.win, |_, w, cx| w.blur(cx)).unwrap();
+        frame(cx, s.win);
+        assert_eq!(sources(cx, &s).0.as_deref(), Some("missing.json"));
+    }
+}
+
+#[gpui_kit::test]
+fn closing_the_window_asks_about_the_source_and_save_writes_it(cx: &mut TestAppContext) {
+    let (_col, s, _ed) = typing(cx);
+    retype(cx, &s, "missing.json");
+    assert!(!VisualTestContext::from_window(s.win, cx).simulate_close());
+    cx.run_until_parked();
+    assert_eq!(sources(cx, &s), both(SAVED), "asking commits nothing");
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    let written = apinata_core::Collection::open(&s.root).expect("opens");
+    let source = written.file().contract().source;
+    assert_eq!(source.as_deref(), Some("missing.json"));
 }

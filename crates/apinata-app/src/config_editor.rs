@@ -1287,6 +1287,7 @@ impl ConfigEditor {
     /// Discard changes does; a secret typed but not yet committed goes too.
     pub fn discard_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Discard changes to {}?", self.kind_label().to_lowercase());
+        crate::closing::hold(window, cx);
         let answer = crate::confirm::ask(crate::confirm::discard_ask(title), window, cx);
         let (workspace, root, target) = (
             self.workspace.clone(),
@@ -1294,12 +1295,12 @@ impl ConfigEditor {
             self.target.target(),
         );
         cx.spawn_in(window, async move |_, cx| {
-            if answer.recv().await != Ok(1) {
-                return;
+            if answer.recv().await == Ok(1) {
+                workspace.update(cx, |w, cx| {
+                    w.send(&root, Command::Revert(target), cx);
+                });
             }
-            workspace.update(cx, |w, cx| {
-                w.send(&root, Command::Revert(target), cx);
-            });
+            cx.update(crate::closing::unhold).ok();
         })
         .detach();
     }

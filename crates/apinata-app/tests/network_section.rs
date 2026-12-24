@@ -801,6 +801,10 @@ fn save_shows_while_a_proxy_password_is_still_being_typed(cx: &mut TestAppContex
     let (win, ed) = editor(cx, &ws, &root, ConfigTarget::Collection);
     ed.update(cx, |e, cx| e.set_section(ConfigSection::Network, cx));
     frame(cx, win);
+    // No blur is told while the window is inactive.
+    cx.update_window(win, |_, w, _| w.activate_window())
+        .unwrap();
+    frame(cx, win);
     cx.update_window(win, |_, w, cx| w.click("proxy-password", cx))
         .unwrap();
     frame(cx, win);
@@ -813,6 +817,14 @@ fn save_shows_while_a_proxy_password_is_still_being_typed(cx: &mut TestAppContex
     };
     assert!(saves(cx, "p"));
     assert!(!saves(cx, "backspace"), "back to the saved password");
+    // Asking to discard it takes the focus from the box, which sends nothing.
+    assert!(saves(cx, "p"));
+    cx.update_window(win, |_, w, cx| w.click("config-discard-button", cx))
+        .unwrap();
+    frame(cx, win);
+    answer_confirm(cx, "confirm-cancel");
+    frame(cx, win);
+    assert!(ed.read_with(cx, |e, cx| e.holds_secret_typing(cx)));
 }
 
 // A PEM row over a PKCS#12 row whose bundle sits deep in folders, its passphrase held in

@@ -174,7 +174,8 @@ struct Queued(std::collections::HashMap<WindowId, Entity<Workspace>>);
 
 impl Global for Queued {}
 
-/// Marks the window's tab close as under way: a window close asked for now is queued.
+/// Marks the window's tab close or discard as under way: a window close asked for now is
+/// queued, and a box that holds its text back keeps doing so when the prompt takes its focus.
 pub(crate) fn hold(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     cx.default_global::<Holding>().0.insert(id);
@@ -493,7 +494,7 @@ struct Prompting(HashSet<WindowId>);
 
 impl Global for Prompting {}
 
-/// Whether any close prompt, a tab's included, is open or settling in this window.
+/// Whether any close or discard prompt, a tab's included, is open or settling in this window.
 pub(crate) fn asking(window: &Window, cx: &App) -> bool {
     let id = window.window_handle().window_id();
     prompting(window, cx)
