@@ -160,6 +160,15 @@ pub(crate) fn refused_host(input: &str) -> Option<String> {
     (!scheme_as_host && !slashes_after_word).then_some(host)
 }
 
+/// The key a denied entry is kept under: a Unix socket key, or its [`refused_host`].
+fn denied_key(input: &str) -> Option<String> {
+    if input.trim().starts_with("unix:/") {
+        normalize_host(input)
+    } else {
+        refused_host(input)
+    }
+}
+
 /// Whether `text`, what follows a host's colon, is a port and then nothing or a path, query
 /// or fragment.
 fn starts_with_port(text: &str) -> bool {
@@ -211,6 +220,9 @@ struct Lists {
     trusted: Vec<String>,
     #[serde(default)]
     denied: Vec<String>,
+    /// Denied entries naming no host, as written. The file holds them in `denied`.
+    #[serde(skip)]
+    unreadable: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -232,7 +244,9 @@ impl TrustStore {
     }
 
     /// Load the store at `path`; a missing file is an empty store. Hand-written entries are
-    /// normalised and entries naming no host are dropped. Fails on unreadable or bad JSON.
+    /// normalised, and a host on both lists is denied only. A trusted entry naming no host is
+    /// dropped; a denied one is kept as written and pauses its collection's trusted hosts.
+    /// Fails on unreadable or bad JSON.
     pub fn load(path: impl Into<PathBuf>) -> Result<TrustStore, TrustError> {
         let path = path.into();
         let text = match fs::read_to_string(&path) {
@@ -253,23 +267,22 @@ impl TrustStore {
         if file.version != 1 {
             return Err(malformed(format!("unsupported version {}", file.version)));
         }
-        let clean = |hosts: Vec<String>| {
-            let mut out: Vec<String> = Vec::new();
-            for host in hosts.iter().filter_map(|h| normalize_host(h)) {
-                if !out.contains(&host) {
-                    out.push(host);
-                }
-            }
-            out
-        };
         let collections = file
             .collections
             .into_iter()
-            .map(|(root, lists)| {
-                let lists = Lists {
-                    trusted: clean(lists.trusted),
-                    denied: clean(lists.denied),
-                };
+            .map(|(root, written)| {
+                let mut lists = Lists::default();
+                for entry in written.denied {
+                    match denied_key(&entry) {
+                        Some(host) => push_new(&mut lists.denied, host),
+                        None => lists.unreadable.push(entry),
+                    }
+                }
+                for host in written.trusted.iter().filter_map(|h| normalize_host(h)) {
+                    if !lists.denied.contains(&host) {
+                        push_new(&mut lists.trusted, host);
+                    }
+                }
                 (root, lists)
             })
             .collect();
@@ -289,9 +302,14 @@ impl TrustStore {
         &self.path
     }
 
-    /// Whether `host` is on `collection`'s trusted list. Exact match, no wildcards.
+    /// Whether `host` is on `collection`'s trusted list. Exact match, no wildcards. Always
+    /// `false` while the collection has an unreadable denied entry
+    /// ([`TrustStore::unreadable_denied`]).
     pub fn is_trusted(&self, collection: &Path, host: &str) -> bool {
-        self.contains(collection, host, |l| &l.trusted)
+        // The unreadable entry may have been meant for this very host.
+        self.lists(collection)
+            .is_some_and(|l| l.unreadable.is_empty())
+            && self.contains(collection, host, |l| &l.trusted)
     }
 
     /// Whether `host` is on `collection`'s denied list.
@@ -299,48 +317,72 @@ impl TrustStore {
         self.contains(collection, host, |l| &l.denied)
     }
 
-    /// `collection`'s trusted hosts, normalised, in the order they were added.
+    /// `collection`'s trusted hosts, normalised, in the order they were added. They are listed
+    /// even while an unreadable denied entry pauses them.
     pub fn trusted(&self, collection: &Path) -> Vec<String> {
         self.lists(collection)
             .map(|l| l.trusted.clone())
             .unwrap_or_default()
     }
 
-    /// `collection`'s denied hosts, normalised, in the order they were added.
+    /// `collection`'s denied hosts, normalised, in the order they were added. Entries naming no
+    /// host are in [`TrustStore::unreadable_denied`] instead.
     pub fn denied(&self, collection: &Path) -> Vec<String> {
         self.lists(collection)
             .map(|l| l.denied.clone())
             .unwrap_or_default()
     }
 
-    /// Trust `host` for `collection`, taking it off the denied list.
+    /// `collection`'s denied entries that name no host, as written, in file order. While there
+    /// are any, no host is trusted for the collection.
+    pub fn unreadable_denied(&self, collection: &Path) -> Vec<String> {
+        self.lists(collection)
+            .map(|l| l.unreadable.clone())
+            .unwrap_or_default()
+    }
+
+    /// Trust `host` for `collection`, taking it off the denied list. Fails without a
+    /// change when `host` names no host, or while an unreadable denied entry pauses the list.
     pub fn trust(&mut self, collection: &Path, host: &str) -> Result<(), TrustError> {
-        let host = valid_host(host)?;
+        let host = normalize_host(host).ok_or_else(|| invalid_host(host))?;
+        if let Some(raw) = self.lists(collection).and_then(|l| l.unreadable.first()) {
+            return Err(TrustError::Malformed {
+                path: self.path.clone(),
+                message: format!(
+                    "remove the denied entry \"{raw}\" first: it names no host, so trusted \
+                     hosts are paused"
+                ),
+            });
+        }
         let lists = self.collections.entry(key(collection)).or_default();
         lists.denied.retain(|h| *h != host);
-        if !lists.trusted.contains(&host) {
-            lists.trusted.push(host);
-        }
+        push_new(&mut lists.trusted, host);
         Ok(())
     }
 
-    /// Deny `host` for `collection`, taking it off the trusted list.
+    /// Deny `host` for `collection`, taking it off the trusted list. Fails without a
+    /// change when `host` could not be read back as one host.
     pub fn deny(&mut self, collection: &Path, host: &str) -> Result<(), TrustError> {
-        let host = valid_host(host)?;
+        let host = denied_key(host).ok_or_else(|| invalid_host(host))?;
         let lists = self.collections.entry(key(collection)).or_default();
         lists.trusted.retain(|h| *h != host);
-        if !lists.denied.contains(&host) {
-            lists.denied.push(host);
-        }
+        push_new(&mut lists.denied, host);
         Ok(())
     }
 
     /// Take `host` off both of `collection`'s lists; `true` when it was on either.
+    /// Text equal to an unreadable denied entry removes that entry, and never the denied host
+    /// it might also parse to.
     pub fn remove(&mut self, collection: &Path, host: &str) -> bool {
-        let Some(host) = normalize_host(host) else {
+        let Some(lists) = self.collections.get_mut(&key(collection)) else {
             return false;
         };
-        let Some(lists) = self.collections.get_mut(&key(collection)) else {
+        if lists.unreadable.iter().any(|raw| raw == host) {
+            lists.unreadable.retain(|raw| raw != host);
+            lists.trusted.retain(|h| h != host);
+            return true;
+        }
+        let Some(host) = normalize_host(host) else {
             return false;
         };
         let before = lists.trusted.len() + lists.denied.len();
@@ -350,13 +392,18 @@ impl TrustStore {
     }
 
     /// Write the store to its path atomically as pretty JSON, creating the directory and
-    /// dropping collections whose lists are both empty.
+    /// dropping collections with no entries. Unreadable denied entries are written as they
+    /// were, after the denied hosts.
     pub fn save(&self) -> Result<(), TrustError> {
         let collections = self
             .collections
             .iter()
+            .map(|(root, l)| {
+                let mut lists = l.clone();
+                lists.denied.append(&mut lists.unreadable);
+                (root.clone(), lists)
+            })
             .filter(|(_, l)| !l.trusted.is_empty() || !l.denied.is_empty())
-            .map(|(root, l)| (root.clone(), l.clone()))
             .collect();
         let file = TrustFile {
             version: 1,
@@ -389,10 +436,16 @@ pub(crate) fn key(collection: &Path) -> String {
     root.to_string_lossy().into_owned()
 }
 
-fn valid_host(host: &str) -> Result<String, TrustError> {
-    normalize_host(host).ok_or_else(|| TrustError::InvalidHost {
+fn invalid_host(host: &str) -> TrustError {
+    TrustError::InvalidHost {
         host: host.to_owned(),
-    })
+    }
+}
+
+fn push_new(hosts: &mut Vec<String>, host: String) {
+    if !hosts.contains(&host) {
+        hosts.push(host);
+    }
 }
 
 /// Runs `body` while holding an exclusive lock on a sidecar lock file beside `path`'s target,

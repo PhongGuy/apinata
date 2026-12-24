@@ -358,3 +358,242 @@ fn refusals_start_with_a_capital() {
         );
     }
 }
+
+/// A trust file written by hand for one collection, beside a second collection that trusts
+/// `api.example.com`.
+struct ByHand {
+    dir: TempDir,
+    coll: TempDir,
+    other: TempDir,
+}
+
+impl ByHand {
+    fn new(trusted: &[&str], denied: &[&str]) -> ByHand {
+        let hand = ByHand {
+            dir: TempDir::new().unwrap(),
+            coll: TempDir::new().unwrap(),
+            other: TempDir::new().unwrap(),
+        };
+        let key = |dir: &TempDir| {
+            let root = fs::canonicalize(dir.path()).unwrap();
+            root.to_string_lossy().into_owned()
+        };
+        let mut file = serde_json::json!({"version": 1, "collections": {}});
+        file["collections"][key(&hand.coll).as_str()] =
+            serde_json::json!({"trusted": trusted, "denied": denied});
+        file["collections"][key(&hand.other).as_str()] =
+            serde_json::json!({"trusted": ["api.example.com"], "denied": []});
+        fs::write(hand.path(), file.to_string()).unwrap();
+        hand
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("t.json")
+    }
+
+    fn load(&self) -> TrustStore {
+        TrustStore::load(self.path()).unwrap()
+    }
+
+    fn trusts(&self, host: &str) -> bool {
+        self.load().is_trusted(self.coll.path(), host)
+    }
+
+    fn on_disk(&self) -> serde_json::Value {
+        let root = fs::canonicalize(self.coll.path()).unwrap();
+        let file: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(self.path()).unwrap()).unwrap();
+        file["collections"][root.to_string_lossy().as_ref()].clone()
+    }
+}
+
+#[test]
+fn a_host_on_both_lists_is_denied_in_any_spelling() {
+    for (trusted, denied, host) in [
+        ("api.example.com", "api.example.com", "api.example.com"),
+        ("api.example.com", "API.Example.com.", "api.example.com"),
+        (
+            "API.example.com",
+            "https://api.example.com:8443/v1",
+            "api.example.com",
+        ),
+        (
+            "https://api.example.com/",
+            "api.example.com:443",
+            "api.example.com",
+        ),
+        (
+            "xn--bcher-kva.example",
+            "bücher.example",
+            "xn--bcher-kva.example",
+        ),
+        ("10.0.0.1", "0xa.1", "10.0.0.1"),
+        ("[2001:db8::1]", "2001:DB8::1", "[2001:db8::1]"),
+        ("api.example.com..", "api.example.com", "api.example.com"),
+        ("unix:/run/a.sock", " unix:/run/a.sock ", "unix:/run/a.sock"),
+    ] {
+        let hand = ByHand::new(&[trusted, "kept.example"], &[denied]);
+        for _ in 0..3 {
+            let store = hand.load();
+            assert!(!store.is_trusted(hand.coll.path(), host), "{denied:?}");
+            assert!(store.is_denied(hand.coll.path(), host), "{denied:?}");
+            assert!(
+                store.is_trusted(hand.coll.path(), "kept.example"),
+                "{denied:?}"
+            );
+            assert!(
+                store.unreadable_denied(hand.coll.path()).is_empty(),
+                "{denied:?}"
+            );
+            store.save().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_denied_entry_that_names_no_host_pauses_its_collection_only() {
+    for raw in [
+        "*.example.com",
+        "a..b",
+        "",
+        "a.example,b.example",
+        "\"api.example.com\"",
+        "good.example@evil.example",
+        "https:/api.example.com/v1",
+        "wss:/api.example.com",
+        "Unix:/run/a.sock",
+    ] {
+        let hand = ByHand::new(&["api.example.com", "b.example"], &["evil.example", raw]);
+        let store = hand.load();
+        assert!(
+            !store.is_trusted(hand.coll.path(), "api.example.com"),
+            "{raw:?}"
+        );
+        assert!(!store.is_trusted(hand.coll.path(), "b.example"), "{raw:?}");
+        assert!(store.is_denied(hand.coll.path(), "evil.example"), "{raw:?}");
+        assert_eq!(
+            store.trusted(hand.coll.path()),
+            ["api.example.com", "b.example"]
+        );
+        assert_eq!(store.denied(hand.coll.path()), ["evil.example"]);
+        assert_eq!(store.unreadable_denied(hand.coll.path()), [raw]);
+        assert!(
+            store.is_trusted(hand.other.path(), "api.example.com"),
+            "{raw:?}"
+        );
+        assert!(store.unreadable_denied(hand.other.path()).is_empty());
+    }
+}
+
+#[test]
+fn an_unrelated_save_keeps_a_paused_list_and_removing_the_entry_restores_it() {
+    let hand = ByHand::new(
+        &["api.example.com"],
+        &["*.example.com", "evil.example", "*.example.com"],
+    );
+    let mut store = hand.load();
+    store.trust(hand.other.path(), "new.example").unwrap();
+    store.save().unwrap();
+    assert_eq!(
+        hand.on_disk(),
+        serde_json::json!({
+            "trusted": ["api.example.com"],
+            "denied": ["evil.example", "*.example.com", "*.example.com"]
+        })
+    );
+    assert!(!hand.trusts("api.example.com"));
+    let mut store = hand.load();
+    assert!(store.remove(hand.coll.path(), "*.example.com"));
+    assert!(store.is_trusted(hand.coll.path(), "api.example.com"));
+    store.save().unwrap();
+    assert!(hand.trusts("api.example.com"));
+    assert_eq!(hand.load().denied(hand.coll.path()), ["evil.example"]);
+    assert!(hand.load().unreadable_denied(hand.coll.path()).is_empty());
+}
+
+#[test]
+fn a_collection_with_only_an_unreadable_entry_survives_a_save() {
+    let hand = ByHand::new(&[], &["*.example.com"]);
+    hand.load().save().unwrap();
+    assert_eq!(
+        hand.load().unreadable_denied(hand.coll.path()),
+        ["*.example.com"]
+    );
+}
+
+#[test]
+fn removing_an_unreadable_entry_lifts_no_other_refusal() {
+    let raw = "good.example@evil.example";
+    let hand = ByHand::new(&["api.example.com"], &[raw, "evil.example"]);
+    let mut store = hand.load();
+    assert!(store.remove(hand.coll.path(), raw));
+    assert!(store.is_denied(hand.coll.path(), "evil.example"));
+    // The same text on both lists is one entry to the person removing it.
+    let hand = ByHand::new(&["*.example.com", "api.example.com"], &["*.example.com"]);
+    let mut store = hand.load();
+    assert!(store.remove(hand.coll.path(), "*.example.com"));
+    assert_eq!(store.trusted(hand.coll.path()), ["api.example.com"]);
+}
+
+#[test]
+fn trusting_while_paused_names_the_entry_to_remove() {
+    let hand = ByHand::new(&["api.example.com"], &["*.example.com"]);
+    let mut store = hand.load();
+    let before = store.clone();
+    let Err(TrustError::Malformed { path, message }) = store.trust(hand.coll.path(), "b.example")
+    else {
+        panic!("trusting while paused must fail");
+    };
+    assert_eq!(path, hand.path());
+    assert_eq!(
+        message,
+        "remove the denied entry \"*.example.com\" first: it names no host, so trusted hosts \
+         are paused"
+    );
+    assert_eq!(store, before);
+    // Refusing still works, and other collections are not held up.
+    store.deny(hand.coll.path(), "api.example.com").unwrap();
+    assert!(store.is_denied(hand.coll.path(), "api.example.com"));
+    store.trust(hand.other.path(), "b.example").unwrap();
+}
+
+#[test]
+fn a_name_that_could_not_be_read_back_is_never_denied() {
+    let dir = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let mut store = TrustStore::empty(dir.path().join("t.json"));
+    store.trust(coll.path(), "api.example.com").unwrap();
+    for host in [
+        "*.x",
+        "https://*.x/",
+        "a..b",
+        "a,b",
+        "me@evil.example",
+        "https:/x",
+    ] {
+        assert_eq!(
+            store.deny(coll.path(), host),
+            Err(TrustError::InvalidHost { host: host.into() }),
+            "{host:?}"
+        );
+        assert!(!store.is_trusted(coll.path(), host), "{host:?}");
+    }
+    store.save().unwrap();
+    let back = TrustStore::load(store.path()).unwrap();
+    assert!(back.is_trusted(coll.path(), "api.example.com"));
+}
+
+#[test]
+fn a_denied_socket_still_works() {
+    let hand = ByHand::new(&["unix:/run/b.sock"], &["unix:/run/a.sock"]);
+    let mut store = hand.load();
+    assert!(store.is_denied(hand.coll.path(), "unix:/run/a.sock"));
+    assert!(store.is_trusted(hand.coll.path(), "unix:/run/b.sock"));
+    store.deny(hand.coll.path(), "unix:/run/b.sock").unwrap();
+    store.save().unwrap();
+    assert!(!hand.trusts("unix:/run/b.sock"));
+    assert_eq!(
+        hand.load().denied(hand.coll.path()),
+        ["unix:/run/a.sock", "unix:/run/b.sock"]
+    );
+}
