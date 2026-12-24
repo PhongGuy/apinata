@@ -292,7 +292,10 @@ mod imp {
             ];
             let got = take(
                 &path,
-                || Ok(fs::remove_file(&path).expect("rm")),
+                || {
+                    fs::remove_file(&path).expect("rm");
+                    Ok(())
+                },
                 lists(vec![old], Ok(after)),
             );
             let handle = got.expect("trashed");
@@ -314,7 +317,10 @@ mod imp {
         fn an_item_gone_without_an_entry_gets_a_handle_that_names_none() {
             for after in [Ok(Vec::new()), Err("no listing")] {
                 let (_dir, path) = victim();
-                let gone = || Ok(fs::remove_file(&path).expect("rm"));
+                let gone = || {
+                    fs::remove_file(&path).expect("rm");
+                    Ok(())
+                };
                 let handle = take(&path, gone, lists(Vec::new(), after)).expect("trashed");
                 assert!(handle.id().is_empty(), "{handle:?}");
                 let back = restore(&handle);
