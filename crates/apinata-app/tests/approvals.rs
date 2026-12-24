@@ -257,3 +257,31 @@ fn a_malformed_trust_file_is_never_overwritten(cx: &mut TestAppContext) {
     );
     assert_eq!(fx.pending(), 1, "its request stays filed");
 }
+
+#[gpui_kit::test]
+fn trusting_while_the_list_is_paused_says_what_to_remove(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    let mut file = serde_json::json!({"version": 1, "collections": {}});
+    file["collections"][fx.root().to_string_lossy().as_ref()] =
+        serde_json::json!({"trusted": ["api.example.com"], "denied": ["*.example.com"]});
+    let text = file.to_string();
+    fs::write(fx.trust_file(), &text).unwrap();
+    fx.file("api.example.com", "a.yml");
+    let m = model(cx, &fx);
+    assert_eq!(
+        hosts(cx, &m),
+        ["api.example.com"],
+        "a paused host is asked about"
+    );
+    let prompt = m
+        .read_with(cx, |a, _| a.queue().first().cloned())
+        .expect("a prompt");
+    let error = m
+        .update(cx, |a, cx| a.decide(&prompt, Decision::Trust, cx))
+        .unwrap_err();
+    assert!(
+        error.contains("remove the denied entry \"*.example.com\" first"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(fx.trust_file()).unwrap(), text);
+}
