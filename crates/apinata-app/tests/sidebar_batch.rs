@@ -569,3 +569,18 @@ fn a_trashed_item_is_named_where_the_collection_found_it() {
     assert_eq!(b.trashed(), [(5, ip("f/Z.yml"))]);
     assert_eq!(b.trashed_message(), "Deleted \"Z\"");
 }
+
+#[test]
+fn items_never_sent_are_failures_of_the_batch() {
+    let unsent = vec![(ip("b.yml"), "a pull is running".to_owned())];
+    let mut b = sent(5, &["a.yml"]).for_good().with_unsent(unsent.clone());
+    assert!(!b.is_finished());
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    assert!(b.is_finished());
+    let why = "Could not delete: b.yml (a pull is running)";
+    assert_eq!(text(&b), Some(format!("Deleted 1 of 2. {why}")));
+    assert_eq!(kind(&b), Some(ToastKind::Warning));
+    let none = sent(5, &[]).for_good().with_unsent(unsent);
+    assert_eq!(text(&none), Some(format!("Deleted 0 of 1. {why}")));
+    assert_eq!(kind(&none), Some(ToastKind::Error));
+}

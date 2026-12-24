@@ -13,6 +13,7 @@ use apinata_app::command::{Command, Target, TreeOp};
 use apinata_app::sidebar::UndoDelete;
 use apinata_app::sidebar::batch::{Batch, Verb};
 use apinata_app::sidebar::model::node_id;
+use apinata_app::workspace::WorkspaceEvent;
 use apinata_core::ItemPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -409,7 +410,8 @@ fn a_question_that_goes_away_keeps_the_file_and_the_next_delete_asks(cx: &mut Te
 }
 
 // An older toast's Undo pressed while the question is open leaves a delete to redo.
-fn redo_after_answer(cx: &mut TestAppContext, answer: &'static str) -> bool {
+// `held` answers while a branch switch refuses every write.
+fn redo_after_answer(cx: &mut TestAppContext, answer: &'static str, held: bool) -> bool {
     let (h, _bin) = shell(cx, &["a.yml"]);
     let c = h.root.join("c.yml");
     select_and_delete(cx, &h, "c.yml");
@@ -422,8 +424,15 @@ fn redo_after_answer(cx: &mut TestAppContext, answer: &'static str) -> bool {
     .unwrap();
     cx.run_until_parked();
     assert!(c.exists(), "the undo brought it back");
+    if held {
+        h.ws.update(cx, |w, cx| w.begin_switch(&h.root, cx));
+    }
     answer_confirm(cx, answer);
     frame(cx, h.win);
+    if held {
+        h.ws.update(cx, |w, cx| w.end_switch(&h.root, cx));
+        cx.run_until_parked();
+    }
     focus_tree(cx, &h);
     press(cx, &h, &secondary("shift-z"));
     frame(cx, h.win);
@@ -432,12 +441,68 @@ fn redo_after_answer(cx: &mut TestAppContext, answer: &'static str) -> bool {
 
 #[gpui_kit::test]
 fn a_no_keeps_the_redo(cx: &mut TestAppContext) {
-    assert!(redo_after_answer(cx, "confirm-cancel"));
+    assert!(redo_after_answer(cx, "confirm-cancel", false));
 }
 
 #[gpui_kit::test]
 fn a_yes_ends_the_redo(cx: &mut TestAppContext) {
-    assert!(!redo_after_answer(cx, YES));
+    assert!(!redo_after_answer(cx, YES, false));
+}
+
+#[gpui_kit::test]
+fn a_yes_that_sends_nothing_keeps_the_redo(cx: &mut TestAppContext) {
+    assert!(redo_after_answer(cx, YES, true));
+}
+
+#[gpui_kit::test]
+fn a_yes_during_a_branch_switch_says_what_was_not_deleted(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["a.yml", "b.yml"]);
+    cx.update_window(h.win, |_, w, cx| w.click(row("a.yml"), cx))
+        .unwrap();
+    secondary_click(cx, h.win, row("b.yml"));
+    focus_tree(cx, &h);
+    press(cx, &h, "delete");
+    frame(cx, h.win);
+    assert_eq!(prompt(cx).0, "Delete 2 items for good?");
+    h.ws.update(cx, |w, cx| w.begin_switch(&h.root, cx));
+    yes(cx, &h);
+    assert!(h.root.join("a.yml").exists() && h.root.join("b.yml").exists());
+    let why = "(a branch switch or pull is running)";
+    let text = format!("Deleted 0 of 2. Could not delete: a.yml {why}, b.yml {why}");
+    assert!(logged(cx, &text));
+    assert!(has(cx, &h, "toast-error"));
+}
+
+#[gpui_kit::test]
+fn a_yes_in_a_read_only_team_collection_says_so(cx: &mut TestAppContext) {
+    use crate::support::team::{shared_origin, start_team_as, team_started};
+    let sb = crate::git_support::Sandbox::new();
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/a")),
+    ]);
+    shared_origin(&sb, col.path());
+    http_ready(cx);
+    let s = team_started(cx, &sb, &col, |_, _| {}).0;
+    let bin = Arc::new(FakeTrash::cannot_hold(&["a.yml"], NO_BIN));
+    s.ws.update(cx, |w, cx| {
+        w.set_trash(bin);
+        w.close(&s.root, cx);
+        w.open(s.root.clone(), cx);
+    });
+    cx.run_until_parked();
+    let (root, item) = (s.root.clone(), ip("a.yml"));
+    s.ws.update(cx, |_, cx| {
+        cx.emit(WorkspaceEvent::DeleteItem { root, item })
+    });
+    cx.run_until_parked();
+    assert_eq!(prompt(cx).0, "Delete \"a.yml\" for good?");
+    let debounce = std::time::Duration::from_millis(50);
+    start_team_as(cx, &sb, &s, apinata_core::team::Role::Read, debounce);
+    answer_confirm(cx, YES);
+    assert!(s.root.join("a.yml").exists());
+    let text = "Could not delete: a.yml (you can only read this collection)";
+    assert!(logged(cx, text));
 }
 
 // Two deletes refused before the first question is answered: the second is only reported.
@@ -823,6 +888,36 @@ fn a_stopped_collections_permanent_delete_does_not_hold_ctrl_z(cx: &mut TestAppC
     stopped_with(cx, |_, cx, h, second| {
         send_for_good(cx, h, second, "o.yml", false)
     });
+}
+
+#[gpui_kit::test]
+fn a_yes_for_a_stopped_collection_says_what_was_not_deleted(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &[]);
+    let faults = Faults {
+        publish: Some(|_| {
+            assert!(
+                !PANIC.with(|p| p.load(Ordering::SeqCst)),
+                "publish exploded"
+            )
+        }),
+        trash: Some(Arc::new(FakeTrash::cannot_hold(&["o.yml"], NO_BIN))),
+        ..Faults::default()
+    };
+    let (_dir, second) = open_second(cx, &h, faults);
+    cx.update_window(h.win, |_, w, cx| w.click(second_row("o.yml"), cx))
+        .unwrap();
+    focus_tree(cx, &h);
+    press(cx, &h, "delete");
+    frame(cx, h.win);
+    assert_eq!(prompt(cx).0, "Delete \"o.yml\" for good?");
+    PANIC.with(|p| p.store(true, Ordering::SeqCst));
+    h.ws.update(cx, |w, cx| w.send(&second, Command::ReloadAll, cx));
+    cx.run_until_parked();
+    yes(cx, &h);
+    assert!(second.join("o.yml").exists());
+    let text = "Could not delete: o.yml (the collection stopped after an internal error)";
+    assert!(logged(cx, text));
+    assert!(h.view.read_with(cx, |s, _| s.batch_roots()).is_empty());
 }
 
 #[gpui_kit::test]

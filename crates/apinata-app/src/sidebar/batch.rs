@@ -45,6 +45,8 @@ pub struct Batch {
     outcomes: BTreeMap<u64, Result<(), String>>,
     // The failed commands whose item the trash can never hold.
     refused: BTreeMap<u64, Refusal>,
+    // Items no command could be sent for, with the reason; failures from the start.
+    unsent: Vec<(ItemPath, String)>,
     // Side-effect warnings of tracked commands, each text once however many commands raised it.
     warnings: Vec<String>,
     // The trash tickets of tracked commands that moved their item to the trash.
@@ -74,6 +76,7 @@ impl Batch {
             items: sent.into_iter().collect(),
             outcomes: BTreeMap::new(),
             refused: BTreeMap::new(),
+            unsent: Vec::new(),
             warnings: Vec::new(),
             tickets: Vec::new(),
             unsaved: Vec::new(),
@@ -120,6 +123,12 @@ impl Batch {
     /// Marks the batch as deletes for good, which no undo takes back.
     pub fn for_good(mut self) -> Batch {
         self.for_good = true;
+        self
+    }
+
+    /// Notes items of the batch no command could be sent for, each with the reason.
+    pub fn with_unsent(mut self, unsent: Vec<(ItemPath, String)>) -> Batch {
+        self.unsent = unsent;
         self
     }
 
@@ -296,13 +305,11 @@ impl Batch {
     /// nothing was done is an error; a partial one, or one with only side-effect warnings, is a
     /// warning.
     pub fn summary(&self) -> Option<(ToastKind, String)> {
-        let failed: Vec<String> = self
-            .outcomes
-            .iter()
-            .filter_map(|(id, o)| {
-                let why = o.as_ref().err()?;
-                Some(format!("{} ({why})", self.items[id].file_name()))
-            })
+        let answered = (self.outcomes.iter())
+            .filter_map(|(id, outcome)| Some((&self.items[id], outcome.as_ref().err()?)));
+        let unsent = self.unsent.iter().map(|(item, why)| (item, why));
+        let failed: Vec<String> = (answered.chain(unsent))
+            .map(|(item, why)| format!("{} ({why})", item.file_name()))
             .collect();
         if failed.is_empty() {
             return (!self.warnings.is_empty())
@@ -314,10 +321,10 @@ impl Batch {
             Verb::Paste => ("Pasted", "paste"),
             Verb::Restore => ("Restored", "restore"),
         };
-        let done = self.outcomes.len() - failed.len();
+        let done = self.outcomes.values().filter(|o| o.is_ok()).count();
         let mut text = format!(
             "{past} {done} of {}. Could not {bare}: {}",
-            self.items.len(),
+            self.items.len() + self.unsent.len(),
             failed.join(", ")
         );
         for warning in &self.warnings {
