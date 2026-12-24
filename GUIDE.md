@@ -1774,6 +1774,17 @@ OAuth 2.0 requests with the client credentials or password grant fetch their tok
 apinata run ./my-api --env staging --refetch-tokens
 ```
 
+An expired token is refreshed first when automatic refresh is on and it came with a refresh
+token. If the provider refuses the refresh token, for example with `invalid_grant`, it is
+dropped: a new token is fetched, or, with automatic fetching off, the expired token is sent with
+a warning. If the refresh fails for another reason, the request is not sent, the error says why
+and the refresh token is kept, so the next send tries again. That covers a variable that is not
+defined, an address that cannot be reached, a provider that is down or busy (429 or 5xx),
+wrong client credentials (`invalid_client`) and an answer that is no token answer at all, such
+as a 404 page or a redirect. If that last one keeps coming back, correct the refresh token URL
+or turn automatic refresh off. To skip the refresh once, use Get token in the app or
+`--refetch-tokens`.
+
 `apinata oauth2 status` lists the cached tokens of a collection, one line each: where the auth
 is defined (a request, a folder or the collection), the grant, when the token expires or that it
 has, its scope and whether a refresh token came with it. Token values are never shown.

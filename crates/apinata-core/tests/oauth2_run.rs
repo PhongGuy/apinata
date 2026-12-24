@@ -4,8 +4,8 @@
 use crate::oauth2_support;
 
 use apinata_core::{
-    CancelHandle, OAuth2Error, Outcome, ResolveError, RunError, RunOptions, RunReport,
-    ScriptOptions, run,
+    AuthorizeOptions, CancelHandle, OAuth2Error, OAuth2Target, Outcome, ResolveError, RunError,
+    RunOptions, RunReport, ScriptOptions, run,
 };
 use oauth2_support::*;
 use serde_json::json;
@@ -77,6 +77,39 @@ async fn a_failed_fetch_errors_the_request_and_sends_nothing() {
         ),
         "{:?}",
         report.results[0].error
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_the_provider_cannot_serve_errors_the_request_and_sends_nothing() {
+    let server = MockServer::start().await;
+    on_grant(
+        &server,
+        "client_credentials",
+        token_response(json!({"expires_in": 1, "refresh_token": REFRESH})),
+        1,
+    )
+    .await;
+    on_grant(&server, "refresh_token", ResponseTemplate::new(503), 1).await;
+    resource(&server, 0).await;
+    let f = fixture(&server, &[("a.yml", &settings(false, true))]);
+    // Fetched under the same credentials by hand, as Get token would.
+    let target = OAuth2Target::Request(f.request("a.yml"));
+    executor()
+        .fetch_token(
+            target,
+            &f.ctx,
+            &AuthorizeOptions::new(),
+            &CancelHandle::new(),
+        )
+        .await
+        .expect("token");
+    let report = run_all(&f, RunOptions::new()).await;
+    assert_eq!(outcomes(&report), [Outcome::Errored]);
+    let error = report.results[0].error.as_ref().expect("an error");
+    assert_eq!(
+        error.to_string(),
+        "The token endpoint answered 503 with a body that is not JSON"
     );
 }
 

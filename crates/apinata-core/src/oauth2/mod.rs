@@ -276,6 +276,24 @@ pub enum OAuth2Error {
     NoRandomness,
 }
 
+impl OAuth2Error {
+    /// Whether a refresh that failed with this error means its refresh token is spent, so the
+    /// token may be given up. Everything not listed keeps it, any new variant included.
+    pub(crate) fn refuses_refresh(&self) -> bool {
+        match self {
+            // `invalid_client` judges the client, whose secret can be corrected, and a server
+            // error or a rate limit judges nothing.
+            OAuth2Error::Provider { status, error, .. } => match error.as_str() {
+                "invalid_grant" => true,
+                "invalid_client" | "temporarily_unavailable" | "server_error" => false,
+                _ => !matches!(status, 408 | 429 | 500..=599),
+            },
+            OAuth2Error::InvalidResponse { status, .. } => matches!(status, 400 | 401),
+            _ => false,
+        }
+    }
+}
+
 impl From<ResolveError> for OAuth2Error {
     fn from(e: ResolveError) -> OAuth2Error {
         OAuth2Error::Resolve(e)
@@ -352,6 +370,85 @@ mod tests {
         for e in all {
             let text = e.to_string();
             assert!(text.starts_with(char::is_uppercase), "{text}");
+        }
+    }
+
+    /// Each row is a pattern, a sample of it and whether it refuses the refresh token. The
+    /// match has no wildcard, so a new variant does not compile until it gets a row.
+    macro_rules! refresh_table {
+        ($($pattern:pat => $sample:expr, $refuses:expr;)+) => {{
+            #[deny(unreachable_patterns)]
+            fn _every_variant_has_a_row(e: &super::OAuth2Error) {
+                match e { $($pattern => {})+ }
+            }
+            [$({
+                let sample = $sample;
+                assert!(matches!(sample, $pattern), "{sample:?} is on the wrong row");
+                (sample, $refuses)
+            }),+]
+        }};
+    }
+
+    #[test]
+    fn only_an_answer_that_refuses_the_token_gives_it_up() {
+        use super::OAuth2Error as E;
+        use crate::{ExecError, ResolveError};
+        let text = || "t".to_owned();
+        let provider = |status, error: &str| E::Provider {
+            status,
+            error: error.to_owned(),
+            description: None,
+        };
+        let invalid = |status| E::InvalidResponse {
+            status,
+            reason: "an error status",
+        };
+        let rows = refresh_table! {
+            E::MissingField { .. } => E::MissingField { field: "clientId" }, false;
+            E::Resolve(_) => E::Resolve(ResolveError::CertificateDomainTooCostly), false;
+            E::Exec(_) => E::Exec(ExecError::NetworkDeclined), false;
+            E::Provider { .. } => provider(400, "invalid_grant"), true;
+            E::InvalidResponse { .. } => invalid(400), true;
+            E::NoToken { .. } => E::NoToken { credentials_id: text() }, false;
+            E::InteractionRequired { .. } => E::InteractionRequired { credentials_id: text() }, false;
+            E::AuthorizationDenied { .. } => E::AuthorizationDenied {
+                error: "invalid_grant".into(),
+                description: None,
+            }, false;
+            E::StateMismatch => E::StateMismatch, false;
+            E::CallbackTimeout => E::CallbackTimeout, false;
+            E::CallbackBind { .. } => E::CallbackBind { address: text(), message: text() }, false;
+            E::InvalidRedirect { .. } => E::InvalidRedirect { reason: "no host" }, false;
+            E::Cancelled => E::Cancelled, false;
+            E::NotOAuth2 => E::NotOAuth2, false;
+            E::NoRandomness => E::NoRandomness, false;
+        };
+        let answers = [
+            (provider(200, "invalid_grant"), true),
+            (provider(429, "invalid_grant"), true),
+            (provider(503, "invalid_grant"), true),
+            (provider(400, "invalid_client"), false),
+            (provider(401, "invalid_client"), false),
+            (provider(400, "temporarily_unavailable"), false),
+            (provider(400, "server_error"), false),
+            (provider(200, "bad_refresh_token"), true),
+            (provider(400, "invalid_request"), true),
+            (provider(403, "access_denied"), true),
+            (provider(408, "timeout"), false),
+            (provider(429, "slow_down"), false),
+            (provider(499, "closed"), true),
+            (provider(500, "oops"), false),
+            (provider(599, "oops"), false),
+            (invalid(401), true),
+            (invalid(200), false),
+            (invalid(302), false),
+            (invalid(403), false),
+            (invalid(404), false),
+            (invalid(429), false),
+            (invalid(503), false),
+        ];
+        for (error, refuses) in rows.into_iter().chain(answers) {
+            assert_eq!(error.refuses_refresh(), refuses, "{error:?}");
         }
     }
 

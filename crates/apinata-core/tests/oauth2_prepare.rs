@@ -11,7 +11,7 @@ use apinata_core::{
 use oauth2_support::*;
 use serde_json::json;
 use std::sync::Arc;
-use wiremock::matchers::any;
+use wiremock::matchers::{any, body_string_contains};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn how() -> AuthorizeOptions {
@@ -215,6 +215,130 @@ async fn a_refresh_whose_certificate_cannot_be_judged_is_an_error_and_keeps_the_
     // The refresh token is still there for a refresh that can be sent.
     f.prepare("d.yml", &how()).await.unwrap();
     assert_eq!(forms(&server, "refresh_token").await.len(), 1);
+}
+
+/// A provider that issues one expired token, answers the first refresh with `first` and every
+/// later one with a fresh token.
+async fn failing_once(first: ResponseTemplate) -> MockServer {
+    let server = MockServer::start().await;
+    on_grant(
+        &server,
+        "client_credentials",
+        token_response(json!({"expires_in": 1, "refresh_token": REFRESH})),
+        1,
+    )
+    .await;
+    Mock::given(body_string_contains("grant_type=refresh_token"))
+        .respond_with(first)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    on_grant(
+        &server,
+        "refresh_token",
+        token_response(json!({"expires_in": 3600})),
+        1,
+    )
+    .await;
+    server
+}
+
+fn echoing_the_token() -> ResponseTemplate {
+    let description = format!("{REFRESH} could not be checked");
+    ResponseTemplate::new(503)
+        .set_body_json(json!({"error": "oops", "error_description": description}))
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_refuse_the_token_is_an_error_and_keeps_it() {
+    let json = |status, error| ResponseTemplate::new(status).set_body_json(json!({"error": error}));
+    let cases = [
+        (
+            echoing_the_token(),
+            "The token endpoint answered 503: oops ([redacted] could not be checked)",
+        ),
+        (
+            ResponseTemplate::new(503).set_body_string("<h1>Down</h1>"),
+            "The token endpoint answered 503 with a body that is not JSON",
+        ),
+        (
+            json(429, "slow_down"),
+            "The token endpoint answered 429: slow_down",
+        ),
+        (
+            json(401, "invalid_client"),
+            "The token endpoint answered 401: invalid_client",
+        ),
+    ];
+    for (answer, says) in cases {
+        for auto_fetch in [true, false] {
+            let server = failing_once(answer.clone()).await;
+            // Same credentials: `a.yml` obtains the token, `b.yml` refreshes it.
+            let f = fixture(
+                &server,
+                &[("a.yml", ""), ("b.yml", &settings(auto_fetch, true))],
+            );
+            f.prepare("a.yml", &how()).await.unwrap();
+            let err = f.prepare("b.yml", &how()).await.expect_err(says);
+            assert_eq!(err.to_string(), says, "auto-fetch {auto_fetch}");
+            f.prepare("b.yml", &how()).await.expect("refreshes");
+            let refreshes = forms(&server, "refresh_token").await;
+            assert_eq!(refreshes.len(), 2, "{says}");
+            for form in refreshes {
+                assert!(form.contains(&("refresh_token".to_owned(), REFRESH.to_owned())));
+            }
+        }
+    }
+}
+
+// The second send waits for the first, then finds the refresh token the failure left.
+#[tokio::test]
+async fn a_send_behind_a_failed_refresh_refreshes_with_the_kept_token() {
+    let server = failing_once(ResponseTemplate::new(503)).await;
+    let f = fixture(&server, &[("a.yml", ""), ("b.yml", &settings(true, true))]);
+    f.prepare("a.yml", &how()).await.unwrap();
+    let how = how();
+    let (one, two) = tokio::join!(f.prepare("b.yml", &how), f.prepare("b.yml", &how));
+    assert!(one.is_ok() != two.is_ok(), "{one:?} {two:?}");
+    assert_eq!(forms(&server, "refresh_token").await.len(), 2);
+}
+
+#[tokio::test]
+async fn an_unusable_refresh_url_is_named_and_keeps_the_token() {
+    let server = MockServer::start().await;
+    on_grant(
+        &server,
+        "client_credentials",
+        token_response(json!({"expires_in": 1, "refresh_token": REFRESH})),
+        1,
+    )
+    .await;
+    on_grant(
+        &server,
+        "refresh_token",
+        token_response(json!({"expires_in": 3600})),
+        1,
+    )
+    .await;
+    let broken = format!(
+        "{}    refreshTokenUrl: \"http://[\"\n",
+        settings(true, true)
+    );
+    let f = fixture(
+        &server,
+        &[
+            ("a.yml", ""),
+            ("b.yml", &broken),
+            ("c.yml", &settings(true, true)),
+        ],
+    );
+    f.prepare("a.yml", &how()).await.unwrap();
+    let err = f.prepare("b.yml", &how()).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "`the refresh token URL` is not a valid URL"
+    );
+    f.prepare("c.yml", &how()).await.unwrap();
 }
 
 #[tokio::test]
