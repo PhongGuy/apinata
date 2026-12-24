@@ -387,8 +387,9 @@ impl ScriptTrust {
     }
 
     /// Load the trust file at `path`; a missing file is empty. Unknown decisions read as
-    /// undecided and malformed hashes are dropped. Fails on unreadable, non-JSON or
-    /// non-version-1 files.
+    /// undecided and malformed hashes are dropped. A refused host is read in any spelling that
+    /// names one host; a refusal that can't be read drops its collection's allowed addresses,
+    /// so the person is asked again. Fails on unreadable, non-JSON or non-version-1 files.
     pub fn load(path: impl Into<PathBuf>) -> Result<ScriptTrust, TrustError> {
         let path = path.into();
         let text = match fs::read_to_string(&path) {
