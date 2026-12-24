@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{FakeTrash, ROOT, TestServer, files_under, request, research};
+use common::{FakeTrash, NoBinHere, ROOT, TestServer, files_under, request, research};
 use serde_json::json;
 use std::fs;
 use std::sync::Arc;
@@ -384,4 +384,24 @@ async fn delete_item_without_a_usable_trash_is_refused_and_changes_nothing() {
     }
     assert_eq!(files_under(server.root()), before);
     assert_eq!(trash.taken(), 0);
+}
+
+#[tokio::test]
+async fn delete_item_leaves_an_item_the_trash_refuses_and_says_why() {
+    let server = TestServer::start_with(
+        &[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &request("a", 1, "GET", "https://x.test/a")),
+            ("b.yml", &request("b", 2, "GET", "https://x.test/b")),
+        ],
+        |o| o.trash(Arc::new(NoBinHere)),
+    )
+    .await;
+    let before = files_under(server.root());
+    assert_eq!(
+        server.err("delete_item", json!({"path": "a.yml"})).await,
+        "could not move it to the trash: there is no Recycle Bin for this location, so nothing \
+         was deleted; to delete it for good, use your file manager"
+    );
+    assert_eq!(files_under(server.root()), before);
 }

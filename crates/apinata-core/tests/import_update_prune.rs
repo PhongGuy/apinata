@@ -1,5 +1,6 @@
 //! Pruning: only unedited, generated orphans, and never without the flag.
 
+use crate::common::NoBinHere;
 use crate::import_update_support::{FakeBin, bundle, imported, ip, paths, snapshot, spec};
 use apinata_core::import::{
     ImportError, ImportedRequest, UpdateOptions, add_request, apply_update,
@@ -52,6 +53,27 @@ fn without_a_bin_a_prune_is_refused_and_nothing_changes() {
     assert!(matches!(err, ImportError::TrashUnavailable), "{err}");
     assert!(err.to_string().contains("trash"), "{err}");
     assert_eq!(snapshot(c.root()), before);
+}
+
+#[test]
+fn an_orphan_the_bin_refuses_stays_with_a_note_saying_why() {
+    let dir = TempDir::new().unwrap();
+    let mut c = imported(dir.path(), "update-v1.json");
+    let orphan = "legacy/removeLegacy.yml";
+    let s = apply_update(&mut c, &v2(), &prune(), Some(&NoBinHere as &dyn Trash)).unwrap();
+    assert!(s.pruned.is_empty(), "{:?}", s.pruned);
+    let notes: Vec<&str> = (s.notes.iter())
+        .filter(|n| n.file.as_deref() == Some(orphan))
+        .map(|n| n.detail.as_str())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "not pruned: could not move it to the trash: there is no Recycle Bin for this \
+             location, so nothing was deleted; to delete it for good, use your file manager"
+        ]
+    );
+    assert!(c.root().join(orphan).is_file());
 }
 
 #[test]

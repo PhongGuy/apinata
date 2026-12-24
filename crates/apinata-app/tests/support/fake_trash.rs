@@ -15,6 +15,7 @@ pub struct FakeTrash {
     count: Mutex<u32>,
     usable: bool,
     restores: bool,
+    refuses: Option<&'static str>,
 }
 
 impl FakeTrash {
@@ -24,6 +25,15 @@ impl FakeTrash {
             count: Mutex::new(0),
             usable: true,
             restores: true,
+            refuses: None,
+        }
+    }
+
+    /// A trash that looks usable but refuses every item with `why`.
+    pub fn refusing(why: &'static str) -> FakeTrash {
+        FakeTrash {
+            refuses: Some(why),
+            ..FakeTrash::new()
         }
     }
 
@@ -62,6 +72,9 @@ impl Trash for FakeTrash {
     fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
         if !self.usable {
             return Err(TrashError::Unavailable("no trash here".into()));
+        }
+        if let Some(why) = self.refuses {
+            return Err(TrashError::Refused(why.into()));
         }
         let mut count = self.count.lock().expect("lock");
         *count += 1;
