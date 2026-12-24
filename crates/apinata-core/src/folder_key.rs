@@ -100,7 +100,8 @@ fn unix_normal(text: &str) -> Option<String> {
 /// that stays as written.
 fn windows_forms(text: &str) -> Option<(String, String)> {
     let is_slash = |b: u8| matches!(b, b'/' | b'\\');
-    // Windows takes only this exact prefix literally and cleans up the other spellings of it.
+    // Only after this exact prefix does Windows take names literally. No name can hold a `/` or
+    // be `.`, so reading those as in a plain path ties no two real folders.
     let verbatim = text.starts_with(r"\\?\");
     let prefixed = match text.as_bytes() {
         &[a, b, b'?', c, ..] if [a, b, c].into_iter().all(is_slash) => Some(&text[4..]),
@@ -289,11 +290,13 @@ mod tests {
             (r"C:\work\.\api\.", r"\\?\C:\work\api"),
             ("\\\\?\\c:\\work\\api\\", r"\\?\C:\work\api"),
             ("//?/C:/work/api", r"\\?\C:\work\api"),
+            (r"\\?/C:\work", r"\\?\C:\work"),
             ("C:\\", "\\\\?\\C:\\"),
             ("c:/", "\\\\?\\C:\\"),
             (r"\\server\share\api", r"\\?\UNC\server\share\api"),
             ("//server/share//api/", r"\\?\UNC\server\share\api"),
             (r"\\?\unc\server\share\api", r"\\?\UNC\server\share\api"),
+            ("//?/UNC/server/share/api", r"\\?\UNC\server\share\api"),
             (r"\\Server\Share\Api", r"\\?\UNC\Server\Share\Api"),
             (r"\\?\UNC\server\share", "\\\\?\\UNC\\server\\share\\"),
             ("\\\\?\\UNC\\server\\share\\", "\\\\?\\UNC\\server\\share\\"),
@@ -332,6 +335,8 @@ mod tests {
             r"\\\server\share\api",
             r"\\.\C:\work",
             r"\\?\Volume{1}\work",
+            "\u{e9}:/x",
+            "//?/\u{e9}",
         ] {
             assert_eq!(windows(text).normal(), text);
         }

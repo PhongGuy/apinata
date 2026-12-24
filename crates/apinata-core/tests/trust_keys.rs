@@ -115,7 +115,6 @@ fn each_pair(a: &Value, b: &Value, check: impl Fn(&Case)) {
     }
 }
 
-// Fails today: the last of two equal keys wins, and any other spelling is ignored.
 #[test]
 fn a_denial_counts_under_every_spelling_of_the_folder() {
     let trusted = json!({"trusted": ["a.example", "b.example"]});
@@ -128,7 +127,6 @@ fn a_denial_counts_under_every_spelling_of_the_folder() {
     });
 }
 
-// Fails today, as above.
 #[test]
 fn lifting_a_denial_revives_nothing() {
     let trusted = json!({"trusted": ["a.example", "b.example"]});
@@ -150,7 +148,7 @@ fn lifting_a_denial_revives_nothing() {
     });
 }
 
-// Fails today: the pause is ignored. That the hosts resume is the one thing lifting brings back.
+// That the hosts resume is the one thing lifting a refusal brings back.
 #[test]
 fn an_unreadable_denial_pauses_the_hosts_of_every_spelling_until_it_is_removed() {
     let trusted = json!({"trusted": ["a.example"]});
@@ -179,7 +177,6 @@ fn an_unreadable_denial_pauses_the_hosts_of_every_spelling_until_it_is_removed()
     });
 }
 
-// Fails today: only the root's own spelling counts.
 #[test]
 fn a_lone_key_counts_in_any_spelling_and_is_saved_as_it_was_found() {
     let c = Case::new();
@@ -221,7 +218,28 @@ fn strangers(root: &str) -> Vec<String> {
     all
 }
 
-// Holds today.
+/// Asserts that a script entry granting everything under `key` grants the collection nothing.
+fn assert_no_script_trust(c: &Case, key: &str) {
+    let hash = script_hash("one");
+    let entry = json!({
+        "scripts": "allowed", "approved": [hash],
+        "files": "anywhere", "packages": "allowed", "fs": "read"
+    });
+    c.write(&[(key, &entry)]);
+    let (trust, coll) = (c.scripts(), c.coll.path());
+    assert_eq!(
+        (
+            trust.decision(coll),
+            trust.is_approved(coll, &hash),
+            trust.file_access(coll),
+            trust.packages(coll),
+            trust.script_fs(coll),
+        ),
+        (None, false, FileAccess::Collection, false, ScriptFs::Off),
+        "{key:?}"
+    );
+}
+
 #[test]
 fn trust_kept_for_another_folder_grants_nothing_here() {
     let c = Case::new();
@@ -229,10 +247,10 @@ fn trust_kept_for_another_folder_grants_nothing_here() {
     for key in strangers(&c.root()) {
         c.write(&[(key.as_str(), &trusted)]);
         assert!(!c.hosts().is_trusted(c.coll.path(), "a.example"), "{key:?}");
+        assert_no_script_trust(&c, &key);
     }
 }
 
-// Holds today.
 #[cfg(unix)]
 #[test]
 fn trust_kept_under_a_symlink_grants_nothing_to_its_target() {
@@ -241,9 +259,10 @@ fn trust_kept_under_a_symlink_grants_nothing_to_its_target() {
     std::os::unix::fs::symlink(c.coll.path(), &link).unwrap();
     c.write(&[(link.to_str().unwrap(), &json!({"trusted": ["a.example"]}))]);
     assert!(!c.hosts().is_trusted(c.coll.path(), "a.example"));
+    assert_no_script_trust(&c, link.to_str().unwrap());
 }
 
-// Holds today. macOS refuses such a name, so only Linux can run it.
+// macOS refuses such a name, so only Linux can run it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_folder_whose_name_is_not_utf_8_finds_its_own_key() {
@@ -261,7 +280,6 @@ fn app_text(file: &Value) -> String {
     format!("{}\n", serde_json::to_string_pretty(file).unwrap())
 }
 
-// Holds today.
 #[test]
 fn a_hosts_file_without_equal_keys_is_saved_byte_for_byte() {
     let c = Case::new();
@@ -295,8 +313,8 @@ impl Case {
     }
 }
 
-// Fails today. An undecided collection runs approved texts without asking, so the approvals
-// must go with the refusal, or choosing "Ask" would run them.
+// An undecided collection runs approved texts without asking, so the approvals must go with the
+// refusal, or choosing "Ask" would run them.
 #[test]
 fn a_script_refusal_drops_what_was_approved_for_good() {
     let (one, two) = (script_hash("one"), script_hash("two"));
@@ -326,7 +344,6 @@ fn a_script_refusal_drops_what_was_approved_for_good() {
     }
 }
 
-// Fails today: only one of the entries is read.
 #[test]
 fn approvals_of_every_spelling_count_when_nothing_is_refused() {
     let (one, two) = (script_hash("one"), script_hash("two"));
@@ -359,7 +376,6 @@ fn approvals_of_every_spelling_count_when_nothing_is_refused() {
     });
 }
 
-// Fails today.
 #[test]
 fn blocked_wins_over_an_unknown_value() {
     let c = Case::new();
@@ -390,7 +406,6 @@ fn lifted(trust: &ScriptTrust, coll: &Path, field: &str) -> bool {
     }
 }
 
-// Fails today.
 #[test]
 fn file_and_package_access_need_every_entry_that_speaks_to_agree() {
     let write = |folder: &str| json!({"write": folder});
@@ -418,6 +433,7 @@ fn file_and_package_access_need_every_entry_that_speaks_to_agree() {
                 assert!(!lifted(&c.scripts(), c.coll.path(), field), "{}", c.label);
                 c.save_other_script();
                 assert_eq!(c.entry_on_disk(), Value::Null, "{}", c.label);
+                assert!(!lifted(&c.scripts(), c.coll.path(), field), "{}", c.label);
             });
         }
         for silent in [json!({}), json!({field: null}), granting.clone()] {
@@ -428,7 +444,6 @@ fn file_and_package_access_need_every_entry_that_speaks_to_agree() {
     }
 }
 
-// Fails today.
 #[test]
 fn a_description_refusal_drops_its_addresses_for_good() {
     let origin = |link: &str| DescriptionOrigin::of(link).unwrap();
@@ -484,21 +499,24 @@ fn a_description_refusal_drops_its_addresses_for_good() {
     }
 }
 
-// Fails today: the last entry wins alone.
 #[test]
 fn the_first_module_record_wins_a_conflict() {
     let c = Case::new();
     let root = c.root();
     let (one, two) = (script_hash("one"), script_hash("two"));
-    let first = json!({"modules": {"a.js": one}});
-    let second = json!({"modules": {"a.js": two, "b.js": two}});
+    let first = json!({"modules": {"a.js": one}, "resolutions": {"": {"lib": "a.js"}}});
+    let second = json!({
+        "modules": {"a.js": two, "b.js": two},
+        "resolutions": {"": {"lib": "b.js", "more": "b.js"}}
+    });
     c.write(&[(root.as_str(), &first), (root.as_str(), &second)]);
     let record = c.scripts().module_record(c.coll.path());
     assert_eq!(record.file("a.js"), Some(Some(one.as_str())));
     assert_eq!(record.file("b.js"), Some(Some(two.as_str())));
+    assert_eq!(record.resolution("", "lib"), Some(Some("a.js")));
+    assert_eq!(record.resolution("", "more"), Some(Some("b.js")));
 }
 
-// Holds today.
 #[test]
 fn a_script_file_without_equal_keys_is_saved_byte_for_byte() {
     let c = Case::new();

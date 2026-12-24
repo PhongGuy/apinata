@@ -359,8 +359,8 @@ impl TrustStore {
         &self.path
     }
 
-    /// The key `collection`'s entry has in the file, as spelled there; the one it would get when it
-    /// has no entry.
+    /// The key `collection`'s entry has in the file, as spelled there; the one the next save gives
+    /// it when several entries were merged, or when it has no entry yet.
     pub fn stored_key(&self, collection: &Path) -> String {
         let key = folder_key(collection);
         let stored = self.collections.get_key_value(&key);
