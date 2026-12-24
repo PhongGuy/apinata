@@ -3625,49 +3625,6 @@ fn env_chain(
     chain
 }
 
-#[cfg(test)]
-mod inherited_tests {
-    use super::{Arc, EnvVariable, EnvView, VarValue, local_chain};
-    use crate::snapshot::DiskState;
-
-    fn env(name: &str, extends: Option<&str>) -> Arc<EnvView> {
-        Arc::new(EnvView {
-            name: name.into(),
-            variables: vec![EnvVariable::new("k", VarValue::Text("v".into()))],
-            color: None,
-            extends: extends.map(Into::into),
-            refused_parents: Vec::new(),
-            inherited: Vec::new(),
-            inherited_warning: None,
-            dirty: false,
-            disk: DiskState::Present,
-            reloaded: 0,
-        })
-    }
-
-    // The chain shares the snapshot's environments, so a notify copies no variable list.
-    #[test]
-    fn the_local_chain_shares_the_snapshots_environments() {
-        let envs = vec![env("a", Some("b")), env("b", None)];
-        let first = local_chain(&envs, Some("a".into()));
-        let second = local_chain(&envs, Some("a".into()));
-        assert_eq!(first.len(), 2);
-        for (chain, source) in [(&first, &envs), (&second, &envs)] {
-            for (link, env) in chain.iter().zip(source) {
-                assert!(Arc::ptr_eq(link.1.as_ref().unwrap(), env));
-            }
-        }
-    }
-
-    #[test]
-    fn a_cycle_and_a_missing_name_end_the_chain() {
-        let envs = vec![env("a", Some("b")), env("b", Some("a"))];
-        assert_eq!(local_chain(&envs, Some("a".into())).len(), 2);
-        let missing = local_chain(&envs, Some("zzz".into()));
-        assert!(missing.len() == 1 && missing[0].1.is_none());
-    }
-}
-
 /// The parts of a folder or collection config that shape a send.
 #[derive(PartialEq)]
 struct ConfigShape {
@@ -5749,4 +5706,47 @@ fn held_toast(undo: bool) -> crate::ui::Notice {
             .test_support()
             .into_any_element()
     })
+}
+
+#[cfg(test)]
+mod inherited_tests {
+    use super::{Arc, EnvVariable, EnvView, VarValue, local_chain};
+    use crate::snapshot::DiskState;
+
+    fn env(name: &str, extends: Option<&str>) -> Arc<EnvView> {
+        Arc::new(EnvView {
+            name: name.into(),
+            variables: vec![EnvVariable::new("k", VarValue::Text("v".into()))],
+            color: None,
+            extends: extends.map(Into::into),
+            refused_parents: Vec::new(),
+            inherited: Vec::new(),
+            inherited_warning: None,
+            dirty: false,
+            disk: DiskState::Present,
+            reloaded: 0,
+        })
+    }
+
+    // The chain shares the snapshot's environments, so a notify copies no variable list.
+    #[test]
+    fn the_local_chain_shares_the_snapshots_environments() {
+        let envs = vec![env("a", Some("b")), env("b", None)];
+        let first = local_chain(&envs, Some("a".into()));
+        let second = local_chain(&envs, Some("a".into()));
+        assert_eq!(first.len(), 2);
+        for (chain, source) in [(&first, &envs), (&second, &envs)] {
+            for (link, env) in chain.iter().zip(source) {
+                assert!(Arc::ptr_eq(link.1.as_ref().unwrap(), env));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cycle_and_a_missing_name_end_the_chain() {
+        let envs = vec![env("a", Some("b")), env("b", Some("a"))];
+        assert_eq!(local_chain(&envs, Some("a".into())).len(), 2);
+        let missing = local_chain(&envs, Some("zzz".into()));
+        assert!(missing.len() == 1 && missing[0].1.is_none());
+    }
 }
