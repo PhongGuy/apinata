@@ -49,9 +49,9 @@ unicode-segmentation = "1.13"
 # Already in the tree through url; scripts and emoji data for the hidden-character rules.
 icu_properties = "2.4"
 percent-encoding = "2.3.2"
-hyper = "=1.13.0"
+hyper = "=1.13.1"
 # Only to reset a cancelled gRPC request stream with CANCEL; the version hyper already uses.
-h2 = "=0.4.20"
+h2 = "=0.4.21"
 hyper-util = { version = "=0.1.21", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "tokio"] }
 tower = { version = "0.5.3", default-features = false }
 http = "1"
