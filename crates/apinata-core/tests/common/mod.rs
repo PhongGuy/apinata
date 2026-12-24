@@ -3,7 +3,7 @@
 
 use apinata_core::{
     Collection, ContextOptions, ExecOptions, Executor, Folder, RequestFile, ResolveError,
-    ResolvedRequest, VarContext, resolve,
+    ResolvedRequest, Trash, TrashError, TrashHandle, VarContext, resolve,
 };
 use std::fs;
 use std::path::Path;
@@ -16,6 +16,24 @@ pub async fn bounded<T>(wait: impl Future<Output = T>) -> T {
     match tokio::time::timeout(Duration::from_secs(60), wait).await {
         Ok(out) => out,
         Err(_) => panic!("the wait did not finish within 60 s"),
+    }
+}
+
+/// A trash that looks usable and takes nothing, as the Recycle Bin does on a network share.
+#[derive(Debug)]
+pub struct NoBinHere;
+
+impl Trash for NoBinHere {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, _: &Path) -> Result<TrashHandle, TrashError> {
+        Err(TrashError::Refused(
+            "there is no Recycle Bin for this location".into(),
+        ))
+    }
+    fn restore(&self, _: &TrashHandle) -> Result<(), TrashError> {
+        Err(TrashError::Missing)
     }
 }
 

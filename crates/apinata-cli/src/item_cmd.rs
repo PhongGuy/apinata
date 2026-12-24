@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anyhow::{Context as _, bail};
 use apinata_core::item_ops::{self, FolderPatch, FolderSections};
 use apinata_core::{
-    ApiKeyPlacement, AuthSpec, Collection, KeyValue, NewRequest, RequestKind, SystemTrash,
+    ApiKeyPlacement, AuthSpec, Collection, KeyValue, NewRequest, RequestKind, SystemTrash, Trash,
     TrashLog, VarValue, Variable,
 };
 use serde::Serialize;
@@ -150,7 +150,7 @@ fn go(args: &ItemArgs) -> anyhow::Result<()> {
                 item_ops::move_item(&mut c, path, into, before.as_deref(), after.as_deref())?;
             (format!("moved {path} to"), moved)
         }
-        ItemAction::Rm { path } => return remove(&mut c, path, json),
+        ItemAction::Rm { path } => return remove(&mut c, path, &SystemTrash::new(), json),
         ItemAction::Restore { pruned: false, .. } => return restore(&mut c, json),
         ItemAction::Restore {
             pruned: true,
@@ -198,9 +198,9 @@ fn go(args: &ItemArgs) -> anyhow::Result<()> {
 
 /// Move the item to the system trash and record it for `restore`; a sibling that could not
 /// be renumbered, or a record that could not be written, is a warning.
-fn remove(c: &mut Collection, path: &str, json: bool) -> anyhow::Result<()> {
+fn remove(c: &mut Collection, path: &str, bin: &dyn Trash, json: bool) -> anyhow::Result<()> {
     let log = TrashLog::default_dir().map(TrashLog::new);
-    let warnings = item_ops::trash_item_logged(c, path, &SystemTrash::new(), log.as_ref())?;
+    let warnings = item_ops::trash_item_logged(c, path, bin, log.as_ref())?;
     if json {
         let doc = RemovedDoc {
             removed: path,
@@ -573,4 +573,46 @@ fn relative(root: &Path, file: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apinata_core::{TrashError, TrashHandle};
+
+    /// A trash that takes nothing, as the Recycle Bin does on a network share.
+    #[derive(Debug)]
+    struct NoBinHere;
+
+    impl Trash for NoBinHere {
+        fn available(&self) -> bool {
+            true
+        }
+        fn trash(&self, _: &Path) -> Result<TrashHandle, TrashError> {
+            Err(TrashError::Refused(
+                "there is no Recycle Bin for this location".into(),
+            ))
+        }
+        fn restore(&self, _: &TrashHandle) -> Result<(), TrashError> {
+            Err(TrashError::Missing)
+        }
+    }
+
+    #[test]
+    fn rm_leaves_an_item_the_trash_refuses_and_says_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("a.yml");
+        let root = "opencollection: 1.0.0\n\ninfo:\n  name: t\n";
+        std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        let text = "info:\n  name: a\n  type: http\n  seq: 1\n\nhttp:\n  method: GET\n  url: http://127.0.0.1/\n";
+        std::fs::write(&file, text).expect("write");
+        let mut c = Collection::open(dir.path()).expect("opens");
+        let err = remove(&mut c, "a.yml", &NoBinHere, false).expect_err("refused");
+        assert_eq!(
+            err.to_string(),
+            "could not move it to the trash: there is no Recycle Bin for this location, so \
+             nothing was deleted; to delete it for good, use your file manager"
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), text);
+    }
 }

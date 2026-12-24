@@ -3,7 +3,7 @@
 
 #![cfg(target_os = "linux")]
 
-use apinata_core::{SystemTrash, Trash, TrashError};
+use apinata_core::{SystemTrash, Trash, TrashError, TrashHandle};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -99,5 +99,43 @@ fn a_home_trash_that_cannot_be_created_still_refuses() {
         "child_uncreatable_home_trash_refuses",
         &blocker.join("share"),
         &work.join("victim.txt"),
+    );
+}
+
+#[test]
+#[ignore = "run by the parent test with a scratch XDG_DATA_HOME"]
+fn child_restores_an_entry_with_an_absolute_path() {
+    let data = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("data home"));
+    let original = std::path::PathBuf::from(std::env::var_os("VICTIM").expect("victim"));
+    let (files, info) = (data.join("Trash/files"), data.join("Trash/info"));
+    for dir in [&files, &info] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let receipt = info.join("gone.txt.trashinfo");
+    let text = format!(
+        "[Trash Info]\nPath={}\nDeletionDate=2026-12-01T10:00:00\n",
+        original.display()
+    );
+    fs::write(&receipt, text).unwrap();
+    fs::write(files.join("gone.txt"), "x").unwrap();
+
+    let handle = TrashHandle::new(original.clone(), receipt.clone().into_os_string());
+    SystemTrash::new().restore(&handle).expect("restored");
+
+    assert_eq!(fs::read_to_string(&original).unwrap(), "x");
+    assert!(!receipt.exists() && !files.join("gone.txt").exists());
+}
+
+// Undo must keep working for what an earlier release trashed: it wrote absolute paths, and the
+// record holds the receipt's path as the id.
+#[test]
+fn an_entry_an_earlier_release_wrote_is_restored() {
+    let scratch = tempfile::tempdir().unwrap();
+    let work = scratch.path().canonicalize().unwrap().join("work");
+    fs::create_dir(&work).unwrap();
+    run_child(
+        "child_restores_an_entry_with_an_absolute_path",
+        &scratch.path().join("share"),
+        &work.join("gone.txt"),
     );
 }

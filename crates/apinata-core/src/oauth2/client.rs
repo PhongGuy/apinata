@@ -118,6 +118,12 @@ pub(crate) fn build(
     } else {
         (&cfg.token_url, OAuth2Stage::Token)
     };
+    // A refresh URL left empty is the token URL, so an error names the setting to fix.
+    let named = if *template == cfg.token_url {
+        "the token URL"
+    } else {
+        "the refresh token URL"
+    };
     let mut secrets = cfg.secrets.clone();
     let add = |secrets: &mut Vec<String>, value: &str| {
         if !value.is_empty() && !secrets.iter().any(|s| s == value) {
@@ -187,7 +193,7 @@ pub(crate) fn build(
 
     let mut url = Url::parse(&crate::resolve::with_scheme(template.clone())).map_err(|_| {
         OAuth2Error::Resolve(crate::ResolveError::InvalidUrl {
-            url: "the token URL".to_owned(),
+            url: named.to_owned(),
         })
     })?;
     for param in cfg.params.iter().filter(|p| p.stage == stage) {

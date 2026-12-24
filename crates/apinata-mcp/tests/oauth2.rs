@@ -237,6 +237,53 @@ async fn an_untrusted_refresh_host_files_an_approval_and_keeps_the_cached_token(
 }
 
 #[tokio::test]
+async fn a_refresh_the_provider_cannot_serve_names_its_answer_and_keeps_the_token() {
+    let p = MockServer::start().await;
+    let expired = json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 0, "refresh_token": REFRESH});
+    Mock::given(method("POST"))
+        .and(body_string_contains("grant_type=client_credentials"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(expired))
+        .expect(1)
+        .mount(&p)
+        .await;
+    let busy = json!({"error": "oops", "error_description": format!("no luck with {REFRESH}")});
+    Mock::given(method("POST"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(busy))
+        .up_to_n_times(1)
+        .mount(&p)
+        .await;
+    let fresh = json!({"access_token": "tok-2", "token_type": "Bearer", "expires_in": 3600});
+    Mock::given(method("POST"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fresh))
+        .expect(1)
+        .mount(&p)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(Echo)
+        .expect(2)
+        .mount(&p)
+        .await;
+    let uri = p.uri();
+    let token_url = format!("{uri}/token");
+    let request = get(&format!("{uri}/r"), &refreshing(&token_url, &token_url), "");
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("r.yml", &request)]).await;
+    server.ok("send_request", json!({"path": "r.yml"})).await;
+    let message = server.err("send_request", json!({"path": "r.yml"})).await;
+    assert!(
+        message.contains("The token endpoint answered 503: oops")
+            && message.contains("only the token request was sent"),
+        "{message}"
+    );
+    assert!(
+        !message.contains(REFRESH) && !message.contains(TOKEN),
+        "{message}"
+    );
+    server.ok("send_request", json!({"path": "r.yml"})).await;
+}
+
+#[tokio::test]
 async fn a_cancel_during_the_token_fetch_sends_nothing() {
     let p = MockServer::start().await;
     let body = json!({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600});
