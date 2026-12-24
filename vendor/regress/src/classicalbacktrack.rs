@@ -179,6 +179,9 @@ fn bracket_fuel(bc: &crate::types::BracketContents) -> u64 {
 /// FUEL: charge per group name copied into a match, an allocation each.
 const NAME_FUEL: u64 = 4;
 
+/// FUEL: the bytes of a group name that cost one more unit to copy.
+const NAME_BYTES_PER_FUEL: usize = 64;
+
 /// FUEL: charge per unit of a case-folding backreference.
 const ICASE_UNIT_FUEL: u64 = 3;
 
@@ -1286,7 +1289,10 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
     // FUEL: a match copies every group, and a pattern with names copies each name.
     fn charge_match(&mut self) -> bool {
         let re = self.matcher.re;
-        let names = NAME_FUEL * re.group_names.len() as u64;
+        let names = re.group_names.iter();
+        let names: u64 = names
+            .map(|name| NAME_FUEL + (name.len() / NAME_BYTES_PER_FUEL) as u64)
+            .sum();
         self.matcher.charge(u64::from(re.groups) + names)
     }
 

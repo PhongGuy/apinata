@@ -27,12 +27,12 @@ left_out = [".github/dependabot.yml", ".github/workflows/rust.yml", ".gitignore"
 
 [changed]
 "Cargo.toml" = "3e3d6942f9d44520424dd675427020d198f6f716f0e8c3118f809697c5c444cb"
-"src/api.rs" = "47c97f560ed3fe75d4ce638ebf7e80c79adda274b46a27cae002cd8db3c367b8"
-"src/classicalbacktrack.rs" = "6459592c1de93fc0367f5a94b856ffe6b6e477d8628e0226375684b6e72826d6"
+"src/api.rs" = "c53ca06806a01366fe3f1df8a258dca73e11eeaa8daf38d0df9ad17b34c89445"
+"src/classicalbacktrack.rs" = "9c561c2d8ebf003c8395ba694521a0ed0e48d996e0c66ab0c5a0ed8933bc6f9f"
 "tests/common/mod.rs" = "8899d0a933bf665e5176943651c49aca289e45cf1e716c4a6bd354b23b17634b"
 
 [added]
-"tests/fuel.rs" = "afa4d985f25d18d7a94e7dd4a9daba2bac3ce68b7d6ba129aeca420dfe876a44"
+"tests/fuel.rs" = "0574cc416571b23ea49b488866f1ecd4d648962679896e1d4c4a46c19b9ec6bd"
 "tests/fuel_alloc.rs" = "31b0005ca619938f89a1f41f3a7919449a0d4bb0631586e7d634ece7fda23653"
 "tests/fuel_prefix.rs" = "d73170abe5a7512506e125063f8b92fc847cb9d452966b117ce137392c14502f"
 

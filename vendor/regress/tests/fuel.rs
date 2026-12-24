@@ -63,6 +63,14 @@ fn a_match_that_cannot_be_paid_for_is_not_returned() {
 }
 
 #[test]
+fn a_long_group_name_costs_a_unit_for_each_64_bytes() {
+    for (len, more) in [(63, 0), (64, 1), (4_000, 62)] {
+        let named = format!("(?<{}>a)", "n".repeat(len));
+        assert_eq!(need(&named, "", "a"), need("(?<n>a)", "", "a") + more);
+    }
+}
+
+#[test]
 fn running_out_is_an_error_with_a_message() {
     let error: Box<dyn std::error::Error> = Box::new(Exhausted::Fuel);
     assert_eq!(error.to_string(), "the search ran out of fuel");
