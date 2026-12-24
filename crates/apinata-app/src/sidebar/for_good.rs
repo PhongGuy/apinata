@@ -8,6 +8,7 @@ use gpui_kit::{Context, Window};
 use super::Sidebar;
 use super::batch::{Batch, Refusal, Verb, delete_for_good_ask};
 use crate::command::{Command, TreeOp};
+use crate::stale::is_within;
 
 impl Sidebar {
     /// Asks about the items of `batch` the trash can never hold, unless a Ctrl+Z claimed the
@@ -45,16 +46,17 @@ impl Sidebar {
         .detach();
     }
 
-    // Whether any of `refused` holds unsaved edits. The snapshot is asked besides the tree's
-    // rows, which leave out what a filter hides inside a folder.
+    // Whether any of `refused` holds unsaved edits, a never saved request's among them. Read from
+    // the snapshot, since a filter hides rows from the tree; only `requests` lists the drafts.
     fn loses_edits(&self, root: &Path, refused: &[Refusal], cx: &Context<Self>) -> bool {
-        let snapshot = self.workspace.read(cx).snapshot(root, cx);
-        self.dirty_within(root, refused.iter().map(|r| &r.item))
-            || snapshot.is_some_and(|s| {
-                (s.content.rows.iter().filter(|row| row.dirty)).any(|row| {
-                    (refused.iter()).any(|r| crate::stale::is_within(&row.path, &r.item))
-                })
-            })
+        let Some(snapshot) = self.workspace.read(cx).snapshot(root, cx) else {
+            return false;
+        };
+        let content = &snapshot.content;
+        let rows = content.rows.iter().filter(|r| r.dirty).map(|r| &r.path);
+        let requests = (content.requests.iter()).filter(|(_, v)| v.dirty);
+        rows.chain(requests.map(|(path, _)| path))
+            .any(|path| refused.iter().any(|r| is_within(path, &r.item)))
     }
 
     // Deletes what the user agreed to, only in the instance they were asked about. The batch is

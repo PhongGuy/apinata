@@ -1,12 +1,15 @@
 //! After the Recycle Bin says it can never hold an item, the sidebar asks once whether to delete
 //! it for good. Only the red button deletes. The refusal comes from a fake trash.
 
+use crate::approval_prompt::mouse;
 use crate::sidebar_trash::{
     click_undo, delete_then_ctrl_z_at_once, has, press, select_and_delete, shell_with_bin,
 };
 use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
+use apinata_app::sidebar::UndoDelete;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use std::fs;
@@ -287,13 +290,10 @@ fn a_changed_kind_while_asking_deletes_nothing(cx: &mut TestAppContext) {
     assert_eq!(fs::read_to_string(at.join("keep.txt")).unwrap(), "keep");
 }
 
-// A filter hides the edited request, and the question still speaks of it.
-#[gpui_kit::test]
-fn unsaved_edits_a_filter_hides_in_a_refused_folder_are_named(cx: &mut TestAppContext) {
-    let bin = Arc::new(FakeTrash::cannot_hold(&["f"], NO_BIN));
-    let h = shell_with_bin(cx, range_files(), bin);
+// Edits `edited`, filters it out of the tree and expects the question about "f" to name it.
+fn hidden_edits_are_named(cx: &mut TestAppContext, h: &SidebarHarness, edited: &str) {
     h.ws.update(cx, |w, cx| {
-        w.send(&h.root, edit_url("f/z.yml", "http://x/edited"), cx)
+        w.send(&h.root, edit_url(edited, "http://x/edited"), cx)
     });
     cx.run_until_parked();
     let input = h.view.read_with(cx, |s, _| s.filter().clone());
@@ -303,13 +303,107 @@ fn unsaved_edits_a_filter_hides_in_a_refused_folder_are_named(cx: &mut TestAppCo
     })
     .unwrap();
     frame(cx, h.win);
-    let hidden = h.view.read_with(cx, |s, _| s.row_expanded(&row("f/z.yml")));
+    let hidden = h.view.read_with(cx, |s, _| s.row_expanded(&row(edited)));
     assert_eq!(hidden, None, "the filter hides the edited request");
-    select_and_delete(cx, &h, "f");
-    let (_, detail) = prompt(cx);
+    select_and_delete(cx, h, "f");
+    let (title, detail) = prompt(cx);
+    assert_eq!(title, "Delete \"f\" for good?");
     assert!(detail.contains("Unsaved edits are lost."), "{detail}");
     answer_confirm(cx, "confirm-cancel");
-    assert!(h.root.join("f/z.yml").exists());
+    assert!(h.root.join("f/x.yml").exists());
+}
+
+#[gpui_kit::test]
+fn unsaved_edits_a_filter_hides_in_a_refused_folder_are_named(cx: &mut TestAppContext) {
+    let bin = Arc::new(FakeTrash::cannot_hold(&["f"], NO_BIN));
+    let h = shell_with_bin(cx, range_files(), bin);
+    hidden_edits_are_named(cx, &h, "f/z.yml");
+}
+
+// A request never saved has no file, and goes with the folder all the same.
+#[gpui_kit::test]
+fn a_draft_a_filter_hides_in_a_refused_folder_is_named(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["f"]);
+    h.ws.update(cx, |w, cx| w.new_draft(&h.root, ip("f"), cx))
+        .expect("a draft");
+    cx.run_until_parked();
+    let draft = h.ws.read_with(cx, |w, _| {
+        let tab = w.tabs().active().expect("the draft tab");
+        tab.item().expect("a request").as_str().to_owned()
+    });
+    assert!(draft.starts_with("f/"), "{draft}");
+    hidden_edits_are_named(cx, &h, &draft);
+}
+
+// The first click of a double click answers the ordinary prompt, so the second meets this one.
+#[gpui_kit::test]
+fn the_second_half_of_a_double_click_deletes_nothing(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["a.yml"]);
+    h.ws.update(cx, |w, cx| {
+        w.send(&h.root, edit_url("a.yml", "http://x/edited"), cx)
+    });
+    cx.run_until_parked();
+    select_and_delete(cx, &h, "a.yml");
+    let center = |cx: &mut TestAppContext, id: &'static str| {
+        frame(cx, h.win);
+        cx.update_window(h.win, |_, w, _| w.find(id).bounds().center())
+            .unwrap()
+    };
+    let at = center(cx, "confirm-delete");
+    mouse(cx, h.win, at, 1);
+    let at = center(cx, YES);
+    mouse(cx, h.win, at, 2);
+    assert!(h.root.join("a.yml").exists());
+    assert_eq!(prompt(cx).0, "Delete \"a.yml\" for good?");
+    mouse(cx, h.win, at, 1);
+    assert!(!confirm_open(cx));
+    assert!(!h.root.join("a.yml").exists());
+}
+
+#[gpui_kit::test]
+fn a_question_that_goes_away_keeps_the_file_and_the_next_delete_asks(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["a.yml"]);
+    select_and_delete(cx, &h, "a.yml");
+    assert!(confirm_open(cx));
+    cx.update_window(h.win, |_, w, cx| w.close_dialog(cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!confirm_open(cx));
+    assert!(h.root.join("a.yml").exists());
+    select_and_delete(cx, &h, "a.yml");
+    assert_eq!(prompt(cx).0, "Delete \"a.yml\" for good?");
+}
+
+// An older toast's Undo pressed while the question is open leaves a delete to redo.
+fn redo_after_answer(cx: &mut TestAppContext, answer: &'static str) -> bool {
+    let (h, _bin) = shell(cx, &["a.yml"]);
+    let c = h.root.join("c.yml");
+    select_and_delete(cx, &h, "c.yml");
+    assert!(!c.exists());
+    select_and_delete(cx, &h, "a.yml");
+    assert!(confirm_open(cx));
+    cx.update_window(h.win, |_, w, cx| {
+        h.view.update(cx, |s, cx| s.undo_delete(&UndoDelete, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(c.exists(), "the undo brought it back");
+    answer_confirm(cx, answer);
+    frame(cx, h.win);
+    focus_tree(cx, &h);
+    press(cx, &h, &secondary("shift-z"));
+    frame(cx, h.win);
+    !c.exists()
+}
+
+#[gpui_kit::test]
+fn a_no_keeps_the_redo(cx: &mut TestAppContext) {
+    assert!(redo_after_answer(cx, "confirm-cancel"));
+}
+
+#[gpui_kit::test]
+fn a_yes_ends_the_redo(cx: &mut TestAppContext) {
+    assert!(!redo_after_answer(cx, YES));
 }
 
 // Two deletes refused before the first question is answered: the second is only reported.
