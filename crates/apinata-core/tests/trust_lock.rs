@@ -171,3 +171,86 @@ fn trusting_a_listed_host_leaves_a_hand_formatted_file_alone() {
     TrustStore::update(&file, |s| s.trust(coll.path(), "a.example")).unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), by_hand);
 }
+
+const HOLDER_DIR: &str = "APINATA_TEST_TRUST_LOCK_DIR";
+
+// The other program of the test below: with the variable set it takes both locks, says so and
+// keeps them until it is killed. Run on its own, it does nothing.
+#[test]
+fn child_holds_both_locks() {
+    let Some(dir) = std::env::var_os(HOLDER_DIR) else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    let _hosts = hold(&dir.join("trusted-hosts.json"));
+    let _scripts = hold(&dir.join("script-trust.json"));
+    fs::write(dir.join("held"), "").unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// Kills the holder when the test ends, passed or failed.
+struct Holder(std::process::Child);
+
+impl Holder {
+    fn kill(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+#[test]
+fn a_killed_program_frees_both_locks() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let hosts = state.path().join("trusted-hosts.json");
+    let scripts = state.path().join("script-trust.json");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["trust_lock::child_holds_both_locks", "--exact"])
+        .env(HOLDER_DIR, state.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut holder = Holder(child);
+    let limit = Instant::now() + HANGS;
+    while !state.path().join("held").exists() {
+        assert!(Instant::now() < limit, "the child never took the locks");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let deny = || TrustStore::update(&hosts, |s| s.deny(coll.path(), "a.example"));
+    let block = || {
+        ScriptTrust::update(&scripts, |t| {
+            t.set_decision(coll.path(), Some(ScriptDecision::Blocked))
+        })
+    };
+    assert_busy(&deny(), &hosts);
+    assert_busy(&block(), &scripts);
+    holder.kill();
+    // Windows may free a dead program's locks a while after it ends.
+    let limit = Instant::now() + HANGS;
+    let settled = |write: &dyn Fn() -> Result<(), TrustError>| {
+        loop {
+            match write() {
+                Err(TrustError::Busy { .. }) if Instant::now() < limit => {}
+                got => return got,
+            }
+        }
+    };
+    settled(&deny).unwrap();
+    settled(&block).unwrap();
+    assert!(
+        TrustStore::load(&hosts)
+            .unwrap()
+            .is_denied(coll.path(), "a.example")
+    );
+    assert_eq!(
+        ScriptTrust::load(&scripts).unwrap().decision(coll.path()),
+        Some(ScriptDecision::Blocked)
+    );
+}
