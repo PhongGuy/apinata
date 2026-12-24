@@ -432,6 +432,8 @@ impl ConfigEditor {
             ));
         }
         if let Some(contract) = &contract {
+            // Its box's text decides whether Save shows, before any edit is sent.
+            subs.push(cx.observe(contract, |_, _, cx| cx.notify()));
             subs.push(cx.subscribe_in(
                 contract,
                 window,
@@ -800,6 +802,44 @@ impl ConfigEditor {
         sent
     }
 
+    /// Whether a box here holds text it has not sent: a secret, or the Contract source.
+    pub fn holds_unsent(&self, cx: &App) -> bool {
+        self.holds_secret_typing(cx)
+            || (self.contract.as_ref()).is_some_and(|c| c.read(cx).owed(cx).is_some())
+    }
+
+    /// Sends what [`Self::holds_unsent`] tells of, as Enter in each box would, for a save to
+    /// follow; true when an edit went out.
+    pub fn commit_unsent(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut sent = self.commit_pending_secret(cx);
+        let contract = self.contract.clone();
+        if let Some(edit) = contract.and_then(|c| c.update(cx, |c, cx| c.take_pending(cx))) {
+            self.send(edit, Some(ConfigSection::Contract), cx);
+            sent = true;
+        }
+        sent
+    }
+
+    /// Whether what is shown differs from the saved file, counting text a box still holds back.
+    pub fn shows_changes(&self, cx: &App) -> bool {
+        let Some(view) = self.view(cx) else {
+            return false;
+        };
+        if self.holds_secret_typing(cx) {
+            return true;
+        }
+        // A source on its way to the snapshot counts as shown too, so the mark never blinks.
+        let shown = self.contract.as_ref().and_then(|c| {
+            let c = c.read(cx);
+            let sent = || (self.busy(Field::Contract, cx)).then(|| c.committed().clone());
+            c.owed(cx).or_else(sent)
+        });
+        match shown {
+            Some(setting) => view.clean_contract != Some(setting),
+            None => view.dirty,
+        }
+    }
+
     /// The warnings a save gives for typed values it cannot take.
     pub fn unsaved(&self, cx: &App) -> Vec<String> {
         self.network()
@@ -817,12 +857,8 @@ impl ConfigEditor {
 
     /// Writes the settings to their file.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        self.commit_pending_secret(cx);
-        // What the Contract box shows is what is written: this save commits it as Enter would.
-        let contract = self.contract.clone();
-        if let Some(edit) = contract.and_then(|c| c.update(cx, |c, cx| c.take_pending(cx))) {
-            self.send(edit, Some(ConfigSection::Contract), cx);
-        }
+        // What the boxes show is what is written.
+        self.commit_unsent(cx);
         let target = self.target.target();
         let root = self.root.clone();
         // The typed scripts are approved only once the write is confirmed.
@@ -1197,7 +1233,7 @@ impl ConfigEditor {
         if !self.save_possible(cx) {
             return None;
         }
-        let dirty = self.view(cx).is_some_and(|v| v.dirty);
+        let dirty = self.shows_changes(cx);
         let slot = div().id("config-save").test_support().flex_none();
         if !dirty {
             let discard = crate::env_editor::discard_button("config-discard-slot", true, cx)

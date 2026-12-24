@@ -54,11 +54,23 @@ impl ContractSection {
         let source = crate::hidden_tokens::input(window, cx, |s| {
             s.placeholder("openapi.json or https://api.example.com/openapi.json")
         });
-        let sub = cx.subscribe(&source, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit(cx),
-            InputEvent::Change => this.drop_stale_status(cx),
-            _ => {}
-        });
+        let sub = cx.subscribe_in(
+            &source,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                match event {
+                    // The blur a close prompt causes keeps the typing; only its Save commits it.
+                    InputEvent::Blur if crate::closing::asking(window, cx) => {}
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit(cx),
+                    InputEvent::Change => {
+                        this.drop_stale_status(cx);
+                        // The settings around the box mark themselves changed by its text.
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            },
+        );
         ContractSection {
             enabled: false,
             source,
@@ -126,6 +138,11 @@ impl ContractSection {
         ContractSetting::new(self.enabled, source.map(str::to_owned))
     }
 
+    /// The setting as last loaded or sent, without text the box still holds back.
+    pub fn committed(&self) -> &ContractSetting {
+        &self.last
+    }
+
     /// Whether `edit` is older than the setting as last committed.
     pub fn lags(&self, edit: &Edit) -> bool {
         matches!(edit, Edit::Contract(sent) if *sent != self.last)
@@ -164,15 +181,21 @@ impl ContractSection {
         }
     }
 
-    // The setting the box owes: its text is not as it was put there, and trimmed it names
-    // another source than the committed one trimmed alike. So a link that came with the file
-    // is never sent back as if typed, however the box or the trimming spells it.
+    // The setting the box owes, which from here on counts as committed.
     fn pending(&mut self, cx: &App) -> Option<ContractSetting> {
+        let owed = self.owed(cx);
+        self.shown = self.source.read(cx).value().to_string();
+        owed
+    }
+
+    /// The setting the box holds back until Enter or blur: its text is not as it was put there,
+    /// and trimmed it names another source than the committed one trimmed alike. So a link that
+    /// came with the file is never taken as typed, however the box or the trimming spells it.
+    pub fn owed(&self, cx: &App) -> Option<ContractSetting> {
         let text = self.source.read(cx).value();
         if *text == *self.shown {
             return None;
         }
-        self.shown = text.to_string();
         let setting = self.setting(cx);
         let committed = self.last.source.as_deref().map(str::trim);
         let committed = committed.filter(|s| !s.is_empty());

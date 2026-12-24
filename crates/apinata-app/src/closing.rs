@@ -639,7 +639,7 @@ fn holding(scope: &CloseScope, window: &Window, cx: &App) -> Option<Entity<TabAr
     tab_area(window, cx).filter(|a| a.read(cx).holds_typing_in(only(scope), cx))
 }
 
-// The unsaved work in scope, counting an OAuth secret typed but not yet sent as its tab's
+// The unsaved work in scope, counting text a tab's box holds back, not yet sent, as its tab's
 // target, so the prompt asks about it while the typing stays out of the store.
 fn unsaved_in(
     workspace: &Entity<Workspace>,
@@ -649,7 +649,7 @@ fn unsaved_in(
 ) -> Vec<Unsaved> {
     let mut unsaved = workspace.read(cx).unsaved(only(scope), cx);
     let typed = tab_area(window, cx)
-        .map(|a| a.read(cx).typed_secret_targets(only(scope), cx))
+        .map(|a| a.read(cx).unsent_targets(only(scope), cx))
         .unwrap_or_default();
     for (root, target) in typed {
         match unsaved.iter_mut().find(|u| u.root == root) {
@@ -848,10 +848,10 @@ async fn save_all(
     let (tx, rx) = async_channel::unbounded::<bool>();
     let ids = Rc::new(RefCell::new(HashSet::new()));
     let started = cx.update(|window, cx| {
-        // Typed secrets become edits now, each ahead of the save that writes it.
+        // Text the boxes hold back becomes edits now, each ahead of the save that writes it.
         let unsaved = unsaved_in(&workspace, &scope, window, cx);
         if let Some(area) = tab_area(window, cx) {
-            area.update(cx, |a, cx| a.send_pending_secrets(only(&scope), cx));
+            area.update(cx, |a, cx| a.send_unsent(only(&scope), cx));
         }
         let mut drafts = Vec::new();
         for u in unsaved {

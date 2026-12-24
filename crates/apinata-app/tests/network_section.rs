@@ -794,6 +794,27 @@ fn the_save_key_keeps_a_proxy_password_still_being_typed(cx: &mut TestAppContext
     assert_eq!(env, "APINATA_PROXY_PASSWORD='pw'\n");
 }
 
+#[gpui_kit::test]
+fn save_shows_while_a_proxy_password_is_still_being_typed(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", root_with_password("").as_str())]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    let (win, ed) = editor(cx, &ws, &root, ConfigTarget::Collection);
+    ed.update(cx, |e, cx| e.set_section(ConfigSection::Network, cx));
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| w.click("proxy-password", cx))
+        .unwrap();
+    frame(cx, win);
+    // No frame is forced after a key: the settings must redraw for the typing by themselves.
+    let saves = |cx: &mut TestAppContext, key: &str| {
+        cx.simulate_keystrokes(win, key);
+        cx.run_until_parked();
+        cx.update_window(win, |_, w, _| w.try_find("config-save-button").is_some())
+            .unwrap()
+    };
+    assert!(saves(cx, "p"));
+    assert!(!saves(cx, "backspace"), "back to the saved password");
+}
+
 // A PEM row over a PKCS#12 row whose bundle sits deep in folders, its passphrase held in
 // `.env` until the save, drawn in a window `width` wide.
 fn pem_over_bundle(cx: &mut TestAppContext, width: f32) -> (AnyWindowHandle, Host) {
