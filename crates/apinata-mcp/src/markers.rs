@@ -233,7 +233,7 @@ fn restore_entries(
         let mut fits = stored.iter().filter_map(&fit);
         let found = match fits.next() {
             Some(first) if fits.all(|other| other == first) => Some(first),
-            Some(_) if aligned => stored.get(i).and_then(&fit),
+            Some(_) if aligned => stored.get(i).and_then(fit),
             _ => None,
         };
         match found {
