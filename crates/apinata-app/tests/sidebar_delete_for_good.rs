@@ -9,7 +9,7 @@ use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
 use apinata_app::actor::Faults;
-use apinata_app::command::{Command, TreeOp};
+use apinata_app::command::{Command, Target, TreeOp};
 use apinata_app::sidebar::UndoDelete;
 use apinata_app::sidebar::batch::{Batch, Verb};
 use apinata_app::sidebar::model::node_id;
@@ -325,6 +325,33 @@ fn unsaved_edits_a_filter_hides_in_a_refused_folder_are_named(cx: &mut TestAppCo
     let bin = Arc::new(FakeTrash::cannot_hold(&["f"], NO_BIN));
     let h = shell_with_bin(cx, range_files(), bin);
     hidden_edits_are_named(cx, &h, "f/z.yml");
+}
+
+// An edit the actor holds back because the file changed on disk leaves its row clean.
+#[gpui_kit::test]
+fn edits_held_back_in_a_refused_folder_are_named(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["a.yml", "f"]);
+    let file = h.root.join("f/x.yml");
+    fs::write(&file, request("x", "http://x/disk")).unwrap();
+    h.ws.update(cx, |w, cx| {
+        w.send(&h.root, Command::Reload(vec![file.clone()]), cx);
+        w.send(&h.root, edit_url("f/x.yml", "http://x/edited"), cx);
+    });
+    cx.run_until_parked();
+    let snap = ws_snap(cx, &h.ws, &h.root);
+    assert!(snap.stale.contains_key(&Target::Request(ip("f/x.yml"))));
+    assert!(snap.content.rows.iter().all(|r| !r.dirty));
+    select_and_delete(cx, &h, "a.yml");
+    let (_, detail) = prompt(cx);
+    assert!(
+        !detail.contains("Unsaved edits"),
+        "held elsewhere: {detail}"
+    );
+    answer_confirm(cx, "confirm-cancel");
+    select_and_delete(cx, &h, "f");
+    let (_, detail) = prompt(cx);
+    assert!(detail.contains("Unsaved edits are lost."), "{detail}");
+    answer_confirm(cx, "confirm-cancel");
 }
 
 // A request never saved has no file, and goes with the folder all the same.
