@@ -629,11 +629,11 @@ impl BodyView {
         // An edit moves text under the editor-mode hits, so they are found again in place.
         let editor_edits = cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && this.own_editor_find() && this.find_open {
-                // A scan already running read the old text, so its offsets must not land. The
-                // label goes on saying "Searching…" until the rescan has an answer.
-                let searching = this.find_scanning;
+                // The count, the offsets and a costly verdict are the old text's, so the find
+                // counts as scanning until the rescan lands. An invalid pattern stays invalid.
                 this.void_find_scan();
-                this.find_scanning = searching;
+                this.find_scanning = true;
+                this.find_problem = this.find_problem.filter(|p| *p != COSTLY_PATTERN);
                 let timer = cx.background_executor().timer(SETTLE);
                 this.edit_settle = Some(cx.spawn(async move |this, cx| {
                     timer.await;
@@ -1185,7 +1185,7 @@ impl BodyView {
         self.reshape(true, window, cx);
         // The match sits elsewhere in the new layout; the marker re-reveals it once that exists.
         self.reveal_editor.set(true);
-        if let Some(hit) = self.editor_hit.and_then(|ix| self.editor_hits.get(ix)) {
+        if let Some(hit) = (self.known_editor_hit()).and_then(|ix| self.editor_hits.get(ix)) {
             *self.centre_hit.borrow_mut() = Some((hit.clone(), 1));
         }
         cx.notify();
@@ -1328,12 +1328,19 @@ impl BodyView {
         self.find_open && !self.find_input.read(cx).value().is_empty()
     }
 
-    /// Moves to the next match, wrapping, and scrolls it into view.
+    // The current editor-mode hit, or none while a scan is still to answer: after an edit the
+    // hits kept until then hold offsets into the old text.
+    fn known_editor_hit(&self) -> Option<usize> {
+        self.editor_hit.filter(|_| !self.find_scanning)
+    }
+
+    /// Moves to the next match, wrapping, and scrolls it into view. Does nothing while a scan is
+    /// still to answer.
     pub fn find_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.in_rows() {
             self.step_row_match(1);
         } else if self.own_editor_find() {
-            if let Some(ix) = self.editor_hit {
+            if let Some(ix) = self.known_editor_hit() {
                 self.select_hit((ix + 1) % self.editor_hits.len(), cx);
             }
         } else {
@@ -1390,7 +1397,7 @@ impl BodyView {
             let back = self.row_matches.len().saturating_sub(1);
             self.step_row_match(back);
         } else if self.own_editor_find() {
-            if let Some(ix) = self.editor_hit {
+            if let Some(ix) = self.known_editor_hit() {
                 let len = self.editor_hits.len();
                 self.select_hit((ix + len - 1) % len, cx);
             }
@@ -3252,7 +3259,10 @@ impl BodyView {
         let text = editor.value();
         let matcher = &editor.search_session().matcher;
         let at = if self.own_editor_find() {
-            (self.editor_hit.and_then(|ix| self.editor_hits.get(ix))).map(|r| r.start)
+            (self
+                .known_editor_hit()
+                .and_then(|ix| self.editor_hits.get(ix)))
+            .map(|r| r.start)
         } else {
             (matcher.current()).and_then(|ix| matcher.matched_ranges().get(ix).map(|r| r.start))
         }

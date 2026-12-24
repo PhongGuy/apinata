@@ -637,3 +637,120 @@ fn a_new_body_drops_the_hits_of_the_last_one_before_its_scan_lands(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(marked(cx, &view), ["xxx", "x"]);
 }
+
+// Turns scratch editing on, with regular expressions in the find bar.
+fn edit_mode(cx: &mut TestAppContext, win: AnyWindowHandle, view: &Entity<BodyView>) {
+    view.update(cx, |v, cx| {
+        v.set_editable(true);
+        v.set_find_regex(true, cx);
+    });
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.set_editing(true, w, cx))
+    })
+    .unwrap();
+}
+
+// Types `text` over `range` of the body.
+fn type_over(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    view: &Entity<BodyView>,
+    range: Range<usize>,
+    text: &str,
+) {
+    let ed = view.read_with(cx, |v, _| v.editor().clone());
+    cx.update_window(win, |_, w, cx| {
+        ed.update(cx, |e, cx| {
+            e.focus(w, cx);
+            e.set_selected_range(range, cx);
+        });
+        w.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, win);
+}
+
+fn selected(cx: &mut TestAppContext, view: &Entity<BodyView>) -> Range<usize> {
+    let ed = view.read_with(cx, |v, _| v.editor().clone());
+    ed.read_with(cx, |e, _| e.selected_range())
+}
+
+#[gpui_kit::test]
+fn an_edit_ends_a_costly_verdict_but_not_an_invalid_one(cx: &mut TestAppContext) {
+    let hostile = "a".repeat(30) + "!";
+    let len = hostile.len();
+    let (win, view) = host_with(cx, ResponseTemplate::new(200).set_body_string(hostile));
+    edit_mode(cx, win, &view);
+    query(cx, win, &view, "(a+)+$");
+    assert_eq!(label(cx, &view), "Pattern too costly");
+    let held = view.read_with(cx, |v, _| v.find_turn());
+    let held = held.try_lock_owned().unwrap();
+    type_over(cx, win, &view, 0..len, "aaa");
+    assert_eq!(label(cx, &view), "Searching…", "before the rescan");
+    assert!(!present(cx, win, "body-find-invalid-icon"));
+    wait(cx, SETTLE);
+    assert_eq!(label(cx, &view), "Searching…", "the rescan waits");
+    drop(held);
+    cx.run_until_parked();
+    assert_eq!(label(cx, &view), "1 of 1");
+
+    query(cx, win, &view, "a(");
+    type_over(cx, win, &view, 0..0, "a");
+    assert_eq!(label(cx, &view), "Invalid pattern", "whatever the text is");
+    wait(cx, SETTLE);
+    assert_eq!(label(cx, &view), "Invalid pattern");
+}
+
+#[gpui_kit::test]
+fn a_step_after_an_edit_waits_for_the_new_hits(cx: &mut TestAppContext) {
+    let (win, view) = body(cx, XS);
+    edit_mode(cx, win, &view);
+    query(cx, win, &view, "x+");
+    assert_eq!(label(cx, &view), "1 of 3");
+    let held = view.read_with(cx, |v, _| v.find_turn());
+    let held = held.try_lock_owned().unwrap();
+    type_over(cx, win, &view, 0..0, "x ");
+    let at = selected(cx, &view);
+    for when in ["before the rescan", "the rescan waits"] {
+        for forward in [true, false] {
+            step(cx, win, &view, forward);
+            assert_eq!(selected(cx, &view), at, "{when}");
+            assert_eq!(label(cx, &view), "Searching…", "{when}");
+        }
+        wait(cx, SETTLE);
+    }
+    drop(held);
+    cx.run_until_parked();
+    assert_eq!(label(cx, &view), "1 of 4");
+    step(cx, win, &view, true);
+    assert_eq!(label(cx, &view), "2 of 4");
+    let text = view.read_with(cx, |v, cx| v.editor().read(cx).value());
+    assert_eq!(&text[selected(cx, &view)], "x");
+}
+
+// Leaving Edit cuts an unwrapped wide body into rows, which looks up the current hit's place.
+#[gpui_kit::test]
+fn rows_cut_after_an_edit_do_not_use_the_old_hits(cx: &mut TestAppContext) {
+    let text = "x".repeat(20_500) + "needle";
+    let len = text.len();
+    let (win, view) = host_with(cx, ResponseTemplate::new(200).set_body_string(text));
+    edit_mode(cx, win, &view);
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.set_wrap(false, w, cx))
+    })
+    .unwrap();
+    query(cx, win, &view, "needle");
+    assert_eq!(label(cx, &view), "1 of 1");
+    type_over(cx, win, &view, 0..len, "a needle");
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.set_editing(false, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(matches!(
+        view.read_with(cx, |v, _| v.shown()),
+        Shown::Lines(_)
+    ));
+    assert_eq!(label(cx, &view), "1 of 1");
+}
