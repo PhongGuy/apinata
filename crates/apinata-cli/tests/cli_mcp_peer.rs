@@ -48,3 +48,48 @@ async fn the_peer_answers_initialize_over_http_on_loopback() {
     let text = reply.text().await.expect("body");
     assert!(text.contains(r#""name":"peer""#), "{text}");
 }
+
+/// Some clients send `null` for a tool without arguments; it means none, not a bad call.
+#[tokio::test]
+async fn a_tool_call_with_null_arguments_runs() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = "opencollection: \"1.0.0\"\ninfo:\n  name: shop\n";
+    std::fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+    let mut child = crate::common::apinata_tokio()
+        .arg("mcp")
+        .current_dir(dir.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawns");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let sent = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_collection","arguments":null}}"#,
+        "\n"
+    );
+    stdin.write_all(sent.as_bytes()).await.expect("sent");
+    let answer = async {
+        while let Some(line) = lines.next_line().await.expect("stdout") {
+            let message: serde_json::Value = serde_json::from_str(&line).expect("json");
+            if message["id"] == 2 {
+                return message;
+            }
+        }
+        panic!("the server ended without an answer");
+    };
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(30), answer)
+        .await
+        .expect("an answer within 30 s");
+    assert!(answer["error"].is_null(), "{answer}");
+    assert_eq!(
+        answer["result"]["structuredContent"]["name"], "shop",
+        "{answer}"
+    );
+}

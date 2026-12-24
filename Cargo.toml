@@ -42,25 +42,25 @@ markdown = "=1.0.0"
 base64 = "0.23"
 rpassword = "7"
 serde_json_path = "=0.7.2"
-uppsala = "=0.12.1"
+uppsala = "=0.12.4"
 url = "2"
 unicode-properties = { version = "0.1.3", default-features = false, features = ["general-category"] }
 unicode-segmentation = "1.13"
 # Already in the tree through url; scripts and emoji data for the hidden-character rules.
 icu_properties = "2.4"
 percent-encoding = "2.3.2"
-hyper = "=1.13.0"
+hyper = "=1.13.1"
 # Only to reset a cancelled gRPC request stream with CANCEL; the version hyper already uses.
-h2 = "=0.4.20"
+h2 = "=0.4.21"
 hyper-util = { version = "=0.1.21", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "tokio"] }
 tower = { version = "0.5.3", default-features = false }
 http = "1"
 http-body-util = "0.1"
 # gRPC: tonic's client core over the reqwest hop loop, prost-reflect for dynamic messages.
-tonic = { version = "=0.14.9", default-features = false }
-tonic-prost = "=0.14.9"
+tonic = { version = "=0.14.11", default-features = false }
+tonic-prost = "=0.14.11"
 # The reflection messages; the server half is for tests only.
-tonic-reflection = { version = "=0.14.9", default-features = false }
+tonic-reflection = { version = "=0.14.11", default-features = false }
 prost = { version = "=0.14.6", default-features = false, features = ["std"] }
 prost-reflect = { version = "=0.16.5", features = ["serde"] }
 # Compiles .proto files in-process; miette reads its error spans.
@@ -71,18 +71,18 @@ http-body = "1"
 # SHA-1 and 3DES open older openssl keys; export picks its scheme itself and never uses them.
 pkcs8 = { version = "=0.11.0", features = ["encryption", "pem", "std", "sha1-insecure", "3des"] }
 # Pure-Rust PKCS#12 reader; its default pbes1 feature opens legacy RC2 and 3DES exports.
-p12-keystore = "=0.4.1"
+p12-keystore = "=0.4.3"
 scrypt = { version = "=0.12.0", default-features = false }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["use_pem", "aws_lc_rs"] }
-aws-lc-rs = "1.18"
+aws-lc-rs = "1.20"
 tempfile = "3"
 dirs = "7"
 cookie_store = "=0.22.1"
-cookie = { version = "=0.18.3", default-features = false }
+cookie = { version = "=0.18.4", default-features = false }
 publicsuffix = "=2.3.0"
 time = { version = "0.3", default-features = false, features = ["std"] }
 # Reads the peer certificate of an https hop; the version the lock already holds.
-x509-cert = { version = "=0.3.1", default-features = false }
+x509-cert = { version = "=0.3.2", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "form", "query", "charset", "gzip", "deflate", "brotli", "zstd", "socks", "http2"] }
 encoding_rs = "0.8"
 mime = "0.3"
@@ -93,7 +93,7 @@ bytes = "=1.12.2"
 async-compression = { version = "=0.4.54", default-features = false, features = ["tokio", "gzip", "zlib", "deflate", "brotli", "zstd"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false }
 # A real Socket.IO server for tests only; never a normal dependency.
-socketioxide = { version = "=0.18.9", default-features = false }
+socketioxide = { version = "=0.19.2", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rquickjs = { version = "=0.15.0", default-features = false, features = ["std", "futures", "parallel"] }
 wiremock = "0.6.5"
@@ -103,7 +103,7 @@ tar = { version = "0.4.46", default-features = false }
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
 tokio-rustls = "0.26"
 rustls-platform-verifier = "=0.7.1"
-rustls = { version = "=0.23.46", default-features = false, features = ["std"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["std"] }
 rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 x509-parser = "=0.18.1"
 clap = { version = "4.6.7", features = ["derive"] }
@@ -120,7 +120,7 @@ windows-native-keyring-store = "1.1.0"
 gpui-kit = { version = "=1.1.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-csharp", "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-javascript", "tree-sitter-markdown", "tree-sitter-php", "tree-sitter-python", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-kotlin", "tree-sitter-swift", "tree-sitter-graphql"] }
 async-channel = "2.5.0"
 # The kit links this grammar but ships no highlights query for it; the app registers one.
-tree-sitter-c-sharp = "=0.24.0"
+tree-sitter-c-sharp = "=0.25.0"
 # The kit links this grammar with an empty highlights query; the app registers one.
 tree-sitter-graphql = "=0.1.0"
 # The kit has no PowerShell grammar; the app registers this one with its own highlights query.
@@ -128,9 +128,9 @@ tree-sitter-powershell = "=0.26.6"
 # The kit links this grammar with an empty highlights query; the app registers the grammar's own.
 tree-sitter-swift = "=0.7.4"
 # Parses GraphQL SDL schema files in core; error-tolerant, with byte offsets for positions.
-apollo-parser = "=0.8.7"
+apollo-parser = "=0.8.8"
 # Validates GraphQL queries; exact, since a diagnostic filter matches its unstable_error_name.
-apollo-compiler = "=1.33.1"
+apollo-compiler = "=1.33.3"
 # Same version gpui-kit links, so its completion types are ours.
 lsp-types = "=0.97.0"
 # Exact: the seeded dynamic-variable sequence is part of core tests.
@@ -142,14 +142,14 @@ notify-debouncer-full = "=0.8.0"
 # The platform trash: freedesktop, Windows and macOS. Exact, since restore on Linux and Windows
 # finds the item again through its `os_limited` listing.
 trash = "=5.4.0"
-rmcp = { version = "=3.12.0", default-features = false }
-process-wrap = { version = "=10.0.1", default-features = false }
+rmcp = { version = "=3.16.0", default-features = false }
+process-wrap = { version = "=11.1.0", default-features = false }
 schemars = "1"
-minisign-verify = "=0.3.0"
+minisign-verify = "=0.3.2"
 semver = "1"
 sha2 = "0.11"
-aws-sigv4 = { version = "1.6", default-features = false, features = ["sign-http", "http1"] }
-aws-credential-types = "1.3"
+aws-sigv4 = { version = "1.7", default-features = false, features = ["sign-http", "http1"] }
+aws-credential-types = "1.4"
 md-5 = "0.11"
 md4 = "0.11"
 hmac = "0.13"
@@ -158,7 +158,7 @@ rsa = { version = "0.10.0", features = ["sha1", "getrandom", "hazmat", "pkcs1v15
 # The OS RNG in the rand_core generation rsa takes, for blinding its raw private-key operation.
 getrandom = { version = "0.4", features = ["sys_rng"] }
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
-minisign = "=0.10.0"
+minisign = "=0.11.0"
 self-replace = "=1.5.1"
 
 # Our copy bounds the work one search may do; vendor/regress/UPSTREAM.toml lists what differs.

@@ -22,7 +22,9 @@ pub fn verify_manifest(
             UpdateError::ManifestSignature("the signature file is not a minisign signature".into())
         })?;
     // Only the key whose id the signature names can decide; an undecodable key line is skipped
-    // so one bad entry cannot lock out the rest.
+    // so one bad entry cannot lock out the rest. Nor can a key of another algorithm, which is
+    // refused before its id is compared; a legacy signature gets the same error from its own key.
+    let mut refused = None;
     for key in keys {
         let Some(key) = unbox(key.as_bytes()).and_then(|text| PublicKey::decode(&text).ok()) else {
             continue;
@@ -30,10 +32,11 @@ pub fn verify_manifest(
         match key.verify(manifest, &signature, false) {
             Ok(()) => return Ok(()),
             Err(Error::UnexpectedKeyId) => continue,
+            Err(e @ Error::UnexpectedAlgorithm) => refused = Some(e.to_string()),
             Err(e) => return Err(UpdateError::ManifestSignature(e.to_string())),
         }
     }
-    Err(UpdateError::UnknownKey)
+    Err(refused.map_or(UpdateError::UnknownKey, UpdateError::ManifestSignature))
 }
 
 /// The minisign box inside one base64 line, or `None` when it is not base64 of UTF-8 text.

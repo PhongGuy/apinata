@@ -75,6 +75,25 @@ async fn own_user_agent_and_accept_replace_the_defaults() {
 }
 
 #[tokio::test]
+async fn a_non_ascii_header_value_is_sent_as_its_utf8_bytes() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let own = "  headers:\n    - name: X-City\n      value: K\u{f8}benhavn\n";
+    executor()
+        .send(&resolved_one("GET", &server.uri(), own, ""))
+        .await
+        .expect("sent");
+    let received = server.received_requests().await.expect("recorded");
+    assert_eq!(
+        received[0].headers["x-city"].as_bytes(),
+        "K\u{f8}benhavn".as_bytes()
+    );
+}
+
+#[tokio::test]
 async fn form_bodies_encode_like_url_search_params() {
     let server = MockServer::start().await;
     // new URLSearchParams([["a","1 2"],["b","x&y"],["c","~*-._!é"]]).toString() in Node 24.

@@ -608,9 +608,13 @@ fn tls_client(ca: Option<&str>) -> tokio_rustls::TlsConnector {
     {
         roots.add(cert.unwrap()).unwrap();
     }
-    let config = tokio_rustls::rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
 }
 

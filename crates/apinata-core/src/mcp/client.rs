@@ -4,17 +4,16 @@
 use std::sync::Arc;
 
 use rmcp::model::{
-    ClientCapabilities, ClientConfig, CustomRequest, CustomResult, ElicitRequestParams,
-    ElicitResult, ErrorCode, Implementation, ProtocolVersion,
+    ClientCapabilities, ClientConfig, ClientResult, ErrorCode, Implementation, ProtocolVersion,
+    ServerNotification, ServerRequest,
 };
-#[expect(deprecated, reason = "the refusals name the sampling and roots types")]
-use rmcp::model::{CreateMessageRequestParams, CreateMessageResult, ListRootsResult};
 use rmcp::service::{
-    ClientInitializeError, RequestContext, RxJsonRpcMessage, ServiceError, TxJsonRpcMessage,
+    ClientInitializeError, NotificationContext, RequestContext, RxJsonRpcMessage, Service,
+    ServiceError, TxJsonRpcMessage,
 };
 use rmcp::transport::Transport;
 use rmcp::transport::streamable_http_client::StreamableHttpError;
-use rmcp::{ClientHandler, ErrorData, RoleClient};
+use rmcp::{ErrorData, RoleClient};
 use serde_json::Value;
 
 use super::event::{McpDirection, McpEventKind, McpLog};
@@ -101,8 +100,8 @@ impl<T: Transport<RoleClient>> Transport<RoleClient> for Logged<T> {
     }
 }
 
-/// The client handler: it advertises no capabilities and answers every server request with
-/// "method not found", noting the refusal in the log.
+/// The client handler: it advertises no capabilities and answers every server request but
+/// a ping with "method not found", noting the refusal in the log.
 pub(crate) struct Refuser {
     log: Arc<McpLog>,
 }
@@ -129,48 +128,33 @@ impl Refuser {
     }
 }
 
-#[expect(
-    deprecated,
-    reason = "sampling and roots are refused, which names their types"
-)]
-impl ClientHandler for Refuser {
+// At this layer rather than as a handler, which would answer some requests itself, unlogged.
+impl Service<RoleClient> for Refuser {
+    async fn handle_request(
+        &self,
+        request: ServerRequest,
+        _context: RequestContext<RoleClient>,
+    ) -> Result<ClientResult, ErrorData> {
+        match request {
+            ServerRequest::PingRequest(_) => Ok(ClientResult::empty(())),
+            other => Err(self.refuse(other.method())),
+        }
+    }
+
+    async fn handle_notification(
+        &self,
+        _notification: ServerNotification,
+        _context: NotificationContext<RoleClient>,
+    ) -> Result<(), ErrorData> {
+        Ok(())
+    }
+
     fn get_info(&self) -> ClientConfig {
         ClientConfig::new(
             ClientCapabilities::default(),
             Implementation::new("apinata", env!("CARGO_PKG_VERSION")),
         )
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
-    }
-
-    async fn create_message(
-        &self,
-        _params: CreateMessageRequestParams,
-        _context: RequestContext<RoleClient>,
-    ) -> Result<CreateMessageResult, ErrorData> {
-        Err(self.refuse("sampling/createMessage"))
-    }
-
-    async fn list_roots(
-        &self,
-        _context: RequestContext<RoleClient>,
-    ) -> Result<ListRootsResult, ErrorData> {
-        Err(self.refuse("roots/list"))
-    }
-
-    async fn create_elicitation(
-        &self,
-        _request: ElicitRequestParams,
-        _context: RequestContext<RoleClient>,
-    ) -> Result<ElicitResult, ErrorData> {
-        Err(self.refuse("elicitation/create"))
-    }
-
-    async fn on_custom_request(
-        &self,
-        request: CustomRequest,
-        _context: RequestContext<RoleClient>,
-    ) -> Result<CustomResult, ErrorData> {
-        Err(self.refuse(&request.method))
     }
 }
 
@@ -188,8 +172,12 @@ fn error_chain(e: &dyn std::error::Error) -> String {
     let mut text = e.to_string();
     let mut source = e.source();
     while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
+        // Some errors already end with their source's text.
+        let cause_text = cause.to_string();
+        if !text.ends_with(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
         source = cause.source();
     }
     text
@@ -201,6 +189,22 @@ fn client_chain(e: &HttpError) -> String {
         StreamableHttpError::Client(client) => format!("Client error: {}", error_chain(client)),
         other => error_chain(other),
     }
+}
+
+/// The plain line for a server that picked a protocol version this client does not speak;
+/// `None` for any other failure.
+pub(crate) fn version_refusal(e: &ClientInitializeError) -> Option<String> {
+    let ClientInitializeError::NoCompatibleProtocolVersion {
+        server_supported, ..
+    } = e
+    else {
+        return None;
+    };
+    let versions: Vec<&str> = server_supported.iter().map(|v| v.as_str()).collect();
+    Some(format!(
+        "the server chose MCP version {}, which is not supported",
+        versions.join(", ")
+    ))
 }
 
 /// Sorts a failed initialize into a named failure or a hint to probe for the older transport.
@@ -250,7 +254,7 @@ pub(crate) fn classify_connect(
             message: mask.redact_message(&client_chain(other), urls),
             reach: reach_failure(other, url).map(|r| r.masked(|text| mask.redact(text))),
         }),
-        None => Startup::Failed(connect(e.to_string())),
+        None => Startup::Failed(connect(version_refusal(e).unwrap_or_else(|| e.to_string()))),
     }
 }
 

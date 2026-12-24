@@ -29,6 +29,7 @@ mod load;
 mod markers;
 mod mcp_call;
 mod mock;
+mod null_arguments;
 mod oauth2;
 mod options;
 mod params;
@@ -57,8 +58,9 @@ use rmcp::ServiceExt;
 
 /// Serve the collection named by `options` over stdin and stdout until the client disconnects.
 pub async fn serve_stdio(options: McpOptions) -> Result<(), McpError> {
+    let (stdin, stdout) = rmcp::transport::stdio();
     let running = ApinataServer::new(options)?
-        .serve(rmcp::transport::stdio())
+        .serve(null_arguments::NullArguments::new(stdin, stdout))
         .await
         .map_err(|e| McpError::Transport(e.to_string()))?;
     running

@@ -108,3 +108,36 @@ fn an_undecodable_key_is_skipped() {
         Err(UpdateError::UnknownKey)
     );
 }
+
+#[test]
+fn a_listed_key_of_another_algorithm_does_not_lock_out_the_rest() {
+    let k = TestKey::generate();
+    let other = TestKey::generate_as(minisign::KeyAlgorithm::SlhDsa);
+    let m = b"{}";
+    let keys = [other.key_line(), k.key_line()];
+    verify_manifest(m, k.sign(m).as_bytes(), &keys).unwrap();
+}
+
+/// The box names its algorithm in the first two bytes of its second line: `ED` over a hash of
+/// the data, `Ed` over the data itself, which is the legacy form.
+#[test]
+fn a_legacy_signature_is_refused_for_its_algorithm() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    let k = TestKey::generate();
+    let m = b"{}";
+    let signed = String::from_utf8(STANDARD.decode(k.sign(m)).unwrap()).unwrap();
+    let mut lines: Vec<String> = signed.lines().map(str::to_owned).collect();
+    let mut raw = STANDARD.decode(&lines[1]).unwrap();
+    assert_eq!(&raw[..2], b"ED");
+    raw[1] = b'd';
+    lines[1] = STANDARD.encode(raw);
+    let legacy = STANDARD.encode(lines.join("\n") + "\n");
+    let got = verify_manifest(m, legacy.as_bytes(), &[k.key_line()]);
+    assert_eq!(
+        got,
+        Err(UpdateError::ManifestSignature(
+            "Unexpected signature algorithm".into()
+        ))
+    );
+}

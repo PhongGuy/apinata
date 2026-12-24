@@ -24,7 +24,10 @@ struct Key(minisign::KeyPair);
 
 impl Key {
     fn generate() -> Key {
-        Key(minisign::KeyPair::generate_unencrypted_keypair().unwrap())
+        Key(
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                .unwrap(),
+        )
     }
     fn line(&self) -> String {
         STANDARD.encode(self.0.pk.to_box().unwrap().to_string())

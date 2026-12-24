@@ -8,7 +8,11 @@ pub struct TestKey(minisign::KeyPair);
 
 impl TestKey {
     pub fn generate() -> TestKey {
-        TestKey(minisign::KeyPair::generate_unencrypted_keypair().unwrap())
+        TestKey::generate_as(minisign::KeyAlgorithm::Ed25519)
+    }
+
+    pub fn generate_as(algorithm: minisign::KeyAlgorithm) -> TestKey {
+        TestKey(minisign::KeyPair::generate_unencrypted_keypair(algorithm).unwrap())
     }
 
     /// The public key as a `keys.txt` line: base64 of the minisign key box.

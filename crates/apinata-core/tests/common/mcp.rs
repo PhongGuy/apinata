@@ -169,3 +169,12 @@ pub async fn run_items(
     let exec = Arc::new(Executor::new(exec.network(network)).expect("executor"));
     bounded(run(planned, ctx, exec, opts, cancel, Box::new(|_| {}))).await
 }
+
+/// A server's answer to the initialize request `id`, picking protocol `version`.
+pub fn initialize_reply(id: &serde_json::Value, version: &str) -> serde_json::Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {
+        "protocolVersion": version,
+        "capabilities": {},
+        "serverInfo": {"name": "t", "version": "0"},
+    }})
+}

@@ -443,7 +443,7 @@ fn serve(
         } else {
             raw.clone()
         };
-        builder = builder.header(name.as_str(), value);
+        builder = builder.header(name.as_str(), value.as_bytes());
     }
     let body = match std::str::from_utf8(&p.body) {
         Ok(text) if !p.binary => fill(text).into_bytes(),

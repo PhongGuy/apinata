@@ -367,10 +367,14 @@ pub async fn ntlm_server(opts: Options) -> NtlmServer {
             .expect("certs");
         let key = PrivateKeyDer::from_pem_file(pki("server.key")).expect("server.key");
         TlsAcceptor::from(Arc::new(
-            ServerConfig::builder()
-                .with_no_client_auth()
-                .with_single_cert(certs, key)
-                .expect("tls config"),
+            ServerConfig::builder_with_provider(
+                tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+            )
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("tls config"),
         ))
     });
     let (log, count, tls) = (seen.clone(), accepted.clone(), opts.tls);

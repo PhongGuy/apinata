@@ -225,10 +225,14 @@ pub fn tls_port(stem: &str) -> u16 {
         PrivateKeyDer::from_pem_file(format!("{}/{NET}/{stem}.key", env!("CARGO_MANIFEST_DIR")))
             .expect("key");
     let config = Arc::new(
-        ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert], key)
-            .expect("tls config"),
+        ServerConfig::builder_with_provider(
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("tls config"),
     );
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
