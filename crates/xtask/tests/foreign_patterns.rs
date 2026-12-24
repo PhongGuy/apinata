@@ -31,8 +31,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The source files of the workspace's crates that hold any of `needles`.
-fn files_with(needles: &[&str]) -> BTreeSet<String> {
+/// Each source file of the workspace's crates: its path from the root, with `/`, and its text.
+pub(crate) fn source_files() -> Vec<(String, String)> {
     let root = xtask::workspace_root();
     let mut files = Vec::new();
     for entry in std::fs::read_dir(root.join("crates")).unwrap() {
@@ -41,15 +41,19 @@ fn files_with(needles: &[&str]) -> BTreeSet<String> {
             rust_files(&src, &mut files);
         }
     }
-    let holds = |path: &PathBuf| {
-        let text = std::fs::read_to_string(path).unwrap();
-        needles.iter().any(|n| text.contains(n))
+    let read = |path: PathBuf| {
+        let name = path.strip_prefix(&root).unwrap().to_str().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        (name.replace('\\', "/"), text)
     };
-    let named = |path: PathBuf| {
-        let path = path.strip_prefix(&root).unwrap().to_str().unwrap();
-        path.replace('\\', "/")
-    };
-    files.into_iter().filter(holds).map(named).collect()
+    files.into_iter().map(read).collect()
+}
+
+/// The source files of the workspace's crates that hold any of `needles`.
+pub(crate) fn files_with(needles: &[&str]) -> BTreeSet<String> {
+    let holds = |(_, text): &(String, String)| needles.iter().any(|n| text.contains(n));
+    let files = source_files().into_iter().filter(holds);
+    files.map(|(name, _)| name).collect()
 }
 
 #[test]
