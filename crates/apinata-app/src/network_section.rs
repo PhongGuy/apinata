@@ -195,6 +195,16 @@ pub struct NetworkAction(pub crate::command::NetworkOp);
 
 impl EventEmitter<NetworkAction> for NetworkSection {}
 
+// Whether `event` ends the typing in a masked field: Enter, or a blur that no close or discard
+// prompt caused.
+fn commits(event: &InputEvent, window: &Window, cx: &App) -> bool {
+    match event {
+        InputEvent::PressEnter { .. } => true,
+        InputEvent::Blur => !crate::closing::asking(window, cx),
+        _ => false,
+    }
+}
+
 impl NetworkSection {
     /// A section showing an inherited proxy, for the collection at `root`.
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -220,11 +230,15 @@ impl NetworkSection {
                 }
             }));
         }
-        subs.push(cx.subscribe(&password, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.commit_password(cx);
-            }
-        }));
+        subs.push(cx.subscribe_in(
+            &password,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if commits(event, window, cx) {
+                    this.commit_password(cx);
+                }
+            },
+        ));
         NetworkSection {
             canonical_root: root.canonicalize().ok(),
             root,
@@ -586,17 +600,21 @@ impl NetworkSection {
             .iter()
             .enumerate()
             .map(|(i, state)| {
-                cx.subscribe(state, move |this, state, event: &InputEvent, cx| {
-                    let passphrase = i == CertField::Passphrase as usize;
-                    let commits = if passphrase {
-                        matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                    } else {
-                        matches!(event, InputEvent::Change)
-                    };
-                    if commits {
-                        this.cert_text_changed(&state, cx);
-                    }
-                })
+                cx.subscribe_in(
+                    state,
+                    window,
+                    move |this, state, event: &InputEvent, window, cx| {
+                        let passphrase = i == CertField::Passphrase as usize;
+                        let due = if passphrase {
+                            commits(event, window, cx)
+                        } else {
+                            matches!(event, InputEvent::Change)
+                        };
+                        if due {
+                            this.cert_text_changed(state, cx);
+                        }
+                    },
+                )
             })
             .collect();
         // Each cell draws its hidden characters as tokens, the passphrase only while shown.

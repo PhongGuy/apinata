@@ -830,6 +830,8 @@ fn closing_the_settings_tab_commits_nothing_typed_but_not_committed(cx: &mut Tes
     })
     .unwrap();
     cx.run_until_parked();
+    // The tab shows itself changed, so it asks before the typed text goes.
+    answer_confirm(cx, "confirm-discard");
     frame(cx, a.s.win);
     frame(cx, a.s.win);
     assert!(a.s.ws.read_with(cx, |w, _| w.tabs().get(tab).is_none()));

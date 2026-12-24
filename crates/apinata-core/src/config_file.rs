@@ -398,6 +398,21 @@ impl CollectionFile {
         setting.write(&mut self.inner.doc, COLLECTION_TOP);
     }
 
+    /// The setting that, written now, would leave the file as it was last saved; `None` while
+    /// anything else in it is changed.
+    pub fn contract_when_unchanged(&self) -> Option<ContractSetting> {
+        if !self.is_dirty() {
+            return Some(self.contract());
+        }
+        // The saved setting goes through the real writer, so the answer is what an edit would do.
+        let mut saved = self.inner.doc.clone();
+        saved.discard_draft();
+        let setting = ContractSetting::read(&saved);
+        let mut edited = self.inner.doc.clone();
+        setting.write(&mut edited, COLLECTION_TOP);
+        (!edited.is_dirty()).then_some(setting)
+    }
+
     /// The collection's `extensions.bruno.presets`; absent values are empty.
     pub fn presets(&self) -> CollectionPresets {
         CollectionPresets::read(&self.inner.doc)
