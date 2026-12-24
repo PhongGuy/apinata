@@ -10,7 +10,6 @@ use super::{AuthorizeOptions, OAuth2Error};
 use crate::cancel::CancelHandle;
 use crate::context::VarContext;
 use crate::edit::OAuth2Flow;
-use crate::error::ResolveError;
 use crate::execute::{Executor, SendTag};
 use crate::loopback::CALLBACK_TIMEOUT;
 use crate::request::RequestFile;
@@ -91,19 +90,17 @@ impl Executor {
             .field("refresh_token")
             .filter(|t| !t.is_empty())
             .map(str::to_owned);
-        if let Some(refresh_token) = refresh_token.filter(|_| cfg.auto_refresh) {
+        // The implicit grant has no token endpoint, so a refresh token it was given is no use.
+        let refreshes = cfg.auto_refresh && cfg.flow != OAuth2Flow::Implicit;
+        if let Some(refresh_token) = refresh_token.filter(|_| refreshes) {
             match self
                 .refresh(&cfg, req, ctx, &refresh_token, cancel, tag)
                 .await
             {
                 Ok(_) => return Ok(()),
-                // Only the provider's answer feeds the table; a cancel, a refused or unreachable
-                // host or an unknown client certificate is reported with the cache untouched.
-                Err(
-                    e @ (OAuth2Error::Cancelled
-                    | OAuth2Error::Exec(_)
-                    | OAuth2Error::Resolve(ResolveError::CertificateDomainTooCostly)),
-                ) => return Err(e),
+                // Only an answer that refuses the refresh token feeds the table; any other
+                // failure is reported with the cache untouched, so a later send can refresh.
+                Err(e) if !e.refuses_refresh() => return Err(e),
                 Err(_) if cfg.auto_fetch => cache.remove(&key).await,
                 Err(_) => {
                     // Keep the expired token for this send, but never retry the refresh.

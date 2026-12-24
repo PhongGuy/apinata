@@ -313,6 +313,26 @@ async fn implicit_takes_the_token_from_the_pasted_fragment() {
     assert_eq!(posts(&server).await, 0);
 }
 
+// This grant has no token endpoint, so a refresh token some provider adds has nowhere to go.
+#[tokio::test]
+async fn an_expired_implicit_token_signs_in_again_even_with_a_refresh_token() {
+    let server = wiremock::MockServer::start().await;
+    let auth = format!(
+        "    type: oauth2\n    flow: implicit\n    authorizationUrl: \"{}/authorize\"\n    callbackUrl: https://app.example.test/cb\n    credentials:\n      clientId: app\n{}",
+        server.uri(),
+        settings(true, true)
+    );
+    let f = single(&server, &auth);
+    let browser = FakeBrowser::new(Play::Paste(
+        "https://app.example.test/cb#access_token=imp-tok&expires_in=1&refresh_token=r&state={state}",
+    ));
+    for _ in 0..2 {
+        f.prepare("a.yml", &signing_in(&browser)).await.unwrap();
+    }
+    assert_eq!(browser.prompts().len(), 2);
+    assert_eq!(posts(&server).await, 0);
+}
+
 #[tokio::test]
 async fn implicit_without_a_callback_url_is_missing_field() {
     let server = wiremock::MockServer::start().await;
