@@ -87,7 +87,7 @@ pub(crate) struct SearchDoc {
 }
 
 /// The hits for the query; variables stay as `{{name}}` and secret values are never read.
-/// An invalid pattern in regex mode comes back as the core's message.
+/// A pattern that is invalid or needs too much work comes back as the core's message.
 pub(crate) fn search(c: &Collection, args: &SearchArgs) -> Result<SearchDoc, String> {
     let options = SearchOptions::default()
         .with_case_sensitive(args.case)

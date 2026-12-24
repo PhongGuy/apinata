@@ -1047,3 +1047,24 @@ fn a_jwt_auth_names_every_variable_even_when_signing_would_fail() {
         }
     }
 }
+
+#[test]
+fn a_certificate_domain_that_cannot_be_judged_is_an_error_with_fixed_text() {
+    let root = format!(
+        "{ROOT}config:\n  clientCertificates:\n    - domain: \"(a+)+$\"\n      type: pem\n      certificateFilePath: c.pem\n      privateKeyFilePath: k.pem\n"
+    );
+    let url = format!("https://{}.test/", "a".repeat(30));
+    let found = one(&[
+        ("opencollection.yml", &root),
+        ("a.yml", &req("a", &url, "")),
+    ]);
+    assert_eq!(
+        found,
+        [(
+            "a client certificate's domain needs too much work to match".to_owned(),
+            Severity::Error,
+            FindingKind::InvalidRequest,
+            None
+        )]
+    );
+}

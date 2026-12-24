@@ -795,8 +795,8 @@ impl ApinataServer {
                        headers, bodies, scripts and docs) and its folder and collection \
                        scripts. Matching ignores letter case unless \
                        `case` is true, and `query` is literal text unless `regex` is true, \
-                       when it is an ECMAScript regular expression (an invalid one is an \
-                       error). Returns at most 500 hits in tree order, with `capped` set when \
+                       when it is an ECMAScript regular expression (one that is invalid \
+                       or needs too much work is an error). Returns at most 500 hits in tree order, with `capped` set when \
                        more matched. To read past 500, give `limit` and `offset`: the reply \
                        then has `total` and `has_more` instead of `capped`, and while \
                        `has_more` is true call again with `offset` raised by the page size. Variables are matched as written, and secret \
@@ -836,7 +836,8 @@ impl ApinataServer {
                        the hits a real run would change. Matching ignores letter case unless \
                        `case` is true, and `pattern` is literal text unless `regex` is true, \
                        when it is an ECMAScript regular expression whose `$1` groups work in \
-                       `replacement` (an invalid one is an error). Secret variable values are \
+                       `replacement` (one that is invalid or needs too much work is an \
+                       error). Secret variable values are \
                        never matched. Edits go through the same writer as the editor, so \
                        unchanged bytes stay identical. Changed scripts get new hashes and ask \
                        the user to trust them again. Files with unsaved edits in the app \

@@ -8,7 +8,7 @@ use regress::Regex;
 
 use crate::context::{VarContext, json_strings, yaml_strings};
 use crate::interpolate::interpolate_lenient;
-use crate::network::{CertificateKind, domain_matches};
+use crate::network::{CertificateKind, DomainChoice};
 use crate::request::RequestFile;
 use crate::resolve::{effective_auth, raw_headers, with_scheme};
 
@@ -86,20 +86,20 @@ fn scan_texts(req: &RequestFile, ctx: &VarContext) -> Vec<String> {
 }
 
 /// The paths and passphrase of the first enabled certificate whose domain matches the URL,
-/// both expanded leniently so an unanswered prompt stays as written.
+/// both expanded leniently so an unanswered prompt stays as written. Nothing when a domain before
+/// that match cannot be judged, since the send then fails.
 fn certificate_texts(req: &RequestFile, ctx: &VarContext) -> Vec<String> {
     let (vars, _) = ctx.lookup_for(req);
     let tracker = ctx.tracker(BTreeSet::new());
     let generator = RefCell::new(ctx.generator());
     let lenient = |text: &str| interpolate_lenient(text, &vars, &tracker, &generator);
     let url = with_scheme(lenient(req.url()));
-    let Some(cert) = ctx
-        .network()
-        .certificates
-        .iter()
+    let mut choice = DomainChoice::new(&url);
+    let first = (ctx.network().certificates.iter())
         .filter(|cert| cert.enabled)
-        .find(|cert| domain_matches(&lenient(&cert.domain), &url))
-    else {
+        .map(|cert| (cert, choice.matches(&lenient(&cert.domain))))
+        .find(|(_, applies)| *applies != Ok(false));
+    let Some((cert, Ok(true))) = first else {
         return Vec::new();
     };
     let mut texts = match &cert.kind {

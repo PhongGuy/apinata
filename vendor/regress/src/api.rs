@@ -406,7 +406,10 @@ impl core::error::Error for Exhausted {}
 pub struct SearchLimits {
     /// Fuel to spend; the search leaves what it did not.
     pub fuel: u64,
-    /// The most backtrack entries that may be reserved, over all stacks of the search.
+    /// The most backtrack entries that may be reserved, over all stacks of the search but those
+    /// of 64 entries or fewer, which each lookaround may hold beside it. `usize::MAX` means no
+    /// limit at all: refused memory then aborts the process instead of giving
+    /// [`Exhausted::Stack`].
     pub stack: usize,
 }
 
@@ -579,7 +582,11 @@ impl Regex {
     }
 
     /// FUEL: the first match at or after byte `start` of `text`, as `find_from` would yield
-    /// it, within `limits`.
+    /// it, within `limits`. A `start` past the end finds nothing.
+    ///
+    /// # Panics
+    ///
+    /// If `start` is inside a character.
     pub fn find_from_limited(
         &self,
         text: &str,

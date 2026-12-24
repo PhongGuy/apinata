@@ -570,3 +570,51 @@ fn grpc_call_hook_hits_carry_their_phase_and_field_range_in_walk_order() {
     assert_eq!(phase(&hits[0]), Some(ScriptPhase::BeforeCallStart));
     assert_eq!(phase(&hits[1]), Some(ScriptPhase::AfterCallEnd));
 }
+
+fn regex() -> SearchOptions {
+    SearchOptions::default().with_regex(true)
+}
+
+/// A name that `(a+)+$` never finishes on.
+const HOSTILE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
+
+#[test]
+fn a_search_over_the_work_limit_is_an_error_and_not_a_partial_list() {
+    let (_d, c) = open(&[
+        ("a.yml", &request("aaa", "https://x.test/", "")),
+        ("b.yml", &request(HOSTILE, "https://x.test/", "")),
+    ]);
+    let found = c.search_with("a+$", &regex()).unwrap();
+    assert_eq!(found.hits.len(), 1);
+    let err = c.search_with("(a+)+$", &regex()).unwrap_err();
+    assert!(matches!(err, SearchError::TooCostly), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "the regular expression needs more work than the limit allows"
+    );
+    let err = c.search_page("(a+)+$", &regex()).unwrap_err();
+    assert!(matches!(err, SearchError::TooCostly), "{err:?}");
+}
+
+#[test]
+fn a_regex_over_the_length_limit_is_invalid_and_a_literal_has_none() {
+    let long = "x".repeat(4097);
+    let (_d, c) = open(&[("a.yml", &request(&long, "https://x.test/", ""))]);
+    assert_eq!(c.search_with(&long[1..], &regex()).unwrap().hits.len(), 1);
+    let err = c.search_with(&long, &regex()).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "invalid regular expression: the pattern is longer than 4096 characters"
+    );
+    assert_eq!(c.search(&long).hits.len(), 1);
+}
+
+#[test]
+fn a_search_steps_over_empty_matches_to_the_first_that_is_not() {
+    let (_d, c) = open(&[("a.yml", &request("é😀bb", "https://h.test/", ""))]);
+    let found = c.search_with("b*", &regex()).unwrap();
+    assert_eq!(found.hits.len(), 1);
+    let hit = &found.hits[0];
+    assert_eq!(&hit.snippet[hit.match_range.clone()], "bb");
+    assert!(c.search_with("q*", &regex()).unwrap().hits.is_empty());
+}

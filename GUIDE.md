@@ -460,6 +460,10 @@ file, as the app does.
 `cert remove <domain>` deletes it. A path inside the collection is stored relative to
 it, and a relative path is read from the collection.
 
+A domain that needs too much work to match against the URL, or whose pattern is longer
+than 4096 characters (each `.` and `*` counts as two), fails the send with an error. The
+request is never sent without the certificate.
+
 A PEM entry takes a certificate file and a key that is plain or encrypted PKCS#8. A
 PKCS#12 entry (`.pfx` or `.p12`) is opened with its passphrase, which resolves
 `{{variables}}` like any other value; both the AES-256 bundles current OpenSSL writes
@@ -533,7 +537,8 @@ setting and exports with a note.
 fields and scripts, touching only the matched bytes of each file. `--dry-run` lists the
 hits and writes nothing, `--regex` reads the pattern as a regular expression
 (`$1` works in the replacement), `--case` matches letter case exactly, and
-`--json` prints data. A changed script asks for trust again.
+`--json` prints data. A changed script asks for trust again. A regular expression that
+needs more work than the limit allows is an error, and no file is changed.
 
 ```sh
 apinata replace --dry-run api.example.com api.staging.example.com
@@ -566,7 +571,7 @@ the command never exits with that code.
 | `init` | created | - | - | the directory already holds a collection, is not empty, or could not be written |
 | `ls` | listed | - | - | usage or collection error, the path is not a folder, or JSON output could not be written |
 | `search` | searched, with or without hits | - | - | usage or collection error, or JSON output could not be written |
-| `replace` | replaced or previewed, with or without matches | - | - | usage or collection error, or an invalid regular expression |
+| `replace` | replaced or previewed, with or without matches | - | - | usage or collection error, or a regular expression that is invalid or needs too much work |
 | `env` | listed, created, copied, renamed, set or removed, or every rename asked for moved | `renames --move` or `--pick` skipped an ambiguous or taken rename | - | usage or collection error, unknown environment, a name that is invalid or taken, an environment another extends, a refused edit, an unknown `--since`, or a store error |
 | `network` | listed, set or removed | - | - | usage or collection error, or a refused edit |
 | `item` | created, copied, renamed, moved, removed, or a folder updated or left unchanged | - | - | usage or collection error, an unknown path, an invalid name, a move that is not allowed, no trash to remove into, a broken folder.yml, an unknown header or variable to unset, or a refused edit |
@@ -1293,6 +1298,10 @@ apinata run probe.yml --fail-on-status --body | jq .
 apinata run ./my-api --reporter-junit results.xml --reporter-html results.html
 apinata run ./my-api --reporter-junit - > results.xml
 ```
+
+A `matches` or `notMatches` assertion is skipped, with the reason, when its
+pattern needs more work or memory than the limit allows or is longer than 4096
+characters.
 
 ### Running in CI
 

@@ -73,7 +73,8 @@ pub(crate) struct ReplaceDoc {
     note: Option<String>,
 }
 
-/// Preview the replacement unless `dry_run` is false; an invalid regex is the core's message.
+/// Preview the replacement unless `dry_run` is false; a regex that is invalid or needs too
+/// much work is the core's message.
 pub(crate) fn replace(c: &mut Collection, args: &ReplaceArgs) -> Result<ReplaceDoc, String> {
     let options = SearchOptions::default()
         .with_case_sensitive(args.case)

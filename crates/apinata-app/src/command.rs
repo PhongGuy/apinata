@@ -726,8 +726,9 @@ pub enum Command {
         reply: async_channel::Sender<Result<MockSource, String>>,
     },
     /// Search the collection's request text for `query` and send the hits on `reply`, or the
-    /// text of why the query cannot run (an invalid regular expression). The search reads only
-    /// the request files held in memory, never variables or secrets.
+    /// text of why the query cannot run (a regular expression that is invalid or needs too
+    /// much work). The search reads only the request files held in memory, never variables or
+    /// secrets.
     Search {
         /// The text to find.
         query: String,

@@ -269,7 +269,7 @@ enum Command {
     /// first with --dry-run.
     #[command(after_help = "Exit codes:\n  \
         0  replaced or previewed, with or without matches\n  \
-        3  usage or collection error, or an invalid regular expression")]
+        3  usage or collection error, or a regular expression that is invalid or needs too much work")]
     Replace(ReplaceArgs),
     /// List a collection's folders and requests as a tree.
     #[command(after_help = "Exit codes:\n  \

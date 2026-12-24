@@ -41,8 +41,8 @@ use crate::js;
 use crate::jwt_auth;
 use crate::multipart::{Part, PartValue};
 use crate::network::{
-    CertPath, CertificateFiles, CertificateKind, CollectionProxy, NetworkBasis, PacWarning,
-    RequestNetwork, RequestProxy, ResolvedCertificate, ResolvedProxy, domain_matches,
+    CertPath, CertificateFiles, CertificateKind, CollectionProxy, DomainChoice, NetworkBasis,
+    PacWarning, RequestNetwork, RequestProxy, ResolvedCertificate, ResolvedProxy,
     resolve_host_overrides,
 };
 use crate::oauth1;
@@ -947,7 +947,8 @@ impl fmt::Debug for PreparedRequest {
 /// Fails with [`ResolveError::UnsupportedAuth`] or [`ResolveError::UnsupportedBody`] when the
 /// auth or body cannot be sent, with [`ResolveError::InvalidUrl`] when the URL does not parse,
 /// with [`ResolveError::InvalidProxy`] when the collection's proxy is unusable, with
-/// [`ResolveError::PromptRequired`] when a prompt variable has no answer, and with
+/// [`ResolveError::CertificateDomainTooCostly`] when a limit ends the choice of the client
+/// certificate, with [`ResolveError::PromptRequired`] when a prompt variable has no answer, and with
 /// [`ResolveError::UndefinedVariable`] or [`ResolveError::CyclicVariable`] when a
 /// placeholder cannot be expanded.
 pub fn resolve(req: &RequestFile, ctx: &VarContext) -> Result<ResolvedRequest, ResolveError> {
@@ -1049,8 +1050,8 @@ pub(crate) fn prepare_unchecked(
 /// warnings and the sensitive values substituted.
 ///
 /// Fails with [`ResolveError::InvalidUrl`], [`ResolveError::InvalidProxy`],
-/// [`ResolveError::PromptRequired`], [`ResolveError::UndefinedVariable`] or
-/// [`ResolveError::CyclicVariable`] as [`resolve`] does.
+/// [`ResolveError::CertificateDomainTooCostly`], [`ResolveError::PromptRequired`],
+/// [`ResolveError::UndefinedVariable`] or [`ResolveError::CyclicVariable`] as [`resolve`] does.
 pub fn resolve_prepared(
     prepared: PreparedRequest,
     ctx: &VarContext,
@@ -2034,6 +2035,7 @@ fn resolve_network(
     // whose paths and passphrase are expanded.
     let mut certificate = None;
     let mut chosen = None;
+    let mut choice = DomainChoice::new(url);
     for (index, cert) in block
         .certificates
         .iter()
@@ -2041,7 +2043,7 @@ fn resolve_network(
         .filter(|(_, c)| c.enabled)
     {
         let domain = expand(&extras, &cert.domain)?;
-        if !domain_matches(&domain, url) {
+        if !choice.matches(&domain)? {
             continue;
         }
         // Certificates the caller passed in name files on its own authority, not the collection's.

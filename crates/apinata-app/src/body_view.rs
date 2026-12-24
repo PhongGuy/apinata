@@ -310,6 +310,10 @@ fn xpath_shown(out: &str) -> &str {
     out.strip_suffix('\n').unwrap_or(out)
 }
 
+// What the find label says of a pattern that gives no answer.
+const INVALID_PATTERN: &str = "Invalid pattern";
+const COSTLY_PATTERN: &str = "Pattern too costly";
+
 // Rides inside a background job and counts it when it ends without a result. A replaced job
 // either stops at a cancel check or, when its waiter is dropped before it ran, is dropped
 // unpolled; both drop this guard unfinished.
@@ -377,8 +381,8 @@ pub struct BodyView {
     find_case_sensitive: bool,
     find_regex: bool,
     find_whole_word: bool,
-    // The query is a pattern that does not compile, so it matches nothing.
-    find_invalid: bool,
+    // Why the query's pattern gives no answer, in the label's words.
+    find_problem: Option<&'static str>,
     // Editor-mode hits while regex or whole-word is on: the kit's search is literal only, so
     // these are found here and painted as range fills, all hits under the current one.
     editor_hits: Vec<Range<usize>>,
@@ -418,10 +422,14 @@ pub struct BodyView {
     row_current: Option<usize>,
     find_generation: u64,
     find_task: Option<Task<()>>,
-    // Whether `find_task` is still scanning, so the label says so instead of "No matches".
+    // Whether a scan, or the rescan after an edit, is still to answer, so the label says so
+    // instead of "No matches".
     find_scanning: bool,
     // Raised when a newer scan replaces the running one, which then stops at its next line.
     find_cancel: Arc<AtomicBool>,
+    // Held by the scan that runs, which cannot be stopped inside a line. A newer one waits for
+    // it, and one replaced while it waits never starts.
+    find_turn: Arc<tokio::sync::Mutex<()>>,
     // The query the last run searched for.
     find_ran: SharedString,
     filter_input: Entity<InputState>,
@@ -621,8 +629,11 @@ impl BodyView {
         // An edit moves text under the editor-mode hits, so they are found again in place.
         let editor_edits = cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && this.own_editor_find() && this.find_open {
-                // A scan already running read the old text, so its offsets must not land.
+                // The count, the offsets and a costly verdict are the old text's, so the find
+                // counts as scanning until the rescan lands. An invalid pattern stays invalid.
                 this.void_find_scan();
+                this.find_scanning = true;
+                this.find_problem = this.find_problem.filter(|p| *p != COSTLY_PATTERN);
                 let timer = cx.background_executor().timer(SETTLE);
                 this.edit_settle = Some(cx.spawn(async move |this, cx| {
                     timer.await;
@@ -666,7 +677,7 @@ impl BodyView {
             find_case_sensitive: false,
             find_regex: false,
             find_whole_word: false,
-            find_invalid: false,
+            find_problem: None,
             editor_hits: Vec::new(),
             editor_hit: None,
             hit_marks: None,
@@ -691,6 +702,7 @@ impl BodyView {
             find_task: None,
             find_scanning: false,
             find_cancel: Arc::default(),
+            find_turn: Arc::default(),
             find_ran: SharedString::default(),
             filter_input,
             filter_open: false,
@@ -1173,7 +1185,7 @@ impl BodyView {
         self.reshape(true, window, cx);
         // The match sits elsewhere in the new layout; the marker re-reveals it once that exists.
         self.reveal_editor.set(true);
-        if let Some(hit) = self.editor_hit.and_then(|ix| self.editor_hits.get(ix)) {
+        if let Some(hit) = (self.known_editor_hit()).and_then(|ix| self.editor_hits.get(ix)) {
             *self.centre_hit.borrow_mut() = Some((hit.clone(), 1));
         }
         cx.notify();
@@ -1280,14 +1292,15 @@ impl BodyView {
         self.run_find(cx);
     }
 
-    /// "" for an empty query, "Invalid pattern", "Searching…" while the query waits for the
-    /// typing to pause or its scan runs, "No matches", else "{current} of {total}" counting from 1.
+    /// "" for an empty query, "Invalid pattern", "Pattern too costly", "Searching…" while the query
+    /// waits for the typing to pause or its scan waits or runs, "No matches", else
+    /// "{current} of {total}" counting from 1.
     pub fn find_label(&self, cx: &App) -> String {
         if self.find_input.read(cx).value().is_empty() {
             return String::new();
         }
-        if self.find_invalid {
-            return "Invalid pattern".into();
+        if let Some(problem) = self.find_problem {
+            return problem.into();
         }
         if self.find_settle.is_some() || self.find_scanning {
             return "Searching…".into();
@@ -1315,12 +1328,19 @@ impl BodyView {
         self.find_open && !self.find_input.read(cx).value().is_empty()
     }
 
-    /// Moves to the next match, wrapping, and scrolls it into view.
+    // The current editor-mode hit, or none while a scan is still to answer: after an edit the
+    // hits kept until then hold offsets into the old text.
+    fn known_editor_hit(&self) -> Option<usize> {
+        self.editor_hit.filter(|_| !self.find_scanning)
+    }
+
+    /// Moves to the next match, wrapping, and scrolls it into view. Does nothing while a scan is
+    /// still to answer.
     pub fn find_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.in_rows() {
             self.step_row_match(1);
         } else if self.own_editor_find() {
-            if let Some(ix) = self.editor_hit {
+            if let Some(ix) = self.known_editor_hit() {
                 self.select_hit((ix + 1) % self.editor_hits.len(), cx);
             }
         } else {
@@ -1377,7 +1397,7 @@ impl BodyView {
             let back = self.row_matches.len().saturating_sub(1);
             self.step_row_match(back);
         } else if self.own_editor_find() {
-            if let Some(ix) = self.editor_hit {
+            if let Some(ix) = self.known_editor_hit() {
                 let len = self.editor_hits.len();
                 self.select_hit((ix + len - 1) % len, cx);
             }
@@ -1579,9 +1599,10 @@ impl BodyView {
         self.run_find(cx);
     }
 
-    /// Whether the query is a regular expression that does not compile.
+    /// Whether the query's pattern gives no answer: it does not compile, is too long, or needs
+    /// too much work.
     pub fn find_invalid(&self) -> bool {
-        self.find_invalid
+        self.find_problem.is_some()
     }
 
     /// The editor ranges painted as find hits while regex or whole-word is on.
@@ -1611,6 +1632,11 @@ impl BodyView {
         self.json_cache
             .as_ref()
             .is_some_and(|c| c.slot.json.get().is_some() || c.slot.xml.get().is_some())
+    }
+
+    /// What a find scan holds while it runs, so no second one starts.
+    pub fn find_turn(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.find_turn)
     }
 
     /// How many prepare or find jobs ended without a result because a newer one replaced them,
@@ -1654,12 +1680,11 @@ impl BodyView {
     }
 
     // Scans the editor's text off the UI thread; the result lands only if no newer query, toggle
-    // or edit came since, and `place` picks the current hit. A pathological pattern can still
-    // keep the worker busy, one line per regex call, until it finishes and is dropped.
+    // or edit came since, and `place` picks the current hit.
     fn find_editor_hits(&mut self, place: HitPlace, cx: &mut Context<Self>) {
         let query = self.find_input.read(cx).value();
         let found = Finder::new(&query, self.find_options());
-        self.find_invalid = found.is_err();
+        self.find_problem = found.is_err().then_some(INVALID_PATTERN);
         self.void_find_scan();
         let Some(finder) = found.ok().flatten() else {
             self.clear_editor_hits(cx);
@@ -1674,18 +1699,27 @@ impl BodyView {
         let generation = self.find_generation;
         let text = self.editor.read(cx).value();
         let (stop, guard) = self.job_signal(&self.find_cancel);
+        let turn = Arc::clone(&self.find_turn);
         let job = cx.background_spawn(async move {
+            let _turn = turn.lock().await;
             guard.finish(finder.find_in_text_until(&text, FIND_HIT_CAP, stop))
         });
         self.find_scanning = true;
         self.find_task = Some(cx.spawn(async move |this, cx| {
-            let Some((hits, more)) = job.await else {
+            let Some(found) = job.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
                 if this.find_generation == generation {
                     this.find_scanning = false;
-                    this.land_editor_hits(hits, more, place, kept, cx);
+                    match found {
+                        Ok((hits, more)) => this.land_editor_hits(hits, more, place, kept, cx),
+                        Err(_) => {
+                            this.find_problem = Some(COSTLY_PATTERN);
+                            this.clear_editor_hits(cx);
+                            cx.notify();
+                        }
+                    }
                 }
             });
         }));
@@ -1789,7 +1823,7 @@ impl BodyView {
             self.editor.update(cx, |e, cx| e.close_search(cx));
             self.clear_editor_hits(cx);
             let found = Finder::new(&query, self.find_options());
-            self.find_invalid = found.is_err();
+            self.find_problem = found.is_err().then_some(INVALID_PATTERN);
             self.find_in_rows(found.ok().flatten(), cx);
             return;
         }
@@ -1800,7 +1834,7 @@ impl BodyView {
             self.find_editor_hits(place, cx);
             return;
         }
-        self.find_invalid = false;
+        self.find_problem = None;
         self.clear_editor_hits(cx);
         let case_insensitive = !self.find_case_sensitive;
         self.editor.update(cx, |e, cx| {
@@ -1828,7 +1862,7 @@ impl BodyView {
         self.editor_hit = None;
         self.find_anchor = None;
         self.void_find_scan();
-        self.find_invalid = false;
+        self.find_problem = None;
         let timer = cx.background_executor().timer(SETTLE);
         self.find_settle = Some(cx.spawn(async move |this, cx| {
             timer.await;
@@ -1851,7 +1885,9 @@ impl BodyView {
         let generation = self.find_generation;
         let chunked = Arc::clone(&self.chunked);
         let (stop, guard) = self.job_signal(&self.find_cancel);
+        let turn = Arc::clone(&self.find_turn);
         let job = cx.background_spawn(async move {
+            let _turn = turn.lock().await;
             guard.finish(find_in_chunked_until(&chunked, &finder, stop))
         });
         self.find_scanning = true;
@@ -1862,6 +1898,12 @@ impl BodyView {
             let _ = this.update(cx, |this, cx| {
                 if this.find_generation == generation {
                     this.find_scanning = false;
+                    let Ok(found) = found else {
+                        this.find_problem = Some(COSTLY_PATTERN);
+                        this.clear_row_matches();
+                        cx.notify();
+                        return;
+                    };
                     // After a re-cut the scan resumes at the match nearest the old one and
                     // leaves the view where it is.
                     let anchor = this.find_anchor.take();
@@ -3156,6 +3198,8 @@ impl BodyView {
                 Shown::Lines(self.chunked.len())
             }
             Prepared::Editor { text, language } => {
+                // The scan of the new text can take a while, and these hits are the old text's.
+                self.clear_editor_hits(cx);
                 self.editor.update(cx, |e, cx| {
                     e.set_highlighter(language, cx);
                     e.set_value(text, window, cx);
@@ -3215,7 +3259,10 @@ impl BodyView {
         let text = editor.value();
         let matcher = &editor.search_session().matcher;
         let at = if self.own_editor_find() {
-            (self.editor_hit.and_then(|ix| self.editor_hits.get(ix))).map(|r| r.start)
+            (self
+                .known_editor_hit()
+                .and_then(|ix| self.editor_hits.get(ix)))
+            .map(|r| r.start)
         } else {
             (matcher.current()).and_then(|ix| matcher.matched_ranges().get(ix).map(|r| r.start))
         }
@@ -4245,7 +4292,7 @@ impl Render for BodyView {
                     Input::new(&self.find_input).bg(ui::field_fill(false, cx)),
                     div().flex_1(),
                     &self.find_input,
-                    self.find_invalid,
+                    self.find_invalid(),
                     (
                         "body-find-invalid-ring".into(),
                         "body-find-invalid-icon".into(),
@@ -4257,7 +4304,7 @@ impl Render for BodyView {
                     div()
                         .id("body-find-count")
                         .test_support()
-                        .text_color(if self.find_invalid {
+                        .text_color(if self.find_invalid() {
                             cx.theme().danger
                         } else {
                             cx.theme().muted_foreground

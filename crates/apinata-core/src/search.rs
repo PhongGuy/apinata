@@ -4,9 +4,9 @@ use crate::collection::{Collection, Folder, Sibling};
 use crate::edit::{BodySpec, MultipartValue, ParamKind};
 use crate::item_path::ItemPath;
 use crate::paging::{MAX_PAGE_LIMIT, PageError, effective_limit};
+use crate::regex::{BoundedRegex, RegexPool, SubjectFuel, TooCostly};
 use crate::request::RequestFile;
 use crate::script::ScriptPhase;
-use regress::Regex;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -133,14 +133,13 @@ pub(crate) enum Matcher {
     Folded(Vec<char>),
     /// Case-sensitive literal.
     Exact(String),
-    Pattern(Regex),
+    Pattern(BoundedRegex),
 }
 
 impl Matcher {
     pub(crate) fn new(query: &str, options: &SearchOptions) -> Result<Self, SearchError> {
         if options.regex {
-            let flags = if options.case_sensitive { "" } else { "i" };
-            return Regex::with_flags(query, flags)
+            return BoundedRegex::new(query, !options.case_sensitive)
                 .map(Matcher::Pattern)
                 .map_err(|e| SearchError::InvalidPattern(e.to_string()));
         }
@@ -175,35 +174,56 @@ impl Matcher {
         }
     }
 
-    /// The byte range of the first non-empty match; empty regex matches never count.
-    fn find(&self, text: &str) -> Option<Range<usize>> {
-        match self {
+    /// The byte range of the first non-empty match; empty regex matches never count. `text` is
+    /// one subject of `pool`.
+    fn find(&self, text: &str, pool: &mut RegexPool) -> Result<Option<Range<usize>>, SearchError> {
+        Ok(match self {
             Matcher::Folded(needle) => find_fold_all(text, needle, 1).pop(),
             Matcher::Exact(needle) => text
                 .find(needle.as_str())
                 .map(|i| i..i + needle.len())
                 .filter(|r| !r.is_empty()),
-            Matcher::Pattern(re) => re
-                .find_iter(text)
-                .map(|m| m.range())
-                .find(|r| !r.is_empty()),
-        }
+            Matcher::Pattern(re) => {
+                next_match(re, text, 0, &mut pool.subject(text.len()))?.map(|m| m.range())
+            }
+        })
     }
+}
+
+/// The first match at or after byte `start` that is not empty.
+fn next_match(
+    re: &BoundedRegex,
+    text: &str,
+    mut start: usize,
+    fuel: &mut SubjectFuel<'_>,
+) -> Result<Option<regress::Match>, TooCostly> {
+    while let Some(m) = re.find_match_at(text, start, fuel)? {
+        if !m.range().is_empty() {
+            return Ok(Some(m));
+        }
+        // The search rounds a start inside a character up, so one byte on is one character on.
+        start = m.end() + 1;
+    }
+    Ok(None)
 }
 
 impl Matcher {
     /// `text` with its non-empty matches replaced, and how many were; `None` when nothing
     /// matched. Regex replacements expand `$n`, `${n}`, `$&` and `$$`; literal ones are used
-    /// as written. `first_only` stops after the first match.
+    /// as written. `first_only` stops after the first match. `text` is one subject of `pool`.
     pub(crate) fn replace(
         &self,
         text: &str,
         replacement: &str,
         first_only: bool,
-    ) -> Option<(String, usize)> {
+        pool: &mut RegexPool,
+    ) -> Result<Option<(String, usize)>, SearchError> {
         let mut spans: Vec<(Range<usize>, String)> = Vec::new();
         if let Matcher::Pattern(re) = self {
-            for m in re.find_iter(text).filter(|m| !m.range().is_empty()) {
+            let mut fuel = pool.subject(text.len());
+            let mut start = 0;
+            while let Some(m) = next_match(re, text, start, &mut fuel)? {
+                start = m.end();
                 spans.push((m.range(), expand(replacement, text, &m)));
                 if first_only {
                     break;
@@ -215,7 +235,7 @@ impl Matcher {
             }
         }
         if spans.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut out = String::with_capacity(text.len());
         let mut last = 0;
@@ -225,7 +245,7 @@ impl Matcher {
             last = range.end;
         }
         out.push_str(&text[last..]);
-        Some((out, spans.len()))
+        Ok(Some((out, spans.len())))
     }
 }
 
@@ -318,12 +338,21 @@ impl SearchOptions {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SearchError {
-    /// The regular expression did not compile; carries the engine's message.
+    /// The regular expression did not compile or is too long; carries the reason.
     #[error("invalid regular expression: {0}")]
     InvalidPattern(String),
+    /// A limit ended a regular expression search, so what else matches is unknown.
+    #[error("the regular expression needs more work than the limit allows")]
+    TooCostly,
     /// The page request was refused.
     #[error(transparent)]
     Page(#[from] PageError),
+}
+
+impl From<TooCostly> for SearchError {
+    fn from(_: TooCostly) -> Self {
+        SearchError::TooCostly
+    }
 }
 
 /// The script phases a request file holds, in search order: each kind's phases come in run
@@ -375,7 +404,7 @@ pub(crate) fn walk_order(c: &Collection) -> Vec<(SearchItem, ItemPath)> {
 const BEFORE: usize = 40;
 const AFTER: usize = 80;
 
-/// Collects hits for one query and refuses the one past the cap.
+/// Collects hits for one query; refuses the one past the cap and stops at a work limit.
 struct Sink {
     matcher: Matcher,
     out: SearchResults,
@@ -384,6 +413,9 @@ struct Sink {
     /// The hit positions to keep when paging; every hit is then counted and none stops the walk.
     window: Option<Range<usize>>,
     total: usize,
+    pool: RegexPool,
+    /// Why the walk stopped early; the hits so far are then not an answer.
+    failed: Option<SearchError>,
 }
 
 /// The item being searched, so each hit carries its identity.
@@ -394,7 +426,7 @@ struct Subject<'a> {
 }
 
 impl Sink {
-    /// Record a hit when `text` holds the query; false once the cap is reached.
+    /// Record a hit when `text` holds the query; false once the cap or a limit is reached.
     fn offer(
         &mut self,
         who: &Subject<'_>,
@@ -408,8 +440,13 @@ impl Sink {
             .or_default();
         let occurrence = *slot;
         *slot += 1;
-        let Some(found) = self.matcher.find(text) else {
-            return true;
+        let found = match self.matcher.find(text, &mut self.pool) {
+            Ok(Some(found)) => found,
+            Ok(None) => return true,
+            Err(e) => {
+                self.failed = Some(e);
+                return false;
+            }
         };
         if let Some(window) = &self.window {
             let index = self.total;
@@ -483,8 +520,8 @@ impl Sink {
         }
     }
 
-    /// Search every subject in [`walk_order`]; false once the cap is hit. A folder without a
-    /// loadable `folder.yml` has no scripts to search.
+    /// Search every subject in [`walk_order`]; false once the cap or a limit is hit. A folder
+    /// without a loadable `folder.yml` has no scripts to search.
     fn walk(&mut self, c: &Collection) -> bool {
         for (item, path) in walk_order(c) {
             self.seen.clear();
@@ -622,30 +659,50 @@ impl Collection {
             .unwrap_or_default()
     }
 
-    /// [`search`](Self::search) with case and regex options. Fails only when regex mode is on
-    /// and `query` is not a valid pattern. Regex matches of zero length are not hits.
+    /// [`search`](Self::search) with case and regex options. Fails only in regex mode, when
+    /// `query` is not a valid pattern or needs more work than the limit allows. Regex matches of
+    /// zero length are not hits.
     pub fn search_with(
         &self,
         query: &str,
         options: &SearchOptions,
     ) -> Result<SearchResults, SearchError> {
+        let (found, _) = self.search_in(query, options, None, RegexPool::new())?;
+        Ok(found)
+    }
+
+    /// The hits of one search, whose fields share `pool`. With a `window` it keeps the hits at
+    /// those positions and counts them all; the count is 0 without one.
+    fn search_in(
+        &self,
+        query: &str,
+        options: &SearchOptions,
+        window: Option<Range<usize>>,
+        pool: RegexPool,
+    ) -> Result<(SearchResults, usize), SearchError> {
         let mut sink = Sink {
             matcher: Matcher::new(query, options)?,
             out: SearchResults::default(),
             seen: HashMap::new(),
-            window: None,
+            window,
             total: 0,
+            pool,
+            failed: None,
         };
         if !sink.matcher.is_blank() {
             sink.walk(self);
         }
-        Ok(sink.out)
+        match sink.failed {
+            Some(e) => Err(e),
+            None => Ok((sink.out, sink.total)),
+        }
     }
 
     /// One page of the hits [`search_with`](Self::search_with) would find, from
     /// `options.offset`, at most `options.limit` (clamped to [`MAX_PAGE_LIMIT`]; unset means
     /// that maximum). The whole tree is walked so `total` counts past [`SEARCH_HIT_CAP`]. An
-    /// offset past the end is an empty page; a zero limit is refused.
+    /// offset past the end is an empty page; a zero limit is refused. A pattern over the work
+    /// limit fails even when the page itself was already filled.
     pub fn search_page(
         &self,
         query: &str,
@@ -653,22 +710,52 @@ impl Collection {
     ) -> Result<SearchPage, SearchError> {
         let limit = effective_limit(options.limit)?.unwrap_or(MAX_PAGE_LIMIT);
         let start = options.offset;
-        let mut sink = Sink {
-            matcher: Matcher::new(query, options)?,
-            out: SearchResults::default(),
-            seen: HashMap::new(),
-            window: Some(start..start.saturating_add(limit)),
-            total: 0,
-        };
-        if !sink.matcher.is_blank() {
-            sink.walk(self);
-        }
+        let window = start..start.saturating_add(limit);
+        let (found, total) = self.search_in(query, options, Some(window), RegexPool::new())?;
         Ok(SearchPage {
-            hits: sink.out.hits,
-            total: sink.total,
-            has_more: start.saturating_add(limit) < sink.total,
+            hits: found.hits,
+            total,
+            has_more: start.saturating_add(limit) < total,
             limit,
             offset: start,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Each name spends 491,478.
+    #[test]
+    fn the_fields_of_one_search_share_the_work_limit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write(
+            "opencollection.yml",
+            "opencollection: 1.0.0\ninfo:\n  name: c\n",
+        );
+        for name in ["a", "b"] {
+            let request = format!(
+                "info:\n  name: {}!\n  type: http\nhttp:\n  method: GET\n  url: https://x.test/\n",
+                "a".repeat(15)
+            );
+            write(&format!("{name}.yml"), &request);
+        }
+        let mut c = Collection::open(dir.path()).unwrap();
+        let regex = SearchOptions::default().with_regex(true);
+        let search = |c: &Collection, total| {
+            let pool = RegexPool::with_total(total);
+            c.search_in("(a+)+$", &regex, None, pool)
+                .map(|(found, _)| found.hits.len())
+        };
+        assert!(matches!(search(&c, 1_100_000), Ok(0)));
+        assert!(matches!(search(&c, 600_000), Err(SearchError::TooCostly)));
+        let mut replace = |total| {
+            let pool = RegexPool::with_total(total);
+            c.replace_in("(a+)+$", "b", &regex, crate::ReplaceScope::all(), pool)
+        };
+        assert_eq!(replace(1_100_000).unwrap().replaced, 0);
+        assert!(matches!(replace(600_000), Err(SearchError::TooCostly)));
     }
 }

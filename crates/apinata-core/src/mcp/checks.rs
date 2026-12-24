@@ -6,9 +6,10 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use crate::assertion::lhs::reads_call_result;
-use crate::assertion::{AssertionOutcome, Verdict, evaluate_with};
+use crate::assertion::{AssertionOutcome, Verdict, evaluate_in};
 use crate::context::VarContext;
 use crate::mcp::types::McpCallResult;
+use crate::regex::RegexPool;
 use crate::request::RequestFile;
 use crate::response::Response;
 
@@ -38,18 +39,28 @@ pub(crate) fn call_view(result: &McpCallResult, round_trip: Duration) -> Respons
 }
 
 /// Every enabled assertion, in file order: a left side other than a `res.body` chain or
-/// `res.responseTime` is Skipped; JavaScript sides are Skipped by `evaluate_with`.
+/// `res.responseTime` is Skipped; JavaScript sides are Skipped by `evaluate_in`.
 pub(crate) fn evaluate_call(
     req: &RequestFile,
     view: &Response,
     ctx: &VarContext,
+) -> Vec<AssertionOutcome> {
+    evaluate_call_in(req, view, ctx, &mut RegexPool::new())
+}
+
+/// [`evaluate_call`], with the patterns of all the call's assertions drawing on `pool`.
+fn evaluate_call_in(
+    req: &RequestFile,
+    view: &Response,
+    ctx: &VarContext,
+    pool: &mut RegexPool,
 ) -> Vec<AssertionOutcome> {
     let vars = ctx.vars_for(req);
     (req.assertions().iter())
         .filter(|a| a.enabled())
         .flat_map(|a| {
             if reads_call_result(a.expression()) {
-                evaluate_with(std::slice::from_ref(a), view, &vars, None)
+                evaluate_in(std::slice::from_ref(a), view, &vars, None, pool)
             } else {
                 let why = format!("`{}` has no value on an MCP call", a.expression());
                 vec![AssertionOutcome::new(a.clone(), Verdict::skipped(why))]
@@ -122,5 +133,48 @@ mod tests {
         assert!(!reads_call_result("res.status"));
         assert!(!reads_call_result("res.headers.x"));
         assert!(!reads_call_result("res.getBody()"));
+    }
+
+    // Each assertion on a call is judged alone, so the limit has to be carried between them.
+    #[test]
+    fn the_assertions_on_one_call_share_the_work_limit() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("opencollection.yml"),
+            "opencollection: \"1.0.0\"\ninfo:\n  name: t\n",
+        )
+        .unwrap();
+        let file = dir.path().join("r.yml");
+        std::fs::write(
+            &file,
+            concat!(
+                "info:\n  name: r\n  type: http\nhttp:\n  method: GET\n  url: https://x.test\n",
+                "runtime:\n  assertions:\n",
+                "    - expression: res.body.text\n      operator: matches\n      value: (a+)+$\n",
+                "    - expression: res.body.text\n      operator: matches\n      value: ^a\n",
+            ),
+        )
+        .unwrap();
+        let c = crate::Collection::open(dir.path()).unwrap();
+        let ctx = VarContext::new(&c, crate::ContextOptions::new()).unwrap();
+        let request = RequestFile::load(&file).unwrap();
+        let text = "a".repeat(30) + "!";
+        let view = Response::new(200).with_text_body(json!({ "text": text }).to_string());
+        let mut pool = RegexPool::with_total(crate::regex::REGEX_FUEL_MIN);
+        let outcomes = evaluate_call_in(&request, &view, &ctx, &mut pool);
+        let reasons: Vec<_> = outcomes
+            .iter()
+            .map(|o| match o.verdict() {
+                Verdict::Skipped { reason } => reason.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                "the `matches` pattern needs more work than the limit for one assertion allows on `res.body.text`, so it was not evaluated",
+                "this response's pattern assertions used up their shared work limit, so `matches` on `res.body.text` was not evaluated",
+            ]
+        );
     }
 }

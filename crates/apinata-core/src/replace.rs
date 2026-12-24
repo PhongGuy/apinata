@@ -2,8 +2,11 @@
 //! through the same edit setters the editor uses so unchanged bytes stay byte-identical.
 
 use crate::collection::{Collection, FOLDER_FILE, ROOT_FILE};
+use crate::document::Document;
 use crate::edit::{BodySpec, KeyValue, MultipartValue, Param, ParamKind};
+use crate::error::SaveError;
 use crate::item_path::ItemPath;
+use crate::regex::RegexPool;
 use crate::request::RequestFile;
 use crate::script::ScriptPhase;
 use crate::search::{
@@ -84,7 +87,7 @@ impl ReplaceReport {
 
 /// The searched fields of one request, copied out so they can be edited and written back.
 /// It mirrors the request walk in `search.rs`, which must cover exactly the same fields; the
-/// config script walk there is mirrored by `Collection::replace_config`.
+/// config script walk there is mirrored by `Editor::scripts`.
 struct Model {
     name: String,
     url: String,
@@ -107,11 +110,33 @@ struct Touched {
     docs: bool,
 }
 
+/// What a replace will write to one item, worked out before any item is saved.
+struct Edit {
+    item: SearchItem,
+    path: ItemPath,
+    name: String,
+    /// The hash of the file's bytes the edit was worked out from. Settling one item's conflict
+    /// can reload others, and an edit of older text must not be written over the new.
+    loaded: Option<u64>,
+    change: Change,
+    count: usize,
+}
+
+enum Change {
+    Request {
+        model: Model,
+        touched: Touched,
+    },
+    /// A folder's or the collection's scripts, only those that changed.
+    Scripts(Vec<(ScriptPhase, String)>),
+}
+
 /// Applies one replacement to fields in search order, counting what it changed.
 struct Editor<'a> {
     matcher: &'a Matcher,
     replacement: &'a str,
     target: Option<&'a SearchHit>,
+    pool: &'a mut RegexPool,
     count: usize,
     done: bool,
     /// Fields passed so far in this request, per field and key, to tell repeats apart.
@@ -119,18 +144,29 @@ struct Editor<'a> {
 }
 
 impl<'a> Editor<'a> {
-    fn new(matcher: &'a Matcher, replacement: &'a str, target: Option<&'a SearchHit>) -> Self {
+    fn new(
+        matcher: &'a Matcher,
+        replacement: &'a str,
+        target: Option<&'a SearchHit>,
+        pool: &'a mut RegexPool,
+    ) -> Self {
         Editor {
             matcher,
             replacement,
             target,
+            pool,
             count: 0,
             done: false,
             seen: HashMap::new(),
         }
     }
 
-    fn apply(&mut self, field: SearchField, key: Option<&str>, text: &mut String) -> bool {
+    fn apply(
+        &mut self,
+        field: SearchField,
+        key: Option<&str>,
+        text: &mut String,
+    ) -> Result<bool, SearchError> {
         let slot = self
             .seen
             .entry((field, key.map(str::to_owned)))
@@ -138,85 +174,101 @@ impl<'a> Editor<'a> {
         let occurrence = *slot;
         *slot += 1;
         if self.done {
-            return false;
+            return Ok(false);
         }
         if let Some(t) = self.target
             && (t.field != field || t.key.as_deref() != key || t.occurrence != occurrence)
         {
-            return false;
+            return Ok(false);
         }
         let first_only = self.target.is_some();
-        let Some((new, n)) = self.matcher.replace(text, self.replacement, first_only) else {
-            return false;
+        let replaced = (self.matcher).replace(text, self.replacement, first_only, self.pool)?;
+        let Some((new, n)) = replaced else {
+            return Ok(false);
         };
         *text = new;
         self.count += n;
         self.done = first_only;
-        true
+        Ok(true)
     }
 
-    fn model(&mut self, m: &mut Model) -> Touched {
+    fn model(&mut self, m: &mut Model) -> Result<Touched, SearchError> {
         use SearchField::*;
         let mut t = Touched {
-            name: self.apply(Name, None, &mut m.name),
-            url: self.apply(Url, None, &mut m.url),
+            name: self.apply(Name, None, &mut m.name)?,
+            url: self.apply(Url, None, &mut m.url)?,
             ..Touched::default()
         };
         for p in m.params.iter_mut().filter(|p| p.kind == ParamKind::Path) {
             let key = p.name.clone();
-            t.params |= self.apply(PathParam, Some(&key), &mut p.name);
-            t.params |= self.apply(PathParam, Some(&key), &mut p.value);
+            t.params |= self.apply(PathParam, Some(&key), &mut p.name)?;
+            t.params |= self.apply(PathParam, Some(&key), &mut p.value)?;
         }
         for h in &mut m.headers {
             let key = h.name.clone();
-            t.headers |= self.apply(HeaderName, Some(&key), &mut h.name);
-            t.headers |= self.apply(HeaderValue, Some(&key), &mut h.value);
+            t.headers |= self.apply(HeaderName, Some(&key), &mut h.name)?;
+            t.headers |= self.apply(HeaderValue, Some(&key), &mut h.value)?;
         }
-        t.body = self.body(&mut m.body);
+        t.body = self.body(&mut m.body)?;
         for (phase, code) in &mut m.scripts {
-            if self.apply(Script, Some(phase.as_str()), code) {
+            if self.apply(Script, Some(phase.as_str()), code)? {
                 t.scripts.push(*phase);
             }
         }
-        t.docs = self.apply(Docs, None, &mut m.docs);
-        t
+        t.docs = self.apply(Docs, None, &mut m.docs)?;
+        Ok(t)
     }
 
-    fn body(&mut self, body: &mut BodySpec) -> bool {
+    /// The scripts of a folder or the collection that changed, with their new code.
+    fn scripts(
+        &mut self,
+        script: impl Fn(ScriptPhase) -> String,
+    ) -> Result<Vec<(ScriptPhase, String)>, SearchError> {
+        let mut changed = Vec::new();
+        for phase in CONFIG_PHASES {
+            let mut code = script(phase);
+            if self.apply(SearchField::Script, Some(phase.as_str()), &mut code)? {
+                changed.push((phase, code));
+            }
+        }
+        Ok(changed)
+    }
+
+    fn body(&mut self, body: &mut BodySpec) -> Result<bool, SearchError> {
         use SearchField::Body;
         let mut changed = false;
         match body {
             BodySpec::Json(t) | BodySpec::Xml(t) | BodySpec::Text(t) | BodySpec::Sparql(t) => {
-                changed |= self.apply(Body, None, t);
+                changed |= self.apply(Body, None, t)?;
             }
             BodySpec::FormUrlEncoded(fields) => {
                 for f in fields {
                     let key = f.name.clone();
-                    changed |= self.apply(Body, Some(&key), &mut f.name);
-                    changed |= self.apply(Body, Some(&key), &mut f.value);
+                    changed |= self.apply(Body, Some(&key), &mut f.name)?;
+                    changed |= self.apply(Body, Some(&key), &mut f.value)?;
                 }
             }
             BodySpec::Multipart(fields) => {
                 for f in fields {
                     let key = f.name.clone();
-                    changed |= self.apply(Body, Some(&key), &mut f.name);
+                    changed |= self.apply(Body, Some(&key), &mut f.name)?;
                     match &mut f.value {
-                        MultipartValue::Text(t) => changed |= self.apply(Body, Some(&key), t),
+                        MultipartValue::Text(t) => changed |= self.apply(Body, Some(&key), t)?,
                         // Search offers an empty value for files; counting it keeps the
                         // occurrence indexes of the two walks equal.
                         _ => {
-                            self.apply(Body, Some(&key), &mut String::new());
+                            self.apply(Body, Some(&key), &mut String::new())?;
                         }
                     }
                 }
             }
             BodySpec::Graphql { query, variables } => {
-                changed |= self.apply(Body, Some("query"), query);
-                changed |= self.apply(Body, Some("variables"), variables);
+                changed |= self.apply(Body, Some("query"), query)?;
+                changed |= self.apply(Body, Some("variables"), variables)?;
             }
             _ => {}
         }
-        changed
+        Ok(changed)
     }
 }
 
@@ -270,15 +322,30 @@ impl Collection {
     /// file through its edit setters so the rest of its bytes stay as they were. In regex mode
     /// `$1`..`$99`, `${n}`, `$&` and `$$` expand in the replacement. Files with unsaved edits
     /// are skipped and named; one that cannot be edited or saved is reloaded from disk and
-    /// reported in `failed`. Fails only for an invalid pattern, before anything changes. A URL
-    /// replace rewrites an existing `params` block only when it changed the params the URL
-    /// implies, and never adds one.
+    /// reported in `failed`, as is one whose newer text was read from disk while an earlier file
+    /// was saved. Fails only for a pattern that is invalid or needs more work than the limit
+    /// allows on any item, before anything changes. A URL replace rewrites an existing `params`
+    /// block only when it changed the params the URL implies, and never adds one.
     pub fn replace(
         &mut self,
         query: &str,
         replacement: &str,
         options: &SearchOptions,
         scope: ReplaceScope,
+    ) -> Result<ReplaceReport, SearchError> {
+        self.replace_in(query, replacement, options, scope, RegexPool::new())
+    }
+
+    /// [`replace`](Self::replace) with every field spending from `pool`. All edits are worked
+    /// out before the first is made, so a limit reached on the last item leaves each file as it
+    /// was, in memory and on disk.
+    pub(crate) fn replace_in(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        options: &SearchOptions,
+        scope: ReplaceScope,
+        mut pool: RegexPool,
     ) -> Result<ReplaceReport, SearchError> {
         let matcher = Matcher::new(query, options)?;
         let mut report = ReplaceReport::default();
@@ -289,50 +356,127 @@ impl Collection {
             ReplaceScope::Hit(h) => Some(h),
             _ => None,
         };
+        let mut edits = Vec::new();
         for (item, path) in walk_order(self) {
             if target.is_some_and(|t| t.item != item || t.path != path) {
                 continue;
             }
-            let mut editor = Editor::new(&matcher, replacement, target);
-            match item {
-                SearchItem::Request => self.replace_request(&path, &mut editor, &mut report),
-                SearchItem::Folder | SearchItem::Collection => {
-                    self.replace_config(item, &path, &mut editor, &mut report)
-                }
-            }
+            let mut editor = Editor::new(&matcher, replacement, target, &mut pool);
+            edits.extend(self.plan_edit(item, path, &mut editor)?);
+        }
+        for edit in edits {
+            self.write_edit(edit, &mut report);
         }
         Ok(report)
     }
 
-    /// Replace in one request's fields, saving it through its setters.
-    fn replace_request(
-        &mut self,
-        path: &ItemPath,
+    /// The document an edit of `item` goes to; `None` when the item, or a folder's
+    /// `folder.yml`, is not loaded.
+    fn searched_document(&self, item: SearchItem, path: &ItemPath) -> Option<&Document> {
+        match item {
+            SearchItem::Request => self.request(path).map(RequestFile::document),
+            SearchItem::Folder => self.folder(path)?.document(),
+            SearchItem::Collection => Some(self.file().document()),
+        }
+    }
+
+    /// The edit of one item; `None` when nothing in it matched. A folder without a loaded file
+    /// is passed over, so no `folder.yml` is ever created.
+    fn plan_edit(
+        &self,
+        item: SearchItem,
+        path: ItemPath,
         editor: &mut Editor<'_>,
+    ) -> Result<Option<Edit>, SearchError> {
+        let Some(loaded) = self
+            .searched_document(item, &path)
+            .map(Document::loaded_hash)
+        else {
+            return Ok(None);
+        };
+        let planned = match item {
+            SearchItem::Request => match self.request(&path) {
+                Some(request) => {
+                    let mut model = Model::of(request);
+                    let touched = editor.model(&mut model)?;
+                    Some((request.name(), Change::Request { model, touched }))
+                }
+                None => None,
+            },
+            SearchItem::Folder => match self.folder(&path).and_then(|f| Some((f, f.file()?))) {
+                Some((folder, file)) => {
+                    let scripts = editor.scripts(|phase| file.script(phase))?;
+                    Some((folder.name(), Change::Scripts(scripts)))
+                }
+                None => None,
+            },
+            SearchItem::Collection => {
+                let scripts = editor.scripts(|phase| self.file().script(phase))?;
+                Some((self.name(), Change::Scripts(scripts)))
+            }
+        };
+        let count = editor.count;
+        Ok(planned.filter(|_| count > 0).map(|(name, change)| Edit {
+            name: name.to_owned(),
+            item,
+            path,
+            loaded,
+            change,
+            count,
+        }))
+    }
+
+    /// Save one edit, unless its item holds unsaved edits or is no longer what the edit was
+    /// worked out from. Working it out again could hit a limit after other files were saved.
+    fn write_edit(&mut self, edit: Edit, report: &mut ReplaceReport) {
+        let now = self
+            .searched_document(edit.item, &edit.path)
+            .map(|doc| (doc.is_dirty(), doc.loaded_hash()));
+        match now {
+            Some((true, _)) => report.skipped_unsaved.push(edit.name),
+            Some((false, loaded)) if loaded == edit.loaded => match edit.change {
+                Change::Request { model, touched } => {
+                    self.write_request(edit.path, edit.name, model, &touched, edit.count, report)
+                }
+                Change::Scripts(scripts) => self.write_config(
+                    edit.item, &edit.path, edit.name, scripts, edit.count, report,
+                ),
+            },
+            _ => {
+                let file = match edit.item {
+                    SearchItem::Request => Some(edit.path),
+                    SearchItem::Folder => edit.path.join(FOLDER_FILE),
+                    SearchItem::Collection => ItemPath::new(ROOT_FILE),
+                };
+                let path = file.map_or_else(|| self.root().to_owned(), |f| f.to_path(self.root()));
+                let reason = SaveError::Conflict { path }.to_string();
+                report.failed.push((edit.name, reason));
+            }
+        }
+    }
+
+    /// Save one request's edit through its setters.
+    fn write_request(
+        &mut self,
+        path: ItemPath,
+        name: String,
+        model: Model,
+        touched: &Touched,
+        count: usize,
         report: &mut ReplaceReport,
     ) {
-        let Some(request) = self.request_mut(path) else {
+        let Some(request) = self.request_mut(&path) else {
             return;
         };
-        let mut model = Model::of(request);
-        let touched = editor.model(&mut model);
-        if editor.count == 0 {
-            return;
-        }
-        let name = request.name().to_owned();
-        if request.is_dirty() {
-            report.skipped_unsaved.push(name);
-            return;
-        }
         let outcome = model
-            .write(request, &touched)
+            .write(request, touched)
             .map_err(|e| e.to_string())
             .and_then(|()| request.save().map_err(|e| e.to_string()));
         match outcome {
             Ok(()) => {
-                report.replaced += editor.count;
+                report.replaced += count;
                 report.files_changed += 1;
-                report.changed_paths.push(path.clone());
+                report.changed_paths.push(path);
                 report.scripts_changed |= !touched.scripts.is_empty();
             }
             Err(reason) => {
@@ -351,42 +495,17 @@ impl Collection {
         }
     }
 
-    /// Replace in the scripts of a folder's `folder.yml` or of `opencollection.yml`. A folder
-    /// without a loaded file is passed over, so no `folder.yml` is ever created.
-    fn replace_config(
+    /// Save the changed scripts of a folder's `folder.yml` or of `opencollection.yml`.
+    fn write_config(
         &mut self,
         item: SearchItem,
         path: &ItemPath,
-        editor: &mut Editor<'_>,
+        name: String,
+        scripts: Vec<(ScriptPhase, String)>,
+        count: usize,
         report: &mut ReplaceReport,
     ) {
-        // Copy the scripts out under a shared borrow; the file is borrowed mutably only once
-        // there is something to write.
-        let (name, mut scripts, dirty) = if item == SearchItem::Collection {
-            let file = self.file();
-            let scripts = CONFIG_PHASES.map(|p| (p, file.script(p)));
-            (self.name().to_owned(), scripts, file.is_dirty())
-        } else {
-            let Some((folder, file)) = self.folder(path).and_then(|f| Some((f, f.file()?))) else {
-                return;
-            };
-            let scripts = CONFIG_PHASES.map(|p| (p, file.script(p)));
-            (folder.name().to_owned(), scripts, file.is_dirty())
-        };
-        let mut changed = Vec::new();
-        for (phase, code) in &mut scripts {
-            if editor.apply(SearchField::Script, Some(phase.as_str()), code) {
-                changed.push(*phase);
-            }
-        }
-        if editor.count == 0 {
-            return;
-        }
-        if dirty {
-            report.skipped_unsaved.push(name);
-            return;
-        }
-        let edits = scripts.into_iter().filter(|(p, _)| changed.contains(p));
+        let edits = scripts.into_iter();
         let (file_path, saved, shown) = if item == SearchItem::Collection {
             let file = self.file_mut();
             edits.for_each(|(phase, code)| file.set_script(phase, code));
@@ -404,7 +523,7 @@ impl Collection {
         };
         match saved {
             Ok(()) => {
-                report.replaced += editor.count;
+                report.replaced += count;
                 report.files_changed += 1;
                 report.changed_paths.extend(shown);
                 report.scripts_changed = true;

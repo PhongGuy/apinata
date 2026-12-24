@@ -7,7 +7,7 @@ use apinata_core::{
     RequestResult, Response, RunOptions, VarContext, Verdict, evaluate, recheck_assertions,
 };
 use common::{request, write_tree};
-use script_support::{on, script, send_full};
+use script_support::{on, run_dir, script, send_full};
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -422,4 +422,32 @@ fn a_response_saved_without_marks_refuses_a_recheck() {
             .contains("Send again to re-check this response"),
         "{refused}"
     );
+}
+
+#[tokio::test]
+async fn a_pattern_that_never_finishes_is_skipped_and_the_run_goes_on() {
+    let s = MockServer::start().await;
+    let hostile = "a".repeat(30) + "!";
+    Mock::given(path("/a"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(hostile))
+        .mount(&s)
+        .await;
+    let request = |name: &str, seq: u32| {
+        format!(
+            "info:\n  name: {name}\n  type: http\n  seq: {seq}\nhttp:\n  method: GET\n  url: {}/a\nruntime:\n  assertions:\n    - expression: res.body\n      operator: matches\n      value: (a+)+$\n    - expression: res.status\n      operator: eq\n      value: \"200\"\n",
+            s.uri()
+        )
+    };
+    let dir = write_tree(&[
+        (OPENING, ROOT_PLAIN),
+        ("a.yml", &request("a", 1)),
+        ("b.yml", &request("b", 2)),
+    ]);
+    let report = run_dir(dir.path(), RunOptions::new()).await;
+    assert_eq!(report.results.len(), 2);
+    for r in &report.results {
+        assert_eq!(r.outcome, Outcome::Passed);
+        assert!(matches!(r.assertions[0].verdict(), Verdict::Skipped { .. }));
+        assert!(matches!(r.assertions[1].verdict(), Verdict::Pass));
+    }
 }

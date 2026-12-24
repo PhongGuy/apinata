@@ -16,7 +16,7 @@ use super::fingerprint::{
     expand_fixed, root_key, scope_expansions, templates,
 };
 use super::model::CollectionNetwork;
-use super::resolved::domain_matches;
+use super::resolved::{DomainChoice, DomainUnknown};
 use super::{CertificateFiles, RequestNetwork};
 use crate::cancel::CancelHandle;
 use crate::context::VarContext;
@@ -339,22 +339,36 @@ impl NetworkBasis {
     }
 
     /// What the same request would use under the collection's settings alone: the network
-    /// scope's values and the certificate they choose for the same URL.
-    fn baseline_snapshot(&self, salt: &str, sensitive: &[String]) -> NetworkSnapshot {
+    /// scope's values and the certificate they choose for the same URL. Fails when a domain
+    /// cannot be judged, since the certificate is then unknown rather than none.
+    fn baseline_snapshot(
+        &self,
+        salt: &str,
+        sensitive: &[String],
+    ) -> Result<NetworkSnapshot, DomainUnknown> {
         let expand = |t: &str| Self::label(t, &self.baseline, sensitive);
-        let chosen = self.network.certificates.iter().position(|cert| {
-            cert.enabled
-                && match expand(&cert.domain) {
-                    Expanded::Plain(d) | Expanded::Secret(d) => domain_matches(&d, &self.url),
-                    _ => false,
-                }
-        });
+        let mut choice = DomainChoice::new(&self.url);
+        let mut chosen = None;
+        for (index, cert) in self.network.certificates.iter().enumerate() {
+            if cert.enabled
+                && let Expanded::Plain(d) | Expanded::Secret(d) = expand(&cert.domain)
+                && choice.matches(&d)?
+            {
+                chosen = Some(index);
+                break;
+            }
+        }
         // The one certificate left is the network's certificate `chosen`.
         let files = &self.files;
         let content = |_: usize, _: usize, p: &Expanded| {
             chosen.map_or_else(|| "unreadable".to_owned(), |cert| files.hash(cert, p))
         };
-        NetworkSnapshot::build(&self.with_only(chosen), salt, &expand, Some(&content))
+        Ok(NetworkSnapshot::build(
+            &self.with_only(chosen),
+            salt,
+            &expand,
+            Some(&content),
+        ))
     }
 }
 
@@ -387,6 +401,8 @@ impl Preloaded {
 enum Verdict {
     Proceed,
     Ask(Box<NetworkQuestion>),
+    /// The collection's own certificate choice is unknown, so nothing can be compared.
+    Unverifiable,
 }
 
 // One question at a time per record and collection: a send waiting here judges again once the
@@ -418,7 +434,9 @@ fn judge(store: &Path, basis: &NetworkBasis, sensitive: &[String], loaded: &Prel
     let root = basis.root.as_path();
     let unreadable = |salt: &str| {
         let send = basis.send_snapshot(salt, sensitive, loaded);
-        let baseline = basis.baseline_snapshot(salt, sensitive);
+        let Ok(baseline) = basis.baseline_snapshot(salt, sensitive) else {
+            return Verdict::Unverifiable;
+        };
         let mut changes = vec![NetworkChange::RecordUnreadable];
         if send.fingerprint() != baseline.fingerprint() {
             changes.extend(shadowed(&baseline, &send));
@@ -456,7 +474,9 @@ fn judge(store: &Path, basis: &NetworkBasis, sensitive: &[String], loaded: &Prel
         if state == AckState::Unchanged && ack.has_send(root, &send_fp) {
             return Ok(Verdict::Proceed);
         }
-        let baseline = basis.baseline_snapshot(&salt, sensitive);
+        let Ok(baseline) = basis.baseline_snapshot(&salt, sensitive) else {
+            return Ok(Verdict::Unverifiable);
+        };
         let differs = send_fp != baseline.fingerprint();
         let (kind, mut changes, shown_collection) = match state {
             AckState::Unchanged if !differs => return Ok(Verdict::Proceed),
@@ -545,6 +565,7 @@ impl NetworkCheck {
         let question = match judge(&self.store, &basis, &sensitive, &loaded) {
             Verdict::Proceed => return Ok(loaded),
             Verdict::Ask(question) => *question,
+            Verdict::Unverifiable => return self.ask_unverified(&basis, cancel, loaded).await,
         };
         let shown = question.shown.clone();
         let answer = match cancel.run((self.ask)(question)).await {

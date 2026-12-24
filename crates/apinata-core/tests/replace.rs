@@ -3,7 +3,8 @@
 
 use crate::common::write_tree;
 use apinata_core::{
-    Collection, ItemPath, ReplaceScope, ScriptPhase, SearchField, SearchItem, SearchOptions,
+    Collection, IgnorePolicy, ItemPath, OpenOptions, ReplaceScope, ScriptPhase, SearchField,
+    SearchItem, SearchOptions,
 };
 use std::fs;
 use tempfile::TempDir;
@@ -779,4 +780,112 @@ fn a_grpc_hook_hit_rewrites_only_that_hook() {
     let text = disk(&d, "g.yml");
     assert!(text.contains("code: new_end()"), "{text}");
     assert!(text.contains("code: old_start()"), "{text}");
+}
+
+#[test]
+fn a_replace_over_the_work_limit_changes_no_file() {
+    // The first request and the folder match and could be saved before the last is reached.
+    let hostile = "a".repeat(30) + "!";
+    let files = [
+        ("a.yml", request("aaa", "https://x.test/", "")),
+        (
+            "f/folder.yml",
+            "info:\n  name: f\n  type: folder\nrequest:\n  scripts:\n    - type: tests\n      code: aaa\n"
+                .to_owned(),
+        ),
+        ("z.yml", request(&hostile, "https://x.test/", "")),
+    ];
+    let borrowed: Vec<_> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let (d, mut c) = open(&borrowed);
+    let opts = lit().with_regex(true);
+    let err = c
+        .replace("(a+)+$", "b", &opts, ReplaceScope::all())
+        .unwrap_err();
+    assert!(
+        matches!(err, apinata_core::SearchError::TooCostly),
+        "{err:?}"
+    );
+    for (path, text) in &files {
+        assert_eq!(&disk(&d, path), text, "{path}");
+    }
+    // The loaded requests are as they were too, so a later save writes nothing of it.
+    assert_eq!(c.search("aaa").hits.len(), 3);
+    let one = c.replace("^a+$", "b", &opts, ReplaceScope::all()).unwrap();
+    assert_eq!((one.replaced, one.files_changed), (2, 2));
+}
+
+#[test]
+fn a_replace_steps_over_empty_matches() {
+    let (d, mut c) = open(&[("a.yml", &request("é😀bbéb", "https://x.test/", ""))]);
+    let opts = lit().with_regex(true);
+    let r = c.replace("b*", "-", &opts, ReplaceScope::all()).unwrap();
+    assert_eq!(r.replaced, 2);
+    assert!(disk(&d, "a.yml").contains("name: é😀-é-"));
+}
+
+/// [`config_open`] under the policy that reads the root file's ignore list, as the app opens it.
+fn app_open(extra: &[(&str, &str)]) -> (TempDir, Collection) {
+    let (dir, _) = config_open(extra);
+    let options = OpenOptions::new().ignore(IgnorePolicy::BrunoApp);
+    let c = Collection::open_with(dir.path(), &options).expect("opens");
+    (dir, c)
+}
+
+/// The root file as another program left it: a new script and an ignore list, so settling its
+/// conflict rescans the whole collection.
+fn root_ignoring(name: &str) -> String {
+    format!("{SCRIPTED_ROOT}      # theirs\nextensions:\n  bruno:\n    ignore:\n      - '{name}'\n")
+}
+
+#[test]
+fn files_refreshed_by_a_root_conflict_are_not_overwritten() {
+    let body = |text: &str| {
+        let rest = format!("  body:\n    type: text\n    data: {text}\n");
+        request("a", "https://x.test/", &rest)
+    };
+    let (d, mut c) = app_open(&[
+        ("a.yml", &body("old mine")),
+        ("b.yml", &request("old b", "https://x.test/", "")),
+    ]);
+    let their_request = body("old theirs");
+    let their_folder = USERS.replace("old_f()", "old_theirs()");
+    fs::write(d.path().join("opencollection.yml"), root_ignoring("none")).unwrap();
+    fs::write(d.path().join("a.yml"), &their_request).unwrap();
+    fs::write(d.path().join("users/folder.yml"), &their_folder).unwrap();
+
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert_eq!(disk(&d, "a.yml"), their_request, "{r:?}");
+    assert_eq!(disk(&d, "users/folder.yml"), their_folder, "{r:?}");
+    let failed: Vec<_> = r.failed.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(failed, ["Shop", "Users", "a"]);
+    for (_, reason) in &r.failed {
+        assert!(reason.contains("changed on disk"), "{r:?}");
+    }
+    // The file nobody else touched is still replaced.
+    assert_eq!((paths(&r), r.replaced), (vec!["b.yml"], 1));
+    // Memory holds the disk's text, and a second replace takes it from there.
+    let again = c
+        .replace("old", "new", &lit(), ReplaceScope::all())
+        .unwrap();
+    assert!(again.failed.is_empty(), "{again:?}");
+    assert!(disk(&d, "a.yml").contains("new theirs"));
+    assert!(disk(&d, "users/folder.yml").contains("new_theirs()"));
+}
+
+#[test]
+fn an_item_gone_after_a_root_conflict_is_reported() {
+    let text = request("old a", "https://x.test/", "");
+    let (d, mut c) = app_open(&[("a.yml", &text)]);
+    fs::write(d.path().join("opencollection.yml"), root_ignoring("a.yml")).unwrap();
+    fs::remove_file(d.path().join("users/folder.yml")).unwrap();
+    let r = c
+        .replace("old", "new", &lit(), ReplaceScope::all())
+        .unwrap();
+    let failed: Vec<_> = r.failed.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(failed, ["Shop", "Users", "old a"], "{r:?}");
+    assert!(r.changed_paths.is_empty(), "{r:?}");
+    assert_eq!(disk(&d, "a.yml"), text);
+    assert!(!d.path().join("users/folder.yml").exists());
 }

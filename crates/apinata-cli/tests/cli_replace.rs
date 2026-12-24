@@ -253,3 +253,25 @@ fn replace_help_names_folder_and_collection_scripts() {
     let help = stdout(apinata().args(["replace", "--help"]).assert().success());
     assert!(help.contains("folder and collection scripts"), "{help}");
 }
+
+#[test]
+fn a_regex_over_the_work_limit_exits_3_and_writes_nothing() {
+    let a = request("aaa", "http://x/needle");
+    let b = request(&format!("{}!", "a".repeat(30)), "http://x/needle");
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &a), ("b.yml", &b)]);
+    for extra in [&["--dry-run"][..], &[]] {
+        apinata()
+            .current_dir(dir.path())
+            .args(["replace", "--regex", "(a+)+$", "x"])
+            .args(extra)
+            .assert()
+            .code(3)
+            .stderr(predicates::str::contains(
+                "the regular expression needs more work than the limit allows",
+            ));
+    }
+    for (file, text) in [("a.yml", &a), ("b.yml", &b)] {
+        let now = std::fs::read_to_string(dir.path().join(file)).unwrap();
+        assert_eq!(&now, text);
+    }
+}

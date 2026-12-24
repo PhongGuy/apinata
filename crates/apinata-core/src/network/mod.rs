@@ -28,7 +28,7 @@ pub use model::{
 pub(crate) use model::{read_network, write_certificates, write_proxy};
 pub(crate) use pac::{FetchOptions, PAC_CACHE, PacCache, PacSend, resolve_hop};
 pub use pac::{PacSource, PacSourceError, PacWarning, clear_pac_cache};
-pub(crate) use resolved::domain_matches;
+pub(crate) use resolved::DomainChoice;
 pub use resolved::{
     CertPath, CertificateFiles, RequestNetwork, RequestProxy, ResolvedCertificate, ResolvedProxy,
 };

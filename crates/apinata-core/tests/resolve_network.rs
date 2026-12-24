@@ -1,11 +1,12 @@
 //! The collection's network block resolved into `ResolvedRequest::network()`: the proxy
 //! expanded and validated, the proxy secret mark, and the client certificate chosen by domain.
 
+use crate::common::{request, write_tree};
 use crate::network_support;
 
 use apinata_core::{
-    CertificateFiles, ClientCertificate, ContextOptions, RequestProxy, ResolveError,
-    ResolvedRequest,
+    CertificateFiles, ClientCertificate, Collection, ContextOptions, RequestProxy, ResolveError,
+    ResolvedRequest, VarContext, prepare_grpc, prepare_mcp, prepare_ws,
 };
 use network_support::{custom_proxy, pem_certificates, resolve_in, root_with};
 
@@ -296,4 +297,76 @@ fn an_empty_custom_proxy_host_fails_naming_the_setting_and_the_file() {
         text.contains("Network settings") && text.contains("opencollection.yml"),
         "{text}"
     );
+}
+
+/// The host `(a+)+$` never finishes on.
+const LONG_HOST: &str = "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test/";
+
+fn outcome(domains: &[&str], url: &str) -> Result<bool, ResolveError> {
+    let entries: Vec<_> = domains.iter().map(|d| (*d, "c.pem", "k.pem", "")).collect();
+    let root = root_with(&pem_certificates(&entries));
+    let r = resolve_in(&root, url, ContextOptions::new());
+    r.result.map(|req| req.network().certificate().is_some())
+}
+
+#[test]
+fn a_domain_that_cannot_be_judged_fails_the_send() {
+    let err = outcome(&["(a+)+$"], LONG_HOST).unwrap_err();
+    assert!(
+        matches!(err, ResolveError::CertificateDomainTooCostly),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "a client certificate's domain needs more work to match this URL than the limit allows"
+    );
+    // `^https:\/\/` is 11 units of the pattern.
+    assert!(outcome(&[&"b".repeat(4085)], LONG_HOST).is_ok());
+    let err = outcome(&[&"b".repeat(4086)], LONG_HOST).unwrap_err();
+    assert!(matches!(err, ResolveError::CertificateDomainTooCostly));
+}
+
+#[test]
+fn only_a_domain_the_choice_reaches_is_judged() {
+    assert!(outcome(&["*.test", "(a+)+$"], LONG_HOST).unwrap());
+    assert!(outcome(&["(a+)+$", "*.test"], LONG_HOST).is_err());
+    assert!(!outcome(&["(a+)+$"], "http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test/").unwrap());
+}
+
+#[test]
+fn the_domains_of_one_choice_share_the_work_limit() {
+    // One of these spends more than half of the limit.
+    let url = "https://aaaaaaaaaaaaaaaaaaaaa.test/";
+    assert!(!outcome(&["(a+)+$"], url).unwrap());
+    let err = outcome(&["(a+)+$", "(a+)+$"], url).unwrap_err();
+    assert!(matches!(err, ResolveError::CertificateDomainTooCostly));
+}
+
+/// The sessions and calls resolve their own target, so each must hand the error on.
+#[test]
+fn a_connection_whose_certificate_cannot_be_judged_is_not_prepared() {
+    let host = "a".repeat(30);
+    let item = |kind: &str, scheme: &str, extra: &str| {
+        format!(
+            "info:\n  name: r\n  type: {kind}\n{kind}:\n  url: \"{scheme}://{host}.test/\"\n{extra}"
+        )
+    };
+    let dir = write_tree(&[
+        (
+            "opencollection.yml",
+            &root_with(&pem_certificates(&[("(a+)+$", "c.pem", "k.pem", "")])),
+        ),
+        ("ws.yml", &item("websocket", "wss", "")),
+        ("grpc.yml", &item("grpc", "grpcs", "  method: /p.S/M\n")),
+        ("mcp.yml", &item("mcp", "https", "  transport: http\n")),
+    ]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).expect("context");
+    let errors = [
+        prepare_ws(request(&c, "ws.yml"), &ctx).err(),
+        prepare_grpc(request(&c, "grpc.yml"), &ctx).err(),
+        prepare_mcp(request(&c, "mcp.yml"), &ctx, c.root()).err(),
+    ];
+    let costly = Some(ResolveError::CertificateDomainTooCostly);
+    assert_eq!(errors, [costly.clone(), costly.clone(), costly]);
 }

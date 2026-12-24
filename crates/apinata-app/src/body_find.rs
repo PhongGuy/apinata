@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use crate::body_text::Chunked;
+use apinata_core::regex::{BoundedRegex, RegexPool, SubjectFuel, TooCostly};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Hsla, Rgba, SharedString, actions};
 
@@ -51,9 +52,12 @@ pub struct FindOptions {
     pub whole_word: bool,
 }
 
-/// The find query is a pattern that does not compile.
+/// The find query is a pattern that does not compile or is too long.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidPattern;
+
+/// The hits, and whether more exist past the cap.
+pub type TextHits = (Vec<Range<usize>>, bool);
 
 /// A find query compiled under its options, searched one line at a time.
 #[derive(Debug)]
@@ -65,7 +69,7 @@ enum Search {
         needle: String,
         case_sensitive: bool,
     },
-    Pattern(regress::Regex),
+    Pattern(BoundedRegex),
 }
 
 // An ASCII word character, as ECMAScript's `\w` and `\b` count them.
@@ -74,7 +78,8 @@ const NOT_WORD_AFTER: &str = "(?![A-Za-z0-9_])";
 
 impl Finder {
     /// Compiles `query`: `Ok(None)` for an empty query, `Err` for a regex that does not
-    /// compile. Whole-word wraps the escaped query in non-word lookarounds.
+    /// compile or is too long. Whole-word wraps the escaped query in non-word lookarounds, which
+    /// count towards the length.
     pub fn new(query: &str, options: FindOptions) -> Result<Option<Self>, InvalidPattern> {
         if query.is_empty() {
             return Ok(None);
@@ -92,51 +97,58 @@ impl Finder {
                 case_sensitive: options.case_sensitive,
             })));
         };
-        let flags = if options.case_sensitive { "" } else { "i" };
-        regress::Regex::with_flags(&pattern, flags)
+        BoundedRegex::new(&pattern, !options.case_sensitive)
             .map(|re| Some(Finder(Search::Pattern(re))))
             .map_err(|_| InvalidPattern)
     }
 
-    /// Every non-empty, non-overlapping hit in `line`, left to right, as byte ranges.
-    /// Empty-width pattern hits are dropped.
-    pub fn find_in_line(&self, line: &str) -> Vec<Range<usize>> {
-        self.line_hits(line).collect()
-    }
-
-    // The hits of one line, produced lazily so a capped scan stops early. The folded copy a
-    // case-blind literal search needs is owned by the iterator.
-    fn line_hits<'a>(&'a self, line: &'a str) -> Box<dyn Iterator<Item = Range<usize>> + 'a> {
-        match &self.0 {
+    // The first `most` non-empty, non-overlapping hits in `line`, left to right, as byte ranges.
+    // Only a pattern spends `fuel`.
+    fn line_hits(
+        &self,
+        line: &str,
+        most: usize,
+        fuel: &mut SubjectFuel<'_>,
+    ) -> Result<Vec<Range<usize>>, TooCostly> {
+        let re = match &self.0 {
             Search::Literal {
                 needle,
                 case_sensitive,
             } => {
                 let hay = fold(line, *case_sensitive);
-                let hits: Vec<_> = hay
-                    .match_indices(needle.as_str())
-                    .map(|(start, _)| start..start + needle.len())
-                    .collect();
-                Box::new(hits.into_iter())
+                let starts = hay.match_indices(needle.as_str()).map(|(start, _)| start);
+                return Ok(starts.take(most).map(|s| s..s + needle.len()).collect());
             }
-            Search::Pattern(re) => Box::new(
-                re.find_iter(line)
-                    .map(|m| m.range())
-                    .filter(|r| !r.is_empty()),
-            ),
+            Search::Pattern(re) => re,
+        };
+        let mut hits = Vec::new();
+        let mut at = 0;
+        while hits.len() < most {
+            let Some(hit) = re.find_at(line, at, fuel)? else {
+                break;
+            };
+            if hit.is_empty() {
+                // The search rounds this up to the next character, or ends past the line.
+                at = hit.end + 1;
+            } else {
+                at = hit.end;
+                hits.push(hit);
+            }
         }
+        Ok(hits)
     }
 
-    /// [`Finder::find_in_line`] over each `\n`-separated line of `text`, as byte ranges into
-    /// it, so `^` and `$` anchor at every line.
-    pub fn find_in_text(&self, text: &str) -> Vec<Range<usize>> {
-        self.find_in_text_capped(text, usize::MAX).0
+    /// Every non-empty, non-overlapping hit in `text`, left to right, as byte ranges. Each
+    /// `\n`-separated line is searched alone, so `^` and `$` anchor at every line, and all lines
+    /// share one work limit. A pattern that goes over it is an error, whatever was found before.
+    pub fn find_in_text(&self, text: &str) -> Result<Vec<Range<usize>>, TooCostly> {
+        self.find_in_text_capped(text, usize::MAX).map(|f| f.0)
     }
 
     /// Like [`Finder::find_in_text`], but stops after `cap` hits; the flag says more exist.
-    pub fn find_in_text_capped(&self, text: &str, cap: usize) -> (Vec<Range<usize>>, bool) {
+    pub fn find_in_text_capped(&self, text: &str, cap: usize) -> Result<TextHits, TooCostly> {
         self.find_in_text_until(text, cap, || false)
-            .unwrap_or_default()
+            .unwrap_or_else(|| Ok(Default::default()))
     }
 
     /// [`Finder::find_in_text_capped`] that asks `cancelled` before each line and gives up
@@ -146,22 +158,30 @@ impl Finder {
         text: &str,
         cap: usize,
         cancelled: impl Fn() -> bool,
-    ) -> Option<(Vec<Range<usize>>, bool)> {
+    ) -> Option<Result<TextHits, TooCostly>> {
+        let mut pool = RegexPool::new();
+        let mut fuel = pool.subject(text.len());
         let mut out = Vec::new();
         let mut at = 0;
         for line in text.split('\n') {
             if cancelled() {
                 return None;
             }
-            for r in self.line_hits(line) {
+            // One hit more than there is room for tells that more exist.
+            let most = (cap - out.len()).saturating_add(1);
+            let hits = match self.line_hits(line, most, &mut fuel) {
+                Ok(hits) => hits,
+                Err(costly) => return Some(Err(costly)),
+            };
+            for r in hits {
                 if out.len() == cap {
-                    return Some((out, true));
+                    return Some(Ok((out, true)));
                 }
                 out.push(r.start + at..r.end + at);
             }
             at += line.len() + 1;
         }
-        Some((out, false))
+        Some(Ok((out, false)))
     }
 }
 
@@ -225,15 +245,16 @@ pub fn find_in_chunked(chunked: &Chunked, query: &str, case_sensitive: bool) -> 
         case_sensitive,
         ..FindOptions::default()
     };
+    // A literal query always compiles and is never too costly.
     match Finder::new(query, options) {
-        Ok(Some(finder)) => find_in_chunked_with(chunked, &finder),
+        Ok(Some(finder)) => find_in_chunked_with(chunked, &finder).unwrap_or_default(),
         _ => RowMatches::default(),
     }
 }
 
-/// Like [`find_in_chunked`], with a compiled [`Finder`].
-pub fn find_in_chunked_with(chunked: &Chunked, finder: &Finder) -> RowMatches {
-    find_in_chunked_until(chunked, finder, || false).unwrap_or_default()
+/// Like [`find_in_chunked`], with a compiled [`Finder`]; the rows share one work limit.
+pub fn find_in_chunked_with(chunked: &Chunked, finder: &Finder) -> Result<RowMatches, TooCostly> {
+    find_in_chunked_until(chunked, finder, || false).unwrap_or_else(|| Ok(Default::default()))
 }
 
 /// [`find_in_chunked_with`] that asks `cancelled` before each source line and gives up with
@@ -242,9 +263,11 @@ pub fn find_in_chunked_until(
     chunked: &Chunked,
     finder: &Finder,
     cancelled: impl Fn() -> bool,
-) -> Option<RowMatches> {
+) -> Option<Result<RowMatches, TooCostly>> {
     let mut out = RowMatches::default();
     let rows = &chunked.rows;
+    let mut pool = RegexPool::new();
+    let mut fuel = pool.subject(rows.iter().map(|r| r.len()).sum());
     let mut first = 0;
     while first < rows.len() {
         if cancelled() {
@@ -266,7 +289,11 @@ pub fn find_in_chunked_until(
             at += row.len();
         }
         starts.push(at);
-        for Range { start, end: stop } in finder.find_in_line(&hay) {
+        let hits = match finder.line_hits(&hay, usize::MAX, &mut fuel) {
+            Ok(hits) => hits,
+            Err(costly) => return Some(Err(costly)),
+        };
+        for Range { start, end: stop } in hits {
             let piece =
                 |k: usize| starts[k].max(start) - starts[k]..starts[k + 1].min(stop) - starts[k];
             let k = starts.partition_point(|s| *s <= start) - 1;
@@ -279,7 +306,7 @@ pub fn find_in_chunked_until(
         }
         first = end;
     }
-    Some(out)
+    Some(Ok(out))
 }
 
 /// The selection colour of the response body editor. The kit paints every find match in it

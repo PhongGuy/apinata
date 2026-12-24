@@ -160,6 +160,63 @@ async fn an_unreachable_refresh_endpoint_is_an_error_and_keeps_the_refresh_token
     );
 }
 
+// No provider answered, so neither the cached token nor another grant may hide the refusal.
+#[tokio::test]
+async fn a_refresh_whose_certificate_cannot_be_judged_is_an_error_and_keeps_the_token() {
+    let server = MockServer::start().await;
+    on_grant(
+        &server,
+        "client_credentials",
+        token_response(json!({"expires_in": 1, "refresh_token": REFRESH})),
+        1,
+    )
+    .await;
+    on_grant(
+        &server,
+        "refresh_token",
+        token_response(json!({"expires_in": 3600})),
+        1,
+    )
+    .await;
+    let root = format!(
+        "{ROOT}config:\n  clientCertificates:\n    - domain: \"(a+)+$\"\n      type: pem\n      certificateFilePath: c.pem\n      privateKeyFilePath: k.pem\n"
+    );
+    let item = |name: &str, seq: u32, extra: &str| {
+        let url = format!("{}/r", server.uri());
+        request(name, seq, &url, &client_credentials(&server.uri(), extra))
+    };
+    let costly = |auto_fetch: bool| {
+        format!(
+            "{}    refreshTokenUrl: \"https://{}.invalid/token\"\n",
+            settings(auto_fetch, true),
+            "a".repeat(30)
+        )
+    };
+    let f = Fixture::new(&[
+        ("opencollection.yml", &root),
+        ("a.yml", &item("a", 1, "")),
+        ("b.yml", &item("b", 2, &costly(false))),
+        ("c.yml", &item("c", 3, &costly(true))),
+        ("d.yml", &item("d", 4, &settings(false, true))),
+    ]);
+    f.prepare("a.yml", &how()).await.unwrap();
+    for rel in ["b.yml", "c.yml"] {
+        let got = f.prepare(rel, &how()).await;
+        assert!(
+            matches!(
+                got,
+                Err(OAuth2Error::Resolve(
+                    ResolveError::CertificateDomainTooCostly
+                ))
+            ),
+            "{rel}: {got:?}"
+        );
+    }
+    // The refresh token is still there for a refresh that can be sent.
+    f.prepare("d.yml", &how()).await.unwrap();
+    assert_eq!(forms(&server, "refresh_token").await.len(), 1);
+}
+
 #[tokio::test]
 async fn an_expired_token_without_a_refresh_token_is_fetched_again() {
     let server = MockServer::start().await;
