@@ -289,7 +289,7 @@ fn transport_headers(
     rows.iter()
         .map(|(name, value)| {
             let key = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid(name))?;
-            let value = HeaderValue::from_str(value).map_err(|_| invalid(name))?;
+            let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| invalid(name))?;
             Ok((key, value))
         })
         .collect()

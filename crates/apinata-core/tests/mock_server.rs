@@ -280,6 +280,18 @@ async fn a_non_ascii_path_param_fills_headers_like_the_body() {
 }
 
 #[tokio::test]
+async fn a_recorded_non_ascii_header_is_served_as_its_utf8_bytes() {
+    let ex = "examples:\n  - name: ok\n    response:\n      status: 200\n      headers:\n        - name: X-City\n          value: K\u{f8}benhavn\n";
+    let (r, h) = get_templated("/u", &[("u.yml", &req("u", 1, "GET", "/u", ex))]).await;
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        r.headers()["x-city"].as_bytes(),
+        "K\u{f8}benhavn".as_bytes()
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn a_param_that_makes_a_header_invalid_keeps_the_recorded_header() {
     let f = req("u", 1, "GET", "/orgs/:org/users/:id", TEMPLATED);
     let (r, h) = get_templated("/orgs/acme/users/a%0Ab", &[("u.yml", &f)]).await;

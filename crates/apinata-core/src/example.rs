@@ -448,7 +448,7 @@ impl ExampleResponse {
                 "has a name that is not a valid HTTP header name"
             } else if value.len() > 4096 {
                 "has a value over 4096 bytes"
-            } else if http::HeaderValue::from_str(value).is_err() {
+            } else if http::HeaderValue::from_bytes(value.as_bytes()).is_err() {
                 "has a value that is not a valid HTTP header value"
             } else {
                 continue;

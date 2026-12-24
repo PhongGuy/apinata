@@ -124,6 +124,23 @@ async fn the_mcp_post_carries_the_item_headers_and_no_accept_encoding() {
 }
 
 #[tokio::test]
+async fn the_mcp_post_carries_a_non_ascii_header_value_as_its_utf8_bytes() {
+    let s = server(ResponseTemplate::new(500), ResponseTemplate::new(404)).await;
+    let under = "  headers:\n    - name: X-Team\n      value: caf\u{e9}\n";
+    let _ = connect(
+        &http_item(&format!("{}/mcp", s.uri()), under, ""),
+        &mcp_exec(),
+    )
+    .await;
+    let seen = s.received_requests().await.unwrap_or_default();
+    let post = seen
+        .iter()
+        .find(|r| r.method.as_str() == "POST")
+        .expect("a POST");
+    assert_eq!(post.headers["x-team"].as_bytes(), "caf\u{e9}".as_bytes());
+}
+
+#[tokio::test]
 async fn a_server_that_never_answers_times_out_at_the_connect_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();

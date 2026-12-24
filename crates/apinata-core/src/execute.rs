@@ -1865,8 +1865,9 @@ impl Executor {
                 None => url.clone(),
             };
             let mut builder = client.request(method.clone(), wire);
+            // As bytes: a value may hold UTF-8, which a header built from a string refuses.
             for (name, value) in &sending {
-                builder = builder.header(name, value);
+                builder = builder.header(name, value.as_bytes());
             }
             // The defaults are added here, not on the shared client, so each request can omit
             // its own; one the request sets itself is never added twice. A gRPC call takes only
