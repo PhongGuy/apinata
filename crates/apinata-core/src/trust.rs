@@ -130,6 +130,42 @@ pub fn typed_host(input: &str) -> Result<String, String> {
         .ok_or_else(|| bare_host_refusal(input))
 }
 
+/// The normalised host a hand-written refusal names, in any spelling [`normalize_host`] reads.
+/// `None` when the text could have been meant for another host, so the caller must ask
+/// rather than let an allowance stand.
+pub(crate) fn refused_host(input: &str) -> Option<String> {
+    if input.contains('@') {
+        return None;
+    }
+    let host = normalize_host(input)?;
+    // A list, a quoted name or a socket path parses as a host no request ever sends to.
+    let plain = host.starts_with('[')
+        || host
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'));
+    if !plain || normalize_bare_host(&host).as_ref() != Some(&host) {
+        return None;
+    }
+    let is_host = |text: &str| normalize_host(text).as_ref() == Some(&host);
+    // In `https:/evil.example` the parser takes the scheme for the host.
+    let scheme_as_host = input
+        .split_once(':')
+        .is_some_and(|(before, after)| is_host(before) && !starts_with_port(after));
+    // So it does in `https//evil.example`, where the colon is missing.
+    let slashes_after_word = !host.contains('.')
+        && input
+            .split_once("//")
+            .is_some_and(|(before, _)| is_host(before));
+    (!scheme_as_host && !slashes_after_word).then_some(host)
+}
+
+/// Whether `text`, what follows a host's colon, is a port and then nothing or a path, query
+/// or fragment.
+fn starts_with_port(text: &str) -> bool {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.len() < text.len() && (rest.is_empty() || rest.starts_with(['/', '?', '#']))
+}
+
 /// Why `input` is not a bare host, as a message to show the person who typed it.
 pub fn bare_host_refusal(input: &str) -> String {
     let input = input.trim();
@@ -433,4 +469,82 @@ pub(crate) fn symlink_target(path: &Path) -> PathBuf {
         };
     }
     current
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refused_host;
+
+    #[test]
+    fn a_refused_host_is_read_however_it_is_written() {
+        for (input, host) in [
+            ("evil.example", "evil.example"),
+            ("EVIL.Example", "evil.example"),
+            ("evil.example.", "evil.example"),
+            ("  evil.example ", "evil.example"),
+            ("https://evil.example", "evil.example"),
+            ("https://evil.example:8443/v1?x=1", "evil.example"),
+            ("evil.example:8080", "evil.example"),
+            ("evil.example/openapi.json", "evil.example"),
+            ("my_host-1.example", "my_host-1.example"),
+            ("bücher.example", "xn--bcher-kva.example"),
+            ("xn--bcher-kva.example", "xn--bcher-kva.example"),
+            ("0x7f.1", "127.0.0.1"),
+            ("::1", "[::1]"),
+            ("[::1]", "[::1]"),
+            ("https://[::1]:8443/a", "[::1]"),
+            ("http", "http"),
+            ("https", "https"),
+            ("api.example.com:8080/x", "api.example.com"),
+            ("2001:db8::1", "[2001:db8::1]"),
+            ("api.example.com//x", "api.example.com"),
+            ("https://localhost//x", "localhost"),
+            ("localhost/x", "localhost"),
+            ("HTTPS.", "https"),
+            ("Unix", "unix"),
+        ] {
+            assert_eq!(refused_host(input).as_deref(), Some(host), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_names_no_single_host_is_unreadable() {
+        for input in [
+            "",
+            "   ",
+            "*",
+            "*.example.com",
+            "https://*.example.com/",
+            "a..b",
+            "evil.example..",
+            ".evil.example",
+            "a.example,b.example",
+            "a.example, b.example",
+            "a.example;b.example",
+            "\"evil.example\"",
+            "'evil.example'",
+            "exa mple",
+            "user@evil.example",
+            "good.example@evil.example",
+            "https:/evil.example/openapi.json",
+            "http:/evil.example",
+            "https:evil.example",
+            "https:\\\\evil.example",
+            "https:/x",
+            "https.:/x",
+            "wss:/x",
+            "grpcs:x",
+            "grpcs:/x",
+            "Unix:/x",
+            "example.com:",
+            "https//evil.example",
+            "wss//evil.example",
+            "localhost//x",
+            "unix:/var/run/docker.sock",
+            "Unix:/var/run/docker.sock",
+            "[::1",
+        ] {
+            assert_eq!(refused_host(input), None, "{input:?}");
+        }
+    }
 }

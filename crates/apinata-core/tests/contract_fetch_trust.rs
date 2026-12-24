@@ -260,8 +260,10 @@ fn an_address_stored_under_a_refused_host_stays_refused_after_another_port_is_al
     assert_ne!(k.answer("http://specs.example.com:8080/a"), Some(true));
 }
 
+const LINK: &str = "https://specs.example.com/a";
+
 #[test]
-fn an_answer_not_in_its_own_written_form_reads_as_unanswered() {
+fn a_refusal_counts_in_any_spelling_and_an_allowance_only_in_its_own() {
     let k = kept();
     k.write_entry(json!({
         "contract_hosts": {
@@ -280,18 +282,225 @@ fn an_answer_not_in_its_own_written_form_reads_as_unanswered() {
             "http://kept.example.org:8080"
         ]
     }));
-    assert_eq!(k.answer("https://other.example.com/a"), None);
-    assert_eq!(k.answer("https://third.example.com/a"), None);
+    assert_eq!(k.answer("https://other.example.com/a"), Some(false));
+    assert_eq!(k.answer("https://third.example.com/a"), Some(false));
     assert_eq!(k.answer("https://specs.example.com/a"), None);
     assert_eq!(k.answer("https://kept.example.com/a"), Some(false));
-    assert_eq!(k.answer("http://kept.example.org:8080/a"), Some(true));
+    // `a..b` may have been meant for any host, so every allowance here is asked about again.
+    assert_eq!(k.answer("http://kept.example.org:8080/a"), None);
     ScriptTrust::update(&k.file, |_| ()).unwrap();
     let entry = k.entry_on_disk();
-    assert_eq!(entry["contract_hosts"], json!({"kept.example.com": false}));
     assert_eq!(
-        entry["contract_origins"],
+        entry["contract_hosts"],
+        json!({
+            "kept.example.com": false,
+            "other.example.com": false,
+            "third.example.com": false
+        })
+    );
+    assert_eq!(entry.get("contract_origins"), None);
+}
+
+#[test]
+fn an_allowance_not_in_its_own_written_form_reads_as_unanswered() {
+    let k = kept();
+    k.write_entry(json!({"contract_origins": [
+        "https://Specs.example.com",
+        "https://specs.example.com:443",
+        "https://specs.example.com/",
+        "ftp://specs.example.com",
+        "https://u@specs.example.com",
+        7,
+        "http://kept.example.org:8080"
+    ]}));
+    assert_eq!(k.answer(LINK), None);
+    assert_eq!(k.answer("http://kept.example.org:8080/a"), Some(true));
+    ScriptTrust::update(&k.file, |_| ()).unwrap();
+    assert_eq!(
+        k.entry_on_disk()["contract_origins"],
         json!(["http://kept.example.org:8080"])
     );
+}
+
+#[test]
+fn a_refusal_beats_an_allowance_in_every_readable_spelling() {
+    for (spelling, allowed) in [
+        ("Specs.Example.com", "https://specs.example.com"),
+        ("specs.example.com.", "https://specs.example.com"),
+        (" specs.example.com ", "https://specs.example.com"),
+        ("https://specs.example.com", "https://specs.example.com"),
+        ("specs.example.com:443", "https://specs.example.com"),
+        (
+            "https://specs.example.com/openapi.json?t=1",
+            "https://specs.example.com",
+        ),
+        ("bücher.example", "https://xn--bcher-kva.example"),
+        ("XN--BCHER-KVA.example", "https://xn--bcher-kva.example"),
+        ("0x7f.1", "http://127.0.0.1:9000"),
+        ("::1", "http://[::1]:9000"),
+        ("http://[::1]:7000/a", "http://[::1]:9000"),
+    ] {
+        let k = kept();
+        k.write_entry(json!({
+            "contract_hosts": {spelling: false},
+            "contract_origins": [allowed]
+        }));
+        assert_eq!(k.answer(allowed), Some(false), "{spelling:?}");
+        ScriptTrust::update(&k.file, |_| ()).unwrap();
+        assert_eq!(k.answer(allowed), Some(false), "{spelling:?} after a save");
+        let host = origin(allowed).host().to_owned();
+        assert_eq!(
+            k.entry_on_disk()["contract_hosts"],
+            json!({host: false}),
+            "{spelling:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_refusal_asks_again_about_every_allowance_of_its_collection() {
+    let mut forms: Vec<Value> = [
+        "*.example.com",
+        "a..b",
+        "",
+        "specs.example.com,b.example.com",
+        "\"specs.example.com\"",
+        "me@specs.example.com",
+        "https:/specs.example.com/openapi.json",
+        "unix:/tmp/a.sock",
+    ]
+    .into_iter()
+    .flat_map(|name| {
+        [
+            json!({name: false}),
+            json!({name: "never"}),
+            json!({name: null}),
+        ]
+    })
+    .collect();
+    forms.extend([
+        json!("specs.example.com"),
+        json!(["specs.example.com"]),
+        json!(false),
+        json!(3),
+    ]);
+    for hosts in forms {
+        let k = kept();
+        let other = TempDir::new().unwrap();
+        let other_key = fs::canonicalize(other.path()).unwrap();
+        let elsewhere = |k: &Kept| {
+            let trust = ScriptTrust::load(&k.file).unwrap();
+            trust.contract_fetch_origin(other.path(), &origin(LINK))
+        };
+        let mut file = json!({"version": 1, "collections": {}});
+        file["collections"][k.key().as_str()] = json!({
+            "scripts": "allowed",
+            "contract_hosts": hosts,
+            "contract_origins": ["https://specs.example.com", "http://b.example.org:8080"]
+        });
+        file["collections"][other_key.to_string_lossy().as_ref()] =
+            json!({"contract_origins": ["https://specs.example.com"]});
+        fs::write(&k.file, file.to_string()).unwrap();
+        assert_eq!(k.answer(LINK), None, "{hosts}");
+        assert_eq!(k.answer("http://b.example.org:8080/a"), None, "{hosts}");
+        assert_eq!(k.listed(), [], "{hosts}");
+        assert_eq!(elsewhere(&k), Some(true), "{hosts}");
+        // A save for another reason drops the entry and the allowances together.
+        ScriptTrust::update(&k.file, |_| ()).unwrap();
+        assert_eq!(k.answer(LINK), None, "{hosts} after a save");
+        assert_eq!(elsewhere(&k), Some(true), "{hosts} after a save");
+        // One Fetch then settles it.
+        k.set(LINK, Some(true));
+        assert_eq!(k.answer(LINK), Some(true), "{hosts} after Fetch");
+        let trust = ScriptTrust::load(&k.file).unwrap();
+        assert_eq!(trust.decision(k.coll.path()), Some(ScriptDecision::Allowed));
+    }
+}
+
+#[test]
+fn a_readable_never_stays_beside_an_unreadable_one() {
+    let k = kept();
+    k.write_entry(json!({
+        "contract_hosts": {"*.example.com": false, "Evil.example": false},
+        "contract_origins": ["https://specs.example.com", "https://evil.example"]
+    }));
+    for _ in 0..2 {
+        assert_eq!(k.answer("https://evil.example/a"), Some(false));
+        assert_eq!(k.answer(LINK), None);
+        assert_eq!(k.listed(), [never("evil.example")]);
+        ScriptTrust::update(&k.file, |_| ()).unwrap();
+    }
+}
+
+#[test]
+fn spellings_of_one_refused_host_list_once_and_are_forgotten_together() {
+    let k = kept();
+    k.write_entry(json!({"contract_hosts": {
+        "specs.example.com": false,
+        "SPECS.example.com": false,
+        "https://specs.example.com:8443/a": false
+    }}));
+    assert_eq!(k.listed(), [never("specs.example.com")]);
+    k.forget(&never("specs.example.com"));
+    assert_eq!(k.listed(), []);
+    assert_eq!(k.answer(LINK), None);
+    assert_eq!(k.entry_on_disk().get("contract_hosts"), None);
+}
+
+#[test]
+fn an_answer_that_is_no_boolean_drops_the_allowances_of_its_host_only() {
+    for answer in [json!("no"), json!(null), json!(0), json!({"never": true})] {
+        let k = kept();
+        k.write_entry(json!({
+            "contract_hosts": {"Specs.example.com": answer},
+            "contract_origins": [
+                "https://specs.example.com",
+                "http://specs.example.com:8080",
+                "https://other.example.com"
+            ]
+        }));
+        for _ in 0..2 {
+            assert_eq!(k.answer(LINK), None);
+            assert_eq!(k.answer("http://specs.example.com:8080/a"), None);
+            assert_eq!(k.answer("https://other.example.com/a"), Some(true));
+            assert_eq!(k.listed(), [allowed("https://other.example.com")]);
+            ScriptTrust::update(&k.file, |_| ()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_no_beats_a_yes_for_the_same_host_in_any_order_or_spelling() {
+    for hosts in [
+        r#"{"specs.example.com": true, "SPECS.example.com": false}"#,
+        r#"{"SPECS.example.com": false, "specs.example.com": true}"#,
+        r#"{"specs.example.com": false, "specs.example.com": true}"#,
+        r#"{"specs.example.com": true, "specs.example.com": false}"#,
+        r#"{"specs.example.com": false, "Specs.example.com": "no"}"#,
+    ] {
+        let k = kept();
+        let key = serde_json::to_string(&k.key()).unwrap();
+        let text = format!(
+            r#"{{"version": 1, "collections": {{{key}: {{
+                "contract_hosts": {hosts},
+                "contract_origins": ["https://specs.example.com"]
+            }}}}}}"#
+        );
+        fs::write(&k.file, text).unwrap();
+        assert_eq!(k.answer(LINK), Some(false), "{hosts}");
+    }
+}
+
+#[test]
+fn an_unreadable_yes_and_an_absent_map_change_nothing() {
+    for hosts in [json!({"*.example.com": true}), json!({}), json!(null)] {
+        let k = kept();
+        k.write_entry(json!({
+            "contract_hosts": hosts,
+            "contract_origins": ["https://specs.example.com"]
+        }));
+        assert_eq!(k.answer(LINK), Some(true), "{hosts}");
+    }
 }
 
 impl Kept {
