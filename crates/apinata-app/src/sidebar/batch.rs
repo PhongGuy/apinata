@@ -227,8 +227,10 @@ impl Batch {
             }
             return true;
         }
-        if let NoticeKind::Trashed { ticket, .. } = &notice.kind {
+        if let NoticeKind::Trashed { item, ticket } = &notice.kind {
             self.tickets.push(*ticket);
+            // A move still in flight may have changed the path since the delete was sent.
+            self.items.insert(notice.command, item.clone());
         }
         if let NoticeKind::Deleted(item) = &notice.kind
             && self.for_good

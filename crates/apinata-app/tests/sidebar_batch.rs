@@ -556,3 +556,16 @@ fn a_deleted_item_is_named_where_the_collection_found_it() {
     b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("Z.yml"))));
     assert_eq!(b.deleted(), [(5, ip("Z.yml"))]);
 }
+
+// The undo returns it to where it was when the trash took it, not to where the delete looked.
+#[test]
+fn a_trashed_item_is_named_where_the_collection_found_it() {
+    let mut b = sent(5, &["a.yml"]).into_trash();
+    let kind = NoticeKind::Trashed {
+        item: ip("f/Z.yml"),
+        ticket: 5,
+    };
+    b.record(&root(), 0, &notice(5, kind));
+    assert_eq!(b.trashed(), [(5, ip("f/Z.yml"))]);
+    assert_eq!(b.trashed_message(), "Deleted \"Z\"");
+}

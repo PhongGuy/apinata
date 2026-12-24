@@ -692,6 +692,28 @@ fn a_trash_answered_with_the_delete_of_its_folder_is_not_undoable(cx: &mut TestA
     undo_quietly(cx, &h);
 }
 
+// The trash finds the item where the move put it, inside the folder that then goes for good.
+#[gpui_kit::test]
+fn a_trash_of_a_moved_item_goes_with_the_folder_it_was_moved_to(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, &["f"]);
+    cx.update_window(h.win, |_, w, cx| {
+        w.click(row("a.yml"), cx);
+        h.view.update(cx, |s, cx| s.cut_selection(w, cx));
+        h.view.update(cx, |s, cx| s.paste(&h.root, ip("f"), w, cx));
+    })
+    .unwrap();
+    focus_tree(cx, &h);
+    cx.update_window(h.win, |_, w, cx| w.press("delete", cx))
+        .unwrap();
+    frame(cx, h.win);
+    assert_eq!(bin.len(), 1);
+    assert!(can_undo(cx, &h));
+    select_and_delete(cx, &h, "f");
+    yes(cx, &h);
+    assert!(!h.root.join("f").exists());
+    assert!(!can_undo(cx, &h), "its folder is gone");
+}
+
 #[gpui_kit::test]
 fn ctrl_z_while_a_permanent_delete_lands_does_nothing(cx: &mut TestAppContext) {
     let (h, bin) = shell(cx, &[]);
