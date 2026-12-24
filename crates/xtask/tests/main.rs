@@ -7,6 +7,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod dev_desktop;
+mod foreign_patterns;
 mod icons;
 #[cfg(feature = "notes")]
 mod notes_json;

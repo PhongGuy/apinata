@@ -1,0 +1,85 @@
+//! A pattern Apinata did not write is searched only through `apinata_core::regex`, which limits
+//! the work it can do.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// The one module that compiles a pattern from outside.
+const HELPER: &str = "crates/apinata-core/src/regex.rs";
+
+/// The files that compile only patterns written in this repository.
+const FIXED: &[&str] = &[
+    "crates/apinata-core/src/check/vars.rs",
+    "crates/apinata-core/src/dotenv.rs",
+    "crates/apinata-core/src/import/postman/mod.rs",
+    "crates/apinata-core/src/interpolate.rs",
+    "crates/apinata-core/src/legacy/bru/lex.rs",
+    "crates/apinata-core/src/legacy/bru/request.rs",
+    "crates/apinata-core/src/multipart.rs",
+    "crates/apinata-core/src/prompt.rs",
+];
+
+/// The files still to move to the helper.
+const NOT_MOVED: &[&str] = &[
+    "crates/apinata-app/src/body_find.rs",
+    "crates/apinata-core/src/assertion/text.rs",
+    "crates/apinata-core/src/network/resolved.rs",
+    "crates/apinata-core/src/search.rs",
+];
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The source files of the workspace's crates that hold any of `needles`.
+fn files_with(needles: &[&str]) -> BTreeSet<String> {
+    let root = xtask::workspace_root();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    let holds = |path: &PathBuf| {
+        let text = std::fs::read_to_string(path).unwrap();
+        needles.iter().any(|n| text.contains(n))
+    };
+    let named = |path: PathBuf| {
+        let path = path.strip_prefix(&root).unwrap().to_str().unwrap();
+        path.replace('\\', "/")
+    };
+    files.into_iter().filter(holds).map(named).collect()
+}
+
+#[test]
+fn only_the_helper_and_listed_files_compile_a_pattern() {
+    let listed = [&[HELPER], FIXED, NOT_MOVED].concat();
+    let listed: BTreeSet<String> = listed.into_iter().map(str::to_owned).collect();
+    let found = files_with(&[
+        "regress::Regex",
+        "regress::backends",
+        "regress::{",
+        "regress::*",
+        "regress as",
+    ]);
+    assert_eq!(found, listed);
+}
+
+// The limits a search runs under are set in one place, so none can ask for an unlimited stack.
+#[test]
+fn only_the_helper_runs_a_limited_search() {
+    let found = files_with(&[
+        "SearchLimits",
+        "find_from_limited",
+        "find_from_ucs2_limited",
+    ]);
+    assert_eq!(found, BTreeSet::from([HELPER.to_owned()]));
+}

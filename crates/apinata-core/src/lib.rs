@@ -111,6 +111,7 @@ mod post_response;
 mod presets;
 mod prompt;
 mod punycode_labels;
+pub mod regex;
 mod replace;
 mod request;
 mod request_edit;
