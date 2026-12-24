@@ -110,6 +110,7 @@ mod curl_export;
 mod curl_round_trip;
 mod default_environment;
 mod default_timeout;
+mod delete_link_check;
 mod demo_collection;
 mod derived_credentials;
 mod derived_credentials_logged;

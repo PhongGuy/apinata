@@ -160,8 +160,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -Dwarnings
 
   # The git stop, script file access, the script engine's stack switch, file locks, MCP child
-  # processes (job object, env allowlist) and the Recycle Bin rest on Windows path, handle, fiber,
-  # lock, process and shell rules, which only a real Windows machine can prove.
+  # processes (job object, env allowlist), the Recycle Bin and the link check before a delete rest
+  # on Windows path, handle, fiber, lock, process and shell rules, which only a real Windows
+  # machine can prove.
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -187,3 +188,4 @@ jobs:
       - run: "cargo test -p apinata-core --locked --test integration mcp_child::"
       - run: "cargo test -p apinata-core --locked --lib system_trash::"
       - run: "cargo test -p apinata-core --locked --test integration system_trash_windows::"
+      - run: "cargo test -p apinata-core --locked --test integration delete_link_check::"
