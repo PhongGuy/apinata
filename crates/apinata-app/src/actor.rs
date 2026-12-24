@@ -987,6 +987,10 @@ impl Actor {
                 TreeOp::RenameCollection { name } => TreeOp::RenameCollection { name },
                 TreeOp::Delete { item } => TreeOp::Delete { item: p(item) },
                 TreeOp::DeleteEmptyFolder { item } => TreeOp::DeleteEmptyFolder { item: p(item) },
+                TreeOp::DeleteForGood { item, folder } => TreeOp::DeleteForGood {
+                    item: p(item),
+                    folder,
+                },
                 TreeOp::Trash { item } => TreeOp::Trash { item: p(item) },
                 other @ (TreeOp::Restore { .. }
                 | TreeOp::ForgetTrash { .. }
@@ -1279,19 +1283,13 @@ impl Actor {
                 Ok(Some(NoticeKind::Deleted(item)))
             }
             TreeOp::DeleteEmptyFolder { item } => {
-                let root = self.collection.root().to_path_buf();
-                let result = self
-                    .collection
-                    .delete_empty_folder(&item)
-                    .map_err(|e| match e {
-                        TreeError::DeletedRenumber { .. } => DeleteFailure::Tree(e),
-                        e => DeleteFailure::Text(relative_to_root(&e.to_string(), &root)),
-                    });
-                self.deleted_or_renumber_failed(id, &Target::Folder(item.clone()), result)?;
-                self.forget(
-                    |t| matches!(t, Target::Request(p) | Target::Folder(p) if is_within(p, &item)),
-                );
-                Ok(Some(NoticeKind::Deleted(item)))
+                let result = self.collection.delete_empty_folder(&item);
+                self.finish_delete(id, Target::Folder(item.clone()), item, result)
+            }
+            TreeOp::DeleteForGood { item, folder } => {
+                let target = self.item_target(&item);
+                let result = self.collection.delete_for_good(&item, folder);
+                self.finish_delete(id, target, item, result)
             }
             TreeOp::Trash { item } => self.trash_item(id, &item),
             TreeOp::Restore { ticket } => self.restore(id, ticket),
@@ -1455,6 +1453,25 @@ impl Actor {
             Err(DeleteFailure::Tree(e)) => Err(failed(target, e)),
             Err(DeleteFailure::Text(e)) => Err(failed(target, e)),
         }
+    }
+
+    /// Answer a delete core carried out, dropping what the actor kept about the item. A renumber
+    /// failure stays typed, since the item is gone then; other errors name paths in the collection.
+    fn finish_delete(
+        &mut self,
+        id: u64,
+        target: Target,
+        item: ItemPath,
+        result: Result<(), TreeError>,
+    ) -> Result<Option<NoticeKind>, NoticeKind> {
+        let root = self.collection.root().to_path_buf();
+        let result = result.map_err(|e| match e {
+            TreeError::DeletedRenumber { .. } => DeleteFailure::Tree(e),
+            e => DeleteFailure::Text(relative_to_root(&e.to_string(), &root)),
+        });
+        self.deleted_or_renumber_failed(id, &target, result)?;
+        self.forget(|t| matches!(t, Target::Request(p) | Target::Folder(p) if is_within(p, &item)));
+        Ok(Some(NoticeKind::Deleted(item)))
     }
 
     /// Record a rename or move, carrying the changed-on-disk flags and held edits of the item
@@ -1665,10 +1682,19 @@ impl Actor {
             );
             return Ok(Some(NoticeKind::Deleted(item.clone())));
         }
+        // Read before the trash is asked: a refusal reloads the collection.
+        let folder = matches!(target, Target::Folder(_));
         let trashed = self
             .collection
             .trash(item, &*self.trash)
-            .map_err(|e| failed(&target, e))?;
+            .map_err(|e| match e {
+                TreeError::TrashCannotHold { why } => NoticeKind::CannotTrash {
+                    item: item.clone(),
+                    folder,
+                    why,
+                },
+                e => failed(&target, e),
+            })?;
         if let Some(why) = trashed.renumber_failure() {
             let text = relative_to_root(why, self.collection.root());
             self.notices.push(Notice {

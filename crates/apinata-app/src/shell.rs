@@ -4455,6 +4455,9 @@ pub fn notice_message(kind: &NoticeKind) -> Option<String> {
             Some(format!("{} has no {field:?} field", describe(target)))
         }
         NoticeKind::Failed { message, .. } => Some(message.clone()),
+        NoticeKind::CannotTrash { why, .. } => {
+            Some(apinata_core::TreeError::TrashCannotHold { why: why.clone() }.to_string())
+        }
         NoticeKind::Warnings(warnings) => Some(warnings.join("\n")),
         NoticeKind::ExampleAdded { item, name } => {
             Some(format!("Saved example \"{name}\" to {item}"))

@@ -343,6 +343,12 @@ pub enum TreeOp {
     DeleteEmptyFolder {
         item: ItemPath,
     },
+    /// Delete `item` without the trash, after the user said yes to exactly that. `folder` is the
+    /// kind they were shown; answers `Deleted`, or `Failed` when it changed since.
+    DeleteForGood {
+        item: ItemPath,
+        folder: bool,
+    },
     /// Delete `item` into the platform trash; answers `Trashed` with a ticket that `Restore`
     /// takes until `ForgetTrash` drops it.
     Trash {
@@ -1006,6 +1012,16 @@ pub enum NoticeKind {
         item: ItemPath,
         /// The id to pass to `TreeOp::Restore` or `TreeOp::ForgetTrash`.
         ticket: u64,
+    },
+    /// The trash can never hold this item, which is still in place, so a permanent delete may be
+    /// offered.
+    CannotTrash {
+        /// Where it is in the collection.
+        item: ItemPath,
+        /// Whether it was a folder when the trash refused it.
+        folder: bool,
+        /// Why, for display.
+        why: String,
     },
     /// A trashed request or folder was put back.
     Restored(ItemPath),
