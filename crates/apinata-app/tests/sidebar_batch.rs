@@ -1,6 +1,6 @@
 use apinata_app::command::{Notice, NoticeKind, Target};
 use apinata_app::sidebar::batch::{
-    Batch, Verb, bulk_delete_ask, items_label, permanent_delete_ask,
+    Batch, Refusal, Verb, bulk_delete_ask, delete_for_good_ask, items_label, permanent_delete_ask,
 };
 use apinata_app::sidebar::multi::Tally;
 use apinata_app::ui::ToastKind;
@@ -371,4 +371,136 @@ fn an_unanswered_restore_is_no_longer_in_the_trash() {
         text(&b).as_deref(),
         Some("Restored 1 of 2. Could not restore: a.yml (it is no longer in the trash)")
     );
+}
+
+const NO_BIN: &str = "there is no Recycle Bin for this location";
+
+fn refusal(item: &str, folder: bool, why: &str) -> Refusal {
+    Refusal {
+        item: ip(item),
+        folder,
+        why: why.into(),
+    }
+}
+
+fn cannot_trash(command: u64, item: &str) -> Notice {
+    let kind = NoticeKind::CannotTrash {
+        item: ip(item),
+        folder: false,
+        why: NO_BIN.into(),
+    };
+    notice(command, kind)
+}
+
+fn detail(refused: &[Refusal], dirty: bool) -> String {
+    let ask = delete_for_good_ask(refused, dirty);
+    ask.detail.expect("a detail").to_string()
+}
+
+#[test]
+fn offered_items_leave_the_summary_and_other_failures_stay() {
+    let mut b = batch(Verb::Delete);
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    b.record(&root(), 0, &cannot_trash(6, "b.yml"));
+    b.record(&root(), 0, &failed(7, "f/c.yml", "access is denied"));
+    assert!(b.is_finished());
+    assert_eq!(b.take_refused(), [refusal("b.yml", false, NO_BIN)]);
+    assert!(b.is_finished());
+    assert_eq!(
+        text(&b).as_deref(),
+        Some("Deleted 1 of 2. Could not delete: c.yml (access is denied)")
+    );
+    assert!(b.take_refused().is_empty(), "each item is offered once");
+}
+
+#[test]
+fn a_batch_of_offered_items_only_says_nothing() {
+    let mut b = Batch::new(Verb::Delete, root(), 0, vec![(5, ip("a.yml"))]);
+    b.record(&root(), 0, &cannot_trash(5, "a.yml"));
+    assert_eq!(b.take_refused().len(), 1);
+    assert_eq!(b.summary(), None);
+}
+
+#[test]
+fn items_not_offered_are_reported_as_before() {
+    let mut b = Batch::new(Verb::Delete, root(), 0, vec![(5, ip("a.yml"))]);
+    b.record(&root(), 0, &cannot_trash(5, "a.yml"));
+    assert_eq!(kind(&b), Some(ToastKind::Error));
+    assert_eq!(
+        text(&b).as_deref(),
+        Some(
+            "Deleted 0 of 1. Could not delete: a.yml (could not move it to the trash: there is \
+             no Recycle Bin for this location, so nothing was deleted; to delete it for good, \
+             use your file manager)"
+        )
+    );
+}
+
+#[test]
+fn the_question_defaults_to_cancel_and_the_other_button_is_dangerous() {
+    let ask = delete_for_good_ask(&[refusal("users/get.yml", false, NO_BIN)], false);
+    assert_eq!(&*ask.title, "Delete \"users/get.yml\" for good?");
+    assert_eq!((ask.default, ask.cancel), (0, 0));
+    let choices: Vec<(&str, &str, bool)> = (ask.choices.iter())
+        .map(|c| (c.id, &*c.label, c.danger))
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            ("confirm-cancel", "Cancel", false),
+            ("confirm-delete-for-good", "Delete for good", true),
+        ]
+    );
+}
+
+#[test]
+fn the_detail_for_one_item_says_only_what_is_true() {
+    let file = [refusal("a.yml", false, NO_BIN)];
+    assert_eq!(
+        detail(&file, false),
+        "There is no Recycle Bin for this location. This is permanent."
+    );
+    let large = [refusal("f", true, "it is too large for the Recycle Bin")];
+    assert_eq!(
+        detail(&large, true),
+        "It is too large for the Recycle Bin. Everything inside it is deleted too. Unsaved \
+         edits are lost. This is permanent."
+    );
+}
+
+#[test]
+fn several_items_are_listed_up_to_five() {
+    let names = ["a.yml", "b.yml", "c.yml", "d.yml", "e.yml", "f", "g.yml"];
+    let all: Vec<Refusal> = (names.iter())
+        .map(|n| refusal(n, *n == "f", NO_BIN))
+        .collect();
+    let ask = delete_for_good_ask(&all, false);
+    assert_eq!(&*ask.title, "Delete 7 items for good?");
+    assert_eq!(
+        detail(&all, true),
+        "There is no Recycle Bin for this location. Items: \"a.yml\", \"b.yml\", \"c.yml\", \
+         \"d.yml\", \"e.yml\" and 2 more. Folders are deleted with everything inside them. \
+         Unsaved edits are lost. This is permanent."
+    );
+    assert_eq!(
+        detail(&all[..2], false),
+        "There is no Recycle Bin for this location. Items: \"a.yml\", \"b.yml\". This is \
+         permanent."
+    );
+}
+
+#[test]
+fn mixed_or_singular_reasons_become_one_that_fits_all() {
+    let large = "it is too large for the Recycle Bin";
+    let long = "its path is too long for the Recycle Bin";
+    for (first, second) in [(large, NO_BIN), (large, large), (long, long)] {
+        let two = [
+            refusal("a.yml", false, first),
+            refusal("b.yml", false, second),
+        ];
+        assert_eq!(
+            detail(&two, false),
+            "The Recycle Bin can't take them. Items: \"a.yml\", \"b.yml\". This is permanent."
+        );
+    }
 }

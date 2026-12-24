@@ -479,6 +479,20 @@ fn a_file_the_trash_refuses_stays_and_the_notice_says_why(cx: &mut TestAppContex
     );
 }
 
+// Whether by a question or by a toast, the user always hears of an item the trash cannot hold.
+#[gpui_kit::test]
+fn an_item_the_trash_can_never_hold_stays_and_is_never_passed_over(cx: &mut TestAppContext) {
+    let (h, bin) = shell_with_trash(cx);
+    bin.set_cannot_hold(&["a.yml"], "there is no Recycle Bin for this location");
+    delete_a_and_c(cx, &h);
+    assert!(h.root.join("a.yml").exists() && !h.root.join("c.yml").exists());
+    let told = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        (log.read(cx).records()).any(|r| r.text.contains("a.yml (could not move it to the trash"))
+    });
+    assert!(told || confirm_open(cx), "the refusal went unreported");
+}
+
 #[allow(dead_code)]
 fn _action_exists(_: DeleteSelected) {}
 

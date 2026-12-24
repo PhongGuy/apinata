@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use apinata_core::ItemPath;
+use apinata_core::{ItemPath, TreeError};
 
 use crate::command::{Notice, NoticeKind};
-use crate::confirm::{Ask, delete_ask};
+use crate::confirm::{Ask, Choice, delete_ask};
 use crate::sidebar::multi::Tally;
 use crate::ui::ToastKind;
 
@@ -24,6 +24,17 @@ pub enum Verb {
     Restore,
 }
 
+/// An item the trash can never hold, with the kind it had when it was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// Where it is in the collection.
+    pub item: ItemPath,
+    /// Whether it was a folder.
+    pub folder: bool,
+    /// Why the trash refused it, for display.
+    pub why: String,
+}
+
 /// The commands one gesture sent to one collection and how each ended.
 pub struct Batch {
     verb: Verb,
@@ -32,6 +43,8 @@ pub struct Batch {
     generation: u64,
     items: BTreeMap<u64, ItemPath>,
     outcomes: BTreeMap<u64, Result<(), String>>,
+    // The failed commands whose item the trash can never hold.
+    refused: BTreeMap<u64, Refusal>,
     // Side-effect warnings of tracked commands, each text once however many commands raised it.
     warnings: Vec<String>,
     // The trash tickets of tracked commands that moved their item to the trash.
@@ -56,6 +69,7 @@ impl Batch {
             generation,
             items: sent.into_iter().collect(),
             outcomes: BTreeMap::new(),
+            refused: BTreeMap::new(),
             warnings: Vec::new(),
             tickets: Vec::new(),
             unsaved: Vec::new(),
@@ -199,6 +213,14 @@ impl Batch {
         if let NoticeKind::Trashed { ticket, .. } = &notice.kind {
             self.tickets.push(*ticket);
         }
+        if let NoticeKind::CannotTrash { item, folder, why } = &notice.kind {
+            let refusal = Refusal {
+                item: item.clone(),
+                folder: *folder,
+                why: why.clone(),
+            };
+            self.refused.insert(notice.command, refusal);
+        }
         let outcome = match &notice.kind {
             NoticeKind::Deleted(_) | NoticeKind::Trashed { .. } | NoticeKind::Moved { .. } => {
                 Ok(())
@@ -206,6 +228,9 @@ impl Batch {
             NoticeKind::Created(_) if self.verb == Verb::Paste => Ok(()),
             NoticeKind::Restored(_) if self.verb == Verb::Restore => Ok(()),
             NoticeKind::Failed { message, .. } => Err(message.clone()),
+            NoticeKind::CannotTrash { why, .. } => {
+                Err(TreeError::TrashCannotHold { why: why.clone() }.to_string())
+            }
             NoticeKind::NotFound(_) => Err("it no longer exists".to_owned()),
             NoticeKind::Stale(_) => Err("it changed on disk".to_owned()),
             _ => return false,
@@ -229,6 +254,18 @@ impl Batch {
     /// Whether every tracked command has an outcome.
     pub fn is_finished(&self) -> bool {
         self.outcomes.len() == self.items.len()
+    }
+
+    /// Takes the items a permanent delete can be offered for out of the batch, in command
+    /// order, so its summary no longer counts them. Left in, they are failures like any other.
+    pub fn take_refused(&mut self) -> Vec<Refusal> {
+        let refused = std::mem::take(&mut self.refused);
+        // Both maps lose the same ids, so a finished batch stays finished.
+        for id in refused.keys() {
+            self.items.remove(id);
+            self.outcomes.remove(id);
+        }
+        refused.into_values().collect()
     }
 
     /// The toast kind and text, or None when nothing failed and nothing warned. A batch where
@@ -363,4 +400,63 @@ pub fn bulk_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
     let mut ask = delete_ask(format!("Delete {}?", items.describe()), None);
     ask.detail = bulk_detail(items, unpicked, dirty).map(Into::into);
     ask
+}
+
+/// The question for deleting `refused`, which is not empty, for good. Cancel is the default.
+pub fn delete_for_good_ask(refused: &[Refusal], dirty: bool) -> Ask {
+    let title = match refused {
+        [one] => format!("Delete \"{}\" for good?", one.item),
+        all => format!("Delete {} for good?", items_label(all.len())),
+    };
+    let mut parts = vec![refusal_reason(refused)];
+    if refused.len() > 1 {
+        parts.push(listed_items(refused));
+    }
+    if refused.iter().any(|r| r.folder) {
+        let inside = match refused {
+            [_] => "Everything inside it is deleted too.",
+            _ => "Folders are deleted with everything inside them.",
+        };
+        parts.push(inside.to_owned());
+    }
+    if dirty {
+        parts.push("Unsaved edits are lost.".to_owned());
+    }
+    parts.push("This is permanent.".to_owned());
+    let mut ask = delete_ask(title, None);
+    ask.detail = Some(parts.join(" ").into());
+    ask.choices[1] = Choice {
+        id: "confirm-delete-for-good",
+        label: "Delete for good".into(),
+        danger: true,
+    };
+    ask.default = ask.cancel;
+    ask
+}
+
+/// Why the bin refused, as a sentence true of every item. Several items share a reason only
+/// when it does not speak of one ("it is too large", "its path is too long").
+fn refusal_reason(refused: &[Refusal]) -> String {
+    let why = refused.first().map_or("", |r| r.why.as_str());
+    let fits_all = refused.iter().all(|r| r.why == why) && !why.starts_with("it");
+    let mut letters = why.chars();
+    match letters.next() {
+        Some(first) if refused.len() == 1 || fits_all => {
+            format!("{}{}.", first.to_uppercase(), letters.as_str())
+        }
+        _ => "The Recycle Bin can't take them.".to_owned(),
+    }
+}
+
+/// The items by path, the first five of them named and the rest counted.
+fn listed_items(refused: &[Refusal]) -> String {
+    const NAMED: usize = 5;
+    let names: Vec<String> = (refused.iter().take(NAMED))
+        .map(|r| format!("\"{}\"", r.item))
+        .collect();
+    let more = match refused.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!("Items: {}{more}.", names.join(", "))
 }
