@@ -134,6 +134,7 @@ pub fn typed_host(input: &str) -> Result<String, String> {
 /// `None` when the text could have been meant for another host, so the caller must ask
 /// rather than let an allowance stand.
 pub(crate) fn refused_host(input: &str) -> Option<String> {
+    let input = input.trim();
     if input.contains('@') {
         return None;
     }
@@ -485,6 +486,8 @@ mod tests {
             ("https://evil.example", "evil.example"),
             ("https://evil.example:8443/v1?x=1", "evil.example"),
             ("evil.example:8080", "evil.example"),
+            ("evil.example:8080 ", "evil.example"),
+            (" https://evil.example ", "evil.example"),
             ("evil.example/openapi.json", "evil.example"),
             ("my_host-1.example", "my_host-1.example"),
             ("bücher.example", "xn--bcher-kva.example"),

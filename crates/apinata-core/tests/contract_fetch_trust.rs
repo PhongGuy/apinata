@@ -436,7 +436,7 @@ fn a_readable_never_stays_beside_an_unreadable_one() {
 fn spellings_of_one_refused_host_list_once_and_are_forgotten_together() {
     let k = kept();
     k.write_entry(json!({"contract_hosts": {
-        "specs.example.com": false,
+        "Specs.example.com.": false,
         "SPECS.example.com": false,
         "https://specs.example.com:8443/a": false
     }}));
