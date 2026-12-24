@@ -213,7 +213,7 @@ pub fn named_secrets(
     }
     // Auth values come last so a credential that is a secret variable keeps its name. These kinds
     // name the effective (possibly inherited) auth's values, the SigV4 secret key included.
-    if matches!(mode.as_str(), "basic" | "bearer" | "apikey" | "awsv4") {
+    if lists_credentials(&mode) {
         for value in resolved.auth_secrets() {
             add(unnamed(AUTH_LABEL, value));
         }
@@ -999,6 +999,21 @@ pub(crate) fn auth_secrets(
     };
     out.retain(|value| !value.is_empty());
     out
+}
+
+/// Whether the credentials of auth `mode` are hidden in a kept copy by value. The others are
+/// sensitive values already, or, like a digest password, too ordinary to match in a body.
+pub(crate) fn lists_credentials(mode: &str) -> bool {
+    matches!(mode, "basic" | "bearer" | "apikey" | "awsv4")
+}
+
+/// Adds each of `found` to `values` unless it is there already or too short to match safely.
+pub(crate) fn list_credentials(values: &mut Vec<String>, found: impl IntoIterator<Item = String>) {
+    for value in found {
+        if value.chars().count() >= MIN_CHARS && !values.contains(&value) {
+            values.push(value);
+        }
+    }
 }
 
 #[cfg(test)]

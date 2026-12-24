@@ -423,3 +423,14 @@ async fn ordinary_international_text_sends_without_a_hidden_character_warning() 
     assert_eq!(result["status"], 200, "{result}");
     assert_eq!(result["warnings"], json!([]), "{result}");
 }
+
+// The reply shows a literal credential as the server sent it back; only a kept copy hides it.
+#[tokio::test]
+async fn a_literal_password_echoed_by_the_server_is_shown_in_the_reply() {
+    let mock = mock(ResponseTemplate::new(200).set_body_string("you sent pass-word-1")).await;
+    let auth = "  auth:\n    type: basic\n    username: u\n    password: pass-word-1\n";
+    let server = start(&get(&mock.uri(), auth)).await;
+    let result = server.ok("send_request", json!({"path": "r.yml"})).await;
+    assert_eq!(result["body"]["text"], "you sent pass-word-1", "{result}");
+    assert!(!result.to_string().contains("auth_values"), "{result}");
+}
