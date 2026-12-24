@@ -73,7 +73,7 @@ impl HostTrust {
     pub(crate) fn refresh(&self) {
         let fresh = read(self.path.as_deref());
         // A host the user decided on is no longer awaiting a dismissed request.
-        let decided = [fresh.trusted(&self.root), fresh.denied(&self.root)].concat();
+        let decided = [live_trusted(&fresh, &self.root), fresh.denied(&self.root)].concat();
         self.filed_hosts().retain(|host| !decided.contains(host));
         *self.store.write().unwrap_or_else(|e| e.into_inner()) = fresh;
     }
@@ -94,7 +94,7 @@ impl HostTrust {
     pub(crate) fn lists(&self) -> TrustedHosts {
         let store = self.store.read().unwrap_or_else(|e| e.into_inner());
         TrustedHosts {
-            trusted: store.trusted(&self.root),
+            trusted: live_trusted(&store, &self.root),
             denied: store.denied(&self.root),
         }
     }
@@ -366,6 +366,14 @@ fn not_filed(untrusted: &str, nothing: &str, why: &str, host: &str) -> String {
     )
 }
 
+// The store still lists trusted hosts that a denied entry naming no host has paused; only the
+// ones a send would pass count here.
+fn live_trusted(store: &TrustStore, root: &Path) -> Vec<String> {
+    let mut hosts = store.trusted(root);
+    hosts.retain(|host| store.is_trusted(root, host));
+    hosts
+}
+
 // A trust file the server cannot read must not stop it serving: it trusts nothing instead, and
 // says so on stderr, which the MCP client keeps out of the conversation.
 fn read(path: Option<&Path>) -> TrustStore {
@@ -601,5 +609,25 @@ mod tests {
         let message = trust.refuse_fetch("specs.example.com", 1, "import_collection", None);
         assert!(message.contains("no approval directory"), "{message}");
         assert!(message.contains("(hop 1)"), "{message}");
+    }
+
+    #[test]
+    fn a_paused_host_is_not_counted_as_decided() {
+        let (state, root) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let path = state.path().join("trusted-hosts.json");
+        let inbox = ApprovalInbox::new(state.path().join("approvals"));
+        let trust = HostTrust::new(root.path(), Some(&path));
+        refuse(&trust, &inbox);
+        inbox.resolve(root.path(), "api.example.com").unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let mut file = serde_json::json!({"version": 1, "collections": {}});
+        file["collections"][canonical.to_string_lossy().as_ref()] =
+            serde_json::json!({"trusted": ["api.example.com"], "denied": ["*.example.com"]});
+        std::fs::write(&path, file.to_string()).unwrap();
+        trust.refresh();
+        assert!(!trust.allows("api.example.com"));
+        // Still awaiting a decision, so the dismissed request is reported as one.
+        let message = refuse(&trust, &inbox);
+        assert!(message.contains("dismissed"), "{message}");
     }
 }
