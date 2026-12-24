@@ -573,3 +573,43 @@ fn a_link_with_user_info_is_no_address_and_is_never_asked_about(cx: &mut TestApp
     assert_eq!(note(cx, &a).as_deref(), Some(invalid));
     assert!(served(cx, &a.specs).is_empty());
 }
+
+/// Writes the script trust file by hand: `hosts` as the refusals, beside an allowance for
+/// `LINK`'s address.
+fn refused_by_hand(a: &App, hosts: serde_json::Value) {
+    let root = std::fs::canonicalize(&a.s.root).unwrap();
+    let mut file = serde_json::json!({"version": 1, "collections": {}});
+    file["collections"][root.to_string_lossy().as_ref()] = serde_json::json!({
+        "contract_hosts": hosts,
+        "contract_origins": ["http://specs.example.invalid"]
+    });
+    std::fs::create_dir_all(a.trust.parent().unwrap()).unwrap();
+    std::fs::write(&a.trust, file.to_string()).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_never_written_by_hand_refuses_without_a_fetch(cx: &mut TestAppContext) {
+    let a = app(cx);
+    refused_by_hand(
+        &a,
+        serde_json::json!({"https://Specs.Example.invalid/": false}),
+    );
+    start_send(cx, &a);
+    finished(cx, &a.model);
+    assert!(!asked(cx, &a));
+    assert_eq!(note(cx, &a).as_deref(), Some(REFUSED));
+    assert!(served(cx, &a.specs).is_empty(), "never fetches nothing");
+}
+
+#[gpui_kit::test]
+fn a_refusal_that_names_no_host_asks_before_any_fetch(cx: &mut TestAppContext) {
+    let a = app(cx);
+    refused_by_hand(&a, serde_json::json!({"*.example.invalid": false}));
+    start_send(cx, &a);
+    wait_real(cx, |cx| asked(cx, &a));
+    nothing_goes_out_while_asked(cx, &a);
+    answer(cx, &a, "contract-fetch-allow");
+    finished(cx, &a.model);
+    wait_real(cx, |_| kept(&a) == Some(true));
+    assert_eq!(served(cx, &a.specs), ["/openapi.json"]);
+}

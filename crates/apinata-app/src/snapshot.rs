@@ -305,6 +305,9 @@ pub struct ConfigView {
     pub protobuf: Option<apinata_core::ProtobufConfig>,
     /// The contract checks setting; only the collection has it.
     pub contract: Option<apinata_core::contract::ContractSetting>,
+    /// The contract setting under which these settings would have no unsaved changes; `None`
+    /// while anything else in them is changed, and for a folder.
+    pub clean_contract: Option<apinata_core::contract::ContractSetting>,
 }
 
 /// An environment's editable state; secret values stay in the store, never here.
@@ -923,6 +926,7 @@ fn folder_view(f: &Folder, path: &ItemPath, collection: &Collection) -> ConfigVi
             presets: None,
             protobuf: None,
             contract: None,
+            clean_contract: None,
         },
         None => ConfigView {
             name: Some(f.name().to_owned()),
@@ -941,6 +945,7 @@ fn folder_view(f: &Folder, path: &ItemPath, collection: &Collection) -> ConfigVi
             presets: None,
             protobuf: None,
             contract: None,
+            clean_contract: None,
         },
     }
 }
@@ -953,6 +958,7 @@ fn collection_view(c: &Collection) -> ConfigView {
         network: Some(network),
         protobuf: Some(file.protobuf()),
         contract: Some(file.contract()),
+        clean_contract: file.contract_when_unchanged(),
         name: file.name().map(str::to_owned),
         headers: file.headers(),
         auth: file.auth(),

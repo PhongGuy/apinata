@@ -100,3 +100,33 @@ fn the_source_is_the_setting_else_the_import_record() {
     let (_d, c) = open(ROOT);
     assert_eq!(Contract::source(&c), None);
 }
+
+#[test]
+fn the_setting_that_leaves_the_file_unchanged_is_the_saved_one_alone() {
+    let spaced = with_contract("      enabled: true\n      source: \"specs/p.yaml \"\n");
+    let on = |source: &str| ContractSetting::new(true, Some(source.into()));
+    for (text, saved) in [
+        (ROOT.to_owned(), ContractSetting::new(false, None)),
+        (spaced, on("specs/p.yaml ")),
+    ] {
+        let (_dir, mut c) = open(&text);
+        let clean = |c: &apinata_core::Collection| c.file().contract_when_unchanged();
+        assert_eq!(clean(&c), Some(saved.clone()), "unedited: {text}");
+        c.file_mut().set_contract(&on("other.yaml"));
+        assert_eq!(clean(&c), Some(saved.clone()), "over another: {text}");
+        // It says what writing it back does.
+        c.file_mut().set_contract(&saved);
+        assert!(!c.file().is_dirty(), "{text}");
+        c.file_mut().set_docs("changed");
+        assert_eq!(clean(&c), None, "another setting is changed: {text}");
+    }
+}
+
+#[test]
+fn a_saved_block_the_writer_would_spell_otherwise_is_no_way_back() {
+    let (_dir, mut c) = open(&with_contract("      source: specs/p.yaml\n"));
+    c.file_mut()
+        .set_contract(&ContractSetting::new(true, Some("other.yaml".into())));
+    // Written back, the block gains the `enabled` line the file never had.
+    assert_eq!(c.file().contract_when_unchanged(), None);
+}

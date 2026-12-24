@@ -28,6 +28,10 @@ pub const HOSTS_SUMMARY: &str = "Hosts an AI assistant may call without asking."
 /// Why the tab has no Save: the lists live in the per-user trust file, not the collection.
 pub const HOSTS_SAVED_NOTE: &str = "Changes apply at once. The lists are kept for you on this computer, not in the collection's files.";
 
+/// Why no host is trusted while the denied list holds an entry that names no host.
+pub const HOSTS_PAUSED: &str =
+    "Trusted hosts are paused until you remove the denied entry that names no host.";
+
 /// Shows one collection's lists from the trust file; typing a host or URL and pressing Enter
 /// or Add trusts its host, Add to denied denies it, and each listed host has a remove button.
 pub struct TrustedHostsView {
@@ -35,6 +39,7 @@ pub struct TrustedHostsView {
     root: PathBuf,
     trusted: Vec<String>,
     denied: Vec<String>,
+    unreadable: Vec<String>,
     error: Option<String>,
     input: Entity<InputState>,
     _subs: Vec<Subscription>,
@@ -67,6 +72,7 @@ impl TrustedHostsView {
             root,
             trusted: Vec::new(),
             denied: Vec::new(),
+            unreadable: Vec::new(),
             error: None,
             input,
             _subs: subs,
@@ -85,6 +91,11 @@ impl TrustedHostsView {
         &self.denied
     }
 
+    /// This collection's denied entries that name no host, as written.
+    pub fn unreadable(&self) -> &[String] {
+        &self.unreadable
+    }
+
     /// The last load or write error, if any.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -96,11 +107,13 @@ impl TrustedHostsView {
             Ok(store) => {
                 self.trusted = store.trusted(&self.root);
                 self.denied = store.denied(&self.root);
+                self.unreadable = store.unreadable_denied(&self.root);
                 self.error = None;
             }
             Err(e) => {
                 self.trusted.clear();
                 self.denied.clear();
+                self.unreadable.clear();
                 self.error = Some(e.to_string());
             }
         }
@@ -156,12 +169,41 @@ impl TrustedHostsView {
     }
 }
 
-// One list's rows: each host, shown through `untrusted_text` since the trust file can be
-// hand-edited, beside a button that takes exactly that host off the lists.
+// Takes a host off the trusted list alone: the file may deny it by now, and that must stand.
+fn remove_trusted(store: &mut TrustStore, root: &Path, host: &str) {
+    store.untrust(root, host);
+}
+
+// Takes a denied host off the lists.
+fn remove_denied(store: &mut TrustStore, root: &Path, host: &str) {
+    store.remove(root, host);
+}
+
+// Takes an unreadable denied entry off the list. Once it is gone from the file its text may
+// parse to another denied host, whose refusal must stand.
+fn remove_unreadable(store: &mut TrustStore, root: &Path, raw: &str) {
+    if store.unreadable_denied(root).iter().any(|r| r == raw) {
+        store.remove(root, raw);
+    }
+}
+
+// A listed entry as shown: through `untrusted_text`, since the trust file can be hand-edited,
+// with words standing in for one that would show nothing.
+fn entry_text(entry: &str) -> String {
+    let shown = untrusted_text(entry);
+    if shown.trim().is_empty() {
+        "(blank entry)".to_owned()
+    } else {
+        shown
+    }
+}
+
+// One list's rows: each entry beside a button that applies `take_off` to exactly that entry.
 fn host_rows(
     hosts: &[String],
     kind: &'static str,
     remove: &'static str,
+    take_off: fn(&mut TrustStore, &Path, &str),
     cx: &mut Context<TrustedHostsView>,
 ) -> Vec<AnyElement> {
     hosts
@@ -171,12 +213,7 @@ fn host_rows(
             let target = host.clone();
             h_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .id((kind, ix))
-                        .test_support()
-                        .child(untrusted_text(host)),
-                )
+                .child(div().id((kind, ix)).test_support().child(entry_text(host)))
                 .child(
                     Button::new((remove, ix))
                         .solid_ring(cx)
@@ -190,7 +227,7 @@ fn host_rows(
                             let host = target.clone();
                             this.write(
                                 |store, root| {
-                                    store.remove(root, &host);
+                                    take_off(store, root, &host);
                                     Ok(())
                                 },
                                 cx,
@@ -213,8 +250,27 @@ fn empty_row(id: &'static str, text: &'static str, cx: &App) -> impl IntoElement
 
 impl Render for TrustedHostsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let trusted = host_rows(&self.trusted, "trusted-host", "trusted-remove", cx);
-        let denied = host_rows(&self.denied, "denied-host", "denied-remove", cx);
+        let trusted = host_rows(
+            &self.trusted,
+            "trusted-host",
+            "trusted-remove",
+            remove_trusted,
+            cx,
+        );
+        let mut denied = host_rows(
+            &self.denied,
+            "denied-host",
+            "denied-remove",
+            remove_denied,
+            cx,
+        );
+        denied.extend(host_rows(
+            &self.unreadable,
+            "denied-raw",
+            "denied-raw-remove",
+            remove_unreadable,
+            cx,
+        ));
         let add = h_flex()
             .gap_2()
             .child(ui::padded_input(
@@ -261,6 +317,9 @@ impl Render for TrustedHostsView {
             })
             .child(ui::form_note("hosts-note", HOSTS_NOTE))
             .child(ui::form_note("hosts-saved-note", HOSTS_SAVED_NOTE))
+            .when(!self.unreadable.is_empty(), |el| {
+                el.child(ui::form_note("hosts-paused", HOSTS_PAUSED).danger())
+            })
             .child(ui::form_row(
                 "trusted-row",
                 "Trusted",

@@ -708,12 +708,12 @@ impl TabArea {
             });
         }
         self.store_pending_secrets(&envs, false, cx);
-        // A typed OAuth secret counts as unsaved but stays in its field until Save.
+        // Text a box holds back counts as unsaved but stays in its field until Save.
         let dirty: Vec<TabEntry> = ids
             .iter()
             .filter_map(|&id| self.workspace.read(cx).tabs().get(id).cloned())
             .filter(|e| {
-                self.holds_secret_typing(e.id, cx)
+                self.holds_unsent(e.id, cx)
                     || self.is_dirty(e, cx)
                     || closing::roots_behind(&self.workspace, std::slice::from_ref(&e.root), cx)
             })
@@ -1726,15 +1726,19 @@ impl TabArea {
         if !self.discardable(&entry, cx) {
             return;
         }
+        // Text still in a box has no unsaved edit to revert yet, but goes all the same.
+        let typed = self.settings_unsent(&entry, cx);
         let title = format!("Discard changes to \"{}\"?", self.tab_label(&entry, cx));
+        closing::hold(window, cx);
         let answer = confirm::ask(confirm::discard_ask(title), window, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if answer.recv().await == Ok(1) {
                 this.update(cx, |area, cx| {
-                    area.send_each(&entry, Command::Revert, cx);
+                    area.send_owed(&entry, Command::Revert, typed, cx);
                 })
                 .ok();
             }
+            cx.update(closing::unhold).ok();
         })
         .detach();
     }
@@ -2042,7 +2046,7 @@ impl TabArea {
     // Secret typing lives only in its editor until it blurs, and the snapshot's dirty flag
     // cannot see it, so it is stored before a save; a close prompt holds an OAuth secret until
     // Save. An OAuth secret becomes an edit, and its tab is returned: it is owed a save before
-    // the snapshot shows it dirty.
+    // the snapshot shows it dirty. The Contract source, held back the same way, goes with them.
     fn store_pending_secrets(
         &self,
         ids: &[TabId],
@@ -2060,7 +2064,7 @@ impl TabArea {
                     editor.update(cx, |e, cx| e.commit_pending_secret(cx))
                 }
                 Some((_, TabView::Config(editor))) => {
-                    editor.update(cx, |e, cx| e.commit_pending_secret(cx))
+                    editor.update(cx, |e, cx| e.commit_unsent(cx))
                 }
                 _ => false,
             };
@@ -2166,28 +2170,28 @@ impl TabArea {
         });
     }
 
-    /// The targets of the request and settings tabs of `root`, or of every collection, whose
-    /// OAuth secret is typed but not yet sent, as `(root, target)`.
-    pub fn typed_secret_targets(&self, root: Option<&Path>, cx: &App) -> Vec<(PathBuf, Target)> {
+    /// The targets of the request and settings tabs of `root`, or of every collection, with
+    /// text a box holds back, not yet sent, as `(root, target)`.
+    pub fn unsent_targets(&self, root: Option<&Path>, cx: &App) -> Vec<(PathBuf, Target)> {
         (self.workspace.read(cx).tabs().entries().iter())
             .filter(|e| root.is_none_or(|root| e.root == root))
-            .filter(|e| self.holds_secret_typing(e.id, cx))
+            .filter(|e| self.holds_unsent(e.id, cx))
             .filter_map(|e| Some((e.root.clone(), own_target(&e.kind)?)))
             .collect()
     }
 
-    // Whether tab `id`'s request or settings editor holds an OAuth secret not yet sent.
-    fn holds_secret_typing(&self, id: TabId, cx: &App) -> bool {
+    // Whether tab `id`'s request or settings editor holds text it has not sent.
+    fn holds_unsent(&self, id: TabId, cx: &App) -> bool {
         match self.editors.get(&id).map(|(_, view)| view) {
             Some(TabView::Request(editor)) => editor.read(cx).holds_secret_typing(cx),
-            Some(TabView::Config(editor)) => editor.read(cx).holds_secret_typing(cx),
+            Some(TabView::Config(editor)) => editor.read(cx).holds_unsent(cx),
             _ => false,
         }
     }
 
-    /// Sends the edits that OAuth secrets still focused in the request and settings tabs of
-    /// `root`, or of every collection, owe, as a blur would.
-    pub fn send_pending_secrets(&self, root: Option<&Path>, cx: &mut Context<Self>) {
+    /// Sends the edits that boxes still being typed in, in the request and settings tabs of
+    /// `root` or of every collection, owe, as a blur would.
+    pub fn send_unsent(&self, root: Option<&Path>, cx: &mut Context<Self>) {
         let ids: Vec<TabId> = (self.workspace.read(cx).tabs().entries().iter())
             .filter(|e| root.is_none_or(|root| e.root == root))
             .filter(|e| {
@@ -2222,15 +2226,32 @@ impl TabArea {
         });
     }
 
+    // Whether closing the tab would lose anything: an unsaved edit, or typing not yet one.
     fn is_dirty(&self, entry: &TabEntry, cx: &App) -> bool {
         !dirty_targets(self.workspace.read(cx), entry, cx).is_empty()
             || self.holds_typing(entry, cx)
+            || self.settings_unsent(entry, cx)
+    }
+
+    // Whether the tab is marked as changed: settings by what they show, which may be the saved
+    // values typed out again over an unsaved edit.
+    fn marked_dirty(&self, entry: &TabEntry, cx: &App) -> bool {
+        match self.config_editor(entry.id) {
+            Some(editor) => editor.read(cx).shows_changes(cx),
+            None => self.is_dirty(entry, cx),
+        }
+    }
+
+    fn settings_unsent(&self, entry: &TabEntry, cx: &App) -> bool {
+        (self.config_editor(entry.id)).is_some_and(|e| e.read(cx).holds_unsent(cx))
     }
 
     // Whether Discard changes has a saved file to revert to: the tab holds edits and is no draft.
     // The tab menu's greyed-out item and the discard itself share this one rule.
     fn discardable(&self, entry: &TabEntry, cx: &App) -> bool {
-        draft_of(entry).is_none() && !dirty_targets(self.workspace.read(cx), entry, cx).is_empty()
+        draft_of(entry).is_none()
+            && (!dirty_targets(self.workspace.read(cx), entry, cx).is_empty()
+                || self.settings_unsent(entry, cx))
     }
 
     // Each tab's muted hint, by the shared rule over every open tab's label and place. A tab
@@ -2832,7 +2853,7 @@ impl TabArea {
                         cx,
                     )
             });
-        let dirty = self.is_dirty(entry, cx);
+        let dirty = self.marked_dirty(entry, cx);
         let hovered = self.hovered == Some(id);
         let slot = h_flex()
             .size(ROW_HEIGHT)
@@ -3206,7 +3227,7 @@ impl TabArea {
                     let changes = ws.git_changes(&entry.root)?;
                     changes.get(&item_file(item, false)).cloned()
                 }),
-                dirty: self.is_dirty(entry, cx),
+                dirty: self.marked_dirty(entry, cx),
                 entry: entry.clone(),
                 label,
                 detail,
@@ -3235,7 +3256,7 @@ impl TabArea {
         let selected = entries.iter().position(|e| e.id == active).unwrap_or(0);
         let labels: Vec<String> = entries.iter().map(|e| self.tab_label(e, cx)).collect();
         let details = self.details(&entries, &labels, cx);
-        let dirty: Vec<bool> = entries.iter().map(|e| self.is_dirty(e, cx)).collect();
+        let dirty: Vec<bool> = entries.iter().map(|e| self.marked_dirty(e, cx)).collect();
         let methods: Vec<Option<String>> = entries.iter().map(|e| self.method_of(e, cx)).collect();
         let closable = self.closable(entries.len(), window);
         let tabs: Vec<Tab> = entries

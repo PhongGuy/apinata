@@ -75,3 +75,50 @@ async fn errors_quoting_an_argument_are_scrubbed() {
         .await;
     assert!(message.contains("unknown field `<secret>`"), "{message}");
 }
+
+/// Writes the trust file by hand for the served collection.
+fn by_hand(server: &TestServer, trusted: &[&str], denied: &[&str]) {
+    let root = std::fs::canonicalize(server.root()).expect("canonical");
+    let mut file = json!({"version": 1, "collections": {}});
+    file["collections"][root.to_string_lossy().as_ref()] =
+        json!({"trusted": trusted, "denied": denied});
+    std::fs::write(server.trust_file(), file.to_string()).expect("write");
+}
+
+#[tokio::test]
+async fn a_hand_written_refusal_stops_a_send_to_a_trusted_host() {
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&mock)
+        .await;
+    let port = common::port_of(&mock.uri());
+    let server = TestServer::start(&[
+        ("opencollection.yml", ROOT),
+        ("r.yml", &get(&format!("http://0.0.0.0:{port}/"))),
+    ])
+    .await;
+    let received = async || mock.received_requests().await.expect("recorded").len();
+
+    by_hand(&server, &["0.0.0.0"], &["http://0.0.0.0:80/"]);
+    let message = server.err("send_request", json!({"path": "r.yml"})).await;
+    assert!(message.contains("denied"), "{message}");
+    assert_eq!(received().await, 0);
+    assert!(server.inbox().pending().expect("inbox").is_empty());
+
+    by_hand(&server, &["0.0.0.0"], &["*.example.com"]);
+    let message = server.err("send_request", json!({"path": "r.yml"})).await;
+    assert!(
+        message.contains("retry after the user approves"),
+        "{message}"
+    );
+    assert_eq!(received().await, 0);
+    assert_eq!(server.inbox().pending().expect("inbox").len(), 1);
+    let lists = server.ok("list_trusted_hosts", json!({})).await;
+    assert_eq!(lists, json!({"trusted": [], "denied": []}));
+
+    // The same list without the unreadable entry sends.
+    by_hand(&server, &["0.0.0.0"], &[]);
+    server.ok("send_request", json!({"path": "r.yml"})).await;
+    assert_eq!(received().await, 1);
+}

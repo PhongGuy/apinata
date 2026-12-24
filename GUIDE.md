@@ -3486,7 +3486,11 @@ apinata trust list --collection ./my-api
 `apinata trust deny` and `apinata trust remove` change the lists. Each takes a host or a
 pasted `http` or `https` URL, which keeps only its host, or a socket as `unix:/path/to.sock`. In the desktop app the same lists
 are on a collection's AI access settings tab, and Preferences has an AI agents (MCP) section
-with the connect command.
+with the connect command. A host on both lists is denied. Each entry names one host;
+ranges and patterns are not supported. A denied range or pattern that Apinata can't read as a
+host, such as `*.example.com` or `10.0.0.0/8`, pauses the collection's trusted hosts until it
+is removed. The list shows it with a warning, and `apinata trust remove '*.example.com'`
+removes it.
 
 The desktop app and the MCP server run a collection's scripts only once you approve them.
 Over MCP, scripts never get packages or file access, even when the collection allows them in

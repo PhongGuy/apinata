@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use url::{Host, Url};
 
@@ -130,6 +130,70 @@ pub fn typed_host(input: &str) -> Result<String, String> {
         .ok_or_else(|| bare_host_refusal(input))
 }
 
+/// The normalised host a hand-written refusal names, in any spelling [`normalize_host`] reads.
+/// `None` when the text could have been meant for another host, so the caller must ask
+/// rather than let an allowance stand.
+pub(crate) fn refused_host(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input.contains('@') {
+        return None;
+    }
+    let host = normalize_host(input)?;
+    // A list, a quoted name or a socket path parses as a host no request ever sends to.
+    let plain = host.starts_with('[')
+        || host
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'));
+    if !plain || normalize_bare_host(&host).as_ref() != Some(&host) {
+        return None;
+    }
+    // The text must be the host itself: a path or query after it may hold colons and slashes.
+    let is_host = |text: &str| {
+        !text.contains(['/', '\\', '?', '#', ':']) && normalize_host(text).as_ref() == Some(&host)
+    };
+    // The parser skips extra slashes before a host, so the checks below do too.
+    let skip_slashes = |text| str::trim_start_matches(text, ['/', '\\']);
+    let text = skip_slashes(input);
+    // In `https:/evil.example` the parser takes the scheme for the host, and in
+    // `http://unix:/run/a.sock` the socket's prefix, so the text after a scheme is read too.
+    let after_scheme = text
+        .split_once("://")
+        .map_or(text, |(_, rest)| skip_slashes(rest));
+    let scheme_as_host = [text, after_scheme]
+        .into_iter()
+        .filter_map(|text| text.split_once(':'))
+        .any(|(before, after)| is_host(before) && !starts_with_port(after));
+    // So it does in `https//evil.example`, where the colon is missing.
+    let slashes_after_word = !host.contains('.')
+        && text
+            .split_once("//")
+            .is_some_and(|(before, _)| is_host(before));
+    // `10.0.0.0/8` means every address in the range, not the one the parser reads.
+    let is_address = host.starts_with('[') || host.parse::<Ipv4Addr>().is_ok();
+    let address_range = is_address
+        && after_scheme.split_once('/').is_some_and(|(before, bits)| {
+            let no_port = before.ends_with(']') || !before.contains(':');
+            no_port && matches!(bits.len(), 1..=3) && bits.bytes().all(|b| b.is_ascii_digit())
+        });
+    (!scheme_as_host && !slashes_after_word && !address_range).then_some(host)
+}
+
+/// The key a denied entry is kept under: a Unix socket key, or its [`refused_host`].
+fn denied_key(input: &str) -> Option<String> {
+    if input.trim().starts_with("unix:/") {
+        normalize_host(input)
+    } else {
+        refused_host(input)
+    }
+}
+
+/// Whether `text`, what follows a host's colon, is a port and then nothing or a path, query
+/// or fragment.
+fn starts_with_port(text: &str) -> bool {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.len() < text.len() && (rest.is_empty() || rest.starts_with(['/', '?', '#']))
+}
+
 /// Why `input` is not a bare host, as a message to show the person who typed it.
 pub fn bare_host_refusal(input: &str) -> String {
     let input = input.trim();
@@ -174,6 +238,9 @@ struct Lists {
     trusted: Vec<String>,
     #[serde(default)]
     denied: Vec<String>,
+    /// Denied entries naming no host, as written. The file holds them in `denied`.
+    #[serde(skip)]
+    unreadable: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,7 +262,9 @@ impl TrustStore {
     }
 
     /// Load the store at `path`; a missing file is an empty store. Hand-written entries are
-    /// normalised and entries naming no host are dropped. Fails on unreadable or bad JSON.
+    /// normalised, and a host on both lists is denied only. A trusted entry naming no host is
+    /// dropped; a denied one is kept as written and pauses its collection's trusted hosts.
+    /// Fails on unreadable or bad JSON.
     pub fn load(path: impl Into<PathBuf>) -> Result<TrustStore, TrustError> {
         let path = path.into();
         let text = match fs::read_to_string(&path) {
@@ -216,23 +285,22 @@ impl TrustStore {
         if file.version != 1 {
             return Err(malformed(format!("unsupported version {}", file.version)));
         }
-        let clean = |hosts: Vec<String>| {
-            let mut out: Vec<String> = Vec::new();
-            for host in hosts.iter().filter_map(|h| normalize_host(h)) {
-                if !out.contains(&host) {
-                    out.push(host);
-                }
-            }
-            out
-        };
         let collections = file
             .collections
             .into_iter()
-            .map(|(root, lists)| {
-                let lists = Lists {
-                    trusted: clean(lists.trusted),
-                    denied: clean(lists.denied),
-                };
+            .map(|(root, written)| {
+                let mut lists = Lists::default();
+                for entry in written.denied {
+                    match denied_key(&entry) {
+                        Some(host) => push_new(&mut lists.denied, host),
+                        None => lists.unreadable.push(entry),
+                    }
+                }
+                for host in written.trusted.iter().filter_map(|h| normalize_host(h)) {
+                    if !lists.denied.contains(&host) {
+                        push_new(&mut lists.trusted, host);
+                    }
+                }
                 (root, lists)
             })
             .collect();
@@ -252,9 +320,14 @@ impl TrustStore {
         &self.path
     }
 
-    /// Whether `host` is on `collection`'s trusted list. Exact match, no wildcards.
+    /// Whether `host` is on `collection`'s trusted list. Exact match, no wildcards. Always
+    /// `false` while the collection has an unreadable denied entry
+    /// ([`TrustStore::unreadable_denied`]).
     pub fn is_trusted(&self, collection: &Path, host: &str) -> bool {
-        self.contains(collection, host, |l| &l.trusted)
+        // The unreadable entry may have been meant for this very host.
+        self.lists(collection)
+            .is_some_and(|l| l.unreadable.is_empty())
+            && self.contains(collection, host, |l| &l.trusted)
     }
 
     /// Whether `host` is on `collection`'s denied list.
@@ -262,48 +335,84 @@ impl TrustStore {
         self.contains(collection, host, |l| &l.denied)
     }
 
-    /// `collection`'s trusted hosts, normalised, in the order they were added.
+    /// `collection`'s trusted hosts, normalised, in the order they were added. They are listed
+    /// even while an unreadable denied entry pauses them.
     pub fn trusted(&self, collection: &Path) -> Vec<String> {
         self.lists(collection)
             .map(|l| l.trusted.clone())
             .unwrap_or_default()
     }
 
-    /// `collection`'s denied hosts, normalised, in the order they were added.
+    /// `collection`'s denied hosts, normalised, in the order they were added. Entries naming no
+    /// host are in [`TrustStore::unreadable_denied`] instead.
     pub fn denied(&self, collection: &Path) -> Vec<String> {
         self.lists(collection)
             .map(|l| l.denied.clone())
             .unwrap_or_default()
     }
 
-    /// Trust `host` for `collection`, taking it off the denied list.
+    /// `collection`'s denied entries that name no host, as written, in file order. While there
+    /// are any, no host is trusted for the collection.
+    pub fn unreadable_denied(&self, collection: &Path) -> Vec<String> {
+        self.lists(collection)
+            .map(|l| l.unreadable.clone())
+            .unwrap_or_default()
+    }
+
+    /// Trust `host` for `collection`, taking it off the denied list. Fails without a
+    /// change when `host` names no host, or while an unreadable denied entry pauses the list.
     pub fn trust(&mut self, collection: &Path, host: &str) -> Result<(), TrustError> {
-        let host = valid_host(host)?;
+        let host = normalize_host(host).ok_or_else(|| invalid_host(host))?;
+        if let Some(raw) = self.lists(collection).and_then(|l| l.unreadable.first()) {
+            return Err(TrustError::Malformed {
+                path: self.path.clone(),
+                message: format!(
+                    "remove the denied entry \"{raw}\" first: it names no host, so trusted \
+                     hosts are paused"
+                ),
+            });
+        }
         let lists = self.collections.entry(key(collection)).or_default();
         lists.denied.retain(|h| *h != host);
-        if !lists.trusted.contains(&host) {
-            lists.trusted.push(host);
-        }
+        push_new(&mut lists.trusted, host);
         Ok(())
     }
 
-    /// Deny `host` for `collection`, taking it off the trusted list.
+    /// Deny `host` for `collection`, taking it off the trusted list. Fails without a
+    /// change when `host` could not be read back as one host.
     pub fn deny(&mut self, collection: &Path, host: &str) -> Result<(), TrustError> {
-        let host = valid_host(host)?;
+        let host = denied_key(host).ok_or_else(|| invalid_host(host))?;
         let lists = self.collections.entry(key(collection)).or_default();
         lists.trusted.retain(|h| *h != host);
-        if !lists.denied.contains(&host) {
-            lists.denied.push(host);
-        }
+        push_new(&mut lists.denied, host);
         Ok(())
+    }
+
+    /// Take `host`, exactly as [`TrustStore::trusted`] lists it, off `collection`'s trusted list
+    /// alone; `true` when it was there. No denied entry changes, not even an unreadable one of
+    /// the same text, so this never lifts a refusal.
+    pub fn untrust(&mut self, collection: &Path, host: &str) -> bool {
+        let Some(lists) = self.collections.get_mut(&key(collection)) else {
+            return false;
+        };
+        let before = lists.trusted.len();
+        lists.trusted.retain(|h| h != host);
+        before != lists.trusted.len()
     }
 
     /// Take `host` off both of `collection`'s lists; `true` when it was on either.
+    /// Text equal to an unreadable denied entry removes that entry, and never the denied host
+    /// it might also parse to.
     pub fn remove(&mut self, collection: &Path, host: &str) -> bool {
-        let Some(host) = normalize_host(host) else {
+        let Some(lists) = self.collections.get_mut(&key(collection)) else {
             return false;
         };
-        let Some(lists) = self.collections.get_mut(&key(collection)) else {
+        if lists.unreadable.iter().any(|raw| raw == host) {
+            lists.unreadable.retain(|raw| raw != host);
+            lists.trusted.retain(|h| h != host);
+            return true;
+        }
+        let Some(host) = normalize_host(host) else {
             return false;
         };
         let before = lists.trusted.len() + lists.denied.len();
@@ -313,13 +422,18 @@ impl TrustStore {
     }
 
     /// Write the store to its path atomically as pretty JSON, creating the directory and
-    /// dropping collections whose lists are both empty.
+    /// dropping collections with no entries. Unreadable denied entries are written as they
+    /// were, after the denied hosts.
     pub fn save(&self) -> Result<(), TrustError> {
         let collections = self
             .collections
             .iter()
+            .map(|(root, l)| {
+                let mut lists = l.clone();
+                lists.denied.append(&mut lists.unreadable);
+                (root.clone(), lists)
+            })
             .filter(|(_, l)| !l.trusted.is_empty() || !l.denied.is_empty())
-            .map(|(root, l)| (root.clone(), l.clone()))
             .collect();
         let file = TrustFile {
             version: 1,
@@ -352,10 +466,16 @@ pub(crate) fn key(collection: &Path) -> String {
     root.to_string_lossy().into_owned()
 }
 
-fn valid_host(host: &str) -> Result<String, TrustError> {
-    normalize_host(host).ok_or_else(|| TrustError::InvalidHost {
+fn invalid_host(host: &str) -> TrustError {
+    TrustError::InvalidHost {
         host: host.to_owned(),
-    })
+    }
+}
+
+fn push_new(hosts: &mut Vec<String>, host: String) {
+    if !hosts.contains(&host) {
+        hosts.push(host);
+    }
 }
 
 /// Runs `body` while holding an exclusive lock on a sidecar lock file beside `path`'s target,
@@ -433,4 +553,110 @@ pub(crate) fn symlink_target(path: &Path) -> PathBuf {
         };
     }
     current
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refused_host;
+
+    #[test]
+    fn a_refused_host_is_read_however_it_is_written() {
+        for (input, host) in [
+            ("evil.example", "evil.example"),
+            ("EVIL.Example", "evil.example"),
+            ("evil.example.", "evil.example"),
+            ("  evil.example ", "evil.example"),
+            ("https://evil.example", "evil.example"),
+            ("https://evil.example:8443/v1?x=1", "evil.example"),
+            ("evil.example:8080", "evil.example"),
+            ("evil.example:8080 ", "evil.example"),
+            (" https://evil.example ", "evil.example"),
+            ("evil.example/openapi.json", "evil.example"),
+            ("my_host-1.example", "my_host-1.example"),
+            ("bücher.example", "xn--bcher-kva.example"),
+            ("xn--bcher-kva.example", "xn--bcher-kva.example"),
+            ("0x7f.1", "127.0.0.1"),
+            ("::1", "[::1]"),
+            ("[::1]", "[::1]"),
+            ("https://[::1]:8443/a", "[::1]"),
+            ("http", "http"),
+            ("https", "https"),
+            ("api.example.com:8080/x", "api.example.com"),
+            ("2001:db8::1", "[2001:db8::1]"),
+            ("api.example.com//x", "api.example.com"),
+            ("https://localhost//x", "localhost"),
+            ("localhost/x", "localhost"),
+            ("HTTPS.", "https"),
+            ("Unix", "unix"),
+            ("https://example.com:8443/x", "example.com"),
+            ("http://[::1]:8080/x", "[::1]"),
+            ("https://unix/x", "unix"),
+            ("http://localhost:3000", "localhost"),
+            ("https://example.com/items:batch", "example.com"),
+            ("https://example.com/#a:b", "example.com"),
+            ("https://example.com/?u=http://x", "example.com"),
+            ("example.com/items:batch", "example.com"),
+            ("localhost/a//b", "localhost"),
+            ("localhost:3000//x", "localhost"),
+            ("10.0.0.1/v1", "10.0.0.1"),
+            ("10.0.0.1:8080/24", "10.0.0.1"),
+            ("10.0.0.1/24/x", "10.0.0.1"),
+            ("api.example.com/24", "api.example.com"),
+        ] {
+            assert_eq!(refused_host(input).as_deref(), Some(host), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_names_no_single_host_is_unreadable() {
+        for input in [
+            "",
+            "   ",
+            "*",
+            "*.example.com",
+            "https://*.example.com/",
+            "a..b",
+            "evil.example..",
+            ".evil.example",
+            "a.example,b.example",
+            "a.example, b.example",
+            "a.example;b.example",
+            "\"evil.example\"",
+            "'evil.example'",
+            "exa mple",
+            "user@evil.example",
+            "good.example@evil.example",
+            "https:/evil.example/openapi.json",
+            "http:/evil.example",
+            "https:evil.example",
+            "https:\\\\evil.example",
+            "https:/x",
+            "https.:/x",
+            "wss:/x",
+            "grpcs:x",
+            "grpcs:/x",
+            "Unix:/x",
+            "example.com:",
+            "https//evil.example",
+            "wss//evil.example",
+            "localhost//x",
+            "unix:/var/run/docker.sock",
+            "Unix:/var/run/docker.sock",
+            "[::1",
+            "http://unix:/run/a.sock:/v1",
+            "ht\ttp://unix:/run/a.sock:/v1",
+            "https://https:/x",
+            "https://example.com:/x",
+            "///https//evil.example",
+            "////https:/evil.example",
+            "192.168.1.0/24",
+            "10.0.0.0/8",
+            " 10.0.0.0/8 ",
+            "https://10.0.0.0/8",
+            "2001:db8::/32",
+            "[2001:db8::]/32",
+        ] {
+            assert_eq!(refused_host(input), None, "{input:?}");
+        }
+    }
 }
