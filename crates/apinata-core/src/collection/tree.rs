@@ -361,8 +361,12 @@ pub(super) fn io_error(path: &Path, source: std::io::Error) -> TreeError {
 /// Fails with `ChangedOnDisk` when `item` or a folder above it is no longer of the kind that was
 /// loaded. A linked folder is refused, since a delete would leave the collection through it; a
 /// linked file is not, since only the link goes. What is missing passes: there is nothing to
-/// delete, and the caller decides what that means.
+/// delete, and the caller decides what that means. On Windows, a path it reads as another one
+/// fails with `UnsafeName`.
 fn check_in_place(root: &Path, item: &ItemPath, folder: bool) -> Result<(), TreeError> {
+    if cfg!(windows) && windows_reads_another_name(item) {
+        return Err(TreeError::UnsafeName { item: item.clone() });
+    }
     let mut at = Some(item.clone());
     while let Some(path) = at.filter(|p| !p.is_root()) {
         let full = path.to_path(root);
@@ -384,6 +388,12 @@ fn check_in_place(root: &Path, item: &ItemPath, folder: bool) -> Result<(), Tree
         at = path.parent();
     }
     Ok(())
+}
+
+/// Whether a segment ends in a dot or a space. Windows drops that ending, so a delete of `x.`
+/// would take its neighbour `x`.
+fn windows_reads_another_name(item: &ItemPath) -> bool {
+    item.segments().any(|s| s.ends_with(['.', ' ']))
 }
 
 /// `InvalidName` for a name the file system refuses as too long, else `Io`.
@@ -810,8 +820,9 @@ impl Collection {
     /// Fails with `InvalidMove` for the root, `NotFound` for an unknown item, `Conflict` when a
     /// sibling to renumber changed on disk (before anything is deleted), `ChangedOnDisk` when the
     /// item or a folder above it is no longer of the kind that was loaded, such as a folder
-    /// swapped for a link (nothing is deleted), and `Io` when a file system call fails before
-    /// anything is deleted. Once the item is gone, a sibling that cannot be renumbered fails with
+    /// swapped for a link (nothing is deleted), `UnsafeName` when Windows reads the path as
+    /// another one (nothing is deleted), and `Io` when a file system call fails before anything
+    /// is deleted. Once the item is gone, a sibling that cannot be renumbered fails with
     /// `DeletedRenumber` (the delete stands), and the collection is reloaded so memory matches
     /// the disk.
     pub fn delete(&mut self, item: &ItemPath) -> Result<(), TreeError> {
@@ -1523,6 +1534,22 @@ mod tests {
         let text = fs::read_to_string(dir.join(rel)).expect("reads");
         let doc: Value = yaml_serde::from_str(&text).expect("yaml");
         doc["info"]["seq"].as_u64()
+    }
+
+    #[test]
+    fn a_segment_ending_in_a_dot_or_a_space_is_another_name_on_windows() {
+        for (path, other) in [
+            ("x.", true),
+            ("x ", true),
+            ("x./a.yml", true),
+            ("f/x /a.yml", true),
+            ("a.yml", false),
+            (".x/a b.yml", false),
+            ("f.g/a.yml", false),
+        ] {
+            let item = ItemPath::new(path).expect("valid");
+            assert_eq!(windows_reads_another_name(&item), other, "{path}");
+        }
     }
 
     #[test]

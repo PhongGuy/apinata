@@ -300,3 +300,56 @@ fn a_name_ending_in_a_dot_or_a_space_is_ordinary_here() {
     assert!(!exists(&dir, "x./r.yml") && !exists(&dir, "x "));
     assert!(exists(&dir, "x/r.yml"));
 }
+
+// A junction needs no special right, so it is the link a user is most likely to have.
+#[cfg(windows)]
+#[test]
+fn a_folder_swapped_for_a_junction_deletes_nothing() {
+    each_way(|remove| {
+        for item in ["f", "f/x.yml", "f/g/y.yml"] {
+            let ((dir, mut c), out) = (tree(), outside());
+            let at = dir.path().join("f");
+            fs::remove_dir_all(&at).expect("rm");
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&at)
+                .arg(out.path())
+                .output()
+                .expect("cmd runs");
+            assert!(made.status.success(), "{made:?}");
+            assert_changed(remove(&mut c, &ip(item)));
+            assert_outside_intact(&out);
+            assert!(fs::symlink_metadata(&at).is_ok(), "the junction stays");
+        }
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_windows_reads_as_its_neighbour_deletes_neither() {
+    each_way(|remove| {
+        let dir = TempDir::new().expect("tempdir");
+        fs::write(dir.path().join("opencollection.yml"), ROOT).expect("write");
+        fs::create_dir(dir.path().join("x")).expect("mkdir");
+        fs::write(dir.path().join("x/folder.yml"), folder("x", 1)).expect("write");
+        fs::write(dir.path().join("x/r.yml"), request("r", 1)).expect("write");
+        // Only a verbatim path, which `canonicalize` returns, can name the folder `x.`.
+        let twin = fs::canonicalize(dir.path()).expect("canonical").join("x.");
+        fs::create_dir(&twin).expect("mkdir");
+        let mut c = Collection::open(dir.path()).expect("opens");
+        assert!(c.folder(&ip("x.")).is_some(), "both folders are listed");
+        for item in ["x.", "x./r.yml"] {
+            if c.folder(&ip(item)).is_none() && c.request(&ip(item)).is_none() {
+                continue;
+            }
+            let err = remove(&mut c, &ip(item)).expect_err("refused");
+            assert!(matches!(err, TreeError::UnsafeName { .. }), "{err:?}");
+        }
+        assert!(
+            dir.path().join("x/r.yml").exists(),
+            "the neighbour is untouched"
+        );
+        assert!(fs::symlink_metadata(&twin).is_ok());
+        fs::remove_dir(&twin).expect("cleanup");
+    });
+}

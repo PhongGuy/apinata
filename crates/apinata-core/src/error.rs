@@ -1154,6 +1154,15 @@ pub enum TreeError {
         /// The item that was to be deleted.
         item: ItemPath,
     },
+    /// Windows reads the item's path as another one, so nothing was deleted.
+    #[error(
+        "a name in its path ends in a dot or a space, which Windows reads as another name, \
+         so nothing was deleted"
+    )]
+    UnsafeName {
+        /// The item that was to be deleted.
+        item: ItemPath,
+    },
     /// A file system call failed.
     #[error("{}: {source}", path.display())]
     Io {
