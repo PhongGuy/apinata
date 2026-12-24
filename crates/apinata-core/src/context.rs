@@ -1245,14 +1245,7 @@ impl VarContext {
     pub fn name_inside_sensitive_value(&self, req: &RequestFile, name: &str) -> bool {
         let needle = format!("{{{{{name}}}}}");
         let (vars, sensitive) = self.lookup_for(req);
-        let mut texts = Vec::new();
-        let defaults = self.defaults_for(req);
-        for doc in defaults.collection.into_iter().chain(defaults.folders) {
-            yaml_strings(doc, &mut texts);
-        }
-        for value in req.document().mapping().values() {
-            yaml_strings(value, &mut texts);
-        }
+        let texts = self.request_texts(req);
         // The sweep also covers what resolution expands beyond these texts: the network config,
         // and assertion `in` and `between` items, split on commas wherever a text holds one.
         let mut sweep = texts.clone();
@@ -1292,8 +1285,21 @@ impl VarContext {
         !authored.iter().any(|text| text.contains(&needle))
     }
 
+    /// Every string in `req` and in the `request` defaults it inherits.
+    pub(crate) fn request_texts<'a>(&'a self, req: &'a RequestFile) -> Vec<&'a str> {
+        let mut texts = Vec::new();
+        let defaults = self.defaults_for(req);
+        for doc in defaults.collection.into_iter().chain(defaults.folders) {
+            yaml_strings(doc, &mut texts);
+        }
+        for value in req.document().mapping().values() {
+            yaml_strings(value, &mut texts);
+        }
+        texts
+    }
+
     /// Every string in the collection's proxy and client certificates that resolution may expand.
-    fn network_texts(&self) -> Vec<&str> {
+    pub(crate) fn network_texts(&self) -> Vec<&str> {
         let mut out = Vec::new();
         if let CollectionProxy::Custom(config) = &self.network.proxy {
             out.extend([
@@ -1324,7 +1330,7 @@ impl VarContext {
 
     /// The sensitive values that expanding `texts` substitutes, found by a lenient sweep, so
     /// secrets and host env values the request never reads play no part.
-    fn substituted_sensitive(
+    pub(crate) fn substituted_sensitive(
         &self,
         texts: &[&str],
         vars: &Vars,

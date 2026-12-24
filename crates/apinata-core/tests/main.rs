@@ -70,6 +70,7 @@ mod assertion_setters;
 mod assertions;
 mod auth_json;
 mod auth_modes_edit;
+mod auth_values;
 mod body_filter;
 mod capture_guard;
 mod capture_har;

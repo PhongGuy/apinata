@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use apinata_app::last_response::{Limits, ResponseStore, SendExtra};
 use apinata_core::{
     CancelHandle, Collection, ContextOptions, ExecOptions, Executor, MemoryStore, RequestResult,
-    RunOptions, SecretStore, VarContext, send_one,
+    RunOptions, ScriptOptions, SecretStore, VarContext, send_one,
 };
 use gpui_kit::TestAppContext;
 use wiremock::ResponseTemplate;
@@ -141,4 +141,56 @@ fn a_kept_failure_hides_a_value_only_the_session_log_knows(cx: &mut TestAppConte
     assert!(kept);
     let leaks = holding(store.dir(), TOKEN);
     assert!(leaks.is_empty(), "{leaks:?}");
+}
+
+const LITERAL: &str = "Lit3ral-file-token";
+
+// `a.yml` with a literal bearer token its script replaces before the send. Its url comes from
+// the script too, so no scan of the file alone resolves it.
+fn sent_scripted(cx: &mut TestAppContext, base: &str) -> RequestResult {
+    let file = format!(
+        "{}  auth:\n    type: bearer\n    token: {LITERAL}\nruntime:\n  scripts:\n    - type: before-request\n      code: |-\n        req.setUrl('{base}/ok');\n        req.setHeader('Authorization', 'Bearer Scr1pted-token');\n",
+        request("a", "{{unset}}/ok")
+    );
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &file)]);
+    let c = Collection::open(dir.path()).expect("opens");
+    let ctx = VarContext::new(&c, ContextOptions::new()).unwrap();
+    let exec = Arc::new(Executor::new(ExecOptions::new()).unwrap());
+    let request = c.tree().requests().first().expect("a.yml").clone();
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    handle.block_on(send_one(
+        ip("a.yml"),
+        &request,
+        &ctx,
+        &exec,
+        &RunOptions::new().scripts(ScriptOptions::new().enabled(true)),
+        &CancelHandle::new(),
+    ))
+}
+
+#[gpui_kit::test]
+fn a_kept_snapshot_hides_a_literal_credential_a_script_replaced(cx: &mut TestAppContext) {
+    runtime(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200).set_body_string("ok"));
+    let result = sent_scripted(cx, &server.uri());
+    assert!(result.response.is_some(), "{:?}", result.error);
+    let dir = tempfile::tempdir().unwrap();
+    let store = ResponseStore::new(dir.path().join("responses"));
+    let snapshot = serde_json::json!({"http": {
+        "method": "GET",
+        "url": format!("http://x/?file={LITERAL}&script=Scr1pted-token"),
+    }});
+    let extra = SendExtra {
+        request: Some(snapshot.to_string()),
+        origin: None,
+    };
+    let (item, limits) = (ip("a.yml"), Limits::default());
+    let seq = store
+        .save_send(dir.path(), &item, &result, &[], UNIX_EPOCH, limits, &extra)
+        .unwrap()
+        .expect("kept");
+    let json = store.request_json(dir.path(), &item, seq).unwrap();
+    for token in [LITERAL, "Scr1pted-token"] {
+        assert!(!json.contains(token), "{json}");
+    }
 }

@@ -36,7 +36,7 @@ use crate::prompt::missing_labels;
 use crate::request::{RequestFile, RequestKind};
 use crate::resolve::{
     ResolvedRequest, Warning, hidden_of_unsent, hidden_of_unsent_file, mask_hidden, prepare,
-    resolve_prepared,
+    resolve_prepared, secrets_now,
 };
 use crate::response::{CookieOrigin, Hop, Response, SentRequest};
 use crate::retry::{Retry, RetryHook, send_with_retries};
@@ -49,7 +49,7 @@ use crate::script::{
     CapabilityRefusal, ConsoleEntry, ExecutionMode, PhaseEnd, Record, RunnerControl, ScriptOptions,
     ScriptPhase, TestOutcome, scripts_off_tests,
 };
-use crate::secret_names::log_values;
+use crate::secret_names::{list_credentials, lists_credentials, log_values};
 use crate::session_log::{
     ConsoleLine, HoldGuard, Logged, REDACTED, Redactor, SendHold, SendSource,
 };
@@ -1231,6 +1231,9 @@ pub struct RequestResult {
     script_sensitive: Vec<String>,
     /// Every value the session log hides for this send, the script reads included.
     log_values: Vec<String>,
+    /// The secrets the request had before and after this send and the credentials it used, for a
+    /// kept copy only: the live views, reports and tools never mask or show them.
+    auth_values: Vec<String>,
     /// The parts of the send's URLs that hold what is left of a rewritten secret.
     url_mask: UrlMask,
     /// The host policy's refusals of the scripts' own sends.
@@ -1322,7 +1325,8 @@ pub struct McpCallSummary {
 // The sensitive values a script read are secrets, so Debug shows their count only.
 impl fmt::Debug for RequestResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mask = Redactor::new(&self.log_values).with_urls(&self.url_mask);
+        let hidden: Vec<&String> = self.log_values.iter().chain(&self.auth_values).collect();
+        let mask = Redactor::new(&hidden).with_urls(&self.url_mask);
         Redactor::fmt_debug_with(mask, &Unmasked(self), f)
     }
 }
@@ -1350,6 +1354,7 @@ impl fmt::Debug for Unmasked<'_> {
             .field("console", &this.console)
             .field("script_sensitive", &this.script_sensitive.len())
             .field("log_values", &this.log_values.len())
+            .field("auth_values", &this.auth_values.len())
             .field("script_refusals", &this.script_refusals)
             .field("capability_refusals", &this.capability_refusals)
             .field("script_cookies", &this.script_cookies)
@@ -4335,6 +4340,10 @@ fn settle(
     result
         .log_values
         .extend_from_slice(&result.script_sensitive);
+    // Again after the send: its scripts and reply may have replaced what it started with.
+    if !opts.load {
+        list_credentials(&mut result.auth_values, secrets_now(request, ctx));
+    }
     // What the scripts' own requests held joins the row last, masked by all the row hides.
     if let Some(state) = &scripts_host {
         state.report_hidden(&mut result.warnings, &result.log_values);
@@ -4377,6 +4386,10 @@ async fn exchange(
     cancel: &CancelHandle,
     nesting: Nesting,
 ) {
+    // Before a script or a token refresh replaces any. Nothing keeps a load send's result.
+    if !opts.load {
+        list_credentials(&mut result.auth_values, secrets_now(request, ctx));
+    }
     let prepared = match prepare(request, ctx) {
         Ok(prepared) => prepared,
         Err(e) => {
@@ -4478,6 +4491,8 @@ async fn exchange(
             return;
         }
     }
+    // Taken from this resolve, since a later one may see other variables or no data row.
+    let lists_auth = !opts.load && lists_credentials(prepared.auth_mode());
     let mut resolved = match resolve_prepared(prepared, ctx) {
         Ok(resolved) => resolved,
         Err(e) => {
@@ -4485,6 +4500,10 @@ async fn exchange(
             return;
         }
     };
+    if lists_auth {
+        let used = resolved.auth_secrets().iter().cloned();
+        list_credentials(&mut result.auth_values, used);
+    }
     // Read the written path's fit before the send, since a post-response capture may rewrite
     // its variables.
     let path_fit = (opts.contract.is_some() && request.kind() == RequestKind::Http)
@@ -4909,6 +4928,7 @@ impl RequestResult {
             console: Vec::new(),
             script_sensitive: Vec::new(),
             log_values: Vec::new(),
+            auth_values: Vec::new(),
             url_mask: UrlMask::default(),
             script_refusals: Vec::new(),
             capability_refusals: Vec::new(),
@@ -4977,6 +4997,7 @@ impl RequestResult {
             console: Vec::new(),
             script_sensitive: Vec::new(),
             log_values: Vec::new(),
+            auth_values: Vec::new(),
             url_mask: UrlMask::default(),
             script_refusals: Vec::new(),
             capability_refusals: Vec::new(),
@@ -5074,6 +5095,14 @@ impl RequestResult {
     /// as the live views do; empty for a result rebuilt from kept parts.
     pub fn hidden_values(&self) -> &[String] {
         &self.log_values
+    }
+
+    /// The secrets the request's settings held before and after this send and the credentials its
+    /// auth used, each at least four characters long, for a caller that keeps the result. Some,
+    /// such as a literal bearer token, are not among [`RequestResult::hidden_values`]. Empty for
+    /// a load run's sends and for a result rebuilt from kept parts.
+    pub fn auth_values(&self) -> &[String] {
+        &self.auth_values
     }
 
     /// Where the values this send hid sit in raw `bytes`, such as a binary body, as sorted and

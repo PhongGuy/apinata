@@ -623,3 +623,20 @@ fn an_echoed_unreferenced_environment_secret_is_not_kept(cx: &mut TestAppContext
     let kept = kept.result.response.expect("a response");
     assert!(kept.text().contains("Key [redacted]"), "{}", kept.text());
 }
+
+// A comparison masks the live side with this list, so it must hold all the store scrubbed.
+#[gpui_kit::test]
+fn the_shown_secrets_are_all_the_kept_copy_hides(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let uri = server.uri().replace("http://", "http://joe:hunter2pw@");
+    let col = collection_for(&uri, "");
+    let (state, ws, root) = open_dir(cx, &col);
+    let store = ResponseStore::new(state.path().join("responses"));
+    cx.update(|cx| apinata_app::last_response::install(store.clone(), cx));
+    let model = sender(cx, &ws);
+    assert!(model.update(cx, |m, cx| m.send(&root, ip("a.yml"), cx)));
+    finished(cx, &model);
+    let shown = model.read_with(cx, |m, _| m.shown_secrets().to_vec());
+    assert!(shown.iter().any(|v| v == "hunter2pw"), "{shown:?}");
+}
