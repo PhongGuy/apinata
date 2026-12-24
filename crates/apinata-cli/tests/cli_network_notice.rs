@@ -349,3 +349,33 @@ async fn a_secret_through_a_folder_variable_never_reaches_stderr_or_the_record()
     assert!(!err.contains(SECRET), "{err}");
     assert!(!fs::read_to_string(&ack).unwrap().contains(SECRET));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_record_warns_without_claiming_a_change_and_still_sends() {
+    let s = server().await;
+    let dir = collection(&s, ROOT);
+    let state = tempfile::tempdir().unwrap();
+    let ack = state.path().join("network-ack.json");
+    run(dir.path(), &ack, &[]);
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.path().join("network-ack.json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    // The time limit only matters if the wait is not bounded.
+    let out = apinata()
+        .env("APINATA_TEST_NETWORK_ACK", &ack)
+        .arg("run")
+        .arg(dir.path())
+        .timeout(std::time::Duration::from_secs(60))
+        .output()
+        .expect("runs");
+    lock.unlock().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains(CHANGED), "{err}");
+    let line = "warning: Cannot verify network settings: the record of what was last seen could not be read or updated";
+    assert_eq!(err.lines().filter(|l| *l == line).count(), 1, "{err}");
+}

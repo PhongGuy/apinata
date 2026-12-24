@@ -236,7 +236,8 @@ fn label_fault(input: &str) -> Option<&'static str> {
 }
 
 /// The per-user list of trusted and denied hosts, keyed by canonical collection root.
-/// Changes stay in memory until [`TrustStore::save`]; saving replaces the file, not merges.
+/// Change the file with [`TrustStore::update`]. [`TrustStore::save`] alone replaces the whole
+/// file, so it can erase a change another program saved after this store was loaded.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TrustStore {
@@ -317,6 +318,26 @@ impl TrustStore {
             })
             .collect();
         Ok(TrustStore { path, collections })
+    }
+
+    /// Change the file at `path` under its lock, so no other program's change is lost: load it,
+    /// run `change`, and save if the store now differs. Writes nothing when the lock, the load
+    /// or `change` fails; [`TrustError::Busy`] when another writer keeps the lock for two
+    /// seconds. `change` must not update the same file.
+    pub fn update<R>(
+        path: impl Into<PathBuf>,
+        change: impl FnOnce(&mut TrustStore) -> Result<R, TrustError>,
+    ) -> Result<R, TrustError> {
+        let path = path.into();
+        with_lock(&path, || {
+            let loaded = Self::load(&path)?;
+            let mut store = loaded.clone();
+            let out = change(&mut store)?;
+            if store != loaded {
+                store.save()?;
+            }
+            Ok(out)
+        })
     }
 
     /// An empty store that [`TrustStore::save`] writes to `path`.

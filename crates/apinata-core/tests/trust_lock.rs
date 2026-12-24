@@ -1,7 +1,7 @@
 //! The lock both trust files are written under: bounded, shared by every program, and free
 //! again once its holder is gone.
 
-use apinata_core::{ScriptDecision, ScriptTrust, TrustError};
+use apinata_core::{ScriptDecision, ScriptTrust, TrustError, TrustStore};
 use std::fs::{self, File};
 use std::path::Path;
 use std::sync::mpsc;
@@ -72,4 +72,82 @@ fn a_held_lock_makes_a_script_decision_busy_and_changes_nothing() {
     assert_busy(&got, &file);
     assert_eq!(fs::read(&file).unwrap(), before);
     lock.unlock().unwrap();
+}
+
+#[test]
+fn a_held_lock_makes_a_host_decision_busy_and_changes_nothing() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let file = state.path().join("trusted-hosts.json");
+    TrustStore::update(&file, |s| s.deny(coll.path(), "a.example")).unwrap();
+    let before = fs::read(&file).unwrap();
+
+    let lock = hold(&file);
+    let (path, root) = (file.clone(), coll.path().to_path_buf());
+    let started = Instant::now();
+    let got = within_limit(move || TrustStore::update(path, |s| s.trust(&root, "a.example")));
+    assert!(started.elapsed() >= Duration::from_secs(2), "gave up early");
+    assert_busy(&got, &file);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    lock.unlock().unwrap();
+}
+
+// The sleep holds every writer between its load and its save, so without the lock all of them
+// read the same empty file and only the last save survives.
+#[test]
+fn concurrent_host_updates_keep_every_change() {
+    use std::sync::{Arc, Barrier};
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let file = state.path().join("trusted-hosts.json");
+    let writers = 8;
+    let barrier = Arc::new(Barrier::new(writers));
+    let handles: Vec<_> = (0..writers)
+        .map(|n| {
+            let (file, root, barrier) = (file.clone(), coll.path().to_path_buf(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                TrustStore::update(&file, |s| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    s.deny(&root, &format!("h{n}.example"))
+                })
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap().unwrap();
+    }
+    let back = TrustStore::load(&file).unwrap();
+    assert_eq!(back.denied(coll.path()).len(), writers);
+}
+
+#[test]
+fn a_failed_or_empty_change_writes_nothing() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let file = state.path().join("trusted-hosts.json");
+    let failed = TrustStore::update(&file, |s| {
+        s.trust(coll.path(), "a.example")?;
+        s.trust(coll.path(), "exa mple")
+    });
+    assert!(
+        matches!(failed, Err(TrustError::InvalidHost { .. })),
+        "{failed:?}"
+    );
+    let listed = TrustStore::update(&file, |s| Ok(s.remove(coll.path(), "a.example")));
+    assert_eq!(listed, Ok(false));
+    assert!(!file.exists());
+
+    fs::write(&file, "{ broken").unwrap();
+    let mut ran = false;
+    let failed = TrustStore::update(&file, |_| {
+        ran = true;
+        Ok(())
+    });
+    assert!(
+        matches!(failed, Err(TrustError::Malformed { .. })),
+        "{failed:?}"
+    );
+    assert!(!ran, "a file that failed to load is never changed");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{ broken");
 }
