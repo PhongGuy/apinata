@@ -492,3 +492,30 @@ fn a_failed_trust_shows_the_blocking_entry_with_hidden_characters_marked(cx: &mu
     assert!(text.contains("*.\u{fffd}\u{fffd}example"), "{text:?}");
     assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
 }
+
+#[gpui_kit::test]
+fn a_busy_trust_file_keeps_the_request_and_asks_again(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    file(cx, &s, &s.root, "api.example.com", "a.yml");
+    let lock = hold_lock(&trust_file(&s));
+    click(cx, &s, "approval-trust");
+    let shown: Vec<String> = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        log.read(cx).records().map(|r| r.text.to_string()).collect()
+    });
+    let text = format!(
+        "Could not save the trusted hosts: {}",
+        busy_text(&trust_file(&s))
+    );
+    assert!(shown.contains(&text), "{shown:?}");
+    assert!(!trust_file(&s).exists(), "nothing was written");
+    assert!(dialog_open(cx, &s), "the prompt opens again");
+    assert_eq!(showing(cx, &s).expect("a prompt").host, "api.example.com");
+
+    lock.release();
+    click(cx, &s, "approval-trust");
+    assert!(store(&s).is_trusted(&canonical(&s.root), "api.example.com"));
+    assert!(inbox(&s).pending().unwrap().is_empty());
+    assert!(!dialog_open(cx, &s));
+}

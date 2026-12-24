@@ -1,13 +1,20 @@
 //! Host normalisation, loopback detection and the per-user trust file that records which
 //! hosts each collection may send to without approval, and which ones the user refused.
 
+use crate::folder_key::{FolderKey, Pairs, Rules, grouped};
+use crate::git::repo_lock::{FileLock, Polled, poll_lock};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
+use std::time::Duration;
 use url::{Host, Url};
+
+/// How long a write waits for another program to finish with the same file.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// Why the trust file could not be read or written, or a host could not be recorded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -31,6 +38,12 @@ pub enum TrustError {
         path: PathBuf,
         /// The underlying error, as text.
         message: String,
+    },
+    /// Another writer kept the file's lock for the whole wait, so nothing was written.
+    #[error("{}: another program is changing this file; try again", path.display())]
+    Busy {
+        /// The file being changed, not its lock file.
+        path: PathBuf,
     },
     /// The text names no host.
     #[error("not a host: {host}")]
@@ -224,12 +237,14 @@ fn label_fault(input: &str) -> Option<&'static str> {
 }
 
 /// The per-user list of trusted and denied hosts, keyed by canonical collection root.
-/// Changes stay in memory until [`TrustStore::save`]; saving replaces the file, not merges.
+/// Entries whose keys spell the same folder are read as one.
+/// Change the file with [`TrustStore::update`]. [`TrustStore::save`] alone replaces the whole
+/// file, so it can erase a change another program saved after this store was loaded.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TrustStore {
     path: PathBuf,
-    collections: BTreeMap<String, Lists>,
+    collections: BTreeMap<FolderKey, Lists>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -247,7 +262,7 @@ struct Lists {
 struct TrustFile {
     version: u32,
     #[serde(default)]
-    collections: BTreeMap<String, Lists>,
+    collections: Pairs<Lists>,
 }
 
 impl TrustStore {
@@ -262,9 +277,9 @@ impl TrustStore {
     }
 
     /// Load the store at `path`; a missing file is an empty store. Hand-written entries are
-    /// normalised, and a host on both lists is denied only. A trusted entry naming no host is
-    /// dropped; a denied one is kept as written and pauses its collection's trusted hosts.
-    /// Fails on unreadable or bad JSON.
+    /// normalised, entries whose keys spell the same folder are read as one, and a host on both
+    /// lists is denied only. A trusted entry naming no host is dropped; a denied one is kept as
+    /// written and pauses its collection's trusted hosts. Fails on unreadable or bad JSON.
     pub fn load(path: impl Into<PathBuf>) -> Result<TrustStore, TrustError> {
         let path = path.into();
         let text = match fs::read_to_string(&path) {
@@ -285,10 +300,14 @@ impl TrustStore {
         if file.version != 1 {
             return Err(malformed(format!("unsupported version {}", file.version)));
         }
-        let collections = file
-            .collections
+        let collections = grouped(file.collections, Rules::HERE)
             .into_iter()
-            .map(|(root, written)| {
+            .map(|(root, entries)| {
+                let mut written = Lists::default();
+                for entry in entries {
+                    written.trusted.extend(entry.trusted);
+                    written.denied.extend(entry.denied);
+                }
                 let mut lists = Lists::default();
                 for entry in written.denied {
                     match denied_key(&entry) {
@@ -307,6 +326,26 @@ impl TrustStore {
         Ok(TrustStore { path, collections })
     }
 
+    /// Change the file at `path` under its lock, so no other program's change is lost: load it,
+    /// run `change`, and save if the store now differs. Writes nothing when the lock, the load
+    /// or `change` fails; [`TrustError::Busy`] when another writer keeps the lock for two
+    /// seconds. `change` must not update the same file.
+    pub fn update<R>(
+        path: impl Into<PathBuf>,
+        change: impl FnOnce(&mut TrustStore) -> Result<R, TrustError>,
+    ) -> Result<R, TrustError> {
+        let path = path.into();
+        with_lock(&path, || {
+            let loaded = Self::load(&path)?;
+            let mut store = loaded.clone();
+            let out = change(&mut store)?;
+            if store != loaded {
+                store.save()?;
+            }
+            Ok(out)
+        })
+    }
+
     /// An empty store that [`TrustStore::save`] writes to `path`.
     pub fn empty(path: impl Into<PathBuf>) -> TrustStore {
         TrustStore {
@@ -318,6 +357,14 @@ impl TrustStore {
     /// The file this store loads from and saves to.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The key `collection`'s entry has in the file, as spelled there; the one the next save gives
+    /// it when several entries were merged, or when it has no entry yet.
+    pub fn stored_key(&self, collection: &Path) -> String {
+        let key = folder_key(collection);
+        let stored = self.collections.get_key_value(&key);
+        stored.map_or(&key, |(found, _)| found).as_str().to_owned()
     }
 
     /// Whether `host` is on `collection`'s trusted list. Exact match, no wildcards. Always
@@ -372,7 +419,7 @@ impl TrustStore {
                 ),
             });
         }
-        let lists = self.collections.entry(key(collection)).or_default();
+        let lists = self.collections.entry(folder_key(collection)).or_default();
         lists.denied.retain(|h| *h != host);
         push_new(&mut lists.trusted, host);
         Ok(())
@@ -382,7 +429,7 @@ impl TrustStore {
     /// change when `host` could not be read back as one host.
     pub fn deny(&mut self, collection: &Path, host: &str) -> Result<(), TrustError> {
         let host = denied_key(host).ok_or_else(|| invalid_host(host))?;
-        let lists = self.collections.entry(key(collection)).or_default();
+        let lists = self.collections.entry(folder_key(collection)).or_default();
         lists.trusted.retain(|h| *h != host);
         push_new(&mut lists.denied, host);
         Ok(())
@@ -392,7 +439,7 @@ impl TrustStore {
     /// alone; `true` when it was there. No denied entry changes, not even an unreadable one of
     /// the same text, so this never lifts a refusal.
     pub fn untrust(&mut self, collection: &Path, host: &str) -> bool {
-        let Some(lists) = self.collections.get_mut(&key(collection)) else {
+        let Some(lists) = self.collections.get_mut(&folder_key(collection)) else {
             return false;
         };
         let before = lists.trusted.len();
@@ -404,7 +451,7 @@ impl TrustStore {
     /// Text equal to an unreadable denied entry removes that entry, and never the denied host
     /// it might also parse to.
     pub fn remove(&mut self, collection: &Path, host: &str) -> bool {
-        let Some(lists) = self.collections.get_mut(&key(collection)) else {
+        let Some(lists) = self.collections.get_mut(&folder_key(collection)) else {
             return false;
         };
         if lists.unreadable.iter().any(|raw| raw == host) {
@@ -425,19 +472,20 @@ impl TrustStore {
     /// dropping collections with no entries. Unreadable denied entries are written as they
     /// were, after the denied hosts.
     pub fn save(&self) -> Result<(), TrustError> {
-        let collections = self
+        // Sorted by the keys the file shows, not by the text they are compared by.
+        let collections: BTreeMap<String, Lists> = self
             .collections
             .iter()
             .map(|(root, l)| {
                 let mut lists = l.clone();
                 lists.denied.append(&mut lists.unreadable);
-                (root.clone(), lists)
+                (root.as_str().to_owned(), lists)
             })
             .filter(|(_, l)| !l.trusted.is_empty() || !l.denied.is_empty())
             .collect();
         let file = TrustFile {
             version: 1,
-            collections,
+            collections: Pairs(collections.into_iter().collect()),
         };
         let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| TrustError::Io {
             path: self.path.clone(),
@@ -448,7 +496,7 @@ impl TrustStore {
     }
 
     fn lists(&self, collection: &Path) -> Option<&Lists> {
-        self.collections.get(&key(collection))
+        self.collections.get(&folder_key(collection))
     }
 
     fn contains(&self, collection: &Path, host: &str, list: fn(&Lists) -> &Vec<String>) -> bool {
@@ -466,6 +514,11 @@ pub(crate) fn key(collection: &Path) -> String {
     root.to_string_lossy().into_owned()
 }
 
+/// The [`key`] of `collection`, equal to every other spelling of it that text alone can show.
+pub(crate) fn folder_key(collection: &Path) -> FolderKey {
+    FolderKey::new(&key(collection), Rules::HERE)
+}
+
 fn invalid_host(host: &str) -> TrustError {
     TrustError::InvalidHost {
         host: host.to_owned(),
@@ -479,9 +532,22 @@ fn push_new(hosts: &mut Vec<String>, host: String) {
 }
 
 /// Runs `body` while holding an exclusive lock on a sidecar lock file beside `path`'s target,
-/// so writers in any process take turns. Not reentrant: `body` must not lock the same file.
+/// so writers in any process take turns. Fails with [`TrustError::Busy`], without running
+/// `body`, when another holder keeps the lock for two seconds. Not reentrant: a `body` that
+/// locks the same file gets `Busy` too.
 pub(crate) fn with_lock<R>(
     path: &Path,
+    body: impl FnOnce() -> Result<R, TrustError>,
+) -> Result<R, TrustError> {
+    let lock = |file: &File| poll_lock(file, LOCK_WAIT, Duration::from_millis(20));
+    with_lock_by(path, lock, body)
+}
+
+/// [`with_lock`], with `lock` making the attempt on the opened lock file. Where the filesystem
+/// has no locks, `body` runs unlocked and that is reported once per process.
+fn with_lock_by<R>(
+    path: &Path,
+    lock: impl FnOnce(&File) -> Polled,
     body: impl FnOnce() -> Result<R, TrustError>,
 ) -> Result<R, TrustError> {
     // Lock beside the file `write_atomic` actually replaces, so a symlinked file shares one
@@ -489,24 +555,39 @@ pub(crate) fn with_lock<R>(
     let target = symlink_target(path);
     let mut lock_name = target.file_name().unwrap_or_default().to_os_string();
     lock_name.push(".lock");
-    let lock = target.with_file_name(lock_name);
-    let io = |at: &Path, e: std::io::Error| TrustError::Io {
-        path: at.to_path_buf(),
+    let lock_path = target.with_file_name(lock_name);
+    let io = |e: std::io::Error| TrustError::Io {
+        path: lock_path.clone(),
         message: e.to_string(),
     };
-    if let Some(dir) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(|e| io(&lock, e))?;
+    if let Some(dir) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(io)?;
     }
-    let guard = fs::OpenOptions::new()
+    let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&lock)
-        .map_err(|e| io(&lock, e))?;
-    guard.lock().map_err(|e| io(&lock, e))?;
-    let out = body();
-    drop(guard);
-    out
+        .open(&lock_path)
+        .map_err(io)?;
+    let _held = match lock(&file) {
+        Polled::Held => Some(FileLock(file)),
+        Polled::Busy => {
+            return Err(TrustError::Busy {
+                path: path.to_path_buf(),
+            });
+        }
+        Polled::Unsupported(e) => {
+            static UNSUPPORTED: Once = Once::new();
+            UNSUPPORTED.call_once(|| {
+                eprintln!(
+                    "apinata: {} cannot be locked ({e}); going on unlocked",
+                    path.display()
+                );
+            });
+            None
+        }
+    };
+    body()
 }
 
 /// Replace `path` with `bytes` through a uniquely named hidden sibling and a rename, so a
@@ -534,6 +615,8 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), TrustError> 
         .tempfile_in(parent)
         .map_err(|e| io(parent, e))?;
     temp.write_all(bytes).map_err(|e| io(path, e))?;
+    // Synced before the rename, so a power cut never leaves the new name on an empty file.
+    temp.as_file().sync_all().map_err(|e| io(path, e))?;
     temp.persist(path).map_err(|e| io(path, e.error))?;
     Ok(())
 }
@@ -557,7 +640,11 @@ pub(crate) fn symlink_target(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::refused_host;
+    use super::{poll_lock, refused_host, with_lock_by};
+    use crate::git::repo_lock::Polled;
+    use std::fs::File;
+    use std::path::PathBuf;
+    use std::time::Duration;
 
     #[test]
     fn a_refused_host_is_read_however_it_is_written() {
@@ -658,5 +745,57 @@ mod tests {
         ] {
             assert_eq!(refused_host(input), None, "{input:?}");
         }
+    }
+
+    // The child half runs the two writes; the parent reads what they printed.
+    #[test]
+    fn a_filesystem_without_locks_is_written_unlocked_and_reported_once() {
+        const CHILD: &str = "APINATA_TEST_UNLOCKED_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let path = PathBuf::from(dir).join("trusted-hosts.json");
+            for n in 0..2 {
+                let no_locks =
+                    |_: &File| Polled::Unsupported(std::io::Error::other("no locks here"));
+                assert_eq!(with_lock_by(&path, no_locks, || Ok(n)), Ok(n));
+            }
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "trust::tests::a_filesystem_without_locks_is_written_unlocked_and_reported_once",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        let line = format!(
+            "apinata: {} cannot be locked (no locks here); going on unlocked",
+            dir.path().join("trusted-hosts.json").display()
+        );
+        assert_eq!(err.matches(&line).count(), 1, "{err}");
+    }
+
+    // A child forked during the write shares the open lock file, as this copy does, so closing our
+    // own handle would not end the lock.
+    #[test]
+    fn the_lock_ends_with_the_body_while_a_copy_of_its_file_is_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("t.json");
+        let mut copy = None;
+        let lock = |file: &File| {
+            copy = Some(file.try_clone().unwrap());
+            poll_lock(file, Duration::ZERO, Duration::from_millis(20))
+        };
+        with_lock_by(&path, lock, || Ok(())).unwrap();
+        let next = File::options()
+            .write(true)
+            .open(dir.path().join("t.json.lock"))
+            .unwrap();
+        assert!(next.try_lock().is_ok(), "the lock outlived the write");
+        drop(copy);
     }
 }

@@ -509,6 +509,32 @@ fn the_not_executed_notice_offers_ask_again_for_a_blocked_collection(cx: &mut Te
     assert!(!present(cx, win, "response-warning-ask-again"));
 }
 
+#[gpui_kit::test]
+fn ask_again_says_why_it_could_not_be_saved_and_can_be_clicked_again(cx: &mut TestAppContext) {
+    let (s, win, _col) = blocked_notice(cx);
+    let file = s.files.path().join("script-trust.json");
+    let lock = hold_lock(&file);
+    cx.update_window(win, |_, w, cx| w.click("response-warning-ask-again", cx))
+        .unwrap();
+    cx.run_until_parked();
+    let shown: Vec<String> = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        log.read(cx).records().map(|r| r.text.to_string()).collect()
+    });
+    let text = format!("Could not save the script approvals: {}", busy_text(&file));
+    assert!(shown.contains(&text), "{shown:?}");
+    assert_eq!(trust(&s).decision(&s.root), Some(ScriptDecision::Blocked));
+    frame(cx, win);
+    assert!(present(cx, win, "response-warning-ask-again"));
+
+    lock.release();
+    cx.update_window(win, |_, w, cx| w.click("response-warning-ask-again", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(trust(&s).decision(&s.root), None);
+    assert!(!present(cx, win, "response-warning-ask-again"));
+}
+
 // Tells the approvals model its trust file changed, as the file watcher would.
 fn refresh_approvals(cx: &mut TestAppContext) {
     let approvals = cx.update(|cx| cx.global::<AppState>().approvals.clone());

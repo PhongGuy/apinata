@@ -3508,6 +3508,15 @@ host, such as `*.example.com` or `10.0.0.0/8`, pauses the collection's trusted h
 is removed. The list shows it with a warning, and `apinata trust remove '*.example.com'`
 removes it.
 
+`apinata trust list` also prints the name this collection is stored under and the file, for
+editing by hand: paste the name, quotes included, as the entry's key. Entries that spell the
+same folder with doubled or trailing slashes or `/.` count as one, and so do `C:\work\api` and
+`c:/work/api` on Windows. A refusal in any of them wins, and what it overrides is removed at the
+next save. Trusted hosts that are only paused, as above, stay and count again once the entry that
+pauses them is removed. A name that goes through a symlink or `..` counts as another folder. So
+does one that differs in letter case, except that on Windows the case of a drive letter, and of
+the server and share in a network path, makes no difference.
+
 The desktop app and the MCP server run a collection's scripts only once you approve them.
 Over MCP, scripts never get packages or file access, even when the collection allows them in
 the app; such a refusal comes back with a note to run the request from the app or the CLI.
@@ -3518,6 +3527,11 @@ allows scripts for the collection; `--yes` skips the question. `apinata run` doe
 ```sh
 apinata trust scripts --collection ./my-api
 ```
+
+While another program is changing the trusted hosts or the script approvals, Apinata waits up
+to two seconds, then says `another program is changing this file; try again` and changes
+nothing. The command exits with 3. In the app, an approval request stays open, so you can
+answer it again.
 
 ## Updates
 

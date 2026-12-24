@@ -1,6 +1,7 @@
 //! `apinata trust`: edit one collection's trusted and denied hosts in the per-user trust file.
 //! `apinata trust scripts` approves the collection's script texts in the script trust file.
-//! Every write reloads the file first and a file that fails to load is never saved over.
+//! Every change loads and saves the file under its lock, so none made by another program is
+//! lost, and a file that fails to load is never saved over.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -36,8 +37,8 @@ pub fn run(args: &TrustArgs) -> ExitCode {
     }
 }
 
-// Each change is applied to a store loaded just before it and saved at once; any error
-// (bad host, missing collection, unreadable or malformed file) returns before `save`.
+// Each change goes through `TrustStore::update`, so any error (bad host, missing collection,
+// unreadable, malformed or busy file) leaves the file as it was. Listing takes no lock.
 fn apply(args: &TrustArgs) -> anyhow::Result<Vec<String>> {
     let root = collection_arg::with_hint(
         collection_root(args.collection.as_deref()),
@@ -47,35 +48,25 @@ fn apply(args: &TrustArgs) -> anyhow::Result<Vec<String>> {
         Some(file) => file.clone(),
         None => TrustStore::default_path().ok_or(TrustError::NoDirectory)?,
     };
-    let mut store = TrustStore::load(file)?;
     let shown_root = root.display();
     let line = match &args.action {
         TrustAction::Add { host } => {
             let host = bare_host(host)?;
-            store.trust(&root, &host)?;
-            store.save()?;
+            TrustStore::update(file, |store| store.trust(&root, &host))?;
             format!("trusted {host} for {shown_root}")
         }
         TrustAction::Deny { host } => {
             let host = bare_host(host)?;
-            store.deny(&root, &host)?;
-            store.save()?;
+            TrustStore::update(file, |store| store.deny(&root, &host))?;
             format!("denied {host} for {shown_root}")
         }
+        // A refused host changes nothing in the store, so its error passes through `update` as
+        // a value and nothing is saved.
         TrustAction::Remove { host } => {
-            // A denied entry that names no host can only be removed by its exact text.
-            let host = if store.unreadable_denied(&root).contains(host) {
-                host.clone()
-            } else {
-                bare_host(host)?
-            };
-            if !store.remove(&root, &host) {
-                return Ok(vec![format!("{host} was not listed for {shown_root}")]);
-            }
-            store.save()?;
-            format!("removed {host} for {shown_root}")
+            TrustStore::update(file, |store| Ok(remove(store, &root, host)))??
         }
         TrustAction::List => {
+            let store = TrustStore::load(file)?;
             let trusted = store
                 .trusted(&root)
                 .into_iter()
@@ -87,6 +78,11 @@ fn apply(args: &TrustArgs) -> anyhow::Result<Vec<String>> {
                 .chain(unreadable.iter().cloned())
                 .map(|h| format!("denied {h}"));
             let lines = trusted.chain(denied).collect();
+            if !crate::query_notice::quiet() {
+                let key = json_key(&store.stored_key(&root))?;
+                let path = shown(&store.path().display().to_string());
+                eprintln!("stored under {key} in {path}");
+            }
             for raw in &unreadable {
                 let warning = format!(
                     "warning: the denied entry \"{raw}\" names no host, so trusted hosts are \
@@ -99,6 +95,23 @@ fn apply(args: &TrustArgs) -> anyhow::Result<Vec<String>> {
         TrustAction::Scripts { .. } => unreachable!("`run` handles scripts"),
     };
     Ok(vec![line])
+}
+
+/// Takes the host `typed` names off both of `root`'s lists in `store`, and returns the line that
+/// says so, or that it was not listed.
+fn remove(store: &mut TrustStore, root: &Path, typed: &str) -> anyhow::Result<String> {
+    // A denied entry that names no host can only be removed by its exact text.
+    let host = if store.unreadable_denied(root).iter().any(|raw| raw == typed) {
+        typed.to_owned()
+    } else {
+        bare_host(typed)?
+    };
+    let root_shown = root.display();
+    Ok(if store.remove(root, &host) {
+        format!("removed {host} for {root_shown}")
+    } else {
+        format!("{host} was not listed for {root_shown}")
+    })
 }
 
 // Plan the whole collection as a fresh run would, gRPC and MCP items included (stdio ones too,
@@ -220,6 +233,22 @@ pub(crate) fn shown(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// `key` as a JSON string, quotes included, that reads back as the same text. Each character
+/// that [`shown`] escapes or drops is written as JSON's own `\uXXXX`, so the key can be pasted.
+fn json_key(key: &str) -> anyhow::Result<String> {
+    let mut json = String::new();
+    for c in serde_json::to_string(key)?.chars() {
+        if is_hidden_char(c) || is_variation_selector(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                json.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            json.push(c);
+        }
+    }
+    Ok(json)
 }
 
 /// One line of script text as [`shown`] writes it, but with tabs kept for indentation.

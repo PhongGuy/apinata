@@ -666,6 +666,8 @@ mod tree_new_seq;
 mod tree_rename;
 mod tree_sort;
 mod tree_trash;
+mod trust_keys;
+mod trust_lock;
 mod trust_store;
 mod untested;
 mod update_app_bundle;

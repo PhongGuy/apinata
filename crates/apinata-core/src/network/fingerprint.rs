@@ -114,7 +114,7 @@ pub enum NetworkChange {
         /// The host pattern it was offered to.
         domain: String,
     },
-    /// The record of what was last seen cannot be read, so nothing can be compared.
+    /// The record of what was last seen could not be read or updated, so nothing can be compared.
     RecordUnreadable,
     /// A certificate for the same domain names other files, or its files hold other bytes.
     CertificateChanged {
@@ -162,7 +162,7 @@ impl NetworkChange {
                 format!("Client certificate removed for {domain}")
             }
             NetworkChange::RecordUnreadable => "Cannot verify network settings: the record of \
-                what was last seen is unreadable"
+                what was last seen could not be read or updated"
                 .into(),
             NetworkChange::CertificateChanged { domain } => {
                 format!("Client certificate changed for {domain}")

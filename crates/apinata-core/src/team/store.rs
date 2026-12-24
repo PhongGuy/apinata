@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Identity, Role, ServerUrl, TeamError};
 use crate::SecretKey;
-use crate::git::repo_lock::{Polled, poll_lock};
+use crate::git::repo_lock::{FileLock, Polled, poll_lock};
 
 /// Serializes every `TeamStore::update` in this process, so no two read-change-write cycles
 /// interleave and drop each other's change.
@@ -18,16 +18,6 @@ static UPDATE_LOCK: Mutex<()> = Mutex::new(());
 
 /// How long an update waits for another process to finish with the team file.
 const TEAM_LOCK_WAIT: Duration = Duration::from_secs(2);
-
-/// The held lock file. Dropping it unlocks before the close: a child forked by another thread
-/// shares the open file until its exec, and closing alone would leave the lock held through it.
-struct FileLock(File);
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
 
 /// Takes the cross-process lock on `team.json.lock` beside the file `path` really names, so the
 /// app and the CLI never interleave updates. The lock file is never `path` itself, since the

@@ -144,18 +144,12 @@ impl TrustedHostsView {
         }
     }
 
-    // Reloads the store right before applying `edit` so entries written elsewhere survive;
-    // a store that fails to load, or a host the store refuses, writes nothing.
     fn write(
         &mut self,
         edit: impl FnOnce(&mut TrustStore, &Path) -> Result<(), TrustError>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let written = TrustStore::load(&self.trust_file).and_then(|mut store| {
-            edit(&mut store, &self.root)?;
-            store.save()
-        });
-        match written {
+        match TrustStore::update(&self.trust_file, |store| edit(store, &self.root)) {
             Ok(()) => {
                 self.reload(cx);
                 true

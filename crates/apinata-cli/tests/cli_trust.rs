@@ -3,7 +3,7 @@
 use crate::common;
 
 use apinata_core::TrustStore;
-use common::{ROOT, apinata, write_tree};
+use common::{ROOT, apinata, apinata_std, write_tree};
 use predicates::str::contains;
 use std::fs;
 use std::path::PathBuf;
@@ -132,6 +132,18 @@ fn errors_exit_3_and_write_nothing() {
 }
 
 #[test]
+fn a_bad_host_is_reported_before_a_broken_file() {
+    let fx = Fx::new();
+    fs::write(fx.file(), "{ broken").unwrap();
+    for action in ["add", "deny"] {
+        fx.trust(&[action, "exa mple"])
+            .code(3)
+            .stderr(contains("Not a host"));
+    }
+    assert_eq!(fs::read_to_string(fx.file()).unwrap(), "{ broken");
+}
+
+#[test]
 fn usage_errors_exit_3_and_help_hides_the_test_seam() {
     apinata().arg("trust").assert().code(3);
     apinata().args(["trust", "add"]).assert().code(3);
@@ -236,10 +248,71 @@ fn a_denied_entry_that_names_no_host_is_listed_with_a_warning_and_can_be_removed
     fx.trust(&["list"])
         .code(0)
         .stdout("trusted api.example.com\ndenied evil.example\n")
-        .stderr("");
+        .stderr(format!(
+            "stored under {} in {}\n",
+            serde_json::json!(fx.root().to_str().unwrap()),
+            fx.file().display()
+        ));
     assert!(fx.store().is_trusted(&fx.root(), "api.example.com"));
     // Text that is no entry is still refused as before.
     fx.trust(&["remove", "*.example.com"]).code(3);
+}
+
+// The key is used as printed, so what a person pastes counts.
+#[cfg(unix)]
+#[test]
+fn the_list_prints_a_key_that_can_be_pasted_into_the_file() {
+    let fx = Fx::new();
+    let name = "a \"b\" \u{1b}[2J\u{202e}\u{e0041}\u{fe0f}\u{e0100}\u{e9}";
+    let coll = fx.coll.path().join(name);
+    fs::create_dir(&coll).unwrap();
+    fs::write(coll.join("opencollection.yml"), ROOT).unwrap();
+    let list = |quiet: &[&str]| {
+        let out = apinata()
+            .args(["trust", "list", "--collection"])
+            .arg(&coll)
+            .arg("--trust-file")
+            .arg(fx.file())
+            .args(quiet)
+            .assert()
+            .code(0)
+            .get_output()
+            .clone();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(out.stdout), text(out.stderr))
+    };
+
+    let (_, err) = list(&[]);
+    let line = err.strip_suffix('\n').expect("one line");
+    let end = format!(" in {}", fx.file().display());
+    let key = line
+        .strip_prefix("stored under ")
+        .and_then(|rest| rest.strip_suffix(&end))
+        .unwrap_or_else(|| panic!("{err:?}"));
+    assert!(
+        !key.contains(['\u{1b}', '\u{202e}', '\u{e0041}', '\u{fe0f}', '\u{e0100}']),
+        "{key:?}"
+    );
+    let root = fs::canonicalize(&coll).unwrap();
+    let parsed: String = serde_json::from_str(key).unwrap();
+    assert_eq!(Some(parsed.as_str()), root.to_str());
+
+    let file =
+        format!(r#"{{"version": 1, "collections": {{{key}: {{"denied": ["evil.example"]}}}}}}"#);
+    fs::write(fx.file(), file).unwrap();
+    assert_eq!(list(&[]).0, "denied evil.example\n");
+    assert_eq!(list(&["--quiet"]).1, "");
+
+    // An entry kept under another spelling is named as the file has it.
+    let odd = serde_json::json!(format!("{parsed}/"));
+    let file =
+        format!(r#"{{"version": 1, "collections": {{{odd}: {{"denied": ["evil.example"]}}}}}}"#);
+    fs::write(fx.file(), file).unwrap();
+    let (out, err) = list(&[]);
+    assert_eq!(out, "denied evil.example\n");
+    let shown = err.trim_end().strip_prefix("stored under ").unwrap();
+    let shown: String = serde_json::from_str(shown.strip_suffix(&end).unwrap()).unwrap();
+    assert_eq!(shown, format!("{parsed}/"));
 }
 
 #[test]
@@ -262,4 +335,75 @@ fn removing_an_unreadable_entry_leaves_a_host_it_also_parses_to() {
     let store = fx.store();
     assert!(store.is_denied(&fx.root(), "evil.example"));
     assert!(store.unreadable_denied(&fx.root()).is_empty());
+}
+
+/// Holds the lock of the trust file, as another program in the middle of a write does.
+fn hold(fx: &Fx) -> fs::File {
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(fx.state.path().join("trusted-hosts.json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    lock
+}
+
+// This test is the app halfway through a change: it has loaded the file and not saved yet. A
+// command that ignores the lock writes meanwhile, and the save below erases what it wrote. The
+// longest pause is 1 s, so a command that takes turns is still inside its 2 s wait.
+#[test]
+fn a_command_and_another_program_keep_each_others_denials() {
+    use std::time::{Duration, Instant};
+    let fx = Fx::new();
+    let lock = hold(&fx);
+    let mut store = fx.store();
+    let mut child = apinata_std()
+        .args(["trust", "deny", "b.example", "--collection"])
+        .arg(fx.coll.path())
+        .arg("--trust-file")
+        .arg(fx.file())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pause = Instant::now() + Duration::from_secs(1);
+    while !fx.file().exists() && Instant::now() < pause {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    store.deny(&fx.root(), "a.example").unwrap();
+    store.save().unwrap();
+    lock.unlock().unwrap();
+
+    let limit = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > limit {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the command never ended");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+    assert_eq!(fx.store().denied(&fx.root()), ["a.example", "b.example"]);
+}
+
+#[test]
+fn a_busy_trust_file_exits_3_and_can_still_be_listed() {
+    let fx = Fx::new();
+    fx.trust(&["add", "a.example"]).code(0);
+    let lock = hold(&fx);
+    let text = format!(
+        "error: {}: another program is changing this file; try again",
+        fx.file().display()
+    );
+    for args in [["deny", "a.example"], ["remove", "a.example"]] {
+        fx.trust(&args).code(3).stderr(contains(text.as_str()));
+    }
+    assert_eq!(fx.list(), "trusted a.example\n");
+    lock.unlock().unwrap();
+    fx.trust(&["deny", "a.example"]).code(0);
+    assert_eq!(fx.list(), "denied a.example\n");
 }
