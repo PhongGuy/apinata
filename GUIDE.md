@@ -909,9 +909,11 @@ error rate and p95 latency, with a `tail` row for the time after the stages.
 Only a stage with a length gets a row, labelled by its place in the stage list,
 so a spike shows rows 2 and 4. The JSON also carries the `profile` with its kind
 and resolved stages, a `timeline` of equal buckets with the target and active
-users, counts and latency in each, and, under those profiles, `by_stage` with the
-table's rows. It is always redacted: secret values never appear in it, not even
-in an error message or a host name. The text report goes to stdout.
+users, counts and latency in each (the last one ends with the run, so it can be
+shorter or slightly longer, unless `truncated` is true: the run then outlasted
+the timeline), and, under those profiles, `by_stage` with the table's rows. It is
+always redacted: secret values never appear in it, not even in an error message or
+a host name. The text report goes to stdout.
 `--format json` writes it as JSON instead, and `--reporter-json <PATH>` also
 writes the JSON to a file; with `--reporter-json -` the JSON goes to stdout and
 the text report moves to stderr.
@@ -925,7 +927,7 @@ the text report moves to stderr.
 
 In the desktop app, a collection or folder runner tab switches between Run and
 Load test. Load test takes Users, Ends after (a Duration in seconds or a count of
-Iterations), Ramp-up, Delay, Remote hosts and the same five limits (Max p95, Max
+Iterations), Profile, Delay, Remote hosts and the same five limits (Max p95, Max
 p99 and Max avg in ms, Max errors in %, Min rps), and shares the tab's tag filter and
 Only requests with tests; the runner's Parallel, retries and data file do not
 apply to it. Remote hosts lists the hosts the requests reach only by a redirect or
@@ -938,6 +940,20 @@ keeps the report so far. The finished report is the same text
 headline ends in a green "limits met" or a red "limits failed" naming the limits
 that were not met. The app runs one load test at a time,
 and closing a window with one still going asks to stop it first.
+
+Profile is Fixed, Ramp-up, Spike or Peak, the same shapes as `--profile`. Ramp-up
+takes Ramp-up in seconds. Spike takes Base users, Spike at and Spike for. Peak takes
+Base users, Ramp-up, Hold and Ramp-down. A field left on Auto takes the command
+line's default. The line under the fields says what the run will do, or why it cannot
+start. A list of your own stages runs from the command line or over MCP, not from the app.
+
+Before a load test with a duration starts, the app draws the target users as a filled
+area. While it runs, and after it ends, the active users are drawn as a line over that
+area, with the p95 latency below. Each point is taken at the end of its bucket, one
+second wide in a run of up to about an hour. While the run goes, the target is drawn
+ahead to the end of the duration. The latency line skips a bucket that had no replies.
+Table shows the same points as rows with the requests sent and the error rate, and
+works with the arrow keys.
 
 Over MCP, `run_load` requires `users` (1 to 64) and `duration_secs` (1 to 300),
 and optionally takes `environment`, `iterations` (1 to 100000), `ramp_up_secs` (shorter than the

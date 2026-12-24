@@ -117,7 +117,8 @@ source under MIT or Apache-2.0.
   `apinata run --users`, the app's runner or the MCP server's `run_load` tool,
   and read throughput, error rate and latency percentiles. Shape the load as
   a ramp, a spike, a peak or your own stages, and read a per-stage table of
-  each step's requests, errors and latency. On the command
+  each step's requests, errors and latency. The app charts the target and
+  active users as the run goes. On the command
   line, `--max-p95`, `--max-p99`, `--max-avg` and `--max-error-rate` set
   limits that fail the run when it goes over them, for CI.
 

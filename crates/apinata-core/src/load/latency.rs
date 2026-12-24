@@ -58,6 +58,17 @@ impl Latency {
         self.max = self.max.max(micros);
     }
 
+    /// Adds every reply `other` holds.
+    pub(crate) fn merge(&mut self, other: &Latency) {
+        self.histogram
+            .add(&other.histogram)
+            .unwrap_or_else(|_| unreachable!("every histogram has the same bounds"));
+        self.count += other.count;
+        self.sum_micros += other.sum_micros;
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+    }
+
     pub(crate) fn count(&self) -> u64 {
         self.count
     }

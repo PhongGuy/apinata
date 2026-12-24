@@ -315,8 +315,8 @@ pub use list_items::{ItemList, ItemPage, ListItemsError, ListOptions, ListedItem
 pub use load::{
     ErrorTally, LimitVerdict, LoadCounts, LoadError, LoadErrorKind, LoadEvent, LoadLimits,
     LoadMetric, LoadOptions, LoadPoint, LoadProfile, LoadReport, LoadShape, LoadSnapshot,
-    LoadStage, LoadStop, LoadSummary, LoadTimeline, MAX_USERS, Percentiles, ProfileKind,
-    RequestStats, StageStats, load_hosts, run_load,
+    LoadStage, LoadStop, LoadSummary, LoadTimeline, MAX_USERS, Percentiles, PlannedPoint,
+    ProfileKind, RequestStats, StageStats, load_hosts, load_secs, run_load,
 };
 pub use mcp::command_line::{CommandLineError, split_command_line};
 pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};

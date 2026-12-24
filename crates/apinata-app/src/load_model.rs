@@ -1,19 +1,22 @@
 //! A runner tab's load test: plan the target as the runner does, run it as many virtual users
 //! on the load runtime, show the figures as they arrive, and keep the final report.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadReport,
-    LoadSnapshot, PlanOptions, RunOptions, TagFilter,
+    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadPoint,
+    LoadProfile, LoadReport, LoadSnapshot, LoadStage, PlanOptions, PlannedPoint, ProfileKind,
+    RunOptions, TagFilter, load_secs,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity};
 
 use crate::command::Planned;
 use crate::confirm::{self, Ask, Choice};
 use crate::executor;
+use crate::load_chart::{ChartPoint, Seen, latency_ms, users_text};
 use crate::prompt_vars::prompt_answers;
 use crate::run_prep;
 use crate::runner_model::{PLAN_UNANSWERED, RunTarget};
@@ -23,6 +26,12 @@ use crate::settings;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
 
+// The profile fields' labels, shared so a refusal names a field as the panel shows it.
+pub(crate) const SPIKE_AT: &str = "Spike at (s)";
+pub(crate) const SPIKE_FOR: &str = "Spike for (s)";
+pub(crate) const RAMP_UP: &str = "Ramp-up (s)";
+pub(crate) const HOLD: &str = "Hold (s)";
+
 /// When a load run ends: after a time, or after a number of iterations across all users.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoadBound {
@@ -30,6 +39,23 @@ pub enum LoadBound {
     Duration(Duration),
     /// Iterations in total across all users.
     Iterations(u64),
+}
+
+/// The optional fields of a spike or peak; `None` takes core's default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileFields {
+    /// The users outside the burst or peak.
+    pub base_users: Option<usize>,
+    /// When the spike starts.
+    pub spike_at: Option<Duration>,
+    /// How long the spike lasts.
+    pub spike_for: Option<Duration>,
+    /// How long the rise to the peak takes.
+    pub rise: Option<Duration>,
+    /// How long the peak holds.
+    pub hold: Option<Duration>,
+    /// How long the fall from the peak takes.
+    pub fall: Option<Duration>,
 }
 
 /// Where a load run stands.
@@ -49,11 +75,19 @@ pub enum LoadState {
         users: usize,
         /// When the run ends.
         bound: LoadBound,
+        /// The buckets the run will have; empty when only iterations end it.
+        planned: Vec<PlannedPoint>,
     },
     /// Cancelled; waiting for the partial report.
     Stopping {
         /// The figures when Cancel was pressed, then each later tick.
         snapshot: Option<LoadSnapshot>,
+        /// The users the run started.
+        users: usize,
+        /// When the run would have ended.
+        bound: LoadBound,
+        /// The buckets the run would have had; empty when only iterations end it.
+        planned: Vec<PlannedPoint>,
     },
     /// The run ended, cancelled or not.
     Finished(Box<LoadReport>),
@@ -74,7 +108,9 @@ pub struct LoadModel {
     target: ItemPath,
     users: usize,
     bound: LoadBound,
+    profile: ProfileKind,
     ramp_up: Duration,
+    profile_fields: ProfileFields,
     delay_ms: u64,
     remote_hosts: String,
     max_p95_ms: Option<u64>,
@@ -83,6 +119,8 @@ pub struct LoadModel {
     max_error_pct: Option<f64>,
     min_rps: Option<f64>,
     state: LoadState,
+    // The timeline points taken out of each tick, so the snapshot holds none.
+    points: Vec<LoadPoint>,
     // Requests in the running plan, which an iteration bound's progress counts against.
     plan_requests: usize,
     cancel: Option<CancelHandle>,
@@ -94,7 +132,7 @@ pub struct LoadModel {
 
 impl LoadModel {
     /// A model for a load test of `target` in the collection at `root`, with the defaults:
-    /// 10 users for 30 seconds, no ramp-up and no delay.
+    /// 10 users for 30 seconds, the fixed profile and no delay.
     pub fn new(workspace: Entity<Workspace>, root: PathBuf, target: ItemPath) -> Self {
         Self {
             workspace,
@@ -102,7 +140,9 @@ impl LoadModel {
             target,
             users: 10,
             bound: LoadBound::Duration(Duration::from_secs(30)),
+            profile: ProfileKind::Fixed,
             ramp_up: Duration::ZERO,
+            profile_fields: ProfileFields::default(),
             delay_ms: 0,
             remote_hosts: String::new(),
             max_p95_ms: None,
@@ -111,6 +151,7 @@ impl LoadModel {
             max_error_pct: None,
             min_rps: None,
             state: LoadState::Idle,
+            points: Vec::new(),
             plan_requests: 0,
             cancel: None,
             task: None,
@@ -145,7 +186,29 @@ impl LoadModel {
         cx.notify();
     }
 
-    /// How long the users take to all start.
+    /// How the users rise and fall over the run.
+    pub fn profile(&self) -> ProfileKind {
+        self.profile
+    }
+
+    /// Picks the profile; the fields of the others keep their values but no longer count.
+    pub fn set_profile(&mut self, kind: ProfileKind, cx: &mut Context<Self>) {
+        self.profile = kind;
+        cx.notify();
+    }
+
+    /// The spike and peak fields.
+    pub fn profile_fields(&self) -> &ProfileFields {
+        &self.profile_fields
+    }
+
+    /// Changes the spike and peak fields unchecked; core refuses a bad one when the run starts.
+    pub fn edit_profile(&mut self, edit: impl FnOnce(&mut ProfileFields), cx: &mut Context<Self>) {
+        edit(&mut self.profile_fields);
+        cx.notify();
+    }
+
+    /// How long the users take to all start under the ramp-up profile.
     pub fn ramp_up(&self) -> Duration {
         self.ramp_up
     }
@@ -255,9 +318,82 @@ impl LoadModel {
         limits
     }
 
+    /// The run as core takes it: users, bound, the picked profile with only its own fields, and
+    /// limits. Confirmed hosts are not part of it.
+    pub fn options(&self) -> LoadOptions {
+        let options = LoadOptions::new(self.users).limits(self.limits());
+        let options = match self.bound {
+            LoadBound::Duration(d) => options.duration(d),
+            LoadBound::Iterations(n) => options.iterations(n),
+        };
+        let fields = &self.profile_fields;
+        let set = |profile, value, with: fn(LoadProfile, Duration) -> LoadProfile| match value {
+            Some(d) => with(profile, d),
+            None => profile,
+        };
+        let based = |profile: LoadProfile| match fields.base_users {
+            Some(n) => profile.base(n),
+            None => profile,
+        };
+        match self.profile {
+            ProfileKind::RampUp => options.ramp_up(self.ramp_up),
+            ProfileKind::Spike => {
+                let spike = based(LoadProfile::spike());
+                let spike = set(spike, fields.spike_at, LoadProfile::at);
+                options.profile(set(spike, fields.spike_for, LoadProfile::hold))
+            }
+            ProfileKind::Peak => {
+                let peak = based(LoadProfile::peak());
+                let peak = set(peak, fields.rise, LoadProfile::rise);
+                let peak = set(peak, fields.hold, LoadProfile::hold);
+                options.profile(set(peak, fields.fall, LoadProfile::fall))
+            }
+            ProfileKind::Fixed => options,
+            // The panel has no field for any other kind; without stages core refuses it.
+            _ => options.profile(LoadProfile::stages(Vec::new())),
+        }
+    }
+
+    /// What the run would do as one sentence, or why core refuses it.
+    pub fn preview(&self) -> Result<String, String> {
+        match self.options().resolved_stages() {
+            Ok(stages) => Ok(profile_text(&stages, &self.bound)),
+            Err(e) => Err(refusal(&e)),
+        }
+    }
+
     /// Where the run stands.
     pub fn state(&self) -> &LoadState {
         &self.state
+    }
+
+    /// The points received in the current or last run, oldest first.
+    pub fn points(&self) -> &[LoadPoint] {
+        &self.points
+    }
+
+    /// What the chart shows: the plan before a run, the run so far and the plan ahead while it
+    /// goes, and the report's timeline after it.
+    pub fn figures(&self) -> Vec<ChartPoint> {
+        match &self.state {
+            // Both lists start at the first bucket and share its width, so the plan carries on
+            // where the measured points stop.
+            LoadState::Running { planned, .. } | LoadState::Stopping { planned, .. } => {
+                let ahead = planned.get(self.points.len()..).unwrap_or_default();
+                (self.points.iter().map(measured))
+                    .chain(ahead.iter().map(unmeasured))
+                    .collect()
+            }
+            LoadState::Finished(report) => report.timeline.points.iter().map(measured).collect(),
+            _ => (self.options().planned_points())
+                .map(|plan| plan.iter().map(unmeasured).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether the finished run outlasted the buckets core keeps.
+    pub fn figures_cut(&self) -> bool {
+        matches!(&self.state, LoadState::Finished(report) if report.timeline.truncated)
     }
 
     /// The requests one iteration of the current or last run sends.
@@ -291,6 +427,16 @@ impl LoadModel {
         {
             return false;
         }
+        self.points.clear();
+        // Settings core refuses fail here, before a plan, a prompt or a consent question.
+        let options = self.options();
+        let ahead = match options.planned_points() {
+            Ok(ahead) => ahead,
+            Err(e) => {
+                self.set_state(LoadState::Failed(refusal(&e)), cx);
+                return true;
+            }
+        };
         cx.set_global(LoadSlot(Some(id)));
         if !self.release_hooked {
             self.release_hooked = true;
@@ -313,9 +459,10 @@ impl LoadModel {
         self.cancel = Some(cancel.clone());
         self.set_state(LoadState::Planning, cx);
         let root = self.root.clone();
-        let (users, bound, ramp) = (self.users, self.bound.clone(), self.ramp_up);
+        let (users, bound, kind) = (self.users, self.bound.clone(), self.profile);
+        // The ramp the run really has: zero unless the ramp-up profile is picked.
+        let ramp = options.shape().ramp_up;
         let delay = Duration::from_millis(self.delay_ms);
-        let limits = self.limits();
         let typed = parse_hosts(&self.remote_hosts);
         self.task = Some(cx.spawn(async move |this, cx| {
             let planned = match answer.recv().await {
@@ -344,7 +491,7 @@ impl LoadModel {
             }
             planned.context = cx.update(|cx| settings::with_send_settings(&planned.context, cx));
             // Consent comes before the script question, so a refused run records no trust.
-            let question = |hosts: &[String]| load_hosts_ask(hosts, users, &bound, ramp);
+            let question = |hosts: &[String]| load_hosts_ask(hosts, users, &bound, kind, ramp);
             let hosts = match consent(&this, &planned, &exec, typed, question, cx).await {
                 Ok(hosts) => hosts,
                 Err(why) => {
@@ -356,18 +503,13 @@ impl LoadModel {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => question.ask(cx).await,
             };
-            let load = match bound.clone() {
-                LoadBound::Duration(d) => LoadOptions::new(users).duration(d),
-                LoadBound::Iterations(n) => LoadOptions::new(users).iterations(n),
-            }
-            .ramp_up(ramp)
-            .confirm_hosts(hosts)
-            .limits(limits);
+            let load = options.confirm_hosts(hosts);
             let opts = RunOptions::new().delay(delay).scripts(scripts);
             let running = LoadState::Running {
                 snapshot: None,
                 users,
                 bound,
+                planned: ahead,
             };
             let requests = planned.plan.requests().count();
             let begin = |m: &mut LoadModel, cx: &mut Context<LoadModel>| {
@@ -377,9 +519,7 @@ impl LoadModel {
             if this.update(cx, begin).is_err() {
                 return;
             }
-            // Ticks that find the channel full are dropped: the next one carries newer figures.
-            let (tx, rx) = async_channel::bounded::<LoadEvent>(16);
-            let on_event = Box::new(move |event: LoadEvent| drop(tx.try_send(event)));
+            let (on_event, rx) = event_relay();
             let Planned { plan, context } = planned;
             let run = apinata_core::run_load(plan, context, exec, opts, load, cancel, on_event);
             let run = cx.update(|cx| tokio_bridge::spawn_load(cx, run));
@@ -407,32 +547,45 @@ impl LoadModel {
     /// Cancels the run: before the users start it is dropped and the panel returns to idle;
     /// while they run they stop and the run ends with its partial report.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        match &self.state {
+        match &mut self.state {
             LoadState::Planning | LoadState::Confirming => {
                 self.task = None;
                 self.cancel = None;
                 self.set_state(LoadState::Idle, cx);
             }
-            LoadState::Running { snapshot, .. } => {
-                let snapshot = snapshot.clone();
+            LoadState::Running {
+                snapshot,
+                users,
+                bound,
+                planned,
+            } => {
+                let stopping = LoadState::Stopping {
+                    snapshot: snapshot.take(),
+                    users: *users,
+                    bound: bound.clone(),
+                    planned: std::mem::take(planned),
+                };
                 if let Some(cancel) = &self.cancel {
                     cancel.cancel();
                 }
-                self.set_state(LoadState::Stopping { snapshot }, cx);
+                self.set_state(stopping, cx);
             }
             _ => {}
         }
     }
 
-    // `Started` fixes the user count and each tick replaces the figures; the report itself
-    // comes from the run's result, so `Finished` is ignored.
+    // `Started` fixes the user count; each tick replaces the figures and adds its points. The
+    // report comes from the run's result, so `Finished` is ignored.
     fn apply(&mut self, event: LoadEvent, cx: &mut Context<Self>) {
         match (&mut self.state, event) {
             (LoadState::Running { users, .. }, LoadEvent::Started { users: n }) => *users = n,
             (
-                LoadState::Running { snapshot, .. } | LoadState::Stopping { snapshot },
-                LoadEvent::Tick(now),
-            ) => *snapshot = Some(now),
+                LoadState::Running { snapshot, .. } | LoadState::Stopping { snapshot, .. },
+                LoadEvent::Tick(mut now),
+            ) => {
+                self.points.append(&mut now.points);
+                *snapshot = Some(now);
+            }
             _ => return,
         }
         cx.notify();
@@ -445,6 +598,52 @@ impl LoadModel {
             free_slot(cx.entity_id(), cx);
         }
         cx.notify();
+    }
+}
+
+/// A run's event callback and the bounded channel it feeds. An event that finds the channel full
+/// is dropped, but a tick's points wait for the next tick.
+pub fn event_relay() -> (
+    Box<dyn FnMut(LoadEvent) + Send>,
+    async_channel::Receiver<LoadEvent>,
+) {
+    let (tx, rx) = async_channel::bounded(16);
+    // Core caps a run's points, which bounds this too. Points still here at the end are in the
+    // report, which is all the finished chart reads.
+    let mut held: Vec<LoadPoint> = Vec::new();
+    let relay = move |mut event: LoadEvent| {
+        // Points that waited are older, so they go ahead of the tick's own.
+        if let LoadEvent::Tick(now) = &mut event {
+            held.append(&mut now.points);
+            std::mem::swap(&mut held, &mut now.points);
+        }
+        if let Err(refused) = tx.try_send(event)
+            && let LoadEvent::Tick(now) = refused.into_inner()
+        {
+            held = now.points;
+        }
+    };
+    (Box::new(relay), rx)
+}
+
+fn measured(point: &LoadPoint) -> ChartPoint {
+    ChartPoint {
+        end: point.start.saturating_add(point.width),
+        target: point.target_users,
+        seen: Some(Seen {
+            active: point.active_users,
+            sent: point.counts.sent,
+            error_pct: point.counts.error_rate() * 100.0,
+            p95_ms: (point.latency.as_ref()).map(|l| latency_ms(l.p95)),
+        }),
+    }
+}
+
+fn unmeasured(point: &PlannedPoint) -> ChartPoint {
+    ChartPoint {
+        end: point.end,
+        target: point.target_users,
+        seen: None,
     }
 }
 
@@ -469,8 +668,75 @@ pub fn parse_hosts(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Why core refused the settings; a missing timing is named by its field in the panel.
+pub fn refusal(e: &LoadError) -> String {
+    let LoadError::ProfileTiming {
+        option, profile, ..
+    } = e
+    else {
+        return e.to_string();
+    };
+    let field = match *option {
+        "at" => SPIKE_AT,
+        "hold" if *profile == ProfileKind::Spike.as_str() => SPIKE_FOR,
+        "hold" => HOLD,
+        "rise" => RAMP_UP,
+        _ => return e.to_string(),
+    };
+    format!("the {profile} profile needs {field} when the run has no duration")
+}
+
+/// The stages as one sentence that starts with a capital or a count. When they end before
+/// `bound`, it closes with the users kept until then, or with the end of the run when none are
+/// left.
+pub fn profile_text(stages: &[LoadStage], bound: &LoadBound) -> String {
+    let mut parts = Vec::new();
+    let mut users = 0;
+    let mut total = Duration::ZERO;
+    for stage in stages {
+        let (from, over) = (users, stage.duration());
+        users = stage.users();
+        total = total.saturating_add(over);
+        // A stage without length is a step: it only sets the count the next part starts from.
+        if over.is_zero() {
+            continue;
+        }
+        let over = load_secs(over);
+        parts.push(match users.cmp(&from) {
+            Ordering::Equal => format!("{} for {over}", users_text(users)),
+            Ordering::Greater => format!("rise from {from} to {} over {over}", users_text(users)),
+            Ordering::Less => format!("fall from {from} to {users} users over {over}"),
+        });
+    }
+    let until = match bound {
+        LoadBound::Duration(d) => (total < *d).then(|| load_secs(*d)),
+        LoadBound::Iterations(1) => Some("1 iteration is done".to_owned()),
+        LoadBound::Iterations(n) => Some(format!("{n} iterations are done")),
+    };
+    if let Some(until) = until {
+        // Core ends a run whose profile leaves no users, yet its iterations can run out first.
+        parts.push(match (users, bound) {
+            (0, LoadBound::Duration(_)) => "the run ends".to_owned(),
+            (0, LoadBound::Iterations(_)) => format!("the run ends, or sooner once {until}"),
+            (n, _) => format!("{} until {until}", users_text(n)),
+        });
+    }
+    let mut text = parts.join(", then ");
+    // A sentence that opens with a count has no letter to raise.
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
 /// The per-run consent question; Cancel is the default and the escape answer.
-pub fn load_hosts_ask(hosts: &[String], users: usize, bound: &LoadBound, ramp: Duration) -> Ask {
+pub fn load_hosts_ask(
+    hosts: &[String],
+    users: usize,
+    bound: &LoadBound,
+    kind: ProfileKind,
+    ramp: Duration,
+) -> Ask {
     let n = hosts.len();
     let bound = match bound {
         LoadBound::Duration(d) => format!("for {} s", d.as_secs()),
@@ -481,10 +747,12 @@ pub fn load_hosts_ask(hosts: &[String], users: usize, bound: &LoadBound, ramp: D
         detail.push_str(host);
         detail.push('\n');
     }
-    detail.push_str(&format!(
-        "{users} users, {bound}, ramp-up {} s",
-        ramp.as_secs()
-    ));
+    detail.push_str(&match kind {
+        ProfileKind::Fixed | ProfileKind::RampUp => {
+            format!("{users} users, {bound}, ramp-up {} s", ramp.as_secs())
+        }
+        kind => format!("up to {users} users, {bound}, {} profile", kind.as_str()),
+    });
     Ask {
         title: format!(
             "Send load to {n} remote host{}?",
