@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::support;
 use crate::support::Opened as _;
 
+use apinata_app::command::{Command, Edit, Target, TreeOp};
 use apinata_app::response_pane::{
     ResponsePane, ResponseTab, TEST_FILTERS, TestFilter, shows_no_tests, test_filter_keeps,
     test_line, test_source, test_summary, tests_total, verdict_colour,
@@ -890,13 +891,13 @@ fn a_re_check_of_a_result_no_longer_shown_is_dropped(cx: &mut TestAppContext) {
     s.model.update(cx, |m, cx| m.show(other, cx));
     rechecks_ended(cx, &s);
     assert_eq!(shown_verdicts(cx, &s), ["fail"], "it judged another result");
-    // One waiting starts from the result shown when its turn comes.
+    // One waiting is dropped with the result it was asked on.
     recheck(cx, &s);
     recheck(cx, &s);
     let other = stale(&s);
     s.model.update(cx, |m, cx| m.show(other, cx));
     rechecks_ended(cx, &s);
-    assert_eq!(shown_verdicts(cx, &s), ["pass"]);
+    assert_eq!(shown_verdicts(cx, &s), ["fail"]);
 }
 
 // The request is gone, so the first has no answer; the one waiting must still get its turn.
@@ -912,7 +913,7 @@ fn a_re_check_without_an_answer_leaves_the_next_one_free(cx: &mut TestAppContext
     assert_eq!(shown_verdicts(cx, &s), ["pass"]);
 }
 
-// The one waiting was asked for one request, so another's response is never judged by it.
+// One request's assertions never judge the response of another.
 #[gpui_kit::test]
 fn a_waiting_re_check_is_dropped_when_another_request_is_shown(cx: &mut TestAppContext) {
     let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
@@ -929,6 +930,108 @@ fn a_waiting_re_check_is_dropped_when_another_request_is_shown(cx: &mut TestAppC
         rechecks_ended(cx, &s);
         assert_eq!(shown_verdicts(cx, &s), ["fail"], "{item} in {root:?}");
     }
+}
+
+fn command(cx: &mut TestAppContext, s: &Sent, command: Command) {
+    (s.ws).update(cx, |w, cx| w.send(&s.root, command, cx));
+}
+
+// Makes `item` assert each of `statuses`, so the verdicts shown tell which text was judged.
+fn assert_statuses(cx: &mut TestAppContext, s: &Sent, item: &str, statuses: &[&str]) {
+    let edit = Edit::Assertions(
+        (statuses.iter())
+            .map(|status| Assertion::new("res.status", "eq", Some((*status).to_owned())))
+            .collect(),
+    );
+    let target = Target::Request(ip(item));
+    command(cx, s, Command::Edit { target, edit });
+}
+
+fn rename(cx: &mut TestAppContext, s: &Sent, item: &str, name: &str) {
+    let op = TreeOp::Rename {
+        item: ip(item),
+        name: name.to_owned(),
+        rename_file: true,
+    };
+    command(cx, s, Command::Tree(op));
+}
+
+#[gpui_kit::test]
+fn a_waiting_re_check_judges_the_request_as_clicked_after_a_rename(cx: &mut TestAppContext) {
+    let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
+    recheck(cx, &s);
+    assert_statuses(cx, &s, "a.yml", &["200", "200"]);
+    recheck(cx, &s);
+    rename(cx, &s, "a.yml", "z");
+    rechecks_ended(cx, &s);
+    assert_eq!(shown_verdicts(cx, &s), ["pass", "pass"]);
+    assert!(s.col.path().join("z.yml").exists(), "the rename ran");
+}
+
+#[gpui_kit::test]
+fn a_waiting_re_check_ignores_a_request_that_took_the_old_name(cx: &mut TestAppContext) {
+    let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
+    let (item, name) = (ip("a.yml"), "b".to_owned());
+    command(cx, &s, Command::Tree(TreeOp::Clone { item, name }));
+    wait_real(cx, |_| s.col.path().join("b.yml").exists());
+    assert_statuses(cx, &s, "b.yml", &["500"]);
+    recheck(cx, &s);
+    assert_statuses(cx, &s, "a.yml", &["200", "200"]);
+    recheck(cx, &s);
+    rename(cx, &s, "a.yml", "z");
+    rename(cx, &s, "b.yml", "a");
+    rechecks_ended(cx, &s);
+    assert_eq!(shown_verdicts(cx, &s), ["pass", "pass"]);
+    let files = ["a.yml", "b.yml", "z.yml"].map(|f| s.col.path().join(f).exists());
+    assert_eq!(files, [true, false, true], "the renames ran");
+}
+
+#[gpui_kit::test]
+fn an_edit_after_the_last_click_is_not_judged(cx: &mut TestAppContext) {
+    let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
+    recheck(cx, &s);
+    recheck(cx, &s);
+    assert_statuses(cx, &s, "a.yml", &["200", "200"]);
+    rechecks_ended(cx, &s);
+    assert_eq!(shown_verdicts(cx, &s), ["pass"]);
+}
+
+// A re-check has no script host, so it would skip the assertion the send saw fail.
+#[gpui_kit::test]
+fn a_newer_send_keeps_its_verdicts_from_a_waiting_re_check(cx: &mut TestAppContext) {
+    use apinata_app::send_model::SendState;
+    let script = PASSES.replace("res.status", "res.getStatus().toFixed(0)");
+    let (s, _win, _view) = shown_edited(cx, &script, stale_verdict);
+    let mut fresh = (*s.result).clone();
+    stale_verdict(&mut fresh);
+    let fresh = Arc::new(fresh);
+    recheck(cx, &s);
+    recheck(cx, &s);
+    let shown = Arc::clone(&fresh);
+    s.model.update(cx, |m, cx| m.show(shown, cx));
+    rechecks_ended(cx, &s);
+    s.model.read_with(cx, |m, _| {
+        let SendState::Done(r) = m.state() else {
+            panic!("no result");
+        };
+        assert_eq!(r.outcome, Outcome::Failed);
+        assert!(Arc::ptr_eq(r, &fresh));
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_result_shown_now_replaces_the_one_waiting(cx: &mut TestAppContext) {
+    let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
+    recheck(cx, &s);
+    recheck(cx, &s);
+    let mut other = (*s.result).clone();
+    stale_verdict(&mut other);
+    s.model.update(cx, |m, cx| m.show(Arc::new(other), cx));
+    let seen = landings(cx, &s);
+    recheck(cx, &s);
+    rechecks_ended(cx, &s);
+    assert_eq!(shown_verdicts(cx, &s), ["pass"]);
+    assert_eq!(seen.borrow().len(), 1);
 }
 
 #[test]

@@ -21,7 +21,8 @@ use crate::contract_load::resolve_contract;
 use crate::executor;
 use crate::last_response::{self, KeptDigests, SendExtra, Stored};
 use crate::live_stream::{EventTimes, LiveStream};
-use crate::prompt_vars::prompt_answers;
+use crate::prompt_vars::{PromptMemory, prompt_answers};
+use crate::run_prep::PlanAnswer;
 use crate::script_gate::{Gated, Prepared, prepare};
 use crate::scrub;
 use crate::settings;
@@ -733,9 +734,10 @@ impl SendModel {
         }
     }
 
-    /// Re-evaluates the shown result's assertions as `item` in `root` now stands, against the
-    /// response it kept, off the UI thread; nothing is sent. Does nothing while sending or when
-    /// refused. While one runs, only the newest further call waits for its turn.
+    /// Re-evaluates the shown result's assertions as `item` in `root` stands at this call,
+    /// against the response it kept, off the UI thread; nothing is sent. Does nothing while
+    /// sending or when refused. While one runs, only the newest further call waits, and it is
+    /// dropped if its result is no longer shown by its turn.
     pub fn recheck(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
         let SendState::Done(shown) = &self.state else {
             return;
@@ -743,16 +745,8 @@ impl SendModel {
         if self.recheck_refusal().is_some() {
             return;
         }
-        if self.recheck_task.is_some() {
-            self.recheck_next = Some(WaitingRecheck {
-                root: root.to_path_buf(),
-                item,
-                shown_root: self.root.clone(),
-                shown_path: shown.path.clone(),
-            });
-            return;
-        }
         let checked = Arc::clone(shown);
+        // Planned at the click even when it has to wait: by its turn the path may be another's.
         let (reply, answer) = async_channel::bounded(1);
         let planned = self
             .workspace
@@ -761,6 +755,25 @@ impl SendModel {
             return;
         }
         let memory = self.workspace.read(cx).prompt_memory(root, cx);
+        if self.recheck_task.is_some() {
+            self.recheck_next = Some(WaitingRecheck {
+                checked: Arc::downgrade(&checked),
+                answer,
+                memory,
+            });
+        } else {
+            self.start_recheck(checked, answer, memory, cx);
+        }
+    }
+
+    // Judges `checked` by the plan `answer` brings, then gives the waiting re-check its turn.
+    fn start_recheck(
+        &mut self,
+        checked: Arc<RequestResult>,
+        answer: PlanAnswer,
+        memory: Option<PromptMemory>,
+        cx: &mut Context<Self>,
+    ) {
         let executor = cx.background_executor().clone();
         let judged = Arc::clone(&checked);
         // A pattern can take seconds and its search cannot be stopped, so all of it runs here.
@@ -797,7 +810,7 @@ impl SendModel {
         self.recheck_task.is_some()
     }
 
-    // Starts the waiting re-check on the result shown by now, unless that is of another request.
+    // Starts the waiting re-check, unless the result it was asked on is no longer shown.
     fn start_waiting_recheck(&mut self, cx: &mut Context<Self>) {
         let Some(next) = self.recheck_next.take() else {
             return;
@@ -805,8 +818,9 @@ impl SendModel {
         let SendState::Done(shown) = &self.state else {
             return;
         };
-        if shown.path == next.shown_path && self.root == next.shown_root {
-            self.recheck(&next.root, next.item, cx);
+        if std::ptr::eq(next.checked.as_ptr(), Arc::as_ptr(shown)) {
+            let checked = Arc::clone(shown);
+            self.start_recheck(checked, next.answer, next.memory, cx);
         }
     }
 
@@ -844,11 +858,17 @@ impl SendModel {
         }
         let old = Arc::as_ptr(shown);
         let result = Arc::new(result);
-        // Notes and the kept-send link tied to the checked result follow it to the new one.
+        // Notes, the kept-send link and a waiting re-check tied to the checked result follow it
+        // to the new one.
         if let Some((sent, _)) = &mut self.kept
             && std::ptr::eq(sent.as_ptr(), old)
         {
             *sent = Arc::downgrade(&result);
+        }
+        if let Some(next) = &mut self.recheck_next
+            && std::ptr::eq(next.checked.as_ptr(), old)
+        {
+            next.checked = Arc::downgrade(&result);
         }
         for note in [&mut self.json_note, &mut self.contract_note] {
             if let Some(note) = note
@@ -1055,12 +1075,11 @@ struct SentNote {
     text: String,
 }
 
-// A re-check waiting for its turn, and the request whose result it was asked on.
+// A re-check waiting for its turn: the result it was asked on, and what the click planned.
 struct WaitingRecheck {
-    root: PathBuf,
-    item: ItemPath,
-    shown_root: Option<PathBuf>,
-    shown_path: ItemPath,
+    checked: std::sync::Weak<RequestResult>,
+    answer: PlanAnswer,
+    memory: Option<PromptMemory>,
 }
 
 struct Shown {
