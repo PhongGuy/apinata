@@ -103,7 +103,7 @@ impl Trash for NoBinHere {
     }
 
     fn trash(&self, _: &Path) -> Result<TrashHandle, TrashError> {
-        Err(TrashError::Refused(
+        Err(TrashError::CannotHold(
             "there is no Recycle Bin for this location".into(),
         ))
     }

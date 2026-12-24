@@ -944,18 +944,22 @@ impl Collection {
     /// Like [`Collection::delete`], but the item goes into `bin` and the returned [`Trashed`]
     /// brings it back through [`Collection::restore_trashed`].
     ///
-    /// Fails with `Trash` when the bin refuses (the item stays where it was) and otherwise as
-    /// `delete` does, `ChangedOnDisk` included. A sibling that could not be renumbered is
+    /// Fails with `TrashCannotHold` when the bin can never hold the item and with `Trash` when it
+    /// refuses for another reason; the item stays where it was. Otherwise fails as `delete` does,
+    /// `ChangedOnDisk` included. A sibling that could not be renumbered is
     /// reported by [`Trashed::renumber_failure`]: the item is in the bin all the same.
     pub fn trash(&mut self, item: &ItemPath, bin: &dyn Trash) -> Result<Trashed, TreeError> {
         let removal = self.remove_with(item, |full, _| {
-            bin.trash(full).map_err(|e| TreeError::Trash {
-                message: match e {
-                    TrashError::Refused(why) => format!(
+            bin.trash(full).map_err(|e| match e {
+                TrashError::CannotHold(why) => TreeError::TrashCannotHold { why },
+                TrashError::Refused(why) => TreeError::Trash {
+                    message: format!(
                         "{why}, so nothing was deleted; to delete it for good, use your file \
                          manager"
                     ),
-                    e => e.to_string(),
+                },
+                e => TreeError::Trash {
+                    message: e.to_string(),
                 },
             })
         })?;

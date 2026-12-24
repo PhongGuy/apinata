@@ -1193,6 +1193,15 @@ pub enum TreeError {
         /// Why, for display.
         message: String,
     },
+    /// The trash can never hold the item, which is still where it was.
+    #[error(
+        "could not move it to the trash: {why}, so nothing was deleted; \
+         to delete it for good, use your file manager"
+    )]
+    TrashCannotHold {
+        /// Why, for display.
+        why: String,
+    },
     /// The item to restore is no longer in the bin, so nothing was restored.
     #[error("it is no longer in the trash")]
     NotInTrash,
