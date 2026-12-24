@@ -90,7 +90,7 @@ fn an_item_already_gone_leaves_its_siblings_alone() {
     // A folder that is gone was not deleted in part either.
     fs::remove_dir_all(dir.path().join("f")).expect("rm");
     let err = c.delete_for_good(&ip("f"), true).expect_err("not there");
-    assert!(!matches!(err, TreeError::PartlyDeleted { .. }), "{err:?}");
+    assert!(matches!(err, TreeError::Io { .. }), "{err:?}");
 }
 
 #[test]
@@ -161,10 +161,7 @@ mod partway {
             ]);
             let locked = ModeGuard::set(dir.path().join("f"), mode);
             let err = c.delete_for_good(&ip("f"), true).expect_err("refused");
-            assert!(
-                !matches!(err, TreeError::PartlyDeleted { .. }),
-                "{mode:o}: {err:?}"
-            );
+            assert!(matches!(err, TreeError::Io { .. }), "{mode:o}: {err:?}");
             locked.restore();
             for rel in ["f/x.yml", "f/folder.yml"] {
                 assert!(exists(&dir, rel), "{mode:o}: {rel}");

@@ -405,6 +405,23 @@ fn list_under(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// Words a failed delete of the folder `full`, which held `before`: `PartlyDeleted` when an
+/// entry is known to be gone from a folder still there, else `Io`.
+fn stopped_delete(full: &Path, before: &[PathBuf], source: std::io::Error) -> TreeError {
+    // Only "not found" proves a loss, and only inside a folder that can still be seen: on Windows
+    // everything on a lost share or drive reads as "not found" too.
+    let gone =
+        |p: &PathBuf| fs::symlink_metadata(p).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    if before.iter().any(gone) && fs::symlink_metadata(full).is_ok() {
+        TreeError::PartlyDeleted {
+            path: full.to_path_buf(),
+            source,
+        }
+    } else {
+        io_error(full, source)
+    }
+}
+
 /// `InvalidName` for a name the file system refuses as too long, else `Io`.
 pub(super) fn create_error(name: &str, path: &Path, source: std::io::Error) -> TreeError {
     if source.kind() == ErrorKind::InvalidFilename {
@@ -863,20 +880,7 @@ impl Collection {
             }
             let mut before = Vec::new();
             list_under(full, &mut before);
-            fs::remove_dir_all(full).map_err(|source| {
-                // Only "not found" proves a loss; an entry that cannot be looked at may be there.
-                let gone = |p: &PathBuf| {
-                    fs::symlink_metadata(p).is_err_and(|e| e.kind() == ErrorKind::NotFound)
-                };
-                if before.iter().any(gone) {
-                    TreeError::PartlyDeleted {
-                        path: full.to_path_buf(),
-                        source,
-                    }
-                } else {
-                    io_error(full, source)
-                }
-            })
+            fs::remove_dir_all(full).map_err(|e| stopped_delete(full, &before, e))
         })?;
         removal.renumber
     }
@@ -1594,6 +1598,23 @@ mod tests {
             let item = ItemPath::new(path).expect("valid");
             assert_eq!(windows_reads_another_name(&item), other, "{path}");
         }
+    }
+
+    #[test]
+    fn only_a_folder_still_there_counts_as_partly_deleted() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let full = dir.path().join("f");
+        let before = [full.join("x.yml")];
+        let stopped = || stopped_delete(&full, &before, ErrorKind::PermissionDenied.into());
+        // A lost share makes the folder and its entries all read as "not found".
+        let err = stopped();
+        assert!(matches!(err, TreeError::Io { .. }), "{err:?}");
+        fs::create_dir(&full).expect("mkdir");
+        let err = stopped();
+        assert!(matches!(err, TreeError::PartlyDeleted { .. }), "{err:?}");
+        fs::write(&before[0], "").expect("write");
+        let err = stopped();
+        assert!(matches!(err, TreeError::Io { .. }), "{err:?}");
     }
 
     #[test]
