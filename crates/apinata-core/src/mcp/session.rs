@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use super::child::{ChildGuard, GRACE, spawn};
 use super::client::{
     Logged, Probe, Refuser, Startup, classify_connect, legacy_sse, map_service_error,
+    version_refusal,
 };
 use super::event::{McpBatch, McpDirection, McpEventKind, McpLog};
 use super::launch::{McpLaunch, process_key};
@@ -418,8 +419,16 @@ async fn connect_stdio(
     {
         Ok(Ok(service)) => service,
         // A server that died explains itself better through its status and stderr than
-        // through the closed pipe rmcp saw.
+        // through the closed pipe rmcp saw. One whose version was refused did not die: it ends
+        // because the refusal closed its input.
         Ok(Err(e)) => {
+            if let Some(text) = version_refusal(&e) {
+                return Err(McpError::Connect {
+                    url: launch.program().to_owned(),
+                    message: log.mask().redact(&text),
+                    reach: None,
+                });
+            }
             return Err(match guard.exit_status(GRACE).await {
                 Some(status) => McpError::Exited {
                     status: status.to_string(),

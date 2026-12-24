@@ -198,3 +198,25 @@ async fn a_probe_that_hangs_ends_at_the_same_connect_timeout() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn an_unknown_protocol_version_is_named() {
+    let s = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|r: &wiremock::Request| {
+            let asked: serde_json::Value = r.body_json().expect("json");
+            let reply = crate::common::mcp::initialize_reply(&asked["id"], "2023-01-01");
+            ResponseTemplate::new(200).set_body_json(reply)
+        })
+        .mount(&s)
+        .await;
+    let it = http_item(&format!("{}/mcp", s.uri()), "", "");
+    let err = connect(&it, &mcp_exec()).await.expect_err("refused");
+    let McpError::Connect { message, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(
+        message,
+        "the server chose MCP version 2023-01-01, which is not supported"
+    );
+}

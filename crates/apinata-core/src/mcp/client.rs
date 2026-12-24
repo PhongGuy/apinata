@@ -172,8 +172,12 @@ fn error_chain(e: &dyn std::error::Error) -> String {
     let mut text = e.to_string();
     let mut source = e.source();
     while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
+        // Some errors already end with their source's text.
+        let cause_text = cause.to_string();
+        if !text.ends_with(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
         source = cause.source();
     }
     text
@@ -185,6 +189,22 @@ fn client_chain(e: &HttpError) -> String {
         StreamableHttpError::Client(client) => format!("Client error: {}", error_chain(client)),
         other => error_chain(other),
     }
+}
+
+/// The plain line for a server that picked a protocol version this client does not speak;
+/// `None` for any other failure.
+pub(crate) fn version_refusal(e: &ClientInitializeError) -> Option<String> {
+    let ClientInitializeError::NoCompatibleProtocolVersion {
+        server_supported, ..
+    } = e
+    else {
+        return None;
+    };
+    let versions: Vec<&str> = server_supported.iter().map(|v| v.as_str()).collect();
+    Some(format!(
+        "the server chose MCP version {}, which is not supported",
+        versions.join(", ")
+    ))
 }
 
 /// Sorts a failed initialize into a named failure or a hint to probe for the older transport.
@@ -234,7 +254,7 @@ pub(crate) fn classify_connect(
             message: mask.redact_message(&client_chain(other), urls),
             reach: reach_failure(other, url).map(|r| r.masked(|text| mask.redact(text))),
         }),
-        None => Startup::Failed(connect(e.to_string())),
+        None => Startup::Failed(connect(version_refusal(e).unwrap_or_else(|| e.to_string()))),
     }
 }
 
