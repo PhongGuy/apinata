@@ -182,6 +182,8 @@ jobs:
       - run: "cargo test -p apinata-core --locked --test integration script_fs_rules::"
       - run: "cargo test -p apinata-core --locked --test integration script_trust::"
       - run: "cargo test -p apinata-core --locked --test integration trust_lock::"
+      - run: "cargo test -p apinata-core --locked --lib folder_key::"
+      - run: "cargo test -p apinata-core --locked --test integration trust_keys::"
       - run: "cargo test -p apinata-core --locked --lib mcp::"
       - run: "cargo test -p apinata-core --locked --test integration mcp_consent::"
       - run: "cargo test -p apinata-core --locked --test integration mcp_stdio::"
