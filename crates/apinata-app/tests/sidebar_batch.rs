@@ -1,6 +1,7 @@
 use apinata_app::command::{Notice, NoticeKind, Target};
 use apinata_app::sidebar::batch::{
-    Batch, Refusal, Verb, bulk_delete_ask, delete_for_good_ask, items_label, permanent_delete_ask,
+    Batch, Refusal, UndoClaim, Verb, bulk_delete_ask, claim_undo, delete_for_good_ask, items_label,
+    permanent_delete_ask,
 };
 use apinata_app::sidebar::multi::Tally;
 use apinata_app::ui::ToastKind;
@@ -503,4 +504,55 @@ fn mixed_or_singular_reasons_become_one_that_fits_all() {
             "The Recycle Bin can't take them. Items: \"a.yml\", \"b.yml\". This is permanent."
         );
     }
+}
+
+fn sent(first: u64, items: &[&str]) -> Batch {
+    let sent = (first..).zip(items.iter().map(|i| ip(i))).collect();
+    Batch::new(Verb::Delete, root(), 0, sent)
+}
+
+#[test]
+fn only_what_a_delete_for_good_removed_counts_as_deleted() {
+    let mut b = sent(5, &["a.yml", "f"]).for_good();
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    b.record(
+        &root(),
+        0,
+        &failed(6, "f", "only part of it was deleted: busy"),
+    );
+    assert_eq!(b.deleted(), [(5, ip("a.yml"))]);
+
+    let mut b = sent(5, &["a.yml"]);
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    assert!(b.deleted().is_empty(), "another delete is not for good");
+}
+
+#[test]
+fn ctrl_z_waits_for_a_delete_for_good() {
+    let trash = |id| sent(id, &["a.yml"]).into_trash();
+    let good = |id| sent(id, &["b.yml"]).for_good();
+    assert_eq!(claim_undo(&mut []), UndoClaim::Newest);
+    assert_eq!(claim_undo(&mut [sent(1, &["a.yml"])]), UndoClaim::Newest);
+    let mut older_trash = [trash(1), good(2)];
+    assert_eq!(claim_undo(&mut older_trash), UndoClaim::Wait);
+    assert!(
+        !older_trash[0].undo_owed(),
+        "the older delete is not undone instead"
+    );
+    let mut newer_trash = [good(1), trash(2)];
+    assert_eq!(claim_undo(&mut newer_trash), UndoClaim::Owed);
+    assert!(newer_trash[1].undo_owed());
+    assert_eq!(
+        claim_undo(&mut newer_trash),
+        UndoClaim::Wait,
+        "a second press waits"
+    );
+}
+
+// A rename still in flight when the delete is sent moves the item, and the answer says where to.
+#[test]
+fn a_deleted_item_is_named_where_the_collection_found_it() {
+    let mut b = sent(5, &["a.yml"]).for_good();
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("Z.yml"))));
+    assert_eq!(b.deleted(), [(5, ip("Z.yml"))]);
 }

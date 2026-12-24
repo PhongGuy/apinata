@@ -3,17 +3,24 @@
 
 use crate::approval_prompt::mouse;
 use crate::sidebar_trash::{
-    click_undo, delete_then_ctrl_z_at_once, has, press, select_and_delete, shell_with_bin,
+    click_undo, ctrl_z, delete_then_ctrl_z_at_once, has, press, select_and_delete, shell_with_bin,
 };
 use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
+use apinata_app::actor::Faults;
+use apinata_app::command::{Command, TreeOp};
 use apinata_app::sidebar::UndoDelete;
+use apinata_app::sidebar::batch::{Batch, Verb};
+use apinata_app::sidebar::model::node_id;
+use apinata_core::ItemPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{App, AppContext as _, TestAppContext, Window};
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const NO_BIN: &str = "there is no Recycle Bin for this location";
 const YES: &str = "confirm-delete-for-good";
@@ -423,4 +430,392 @@ fn a_second_refusal_while_an_offer_waits_is_a_toast(cx: &mut TestAppContext) {
     yes(cx, &h);
     assert!(!confirm_open(cx), "no second question was waiting");
     assert!(!h.root.join("a.yml").exists() && h.root.join("b.yml").exists());
+}
+
+fn can_undo(cx: &mut TestAppContext, h: &SidebarHarness) -> bool {
+    h.view.read_with(cx, |s, cx| s.can_undo_in_tree(cx))
+}
+
+fn rename(cx: &mut TestAppContext, h: &SidebarHarness, rel: &str, name: &str) {
+    cx.update_window(h.win, |_, w, cx| {
+        h.view
+            .update(cx, |v, cx| v.start_rename(&h.root, &ip(rel), w, cx))
+    })
+    .unwrap();
+    frame(cx, h.win);
+    cx.update_window(h.win, |_, w, cx| {
+        w.input(name, cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    frame(cx, h.win);
+}
+
+fn expand_f(cx: &mut TestAppContext, h: &SidebarHarness) {
+    cx.update_window(h.win, |_, w, cx| w.click(row("f"), cx))
+        .unwrap();
+    frame(cx, h.win);
+}
+
+fn undo_quietly(cx: &mut TestAppContext, h: &SidebarHarness) {
+    focus_tree(cx, h);
+    ctrl_z(cx, h);
+    assert!(!has(cx, h, "toast-error") && !has(cx, h, "toast-warning"));
+}
+
+#[gpui_kit::test]
+fn an_older_rename_of_the_deleted_item_is_no_longer_undoable(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["Z.yml"]);
+    rename(cx, &h, "a.yml", "Z");
+    assert!(h.root.join("Z.yml").exists() && can_undo(cx, &h));
+    select_and_delete(cx, &h, "Z.yml");
+    answer_confirm(cx, "confirm-cancel");
+    assert!(can_undo(cx, &h), "a Cancel keeps the step");
+    select_and_delete(cx, &h, "Z.yml");
+    yes(cx, &h);
+    assert!(!can_undo(cx, &h));
+    undo_quietly(cx, &h);
+    assert!(!h.root.join("a.yml").exists() && !h.root.join("Z.yml").exists());
+}
+
+#[gpui_kit::test]
+fn an_older_trash_inside_the_deleted_folder_is_no_longer_undoable(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, &["f"]);
+    expand_f(cx, &h);
+    select_and_delete(cx, &h, "f/x.yml");
+    assert!(can_undo(cx, &h));
+    select_and_delete(cx, &h, "f");
+    yes(cx, &h);
+    assert!(!can_undo(cx, &h));
+    undo_quietly(cx, &h);
+    assert!(!h.root.join("f").exists());
+    assert_eq!(bin.len(), 1, "the trashed copy stays in the trash");
+}
+
+#[gpui_kit::test]
+fn a_delete_of_several_keeps_undo_for_those_outside_the_folder(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, &["f"]);
+    expand_f(cx, &h);
+    cx.update_window(h.win, |_, w, cx| w.click(row("a.yml"), cx))
+        .unwrap();
+    secondary_click(cx, h.win, row("f/x.yml"));
+    focus_tree(cx, &h);
+    press(cx, &h, "delete");
+    frame(cx, h.win);
+    assert_eq!(bin.len(), 2);
+    // Drops the two-row selection, then deletes the folder.
+    cx.update_window(h.win, |_, w, cx| w.click(row("b.yml"), cx))
+        .unwrap();
+    select_and_delete(cx, &h, "f");
+    yes(cx, &h);
+    assert!(can_undo(cx, &h));
+    undo_quietly(cx, &h);
+    assert!(h.root.join("a.yml").exists() && !h.root.join("f").exists());
+    assert_eq!(bin.len(), 1);
+    assert!(!can_undo(cx, &h));
+}
+
+// The older step names the path from before the folder's own rename.
+#[gpui_kit::test]
+fn a_step_is_found_through_a_later_rename_of_its_folder(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["Q.yml"]);
+    expand_f(cx, &h);
+    rename(cx, &h, "f/x.yml", "Q");
+    rename(cx, &h, "f", "G");
+    assert!(h.root.join("G/Q.yml").exists());
+    select_and_delete(cx, &h, "G/Q.yml");
+    yes(cx, &h);
+    assert!(can_undo(cx, &h), "the folder's rename is still undoable");
+    undo_quietly(cx, &h);
+    assert!(h.root.join("f/folder.yml").exists() && !h.root.join("G").exists());
+    assert!(!can_undo(cx, &h), "the request's rename is not");
+}
+
+// Puts a request file at `rel` and lets the sidebar see it.
+fn add(cx: &mut TestAppContext, h: &SidebarHarness, rel: &str) {
+    fs::write(h.root.join(rel), request("new", "http://x/new")).unwrap();
+    h.ws.update(cx, |w, cx| w.send(&h.root, Command::ReloadAll, cx));
+    cx.run_until_parked();
+    frame(cx, h.win);
+}
+
+#[gpui_kit::test]
+fn a_new_item_at_the_old_name_leaves_the_rename_undoable(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["a.yml"]);
+    let text = fs::read_to_string(h.root.join("a.yml")).unwrap();
+    let url = "http://x/a";
+    assert!(text.contains(url));
+    rename(cx, &h, "a.yml", "Z");
+    add(cx, &h, "a.yml");
+    select_and_delete(cx, &h, "a.yml");
+    yes(cx, &h);
+    assert!(!h.root.join("a.yml").exists());
+    assert!(can_undo(cx, &h));
+    undo_quietly(cx, &h);
+    assert!(!h.root.join("Z.yml").exists());
+    let back = fs::read_to_string(h.root.join("a.yml")).unwrap();
+    assert!(
+        back.contains(url),
+        "the renamed request is back, not the new one"
+    );
+}
+
+#[gpui_kit::test]
+fn a_new_item_at_a_trashed_items_path_leaves_the_restore(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, &[]);
+    let text = fs::read_to_string(h.root.join("a.yml")).unwrap();
+    assert!(text.contains("http://x/a"));
+    select_and_delete(cx, &h, "a.yml");
+    assert_eq!(bin.len(), 1);
+    add(cx, &h, "a.yml");
+    bin.set_cannot_hold(&["a.yml"], NO_BIN);
+    select_and_delete(cx, &h, "a.yml");
+    yes(cx, &h);
+    assert!(!h.root.join("a.yml").exists());
+    assert!(can_undo(cx, &h));
+    undo_quietly(cx, &h);
+    let back = fs::read_to_string(h.root.join("a.yml")).unwrap();
+    assert!(back.contains("http://x/a"), "the trashed request is back");
+    assert_eq!(bin.len(), 0);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_failed_permanent_delete_keeps_the_undo(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, &["Z.yml"]);
+    rename(cx, &h, "a.yml", "Z");
+    select_and_delete(cx, &h, "Z.yml");
+    let locked = ModeGuard::set(&h.root, 0o555);
+    if fs::write(h.root.join("probe"), "").is_ok() {
+        eprintln!("skipped: permissions are not enforced for this user");
+        return;
+    }
+    yes(cx, &h);
+    locked.restore();
+    assert!(h.root.join("Z.yml").exists());
+    assert!(logged(cx, "Could not delete: Z.yml"));
+    assert!(can_undo(cx, &h));
+    focus_tree(cx, &h);
+    ctrl_z(cx, &h);
+    assert!(h.root.join("a.yml").exists() && !h.root.join("Z.yml").exists());
+}
+
+// Sends a permanent delete of `rel` in `root` as the answered question does, without waiting.
+fn send_for_good(cx: &mut App, h: &SidebarHarness, root: &Path, rel: &str, folder: bool) {
+    let item = ip(rel);
+    let op = TreeOp::DeleteForGood {
+        item: item.clone(),
+        folder,
+    };
+    let (id, generation) = h.ws.update(cx, |w, cx| {
+        let id = w.send(root, Command::Tree(op), cx).expect("sent");
+        w.track_batch(root, &[id]);
+        (id, w.generation(root).expect("open"))
+    });
+    let sent = vec![(id, item)];
+    let batch = Batch::new(Verb::Delete, root.to_path_buf(), generation, sent).for_good();
+    h.view.update(cx, |s, _| s.push_batch(batch));
+}
+
+// Cuts `rel`, then pastes it into `to` and permanently deletes `gone` before either is answered.
+fn move_then_delete_at_once(cx: &mut TestAppContext, rel: &str, to: ItemPath, gone: &str) {
+    let (h, _bin) = shell(cx, &[]);
+    expand_f(cx, &h);
+    cx.update_window(h.win, |_, w, cx| {
+        w.click(row(rel), cx);
+        h.view.update(cx, |s, cx| s.cut_selection(w, cx));
+        h.view
+            .update(cx, |s, cx| s.paste(&h.root, to.clone(), w, cx));
+        send_for_good(cx, &h, &h.root, gone, gone == "f");
+    })
+    .unwrap();
+    frame(cx, h.win);
+    assert!(!h.root.join(rel).exists());
+    assert!(!can_undo(cx, &h), "the move cannot be taken back");
+    undo_quietly(cx, &h);
+}
+
+#[gpui_kit::test]
+fn a_move_answered_with_the_delete_of_its_old_folder_is_not_undoable(cx: &mut TestAppContext) {
+    move_then_delete_at_once(cx, "f/x.yml", ItemPath::root(), "f");
+}
+
+// The delete names the item by its old path and the collection follows the move.
+#[gpui_kit::test]
+fn a_move_answered_with_the_delete_of_its_item_is_not_undoable(cx: &mut TestAppContext) {
+    move_then_delete_at_once(cx, "a.yml", ip("f"), "a.yml");
+}
+
+#[gpui_kit::test]
+fn a_trash_answered_with_the_delete_of_its_folder_is_not_undoable(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, &[]);
+    expand_f(cx, &h);
+    cx.update_window(h.win, |_, w, cx| w.click(row("f/x.yml"), cx))
+        .unwrap();
+    focus_tree(cx, &h);
+    cx.update_window(h.win, |_, w, cx| {
+        w.press("delete", cx);
+        send_for_good(cx, &h, &h.root, "f", true);
+    })
+    .unwrap();
+    frame(cx, h.win);
+    assert!(!h.root.join("f").exists());
+    assert_eq!(bin.len(), 1);
+    assert!(!can_undo(cx, &h));
+    undo_quietly(cx, &h);
+}
+
+#[gpui_kit::test]
+fn ctrl_z_while_a_permanent_delete_lands_does_nothing(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, &[]);
+    select_and_delete(cx, &h, "a.yml");
+    focus_tree(cx, &h);
+    cx.update_window(h.win, |_, w, cx| {
+        send_for_good(cx, &h, &h.root, "b.yml", false);
+        w.press(&secondary("z"), cx);
+    })
+    .unwrap();
+    frame(cx, h.win);
+    assert!(!h.root.join("a.yml").exists() && !h.root.join("b.yml").exists());
+    assert_eq!(bin.len(), 1);
+    undo_quietly(cx, &h);
+    assert!(h.root.join("a.yml").exists(), "the next press undoes it");
+}
+
+// Opens a second collection, listed below the first, with `faults` in its actor.
+fn open_second(
+    cx: &mut TestAppContext,
+    h: &SidebarHarness,
+    faults: Faults,
+) -> (tempfile::TempDir, PathBuf) {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("o.yml", &request("O", "http://x/o")),
+        ("p.yml", &request("P", "http://x/p")),
+        ("q/folder.yml", &folder("Q")),
+    ]);
+    let root = dir.path().to_path_buf();
+    h.ws.update(cx, |w, cx| {
+        w.set_open_faults(faults);
+        w.open(root.clone(), cx);
+    });
+    cx.run_until_parked();
+    frame(cx, h.win);
+    (dir, root)
+}
+
+fn second_row(rel: &str) -> gpui_kit::SharedString {
+    node_id(1, &ip(rel))
+}
+
+// Whether the second collection's next snapshot panics. Each test has its own thread, and the
+// test executor runs the actor on it.
+thread_local!(static PANIC: AtomicBool = const { AtomicBool::new(false) });
+
+// Trashes a request in each collection, then stops the second one's actor while `pending` is
+// in flight there. Ctrl+Z must pass over all of it and undo the first collection's delete.
+fn stopped_with(
+    cx: &mut TestAppContext,
+    pending: impl Fn(&mut Window, &mut App, &SidebarHarness, &Path),
+) {
+    let (h, bin) = shell(cx, &[]);
+    let faults = Faults {
+        publish: Some(|_| {
+            assert!(
+                !PANIC.with(|p| p.load(Ordering::SeqCst)),
+                "publish exploded"
+            )
+        }),
+        trash: Some(bin.clone()),
+        ..Faults::default()
+    };
+    let (_dir, second) = open_second(cx, &h, faults);
+    select_and_delete(cx, &h, "a.yml");
+    cx.update_window(h.win, |_, w, cx| w.click(second_row("p.yml"), cx))
+        .unwrap();
+    focus_tree(cx, &h);
+    press(cx, &h, "delete");
+    assert_eq!(bin.len(), 2);
+    PANIC.with(|p| p.store(true, Ordering::SeqCst));
+    cx.update_window(h.win, |_, w, cx| pending(w, cx, &h, &second))
+        .unwrap();
+    frame(cx, h.win);
+    assert!(logged(cx, "The collection stopped"));
+    assert!(h.view.read_with(cx, |s, _| s.batch_roots()).is_empty());
+    assert!(can_undo(cx, &h));
+    focus_tree(cx, &h);
+    ctrl_z(cx, &h);
+    assert!(
+        h.root.join("a.yml").exists(),
+        "the step elsewhere is undone"
+    );
+    assert!(!second.join("p.yml").exists());
+    assert!(
+        !can_undo(cx, &h),
+        "nothing of the stopped collection is offered"
+    );
+    // The dead tree still shows its rows, and what is sent there now is never answered.
+    select_and_delete(cx, &h, "b.yml");
+    cx.update_window(h.win, |_, w, cx| pending(w, cx, &h, &second))
+        .unwrap();
+    frame(cx, h.win);
+    focus_tree(cx, &h);
+    ctrl_z(cx, &h);
+    assert!(h.root.join("b.yml").exists(), "still not held");
+    cx.update_window(h.win, |_, w, cx| w.click(second_row("q"), cx))
+        .unwrap();
+    focus_tree(cx, &h);
+    press(cx, &h, "delete");
+    assert!(!can_undo(cx, &h), "a delete there never lands");
+}
+
+#[gpui_kit::test]
+fn a_stopped_collections_permanent_delete_does_not_hold_ctrl_z(cx: &mut TestAppContext) {
+    stopped_with(cx, |_, cx, h, second| {
+        send_for_good(cx, h, second, "o.yml", false)
+    });
+}
+
+#[gpui_kit::test]
+fn a_stopped_collections_move_does_not_hold_ctrl_z(cx: &mut TestAppContext) {
+    stopped_with(cx, |w, cx, h, second| {
+        w.click(second_row("o.yml"), cx);
+        h.view.update(cx, |s, cx| s.cut_selection(w, cx));
+        h.view.update(cx, |s, cx| s.paste(second, ip("q"), w, cx));
+    });
+}
+
+// Closes the second collection with a permanent delete in flight, and may open it again.
+fn closed_with_a_delete_in_flight(cx: &mut TestAppContext, reopen: bool) {
+    let (h, bin) = shell(cx, &[]);
+    let faults = Faults {
+        trash: Some(bin),
+        ..Faults::default()
+    };
+    let (_dir, second) = open_second(cx, &h, faults);
+    select_and_delete(cx, &h, "a.yml");
+    cx.update_window(h.win, |_, _, cx| {
+        send_for_good(cx, &h, &second, "o.yml", false);
+        h.ws.update(cx, |w, cx| {
+            w.close(&second, cx);
+            if reopen {
+                w.open(second.clone(), cx);
+            }
+        });
+    })
+    .unwrap();
+    frame(cx, h.win);
+    assert!(h.view.read_with(cx, |s, _| s.batch_roots()).is_empty());
+    undo_quietly(cx, &h);
+    assert!(h.root.join("a.yml").exists());
+}
+
+#[gpui_kit::test]
+fn a_closed_collections_permanent_delete_does_not_hold_ctrl_z(cx: &mut TestAppContext) {
+    closed_with_a_delete_in_flight(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_reopened_collections_old_permanent_delete_does_not_hold_ctrl_z(cx: &mut TestAppContext) {
+    closed_with_a_delete_in_flight(cx, true);
 }

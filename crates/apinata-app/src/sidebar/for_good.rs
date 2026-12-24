@@ -88,7 +88,7 @@ impl Sidebar {
             sent
         });
         if !sent.is_empty() {
-            self.push_batch(Batch::new(Verb::Delete, root, generation, sent));
+            self.push_batch(Batch::new(Verb::Delete, root, generation, sent).for_good());
         }
     }
 }

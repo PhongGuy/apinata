@@ -2714,9 +2714,11 @@ its banner. A folder that cannot be read is listed too, with Show in file manage
 Delete in the sidebar moves the selected items to the system trash, and Undo on
 the notice that follows, or in Recent notices, puts them back. Where there is no
 trash, the question first says the delete is permanent, and Cancel is its
-default, so a stray Enter keeps the files. An item the trash cannot take, such as one
-on a Windows network drive or one too large for the Recycle Bin, stays where it is and
-the notice says why.
+default, so a stray Enter keeps the files. On Windows, an item the Recycle Bin
+can never hold, such as one on a network drive or one that is too large, stays where it
+is, and the app asks whether to delete it for good. Cancel is the default there too, and
+a permanent delete has no Undo. Any other refusal leaves the item in place and the notice
+says why.
 
 A request's sidebar menu has Copy path, which copies the file's full path, and
 Copy relative path, which copies its path from the collection folder. The
@@ -3286,7 +3288,7 @@ Changing requests and folders:
 - `import_collection`: add a Postman, OpenAPI, Swagger, Insomnia, Thunder Client, Hoppscotch or HAR collection as a new folder, or refresh an earlier OpenAPI import with `update`.
 - `clone_request` and `clone_folder`: copy an item beside itself under a new name.
 - `rename_item` and `move_item`: rename an item, or move it into a folder or next to a sibling.
-- `delete_item`: move an item to the trash; one the trash cannot take stays where it is.
+- `delete_item`: move an item to the trash; one the trash cannot take stays where it is, and only you can delete it for good, in the app.
 - `restore_item`: put back the item the newest delete moved to the trash.
 - `restore_pruned`: put back the requests one pruning `import_collection` update moved to the trash.
 - `replace`: find and replace text across the requests and folder and collection scripts, previewing until `dry_run` is false.

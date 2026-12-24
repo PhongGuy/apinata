@@ -60,7 +60,7 @@ use crate::tab_area::{ConvertToGraphql, ConvertToHttp, CopyAsCurl, GenerateCode}
 use crate::tabs::{TabId, TabKind};
 use crate::workspace::{Workspace, WorkspaceEvent};
 use crate::{style, ui};
-use batch::{Batch, Verb, bulk_delete_ask, permanent_delete_ask, single_delete_ask};
+use batch::{Batch, UndoClaim, Verb, bulk_delete_ask, permanent_delete_ask, single_delete_ask};
 use drop::{DragPreview, DraggedRow, DropZone, drop_target, drop_zone, multi_drop};
 pub use history::RedoInTree;
 use history::{Step, TreeStep};
@@ -302,6 +302,9 @@ pub struct Sidebar {
     multi: Multi,
     // Multi-item commands in flight, each summarised by one toast when finished.
     batches: Vec<Batch>,
+    // What permanent deletes just removed, until the same snapshot's moves and deletes are on
+    // the undo stack too.
+    gone: Vec<(Tracked, ItemPath)>,
     // Whether a question about deleting for good waits for its answer; see `for_good`.
     offering: bool,
     // Finished tree actions, oldest first, that Ctrl+Z (or a delete's toast) can undo, the
@@ -443,6 +446,7 @@ impl Sidebar {
             key_menu: None,
             multi: Multi::default(),
             batches: Vec::new(),
+            gone: Vec::new(),
             offering: false,
             clipboard: None,
             cuts: HashMap::new(),
@@ -1637,6 +1641,7 @@ impl Sidebar {
                 // notice, such as a delete on disk, never gives the selection back.
                 self.handed_off.take_if(|(wanted, _)| wanted.0 == *root);
                 self.settle_gestures(root, *generation, *acked, cx);
+                self.drop_gone(root, *generation, cx);
                 return self.forget_tracked(|r, g, id| {
                     r == root.as_path() && g == *generation && id <= *acked
                 });
@@ -1645,6 +1650,7 @@ impl Sidebar {
         };
         self.record_batches(root, generation, notices, window, cx);
         self.record_gestures(root, generation, notices, cx);
+        self.drop_lost(cx);
         // A move is reported only once it is on disk, so a closed instance's move still holds
         // for the reopened tree; its example deletes shift rows that tree no longer shows.
         let stale = self.generation(root, cx) != Some(generation);
@@ -2013,6 +2019,17 @@ impl Sidebar {
             .map(|c| c.generation())
     }
 
+    // Drops the undo steps this instance's permanent deletes ended, all in one walk.
+    fn drop_gone(&mut self, root: &Path, generation: u64, cx: &mut Context<Self>) {
+        let deleted: Vec<_> = (self.gone)
+            .extract_if(.., |((r, g, _), _)| r == root && *g == generation)
+            .map(|((_, _, command), item)| (command, item))
+            .collect();
+        if !deleted.is_empty() {
+            self.drop_gone_steps(root, generation, deleted, cx);
+        }
+    }
+
     // Clears an active filter first: a new row it hid would keep its focus and rename
     // pending until the filter was cleared, then take focus unasked. `notice` shows only once
     // the op succeeds.
@@ -2088,6 +2105,13 @@ impl Sidebar {
         }
         for batch in &done {
             self.note_restored(batch);
+            let key = |command| (batch.root().to_path_buf(), batch.generation(), command);
+            (self.gone).extend(
+                batch
+                    .deleted()
+                    .into_iter()
+                    .map(|(id, item)| (key(id), item)),
+            );
         }
         for (kind, summary) in done.iter().filter_map(Batch::summary) {
             window.push_toast(ui::kind_toast(kind, summary), cx);
@@ -2191,18 +2215,18 @@ impl Sidebar {
     /// Ctrl+Z outside any editor or input undoes the newest tree action; with none left the
     /// key does nothing, so it never edits the open request behind the tree. A delete still
     /// landing is the newest and has no undo ticket yet, so the key claims that delete, undone
-    /// the moment it lands; a move or rename still landing holds the key until it is in.
+    /// the moment it lands; a move, rename or permanent delete still landing holds the key
+    /// until it is in.
     pub fn undo_delete(&mut self, _: &UndoDelete, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(batch) = self.batches.iter_mut().rev().find(|b| b.awaits_undo()) {
-            batch.owe_undo();
-        } else if self.gestures.is_empty() {
-            self.undo_newest(window, cx);
+        self.drop_lost(cx);
+        match batch::claim_undo(&mut self.batches) {
+            UndoClaim::Newest if self.gestures.is_empty() => self.undo_newest(window, cx),
+            _ => {}
         }
     }
 
     // Undoes the newest step of a still open instance, closing a delete's toast.
     fn undo_newest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.retain_open_steps(cx);
         match self.history.pop() {
             Some(TreeStep::Delete(d)) => {
                 window.remove_notification1::<crate::undo_toast::UndoToast>(

@@ -55,6 +55,10 @@ pub struct Batch {
     cut: bool,
     // Whether the commands move their items to the trash.
     to_trash: bool,
+    // Whether the commands delete for good what the trash cannot hold.
+    for_good: bool,
+    // What those commands deleted, at the path the collection found it.
+    deleted: Vec<(u64, ItemPath)>,
     // Whether a Ctrl+Z pressed before the batch finished waits to undo it.
     undo_owed: bool,
 }
@@ -75,6 +79,8 @@ impl Batch {
             unsaved: Vec::new(),
             cut: false,
             to_trash: false,
+            for_good: false,
+            deleted: Vec::new(),
             undo_owed: false,
         }
     }
@@ -109,6 +115,17 @@ impl Batch {
     pub fn into_trash(mut self) -> Batch {
         self.to_trash = true;
         self
+    }
+
+    /// Marks the batch as deletes for good, which no undo takes back.
+    pub fn for_good(mut self) -> Batch {
+        self.for_good = true;
+        self
+    }
+
+    /// The items a delete for good removed, with their commands; empty for any other batch.
+    pub fn deleted(&self) -> Vec<(u64, ItemPath)> {
+        self.deleted.clone()
     }
 
     /// Whether a Ctrl+Z can still claim this batch: a delete into the trash that has not
@@ -213,6 +230,11 @@ impl Batch {
         if let NoticeKind::Trashed { ticket, .. } = &notice.kind {
             self.tickets.push(*ticket);
         }
+        if let NoticeKind::Deleted(item) = &notice.kind
+            && self.for_good
+        {
+            self.deleted.push((notice.command, item.clone()));
+        }
         if let NoticeKind::CannotTrash { item, folder, why } = &notice.kind {
             let refusal = Refusal {
                 item: item.clone(),
@@ -306,6 +328,31 @@ impl Batch {
             ToastKind::Warning
         };
         Some((kind, text))
+    }
+}
+
+/// What a Ctrl+Z in the tree does while batches are landing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoClaim {
+    /// The newest batch is a delete into the trash; it is undone as soon as it lands.
+    Owed,
+    /// The newest batch is a delete for good, so the key does nothing.
+    Wait,
+    /// Neither is landing: undo the newest finished step.
+    Newest,
+}
+
+/// What a Ctrl+Z does now, by the newest of `batches` that deletes into the trash or for good.
+/// Marks an `Owed` batch.
+pub fn claim_undo(batches: &mut [Batch]) -> UndoClaim {
+    let newest = (batches.iter_mut().rev()).find(|b| b.for_good || b.awaits_undo());
+    match newest {
+        Some(batch) if batch.for_good => UndoClaim::Wait,
+        Some(batch) => {
+            batch.owe_undo();
+            UndoClaim::Owed
+        }
+        None => UndoClaim::Newest,
     }
 }
 

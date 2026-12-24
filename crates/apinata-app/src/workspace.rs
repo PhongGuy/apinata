@@ -558,6 +558,11 @@ impl CollectionEntry {
         self.busy
     }
 
+    /// Whether a panic stopped the collection's actor, so every command to it fails.
+    pub fn stopped(&self, cx: &App) -> bool {
+        self.model.read(cx).stopped()
+    }
+
     /// The open generation: unique for every open of a collection in this session, so
     /// state kept for one instance is never taken for a reopened one's.
     pub fn generation(&self) -> u64 {
