@@ -3399,3 +3399,46 @@ pub fn reveal_in_section(
     .unwrap();
     frame(cx, win);
 }
+
+/// A data file's lock, held as another program in the middle of a write holds it. It lets go
+/// after a time limit, so a write that waits for ever fails its test instead of hanging it.
+pub struct HeldLock {
+    letting_go: std::sync::mpsc::Sender<()>,
+    holder: std::thread::JoinHandle<()>,
+}
+
+impl HeldLock {
+    /// Frees the lock and returns once it is free.
+    pub fn release(self) {
+        drop(self.letting_go);
+        self.holder.join().unwrap();
+    }
+}
+
+/// Holds the lock of the data file at `data` until released, or for 20 s at most.
+pub fn hold_lock(data: &std::path::Path) -> HeldLock {
+    let mut name = data.file_name().unwrap().to_os_string();
+    name.push(".lock");
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.with_file_name(name))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let (letting_go, told) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        // Dropping the sender ends the wait at once.
+        let _ = told.recv_timeout(std::time::Duration::from_secs(20));
+        lock.unlock().unwrap();
+    });
+    HeldLock { letting_go, holder }
+}
+
+/// What a write to `data` says while another program holds its lock.
+pub fn busy_text(data: &std::path::Path) -> String {
+    format!(
+        "{}: another program is changing this file; try again",
+        data.display()
+    )
+}

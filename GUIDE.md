@@ -3517,6 +3517,11 @@ allows scripts for the collection; `--yes` skips the question. `apinata run` doe
 apinata trust scripts --collection ./my-api
 ```
 
+While another program is changing the trusted hosts or the script approvals, Apinata waits up
+to two seconds, then says `another program is changing this file; try again` and changes
+nothing. The command exits with 3. In the app, an approval request stays open, so you can
+answer it again.
+
 ## Updates
 
 ```sh

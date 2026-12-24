@@ -1,13 +1,19 @@
 //! Host normalisation, loopback detection and the per-user trust file that records which
 //! hosts each collection may send to without approval, and which ones the user refused.
 
+use crate::git::repo_lock::{FileLock, Polled, poll_lock};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
+use std::time::Duration;
 use url::{Host, Url};
+
+/// How long a write waits for another program to finish with the same file.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// Why the trust file could not be read or written, or a host could not be recorded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -31,6 +37,12 @@ pub enum TrustError {
         path: PathBuf,
         /// The underlying error, as text.
         message: String,
+    },
+    /// Another writer kept the file's lock for the whole wait, so nothing was written.
+    #[error("{}: another program is changing this file; try again", path.display())]
+    Busy {
+        /// The file being changed, not its lock file.
+        path: PathBuf,
     },
     /// The text names no host.
     #[error("not a host: {host}")]
@@ -224,7 +236,8 @@ fn label_fault(input: &str) -> Option<&'static str> {
 }
 
 /// The per-user list of trusted and denied hosts, keyed by canonical collection root.
-/// Changes stay in memory until [`TrustStore::save`]; saving replaces the file, not merges.
+/// Change the file with [`TrustStore::update`]. [`TrustStore::save`] alone replaces the whole
+/// file, so it can erase a change another program saved after this store was loaded.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TrustStore {
@@ -305,6 +318,26 @@ impl TrustStore {
             })
             .collect();
         Ok(TrustStore { path, collections })
+    }
+
+    /// Change the file at `path` under its lock, so no other program's change is lost: load it,
+    /// run `change`, and save if the store now differs. Writes nothing when the lock, the load
+    /// or `change` fails; [`TrustError::Busy`] when another writer keeps the lock for two
+    /// seconds. `change` must not update the same file.
+    pub fn update<R>(
+        path: impl Into<PathBuf>,
+        change: impl FnOnce(&mut TrustStore) -> Result<R, TrustError>,
+    ) -> Result<R, TrustError> {
+        let path = path.into();
+        with_lock(&path, || {
+            let loaded = Self::load(&path)?;
+            let mut store = loaded.clone();
+            let out = change(&mut store)?;
+            if store != loaded {
+                store.save()?;
+            }
+            Ok(out)
+        })
     }
 
     /// An empty store that [`TrustStore::save`] writes to `path`.
@@ -479,9 +512,22 @@ fn push_new(hosts: &mut Vec<String>, host: String) {
 }
 
 /// Runs `body` while holding an exclusive lock on a sidecar lock file beside `path`'s target,
-/// so writers in any process take turns. Not reentrant: `body` must not lock the same file.
+/// so writers in any process take turns. Fails with [`TrustError::Busy`], without running
+/// `body`, when another holder keeps the lock for two seconds. Not reentrant: a `body` that
+/// locks the same file gets `Busy` too.
 pub(crate) fn with_lock<R>(
     path: &Path,
+    body: impl FnOnce() -> Result<R, TrustError>,
+) -> Result<R, TrustError> {
+    let lock = |file: &File| poll_lock(file, LOCK_WAIT, Duration::from_millis(20));
+    with_lock_by(path, lock, body)
+}
+
+/// [`with_lock`], with `lock` making the attempt on the opened lock file. Where the filesystem
+/// has no locks, `body` runs unlocked and that is reported once per process.
+fn with_lock_by<R>(
+    path: &Path,
+    lock: impl FnOnce(&File) -> Polled,
     body: impl FnOnce() -> Result<R, TrustError>,
 ) -> Result<R, TrustError> {
     // Lock beside the file `write_atomic` actually replaces, so a symlinked file shares one
@@ -489,24 +535,39 @@ pub(crate) fn with_lock<R>(
     let target = symlink_target(path);
     let mut lock_name = target.file_name().unwrap_or_default().to_os_string();
     lock_name.push(".lock");
-    let lock = target.with_file_name(lock_name);
-    let io = |at: &Path, e: std::io::Error| TrustError::Io {
-        path: at.to_path_buf(),
+    let lock_path = target.with_file_name(lock_name);
+    let io = |e: std::io::Error| TrustError::Io {
+        path: lock_path.clone(),
         message: e.to_string(),
     };
-    if let Some(dir) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(|e| io(&lock, e))?;
+    if let Some(dir) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(io)?;
     }
-    let guard = fs::OpenOptions::new()
+    let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&lock)
-        .map_err(|e| io(&lock, e))?;
-    guard.lock().map_err(|e| io(&lock, e))?;
-    let out = body();
-    drop(guard);
-    out
+        .open(&lock_path)
+        .map_err(io)?;
+    let _held = match lock(&file) {
+        Polled::Held => Some(FileLock(file)),
+        Polled::Busy => {
+            return Err(TrustError::Busy {
+                path: path.to_path_buf(),
+            });
+        }
+        Polled::Unsupported(e) => {
+            static UNSUPPORTED: Once = Once::new();
+            UNSUPPORTED.call_once(|| {
+                eprintln!(
+                    "apinata: {} cannot be locked ({e}); going on unlocked",
+                    path.display()
+                );
+            });
+            None
+        }
+    };
+    body()
 }
 
 /// Replace `path` with `bytes` through a uniquely named hidden sibling and a rename, so a
@@ -534,6 +595,8 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), TrustError> 
         .tempfile_in(parent)
         .map_err(|e| io(parent, e))?;
     temp.write_all(bytes).map_err(|e| io(path, e))?;
+    // Synced before the rename, so a power cut never leaves the new name on an empty file.
+    temp.as_file().sync_all().map_err(|e| io(path, e))?;
     temp.persist(path).map_err(|e| io(path, e.error))?;
     Ok(())
 }
@@ -557,7 +620,11 @@ pub(crate) fn symlink_target(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::refused_host;
+    use super::{poll_lock, refused_host, with_lock_by};
+    use crate::git::repo_lock::Polled;
+    use std::fs::File;
+    use std::path::PathBuf;
+    use std::time::Duration;
 
     #[test]
     fn a_refused_host_is_read_however_it_is_written() {
@@ -658,5 +725,57 @@ mod tests {
         ] {
             assert_eq!(refused_host(input), None, "{input:?}");
         }
+    }
+
+    // The child half runs the two writes; the parent reads what they printed.
+    #[test]
+    fn a_filesystem_without_locks_is_written_unlocked_and_reported_once() {
+        const CHILD: &str = "APINATA_TEST_UNLOCKED_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let path = PathBuf::from(dir).join("trusted-hosts.json");
+            for n in 0..2 {
+                let no_locks =
+                    |_: &File| Polled::Unsupported(std::io::Error::other("no locks here"));
+                assert_eq!(with_lock_by(&path, no_locks, || Ok(n)), Ok(n));
+            }
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "trust::tests::a_filesystem_without_locks_is_written_unlocked_and_reported_once",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        let line = format!(
+            "apinata: {} cannot be locked (no locks here); going on unlocked",
+            dir.path().join("trusted-hosts.json").display()
+        );
+        assert_eq!(err.matches(&line).count(), 1, "{err}");
+    }
+
+    // A child forked during the write shares the open lock file, as this copy does, so closing our
+    // own handle would not end the lock.
+    #[test]
+    fn the_lock_ends_with_the_body_while_a_copy_of_its_file_is_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("t.json");
+        let mut copy = None;
+        let lock = |file: &File| {
+            copy = Some(file.try_clone().unwrap());
+            poll_lock(file, Duration::ZERO, Duration::from_millis(20))
+        };
+        with_lock_by(&path, lock, || Ok(())).unwrap();
+        let next = File::options()
+            .write(true)
+            .open(dir.path().join("t.json.lock"))
+            .unwrap();
+        assert!(next.try_lock().is_ok(), "the lock outlived the write");
+        drop(copy);
     }
 }

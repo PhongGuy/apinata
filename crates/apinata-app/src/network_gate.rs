@@ -55,7 +55,8 @@ pub struct Notice {
     /// True when the settings changed since they were acknowledged; false when the collection
     /// was never seen here and merely sets something.
     pub changed: bool,
-    /// True when the record of what was seen cannot be read, so the person may reset it.
+    /// True when the record of what was seen could not be read or updated, so the person
+    /// may reset it.
     pub unreadable: bool,
     /// One line per setting or change.
     pub lines: Vec<String>,

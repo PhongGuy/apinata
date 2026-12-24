@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use apinata_core::{NetworkAck, NetworkAnswer, NetworkCheck, NetworkQuestion, QuestionKind};
+use apinata_core::{
+    NetworkAck, NetworkAnswer, NetworkChange, NetworkCheck, NetworkQuestion, QuestionKind,
+};
 
 static QUIET: AtomicBool = AtomicBool::new(false);
 
@@ -29,6 +31,14 @@ fn ack_file() -> Option<PathBuf> {
 
 /// The line to print for `question`.
 fn line(question: &NetworkQuestion) -> String {
+    // Without a usable record there is nothing to compare with, so no change since the last run
+    // is claimed.
+    if question
+        .changes()
+        .contains(&NetworkChange::RecordUnreadable)
+    {
+        return format!("warning: {}", question.summary());
+    }
     match question.kind() {
         QuestionKind::FirstSeen => format!(
             "note: this collection sets network options: {}",

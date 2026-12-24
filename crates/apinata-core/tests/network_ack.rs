@@ -296,7 +296,9 @@ fn an_unreadable_store_cannot_verify_and_says_so() {
     match NetworkAck::check_file(&file, dir.path(), &net) {
         AckState::Changed(changes) => assert_eq!(
             texts(&changes),
-            ["Cannot verify network settings: the record of what was last seen is unreadable"]
+            [
+                "Cannot verify network settings: the record of what was last seen could not be read or updated"
+            ]
         ),
         other => panic!("{other:?}"),
     }

@@ -69,6 +69,16 @@ pub fn repo_lock(root: &Path, wait: Duration, options: &GitOptions) -> Result<Re
     }
 }
 
+/// A held lock file. Dropping it unlocks before the close: a child forked by another thread
+/// shares the open file until its exec, and closing alone would leave the lock held through it.
+pub(crate) struct FileLock(pub(crate) File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// How a bounded wait for an advisory file lock ended.
 pub(crate) enum Polled {
     /// The lock is held until the file is dropped.

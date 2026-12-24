@@ -8,7 +8,7 @@ use crate::file_access::FileAccess;
 use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key, revoke_consents};
 use crate::mcp::target::McpTarget;
 use crate::script::{ScriptFs, WriteFolderError};
-use crate::trust::{TrustError, display_host, key, refused_host, symlink_target, write_atomic};
+use crate::trust::{TrustError, display_host, key, refused_host, with_lock, write_atomic};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -478,38 +478,20 @@ impl ScriptTrust {
 
     /// Loads the trust file at `path`, applies `change`, and saves it, all while holding an
     /// exclusive lock on a sidecar lock file, so concurrent writers in any process never lose
-    /// one another's changes. A file that fails to load is neither changed nor written. The
-    /// lock is not reentrant: `change` must not call `update` on the same file, or it deadlocks.
+    /// one another's changes. A file that fails to load is neither changed nor written. Fails
+    /// with [`TrustError::Busy`] when another holder keeps the lock for two seconds, which a
+    /// `change` that calls `update` on the same file also gets.
     pub fn update<R>(
         path: impl Into<PathBuf>,
         change: impl FnOnce(&mut ScriptTrust) -> R,
     ) -> Result<R, TrustError> {
         let path = path.into();
-        // Lock beside the file `save` actually replaces, so a symlinked trust file shares
-        // one lock with writers that name its target directly.
-        let target = symlink_target(&path);
-        let mut lock_name = target.file_name().unwrap_or_default().to_os_string();
-        lock_name.push(".lock");
-        let lock = target.with_file_name(lock_name);
-        let io = |at: &Path, e: std::io::Error| TrustError::Io {
-            path: at.to_path_buf(),
-            message: e.to_string(),
-        };
-        if let Some(dir) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).map_err(|e| io(&lock, e))?;
-        }
-        let guard = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock)
-            .map_err(|e| io(&lock, e))?;
-        guard.lock().map_err(|e| io(&lock, e))?;
-        let mut trust = Self::load(path)?;
-        let out = change(&mut trust);
-        trust.save()?;
-        drop(guard);
-        Ok(out)
+        with_lock(&path, || {
+            let mut trust = Self::load(&path)?;
+            let out = change(&mut trust);
+            trust.save()?;
+            Ok(out)
+        })
     }
 
     /// An empty trust file that [`ScriptTrust::save`] writes to `path`.

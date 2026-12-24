@@ -3,8 +3,9 @@
 
 use crate::support;
 
-use apinata_app::approvals::Approvals;
+use apinata_app::approvals::{Approvals, ScriptPrompt};
 use apinata_core::{ApprovalInbox, ScriptDecision, ScriptTrust, script_hash};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use std::path::PathBuf;
@@ -437,4 +438,70 @@ fn an_unmasked_script_is_approvable_at_once(cx: &mut TestAppContext) {
         .unwrap();
     frame(cx, s.win);
     assert!(approved(&s, PLAIN));
+}
+
+#[gpui_kit::test]
+fn a_busy_trust_file_keeps_the_script_request_queued(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.file(&[script_hash(CODE)]);
+    let model = fx.model(cx);
+    let prompt = model.read_with(cx, |a, _| a.script_queue()[0].clone());
+    let lock = hold_lock(&fx.trust_file());
+    let failed = model.update(cx, |a, cx| a.approve_scripts(&prompt, cx));
+    assert_eq!(failed, Err(busy_text(&fx.trust_file())));
+    assert_eq!(model.read_with(cx, |a, _| a.script_queue().len()), 1);
+    // A fresh read of the inbox must not drop it either.
+    model.update(cx, |a, cx| a.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(model.read_with(cx, |a, _| a.script_queue().len()), 1);
+
+    lock.release();
+    model
+        .update(cx, |a, cx| a.approve_scripts(&prompt, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(fx.trust().is_approved(fx.col.path(), &script_hash(CODE)));
+    assert!(model.read_with(cx, |a, _| a.script_queue().is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_busy_trust_file_reopens_the_script_dialog_and_asks_again(cx: &mut TestAppContext) {
+    // The script holds a secret, so each opening of the dialog needs the reveal before Approve.
+    fn approve(cx: &mut TestAppContext, s: &Started) {
+        for id in ["script-grant-reveal", "script-approval-approve"] {
+            cx.update_window(s.win, |_, w, cx| w.click(id, cx)).unwrap();
+            cx.run_until_parked();
+            frame(cx, s.win);
+        }
+    }
+    fn dialog_open(cx: &mut TestAppContext, s: &Started) -> bool {
+        cx.update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    }
+    fn shown(cx: &mut TestAppContext, s: &Started) -> Option<ScriptPrompt> {
+        s.shell
+            .read_with(cx, |sh, _| sh.script_approval_shown().cloned())
+    }
+    let fx = Fx::new();
+    let s = prompted(cx, &fx.col, CODE);
+    let asked = shown(cx, &s).expect("a prompt");
+    let file = s.files.path().join("script-trust.json");
+    let lock = hold_lock(&file);
+    approve(cx, &s);
+    let notices: Vec<String> = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        log.read(cx).records().map(|r| r.text.to_string()).collect()
+    });
+    let text = format!("Could not save the script approvals: {}", busy_text(&file));
+    assert!(notices.contains(&text), "{notices:?}");
+    assert!(!approved(&s, CODE), "nothing was written");
+    assert!(dialog_open(cx, &s), "the dialog opens again");
+    assert_eq!(shown(cx, &s), Some(asked), "for the same request");
+
+    lock.release();
+    approve(cx, &s);
+    assert!(approved(&s, CODE));
+    // A second dialog would make the clicks above ambiguous, or still be open here.
+    assert!(!dialog_open(cx, &s), "exactly one dialog was open");
+    assert_eq!(shown(cx, &s), None);
 }

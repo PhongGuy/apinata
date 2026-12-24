@@ -3,7 +3,7 @@
 use crate::common;
 
 use apinata_core::TrustStore;
-use common::{ROOT, apinata, write_tree};
+use common::{ROOT, apinata, apinata_std, write_tree};
 use predicates::str::contains;
 use std::fs;
 use std::path::PathBuf;
@@ -128,6 +128,18 @@ fn errors_exit_3_and_write_nothing() {
     fs::write(fx.file(), "{ broken").unwrap();
     fx.trust(&["add", "api.example.com"]).code(3);
     fx.trust(&["list"]).code(3);
+    assert_eq!(fs::read_to_string(fx.file()).unwrap(), "{ broken");
+}
+
+#[test]
+fn a_bad_host_is_reported_before_a_broken_file() {
+    let fx = Fx::new();
+    fs::write(fx.file(), "{ broken").unwrap();
+    for action in ["add", "deny"] {
+        fx.trust(&[action, "exa mple"])
+            .code(3)
+            .stderr(contains("Not a host"));
+    }
     assert_eq!(fs::read_to_string(fx.file()).unwrap(), "{ broken");
 }
 
@@ -262,4 +274,75 @@ fn removing_an_unreadable_entry_leaves_a_host_it_also_parses_to() {
     let store = fx.store();
     assert!(store.is_denied(&fx.root(), "evil.example"));
     assert!(store.unreadable_denied(&fx.root()).is_empty());
+}
+
+/// Holds the lock of the trust file, as another program in the middle of a write does.
+fn hold(fx: &Fx) -> fs::File {
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(fx.state.path().join("trusted-hosts.json.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    lock
+}
+
+// This test is the app halfway through a change: it has loaded the file and not saved yet. A
+// command that ignores the lock writes meanwhile, and the save below erases what it wrote. The
+// longest pause is 1 s, so a command that takes turns is still inside its 2 s wait.
+#[test]
+fn a_command_and_another_program_keep_each_others_denials() {
+    use std::time::{Duration, Instant};
+    let fx = Fx::new();
+    let lock = hold(&fx);
+    let mut store = fx.store();
+    let mut child = apinata_std()
+        .args(["trust", "deny", "b.example", "--collection"])
+        .arg(fx.coll.path())
+        .arg("--trust-file")
+        .arg(fx.file())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pause = Instant::now() + Duration::from_secs(1);
+    while !fx.file().exists() && Instant::now() < pause {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    store.deny(&fx.root(), "a.example").unwrap();
+    store.save().unwrap();
+    lock.unlock().unwrap();
+
+    let limit = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > limit {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the command never ended");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+    assert_eq!(fx.store().denied(&fx.root()), ["a.example", "b.example"]);
+}
+
+#[test]
+fn a_busy_trust_file_exits_3_and_can_still_be_listed() {
+    let fx = Fx::new();
+    fx.trust(&["add", "a.example"]).code(0);
+    let lock = hold(&fx);
+    let text = format!(
+        "error: {}: another program is changing this file; try again",
+        fx.file().display()
+    );
+    for args in [["deny", "a.example"], ["remove", "a.example"]] {
+        fx.trust(&args).code(3).stderr(contains(text.as_str()));
+    }
+    assert_eq!(fx.list(), "trusted a.example\n");
+    lock.unlock().unwrap();
+    fx.trust(&["deny", "a.example"]).code(0);
+    assert_eq!(fx.list(), "denied a.example\n");
 }

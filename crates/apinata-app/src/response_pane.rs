@@ -1826,9 +1826,13 @@ impl ResponsePane {
                     .solid_ring(cx)
                     .ghost()
                     .label("Ask again")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if crate::script_gate::ask_again(&approvals, &root, cx) {
-                            cx.notify();
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        match crate::script_gate::ask_again(&approvals, &root, cx) {
+                            Ok(()) => cx.notify(),
+                            Err(e) => {
+                                let text = format!("Could not save the script approvals: {e}");
+                                window.push_toast(crate::ui::error_toast(text), cx);
+                            }
                         }
                     }))
             })
