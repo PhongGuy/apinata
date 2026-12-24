@@ -17,6 +17,7 @@ fn hits(text: &str, query: &str, options: FindOptions) -> Vec<Range<usize>> {
         .expect("valid")
         .expect("non-empty query")
         .find_in_text(text)
+        .unwrap()
 }
 
 // The hits as (start, end) pairs, for comparing against a single hit.
@@ -139,7 +140,7 @@ fn chunked_rows_find_regex_hits_across_a_seam() {
     // Rows of 4: "ab12" "34cd"; the digits run over the seam as one hit.
     let chunked = chunk_lines("ab1234cd", 4);
     let finder = Finder::new(r"\d+", REGEX).unwrap().unwrap();
-    let found = find_in_chunked_with(&chunked, &finder);
+    let found = find_in_chunked_with(&chunked, &finder).unwrap();
     assert_eq!(found.matches, [(0, 2..4)]);
     assert_eq!(found.tails, [(0, 1, 0..2)]);
 }
@@ -147,10 +148,10 @@ fn chunked_rows_find_regex_hits_across_a_seam() {
 #[test]
 fn a_capped_scan_stops_at_the_cap_and_says_more_exist() {
     let finder = Finder::new(".", REGEX).unwrap().unwrap();
-    let (found, more) = finder.find_in_text_capped("abc\ndef", 4);
+    let (found, more) = finder.find_in_text_capped("abc\ndef", 4).unwrap();
     assert_eq!(found, [0..1, 1..2, 2..3, 4..5]);
     assert!(more);
-    let (found, more) = finder.find_in_text_capped("ab", 2);
+    let (found, more) = finder.find_in_text_capped("ab", 2).unwrap();
     assert_eq!(found, [0..1, 1..2]);
     assert!(!more, "exactly the cap is not more");
 }

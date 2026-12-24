@@ -526,3 +526,114 @@ fn the_find_toggles_report_whether_they_are_on(cx: &mut TestAppContext) {
         assert_eq!(pressed(cx, button), Some(true), "{button} after a click");
     }
 }
+
+#[gpui_kit::test]
+fn a_costly_pattern_says_so_and_marks_nothing(cx: &mut TestAppContext) {
+    let hostile = "a".repeat(30) + "!";
+    let short = format!("aaa\n{hostile}");
+    let long = format!("{}\n{hostile}", vec!["aaa"; 30_000].join("\n"));
+    for text in [short, long] {
+        let rows = text.len() > 1_000;
+        let (win, view) = host_with(cx, ResponseTemplate::new(200).set_body_string(text));
+        assert_eq!(
+            view.read_with(cx, |v, _| matches!(v.shown(), Shown::Lines(_))),
+            rows
+        );
+        view.update(cx, |v, cx| v.set_find_regex(true, cx));
+        query(cx, win, &view, "a+!");
+        assert_eq!(label(cx, &view), "1 of 1");
+        query(cx, win, &view, "(a+)+$");
+        assert_eq!(label(cx, &view), "Pattern too costly");
+        assert!(marked(cx, &view).is_empty(), "no stale highlights");
+        assert!(present(cx, win, "body-find-invalid-icon"));
+        step(cx, win, &view, true);
+        step(cx, win, &view, false);
+        assert_eq!(label(cx, &view), "Pattern too costly");
+        query(cx, win, &view, "a+!");
+        assert_eq!(label(cx, &view), "1 of 1");
+        assert!(!present(cx, win, "body-find-invalid-icon"));
+    }
+}
+
+// The test holds the turn as a scan stuck in a costly line would.
+#[gpui_kit::test]
+fn one_scan_runs_at_a_time_and_only_the_newest_waits(cx: &mut TestAppContext) {
+    for text in [XS.to_owned(), two_needles()] {
+        let (win, view) = host_with(cx, ResponseTemplate::new(200).set_body_string(text));
+        view.update(cx, |v, cx| v.set_find_regex(true, cx));
+        let turn = view.read_with(cx, |v, _| v.find_turn());
+        let held = turn.try_lock_owned().unwrap();
+        let ended = view.read_with(cx, |v, _| v.cancelled_jobs());
+        query(cx, win, &view, "q+");
+        query(cx, win, &view, "(");
+        query(cx, win, &view, "x+|needle");
+        assert_eq!(label(cx, &view), "Searching…");
+        let now = view.read_with(cx, |v, _| v.cancelled_jobs());
+        assert!(now > ended, "a replaced scan ends without its turn");
+        drop(held);
+        cx.run_until_parked();
+        assert!(label(cx, &view).starts_with("1 of "));
+    }
+}
+
+// An edit voids the scan in flight; nothing is known about the new text until the rescan lands.
+#[gpui_kit::test]
+fn an_edit_during_a_scan_never_reads_as_no_matches(cx: &mut TestAppContext) {
+    let (win, view) = body(cx, XS);
+    view.update(cx, |v, cx| {
+        v.set_editable(true);
+        v.set_find_regex(true, cx);
+    });
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.set_editing(true, w, cx))
+    })
+    .unwrap();
+    let turn = view.read_with(cx, |v, _| v.find_turn());
+    let held = turn.try_lock_owned().unwrap();
+    query(cx, win, &view, "x+");
+    assert_eq!(label(cx, &view), "Searching…");
+    let ed = view.read_with(cx, |v, _| v.editor().clone());
+    cx.update_window(win, |_, w, cx| {
+        ed.update(cx, |e, cx| {
+            e.focus(w, cx);
+            e.set_selected_range(0..0, cx);
+        });
+        w.input("x ", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(label(cx, &view), "Searching…", "before the rescan");
+    wait(cx, SETTLE);
+    assert_eq!(label(cx, &view), "Searching…", "the rescan waits");
+    drop(held);
+    cx.run_until_parked();
+    assert_eq!(label(cx, &view), "1 of 4");
+}
+
+// The next body's scan may wait or run for seconds, so the last body's hits go at once.
+#[gpui_kit::test]
+fn a_new_body_drops_the_hits_of_the_last_one_before_its_scan_lands(cx: &mut TestAppContext) {
+    let (win, view) = body(cx, XS);
+    view.update(cx, |v, cx| v.set_find_regex(true, cx));
+    query(cx, win, &view, "x+");
+    assert_eq!(marked(cx, &view).len(), 3);
+    let held = view.read_with(cx, |v, _| v.find_turn());
+    let held = held.try_lock_owned().unwrap();
+    let next = send_once(
+        cx,
+        ResponseTemplate::new(200).set_body_raw(r#"{"q":"abc xxx y x"}"#, "application/json"),
+        "",
+    );
+    let r = next.result.clone();
+    cx.update_window(win, |_, w, cx| {
+        view.update(cx, |v, cx| v.show(Some(r), w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, win);
+    assert_eq!(label(cx, &view), "Searching…");
+    assert!(marked(cx, &view).is_empty(), "no hits of the last body");
+    drop(held);
+    cx.run_until_parked();
+    assert_eq!(marked(cx, &view), ["xxx", "x"]);
+}

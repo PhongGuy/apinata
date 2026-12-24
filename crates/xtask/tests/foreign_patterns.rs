@@ -19,9 +19,6 @@ const FIXED: &[&str] = &[
     "crates/apinata-core/src/prompt.rs",
 ];
 
-/// The files still to move to the helper.
-const NOT_MOVED: &[&str] = &["crates/apinata-app/src/body_find.rs"];
-
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -56,7 +53,7 @@ fn files_with(needles: &[&str]) -> BTreeSet<String> {
 
 #[test]
 fn only_the_helper_and_listed_files_compile_a_pattern() {
-    let listed = [&[HELPER], FIXED, NOT_MOVED].concat();
+    let listed = [&[HELPER], FIXED].concat();
     let listed: BTreeSet<String> = listed.into_iter().map(str::to_owned).collect();
     let found = files_with(&[
         "regress::Regex",
