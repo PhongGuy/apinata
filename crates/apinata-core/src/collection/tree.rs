@@ -358,6 +358,42 @@ pub(super) fn io_error(path: &Path, source: std::io::Error) -> TreeError {
     }
 }
 
+/// Refuses a delete that would leave the collection: through a linked folder, or on Windows
+/// through a name it reads as another. A linked file passes, since only the link goes, and so
+/// does what is missing, which the caller judges.
+fn check_in_place(root: &Path, item: &ItemPath, folder: bool) -> Result<(), TreeError> {
+    if cfg!(windows) && windows_reads_another_name(item) {
+        return Err(TreeError::UnsafeName { item: item.clone() });
+    }
+    let mut at = Some(item.clone());
+    while let Some(path) = at.filter(|p| !p.is_root()) {
+        let full = path.to_path(root);
+        let in_place = match fs::symlink_metadata(&full) {
+            // A link whose target is gone or out of reach was a loaded file too.
+            Ok(meta) if !folder && path == *item => {
+                meta.is_file()
+                    || (meta.is_symlink() && !fs::metadata(&full).is_ok_and(|m| m.is_dir()))
+            }
+            Ok(meta) => meta.is_dir(),
+            // A folder above a missing entry may still be a link, so the walk goes on.
+            Err(e) if e.kind() == ErrorKind::NotFound => true,
+            Err(e) if e.kind() == ErrorKind::NotADirectory => false,
+            Err(e) => return Err(io_error(&full, e)),
+        };
+        if !in_place {
+            return Err(TreeError::ChangedOnDisk { item: item.clone() });
+        }
+        at = path.parent();
+    }
+    Ok(())
+}
+
+/// Whether a segment ends in a dot or a space. Windows drops that ending, so a delete of `x.`
+/// would take its neighbour `x`.
+fn windows_reads_another_name(item: &ItemPath) -> bool {
+    item.segments().any(|s| s.ends_with(['.', ' ']))
+}
+
 /// `InvalidName` for a name the file system refuses as too long, else `Io`.
 pub(super) fn create_error(name: &str, path: &Path, source: std::io::Error) -> TreeError {
     if source.kind() == ErrorKind::InvalidFilename {
@@ -780,10 +816,13 @@ impl Collection {
     /// renumber the remaining folders and request-type siblings as Bruno does.
     ///
     /// Fails with `InvalidMove` for the root, `NotFound` for an unknown item, `Conflict` when a
-    /// sibling to renumber changed on disk (before anything is deleted), and `Io` when a file
-    /// system call fails before anything is deleted. Once the item is gone, a sibling that
-    /// cannot be renumbered fails with `DeletedRenumber` (the delete stands), and the
-    /// collection is reloaded so memory matches the disk.
+    /// sibling to renumber changed on disk (before anything is deleted), `ChangedOnDisk` when the
+    /// item or a folder above it is no longer of the kind that was loaded, such as a folder
+    /// swapped for a link (nothing is deleted), `UnsafeName` when Windows reads the path as
+    /// another one (nothing is deleted), and `Io` when a file system call fails before anything
+    /// is deleted. Once the item is gone, a sibling that cannot be renumbered fails with
+    /// `DeletedRenumber` (the delete stands), and the collection is reloaded so memory matches
+    /// the disk.
     pub fn delete(&mut self, item: &ItemPath) -> Result<(), TreeError> {
         let removal = self.remove_with(item, |full, is_folder| {
             let removed = if is_folder {
@@ -802,7 +841,8 @@ impl Collection {
     ///
     /// Fails with `InvalidMove` for the root, `NotFound` when `item` is not a folder, and `Io`
     /// (kind `DirectoryNotEmpty`) when the folder holds a draft or any file but its
-    /// `folder.yml`, in which case nothing is deleted. Otherwise fails as `delete` does.
+    /// `folder.yml`, in which case nothing is deleted. Otherwise fails as `delete` does, with
+    /// `ChangedOnDisk` for a folder swapped for a link.
     pub fn delete_empty_folder(&mut self, item: &ItemPath) -> Result<(), TreeError> {
         if item.parent().is_none() {
             return Err(TreeError::InvalidMove { item: item.clone() });
@@ -855,8 +895,8 @@ impl Collection {
     /// brings it back through [`Collection::restore_trashed`].
     ///
     /// Fails with `Trash` when the bin refuses (the item stays where it was) and otherwise as
-    /// `delete` does. A sibling that could not be renumbered is reported by
-    /// [`Trashed::renumber_failure`]: the item is in the bin all the same.
+    /// `delete` does, `ChangedOnDisk` included. A sibling that could not be renumbered is
+    /// reported by [`Trashed::renumber_failure`]: the item is in the bin all the same.
     pub fn trash(&mut self, item: &ItemPath, bin: &dyn Trash) -> Result<Trashed, TreeError> {
         let removal = self.remove_with(item, |full, _| {
             bin.trash(full).map_err(|e| TreeError::Trash {
@@ -1002,10 +1042,11 @@ impl Collection {
         self.write_seqs(changes)
     }
 
-    /// The shared body of `delete` and `trash`: check the renumbering, let `remove` take the
-    /// item off the disk (given its path and whether it is a folder), then renumber the
-    /// siblings. `remove` runs after every check and before any write. The result's tail is
-    /// every numbered sibling after the item, whether or not its number changed.
+    /// The shared body of `delete`, `delete_empty_folder` and `trash`: check the renumbering and
+    /// that the item is still in place, let `remove` take it off the disk (given its path and
+    /// whether it is a folder), then renumber the siblings. `remove` runs after every check and
+    /// before any write. The result's tail is every numbered sibling after the item, whether or
+    /// not its number changed.
     fn remove_with<T>(
         &mut self,
         item: &ItemPath,
@@ -1045,7 +1086,8 @@ impl Collection {
         let renumbered = tail_of(&list, item, &changes);
         let ahead = ahead_of(&list, &renumbered, &changes);
         let full = item.to_path(&self.root);
-        let value = match remove(&full, is_folder) {
+        let checked = check_in_place(&self.root, item, is_folder);
+        let value = match checked.and_then(|()| remove(&full, is_folder)) {
             Ok(value) => value,
             Err(error) => {
                 // A removal that fails part-way has already deleted some files: reload to
@@ -1490,6 +1532,22 @@ mod tests {
         let text = fs::read_to_string(dir.join(rel)).expect("reads");
         let doc: Value = yaml_serde::from_str(&text).expect("yaml");
         doc["info"]["seq"].as_u64()
+    }
+
+    #[test]
+    fn a_segment_ending_in_a_dot_or_a_space_is_another_name_on_windows() {
+        for (path, other) in [
+            ("x.", true),
+            ("x ", true),
+            ("x./a.yml", true),
+            ("f/x /a.yml", true),
+            ("a.yml", false),
+            (".x/a b.yml", false),
+            ("f.g/a.yml", false),
+        ] {
+            let item = ItemPath::new(path).expect("valid");
+            assert_eq!(windows_reads_another_name(&item), other, "{path}");
+        }
     }
 
     #[test]

@@ -1063,7 +1063,8 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --test integration mcp_stdio::",
             "cargo test -p apinata-core --locked --test integration mcp_child::",
             "cargo test -p apinata-core --locked --lib system_trash::",
-            "cargo test -p apinata-core --locked --test integration system_trash_windows::"
+            "cargo test -p apinata-core --locked --test integration system_trash_windows::",
+            "cargo test -p apinata-core --locked --test integration delete_link_check::"
         ]
     );
 }
