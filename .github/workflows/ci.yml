@@ -182,3 +182,5 @@ jobs:
       - run: "cargo test -p apinata-core --locked --test integration mcp_consent::"
       - run: "cargo test -p apinata-core --locked --test integration mcp_stdio::"
       - run: "cargo test -p apinata-core --locked --test integration mcp_child::"
+      - run: "cargo test -p apinata-core --locked --lib system_trash::"
+      - run: "cargo test -p apinata-core --locked --test integration system_trash_windows::"

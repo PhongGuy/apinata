@@ -636,6 +636,8 @@ mod sse;
 mod status_description;
 mod stream_types;
 mod system_trash;
+#[cfg(windows)]
+mod system_trash_windows;
 mod team_adopt;
 mod team_auth;
 mod team_autosync;
