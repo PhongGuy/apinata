@@ -1148,6 +1148,12 @@ pub enum TreeError {
         /// The file that changed.
         path: PathBuf,
     },
+    /// The item, or a folder above it, is no longer what it was, so nothing was deleted.
+    #[error("it changed on disk, so nothing was deleted")]
+    ChangedOnDisk {
+        /// The item that was to be deleted.
+        item: ItemPath,
+    },
     /// A file system call failed.
     #[error("{}: {source}", path.display())]
     Io {
