@@ -3288,7 +3288,7 @@ Changing requests and folders:
 - `import_collection`: add a Postman, OpenAPI, Swagger, Insomnia, Thunder Client, Hoppscotch or HAR collection as a new folder, or refresh an earlier OpenAPI import with `update`.
 - `clone_request` and `clone_folder`: copy an item beside itself under a new name.
 - `rename_item` and `move_item`: rename an item, or move it into a folder or next to a sibling.
-- `delete_item`: move an item to the trash; one the trash cannot take stays where it is, and only you can delete it for good, in the app.
+- `delete_item`: move an item to the trash; one the trash cannot take stays where it is. If the Recycle Bin can never hold it, you can delete it for good in the app, but this tool cannot.
 - `restore_item`: put back the item the newest delete moved to the trash.
 - `restore_pruned`: put back the requests one pruning `import_collection` update moved to the trash.
 - `replace`: find and replace text across the requests and folder and collection scripts, previewing until `dry_run` is false.
