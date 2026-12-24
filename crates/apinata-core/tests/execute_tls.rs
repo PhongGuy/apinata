@@ -630,3 +630,64 @@ async fn under_a_host_policy_a_token_fetch_skips_the_check_only_for_loopback() {
         "{result:?}"
     );
 }
+
+// The key is encrypted, so the refresh only goes out once the passphrase is right.
+#[tokio::test]
+async fn a_refresh_works_once_its_certificates_passphrase_is_defined() {
+    use crate::network_support::{PASSPHRASE, pem_certificates, pki, root_with};
+    use crate::oauth2_support::{
+        Fixture, REFRESH, client_credentials, on_grant, request, settings, token_response,
+    };
+    use apinata_core::{
+        AuthorizeOptions, CancelHandle, OAuth2Error, OAuth2Target, ResolveError,
+        oauth2_access_token,
+    };
+    let refresh_url = token_server().await;
+    let read = |name: &str| std::fs::read_to_string(pki(name)).expect(name);
+    let root = root_with(&pem_certificates(&[(
+        "127.0.0.1",
+        "client.pem",
+        "client.key",
+        "{{missing}}",
+    )]));
+    for auto_fetch in [true, false] {
+        let provider = wiremock::MockServer::start().await;
+        let expired = serde_json::json!({"expires_in": 1, "refresh_token": REFRESH});
+        on_grant(&provider, "client_credentials", token_response(expired), 1).await;
+        let item = |name: &str, extra: &str| {
+            let auth = client_credentials(&provider.uri(), extra);
+            request(name, 1, "https://api.test/r", &auth)
+        };
+        let refreshing = format!(
+            "{}    refreshTokenUrl: \"{refresh_url}\"\n",
+            settings(auto_fetch, true)
+        );
+        let f = Fixture::new(&[
+            ("opencollection.yml", &root),
+            ("client.pem", &read("client.pem")),
+            ("client.key", &read("client-enc.key")),
+            ("a.yml", &item("a", "")),
+            ("b.yml", &item("b", &refreshing)),
+        ]);
+        let exec = Executor::new(ExecOptions::new().insecure(true)).expect("client");
+        let (how, cancel) = (AuthorizeOptions::new(), CancelHandle::new());
+        exec.prepare_auth(f.request("a.yml"), &f.ctx, &how, &cancel)
+            .await
+            .expect("the first token");
+        let b = f.request("b.yml");
+        let err = exec
+            .prepare_auth(b, &f.ctx, &how, &cancel)
+            .await
+            .expect_err("no passphrase");
+        assert!(
+            matches!(&err, OAuth2Error::Resolve(ResolveError::UndefinedVariable { name, .. }) if name == "missing"),
+            "{err:?}"
+        );
+        f.ctx.runtime_vars().set_text("missing", PASSPHRASE);
+        exec.prepare_auth(b, &f.ctx, &how, &cancel)
+            .await
+            .expect("refreshes");
+        let token = oauth2_access_token(OAuth2Target::Request(b), &f.ctx).expect("reads");
+        assert_eq!(token.as_deref(), Some("tok-tls"), "auto-fetch {auto_fetch}");
+    }
+}

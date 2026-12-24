@@ -6,7 +6,7 @@ use crate::common;
 use common::{ROOT, apinata, write_tree};
 use std::path::Path;
 use tempfile::TempDir;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TOKEN: &str = "tok-91be-SECRET";
@@ -29,6 +29,12 @@ fn request(name: &str, url: &str, auth: &str) -> String {
 /// A provider whose token lives `expires_in` seconds, and a resource that accepts anything.
 async fn provider(expires_in: u64) -> MockServer {
     let server = MockServer::start().await;
+    serve(&server, expires_in).await;
+    server
+}
+
+/// Adds `provider`'s answers to `server`, behind any it already has.
+async fn serve(server: &MockServer, expires_in: u64) {
     let body = serde_json::json!({
         "access_token": TOKEN, "token_type": "Bearer", "expires_in": expires_in,
         "refresh_token": REFRESH, "scope": "read",
@@ -36,14 +42,13 @@ async fn provider(expires_in: u64) -> MockServer {
     Mock::given(method("POST"))
         .and(path("/token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
-        .mount(&server)
+        .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path("/r"))
         .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
+        .mount(server)
         .await;
-    server
 }
 
 /// A collection with one request `a.yml` that carries its own OAuth 2.0 auth.
@@ -318,4 +323,37 @@ async fn a_token_fetched_with_global_variables_is_found_with_global_env() {
     ]);
     assert_eq!(out.status.code(), Some(0), "{}", shown(&out));
     assert!(stdout(&out).contains("cleared"), "{}", shown(&out));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_refresh_is_not_served_names_the_answer_and_keeps_the_refresh_token() {
+    let server = MockServer::start().await;
+    let busy = serde_json::json!({"error": "oops", "error_description": REFRESH});
+    Mock::given(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(busy))
+        .expect(1)
+        .mount(&server)
+        .await;
+    serve(&server, 1).await;
+    let uri = server.uri();
+    let refreshing = format!(
+        "{}    settings:\n      autoFetchToken: true\n      autoRefreshToken: true\n",
+        auth(&uri, "main")
+    );
+    let text = request("a", &format!("{uri}/r"), &refreshing);
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &text)]);
+    let cache = TempDir::new().unwrap();
+    seed(dir.path(), cache.path());
+    let root = dir.path().to_str().unwrap();
+
+    let out = cli(cache.path(), &["run", root]);
+    assert_ne!(out.status.code(), Some(0), "{}", shown(&out));
+    assert_no_token(&out);
+    assert!(
+        shown(&out).contains("The token endpoint answered 503: oops"),
+        "{}",
+        shown(&out)
+    );
+    let out = cli(cache.path(), &["oauth2", "status", "--collection", root]);
+    assert!(stdout(&out).contains("refresh token"), "{}", shown(&out));
 }
