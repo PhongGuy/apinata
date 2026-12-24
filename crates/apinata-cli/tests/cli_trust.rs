@@ -205,3 +205,51 @@ fn a_pasted_url_is_stored_as_its_host() {
         .code(0)
         .stdout(contains("removed api.example.com"));
 }
+
+impl Fx {
+    /// Writes the trust file by hand for this collection.
+    fn by_hand(&self, trusted: &[&str], denied: &[&str]) {
+        let mut file = serde_json::json!({"version": 1, "collections": {}});
+        file["collections"][self.root().to_string_lossy().as_ref()] =
+            serde_json::json!({"trusted": trusted, "denied": denied});
+        fs::write(self.file(), file.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn a_denied_entry_that_names_no_host_is_listed_with_a_warning_and_can_be_removed() {
+    let fx = Fx::new();
+    fx.by_hand(&["api.example.com"], &["*.example.com", "evil.example"]);
+    fx.trust(&["list"])
+        .code(0)
+        .stdout("trusted api.example.com\ndenied evil.example\ndenied *.example.com\n")
+        .stderr(contains(
+            "warning: the denied entry \"*.example.com\" names no host",
+        ))
+        .stderr(contains("paused"));
+    fx.trust(&["add", "b.example"])
+        .code(3)
+        .stderr(contains("remove the denied entry \"*.example.com\" first"));
+    fx.trust(&["remove", "*.example.com"])
+        .code(0)
+        .stdout(contains("removed *.example.com for"));
+    fx.trust(&["list"])
+        .code(0)
+        .stdout("trusted api.example.com\ndenied evil.example\n")
+        .stderr("");
+    assert!(fx.store().is_trusted(&fx.root(), "api.example.com"));
+    // Text that is no entry is still refused as before.
+    fx.trust(&["remove", "*.example.com"]).code(3);
+}
+
+#[test]
+fn a_hand_written_denied_entry_never_drives_the_terminal() {
+    let fx = Fx::new();
+    fx.by_hand(&[], &["*.\u{1b}[2J\u{202e}example"]);
+    let out = fx.trust(&["list"]).code(0).get_output().clone();
+    for bytes in [out.stdout, out.stderr] {
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("\\u{1b}[2J\\u{202e}example"), "{text:?}");
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
+    }
+}
