@@ -355,5 +355,9 @@ async fn a_run_whose_refresh_is_not_served_names_the_answer_and_keeps_the_refres
         shown(&out)
     );
     let out = cli(cache.path(), &["oauth2", "status", "--collection", root]);
-    assert!(stdout(&out).contains("refresh token"), "{}", shown(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("refresh token") && !text.contains("no refresh token"),
+        "{text}"
+    );
 }
