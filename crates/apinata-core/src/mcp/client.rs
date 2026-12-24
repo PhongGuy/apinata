@@ -4,17 +4,16 @@
 use std::sync::Arc;
 
 use rmcp::model::{
-    ClientCapabilities, ClientConfig, CustomRequest, CustomResult, ElicitRequestParams,
-    ElicitResult, ErrorCode, Implementation, ProtocolVersion,
+    ClientCapabilities, ClientConfig, ClientResult, ErrorCode, Implementation, ProtocolVersion,
+    ServerNotification, ServerRequest,
 };
-#[expect(deprecated, reason = "the refusals name the sampling and roots types")]
-use rmcp::model::{CreateMessageRequestParams, CreateMessageResult, ListRootsResult};
 use rmcp::service::{
-    ClientInitializeError, RequestContext, RxJsonRpcMessage, ServiceError, TxJsonRpcMessage,
+    ClientInitializeError, NotificationContext, RequestContext, RxJsonRpcMessage, Service,
+    ServiceError, TxJsonRpcMessage,
 };
 use rmcp::transport::Transport;
 use rmcp::transport::streamable_http_client::StreamableHttpError;
-use rmcp::{ClientHandler, ErrorData, RoleClient};
+use rmcp::{ErrorData, RoleClient};
 use serde_json::Value;
 
 use super::event::{McpDirection, McpEventKind, McpLog};
@@ -101,8 +100,8 @@ impl<T: Transport<RoleClient>> Transport<RoleClient> for Logged<T> {
     }
 }
 
-/// The client handler: it advertises no capabilities and answers every server request with
-/// "method not found", noting the refusal in the log.
+/// The client handler: it advertises no capabilities and answers every server request but
+/// a ping with "method not found", noting the refusal in the log.
 pub(crate) struct Refuser {
     log: Arc<McpLog>,
 }
@@ -129,48 +128,33 @@ impl Refuser {
     }
 }
 
-#[expect(
-    deprecated,
-    reason = "sampling and roots are refused, which names their types"
-)]
-impl ClientHandler for Refuser {
+// At this layer rather than as a handler, which would answer some requests itself, unlogged.
+impl Service<RoleClient> for Refuser {
+    async fn handle_request(
+        &self,
+        request: ServerRequest,
+        _context: RequestContext<RoleClient>,
+    ) -> Result<ClientResult, ErrorData> {
+        match request {
+            ServerRequest::PingRequest(_) => Ok(ClientResult::empty(())),
+            other => Err(self.refuse(other.method())),
+        }
+    }
+
+    async fn handle_notification(
+        &self,
+        _notification: ServerNotification,
+        _context: NotificationContext<RoleClient>,
+    ) -> Result<(), ErrorData> {
+        Ok(())
+    }
+
     fn get_info(&self) -> ClientConfig {
         ClientConfig::new(
             ClientCapabilities::default(),
             Implementation::new("apinata", env!("CARGO_PKG_VERSION")),
         )
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
-    }
-
-    async fn create_message(
-        &self,
-        _params: CreateMessageRequestParams,
-        _context: RequestContext<RoleClient>,
-    ) -> Result<CreateMessageResult, ErrorData> {
-        Err(self.refuse("sampling/createMessage"))
-    }
-
-    async fn list_roots(
-        &self,
-        _context: RequestContext<RoleClient>,
-    ) -> Result<ListRootsResult, ErrorData> {
-        Err(self.refuse("roots/list"))
-    }
-
-    async fn create_elicitation(
-        &self,
-        _request: ElicitRequestParams,
-        _context: RequestContext<RoleClient>,
-    ) -> Result<ElicitResult, ErrorData> {
-        Err(self.refuse("elicitation/create"))
-    }
-
-    async fn on_custom_request(
-        &self,
-        request: CustomRequest,
-        _context: RequestContext<RoleClient>,
-    ) -> Result<CustomResult, ErrorData> {
-        Err(self.refuse(&request.method))
     }
 }
 
