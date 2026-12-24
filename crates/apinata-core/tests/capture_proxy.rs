@@ -302,9 +302,13 @@ async fn connect_tunnels_tls_and_records_only_the_authority() {
         .unwrap();
     let head = read_head(&mut tcp).await;
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    let config = ClientConfig::builder()
-        .with_root_certificates(test_roots())
-        .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(test_roots())
+    .with_no_client_auth();
     let name = ServerName::try_from("localhost").unwrap();
     let mut stream = TlsConnector::from(Arc::new(config))
         .connect(name, tcp)

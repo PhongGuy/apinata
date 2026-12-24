@@ -114,9 +114,13 @@ async fn tls_get(port: u16, config: ClientConfig) -> std::io::Result<String> {
 #[tokio::test]
 async fn the_tls_server_speaks_with_the_test_pki() {
     let server = tls_server(false).await;
-    let config = ClientConfig::builder()
-        .with_root_certificates(test_roots())
-        .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(test_roots())
+    .with_no_client_auth();
     let reply = tls_get(server.port, config).await.expect("handshake");
     assert!(reply.ends_with("ok"), "{reply}");
     assert_eq!(server.connections(), 1);
@@ -124,10 +128,14 @@ async fn the_tls_server_speaks_with_the_test_pki() {
     let mtls = tls_server(true).await;
     let chain = vec![CertificateDer::from_pem_file(pki("client.pem")).expect("client.pem")];
     let key = PrivateKeyDer::from_pem_file(pki("client.key")).expect("client.key");
-    let config = ClientConfig::builder()
-        .with_root_certificates(test_roots())
-        .with_client_auth_cert(chain, key)
-        .expect("client auth");
+    let config = ClientConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(test_roots())
+    .with_client_auth_cert(chain, key)
+    .expect("client auth");
     let reply = tls_get(mtls.port, config).await.expect("mutual handshake");
     assert!(reply.ends_with("ok"), "{reply}");
 }
