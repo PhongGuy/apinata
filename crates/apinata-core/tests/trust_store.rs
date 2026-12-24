@@ -615,3 +615,33 @@ fn a_denied_socket_written_as_a_url_pauses_the_list_until_it_is_removed() {
     assert!(store.is_denied(plain.coll.path(), socket));
     assert!(store.unreadable_denied(plain.coll.path()).is_empty());
 }
+
+#[test]
+fn untrust_takes_a_host_off_the_trusted_list() {
+    let hand = ByHand::new(&["a.example", "b.example"], &["evil.example"]);
+    let mut store = hand.load();
+    assert!(store.untrust(hand.coll.path(), "a.example"));
+    assert!(!store.untrust(hand.coll.path(), "a.example"), "it is gone");
+    assert_eq!(store.trusted(hand.coll.path()), ["b.example"]);
+    assert_eq!(store.denied(hand.coll.path()), ["evil.example"]);
+}
+
+#[test]
+fn untrust_leaves_an_unreadable_entry_of_the_same_text() {
+    let raw = "*.example.com";
+    let hand = ByHand::new(&[raw, "api.example.com"], &[raw]);
+    let mut store = hand.load();
+    assert!(store.untrust(hand.coll.path(), raw));
+    assert_eq!(store.trusted(hand.coll.path()), ["api.example.com"]);
+    assert_eq!(store.unreadable_denied(hand.coll.path()), [raw]);
+    store.save().unwrap();
+    assert!(!hand.trusts("api.example.com"), "the list is still paused");
+}
+
+#[test]
+fn untrust_leaves_a_host_that_is_only_denied() {
+    let hand = ByHand::new(&[], &["x.example"]);
+    let mut store = hand.load();
+    assert!(!store.untrust(hand.coll.path(), "x.example"));
+    assert!(store.is_denied(hand.coll.path(), "x.example"));
+}

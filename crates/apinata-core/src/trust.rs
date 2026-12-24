@@ -381,6 +381,18 @@ impl TrustStore {
         Ok(())
     }
 
+    /// Take `host`, exactly as [`TrustStore::trusted`] lists it, off `collection`'s trusted list
+    /// alone; `true` when it was there. No denied entry changes, not even an unreadable one of
+    /// the same text, so this never lifts a refusal.
+    pub fn untrust(&mut self, collection: &Path, host: &str) -> bool {
+        let Some(lists) = self.collections.get_mut(&key(collection)) else {
+            return false;
+        };
+        let before = lists.trusted.len();
+        lists.trusted.retain(|h| h != host);
+        before != lists.trusted.len()
+    }
+
     /// Take `host` off both of `collection`'s lists; `true` when it was on either.
     /// Text equal to an unreadable denied entry removes that entry, and never the denied host
     /// it might also parse to.
