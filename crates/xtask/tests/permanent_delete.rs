@@ -39,7 +39,10 @@ fn item_ops_names(text: &str) -> Vec<String> {
             let group = rest.strip_prefix('{').and_then(|r| r.split('}').next());
             let one = rest.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '*');
             match group {
-                Some(group) => names.extend(group.split(',').map(|n| n.trim().to_owned())),
+                Some(group) => names.extend(group.split(',').map(|n| {
+                    let renamed = n.trim().starts_with("self as ");
+                    if renamed { "as" } else { n.trim() }.to_owned()
+                })),
                 None => names.extend(one.take(1).map(str::to_owned)),
             }
         }
@@ -67,6 +70,53 @@ fn the_command_line_and_the_mcp_server_never_name_cores_permanent_item_delete() 
     assert_eq!(trashes, 2, "the scan sees both callers of the trash");
 }
 
+/// Each line of the command line's and the MCP server's sources with a `.delete(` call. Text cannot
+/// tell a collection's permanent delete from another type's.
+fn delete_calls(files: &[(String, String)]) -> Vec<(&str, &str)> {
+    let shells = ["crates/apinata-cli/", "crates/apinata-mcp/"];
+    (files.iter())
+        .filter(|(file, _)| shells.iter().any(|s| file.starts_with(s)))
+        .flat_map(|(file, text)| text.lines().map(move |line| (file.as_str(), line.trim())))
+        .filter(|(_, line)| line.contains(".delete("))
+        .collect()
+}
+
+#[test]
+fn the_command_line_and_the_mcp_server_delete_only_cookies_and_secrets() {
+    let mut files = source_files();
+    files.sort();
+    assert_eq!(
+        delete_calls(&files),
+        [
+            ("crates/apinata-cli/src/env_cmd.rs", "self.inner.delete(k)"),
+            ("crates/apinata-cli/src/import.rs", "self.inner.delete(key)"),
+            (
+                "crates/apinata-mcp/src/cookies.rs",
+                "removed: jar.delete(domain, &args.path, &args.name),"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_scan_sees_a_collections_own_delete() {
+    let text = "fn f() {\n    c.delete(&item)?;\n}";
+    let file = |name: &str| (name.to_owned(), text.to_owned());
+    let files = [
+        file("crates/apinata-app/src/a.rs"),
+        file("crates/apinata-cli/src/b.rs"),
+        file("crates/apinata-mcp/src/c.rs"),
+    ];
+    let found = delete_calls(&files);
+    assert_eq!(
+        found,
+        [
+            ("crates/apinata-cli/src/b.rs", "c.delete(&item)?;"),
+            ("crates/apinata-mcp/src/c.rs", "c.delete(&item)?;"),
+        ]
+    );
+}
+
 #[test]
 fn the_scan_reads_paths_groups_globs_and_renames() {
     for (text, names) in [
@@ -77,6 +127,7 @@ fn the_scan_reads_paths_groups_globs_and_renames() {
         ),
         ("use core::item_ops::*;", vec!["*"]),
         ("use core::item_ops as ops;", vec!["as"]),
+        ("use core::item_ops::{self as ops};", vec!["as"]),
         ("use core::{Collection, item_ops};", vec![]),
     ] {
         assert_eq!(item_ops_names(text), names, "{text}");
