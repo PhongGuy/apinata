@@ -645,3 +645,13 @@ fn untrust_leaves_a_host_that_is_only_denied() {
     assert!(!store.untrust(hand.coll.path(), "x.example"));
     assert!(store.is_denied(hand.coll.path(), "x.example"));
 }
+
+#[test]
+fn a_denied_address_range_pauses_the_list() {
+    let hand = ByHand::new(&["192.168.1.5"], &["192.168.1.0/24"]);
+    assert!(!hand.trusts("192.168.1.5"));
+    assert_eq!(
+        hand.load().unreadable_denied(hand.coll.path()),
+        ["192.168.1.0/24"]
+    );
+}

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use url::{Host, Url};
 
@@ -168,7 +168,14 @@ pub(crate) fn refused_host(input: &str) -> Option<String> {
         && text
             .split_once("//")
             .is_some_and(|(before, _)| is_host(before));
-    (!scheme_as_host && !slashes_after_word).then_some(host)
+    // `10.0.0.0/8` means every address in the range, not the one the parser reads.
+    let is_address = host.starts_with('[') || host.parse::<Ipv4Addr>().is_ok();
+    let address_range = is_address
+        && after_scheme.split_once('/').is_some_and(|(before, bits)| {
+            let no_port = before.ends_with(']') || !before.contains(':');
+            no_port && matches!(bits.len(), 1..=3) && bits.bytes().all(|b| b.is_ascii_digit())
+        });
+    (!scheme_as_host && !slashes_after_word && !address_range).then_some(host)
 }
 
 /// The key a denied entry is kept under: a Unix socket key, or its [`refused_host`].
@@ -591,6 +598,10 @@ mod tests {
             ("example.com/items:batch", "example.com"),
             ("localhost/a//b", "localhost"),
             ("localhost:3000//x", "localhost"),
+            ("10.0.0.1/v1", "10.0.0.1"),
+            ("10.0.0.1:8080/24", "10.0.0.1"),
+            ("10.0.0.1/24/x", "10.0.0.1"),
+            ("api.example.com/24", "api.example.com"),
         ] {
             assert_eq!(refused_host(input).as_deref(), Some(host), "{input:?}");
         }
@@ -638,6 +649,12 @@ mod tests {
             "https://example.com:/x",
             "///https//evil.example",
             "////https:/evil.example",
+            "192.168.1.0/24",
+            "10.0.0.0/8",
+            " 10.0.0.0/8 ",
+            "https://10.0.0.0/8",
+            "2001:db8::/32",
+            "[2001:db8::]/32",
         ] {
             assert_eq!(refused_host(input), None, "{input:?}");
         }

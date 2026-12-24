@@ -632,3 +632,15 @@ fn a_hand_edited_address_with_a_path_or_token_is_not_listed() {
     ]}));
     assert_eq!(k.listed(), [allowed("https://specs.example.com")]);
 }
+
+#[test]
+fn a_refused_address_range_asks_again_about_an_allowed_address() {
+    let k = kept();
+    k.write_entry(json!({
+        "contract_hosts": {"192.168.1.0/24": false},
+        "contract_origins": ["https://192.168.1.5"]
+    }));
+    assert_eq!(k.answer("https://192.168.1.5/a"), None);
+    ScriptTrust::update(&k.file, |_| ()).unwrap();
+    assert_eq!(k.answer("https://192.168.1.5/a"), None, "after a save");
+}
