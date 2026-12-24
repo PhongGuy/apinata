@@ -2,7 +2,9 @@
 //! through the same edit setters the editor uses so unchanged bytes stay byte-identical.
 
 use crate::collection::{Collection, FOLDER_FILE, ROOT_FILE};
+use crate::document::Document;
 use crate::edit::{BodySpec, KeyValue, MultipartValue, Param, ParamKind};
+use crate::error::SaveError;
 use crate::item_path::ItemPath;
 use crate::regex::RegexPool;
 use crate::request::RequestFile;
@@ -85,7 +87,7 @@ impl ReplaceReport {
 
 /// The searched fields of one request, copied out so they can be edited and written back.
 /// It mirrors the request walk in `search.rs`, which must cover exactly the same fields; the
-/// config script walk there is mirrored by `Collection::plan_config`.
+/// config script walk there is mirrored by `Editor::scripts`.
 struct Model {
     name: String,
     url: String,
@@ -109,20 +111,24 @@ struct Touched {
 }
 
 /// What a replace will write to one item, worked out before any item is saved.
-enum Edit {
+struct Edit {
+    item: SearchItem,
+    path: ItemPath,
+    name: String,
+    /// The hash of the file's bytes the edit was worked out from. Settling one item's conflict
+    /// can reload others, and an edit of older text must not be written over the new.
+    loaded: Option<u64>,
+    change: Change,
+    count: usize,
+}
+
+enum Change {
     Request {
-        path: ItemPath,
         model: Model,
         touched: Touched,
-        count: usize,
     },
     /// A folder's or the collection's scripts, only those that changed.
-    Config {
-        item: SearchItem,
-        path: ItemPath,
-        scripts: Vec<(ScriptPhase, String)>,
-        count: usize,
-    },
+    Scripts(Vec<(ScriptPhase, String)>),
 }
 
 /// Applies one replacement to fields in search order, counting what it changed.
@@ -213,6 +219,21 @@ impl<'a> Editor<'a> {
         Ok(t)
     }
 
+    /// The scripts of a folder or the collection that changed, with their new code.
+    fn scripts(
+        &mut self,
+        script: impl Fn(ScriptPhase) -> String,
+    ) -> Result<Vec<(ScriptPhase, String)>, SearchError> {
+        let mut changed = Vec::new();
+        for phase in CONFIG_PHASES {
+            let mut code = script(phase);
+            if self.apply(SearchField::Script, Some(phase.as_str()), &mut code)? {
+                changed.push((phase, code));
+            }
+        }
+        Ok(changed)
+    }
+
     fn body(&mut self, body: &mut BodySpec) -> Result<bool, SearchError> {
         use SearchField::Body;
         let mut changed = false;
@@ -301,9 +322,10 @@ impl Collection {
     /// file through its edit setters so the rest of its bytes stay as they were. In regex mode
     /// `$1`..`$99`, `${n}`, `$&` and `$$` expand in the replacement. Files with unsaved edits
     /// are skipped and named; one that cannot be edited or saved is reloaded from disk and
-    /// reported in `failed`. Fails only for a pattern that is invalid or needs more work than the
-    /// limit allows on any item, before anything changes. A URL replace rewrites an existing
-    /// `params` block only when it changed the params the URL implies, and never adds one.
+    /// reported in `failed`, as is one whose newer text was read from disk while an earlier file
+    /// was saved. Fails only for a pattern that is invalid or needs more work than the limit
+    /// allows on any item, before anything changes. A URL replace rewrites an existing `params`
+    /// block only when it changed the params the URL implies, and never adds one.
     pub fn replace(
         &mut self,
         query: &str,
@@ -339,89 +361,105 @@ impl Collection {
             if target.is_some_and(|t| t.item != item || t.path != path) {
                 continue;
             }
-            let editor = Editor::new(&matcher, replacement, target, &mut pool);
-            edits.extend(match item {
-                SearchItem::Request => self.plan_request(path, editor)?,
-                SearchItem::Folder | SearchItem::Collection => {
-                    self.plan_config(item, path, editor)?
-                }
-            });
+            let mut editor = Editor::new(&matcher, replacement, target, &mut pool);
+            edits.extend(self.plan_edit(item, path, &mut editor)?);
         }
         for edit in edits {
-            match edit {
-                Edit::Request {
-                    path,
-                    model,
-                    touched,
-                    count,
-                } => self.write_request(path, model, &touched, count, &mut report),
-                Edit::Config {
-                    item,
-                    path,
-                    scripts,
-                    count,
-                } => self.write_config(item, &path, scripts, count, &mut report),
-            }
+            self.write_edit(edit, &mut report);
         }
         Ok(report)
     }
 
-    /// The edit of one request's fields; `None` when nothing in it matched.
-    fn plan_request(
+    /// The document an edit of `item` goes to; `None` when the item, or a folder's
+    /// `folder.yml`, is not loaded.
+    fn searched_document(&self, item: SearchItem, path: &ItemPath) -> Option<&Document> {
+        match item {
+            SearchItem::Request => self.request(path).map(RequestFile::document),
+            SearchItem::Folder => self.folder(path)?.document(),
+            SearchItem::Collection => Some(self.file().document()),
+        }
+    }
+
+    /// The edit of one item; `None` when nothing in it matched. A folder without a loaded file
+    /// is passed over, so no `folder.yml` is ever created.
+    fn plan_edit(
         &self,
+        item: SearchItem,
         path: ItemPath,
-        mut editor: Editor<'_>,
+        editor: &mut Editor<'_>,
     ) -> Result<Option<Edit>, SearchError> {
-        let Some(request) = self.request(&path) else {
+        let Some(loaded) = self
+            .searched_document(item, &path)
+            .map(Document::loaded_hash)
+        else {
             return Ok(None);
         };
-        let mut model = Model::of(request);
-        let touched = editor.model(&mut model)?;
+        let planned = match item {
+            SearchItem::Request => match self.request(&path) {
+                Some(request) => {
+                    let mut model = Model::of(request);
+                    let touched = editor.model(&mut model)?;
+                    Some((request.name(), Change::Request { model, touched }))
+                }
+                None => None,
+            },
+            SearchItem::Folder => match self.folder(&path).and_then(|f| Some((f, f.file()?))) {
+                Some((folder, file)) => {
+                    let scripts = editor.scripts(|phase| file.script(phase))?;
+                    Some((folder.name(), Change::Scripts(scripts)))
+                }
+                None => None,
+            },
+            SearchItem::Collection => {
+                let scripts = editor.scripts(|phase| self.file().script(phase))?;
+                Some((self.name(), Change::Scripts(scripts)))
+            }
+        };
         let count = editor.count;
-        Ok((count > 0).then_some(Edit::Request {
+        Ok(planned.filter(|_| count > 0).map(|(name, change)| Edit {
+            name: name.to_owned(),
+            item,
             path,
-            model,
-            touched,
+            loaded,
+            change,
             count,
         }))
     }
 
-    /// The edit of the scripts of a folder's `folder.yml` or of `opencollection.yml`; `None`
-    /// when nothing matched. A folder without a loaded file is passed over, so no `folder.yml`
-    /// is ever created.
-    fn plan_config(
-        &self,
-        item: SearchItem,
-        path: ItemPath,
-        mut editor: Editor<'_>,
-    ) -> Result<Option<Edit>, SearchError> {
-        let all = if item == SearchItem::Collection {
-            CONFIG_PHASES.map(|p| (p, self.file().script(p)))
-        } else {
-            let Some(file) = self.folder(&path).and_then(|f| f.file()) else {
-                return Ok(None);
-            };
-            CONFIG_PHASES.map(|p| (p, file.script(p)))
-        };
-        let mut scripts = Vec::new();
-        for (phase, mut code) in all {
-            if editor.apply(SearchField::Script, Some(phase.as_str()), &mut code)? {
-                scripts.push((phase, code));
+    /// Save one edit, unless its item holds unsaved edits or is no longer what the edit was
+    /// worked out from. Working it out again could hit a limit after other files were saved.
+    fn write_edit(&mut self, edit: Edit, report: &mut ReplaceReport) {
+        let now = self
+            .searched_document(edit.item, &edit.path)
+            .map(|doc| (doc.is_dirty(), doc.loaded_hash()));
+        match now {
+            Some((true, _)) => report.skipped_unsaved.push(edit.name),
+            Some((false, loaded)) if loaded == edit.loaded => match edit.change {
+                Change::Request { model, touched } => {
+                    self.write_request(edit.path, edit.name, model, &touched, edit.count, report)
+                }
+                Change::Scripts(scripts) => self.write_config(
+                    edit.item, &edit.path, edit.name, scripts, edit.count, report,
+                ),
+            },
+            _ => {
+                let file = match edit.item {
+                    SearchItem::Request => Some(edit.path),
+                    SearchItem::Folder => edit.path.join(FOLDER_FILE),
+                    SearchItem::Collection => ItemPath::new(ROOT_FILE),
+                };
+                let path = file.map_or_else(|| self.root().to_owned(), |f| f.to_path(self.root()));
+                let reason = SaveError::Conflict { path }.to_string();
+                report.failed.push((edit.name, reason));
             }
         }
-        let count = editor.count;
-        Ok((count > 0).then_some(Edit::Config {
-            item,
-            path,
-            scripts,
-            count,
-        }))
     }
 
     /// Save one request's edit through its setters.
     fn write_request(
         &mut self,
         path: ItemPath,
+        name: String,
         model: Model,
         touched: &Touched,
         count: usize,
@@ -430,11 +468,6 @@ impl Collection {
         let Some(request) = self.request_mut(&path) else {
             return;
         };
-        let name = request.name().to_owned();
-        if request.is_dirty() {
-            report.skipped_unsaved.push(name);
-            return;
-        }
         let outcome = model
             .write(request, touched)
             .map_err(|e| e.to_string())
@@ -467,24 +500,11 @@ impl Collection {
         &mut self,
         item: SearchItem,
         path: &ItemPath,
+        name: String,
         scripts: Vec<(ScriptPhase, String)>,
         count: usize,
         report: &mut ReplaceReport,
     ) {
-        // The name and state are read under a shared borrow; the file is borrowed mutably only
-        // once there is something to write.
-        let (name, dirty) = if item == SearchItem::Collection {
-            (self.name().to_owned(), self.file().is_dirty())
-        } else {
-            let Some((folder, file)) = self.folder(path).and_then(|f| Some((f, f.file()?))) else {
-                return;
-            };
-            (folder.name().to_owned(), file.is_dirty())
-        };
-        if dirty {
-            report.skipped_unsaved.push(name);
-            return;
-        }
         let edits = scripts.into_iter();
         let (file_path, saved, shown) = if item == SearchItem::Collection {
             let file = self.file_mut();
