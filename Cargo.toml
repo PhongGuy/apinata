@@ -93,7 +93,7 @@ bytes = "=1.12.2"
 async-compression = { version = "=0.4.54", default-features = false, features = ["tokio", "gzip", "zlib", "deflate", "brotli", "zstd"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false }
 # A real Socket.IO server for tests only; never a normal dependency.
-socketioxide = { version = "=0.18.9", default-features = false }
+socketioxide = { version = "=0.19.2", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rquickjs = { version = "=0.15.0", default-features = false, features = ["std", "futures", "parallel"] }
 wiremock = "0.6.5"
