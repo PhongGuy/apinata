@@ -339,6 +339,23 @@ mod tests {
         );
     }
 
+    // Nothing keeps a load send's result, so its credentials are not worked out.
+    #[tokio::test]
+    async fn a_send_under_load_does_not_list_its_credentials() {
+        let server = ok_server().await;
+        let auth = "  auth:\n    type: bearer\n    token: literal-token\n";
+        let dir = one(&format!("{}/a", server.uri()), auth);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        let exec = Arc::new(Executor::new(ExecOptions::new()).unwrap());
+        for (opts, listed) in [(RunOptions::new(), 2), (RunOptions::new().under_load(), 0)] {
+            let path = plan.items().next().unwrap().clone();
+            let request = plan.requests().next().unwrap();
+            let result = send_one(path, request, &ctx, &exec, &opts, &CancelHandle::new()).await;
+            assert_eq!(result.outcome, Outcome::Passed);
+            assert_eq!(result.auth_values().len(), listed);
+        }
+    }
+
     fn scripted(code: &str) -> String {
         format!(
             "runtime:\n  scripts:\n    - type: before-request\n      code: |-\n        {code}\n"

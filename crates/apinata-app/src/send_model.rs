@@ -920,8 +920,8 @@ impl SendModel {
             }
             // A draft's snapshot hides every value a live view masks, such as a password typed
             // into the url or a value a script tainted.
+            let hidden = last_response::kept_secrets(&secrets, &result);
             let request = self.snapshot.take().map(|mut snap| {
-                let hidden = last_response::kept_secrets(&secrets, &result);
                 scrub::scrub_snapshot(&mut snap, &hidden);
                 snap.to_json()
             });
@@ -929,7 +929,8 @@ impl SendModel {
                 request,
                 origin: None,
             };
-            self.shown_secrets = secrets.clone();
+            // A comparison masks the live side as the store masks the kept one.
+            self.shown_secrets = hidden;
             if let Some(answer) =
                 last_response::record(root, item, Arc::clone(&result), secrets, extra, cx)
             {

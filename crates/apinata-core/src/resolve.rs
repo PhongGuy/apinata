@@ -57,6 +57,10 @@ use crate::url_mask::{Parts, Sent, UrlMask, can_be_cut, url_rest};
 use crate::url_params::table_escape_spots;
 use crate::{HttpVersionPolicy, TlsVerify};
 
+mod kept;
+
+pub(crate) use kept::secrets_now;
+
 /// A request with its variables resolved, ready to send.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
