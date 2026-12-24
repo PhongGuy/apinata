@@ -640,3 +640,18 @@ fn the_shown_secrets_are_all_the_kept_copy_hides(cx: &mut TestAppContext) {
     let shown = model.read_with(cx, |m, _| m.shown_secrets().to_vec());
     assert!(shown.iter().any(|v| v == "hunter2pw"), "{shown:?}");
 }
+
+// The kept copy hides the send's own credential, so the live side of a comparison must too.
+#[gpui_kit::test]
+fn the_shown_secrets_hold_the_sends_credential(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = echo_server(cx);
+    let extra = format!("  auth:\n    type: bearer\n    token: {ECHO_SECRET}\n");
+    let col = collection_for(&server.uri(), &extra);
+    let s = started(cx, &col);
+    let model = sender(cx, &s.ws);
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    finished(cx, &model);
+    let shown = model.read_with(cx, |m, _| m.shown_secrets().to_vec());
+    assert!(shown.iter().any(|v| v == ECHO_SECRET), "{shown:?}");
+}
