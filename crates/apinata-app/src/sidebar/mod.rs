@@ -2,6 +2,7 @@
 
 pub mod batch;
 pub mod drop;
+mod for_good;
 pub mod history;
 pub mod menu;
 pub mod model;
@@ -301,6 +302,8 @@ pub struct Sidebar {
     multi: Multi,
     // Multi-item commands in flight, each summarised by one toast when finished.
     batches: Vec<Batch>,
+    // Whether a question about deleting for good waits for its answer; see `for_good`.
+    offering: bool,
     // Finished tree actions, oldest first, that Ctrl+Z (or a delete's toast) can undo, the
     // steps Ctrl+Shift+Z can redo, and the moves and renames still waiting for their answers.
     history: Vec<TreeStep>,
@@ -440,6 +443,7 @@ impl Sidebar {
             key_menu: None,
             multi: Multi::default(),
             batches: Vec::new(),
+            offering: false,
             clipboard: None,
             cuts: HashMap::new(),
             moves: HashMap::new(),
@@ -2068,10 +2072,14 @@ impl Sidebar {
                 batch.settle(acked);
             }
         }
-        let (done, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.batches)
+        let (mut done, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.batches)
             .into_iter()
             .partition(Batch::is_finished);
         self.batches = open;
+        // First, so an item the question is about is not reported as a failure too.
+        for batch in &mut done {
+            self.offer_for_good(batch, window, cx);
+        }
         for notice in done.iter().filter_map(Batch::unsaved_notice) {
             window.push_toast(ui::info_toast(notice), cx);
         }
