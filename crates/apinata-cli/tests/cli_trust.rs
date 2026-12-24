@@ -253,3 +253,13 @@ fn a_hand_written_denied_entry_never_drives_the_terminal() {
         assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
     }
 }
+
+#[test]
+fn removing_an_unreadable_entry_leaves_a_host_it_also_parses_to() {
+    let fx = Fx::new();
+    fx.by_hand(&[], &["https:/evil.example", "evil.example"]);
+    fx.trust(&["remove", "https:/evil.example"]).code(0);
+    let store = fx.store();
+    assert!(store.is_denied(&fx.root(), "evil.example"));
+    assert!(store.unreadable_denied(&fx.root()).is_empty());
+}
