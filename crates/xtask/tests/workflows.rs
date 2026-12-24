@@ -117,8 +117,8 @@ fn every_job_has_a_timeout() {
         for (job, body) in wf["jobs"].as_mapping().unwrap() {
             let minutes = body["timeout-minutes"].as_u64();
             assert!(
-                matches!(minutes, Some(1..=90)),
-                "{name}: {job:?} has timeout-minutes {:?}, want 1 to 90",
+                matches!(minutes, Some(1..=110)),
+                "{name}: {job:?} has timeout-minutes {:?}, want 1 to 110",
                 body["timeout-minutes"]
             );
         }
@@ -194,7 +194,8 @@ fn the_ci_gate_job_outlasts_its_install_and_gate_steps_together() {
 
 #[test]
 fn the_ci_gate_step_fits_a_cold_build_cache() {
-    // A changed lockfile misses the Rust cache and rebuilds everything, which overran 35 minutes.
+    // A changed lockfile or a new Rust release misses the cache and rebuilds everything, which
+    // overran 50 minutes with the last checks still to come.
     let ci = load("ci.yml");
     let gate = steps(&ci, "gate")
         .into_iter()
@@ -202,8 +203,8 @@ fn the_ci_gate_step_fits_a_cold_build_cache() {
         .unwrap();
     let minutes = gate["timeout-minutes"].as_u64().unwrap_or(0);
     assert!(
-        minutes >= 50,
-        "the gate step allows {minutes} min, want at least 50"
+        minutes >= 70,
+        "the gate step allows {minutes} min, want at least 70"
     );
 }
 
