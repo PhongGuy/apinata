@@ -2,8 +2,9 @@
 //!
 //! The `trash` crate's delete returns nothing, so where it can list the trash (freedesktop
 //! and Windows) the trashed item is found again by listing before and after, and restore goes
-//! through its `os_limited` API. macOS has no listing, so the item is looked up by name in
-//! `~/.Trash` and put back by a rename. Elsewhere there is no trash at all.
+//! through its `os_limited` API. An item still in place afterwards was refused. macOS has no
+//! listing, so the item is looked up by name in `~/.Trash` and put back by a rename. Elsewhere
+//! there is no trash at all.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -135,18 +136,70 @@ mod imp {
         let parent = path.parent().ok_or_else(|| failed("no parent directory"))?;
         let parent = parent.canonicalize().map_err(failed)?;
         let original: PathBuf = super::shell_form(&parent).join(name);
-        let known: HashSet<OsString> = listed(&original)?.into_iter().map(|i| i.id).collect();
-        trash::delete(&original).map_err(|e| TrashError::Unavailable(describe(&e)))?;
+        take(&original, || trash::delete(&original), || listed(&original))
+    }
+
+    /// Trashes `original` with `delete`, then asks the bin through `list` what became of it. An
+    /// item still in place was `Refused`; one gone without an entry gets an empty id, which
+    /// `restore` reports as unsupported.
+    fn take(
+        original: &Path,
+        delete: impl FnOnce() -> Result<(), trash::Error>,
+        list: impl Fn() -> Result<Vec<trash::TrashItem>, TrashError>,
+    ) -> Result<TrashHandle, TrashError> {
+        let known: HashSet<OsString> = list()?.into_iter().map(|i| i.id).collect();
+        delete().map_err(|e| match &e {
+            trash::Error::Os { code, description } => {
+                let why = refusal(*code, description);
+                match in_place(original) {
+                    true => TrashError::Refused(why),
+                    false => TrashError::Failed(why),
+                }
+            }
+            e => TrashError::Unavailable(describe(e)),
+        })?;
         // The newest entry for this path that was not there before is the one just made.
-        listed(&original)?
-            .into_iter()
-            .filter(|i| !known.contains(&i.id))
-            .max_by_key(|i| i.time_deleted)
-            .map(|i| TrashHandle::new(original.clone(), i.id))
-            .ok_or_else(|| failed("the item was trashed but could not be found in the trash"))
+        let made = list().ok().and_then(|items| {
+            let new = items.into_iter().filter(|i| !known.contains(&i.id));
+            new.max_by_key(|i| i.time_deleted)
+        });
+        match made {
+            Some(item) => Ok(TrashHandle::new(original.to_path_buf(), item.id)),
+            None if in_place(original) => {
+                Err(TrashError::Refused("the trash did not take it".into()))
+            }
+            None => Ok(TrashHandle::new(original.to_path_buf(), OsString::new())),
+        }
+    }
+
+    /// Whether anything, a dangling link included, may still sit at `path`.
+    fn in_place(path: &Path) -> bool {
+        !matches!(path.symlink_metadata(), Err(e) if says_gone(&e))
+    }
+
+    /// Whether `error` proves the path is missing. The error kind also calls an unreachable share
+    /// "not found", so this reads the code: 2 is a missing file everywhere, 3 a missing folder on
+    /// Windows.
+    fn says_gone(error: &std::io::Error) -> bool {
+        matches!(error.raw_os_error(), Some(2 | 3))
+    }
+
+    /// Why Windows would not recycle an item, for the shell's error `code`: plain words for the
+    /// Recycle Bin's own codes and the crate's `description` for the rest.
+    fn refusal(code: i32, description: &str) -> String {
+        match code.cast_unsigned() {
+            0x8027_0036 | 0x8027_003A => "there is no Recycle Bin for this location",
+            0x8027_0037 => "it is too large for the Recycle Bin",
+            0x8027_0038 => "its path is too long for the Recycle Bin",
+            _ => description,
+        }
+        .to_owned()
     }
 
     pub fn restore(handle: &TrashHandle) -> Result<(), TrashError> {
+        if handle.id().is_empty() {
+            return Err(TrashError::RestoreUnsupported);
+        }
         let item = listed(handle.original())?
             .into_iter()
             .find(|i| &i.id == handle.id())
@@ -175,6 +228,167 @@ mod imp {
             #[cfg(not(windows))]
             trash::Error::FileSystem { path, source } => format!("{}: {source}", path.display()),
             _ => "the trash refused it".to_owned(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::Cell;
+        use std::fs;
+        use trash::TrashItem;
+
+        /// A file in a temporary directory, standing in for the item to trash.
+        fn victim() -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("a.yml");
+            fs::write(&path, "x").expect("write");
+            (dir, path)
+        }
+
+        fn entry(path: &Path, id: &str, time_deleted: i64) -> TrashItem {
+            TrashItem {
+                id: id.into(),
+                name: path.file_name().expect("name").to_owned(),
+                original_parent: path.parent().expect("parent").to_owned(),
+                time_deleted,
+            }
+        }
+
+        /// A listing that gives `before` on the first call and `after` on the later ones.
+        fn lists(
+            before: Vec<TrashItem>,
+            after: Result<Vec<TrashItem>, &'static str>,
+        ) -> impl Fn() -> Result<Vec<TrashItem>, TrashError> {
+            let first = Cell::new(true);
+            move || match first.replace(false) {
+                true => Ok(before.clone()),
+                false => after.clone().map_err(failed),
+            }
+        }
+
+        fn os(code: u32) -> trash::Error {
+            trash::Error::Os {
+                code: code.cast_signed(),
+                description: "windows error: as the crate says".into(),
+            }
+        }
+
+        fn refused(got: Result<TrashHandle, TrashError>) -> String {
+            match got {
+                Err(TrashError::Refused(why)) => why,
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_new_entry_in_the_bin_is_the_handle() {
+            let (_dir, path) = victim();
+            let old = entry(&path, "old", 9);
+            let after = vec![
+                old.clone(),
+                entry(&path, "new", 5),
+                entry(&path, "newest", 6),
+            ];
+            let got = take(
+                &path,
+                || {
+                    fs::remove_file(&path).expect("rm");
+                    Ok(())
+                },
+                lists(vec![old], Ok(after)),
+            );
+            let handle = got.expect("trashed");
+            assert_eq!(handle.id(), "newest");
+            assert_eq!(handle.original(), path);
+        }
+
+        #[test]
+        fn an_item_the_bin_did_not_take_is_refused_while_it_is_still_there() {
+            let (_dir, path) = victim();
+            let old = entry(&path, "old", 9);
+            for after in [Ok(vec![old.clone()]), Err("no listing")] {
+                refused(take(&path, || Ok(()), lists(vec![old.clone()], after)));
+                assert!(path.exists(), "the item stays");
+            }
+        }
+
+        #[test]
+        fn an_item_gone_without_an_entry_gets_a_handle_that_names_none() {
+            for after in [Ok(Vec::new()), Err("no listing")] {
+                let (_dir, path) = victim();
+                let gone = || {
+                    fs::remove_file(&path).expect("rm");
+                    Ok(())
+                };
+                let handle = take(&path, gone, lists(Vec::new(), after)).expect("trashed");
+                assert!(handle.id().is_empty(), "{handle:?}");
+                let back = restore(&handle);
+                assert!(
+                    matches!(back, Err(TrashError::RestoreUnsupported)),
+                    "{back:?}"
+                );
+            }
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_dangling_link_counts_as_still_there() {
+            let (dir, _) = victim();
+            let link = dir.path().join("link.yml");
+            std::os::unix::fs::symlink(dir.path().join("nowhere"), &link).expect("link");
+            refused(take(&link, || Ok(()), lists(Vec::new(), Ok(Vec::new()))));
+        }
+
+        #[test]
+        fn an_unreachable_share_does_not_prove_an_item_gone() {
+            let code = std::io::Error::from_raw_os_error;
+            assert!(says_gone(&code(2)));
+            // Windows' "network path not found" and "network name not found".
+            assert!(!says_gone(&code(53)) && !says_gone(&code(67)));
+        }
+
+        #[test]
+        fn a_windows_failure_is_a_refusal_only_while_the_item_is_there() {
+            let (_dir, path) = victim();
+            let none = || lists(Vec::new(), Ok(Vec::new()));
+            assert_eq!(
+                refused(take(&path, || Err(os(0x8027_003A)), none())),
+                "there is no Recycle Bin for this location"
+            );
+            fs::remove_file(&path).expect("rm");
+            let got = take(&path, || Err(os(0x8007_0002)), none());
+            assert!(matches!(got, Err(TrashError::Failed(_))), "{got:?}");
+        }
+
+        #[test]
+        fn a_failure_that_is_not_from_windows_keeps_its_own_words() {
+            let (_dir, path) = victim();
+            let delete = || {
+                Err(trash::Error::Unknown {
+                    description: "no home".into(),
+                })
+            };
+            let got = take(&path, delete, lists(Vec::new(), Ok(Vec::new())));
+            assert!(
+                matches!(&got, Err(TrashError::Unavailable(why)) if why == "no home"),
+                "{got:?}"
+            );
+        }
+
+        #[test]
+        fn each_recycle_bin_code_has_plain_words_and_the_rest_keep_the_crates() {
+            let no_bin = "there is no Recycle Bin for this location";
+            for (code, want) in [
+                (0x8027_003A_u32, no_bin),
+                (0x8027_0036, no_bin),
+                (0x8027_0037, "it is too large for the Recycle Bin"),
+                (0x8027_0038, "its path is too long for the Recycle Bin"),
+                (0x8027_0035, "as given"),
+                (0x8007_0005, "as given"),
+            ] {
+                assert_eq!(refusal(code.cast_signed(), "as given"), want, "{code:#x}");
+            }
         }
     }
 }

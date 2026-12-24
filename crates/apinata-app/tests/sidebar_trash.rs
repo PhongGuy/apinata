@@ -458,6 +458,27 @@ fn a_broken_trash_prompts_like_no_trash(cx: &mut TestAppContext) {
     assert!(h.root.join("a.yml").exists());
 }
 
+#[gpui_kit::test]
+fn a_file_the_trash_refuses_stays_and_the_notice_says_why(cx: &mut TestAppContext) {
+    let bin = FakeTrash::refusing("there is no Recycle Bin for this location");
+    let h = open_sidebar_trash(cx, multi_files(), Some(Arc::new(bin)));
+    select_and_delete(cx, &h, "a.yml");
+    assert!(!confirm_open(cx), "a usable trash asks nothing");
+    assert!(h.root.join("a.yml").exists());
+    let texts: Vec<String> = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        log.read(cx).records().map(|r| r.text.to_string()).collect()
+    });
+    assert_eq!(
+        texts,
+        [
+            "Deleted 0 of 1. Could not delete: a.yml (could not move it to the trash: there is \
+             no Recycle Bin for this location, so nothing was deleted; to delete it for good, \
+             use your file manager)"
+        ]
+    );
+}
+
 #[allow(dead_code)]
 fn _action_exists(_: DeleteSelected) {}
 
