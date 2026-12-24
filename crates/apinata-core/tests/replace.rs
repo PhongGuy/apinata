@@ -780,3 +780,44 @@ fn a_grpc_hook_hit_rewrites_only_that_hook() {
     assert!(text.contains("code: new_end()"), "{text}");
     assert!(text.contains("code: old_start()"), "{text}");
 }
+
+#[test]
+fn a_replace_over_the_work_limit_changes_no_file() {
+    // The first request and the folder match and could be saved before the last is reached.
+    let hostile = "a".repeat(30) + "!";
+    let files = [
+        ("a.yml", request("aaa", "https://x.test/", "")),
+        (
+            "f/folder.yml",
+            "info:\n  name: f\n  type: folder\nrequest:\n  scripts:\n    - type: tests\n      code: aaa\n"
+                .to_owned(),
+        ),
+        ("z.yml", request(&hostile, "https://x.test/", "")),
+    ];
+    let borrowed: Vec<_> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let (d, mut c) = open(&borrowed);
+    let opts = lit().with_regex(true);
+    let err = c
+        .replace("(a+)+$", "b", &opts, ReplaceScope::all())
+        .unwrap_err();
+    assert!(
+        matches!(err, apinata_core::SearchError::TooCostly),
+        "{err:?}"
+    );
+    for (path, text) in &files {
+        assert_eq!(&disk(&d, path), text, "{path}");
+    }
+    // The loaded requests are as they were too, so a later save writes nothing of it.
+    assert_eq!(c.search("aaa").hits.len(), 3);
+    let one = c.replace("^a+$", "b", &opts, ReplaceScope::all()).unwrap();
+    assert_eq!((one.replaced, one.files_changed), (2, 2));
+}
+
+#[test]
+fn a_replace_steps_over_empty_matches() {
+    let (d, mut c) = open(&[("a.yml", &request("é😀bbéb", "https://x.test/", ""))]);
+    let opts = lit().with_regex(true);
+    let r = c.replace("b*", "-", &opts, ReplaceScope::all()).unwrap();
+    assert_eq!(r.replaced, 2);
+    assert!(disk(&d, "a.yml").contains("name: é😀-é-"));
+}

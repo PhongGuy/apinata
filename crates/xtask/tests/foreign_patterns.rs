@@ -20,10 +20,7 @@ const FIXED: &[&str] = &[
 ];
 
 /// The files still to move to the helper.
-const NOT_MOVED: &[&str] = &[
-    "crates/apinata-app/src/body_find.rs",
-    "crates/apinata-core/src/search.rs",
-];
+const NOT_MOVED: &[&str] = &["crates/apinata-app/src/body_find.rs"];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {

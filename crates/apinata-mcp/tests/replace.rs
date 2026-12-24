@@ -305,3 +305,21 @@ async fn the_replace_description_names_folder_and_collection_scripts() {
         "{description}"
     );
 }
+
+#[tokio::test]
+async fn a_regex_over_the_work_limit_is_an_error_and_writes_nothing() {
+    let hostile = request(&format!("{}!", "a".repeat(30)), 1, "GET", "http://x/aaa");
+    let server = TestServer::start(&[("opencollection.yml", ROOT), ("a.yml", &hostile)]).await;
+    let text = "the regular expression needs more work than the limit allows";
+    for dry_run in [true, false] {
+        let args = json!({"pattern": "(a+)+$", "replacement": "x", "regex": true,
+                          "dry_run": dry_run});
+        let message = server.err("replace", args).await;
+        assert!(message.contains(text), "{message}");
+    }
+    let message = server
+        .err("search", json!({"query": "(a+)+$", "regex": true}))
+        .await;
+    assert!(message.contains(text), "{message}");
+    assert_eq!(read(&server, "a.yml"), hostile);
+}
