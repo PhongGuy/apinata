@@ -1,6 +1,7 @@
 //! Host normalisation, loopback detection and the per-user trust file that records which
 //! hosts each collection may send to without approval, and which ones the user refused.
 
+use crate::folder_key::{FolderKey, Pairs, Rules, grouped};
 use crate::git::repo_lock::{FileLock, Polled, poll_lock};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -236,13 +237,14 @@ fn label_fault(input: &str) -> Option<&'static str> {
 }
 
 /// The per-user list of trusted and denied hosts, keyed by canonical collection root.
+/// Entries whose keys spell the same folder are read as one.
 /// Change the file with [`TrustStore::update`]. [`TrustStore::save`] alone replaces the whole
 /// file, so it can erase a change another program saved after this store was loaded.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TrustStore {
     path: PathBuf,
-    collections: BTreeMap<String, Lists>,
+    collections: BTreeMap<FolderKey, Lists>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -260,7 +262,7 @@ struct Lists {
 struct TrustFile {
     version: u32,
     #[serde(default)]
-    collections: BTreeMap<String, Lists>,
+    collections: Pairs<Lists>,
 }
 
 impl TrustStore {
@@ -275,9 +277,9 @@ impl TrustStore {
     }
 
     /// Load the store at `path`; a missing file is an empty store. Hand-written entries are
-    /// normalised, and a host on both lists is denied only. A trusted entry naming no host is
-    /// dropped; a denied one is kept as written and pauses its collection's trusted hosts.
-    /// Fails on unreadable or bad JSON.
+    /// normalised, entries whose keys spell the same folder are read as one, and a host on both
+    /// lists is denied only. A trusted entry naming no host is dropped; a denied one is kept as
+    /// written and pauses its collection's trusted hosts. Fails on unreadable or bad JSON.
     pub fn load(path: impl Into<PathBuf>) -> Result<TrustStore, TrustError> {
         let path = path.into();
         let text = match fs::read_to_string(&path) {
@@ -298,10 +300,14 @@ impl TrustStore {
         if file.version != 1 {
             return Err(malformed(format!("unsupported version {}", file.version)));
         }
-        let collections = file
-            .collections
+        let collections = grouped(file.collections, Rules::HERE)
             .into_iter()
-            .map(|(root, written)| {
+            .map(|(root, entries)| {
+                let mut written = Lists::default();
+                for entry in entries {
+                    written.trusted.extend(entry.trusted);
+                    written.denied.extend(entry.denied);
+                }
                 let mut lists = Lists::default();
                 for entry in written.denied {
                     match denied_key(&entry) {
@@ -351,6 +357,14 @@ impl TrustStore {
     /// The file this store loads from and saves to.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The key `collection`'s entry has in the file, as spelled there; the one it would get when it
+    /// has no entry.
+    pub fn stored_key(&self, collection: &Path) -> String {
+        let key = folder_key(collection);
+        let stored = self.collections.get_key_value(&key);
+        stored.map_or(&key, |(found, _)| found).as_str().to_owned()
     }
 
     /// Whether `host` is on `collection`'s trusted list. Exact match, no wildcards. Always
@@ -405,7 +419,7 @@ impl TrustStore {
                 ),
             });
         }
-        let lists = self.collections.entry(key(collection)).or_default();
+        let lists = self.collections.entry(folder_key(collection)).or_default();
         lists.denied.retain(|h| *h != host);
         push_new(&mut lists.trusted, host);
         Ok(())
@@ -415,7 +429,7 @@ impl TrustStore {
     /// change when `host` could not be read back as one host.
     pub fn deny(&mut self, collection: &Path, host: &str) -> Result<(), TrustError> {
         let host = denied_key(host).ok_or_else(|| invalid_host(host))?;
-        let lists = self.collections.entry(key(collection)).or_default();
+        let lists = self.collections.entry(folder_key(collection)).or_default();
         lists.trusted.retain(|h| *h != host);
         push_new(&mut lists.denied, host);
         Ok(())
@@ -425,7 +439,7 @@ impl TrustStore {
     /// alone; `true` when it was there. No denied entry changes, not even an unreadable one of
     /// the same text, so this never lifts a refusal.
     pub fn untrust(&mut self, collection: &Path, host: &str) -> bool {
-        let Some(lists) = self.collections.get_mut(&key(collection)) else {
+        let Some(lists) = self.collections.get_mut(&folder_key(collection)) else {
             return false;
         };
         let before = lists.trusted.len();
@@ -437,7 +451,7 @@ impl TrustStore {
     /// Text equal to an unreadable denied entry removes that entry, and never the denied host
     /// it might also parse to.
     pub fn remove(&mut self, collection: &Path, host: &str) -> bool {
-        let Some(lists) = self.collections.get_mut(&key(collection)) else {
+        let Some(lists) = self.collections.get_mut(&folder_key(collection)) else {
             return false;
         };
         if lists.unreadable.iter().any(|raw| raw == host) {
@@ -458,19 +472,20 @@ impl TrustStore {
     /// dropping collections with no entries. Unreadable denied entries are written as they
     /// were, after the denied hosts.
     pub fn save(&self) -> Result<(), TrustError> {
-        let collections = self
+        // Sorted by the keys the file shows, not by the text they are compared by.
+        let collections: BTreeMap<String, Lists> = self
             .collections
             .iter()
             .map(|(root, l)| {
                 let mut lists = l.clone();
                 lists.denied.append(&mut lists.unreadable);
-                (root.clone(), lists)
+                (root.as_str().to_owned(), lists)
             })
             .filter(|(_, l)| !l.trusted.is_empty() || !l.denied.is_empty())
             .collect();
         let file = TrustFile {
             version: 1,
-            collections,
+            collections: Pairs(collections.into_iter().collect()),
         };
         let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| TrustError::Io {
             path: self.path.clone(),
@@ -481,7 +496,7 @@ impl TrustStore {
     }
 
     fn lists(&self, collection: &Path) -> Option<&Lists> {
-        self.collections.get(&key(collection))
+        self.collections.get(&folder_key(collection))
     }
 
     fn contains(&self, collection: &Path, host: &str, list: fn(&Lists) -> &Vec<String>) -> bool {
@@ -497,6 +512,11 @@ impl TrustStore {
 pub(crate) fn key(collection: &Path) -> String {
     let root = fs::canonicalize(collection).unwrap_or_else(|_| collection.to_path_buf());
     root.to_string_lossy().into_owned()
+}
+
+/// The [`key`] of `collection`, equal to every other spelling of it that text alone can show.
+pub(crate) fn folder_key(collection: &Path) -> FolderKey {
+    FolderKey::new(&key(collection), Rules::HERE)
 }
 
 fn invalid_host(host: &str) -> TrustError {
