@@ -132,6 +132,18 @@ fn errors_exit_3_and_write_nothing() {
 }
 
 #[test]
+fn a_bad_host_is_reported_before_a_broken_file() {
+    let fx = Fx::new();
+    fs::write(fx.file(), "{ broken").unwrap();
+    for action in ["add", "deny"] {
+        fx.trust(&[action, "exa mple"])
+            .code(3)
+            .stderr(contains("Not a host"));
+    }
+    assert_eq!(fs::read_to_string(fx.file()).unwrap(), "{ broken");
+}
+
+#[test]
 fn usage_errors_exit_3_and_help_hides_the_test_seam() {
     apinata().arg("trust").assert().code(3);
     apinata().args(["trust", "add"]).assert().code(3);

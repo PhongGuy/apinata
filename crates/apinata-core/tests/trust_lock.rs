@@ -151,3 +151,23 @@ fn a_failed_or_empty_change_writes_nothing() {
     assert!(!ran, "a file that failed to load is never changed");
     assert_eq!(fs::read_to_string(&file).unwrap(), "{ broken");
 }
+
+// Saving would lay the file out afresh, so a host already listed must cost no write.
+#[test]
+fn trusting_a_listed_host_leaves_a_hand_formatted_file_alone() {
+    let state = TempDir::new().unwrap();
+    let coll = TempDir::new().unwrap();
+    let file = state.path().join("trusted-hosts.json");
+    let root = fs::canonicalize(coll.path()).unwrap();
+    let root = serde_json::to_string(root.to_str().unwrap()).unwrap();
+    let by_hand = format!(
+        "{{ \"version\": 1,\n\n \"collections\": {{ {root}: {{\n\
+         \"denied\": [], \"trusted\": [ \"a.example\" ] }} }} }}"
+    );
+    fs::write(&file, &by_hand).unwrap();
+    let listed = TrustStore::load(&file).unwrap();
+    assert!(listed.is_trusted(coll.path(), "a.example"));
+
+    TrustStore::update(&file, |s| s.trust(coll.path(), "a.example")).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), by_hand);
+}
