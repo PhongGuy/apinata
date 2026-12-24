@@ -530,6 +530,9 @@ fn invalid_text(e: &ResolveError) -> &'static str {
         ResolveError::InvalidUrl { .. } => "the URL is not valid",
         ResolveError::EmptyUrl => "the URL is empty",
         ResolveError::InvalidProxy { .. } => "the proxy settings are not valid",
+        ResolveError::CertificateDomainTooCostly => {
+            "a client certificate's domain needs too much work to match"
+        }
         _ => "the request cannot be resolved",
     }
 }

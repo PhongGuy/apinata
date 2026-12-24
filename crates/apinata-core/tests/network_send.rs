@@ -764,3 +764,55 @@ async fn a_random_int_field_passes_silently_once_acknowledged() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "{seen:?}");
 }
+
+/// A collection with one client certificate for `{{d}}`, which the environment sets to `env`
+/// and the request to `own`, and a request whose host `(a+)+$` never finishes on.
+fn domain_shadowed(env: &str, own: &str) -> TempDir {
+    let root = cert_root(&[("c.pem", "k.pem")]).replace("127.0.0.1", "{{d}}");
+    let env = format!("name: dev\nvariables:\n  - name: d\n    value: \"{env}\"\n");
+    let url = format!("https://{}.invalid/a", "a".repeat(30));
+    let extra = format!("runtime:\n{}", vars("d", own));
+    write_tree(&[
+        ("opencollection.yml", &root),
+        ("environments/dev.yml", &env),
+        ("a.yml", &get("a", 1, &url, &extra)),
+    ])
+}
+
+#[tokio::test]
+async fn a_certificate_domain_that_cannot_be_judged_stops_the_send_unasked() {
+    let dir = domain_shadowed("none.test", "(a+)+$");
+    let (c, seen) = check(&dir.path().join("ack.json"), Send, Send);
+    let r = send(dir.path(), "a.yml", c).await;
+    assert!(
+        matches!(
+            r.error,
+            Some(RunError::Resolve(
+                apinata_core::ResolveError::CertificateDomainTooCostly
+            ))
+        ),
+        "{:?}",
+        r.error
+    );
+    assert!(r.response.is_none());
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_baseline_that_cannot_be_judged_asks_and_names_no_certificate() {
+    let dir = domain_shadowed("(a+)+$", "none.test");
+    let store = dir.path().join("ack.json");
+    let (c, seen) = check(&store, Send, Cancel);
+    // Asked each time, since nothing was judged that an answer could record.
+    for _ in 0..2 {
+        let r = send(dir.path(), "a.yml", c.clone()).await;
+        assert!(refused(&r), "{:?}", r.error);
+    }
+    let text = "The network settings for this send could not be verified";
+    assert_eq!(changed(&seen), [text, text]);
+    // With an unreadable record the same question is asked.
+    fs::write(&store, "not json").unwrap();
+    let r = send(dir.path(), "a.yml", c).await;
+    assert!(refused(&r), "{:?}", r.error);
+    assert_eq!(changed(&seen), [text, text, text]);
+}

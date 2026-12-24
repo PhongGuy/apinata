@@ -459,6 +459,12 @@ pub enum ResolveError {
         /// where it is set.
         reason: String,
     },
+    /// A limit ended the match of a certificate's domain, so which certificate the send needs is
+    /// unknown. The text names no domain, which can hold a secret.
+    #[error(
+        "a client certificate's domain needs more work to match this URL than the limit allows"
+    )]
+    CertificateDomainTooCostly,
 }
 
 /// Why an undefined variable has no value, from environment names only and never a value.

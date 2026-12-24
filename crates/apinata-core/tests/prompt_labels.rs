@@ -113,3 +113,22 @@ fn runtime_values_are_scanned_and_process_env_is_not() {
     ctx.runtime_vars().set_text("cap", "{{?captured}}");
     assert_eq!(prompt_labels(request(&c, "r.yml"), &ctx), ["captured"]);
 }
+
+#[test]
+fn a_certificate_that_cannot_be_judged_asks_for_nothing() {
+    let root = |first: &str| {
+        format!(
+            "opencollection: \"1.0.0\"\ninfo:\n  name: t\nconfig:\n  clientCertificates:\n    - domain: \"{first}\"\n      type: pkcs12\n      pkcs12FilePath: a.p12\n      passphrase: \"{{{{?first}}}}\"\n    - domain: \"*\"\n      type: pkcs12\n      pkcs12FilePath: b.p12\n      passphrase: \"{{{{?second}}}}\"\n"
+        )
+    };
+    let url = format!("https://{}.test/{{{{?id}}}}", "a".repeat(30));
+    let asked = |first: &str| {
+        let files = [
+            ("opencollection.yml", &*root(first)),
+            ("r.yml", &http(&url, "")),
+        ];
+        labels_of(&files, "r.yml", ContextOptions::new())
+    };
+    assert_eq!(asked("none.test"), ["second", "id"]);
+    assert_eq!(asked("(a+)+$"), ["id"]);
+}

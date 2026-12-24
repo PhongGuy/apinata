@@ -9,6 +9,7 @@ use url::Url;
 use super::hosts::ResolvedHostOverride;
 use crate::error::ResolveError;
 use crate::file_access::FileScope;
+use crate::regex::{BoundedRegex, REGEX_FUEL_MIN, RegexError, RegexPool};
 
 /// What `encodeURIComponent` escapes: everything but alphanumerics and `-_.!~*'()`.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -328,14 +329,50 @@ impl RequestNetwork {
     }
 }
 
-/// Bruno's certificate test: `^https:\/\/` then the domain with `.` literal and `*` as `.*`,
-/// anchored at the start only. A domain that does not compile matches nothing.
-pub(crate) fn domain_matches(domain: &str, url: &str) -> bool {
-    let pattern = format!(
-        "^https:\\/\\/{}",
-        domain.replace('.', "\\.").replace('*', ".*")
-    );
-    regress::Regex::new(&pattern).is_ok_and(|re| re.find(url).is_some())
+/// A limit ended a domain's match, so whether the certificate applies is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DomainUnknown;
+
+impl From<DomainUnknown> for ResolveError {
+    fn from(_: DomainUnknown) -> ResolveError {
+        ResolveError::CertificateDomainTooCostly
+    }
+}
+
+/// Matches certificate domains against one URL. One value serves a whole choice, so all its
+/// certificates share one work limit.
+pub(crate) struct DomainChoice<'a> {
+    url: &'a str,
+    pool: RegexPool,
+}
+
+impl<'a> DomainChoice<'a> {
+    /// A choice for `url` with the full work limit.
+    pub(crate) fn new(url: &'a str) -> DomainChoice<'a> {
+        DomainChoice {
+            url,
+            pool: RegexPool::with_total(REGEX_FUEL_MIN),
+        }
+    }
+
+    /// Whether `domain` applies to the URL: `^https:\/\/` then the domain with `.` literal and
+    /// `*` as `.*`, anchored at the start only. A domain that does not compile matches nothing;
+    /// one over a limit is [`DomainUnknown`], which a caller must never read as no match.
+    pub(crate) fn matches(&mut self, domain: &str) -> Result<bool, DomainUnknown> {
+        let pattern = format!(
+            "^https:\\/\\/{}",
+            domain.replace('.', "\\.").replace('*', ".*")
+        );
+        let regex = match BoundedRegex::new(&pattern, false) {
+            Ok(regex) => regex,
+            Err(RegexError::Invalid(_)) => return Ok(false),
+            Err(RegexError::TooLong) => return Err(DomainUnknown),
+        };
+        regex
+            .find_at(self.url, 0, &mut self.pool.subject(self.url.len()))
+            .map(|found| found.is_some())
+            .map_err(|_| DomainUnknown)
+    }
 }
 
 #[cfg(test)]

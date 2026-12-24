@@ -10,6 +10,7 @@ use super::{AuthorizeOptions, OAuth2Error};
 use crate::cancel::CancelHandle;
 use crate::context::VarContext;
 use crate::edit::OAuth2Flow;
+use crate::error::ResolveError;
 use crate::execute::{Executor, SendTag};
 use crate::loopback::CALLBACK_TIMEOUT;
 use crate::request::RequestFile;
@@ -96,9 +97,13 @@ impl Executor {
                 .await
             {
                 Ok(_) => return Ok(()),
-                // Only the provider's answer feeds the table; a cancel or a refused or
-                // unreachable host is reported with the cache untouched.
-                Err(e @ (OAuth2Error::Cancelled | OAuth2Error::Exec(_))) => return Err(e),
+                // Only the provider's answer feeds the table; a cancel, a refused or unreachable
+                // host or an unknown client certificate is reported with the cache untouched.
+                Err(
+                    e @ (OAuth2Error::Cancelled
+                    | OAuth2Error::Exec(_)
+                    | OAuth2Error::Resolve(ResolveError::CertificateDomainTooCostly)),
+                ) => return Err(e),
                 Err(_) if cfg.auto_fetch => cache.remove(&key).await,
                 Err(_) => {
                     // Keep the expired token for this send, but never retry the refresh.
