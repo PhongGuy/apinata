@@ -1,7 +1,9 @@
 //! Trust file entries whose keys spell one folder in several ways count as one entry, and a
 //! refusal in any of them wins for good.
 
-use apinata_core::TrustStore;
+use apinata_core::{
+    DescriptionOrigin, FileAccess, ScriptDecision, ScriptFs, ScriptTrust, TrustStore, script_hash,
+};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{MAIN_SEPARATOR as SEP, Path, PathBuf};
@@ -276,5 +278,252 @@ fn a_hosts_file_without_equal_keys_is_saved_byte_for_byte() {
     }}));
     fs::write(c.file(), &text).unwrap();
     c.hosts().save().unwrap();
+    assert_eq!(fs::read_to_string(c.file()).unwrap(), text);
+}
+
+impl Case {
+    fn scripts(&self) -> ScriptTrust {
+        ScriptTrust::load(self.file()).unwrap()
+    }
+
+    /// Saves a change to the other collection only.
+    fn save_other_script(&self) {
+        ScriptTrust::update(self.file(), |t| {
+            t.set_decision(self.other.path(), Some(ScriptDecision::Allowed))
+        })
+        .unwrap();
+    }
+}
+
+// Fails today. An undecided collection runs approved texts without asking, so the approvals
+// must go with the refusal, or choosing "Ask" would run them.
+#[test]
+fn a_script_refusal_drops_what_was_approved_for_good() {
+    let (one, two) = (script_hash("one"), script_hash("two"));
+    let allowed = json!({
+        "scripts": "allowed", "approved": [one], "granted": [one], "approved_launches": [one]
+    });
+    for refusal in [json!("blocked"), json!("later"), json!(false)] {
+        let refused = json!({"scripts": refusal, "approved": [two]});
+        each_pair(&allowed, &refused, |c| {
+            let coll = c.coll.path();
+            let expected = (refusal == "blocked").then_some(ScriptDecision::Blocked);
+            assert_eq!(c.scripts().decision(coll), expected, "{}", c.label);
+            c.save_other_script();
+            assert_eq!(c.scripts().decision(coll), expected, "{}", c.label);
+            let kept = expected.map_or(
+                Value::Null,
+                |_| json!({"scripts": "blocked", "approved": []}),
+            );
+            assert_eq!(c.entry_on_disk(), kept, "{}", c.label);
+
+            ScriptTrust::update(c.file(), |t| t.set_decision(coll, None)).unwrap();
+            let back = c.scripts();
+            assert_eq!(back.decision(coll), None, "{}", c.label);
+            assert!(back.approved(coll).is_empty(), "{}", c.label);
+            assert!(back.granted(coll).is_empty(), "{}", c.label);
+        });
+    }
+}
+
+// Fails today: only one of the entries is read.
+#[test]
+fn approvals_of_every_spelling_count_when_nothing_is_refused() {
+    let (one, two) = (script_hash("one"), script_hash("two"));
+    let allowed = json!({
+        "scripts": "allowed", "approved": [one], "granted": [one], "approved_launches": [one]
+    });
+    let silent = json!({
+        "scripts": null, "approved": [two], "granted": [two], "approved_launches": [two]
+    });
+    let mut both = [one.clone(), two.clone()];
+    both.sort();
+    each_pair(&allowed, &silent, |c| {
+        let trust = c.scripts();
+        let coll = c.coll.path();
+        assert_eq!(
+            trust.decision(coll),
+            Some(ScriptDecision::Allowed),
+            "{}",
+            c.label
+        );
+        c.save_other_script();
+        assert_eq!(
+            c.entry_on_disk(),
+            json!({
+                "scripts": "allowed", "approved": both, "granted": both, "approved_launches": both
+            }),
+            "{}",
+            c.label
+        );
+    });
+}
+
+// Fails today.
+#[test]
+fn blocked_wins_over_an_unknown_value() {
+    let c = Case::new();
+    let root = c.root();
+    let keys = spellings(&root);
+    let (allowed, blocked, unknown) = (
+        json!({"scripts": "allowed"}),
+        json!({"scripts": "blocked"}),
+        json!({"scripts": "later"}),
+    );
+    c.write(&[
+        (keys[1].as_str(), &blocked),
+        (keys[2].as_str(), &unknown),
+        (root.as_str(), &allowed),
+    ]);
+    assert_eq!(
+        c.scripts().decision(c.coll.path()),
+        Some(ScriptDecision::Blocked)
+    );
+}
+
+fn lifted(trust: &ScriptTrust, coll: &Path, field: &str) -> bool {
+    match field {
+        "files" => trust.file_access(coll) == FileAccess::Anywhere,
+        "packages" => trust.packages(coll),
+        "fs" => trust.script_fs(coll) != ScriptFs::Off,
+        other => panic!("{other}"),
+    }
+}
+
+// Fails today.
+#[test]
+fn file_and_package_access_need_every_entry_that_speaks_to_agree() {
+    let write = |folder: &str| json!({"write": folder});
+    for (field, grant, against) in [
+        (
+            "files",
+            json!("anywhere"),
+            vec![json!("collection"), json!(true)],
+        ),
+        (
+            "packages",
+            json!("allowed"),
+            vec![json!("no"), json!(false)],
+        ),
+        (
+            "fs",
+            json!("read"),
+            vec![json!("off"), json!({}), write("out")],
+        ),
+        ("fs", write("out"), vec![json!("read"), write("other")]),
+    ] {
+        let granting = json!({field: grant});
+        for value in against {
+            each_pair(&granting, &json!({field: value}), |c| {
+                assert!(!lifted(&c.scripts(), c.coll.path(), field), "{}", c.label);
+                c.save_other_script();
+                assert_eq!(c.entry_on_disk(), Value::Null, "{}", c.label);
+            });
+        }
+        for silent in [json!({}), json!({field: null}), granting.clone()] {
+            each_pair(&granting, &silent, |c| {
+                assert!(lifted(&c.scripts(), c.coll.path(), field), "{}", c.label);
+            });
+        }
+    }
+}
+
+// Fails today.
+#[test]
+fn a_description_refusal_drops_its_addresses_for_good() {
+    let origin = |link: &str| DescriptionOrigin::of(link).unwrap();
+    let (refused, spared) = (
+        origin("https://specs.example.com:8443/a"),
+        origin("https://docs.example.com/a"),
+    );
+    let allowed = json!({"contract_origins": [refused.to_string(), spared.to_string()]});
+    // Each refusal, the answer it leaves for its host, and whether it can be read as one host.
+    for (hosts, answer, readable) in [
+        (json!({"specs.example.com": false}), Some(false), true),
+        (json!({"specs.example.com": "no"}), None, true),
+        (json!({"*.example.com": false}), None, false),
+        (json!("none"), None, false),
+    ] {
+        let refusal = json!({"contract_hosts": hosts});
+        each_pair(&allowed, &refusal, |c| {
+            let coll = c.coll.path();
+            let spared_answer = readable.then_some(true);
+            c.save_other_script();
+            let trust = c.scripts();
+            assert_eq!(
+                trust.contract_fetch_origin(coll, &refused),
+                answer,
+                "{}",
+                c.label
+            );
+            assert_eq!(
+                trust.contract_fetch_origin(coll, &spared),
+                spared_answer,
+                "{}",
+                c.label
+            );
+
+            ScriptTrust::update(c.file(), |t| {
+                t.set_contract_fetch_origin(coll, &refused, None)
+            })
+            .unwrap();
+            let trust = c.scripts();
+            assert_eq!(
+                trust.contract_fetch_origin(coll, &refused),
+                None,
+                "{}",
+                c.label
+            );
+            assert_eq!(
+                trust.contract_fetch_origin(coll, &spared),
+                spared_answer,
+                "{}",
+                c.label
+            );
+        });
+    }
+}
+
+// Fails today: the last entry wins alone.
+#[test]
+fn the_first_module_record_wins_a_conflict() {
+    let c = Case::new();
+    let root = c.root();
+    let (one, two) = (script_hash("one"), script_hash("two"));
+    let first = json!({"modules": {"a.js": one}});
+    let second = json!({"modules": {"a.js": two, "b.js": two}});
+    c.write(&[(root.as_str(), &first), (root.as_str(), &second)]);
+    let record = c.scripts().module_record(c.coll.path());
+    assert_eq!(record.file("a.js"), Some(Some(one.as_str())));
+    assert_eq!(record.file("b.js"), Some(Some(two.as_str())));
+}
+
+// Holds today.
+#[test]
+fn a_script_file_without_equal_keys_is_saved_byte_for_byte() {
+    let c = Case::new();
+    let hash = script_hash("one");
+    let text = app_text(&json!({"version": 1, "collections": {
+        "/": {"approved": [], "files": "anywhere"},
+        "/odd//x/": {"scripts": "allowed", "approved": []},
+        "/work/API": {"scripts": "blocked", "approved": [hash]},
+        "/work/api": {
+            "scripts": "allowed",
+            "approved": [hash],
+            "files": "anywhere",
+            "packages": "allowed",
+            "fs": {"write": "out"},
+            "granted": [hash],
+            "resolutions": {"": {"lib": "lib.js"}},
+            "modules": {"lib.js": hash},
+            "approved_launches": [hash],
+            "contract_hosts": {"never.example.com": false},
+            "contract_origins": ["https://specs.example.com"]
+        },
+        "\\\\?\\C:\\": {"scripts": "allowed", "approved": []},
+        "\\\\?\\UNC\\server\\share\\": {"scripts": "allowed", "approved": []}
+    }}));
+    fs::write(c.file(), &text).unwrap();
+    c.scripts().save().unwrap();
     assert_eq!(fs::read_to_string(c.file()).unwrap(), text);
 }

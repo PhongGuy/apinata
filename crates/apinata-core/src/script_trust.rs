@@ -5,11 +5,11 @@
 
 use crate::description_origin::DescriptionOrigin;
 use crate::file_access::FileAccess;
-use crate::folder_key::Pairs;
+use crate::folder_key::{FolderKey, Pairs, Rules, grouped};
 use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key, revoke_consents};
 use crate::mcp::target::McpTarget;
 use crate::script::{ScriptFs, WriteFolderError};
-use crate::trust::{TrustError, display_host, key, refused_host, with_lock, write_atomic};
+use crate::trust::{TrustError, display_host, folder_key, refused_host, with_lock, write_atomic};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -230,12 +230,14 @@ impl ContractAnswer {
 }
 
 /// The per-user script decisions and approved script hashes, keyed by canonical collection
-/// root. Changes stay in memory until [`ScriptTrust::save`]; saving replaces the file.
+/// root. Entries whose keys spell the same folder are read as one, in which a refusal drops the
+/// approvals beside it. Changes stay in memory until [`ScriptTrust::save`]; saving replaces the
+/// file.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ScriptTrust {
     path: PathBuf,
-    collections: BTreeMap<String, Entry>,
+    collections: BTreeMap<FolderKey, Entry>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -252,13 +254,102 @@ struct Entry {
     contract_origins: BTreeSet<DescriptionOrigin>,
 }
 
+impl Entry {
+    /// Reads the entries kept for one folder, in file order, as one. A refusal is judged on the
+    /// values as written, since an unknown one cannot be told from an absent one once read.
+    fn read(entries: &[EntryFile]) -> Entry {
+        let decisions: Vec<_> = entries
+            .iter()
+            .filter_map(|e| e.scripts.as_ref())
+            .map(serde_json::Value::as_str)
+            .collect();
+        let blocked = decisions.contains(&Some("blocked"));
+        let refused = decisions.iter().any(|d| *d != Some("allowed"));
+        let decision = if blocked {
+            Some(ScriptDecision::Blocked)
+        } else if refused || decisions.is_empty() {
+            None
+        } else {
+            Some(ScriptDecision::Allowed)
+        };
+        // An undecided collection runs approved texts without asking, so what a merged refusal
+        // suppresses goes for good. A lone entry keeps its approvals beside a block.
+        let drop_approvals = refused && entries.len() > 1;
+        let hashes = |values: fn(&EntryFile) -> &Vec<serde_json::Value>| -> BTreeSet<String> {
+            entries
+                .iter()
+                .filter(|_| !drop_approvals)
+                .flat_map(values)
+                .filter_map(|v| v.as_str())
+                .filter(|h| is_script_hash(h))
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut modules = ModuleRecord::new();
+        for entry in entries {
+            let record = read_record(entry.resolutions.as_ref(), entry.modules.as_ref());
+            modules.merge_storable(&record, false);
+        }
+        // A `false` is a Never however its host is spelled. A refusal that cannot be read clears
+        // the allowances it may have been meant for, so the person is asked.
+        let refusals = Refusals::read(entries.iter().filter_map(|e| e.contract_hosts.as_ref()));
+        // Only an address in its own written form is kept; a path, query, user name or other
+        // scheme reads as unanswered. An address a refusal touches is dropped too, so lifting
+        // the Never never revives an answer nobody gave.
+        let contract_origins = entries
+            .iter()
+            .filter_map(|e| e.contract_origins.as_ref())
+            .filter_map(|v| v.as_array())
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .filter_map(|text| DescriptionOrigin::of(text).filter(|o| o.to_string() == text))
+            .filter(|o| refusals.spare(o.host()))
+            .collect();
+        Entry {
+            decision,
+            approved: hashes(|e| &e.approved),
+            granted: hashes(|e| &e.granted),
+            // Only the exact word lifts the default; anything else keeps files inside.
+            files: agreed(entries.iter().map(|e| e.files.as_ref()), |v| {
+                match v.as_str() {
+                    Some("anywhere") => FileAccess::Anywhere,
+                    _ => FileAccess::Collection,
+                }
+            }),
+            packages: agreed(entries.iter().map(|e| e.packages.as_ref()), |v| {
+                v.as_str() == Some("allowed")
+            }),
+            fs: agreed(entries.iter().map(|e| e.fs.as_ref()), fs_grant),
+            modules,
+            launches: hashes(|e| &e.approved_launches),
+            contract_never: refusals.never,
+            contract_origins,
+        }
+    }
+}
+
+/// What the present `values` all grant, or the default, which grants nothing, when none is
+/// present or two differ.
+fn agreed<'a, T: Default + PartialEq>(
+    values: impl Iterator<Item = Option<&'a serde_json::Value>>,
+    grant: impl Fn(&serde_json::Value) -> T,
+) -> T {
+    let mut grants = values.flatten().map(grant);
+    let first = grants.next().unwrap_or_default();
+    if grants.all(|other| other == first) {
+        first
+    } else {
+        T::default()
+    }
+}
+
 // Values are read loosely so a hand-edited entry degrades to "absent" rather than failing
 // the whole file: an unknown decision or a malformed hash can only lose trust.
 #[derive(Serialize, Deserialize)]
 struct TrustFile {
     version: u32,
     #[serde(default)]
-    collections: BTreeMap<String, EntryFile>,
+    collections: Pairs<EntryFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -295,7 +386,7 @@ enum HostAnswers {
     Other(serde_json::Value),
 }
 
-/// What a collection's `contract_hosts` refuses.
+/// What a collection's `contract_hosts` refuse, over all its entries.
 #[derive(Default)]
 struct Refusals {
     never: BTreeSet<String>,
@@ -306,17 +397,16 @@ struct Refusals {
 }
 
 impl Refusals {
-    fn read(hosts: Option<&HostAnswers>) -> Refusals {
+    fn read<'a>(entries: impl Iterator<Item = &'a HostAnswers>) -> Refusals {
         let mut refusals = Refusals::default();
-        let pairs = match hosts {
-            None => return refusals,
-            Some(HostAnswers::Object(Pairs(pairs))) => pairs,
-            Some(HostAnswers::Other(_)) => {
-                refusals.unreadable = true;
-                return refusals;
+        let mut answers = Vec::new();
+        for hosts in entries {
+            match hosts {
+                HostAnswers::Object(Pairs(pairs)) => answers.extend(pairs),
+                HostAnswers::Other(_) => refusals.unreadable = true,
             }
-        };
-        for (host, answer) in pairs {
+        }
+        for (host, answer) in answers {
             // A `true` allows nothing, since an allowance covers one address and never a host.
             if answer.as_bool() == Some(true) {
                 continue;
@@ -352,7 +442,9 @@ impl ScriptTrust {
     }
 
     /// Load the trust file at `path`; a missing file is empty. Unknown decisions read as
-    /// undecided and malformed hashes are dropped. A refused host is read in any spelling that
+    /// undecided and malformed hashes are dropped. Entries whose keys spell the same folder are
+    /// read as one: a refusal in any of them wins, and a blocked or unknown decision drops all
+    /// their approvals, grants and launches. A refused host is read in any spelling that
     /// names one host; a refusal that can't be read drops its collection's allowed addresses,
     /// so the person is asked again. Fails on unreadable, non-JSON or non-version-1 files.
     pub fn load(path: impl Into<PathBuf>) -> Result<ScriptTrust, TrustError> {
@@ -375,68 +467,9 @@ impl ScriptTrust {
         if file.version != 1 {
             return Err(malformed(format!("unsupported version {}", file.version)));
         }
-        let collections = file
-            .collections
+        let collections = grouped(file.collections, Rules::HERE)
             .into_iter()
-            .map(|(root, entry)| {
-                let decision = match entry.scripts.as_ref().and_then(|v| v.as_str()) {
-                    Some("allowed") => Some(ScriptDecision::Allowed),
-                    Some("blocked") => Some(ScriptDecision::Blocked),
-                    _ => None,
-                };
-                let hashes = |values: &[serde_json::Value]| {
-                    values
-                        .iter()
-                        .filter_map(|v| v.as_str())
-                        .filter(|h| is_script_hash(h))
-                        .map(str::to_owned)
-                        .collect()
-                };
-                let approved = hashes(&entry.approved);
-                let granted = hashes(&entry.granted);
-                let launches = hashes(&entry.approved_launches);
-                let modules = read_record(entry.resolutions.as_ref(), entry.modules.as_ref());
-                // Only the exact word lifts the default; anything else keeps files inside.
-                let files = match entry.files.as_ref().and_then(|v| v.as_str()) {
-                    Some("anywhere") => FileAccess::Anywhere,
-                    _ => FileAccess::Collection,
-                };
-                let packages = entry.packages.as_ref().and_then(|v| v.as_str()) == Some("allowed");
-                let fs = entry.fs.as_ref().map_or(ScriptFs::Off, fs_grant);
-                // A `false` is a Never however its host is spelled. A refusal that cannot be
-                // read clears the allowances it may have been meant for, so the person is asked.
-                let refusals = Refusals::read(entry.contract_hosts.as_ref());
-                // Only an address in its own written form is kept; a path, query, user name or
-                // other scheme reads as unanswered. An address a refusal touches is dropped
-                // too, so lifting the Never never revives an answer nobody gave.
-                let contract_origins = entry
-                    .contract_origins
-                    .as_ref()
-                    .and_then(|v| v.as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v.as_str())
-                    .filter_map(|text| {
-                        DescriptionOrigin::of(text).filter(|o| o.to_string() == text)
-                    })
-                    .filter(|o| refusals.spare(o.host()))
-                    .collect();
-                (
-                    root,
-                    Entry {
-                        decision,
-                        approved,
-                        granted,
-                        files,
-                        packages,
-                        fs,
-                        modules,
-                        launches,
-                        contract_never: refusals.never,
-                        contract_origins,
-                    },
-                )
-            })
+            .map(|(root, entries)| (root, Entry::read(&entries)))
             .collect();
         Ok(ScriptTrust { path, collections })
     }
@@ -475,33 +508,36 @@ impl ScriptTrust {
     /// `collection`'s decision, or `None` when the user has not decided.
     pub fn decision(&self, collection: &Path) -> Option<ScriptDecision> {
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .and_then(|e| e.decision)
     }
 
     /// Where `collection`'s requests may read the files they name; inside it until set.
     pub fn file_access(&self, collection: &Path) -> FileAccess {
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .map_or(FileAccess::Collection, |e| e.files)
     }
 
     /// Record where `collection`'s requests may read the files they name.
     pub fn set_file_access(&mut self, collection: &Path, access: FileAccess) {
-        self.collections.entry(key(collection)).or_default().files = access;
+        self.collections
+            .entry(folder_key(collection))
+            .or_default()
+            .files = access;
     }
 
     /// Whether `collection`'s scripts may load packages; not until set.
     pub fn packages(&self, collection: &Path) -> bool {
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .is_some_and(|e| e.packages)
     }
 
     /// Record whether `collection`'s scripts may load packages.
     pub fn set_packages(&mut self, collection: &Path, allowed: bool) {
         self.collections
-            .entry(key(collection))
+            .entry(folder_key(collection))
             .or_default()
             .packages = allowed;
     }
@@ -509,7 +545,7 @@ impl ScriptTrust {
     /// What `collection`'s scripts may do with its files; nothing until set.
     pub fn script_fs(&self, collection: &Path) -> ScriptFs {
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .map_or(ScriptFs::Off, |e| e.fs.clone())
     }
 
@@ -528,14 +564,17 @@ impl ScriptTrust {
             }
             storable_folder(folder)?;
         }
-        self.collections.entry(key(collection)).or_default().fs = fs;
+        self.collections
+            .entry(folder_key(collection))
+            .or_default()
+            .fs = fs;
         Ok(())
     }
 
     /// Record `collection`'s decision; `None` makes it undecided. Approvals are kept.
     pub fn set_decision(&mut self, collection: &Path, decision: Option<ScriptDecision>) {
         self.collections
-            .entry(key(collection))
+            .entry(folder_key(collection))
             .or_default()
             .decision = decision;
     }
@@ -543,14 +582,14 @@ impl ScriptTrust {
     /// Whether `hash` is approved for `collection`.
     pub fn is_approved(&self, collection: &Path, hash: &str) -> bool {
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .is_some_and(|e| e.approved.contains(hash))
     }
 
     /// `collection`'s approved hashes.
     pub fn approved(&self, collection: &Path) -> BTreeSet<String> {
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .map(|e| e.approved.clone())
             .unwrap_or_default()
     }
@@ -561,7 +600,7 @@ impl ScriptTrust {
         collection: &Path,
         hashes: impl IntoIterator<Item = S>,
     ) {
-        let entry = self.collections.entry(key(collection)).or_default();
+        let entry = self.collections.entry(folder_key(collection)).or_default();
         entry.approved.extend(
             hashes
                 .into_iter()
@@ -573,7 +612,7 @@ impl ScriptTrust {
     /// `collection`'s granted hashes: scripts a person reviewed for packages and files.
     pub fn granted(&self, collection: &Path) -> BTreeSet<String> {
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .map(|e| e.granted.clone())
             .unwrap_or_default()
     }
@@ -581,7 +620,7 @@ impl ScriptTrust {
     /// Grant `hashes` for `collection` and approve them too, ignoring any that are not
     /// [`script_hash`] values.
     pub fn grant<S: AsRef<str>>(&mut self, collection: &Path, hashes: impl IntoIterator<Item = S>) {
-        let entry = self.collections.entry(key(collection)).or_default();
+        let entry = self.collections.entry(folder_key(collection)).or_default();
         for hash in hashes.into_iter().map(|h| h.as_ref().to_owned()) {
             if is_script_hash(&hash) {
                 entry.approved.insert(hash.clone());
@@ -593,7 +632,7 @@ impl ScriptTrust {
     /// What `collection`'s granted scripts last resolved and loaded.
     pub fn module_record(&self, collection: &Path) -> ModuleRecord {
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .map(|e| e.modules.clone())
             .unwrap_or_default()
     }
@@ -603,7 +642,7 @@ impl ScriptTrust {
     /// meanwhile stays. Entries the trust file could not hold are dropped.
     pub fn record_modules(&mut self, collection: &Path, record: &ModuleRecord) {
         self.collections
-            .entry(key(collection))
+            .entry(folder_key(collection))
             .or_default()
             .modules
             .merge_storable(record, false);
@@ -614,7 +653,7 @@ impl ScriptTrust {
     /// are dropped.
     pub fn accept_modules(&mut self, collection: &Path, record: &ModuleRecord) {
         self.collections
-            .entry(key(collection))
+            .entry(folder_key(collection))
             .or_default()
             .modules
             .merge_storable(record, true);
@@ -632,7 +671,7 @@ impl ScriptTrust {
         }
         let install_key = read_or_make_key(&key_path(&self.path))?;
         if let Some(digest) = target.launch_digest(&install_key) {
-            let entry = self.collections.entry(key(collection)).or_default();
+            let entry = self.collections.entry(folder_key(collection)).or_default();
             entry.launches.insert(digest);
         }
         Ok(())
@@ -644,7 +683,7 @@ impl ScriptTrust {
         let install_key = read_key(&key_path(&self.path))?;
         let digest = target.launch_digest(&install_key)?;
         self.collections
-            .get(&key(collection))
+            .get(&folder_key(collection))
             .is_some_and(|e| e.launches.contains(&digest))
             .then(|| LaunchConsent::approved(collection, launch))
             .flatten()
@@ -654,7 +693,7 @@ impl ScriptTrust {
     /// for it in this process; other trust is kept.
     pub fn forget_launches(&mut self, collection: &Path) {
         revoke_consents(collection);
-        if let Some(entry) = self.collections.get_mut(&key(collection)) {
+        if let Some(entry) = self.collections.get_mut(&folder_key(collection)) {
             entry.launches.clear();
         }
     }
@@ -667,7 +706,7 @@ impl ScriptTrust {
         collection: &Path,
         origin: &DescriptionOrigin,
     ) -> Option<bool> {
-        let entry = self.collections.get(&key(collection))?;
+        let entry = self.collections.get(&folder_key(collection))?;
         if entry.contract_never.contains(origin.host()) {
             return Some(false);
         }
@@ -686,17 +725,17 @@ impl ScriptTrust {
         let host = origin.host();
         match answer {
             Some(true) => {
-                let entry = self.collections.entry(key(collection)).or_default();
+                let entry = self.collections.entry(folder_key(collection)).or_default();
                 entry.contract_never.remove(host);
                 entry.contract_origins.insert(origin.clone());
             }
             Some(false) => {
-                let entry = self.collections.entry(key(collection)).or_default();
+                let entry = self.collections.entry(folder_key(collection)).or_default();
                 entry.contract_origins.retain(|kept| kept.host() != host);
                 entry.contract_never.insert(host.to_owned());
             }
             None => {
-                if let Some(entry) = self.collections.get_mut(&key(collection)) {
+                if let Some(entry) = self.collections.get_mut(&folder_key(collection)) {
                     entry.contract_never.remove(host);
                     entry.contract_origins.remove(origin);
                 }
@@ -707,7 +746,7 @@ impl ScriptTrust {
     /// `collection`'s kept description fetch answers: allowed addresses first, then refused
     /// hosts, each sorted by its stored text.
     pub fn contract_answers(&self, collection: &Path) -> Vec<ContractAnswer> {
-        let Some(entry) = self.collections.get(&key(collection)) else {
+        let Some(entry) = self.collections.get(&folder_key(collection)) else {
             return Vec::new();
         };
         // The set orders a host before its port, which is not the order of the written text.
@@ -722,7 +761,7 @@ impl ScriptTrust {
     /// Removes exactly `answer` from `collection`'s answers, leaving any other answer on the
     /// same host; does nothing when it is gone. Saved by `save`.
     pub fn forget_contract_answer(&mut self, collection: &Path, answer: &ContractAnswer) {
-        let Some(entry) = self.collections.get_mut(&key(collection)) else {
+        let Some(entry) = self.collections.get_mut(&folder_key(collection)) else {
             return;
         };
         match answer {
@@ -735,7 +774,8 @@ impl ScriptTrust {
     /// collections with no decision, no approvals or grants, files kept inside, no capability
     /// grants, no module record, no approved launches and no description fetch answers.
     pub fn save(&self) -> Result<(), TrustError> {
-        let collections = self
+        // Sorted by the keys the file shows, not by the text they are compared by.
+        let collections: BTreeMap<String, EntryFile> = self
             .collections
             .iter()
             .filter(|(_, e)| {
@@ -774,12 +814,12 @@ impl ScriptTrust {
                         serde_json::json!(keys)
                     }),
                 };
-                (root.clone(), entry)
+                (root.as_str().to_owned(), entry)
             })
             .collect();
         let file = TrustFile {
             version: 1,
-            collections,
+            collections: Pairs(collections.into_iter().collect()),
         };
         let mut bytes = serde_json::to_vec_pretty(&file).map_err(|e| TrustError::Io {
             path: self.path.clone(),
