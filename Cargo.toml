@@ -120,7 +120,7 @@ windows-native-keyring-store = "1.1.0"
 gpui-kit = { version = "=1.1.0", features = ["tree-sitter", "tree-sitter-bash", "tree-sitter-csharp", "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-javascript", "tree-sitter-markdown", "tree-sitter-php", "tree-sitter-python", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-kotlin", "tree-sitter-swift", "tree-sitter-graphql"] }
 async-channel = "2.5.0"
 # The kit links this grammar but ships no highlights query for it; the app registers one.
-tree-sitter-c-sharp = "=0.24.0"
+tree-sitter-c-sharp = "=0.25.0"
 # The kit links this grammar with an empty highlights query; the app registers one.
 tree-sitter-graphql = "=0.1.0"
 # The kit has no PowerShell grammar; the app registers this one with its own highlights query.
