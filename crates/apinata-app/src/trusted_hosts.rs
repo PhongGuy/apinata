@@ -169,8 +169,13 @@ impl TrustedHostsView {
     }
 }
 
-// Takes a listed host off both lists.
-fn remove_host(store: &mut TrustStore, root: &Path, host: &str) {
+// Takes a host off the trusted list alone: the file may deny it by now, and that must stand.
+fn remove_trusted(store: &mut TrustStore, root: &Path, host: &str) {
+    store.untrust(root, host);
+}
+
+// Takes a denied host off the lists.
+fn remove_denied(store: &mut TrustStore, root: &Path, host: &str) {
     store.remove(root, host);
 }
 
@@ -249,14 +254,14 @@ impl Render for TrustedHostsView {
             &self.trusted,
             "trusted-host",
             "trusted-remove",
-            remove_host,
+            remove_trusted,
             cx,
         );
         let mut denied = host_rows(
             &self.denied,
             "denied-host",
             "denied-remove",
-            remove_host,
+            remove_denied,
             cx,
         );
         denied.extend(host_rows(
