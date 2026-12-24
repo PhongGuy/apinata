@@ -303,6 +303,22 @@ mod tests {
         }
     }
 
+    // Neither needs a search, so the pool has no say in the verdict.
+    #[test]
+    fn a_bad_pattern_and_an_undefined_value_keep_their_verdict_on_an_empty_pool() {
+        let mut pool = RegexPool::with_total(0);
+        let text = json!("abc");
+        let mut verdict = |op, lhs: Option<&Value>, pattern: &str| {
+            apply_text(op, lhs, &Rhs::Pattern(pattern.to_owned()), &mut pool)
+        };
+        let spent = Err(PatternSkip::Costly(TooCostly::Total));
+        assert_eq!(verdict(Operator::Matches, Some(&text), "a"), spent);
+        assert_eq!(verdict(Operator::Matches, Some(&text), "("), Ok(false));
+        assert_eq!(verdict(Operator::NotMatches, Some(&text), "("), Ok(false));
+        assert_eq!(verdict(Operator::Matches, None, ".*"), Ok(false));
+        assert_eq!(verdict(Operator::NotMatches, None, ".*"), Ok(true));
+    }
+
     #[test]
     fn values_convert_to_strings_like_javascript() {
         let rows = [
