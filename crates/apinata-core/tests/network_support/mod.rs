@@ -433,11 +433,18 @@ pub async fn tls_server_using(cert: &str, key: &str, client_auth: bool) -> TlsSe
         .collect::<Result<_, _>>()
         .expect("certs");
     let key = PrivateKeyDer::from_pem_file(pki(key)).expect("key fixture");
-    let builder = ServerConfig::builder();
+    let builder = ServerConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap();
     let config = if client_auth {
-        let verifier = WebPkiClientVerifier::builder(Arc::new(test_roots()))
-            .build()
-            .expect("verifier");
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(test_roots()),
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .build()
+        .expect("verifier");
         builder
             .with_client_cert_verifier(verifier)
             .with_single_cert(certs, key)

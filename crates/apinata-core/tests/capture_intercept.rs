@@ -103,9 +103,13 @@ async fn tunnel(r: &Running, authority: &str) -> TcpStream {
 
 /// A TLS client trusting only `roots`, offering `alpn`.
 fn client(roots: RootCertStore, alpn: &[&[u8]]) -> TlsConnector {
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut config = ClientConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     TlsConnector::from(Arc::new(config))
 }
@@ -193,9 +197,13 @@ async fn a_client_without_sni_gets_the_connect_host() {
     let r = run(intercepting()).await;
     let authority = format!("localhost:{}", upstream.port);
     let tcp = tunnel(&r, &authority).await;
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(ca_roots(&r))
-        .with_no_client_auth();
+    let mut config = ClientConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(ca_roots(&r))
+    .with_no_client_auth();
     config.enable_sni = false;
     let tls = TlsConnector::from(Arc::new(config))
         .connect(localhost(), tcp)
@@ -364,10 +372,14 @@ async fn tls_upgrade_server() -> u16 {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let key = PrivateKeyDer::from_pem_file(pki("server.key")).unwrap();
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .unwrap();
+    let config = ServerConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

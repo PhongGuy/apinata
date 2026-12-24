@@ -41,7 +41,7 @@ pub(crate) fn prepare(example: &ExampleResponse) -> (Prepared, Vec<String>) {
             continue;
         }
         let valid = http::HeaderName::from_bytes(name.as_bytes()).is_ok()
-            && http::HeaderValue::from_str(value).is_ok();
+            && http::HeaderValue::from_bytes(value.as_bytes()).is_ok();
         if valid {
             headers.push((name.clone(), value.clone()));
         } else {

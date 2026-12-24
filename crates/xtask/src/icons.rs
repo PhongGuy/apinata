@@ -93,7 +93,8 @@ pub fn render_exports(icon_dir: &Path) -> anyhow::Result<Vec<Export>> {
 fn render(icon_dir: &Path, svg: &str, size: u32) -> anyhow::Result<Pixmap> {
     let path = icon_dir.join(svg);
     let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    let tree = usvg::Tree::from_data(&data, &usvg::Options::default())
+    let resolvers = usvg::Resolvers::default();
+    let tree = usvg::Tree::from_data(&data, &usvg::Options::default(), &resolvers)
         .with_context(|| format!("parsing {}", path.display()))?;
     let mut pixmap = Pixmap::new(size, size).context("allocating pixmap")?;
     let scale = size as f32;

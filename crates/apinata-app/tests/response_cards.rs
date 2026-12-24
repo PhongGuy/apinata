@@ -156,13 +156,17 @@ pub(crate) fn https_server(cx: &mut TestAppContext) -> String {
 fn https_server_replying(cx: &mut TestAppContext, reply: Vec<u8>) -> String {
     let reply: Arc<[u8]> = reply.into();
     let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from_pem_slice(CERT.as_bytes()).expect("cert")],
-            PrivateKeyDer::from_pem_slice(KEY.as_bytes()).expect("key"),
-        )
-        .expect("tls config");
+    let config = ServerConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from_pem_slice(CERT.as_bytes()).expect("cert")],
+        PrivateKeyDer::from_pem_slice(KEY.as_bytes()).expect("key"),
+    )
+    .expect("tls config");
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = handle
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))

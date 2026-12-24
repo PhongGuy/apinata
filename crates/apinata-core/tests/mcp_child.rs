@@ -298,3 +298,20 @@ async fn kill_during_a_close_ends_a_child_that_ignores_the_end_of_its_input() {
     bounded(closing).await.expect("the close ended");
     assert_eq!(closed_rows(&session), 1);
 }
+
+#[tokio::test]
+async fn an_unknown_protocol_version_is_named_even_when_the_server_then_exits() {
+    let item = stdio_fixture("old_version", &[], ContextOptions::new());
+    let target = prepare_mcp(&item.file, &item.ctx, item.dir.path()).expect("resolves");
+    let (_state, consent) = approve(&item, &target);
+    let err = bounded(mcp_exec().connect_mcp(&target, McpOptions::new().consent(consent)))
+        .await
+        .expect_err("refused");
+    let McpError::Connect { message, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(
+        message,
+        "the server chose MCP version 2023-01-01, which is not supported"
+    );
+}

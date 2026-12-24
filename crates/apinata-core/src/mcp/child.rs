@@ -158,7 +158,8 @@ impl ChildGuard {
 
     /// The leader's exit status, reaping it if it has ended. On Linux the exit is seen first
     /// without a reap, so the group is killed while the zombie leader still pins its id; the
-    /// reap goes through the inner child, so its kill-on-drop knows the child is gone.
+    /// reap goes through the inner child, so its kill-on-drop knows the child is gone. Windows
+    /// asks the inner child too: the job itself reports an exit only once every helper is gone.
     fn poll_exit(&mut self) -> std::io::Result<Option<ExitStatus>> {
         if let Some(status) = self.reaped {
             return Ok(Some(status));
@@ -172,7 +173,9 @@ impl ChildGuard {
             }
             None => self.child.try_wait()?,
         };
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        #[cfg(windows)]
+        let status = self.child.inner_mut().try_wait()?;
+        #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
         let status = self.child.try_wait()?;
         if let Some(status) = status {
             self.reaped = Some(status);
@@ -747,6 +750,24 @@ mod reap_tests {
             !events[reap..].contains(&GuardEvent::Signal),
             "a group signal followed the reap: {events:?}"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_exit_tests {
+    use super::*;
+    use crate::mcp::event::McpLog;
+
+    #[tokio::test]
+    async fn the_leaders_exit_is_seen_while_a_helper_still_runs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let script = "start /b ping -n 30 127.0.0.1 >nul & exit 3";
+        let args = vec!["/c".to_owned(), script.to_owned()];
+        let launch = McpLaunch::new("cmd".to_owned(), args, dir.path().to_path_buf(), Vec::new());
+        let (_transport, mut guard) = spawn(&launch, Arc::new(McpLog::new(10, 1 << 16))).unwrap();
+        let status = guard.exit_status(Duration::from_secs(5)).await;
+        assert_eq!(status.and_then(|s| s.code()), Some(3));
+        guard.shutdown().await;
     }
 }
 

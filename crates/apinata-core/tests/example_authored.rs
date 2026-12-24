@@ -129,6 +129,12 @@ fn a_header_must_be_valid_http_and_bounded() {
 }
 
 #[test]
+fn a_header_value_may_hold_non_ascii_text() {
+    let h = headers(&[("X-City", "K\u{f8}benhavn")]);
+    assert!(ExampleResponse::authored(200, None, &h, None).is_ok());
+}
+
+#[test]
 fn an_error_never_quotes_the_header() {
     let h = headers(&[("X-Secret-Name", "secret-Value-1\nmore")]);
     let e = refused(ExampleResponse::authored(200, None, &h, None));

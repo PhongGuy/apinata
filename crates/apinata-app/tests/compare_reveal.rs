@@ -22,7 +22,7 @@ struct Fx {
 pub(crate) fn template(headers: &[(&str, &str)]) -> wiremock::ResponseTemplate {
     let mut t = wiremock::ResponseTemplate::new(200).set_body_string("{}");
     for (name, value) in headers {
-        t = t.append_header(*name, *value);
+        t = t.append_header(*name, value.as_bytes());
     }
     t
 }

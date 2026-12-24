@@ -124,6 +124,23 @@ async fn the_mcp_post_carries_the_item_headers_and_no_accept_encoding() {
 }
 
 #[tokio::test]
+async fn the_mcp_post_carries_a_non_ascii_header_value_as_its_utf8_bytes() {
+    let s = server(ResponseTemplate::new(500), ResponseTemplate::new(404)).await;
+    let under = "  headers:\n    - name: X-Team\n      value: caf\u{e9}\n";
+    let _ = connect(
+        &http_item(&format!("{}/mcp", s.uri()), under, ""),
+        &mcp_exec(),
+    )
+    .await;
+    let seen = s.received_requests().await.unwrap_or_default();
+    let post = seen
+        .iter()
+        .find(|r| r.method.as_str() == "POST")
+        .expect("a POST");
+    assert_eq!(post.headers["x-team"].as_bytes(), "caf\u{e9}".as_bytes());
+}
+
+#[tokio::test]
 async fn a_server_that_never_answers_times_out_at_the_connect_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
@@ -179,5 +196,27 @@ async fn a_probe_that_hangs_ends_at_the_same_connect_timeout() {
         started.elapsed() < std::time::Duration::from_secs(5),
         "{:?}",
         started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_protocol_version_is_named() {
+    let s = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|r: &wiremock::Request| {
+            let asked: serde_json::Value = r.body_json().expect("json");
+            let reply = crate::common::mcp::initialize_reply(&asked["id"], "2023-01-01");
+            ResponseTemplate::new(200).set_body_json(reply)
+        })
+        .mount(&s)
+        .await;
+    let it = http_item(&format!("{}/mcp", s.uri()), "", "");
+    let err = connect(&it, &mcp_exec()).await.expect_err("refused");
+    let McpError::Connect { message, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(
+        message,
+        "the server chose MCP version 2023-01-01, which is not supported"
     );
 }

@@ -164,14 +164,15 @@ async fn an_argument_error_never_echoes_a_masked_value() {
 }
 
 #[tokio::test]
-async fn sampling_roots_and_elicitation_get_method_not_found() {
+async fn sampling_roots_and_elicitation_get_method_not_found_and_a_ping_an_answer() {
     let server = mcp_server(McpScript::default()).await;
     let s = open(&http_item(&server.url, "", "")).await;
     let r = bounded(s.call_tool("ask", "")).await.expect("called");
     assert_eq!(
         r.content,
         vec![McpContent::Text {
-            text: "sampling:-32601 roots:-32601 elicitation:-32601 custom:-32601".to_owned()
+            text: "sampling:-32601 roots:-32601 elicitation:-32601 custom:-32601 ping:ok"
+                .to_owned()
         }]
     );
     let events = s.events_since(0).events;

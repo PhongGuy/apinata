@@ -251,6 +251,15 @@ fn serve_mcp_over_stdio() {
             std::thread::sleep(Duration::from_secs(60));
             return;
         }
+        "old_version" => {
+            // Answers initialize with a version no release names, then ends with its input.
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).expect("stdin");
+            let asked: Value = serde_json::from_str(&line).expect("initialize");
+            let reply = crate::common::mcp::initialize_reply(&asked["id"], "2023-01-01");
+            write_stdout(format!("{reply}\n").as_bytes());
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        }
         "exit" => {
             let token = std::env::var("API_TOKEN").unwrap_or_default();
             let _ = writeln!(

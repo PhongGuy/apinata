@@ -354,8 +354,9 @@ impl ServerHandler for Fixture {
                 let roots = ask(&context, json!({"method": "roots/list"})).await;
                 let elicit = ask(&context, json!({"method": "elicitation/create", "params": {"mode": "form", "message": "name?", "requestedSchema": {"type": "object", "properties": {}}}})).await;
                 let custom = ask(&context, json!({"method": "x-vendor/ping"})).await;
+                let ping = ask(&context, json!({"method": "ping"})).await;
                 let text = format!(
-                    "sampling:{sampling} roots:{roots} elicitation:{elicit} custom:{custom}"
+                    "sampling:{sampling} roots:{roots} elicitation:{elicit} custom:{custom} ping:{ping}"
                 );
                 CallToolResult::success(vec![ContentBlock::text(text)])
             }

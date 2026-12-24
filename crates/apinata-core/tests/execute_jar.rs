@@ -107,7 +107,9 @@ async fn deleted_cookies_are_no_longer_sent() {
 async fn a_utf8_cookie_value_round_trips_as_reqwests_jar_kept_it() {
     let server = MockServer::start().await;
     Mock::given(path("/set"))
-        .respond_with(ResponseTemplate::new(200).insert_header("set-cookie", "sid=café; Path=/"))
+        .respond_with(
+            ResponseTemplate::new(200).insert_header("set-cookie", "sid=café; Path=/".as_bytes()),
+        )
         .mount(&server)
         .await;
     Mock::given(path("/echo"))
