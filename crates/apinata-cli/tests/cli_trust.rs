@@ -248,10 +248,71 @@ fn a_denied_entry_that_names_no_host_is_listed_with_a_warning_and_can_be_removed
     fx.trust(&["list"])
         .code(0)
         .stdout("trusted api.example.com\ndenied evil.example\n")
-        .stderr("");
+        .stderr(format!(
+            "stored under {} in {}\n",
+            serde_json::json!(fx.root().to_str().unwrap()),
+            fx.file().display()
+        ));
     assert!(fx.store().is_trusted(&fx.root(), "api.example.com"));
     // Text that is no entry is still refused as before.
     fx.trust(&["remove", "*.example.com"]).code(3);
+}
+
+// The key is used as printed, so what a person pastes counts.
+#[cfg(unix)]
+#[test]
+fn the_list_prints_a_key_that_can_be_pasted_into_the_file() {
+    let fx = Fx::new();
+    let name = "a \"b\" \u{1b}[2J\u{202e}\u{e0041}\u{fe0f}\u{e0100}\u{e9}";
+    let coll = fx.coll.path().join(name);
+    fs::create_dir(&coll).unwrap();
+    fs::write(coll.join("opencollection.yml"), ROOT).unwrap();
+    let list = |quiet: &[&str]| {
+        let out = apinata()
+            .args(["trust", "list", "--collection"])
+            .arg(&coll)
+            .arg("--trust-file")
+            .arg(fx.file())
+            .args(quiet)
+            .assert()
+            .code(0)
+            .get_output()
+            .clone();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(out.stdout), text(out.stderr))
+    };
+
+    let (_, err) = list(&[]);
+    let line = err.strip_suffix('\n').expect("one line");
+    let end = format!(" in {}", fx.file().display());
+    let key = line
+        .strip_prefix("stored under ")
+        .and_then(|rest| rest.strip_suffix(&end))
+        .unwrap_or_else(|| panic!("{err:?}"));
+    assert!(
+        !key.contains(['\u{1b}', '\u{202e}', '\u{e0041}', '\u{fe0f}', '\u{e0100}']),
+        "{key:?}"
+    );
+    let root = fs::canonicalize(&coll).unwrap();
+    let parsed: String = serde_json::from_str(key).unwrap();
+    assert_eq!(Some(parsed.as_str()), root.to_str());
+
+    let file =
+        format!(r#"{{"version": 1, "collections": {{{key}: {{"denied": ["evil.example"]}}}}}}"#);
+    fs::write(fx.file(), file).unwrap();
+    assert_eq!(list(&[]).0, "denied evil.example\n");
+    assert_eq!(list(&["--quiet"]).1, "");
+
+    // An entry kept under another spelling is named as the file has it.
+    let odd = serde_json::json!(format!("{parsed}/"));
+    let file =
+        format!(r#"{{"version": 1, "collections": {{{odd}: {{"denied": ["evil.example"]}}}}}}"#);
+    fs::write(fx.file(), file).unwrap();
+    let (out, err) = list(&[]);
+    assert_eq!(out, "denied evil.example\n");
+    let shown = err.trim_end().strip_prefix("stored under ").unwrap();
+    let shown: String = serde_json::from_str(shown.strip_suffix(&end).unwrap()).unwrap();
+    assert_eq!(shown, format!("{parsed}/"));
 }
 
 #[test]
