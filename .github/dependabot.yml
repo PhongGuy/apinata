@@ -22,8 +22,10 @@ updates:
     # Held back: similar 3 changes line-diff output, ico 0.6 changes the committed
     # icon export, and tree-sitter-graphql, quick-xml and ropey must match gpui's versions.
     # rquickjs 0.15 needs an unsafe allocator hook, and html5ever moves with the kit.
+    # regress is vendored; vendor/regress/UPSTREAM.toml says how to bump it.
     ignore:
       - dependency-name: "gpui*"
+      - dependency-name: "regress"
       - dependency-name: "similar"
         versions: [">=3"]
       - dependency-name: "ico"

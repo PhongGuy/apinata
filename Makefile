@@ -5,9 +5,9 @@ CARGO ?= cargo
 .DEFAULT_GOAL := install
 export PREFIX DESTDIR DEMO_DRY_RUN
 
-.PHONY: check core-check fmt fmt-check lint test pilot-check package package-release clean icons-check windows-check workflows-lint licenses licenses-check readme-images-check container-check install uninstall demo
+.PHONY: check core-check vendor-check fmt fmt-check lint test pilot-check package package-release clean icons-check windows-check workflows-lint licenses licenses-check readme-images-check container-check install uninstall demo
 
-check: fmt-check lint test core-check readme-images-check
+check: fmt-check lint test core-check vendor-check readme-images-check
 
 fmt:
 	$(CARGO) fmt
@@ -27,6 +27,10 @@ test:
 core-check:
 	$(CARGO) check -p apinata-core --no-default-features --locked
 	RUSTDOCFLAGS=-Dwarnings $(CARGO) doc --no-deps -p apinata-core --features update --locked
+
+# The vendored regex engine is a workspace of its own, so `test` never reaches its suite.
+vendor-check:
+	$(CARGO) test --locked --manifest-path vendor/regress/Cargo.toml --features utf16
 
 # The pilot package sits outside the workspace because its host crate is private, so CI never builds it.
 PILOT := --manifest-path tools/apinata-pilot/Cargo.toml

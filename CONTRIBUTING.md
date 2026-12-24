@@ -120,9 +120,10 @@ from each shell.
 ## Tests and checks
 
 ```sh
-make check          # the CI gate: fmt-check, lint, test, core-check, readme-images-check
+make check          # the CI gate: fmt-check, lint, test, core-check, vendor-check, readme-images-check
 make fmt            # format the workspace
 make core-check     # core without default features, and its docs with warnings as errors
+make vendor-check   # the tests of the vendored regex engine, vendor/regress
 make windows-check  # type-checks the headless crates and their tests for Windows
 make pilot-check    # fmt, clippy and the tests of tools/apinata-pilot
 make icons-check    # the icon exports match the SVG sources
@@ -163,8 +164,9 @@ request:
 - **macos-clippy**: clippy on macOS, for the macOS-only code;
 - **windows**: the core git stop and script file tests on Windows.
 
-A separate `advisories` workflow runs `cargo deny check advisories` when a
-manifest or lockfile changes, daily and on demand. It is not a required check.
+A separate `advisories` workflow runs `cargo deny check advisories`, and asks
+OSV about the vendored `regress`, when a manifest or lockfile changes, daily and
+on demand. It is not a required check.
 
 ## Conventions
 

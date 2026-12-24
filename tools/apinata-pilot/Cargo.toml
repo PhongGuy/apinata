@@ -24,6 +24,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "ti
 toml = "1"
 tempfile = "3"
 
+# Cargo reads a patch only from the workspace it builds, so the root's entry is repeated here.
+[patch.crates-io]
+regress = { path = "../../vendor/regress" }
+
 # Build the app's dependencies optimised, as the root workspace does.
 [profile.dev.package."*"]
 opt-level = 1

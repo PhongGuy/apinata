@@ -17,5 +17,6 @@ mod release_notes;
 mod rules_crate;
 mod script_suites;
 mod update_manifest;
+mod vendored_regress;
 mod windows_check;
 mod workflows;

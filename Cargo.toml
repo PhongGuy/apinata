@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/apinata-core", "crates/apinata-format", "crates/apinata-jsheap", "crates/apinata-cli", "crates/apinata-app", "crates/apinata-mcp", "crates/xtask", "crates/apinata-rules"]
-exclude = ["tools/apinata-pilot"]
+exclude = ["tools/apinata-pilot", "vendor/regress"]
 resolver = "3"
 
 [workspace.lints.clippy]
@@ -160,6 +160,10 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
 minisign = "=0.10.0"
 self-replace = "=1.5.1"
+
+# Our copy bounds the work one search may do; vendor/regress/UPSTREAM.toml lists what differs.
+[patch.crates-io]
+regress = { path = "vendor/regress" }
 
 # Dependencies build optimised in dev and test (the test profile inherits dev): GPUI's per-frame
 # replay is the cost of a keystroke burst.
