@@ -468,3 +468,27 @@ fn a_long_collection_path_keeps_its_folder_name_and_shows_whole_on_hover(cx: &mu
         .unwrap();
     assert_eq!(tip, Some(full));
 }
+
+#[gpui_kit::test]
+fn a_failed_trust_shows_the_blocking_entry_with_hidden_characters_marked(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let mut on_disk = serde_json::json!({"version": 1, "collections": {}});
+    on_disk["collections"][canonical(&s.root).to_string_lossy().as_ref()] =
+        serde_json::json!({"trusted": [], "denied": ["*.\u{202e}\u{1b}example"]});
+    std::fs::write(trust_file(&s), on_disk.to_string()).unwrap();
+    file(cx, &s, &s.root, "api.example.com", "a.yml");
+    assert!(dialog_open(cx, &s));
+    click(cx, &s, "approval-trust");
+    let shown: Vec<String> = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        log.read(cx).records().map(|r| r.text.to_string()).collect()
+    });
+    let text = shown.first().expect("a notice");
+    assert!(
+        text.starts_with("Could not save the trusted hosts: "),
+        "{text:?}"
+    );
+    assert!(text.contains("*.\u{fffd}\u{fffd}example"), "{text:?}");
+    assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
+}

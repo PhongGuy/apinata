@@ -63,7 +63,12 @@ fn apply(args: &TrustArgs) -> anyhow::Result<Vec<String>> {
             format!("denied {host} for {shown_root}")
         }
         TrustAction::Remove { host } => {
-            let host = bare_host(host)?;
+            // A denied entry that names no host can only be removed by its exact text.
+            let host = if store.unreadable_denied(&root).contains(host) {
+                host.clone()
+            } else {
+                bare_host(host)?
+            };
             if !store.remove(&root, &host) {
                 return Ok(vec![format!("{host} was not listed for {shown_root}")]);
             }
@@ -75,11 +80,21 @@ fn apply(args: &TrustArgs) -> anyhow::Result<Vec<String>> {
                 .trusted(&root)
                 .into_iter()
                 .map(|h| format!("trusted {h}"));
+            let unreadable = store.unreadable_denied(&root);
             let denied = store
                 .denied(&root)
                 .into_iter()
+                .chain(unreadable.iter().cloned())
                 .map(|h| format!("denied {h}"));
-            return Ok(trusted.chain(denied).collect());
+            let lines = trusted.chain(denied).collect();
+            for raw in &unreadable {
+                let warning = format!(
+                    "warning: the denied entry \"{raw}\" names no host, so trusted hosts are \
+                     paused for this collection; remove it with \"apinata trust remove\""
+                );
+                eprintln!("{}", shown(&warning));
+            }
+            return Ok(lines);
         }
         TrustAction::Scripts { .. } => unreachable!("`run` handles scripts"),
     };

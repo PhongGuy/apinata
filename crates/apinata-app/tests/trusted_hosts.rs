@@ -408,3 +408,125 @@ fn add_to_denied_writes_a_denied_host(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(typed.as_deref().unwrap_or_default(), "");
 }
+
+impl Fx {
+    /// Writes the trust file by hand for this collection.
+    fn by_hand(&self, trusted: &[&str], denied: &[&str]) {
+        let root = fs::canonicalize(self.coll.path()).unwrap();
+        let mut file = serde_json::json!({"version": 1, "collections": {}});
+        file["collections"][root.to_string_lossy().as_ref()] =
+            serde_json::json!({"trusted": trusted, "denied": denied});
+        fs::write(self.trust_file(), file.to_string()).unwrap();
+    }
+}
+
+fn unreadable(cx: &mut TestAppContext, v: &Entity<TrustedHostsView>) -> Vec<String> {
+    v.read_with(cx, |v, _| v.unreadable().to_vec())
+}
+
+#[gpui_kit::test]
+fn a_denied_entry_that_names_no_host_pauses_the_list_until_removed(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.by_hand(&["api.example.com"], &["*.example.com"]);
+    let (win, v) = view(cx, &fx);
+    assert_eq!(unreadable(cx, &v), ["*.example.com"]);
+    assert_eq!(
+        lists(cx, &v).0,
+        ["api.example.com"],
+        "the paused list stays in view"
+    );
+    assert!(present(cx, win, ("denied-raw", 0usize)));
+    assert!(!present(cx, win, "denied-empty"));
+    assert_eq!(
+        label(cx, win, "hosts-paused"),
+        "Trusted hosts are paused until you remove the denied entry that names no host."
+    );
+    add(cx, win, "b.example");
+    let error = v
+        .read_with(cx, |v, _| v.error().map(str::to_owned))
+        .unwrap();
+    assert!(
+        error.contains("remove the denied entry \"*.example.com\" first"),
+        "{error}"
+    );
+    click(cx, win, ("denied-raw-remove", 0usize));
+    assert!(unreadable(cx, &v).is_empty());
+    assert!(!present(cx, win, "hosts-paused"));
+    assert!(present(cx, win, "denied-empty"));
+    assert!(fx.store().is_trusted(fx.coll.path(), "api.example.com"));
+}
+
+#[gpui_kit::test]
+fn readable_lists_show_no_pause(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.by_hand(&["api.example.com"], &["EVIL.example"]);
+    let (win, v) = view(cx, &fx);
+    assert!(!present(cx, win, "hosts-paused"));
+    assert_eq!(lists(cx, &v).1, ["evil.example"]);
+}
+
+#[gpui_kit::test]
+fn removing_a_stale_unreadable_entry_lifts_no_other_refusal(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.by_hand(&[], &["good.example@evil.example"]);
+    let (win, v) = view(cx, &fx);
+    assert!(present(cx, win, ("denied-raw", 0usize)));
+    // Another program rewrites the entry before the click.
+    fx.by_hand(&[], &["evil.example"]);
+    click(cx, win, ("denied-raw-remove", 0usize));
+    assert!(fx.store().is_denied(fx.coll.path(), "evil.example"));
+    assert_eq!(lists(cx, &v).1, ["evil.example"], "the view caught up");
+}
+
+#[gpui_kit::test]
+fn a_blank_denied_entry_can_be_seen_and_removed(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.by_hand(&["api.example.com"], &["  "]);
+    let (win, v) = view(cx, &fx);
+    assert_eq!(unreadable(cx, &v), ["  "]);
+    assert!(present(cx, win, ("denied-raw", 0usize)));
+    click(cx, win, ("denied-raw-remove", 0usize));
+    assert!(fx.store().is_trusted(fx.coll.path(), "api.example.com"));
+}
+
+#[gpui_kit::test]
+fn removing_a_stale_trusted_host_keeps_its_new_denial(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.by_hand(&["x.example"], &[]);
+    let (win, v) = view(cx, &fx);
+    // Another program denies the host before the click.
+    fx.by_hand(&[], &["x.example"]);
+    click(cx, win, ("trusted-remove", 0usize));
+    assert!(fx.store().is_denied(fx.coll.path(), "x.example"));
+    assert_eq!(
+        lists(cx, &v),
+        (Vec::<String>::new(), vec!["x.example".to_string()])
+    );
+}
+
+#[gpui_kit::test]
+fn removing_a_trusted_entry_keeps_the_same_text_denied(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.by_hand(&["*.example.com", "api.example.com"], &["*.example.com"]);
+    let (win, v) = view(cx, &fx);
+    assert_eq!(lists(cx, &v).0, ["*.example.com", "api.example.com"]);
+    click(cx, win, ("trusted-remove", 0usize));
+    assert_eq!(lists(cx, &v).0, ["api.example.com"]);
+    assert_eq!(unreadable(cx, &v), ["*.example.com"]);
+    assert!(present(cx, win, "hosts-paused"));
+    assert!(!fx.store().is_trusted(fx.coll.path(), "api.example.com"));
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_remove_removes_only_one_unreadable_entry(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.by_hand(&[], &["*.a.example", "*.b.example"]);
+    let (win, v) = view(cx, &fx);
+    mouse_click(cx, win, ("denied-raw-remove", 0), 1);
+    mouse_click(cx, win, ("denied-raw-remove", 0), 2);
+    assert_eq!(unreadable(cx, &v), ["*.b.example"]);
+    assert_eq!(
+        fx.store().unreadable_denied(fx.coll.path()),
+        ["*.b.example"]
+    );
+}

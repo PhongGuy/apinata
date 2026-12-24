@@ -8,10 +8,12 @@ use crate::file_access::FileAccess;
 use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key, revoke_consents};
 use crate::mcp::target::McpTarget;
 use crate::script::{ScriptFs, WriteFolderError};
-use crate::trust::{TrustError, display_host, key, symlink_target, write_atomic};
-use serde::{Deserialize, Serialize};
+use crate::trust::{TrustError, display_host, key, refused_host, symlink_target, write_atomic};
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -281,9 +283,96 @@ struct EntryFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     approved_launches: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    contract_hosts: Option<serde_json::Value>,
+    contract_hosts: Option<HostAnswers>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     contract_origins: Option<serde_json::Value>,
+}
+
+/// The on-disk `contract_hosts`: an object, or any other value a hand edit left there.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum HostAnswers {
+    Object(AnswerPairs),
+    Other(serde_json::Value),
+}
+
+/// An object's pairs in written order. A JSON map keeps only the last of two equal keys, which
+/// would let a `true` hide the `false` before it.
+struct AnswerPairs(Vec<(String, serde_json::Value)>);
+
+impl Serialize for AnswerPairs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(host, answer)| (host, answer)))
+    }
+}
+
+impl<'de> Deserialize<'de> for AnswerPairs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Pairs;
+
+        impl<'de> Visitor<'de> for Pairs {
+            type Value = AnswerPairs;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<AnswerPairs, A::Error> {
+                let mut pairs = Vec::new();
+                while let Some(pair) = map.next_entry()? {
+                    pairs.push(pair);
+                }
+                Ok(AnswerPairs(pairs))
+            }
+        }
+
+        deserializer.deserialize_map(Pairs)
+    }
+}
+
+/// What a collection's `contract_hosts` refuses.
+#[derive(Default)]
+struct Refusals {
+    never: BTreeSet<String>,
+    /// Hosts whose answer is no boolean: asked about again.
+    unclear: BTreeSet<String>,
+    /// Some entry names no host we can read, so it may have been meant for any of them.
+    unreadable: bool,
+}
+
+impl Refusals {
+    fn read(hosts: Option<&HostAnswers>) -> Refusals {
+        let mut refusals = Refusals::default();
+        let pairs = match hosts {
+            None => return refusals,
+            Some(HostAnswers::Object(AnswerPairs(pairs))) => pairs,
+            Some(HostAnswers::Other(_)) => {
+                refusals.unreadable = true;
+                return refusals;
+            }
+        };
+        for (host, answer) in pairs {
+            // A `true` allows nothing, since an allowance covers one address and never a host.
+            if answer.as_bool() == Some(true) {
+                continue;
+            }
+            match refused_host(host) {
+                None => refusals.unreadable = true,
+                Some(host) if answer.is_boolean() => {
+                    refusals.never.insert(host);
+                }
+                Some(host) => {
+                    refusals.unclear.insert(host);
+                }
+            }
+        }
+        refusals
+    }
+
+    /// Whether an address allowed on `host` still stands beside these refusals.
+    fn spare(&self, host: &str) -> bool {
+        !self.unreadable && !self.never.contains(host) && !self.unclear.contains(host)
+    }
 }
 
 impl ScriptTrust {
@@ -298,8 +387,9 @@ impl ScriptTrust {
     }
 
     /// Load the trust file at `path`; a missing file is empty. Unknown decisions read as
-    /// undecided and malformed hashes are dropped. Fails on unreadable, non-JSON or
-    /// non-version-1 files.
+    /// undecided and malformed hashes are dropped. A refused host is read in any spelling that
+    /// names one host; a refusal that can't be read drops its collection's allowed addresses,
+    /// so the person is asked again. Fails on unreadable, non-JSON or non-version-1 files.
     pub fn load(path: impl Into<PathBuf>) -> Result<ScriptTrust, TrustError> {
         let path = path.into();
         let text = match fs::read_to_string(&path) {
@@ -348,24 +438,11 @@ impl ScriptTrust {
                 };
                 let packages = entry.packages.as_ref().and_then(|v| v.as_str()) == Some("allowed");
                 let fs = entry.fs.as_ref().map_or(ScriptFs::Off, fs_grant);
-                // Only a `false` under a host already in its bare written form is a Never. A
-                // `true` there reads as unanswered, since an allowance covers one address and
-                // never a whole host, so the person is asked again; so does anything else.
-                let contract_never: BTreeSet<String> = entry
-                    .contract_hosts
-                    .as_ref()
-                    .and_then(|v| v.as_object())
-                    .into_iter()
-                    .flatten()
-                    .filter(|(host, answer)| {
-                        answer.as_bool() == Some(false)
-                            && crate::trust::normalize_bare_host(host).as_deref()
-                                == Some(host.as_str())
-                    })
-                    .map(|(host, _)| host.clone())
-                    .collect();
+                // A `false` is a Never however its host is spelled. A refusal that cannot be
+                // read clears the allowances it may have been meant for, so the person is asked.
+                let refusals = Refusals::read(entry.contract_hosts.as_ref());
                 // Only an address in its own written form is kept; a path, query, user name or
-                // other scheme reads as unanswered. An address under a refused host is dropped
+                // other scheme reads as unanswered. An address a refusal touches is dropped
                 // too, so lifting the Never never revives an answer nobody gave.
                 let contract_origins = entry
                     .contract_origins
@@ -377,7 +454,7 @@ impl ScriptTrust {
                     .filter_map(|text| {
                         DescriptionOrigin::of(text).filter(|o| o.to_string() == text)
                     })
-                    .filter(|o| !contract_never.contains(o.host()))
+                    .filter(|o| refusals.spare(o.host()))
                     .collect();
                 (
                     root,
@@ -390,7 +467,7 @@ impl ScriptTrust {
                         fs,
                         modules,
                         launches,
-                        contract_never,
+                        contract_never: refusals.never,
                         contract_origins,
                     },
                 )
@@ -739,11 +816,10 @@ impl ScriptTrust {
                     modules,
                     approved_launches: e.launches.iter().map(|h| h.as_str().into()).collect(),
                     contract_hosts: (!e.contract_never.is_empty()).then(|| {
-                        let never: serde_json::Map<String, serde_json::Value> =
-                            (e.contract_never.iter())
-                                .map(|h| (h.clone(), false.into()))
-                                .collect();
-                        serde_json::Value::Object(never)
+                        let never = e.contract_never.iter();
+                        HostAnswers::Object(AnswerPairs(
+                            never.map(|h| (h.clone(), false.into())).collect(),
+                        ))
                     }),
                     contract_origins: (!e.contract_origins.is_empty()).then(|| {
                         let keys: Vec<String> =
