@@ -5,8 +5,16 @@ use apinata_core::{SystemTrash, Trash, TrashError, TrashHandle};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tempfile::TempDir;
+
+/// Held by each test: the tests share one Recycle Bin, and listing it may fail while another test's
+/// item is on its way in or out.
+fn the_bin() -> MutexGuard<'static, ()> {
+    static BIN: Mutex<()> = Mutex::new(());
+    BIN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Runs one shell call on its own thread and fails when it takes over a minute, which is what a
 /// dialog nobody can answer looks like.
@@ -47,6 +55,7 @@ fn round_trip(item: &Path) {
 
 #[test]
 fn a_file_goes_to_the_recycle_bin_and_comes_back() {
+    let _bin = the_bin();
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("a.yml");
     fs::write(&file, "x").unwrap();
@@ -56,6 +65,7 @@ fn a_file_goes_to_the_recycle_bin_and_comes_back() {
 
 #[test]
 fn a_folder_goes_to_the_recycle_bin_and_comes_back_with_its_files() {
+    let _bin = the_bin();
     let dir = TempDir::new().unwrap();
     let folder = dir.path().join("users");
     fs::create_dir(&folder).unwrap();
@@ -78,6 +88,7 @@ fn over_the_share(path: &Path) -> PathBuf {
 
 #[test]
 fn a_file_on_a_network_share_stays_and_the_refusal_says_why() {
+    let _bin = the_bin();
     let dir = TempDir::new().unwrap();
     let local = dir.path().join("a.yml");
     fs::write(&local, "x").unwrap();
