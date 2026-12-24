@@ -358,11 +358,9 @@ pub(super) fn io_error(path: &Path, source: std::io::Error) -> TreeError {
     }
 }
 
-/// Fails with `ChangedOnDisk` when `item` or a folder above it is no longer of the kind that was
-/// loaded. A linked folder is refused, since a delete would leave the collection through it; a
-/// linked file is not, since only the link goes. What is missing passes: there is nothing to
-/// delete, and the caller decides what that means. On Windows, a path it reads as another one
-/// fails with `UnsafeName`.
+/// Refuses a delete that would leave the collection: through a linked folder, or on Windows
+/// through a name it reads as another. A linked file passes, since only the link goes, and so
+/// does what is missing, which the caller judges.
 fn check_in_place(root: &Path, item: &ItemPath, folder: bool) -> Result<(), TreeError> {
     if cfg!(windows) && windows_reads_another_name(item) {
         return Err(TreeError::UnsafeName { item: item.clone() });
