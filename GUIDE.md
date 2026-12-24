@@ -1294,6 +1294,10 @@ apinata run ./my-api --reporter-junit results.xml --reporter-html results.html
 apinata run ./my-api --reporter-junit - > results.xml
 ```
 
+A `matches` or `notMatches` assertion is skipped, with the reason, when its
+pattern needs more work or memory than the limit allows or is longer than 4096
+characters.
+
 ### Running in CI
 
 A CI job installs the command-line runner from a release, checks it against

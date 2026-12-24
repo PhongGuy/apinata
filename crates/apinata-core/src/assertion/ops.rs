@@ -3,15 +3,22 @@
 use serde_json::Value;
 
 use super::rhs::{Operator, Rhs, Scalar};
-use super::text::apply_text;
+use super::text::{PatternSkip, apply_text};
+use crate::regex::RegexPool;
 
 /// Applies one of Bruno's 28 operators with chai 4.5.0 semantics.
 ///
 /// A pairing chai would throw on, or a right side of the wrong shape, is `false`.
-pub(crate) fn apply(op: Operator, lhs: Option<&Value>, rhs: &Rhs) -> bool {
+/// `Err` is a pattern over a limit, whose verdict is unknown.
+pub(crate) fn apply(
+    op: Operator,
+    lhs: Option<&Value>,
+    rhs: &Rhs,
+    pool: &mut RegexPool,
+) -> Result<bool, PatternSkip> {
     use Operator::*;
     // The operator is matched on its own so that a new variant fails to compile here.
-    match op {
+    Ok(match op {
         Eq => matches!(rhs, Rhs::One(want) if want.strict_eq(lhs)),
         Neq => matches!(rhs, Rhs::One(want) if !want.strict_eq(lhs)),
         Gt => compare(lhs, rhs, |a, b| a > b),
@@ -39,9 +46,9 @@ pub(crate) fn apply(op: Operator, lhs: Option<&Value>, rhs: &Rhs) -> bool {
         IsBoolean => matches!(lhs, Some(Value::Bool(_))),
         IsArray => matches!(lhs, Some(Value::Array(_))),
         Contains | NotContains | Length | Matches | NotMatches | StartsWith | EndsWith => {
-            apply_text(op, lhs, rhs)
+            return apply_text(op, lhs, rhs, pool);
         }
-    }
+    })
 }
 
 /// The left side as a number, when it is one.
@@ -73,6 +80,11 @@ mod tests {
     use super::*;
     use crate::assertion::rhs::{operand, split};
     use crate::interpolate::Vars;
+
+    /// The operator's answer with a whole pool to itself.
+    fn apply(op: Operator, lhs: Option<&Value>, rhs: &Rhs) -> bool {
+        super::apply(op, lhs, rhs, &mut RegexPool::new()).expect("within the limits")
+    }
 
     /// Bruno's verdict for `res.body.v` holding `lhs` (JSON text, or `undefined`) under `op_value`.
     fn holds(lhs: &str, op_value: &str) -> bool {

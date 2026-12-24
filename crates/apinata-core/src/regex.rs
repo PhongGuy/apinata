@@ -181,7 +181,6 @@ impl BoundedRegex {
     }
 
     /// Whether the pattern matches anywhere in UTF-16 `units`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "assertions move to it next"))]
     pub(crate) fn test_units(
         &self,
         units: &[u16],

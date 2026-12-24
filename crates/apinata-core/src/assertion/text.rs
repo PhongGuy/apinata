@@ -4,6 +4,42 @@ use serde_json::Value;
 
 use super::rhs::{Operator, Rhs, Scalar};
 use crate::js;
+use crate::regex::{BoundedRegex, REGEX_PATTERN_MAX_UNITS, RegexError, RegexPool, TooCostly};
+
+/// Why a pattern gave no verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PatternSkip {
+    /// The pattern is over [`REGEX_PATTERN_MAX_UNITS`].
+    TooLong,
+    /// A limit ended the search.
+    Costly(TooCostly),
+}
+
+impl PatternSkip {
+    /// The skip reason for `op` on `expression`. It leaves the pattern out, which can hold the
+    /// value of a secret variable.
+    pub(crate) fn reason(self, op: Operator, expression: &str) -> String {
+        let op = if op == Operator::NotMatches {
+            "notMatches"
+        } else {
+            "matches"
+        };
+        match self {
+            PatternSkip::TooLong => format!(
+                "the `{op}` pattern is longer than {REGEX_PATTERN_MAX_UNITS} characters, so `{expression}` was not evaluated"
+            ),
+            PatternSkip::Costly(TooCostly::Subject) => format!(
+                "the `{op}` pattern needs more work than the limit for one assertion allows on `{expression}`, so it was not evaluated"
+            ),
+            PatternSkip::Costly(TooCostly::Total) => format!(
+                "this response's pattern assertions used up their shared work limit, so `{op}` on `{expression}` was not evaluated"
+            ),
+            PatternSkip::Costly(TooCostly::Memory) => format!(
+                "the `{op}` pattern needs more memory than the limit allows on `{expression}`, so it was not evaluated"
+            ),
+        }
+    }
+}
 
 /// JavaScript `String(value)`: arrays join their items with commas, with `null` items empty.
 pub(crate) fn to_js_string(value: &Value) -> String {
@@ -25,17 +61,23 @@ pub(crate) fn to_js_string(value: &Value) -> String {
 }
 
 /// Applies a text operator with chai 4.5.0 and chai-string 1.5.0 semantics; a pairing chai would
-/// throw on, and any non-text operator, is `false`.
-pub(crate) fn apply_text(op: Operator, lhs: Option<&Value>, rhs: &Rhs) -> bool {
-    match (op, rhs) {
+/// throw on, and any non-text operator, is `false`. `Err` is a pattern over a limit,
+/// whose verdict is unknown.
+pub(crate) fn apply_text(
+    op: Operator,
+    lhs: Option<&Value>,
+    rhs: &Rhs,
+    pool: &mut RegexPool,
+) -> Result<bool, PatternSkip> {
+    Ok(match (op, rhs) {
         (Operator::Contains, Rhs::One(needle)) => includes(lhs, needle).unwrap_or(false),
         (Operator::NotContains, Rhs::One(needle)) => {
             includes(lhs, needle).is_some_and(|found| !found)
         }
         (Operator::Length, Rhs::One(want)) => length_of(lhs, want),
-        (Operator::Matches, Rhs::Pattern(pattern)) => matches(lhs, pattern).unwrap_or(false),
+        (Operator::Matches, Rhs::Pattern(pattern)) => matches(lhs, pattern, pool)?.unwrap_or(false),
         (Operator::NotMatches, Rhs::Pattern(pattern)) => {
-            matches(lhs, pattern).is_some_and(|found| !found)
+            matches(lhs, pattern, pool)?.is_some_and(|found| !found)
         }
         (Operator::StartsWith, Rhs::One(Scalar::String(prefix))) => {
             matches!(lhs, Some(Value::String(s)) if s.starts_with(prefix.as_str()))
@@ -44,7 +86,7 @@ pub(crate) fn apply_text(op: Operator, lhs: Option<&Value>, rhs: &Rhs) -> bool {
             matches!(lhs, Some(Value::String(s)) if s.ends_with(suffix.as_str()))
         }
         _ => false,
-    }
+    })
 }
 
 /// chai `include`: substring search on strings, `===` membership on arrays; `None` where chai
@@ -105,11 +147,28 @@ fn scalar_number(value: &Scalar) -> f64 {
 
 /// Bruno's `match`: `new RegExp(pattern).test(String(lhs))` over UTF-16 code units, as JavaScript
 /// matches; `undefined` never matches, and `None` is a pattern that does not compile.
-fn matches(lhs: Option<&Value>, pattern: &str) -> Option<bool> {
-    let regex = regress::Regex::new(pattern).ok()?;
-    let Some(lhs) = lhs else { return Some(false) };
+fn matches(
+    lhs: Option<&Value>,
+    pattern: &str,
+    pool: &mut RegexPool,
+) -> Result<Option<bool>, PatternSkip> {
+    let regex = match BoundedRegex::new(pattern, false) {
+        Ok(regex) => regex,
+        Err(RegexError::TooLong) => return Err(PatternSkip::TooLong),
+        Err(RegexError::Invalid(_)) => return Ok(None),
+    };
+    let Some(lhs) = lhs else {
+        return Ok(Some(false));
+    };
+    // Nothing can be searched on an empty pool, so the text is not even converted.
+    if pool.is_empty() {
+        return Err(PatternSkip::Costly(TooCostly::Total));
+    }
     let units: Vec<u16> = to_js_string(lhs).encode_utf16().collect();
-    Some(regex.find_from_ucs2(&units, 0).next().is_some())
+    regex
+        .test_units(&units, &mut pool.subject(units.len()))
+        .map(Some)
+        .map_err(PatternSkip::Costly)
 }
 
 #[cfg(test)]
@@ -125,7 +184,7 @@ mod tests {
             (lhs != "undefined").then(|| serde_json::from_str(lhs).expect("lhs is JSON"));
         let (op, text) = split(op_value);
         let rhs = operand(op, &text, &Vars::new(), None).expect("rhs parses");
-        apply_text(op, lhs.as_ref(), &rhs)
+        apply_text(op, lhs.as_ref(), &rhs, &mut RegexPool::new()).expect("within the limits")
     }
 
     fn disagreements<'a>(rows: &[(&'a str, &'a str, bool)]) -> Vec<(&'a str, &'a str, bool)> {
@@ -228,16 +287,17 @@ mod tests {
             ("^$", "", true),
             ("\\d{2}", "a12", true),
         ];
+        let mut pool = RegexPool::new();
         for (pattern, text, want) in rows {
             let rhs = Rhs::Pattern((*pattern).to_owned());
             assert_eq!(
-                apply_text(Operator::Matches, Some(&json!(text)), &rhs),
-                *want,
+                apply_text(Operator::Matches, Some(&json!(text)), &rhs, &mut pool),
+                Ok(*want),
                 "/{pattern}/ on {text:?}"
             );
             assert_eq!(
-                apply_text(Operator::NotMatches, Some(&json!(text)), &rhs),
-                !*want,
+                apply_text(Operator::NotMatches, Some(&json!(text)), &rhs, &mut pool),
+                Ok(!*want),
                 "/{pattern}/ on {text:?}"
             );
         }

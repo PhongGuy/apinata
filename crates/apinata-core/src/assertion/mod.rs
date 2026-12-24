@@ -13,6 +13,7 @@ use yaml_serde::Value as Yaml;
 use crate::document::{Fields, Origin, write_entry};
 use crate::interpolate::{Vars, interpolate_tracked};
 use crate::post_response::not_approved_reason;
+use crate::regex::RegexPool;
 use crate::script::expr::{ExprError, Expressions};
 use crate::{RequestFile, ResolveError, Response, VarContext, js};
 use lhs::Unsupported;
@@ -268,13 +269,13 @@ pub enum Verdict {
         detail: Option<String>,
     },
     /// The assertion has no expression, needs a JavaScript runtime, expects a value that is not
-    /// valid JavaScript, or reads a body truncated at the size limit, so it counts as neither a
-    /// pass nor a fail.
+    /// valid JavaScript, reads a body truncated at the size limit, or has a pattern over a limit
+    /// on work, memory or length, so it counts as neither a pass nor a fail.
     #[non_exhaustive]
     Skipped {
         /// Why: which side needs JavaScript and its text, the truncated `res.body` expression,
-        /// `no expression`, that the expected value is a template literal, or that it is not valid
-        /// JavaScript.
+        /// `no expression`, that the expected value is a template literal, that it is not valid
+        /// JavaScript, or which limit its pattern hit.
         reason: String,
     },
 }
@@ -367,12 +368,24 @@ pub(crate) fn evaluate_with(
     vars: &Vars,
     scripted: Option<&Expressions>,
 ) -> Vec<AssertionOutcome> {
+    evaluate_in(assertions, res, vars, scripted, &mut RegexPool::new())
+}
+
+/// [`evaluate_with`], with the patterns drawing on `pool`, which all assertions on one response
+/// share.
+pub(crate) fn evaluate_in(
+    assertions: &[Assertion],
+    res: &Response,
+    vars: &Vars,
+    scripted: Option<&Expressions>,
+    pool: &mut RegexPool,
+) -> Vec<AssertionOutcome> {
     assertions
         .iter()
         .filter(|a| a.enabled())
         .map(|a| AssertionOutcome {
             assertion: a.clone(),
-            verdict: verdict(a, res, vars, scripted),
+            verdict: verdict(a, res, vars, scripted, pool),
         })
         .collect()
 }
@@ -400,6 +413,7 @@ fn verdict(
     res: &Response,
     vars: &Vars,
     scripted: Option<&Expressions>,
+    pool: &mut RegexPool,
 ) -> Verdict {
     let (op, text) = rhs::split(assertion.bruno_value());
     let expression = js::js_trim(assertion.expression());
@@ -463,8 +477,13 @@ fn verdict(
             Some(format!("variable `{{{{{name}}}}}` refers to itself")),
         ),
         Err(RhsError::Variable(_)) => fail(lhs.as_ref(), None),
-        Ok(operand) if ops::apply(op, lhs.as_ref(), &operand) => Verdict::Pass,
-        Ok(_) => fail(lhs.as_ref(), None),
+        Ok(operand) => match ops::apply(op, lhs.as_ref(), &operand, pool) {
+            Ok(true) => Verdict::Pass,
+            Ok(false) => fail(lhs.as_ref(), None),
+            Err(skip) => Verdict::Skipped {
+                reason: skip.reason(op, expression),
+            },
+        },
     }
 }
 
@@ -970,5 +989,85 @@ mod tests {
             panic!("expected a failure, got {verdict:?}");
         };
         assert_eq!(detail.as_deref(), Some("variable `{{a}}` refers to itself"));
+    }
+
+    /// `(a+)+$` never finishes on this.
+    const HOSTILE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
+
+    fn on_body(op: &str, pattern: &str) -> Assertion {
+        Assertion::new("res.body", op, Some(pattern.to_owned()))
+    }
+
+    #[test]
+    fn a_pattern_over_a_limit_is_skipped_and_says_which() {
+        let long = "a".repeat(700_000);
+        for op in ["matches", "notMatches"] {
+            let verdict = run("res.body", op, Some("(a+)+$"), &body(HOSTILE), json!({}));
+            let want = format!(
+                "the `{op}` pattern needs more work than the limit for one assertion allows on `res.body`, so it was not evaluated"
+            );
+            assert_eq!(verdict, Verdict::skipped(want));
+            let verdict = run("res.body", op, Some("^(?:a|b)*$"), &body(&long), json!({}));
+            let want = format!(
+                "the `{op}` pattern needs more memory than the limit allows on `res.body`, so it was not evaluated"
+            );
+            assert_eq!(verdict, Verdict::skipped(want));
+        }
+    }
+
+    #[test]
+    fn a_costly_pattern_leaves_a_later_one_less_or_nothing() {
+        let list = [
+            on_body("matches", "(a+)+$"),
+            on_body("matches", "^a"),
+            on_body("notMatches", "^a"),
+            on_body("startsWith", "a"),
+        ];
+        let judge = |total| {
+            let mut pool = RegexPool::with_total(total);
+            let outcomes = evaluate_in(&list, &body(HOSTILE), &Vars::new(), None, &mut pool);
+            outcomes.into_iter().map(|o| o.verdict).collect::<Vec<_>>()
+        };
+        let own = Verdict::skipped(
+            "the `matches` pattern needs more work than the limit for one assertion allows on `res.body`, so it was not evaluated",
+        );
+        let shared = |op: &str| {
+            Verdict::skipped(format!(
+                "this response's pattern assertions used up their shared work limit, so `{op}` on `res.body` was not evaluated"
+            ))
+        };
+        // The first spends its whole share of 20,000,000; the rest is what the others get.
+        let enough = judge(20_000_100);
+        assert_eq!(
+            enough,
+            [
+                own.clone(),
+                Verdict::Pass,
+                fail("\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!\""),
+                Verdict::Pass
+            ]
+        );
+        // Operators without a pattern use no fuel.
+        let none = judge(20_000_000);
+        assert_eq!(
+            none,
+            [own, shared("matches"), shared("notMatches"), Verdict::Pass]
+        );
+    }
+
+    #[test]
+    fn the_pattern_length_is_checked_after_variables_and_before_the_left_side() {
+        let json = body("{\"a\":\"x\"}");
+        let vars = |len: usize| json!({ "p": "x".repeat(len) });
+        for expression in ["res.body.a", "res.body.nope"] {
+            for op in ["matches", "notMatches"] {
+                let at = |len| run(expression, op, Some("{{p}}"), &json, vars(len));
+                assert!(!matches!(at(4096), Verdict::Skipped { .. }), "{expression}");
+                let want = format!(
+                    "the `{op}` pattern is longer than 4096 characters, so `{expression}` was not evaluated"
+                );
+                assert_eq!(at(4097), Verdict::skipped(want));
+            }
+        }
     }
 }

@@ -22,7 +22,6 @@ const FIXED: &[&str] = &[
 /// The files still to move to the helper.
 const NOT_MOVED: &[&str] = &[
     "crates/apinata-app/src/body_find.rs",
-    "crates/apinata-core/src/assertion/text.rs",
     "crates/apinata-core/src/network/resolved.rs",
     "crates/apinata-core/src/search.rs",
 ];
