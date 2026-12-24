@@ -68,6 +68,9 @@ fn a_long_group_name_costs_a_unit_for_each_64_bytes() {
         let named = format!("(?<{}>a)", "n".repeat(len));
         assert_eq!(need(&named, "", "a"), need("(?<n>a)", "", "a") + more);
     }
+    // Each name is charged alone, so two that are long only together cost nothing more.
+    let two = format!("(?<{}>a)(?<{}>b)", "n".repeat(63), "m".repeat(63));
+    assert_eq!(need(&two, "", "ab"), need("(?<n>a)(?<m>b)", "", "ab"));
 }
 
 #[test]

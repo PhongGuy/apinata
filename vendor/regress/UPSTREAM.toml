@@ -32,7 +32,7 @@ left_out = [".github/dependabot.yml", ".github/workflows/rust.yml", ".gitignore"
 "tests/common/mod.rs" = "8899d0a933bf665e5176943651c49aca289e45cf1e716c4a6bd354b23b17634b"
 
 [added]
-"tests/fuel.rs" = "0574cc416571b23ea49b488866f1ecd4d648962679896e1d4c4a46c19b9ec6bd"
+"tests/fuel.rs" = "fd05011c709382174e78689b024c938e2c65442fc2b68f2f3e514ab33170c4ef"
 "tests/fuel_alloc.rs" = "31b0005ca619938f89a1f41f3a7919449a0d4bb0631586e7d634ece7fda23653"
 "tests/fuel_prefix.rs" = "d73170abe5a7512506e125063f8b92fc847cb9d452966b117ce137392c14502f"
 

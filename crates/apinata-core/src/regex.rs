@@ -71,7 +71,8 @@ impl RegexPool {
     }
 
     /// The grant for one text of `units`: its share, or what the pool still holds if that is
-    /// less. All searches of the text spend from it.
+    /// less. All searches of the text spend from it. `units` counts UTF-16 units for the text an
+    /// assertion checks, and bytes for any other text.
     pub fn subject(&mut self, units: usize) -> SubjectFuel<'_> {
         let share = REGEX_FUEL_PER_UNIT
             .saturating_mul(units as u64)
@@ -232,6 +233,20 @@ mod tests {
         assert_eq!(own, (Err(TooCostly::Subject), REGEX_FUEL_MIN));
         let shared = spend("(a+)+$", &hostile, REGEX_FUEL_MIN - 1);
         assert_eq!(shared, (Err(TooCostly::Total), REGEX_FUEL_MIN - 1));
+    }
+
+    #[test]
+    fn each_limit_says_what_ran_out() {
+        let texts =
+            [TooCostly::Subject, TooCostly::Total, TooCostly::Memory].map(|e| e.to_string());
+        assert_eq!(
+            texts,
+            [
+                "the pattern needs more work than the limit for one text allows",
+                "the pattern searches used up their shared work limit",
+                "the pattern needs more memory than the limit allows",
+            ]
+        );
     }
 
     // The largest subject this pattern answers pins the stack limit from both sides. An
