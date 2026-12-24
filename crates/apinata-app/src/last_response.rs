@@ -1402,14 +1402,16 @@ fn remasked_snapshot(json: &str) -> Option<String> {
 }
 
 /// Every value a live view of `result` masks, beside the caller's `secrets`: the values its
-/// scripts read, the credentials core derived and the values the session log hides. Every store
-/// a send is written to scrubs this set, so no kept copy hides less than the live views.
+/// scripts read, the credentials core derived and the values the session log hides, then the
+/// secrets its request held around the send, some of which the live views show. Every store a
+/// send is written to scrubs this set, so no kept copy hides less than the live views.
 pub(crate) fn kept_secrets(secrets: &[String], result: &RequestResult) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     let every = (secrets.iter())
         .chain(result.script_sensitive_values())
         .chain(result.derived_credentials())
-        .chain(result.hidden_values());
+        .chain(result.hidden_values())
+        .chain(result.auth_values());
     for value in every {
         if !all.contains(value) {
             all.push(value.clone());
