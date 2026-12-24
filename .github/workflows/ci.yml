@@ -185,3 +185,4 @@ jobs:
       - run: "cargo test -p apinata-core --locked --lib system_trash::"
       - run: "cargo test -p apinata-core --locked --test integration system_trash_windows::"
       - run: "cargo test -p apinata-core --locked --test integration delete_link_check::"
+      - run: "cargo test -p apinata-core --locked --test integration delete_for_good::"

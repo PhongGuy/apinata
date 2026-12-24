@@ -24,7 +24,7 @@ use crate::trash::{Trash, TrashError, TrashHandle};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use yaml_serde::{Mapping, Value};
 
 mod place;
@@ -392,6 +392,17 @@ fn check_in_place(root: &Path, item: &ItemPath, folder: bool) -> Result<(), Tree
 /// would take its neighbour `x`.
 fn windows_reads_another_name(item: &ItemPath) -> bool {
     item.segments().any(|s| s.ends_with(['.', ' ']))
+}
+
+/// Adds the path of every entry that can be seen under `dir` to `found`, never looking through
+/// a link.
+fn list_under(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        found.push(entry.path());
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            list_under(&entry.path(), found);
+        }
+    }
 }
 
 /// `InvalidName` for a name the file system refuses as too long, else `Io`.
@@ -835,6 +846,41 @@ impl Collection {
         removal.renumber
     }
 
+    /// Delete the item at `item` without a trash, once the user said yes to it. `folder` is the
+    /// kind they were shown; another kind, or a link, fails with `ChangedOnDisk`.
+    ///
+    /// Fails with `PartlyDeleted` when a folder stops after some of its contents are gone, and
+    /// otherwise as [`Collection::delete`] does.
+    pub fn delete_for_good(&mut self, item: &ItemPath, folder: bool) -> Result<(), TreeError> {
+        let removal = self.remove_with(item, |full, is_folder| {
+            // The shared check lets a linked file go; the user was shown a file, not a link.
+            let linked = fs::symlink_metadata(full).is_ok_and(|m| m.is_symlink());
+            if is_folder != folder || linked {
+                return Err(TreeError::ChangedOnDisk { item: item.clone() });
+            }
+            if !folder {
+                return fs::remove_file(full).map_err(|e| io_error(full, e));
+            }
+            let mut before = Vec::new();
+            list_under(full, &mut before);
+            fs::remove_dir_all(full).map_err(|source| {
+                // Only "not found" proves a loss; an entry that cannot be looked at may be there.
+                let gone = |p: &PathBuf| {
+                    fs::symlink_metadata(p).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                };
+                if before.iter().any(gone) {
+                    TreeError::PartlyDeleted {
+                        path: full.to_path_buf(),
+                        source,
+                    }
+                } else {
+                    io_error(full, source)
+                }
+            })
+        })?;
+        removal.renumber
+    }
+
     /// Delete the folder at `item` only while it holds nothing but its `folder.yml`, then
     /// renumber its siblings as [`Collection::delete`] does. A folder already gone from disk
     /// counts as deleted.
@@ -1042,11 +1088,11 @@ impl Collection {
         self.write_seqs(changes)
     }
 
-    /// The shared body of `delete`, `delete_empty_folder` and `trash`: check the renumbering and
-    /// that the item is still in place, let `remove` take it off the disk (given its path and
-    /// whether it is a folder), then renumber the siblings. `remove` runs after every check and
-    /// before any write. The result's tail is every numbered sibling after the item, whether or
-    /// not its number changed.
+    /// The shared body of `delete`, `delete_for_good`, `delete_empty_folder` and `trash`: check
+    /// the renumbering and that the item is still in place, let `remove` take it off the disk
+    /// (given its path and whether it is a folder), then renumber the siblings. `remove` runs
+    /// after every check and before any write. The result's tail is every numbered sibling after
+    /// the item, whether or not its number changed.
     fn remove_with<T>(
         &mut self,
         item: &ItemPath,

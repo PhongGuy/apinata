@@ -1171,6 +1171,14 @@ pub enum TreeError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// A folder's delete stopped after some of its files were gone.
+    #[error("only part of it was deleted: {source}")]
+    PartlyDeleted {
+        /// The folder.
+        path: PathBuf,
+        /// Why the delete stopped.
+        source: std::io::Error,
+    },
     /// A move succeeded, but a sibling's sequence number could not be rewritten afterwards.
     #[error("moved, but could not renumber the siblings: {source}")]
     Renumber {
