@@ -148,10 +148,13 @@ pub(crate) fn refused_host(input: &str) -> Option<String> {
         return None;
     }
     let is_host = |text: &str| normalize_host(text).as_ref() == Some(&host);
-    // In `https:/evil.example` the parser takes the scheme for the host.
-    let scheme_as_host = input
-        .split_once(':')
-        .is_some_and(|(before, after)| is_host(before) && !starts_with_port(after));
+    // In `https:/evil.example` the parser takes the scheme for the host, and in
+    // `http://unix:/run/a.sock` the socket's prefix, so the text after a scheme is read too.
+    let after_scheme = input.split_once("://").map_or(input, |(_, rest)| rest);
+    let scheme_as_host = [input, after_scheme]
+        .into_iter()
+        .filter_map(|text| text.split_once(':'))
+        .any(|(before, after)| is_host(before) && !starts_with_port(after));
     // So it does in `https//evil.example`, where the colon is missing.
     let slashes_after_word = !host.contains('.')
         && input
@@ -558,6 +561,10 @@ mod tests {
             ("localhost/x", "localhost"),
             ("HTTPS.", "https"),
             ("Unix", "unix"),
+            ("https://example.com:8443/x", "example.com"),
+            ("http://[::1]:8080/x", "[::1]"),
+            ("https://unix/x", "unix"),
+            ("http://localhost:3000", "localhost"),
         ] {
             assert_eq!(refused_host(input).as_deref(), Some(host), "{input:?}");
         }
@@ -599,6 +606,10 @@ mod tests {
             "unix:/var/run/docker.sock",
             "Unix:/var/run/docker.sock",
             "[::1",
+            "http://unix:/run/a.sock:/v1",
+            "ht\ttp://unix:/run/a.sock:/v1",
+            "https://https:/x",
+            "https://example.com:/x",
         ] {
             assert_eq!(refused_host(input), None, "{input:?}");
         }

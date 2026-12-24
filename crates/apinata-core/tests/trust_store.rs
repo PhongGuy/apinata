@@ -597,3 +597,21 @@ fn a_denied_socket_still_works() {
         ["unix:/run/a.sock", "unix:/run/b.sock"]
     );
 }
+
+#[test]
+fn a_denied_socket_written_as_a_url_pauses_the_list_until_it_is_removed() {
+    let socket = "unix:/run/a.sock";
+    let raw = "http://unix:/run/a.sock:/v1";
+    let hand = ByHand::new(&[socket], &[raw]);
+    assert!(!hand.trusts(socket));
+    let mut store = hand.load();
+    assert!(store.remove(hand.coll.path(), raw));
+    store.save().unwrap();
+    assert!(hand.trusts(socket));
+
+    // The socket's own key is a refusal that can be read, so it pauses nothing.
+    let plain = ByHand::new(&[], &[socket]);
+    let store = plain.load();
+    assert!(store.is_denied(plain.coll.path(), socket));
+    assert!(store.unreadable_denied(plain.coll.path()).is_empty());
+}
