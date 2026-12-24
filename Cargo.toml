@@ -128,9 +128,9 @@ tree-sitter-powershell = "=0.26.6"
 # The kit links this grammar with an empty highlights query; the app registers the grammar's own.
 tree-sitter-swift = "=0.7.4"
 # Parses GraphQL SDL schema files in core; error-tolerant, with byte offsets for positions.
-apollo-parser = "=0.8.7"
+apollo-parser = "=0.8.8"
 # Validates GraphQL queries; exact, since a diagnostic filter matches its unstable_error_name.
-apollo-compiler = "=1.33.1"
+apollo-compiler = "=1.33.3"
 # Same version gpui-kit links, so its completion types are ours.
 lsp-types = "=0.97.0"
 # Exact: the seeded dynamic-variable sequence is part of core tests.
