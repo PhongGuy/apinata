@@ -7,11 +7,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use apinata_core::sse::SseEvent;
 use apinata_core::{
-    CancelHandle, DraftSnapshot, ExecError, ExecutionMode, ItemPath, Outcome, RecheckRefused,
-    RequestFile, RequestKind, RequestResult, Response, RunError, RunEvent, RunOptions,
-    StreamLimits, VarContext, Verdict, known_secrets, recheck_assertions,
+    AssertionOutcome, CancelHandle, DraftSnapshot, ExecError, ExecutionMode, ItemPath, Outcome,
+    RecheckRefused, RequestFile, RequestKind, RequestResult, Response, RunError, RunEvent,
+    RunOptions, StreamLimits, VarContext, Verdict, known_secrets, recheck_assertions,
 };
-use gpui_kit::{App, AsyncApp, Context, Entity, Global, Task, WeakEntity, WeakFocusHandle};
+use gpui_kit::{
+    App, AppContext as _, AsyncApp, Context, Entity, Global, Task, WeakEntity, WeakFocusHandle,
+};
 
 use crate::body_section;
 use crate::command::{Command, PlanError, Planned};
@@ -121,7 +123,10 @@ pub struct SendModel {
     sign_in_opener: Option<WeakFocusHandle>,
     // The result a re-check produced, so its script tests can say they are the send's.
     rechecked: Option<std::sync::Weak<RequestResult>>,
+    // `Some` only while a re-check runs.
     recheck_task: Option<Task<()>>,
+    // The newest re-check asked for while one runs.
+    recheck_next: Option<WaitingRecheck>,
 }
 
 impl SendModel {
@@ -162,6 +167,7 @@ impl SendModel {
             sign_in_opener: None,
             rechecked: None,
             recheck_task: None,
+            recheck_next: None,
         }
     }
 
@@ -728,7 +734,8 @@ impl SendModel {
     }
 
     /// Re-evaluates the shown result's assertions as `item` in `root` now stands, against the
-    /// response it kept; nothing is sent. Does nothing while sending or when refused.
+    /// response it kept, off the UI thread; nothing is sent. Does nothing while sending or when
+    /// refused. While one runs, only the newest further call waits for its turn.
     pub fn recheck(&mut self, root: &Path, item: ItemPath, cx: &mut Context<Self>) {
         let SendState::Done(shown) = &self.state else {
             return;
@@ -736,7 +743,16 @@ impl SendModel {
         if self.recheck_refusal().is_some() {
             return;
         }
-        let shown = Arc::downgrade(shown);
+        if self.recheck_task.is_some() {
+            self.recheck_next = Some(WaitingRecheck {
+                root: root.to_path_buf(),
+                item,
+                shown_root: self.root.clone(),
+                shown_path: shown.path.clone(),
+            });
+            return;
+        }
+        let checked = Arc::clone(shown);
         let (reply, answer) = async_channel::bounded(1);
         let planned = self
             .workspace
@@ -745,41 +761,68 @@ impl SendModel {
             return;
         }
         let memory = self.workspace.read(cx).prompt_memory(root, cx);
-        self.recheck_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(planned) = await_plan(answer).await else {
-                return;
-            };
-            let Some(file) = planned.plan.requests().next().cloned() else {
-                return;
-            };
+        let executor = cx.background_executor().clone();
+        let judged = Arc::clone(&checked);
+        // A pattern can take seconds and its search cannot be stopped, so all of it runs here.
+        let job = cx.background_spawn(async move {
+            let planned = await_plan(answer).await.ok()?;
+            debug_assert!(
+                !executor.is_main_thread(),
+                "a re-check would block the UI thread"
+            );
+            let file = planned.plan.requests().next()?;
             // Prompt variables read the answers last given, since a re-check asks nothing.
             let answers: Vec<(String, String)> =
-                apinata_core::prompt_labels(&file, &planned.context)
+                apinata_core::prompt_labels(file, &planned.context)
                     .into_iter()
                     .filter_map(|label| Some((label.clone(), memory.as_ref()?.get(&label)?)))
                     .collect();
             let context = planned.context.with_prompt_values(answers);
-            let _ = this.update(cx, |m, cx| m.apply_recheck(&shown, &file, &context, cx));
+            recheck_assertions(file, &judged, &context).ok()
+        });
+        self.recheck_task = Some(cx.spawn(async move |this, cx| {
+            let assertions = job.await;
+            let _ = this.update(cx, |m, cx| {
+                if let Some(assertions) = assertions {
+                    m.apply_recheck(&checked, assertions, cx);
+                }
+                m.recheck_task = None;
+                m.start_waiting_recheck(cx);
+            });
         }));
+    }
+
+    /// Whether a re-check is running.
+    pub fn is_rechecking(&self) -> bool {
+        self.recheck_task.is_some()
+    }
+
+    // Starts the waiting re-check on the result shown by now, unless that is of another request.
+    fn start_waiting_recheck(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = self.recheck_next.take() else {
+            return;
+        };
+        let SendState::Done(shown) = &self.state else {
+            return;
+        };
+        if shown.path == next.shown_path && self.root == next.shown_root {
+            self.recheck(&next.root, next.item, cx);
+        }
     }
 
     // Puts the re-checked verdicts on screen, unless another result replaced the one checked.
     fn apply_recheck(
         &mut self,
-        checked: &std::sync::Weak<RequestResult>,
-        file: &RequestFile,
-        ctx: &VarContext,
+        checked: &Arc<RequestResult>,
+        assertions: Vec<AssertionOutcome>,
         cx: &mut Context<Self>,
     ) {
         let SendState::Done(shown) = &self.state else {
             return;
         };
-        if !std::ptr::eq(checked.as_ptr(), Arc::as_ptr(shown)) {
+        if !Arc::ptr_eq(checked, shown) {
             return;
         }
-        let Ok(assertions) = recheck_assertions(file, shown, ctx) else {
-            return;
-        };
         let mut result = (**shown).clone();
         result.assertions = assertions;
         // Only a judged outcome follows the new verdicts; an errored or cancelled one stands.
@@ -1010,6 +1053,14 @@ impl SendModel {
 struct SentNote {
     result: std::sync::Weak<RequestResult>,
     text: String,
+}
+
+// A re-check waiting for its turn, and the request whose result it was asked on.
+struct WaitingRecheck {
+    root: PathBuf,
+    item: ItemPath,
+    shown_root: Option<PathBuf>,
+    shown_path: ItemPath,
 }
 
 struct Shown {

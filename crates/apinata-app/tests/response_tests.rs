@@ -1,6 +1,8 @@
 //! The Tests tab: assertions, then the script tests under one heading per script, with a
 //! verdict filter.
 
+use std::sync::Arc;
+
 use crate::support;
 use crate::support::Opened as _;
 
@@ -823,6 +825,110 @@ fn the_filter_follows_re_checked_verdicts(cx: &mut TestAppContext) {
         assert!(heading.bottom() <= note.top() && note.bottom() <= row.top());
     })
     .unwrap();
+}
+
+type Landings = std::rc::Rc<std::cell::RefCell<Vec<Arc<RequestResult>>>>;
+
+/// The distinct results the model comes to show, in order.
+fn landings(cx: &mut TestAppContext, s: &Sent) -> Landings {
+    use apinata_app::send_model::SendState;
+    let seen = Landings::default();
+    let log = seen.clone();
+    cx.update(|cx| {
+        cx.observe(&s.model, move |m, cx| {
+            let SendState::Done(r) = m.read(cx).state() else {
+                return;
+            };
+            let mut log = log.borrow_mut();
+            if !log.last().is_some_and(|last| Arc::ptr_eq(last, r)) {
+                log.push(Arc::clone(r));
+            }
+        })
+        .detach();
+    });
+    seen
+}
+
+fn recheck(cx: &mut TestAppContext, s: &Sent) {
+    let root = s.root.clone();
+    s.model
+        .update(cx, |m, cx| m.recheck(&root, ip("a.yml"), cx));
+}
+
+fn rechecks_ended(cx: &mut TestAppContext, s: &Sent) {
+    wait_real(cx, |cx| s.model.read_with(cx, |m, _| !m.is_rechecking()));
+}
+
+#[gpui_kit::test]
+fn clicks_while_a_re_check_runs_leave_one_more(cx: &mut TestAppContext) {
+    let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
+    let seen = landings(cx, &s);
+    for _ in 0..4 {
+        recheck(cx, &s);
+    }
+    assert!(s.model.read_with(cx, |m, _| m.is_rechecking()));
+    assert!(seen.borrow().is_empty(), "nothing is judged in the click");
+    rechecks_ended(cx, &s);
+    assert_eq!(seen.borrow().len(), 2);
+    assert_eq!(shown_verdicts(cx, &s), ["pass"]);
+    // The last one leaves nothing waiting, so the next click runs.
+    recheck(cx, &s);
+    rechecks_ended(cx, &s);
+    assert_eq!(seen.borrow().len(), 3);
+}
+
+#[gpui_kit::test]
+fn a_re_check_of_a_result_no_longer_shown_is_dropped(cx: &mut TestAppContext) {
+    let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
+    let stale = |s: &Sent| {
+        let mut r = (*s.result).clone();
+        stale_verdict(&mut r);
+        Arc::new(r)
+    };
+    recheck(cx, &s);
+    let other = stale(&s);
+    s.model.update(cx, |m, cx| m.show(other, cx));
+    rechecks_ended(cx, &s);
+    assert_eq!(shown_verdicts(cx, &s), ["fail"], "it judged another result");
+    // One waiting starts from the result shown when its turn comes.
+    recheck(cx, &s);
+    recheck(cx, &s);
+    let other = stale(&s);
+    s.model.update(cx, |m, cx| m.show(other, cx));
+    rechecks_ended(cx, &s);
+    assert_eq!(shown_verdicts(cx, &s), ["pass"]);
+}
+
+// The request is gone, so the first has no answer; the one waiting must still get its turn.
+#[gpui_kit::test]
+fn a_re_check_without_an_answer_leaves_the_next_one_free(cx: &mut TestAppContext) {
+    let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
+    let root = s.root.clone();
+    s.model.update(cx, |m, cx| {
+        m.recheck(&root, ip("gone.yml"), cx);
+        m.recheck(&root, ip("a.yml"), cx);
+    });
+    rechecks_ended(cx, &s);
+    assert_eq!(shown_verdicts(cx, &s), ["pass"]);
+}
+
+// The one waiting was asked for one request, so another's response is never judged by it.
+#[gpui_kit::test]
+fn a_waiting_re_check_is_dropped_when_another_request_is_shown(cx: &mut TestAppContext) {
+    let (s, _win, _view) = shown_edited(cx, PASSES, stale_verdict);
+    let elsewhere = s.root.join("elsewhere");
+    for (root, item) in [(&s.root, "b.yml"), (&elsewhere, "a.yml")] {
+        let mut asked = (*s.result).clone();
+        stale_verdict(&mut asked);
+        let mut other = asked.clone();
+        other.path = ip(item);
+        (s.model).update(cx, |m, cx| m.show_at(&s.root, Arc::new(asked), cx));
+        recheck(cx, &s);
+        recheck(cx, &s);
+        (s.model).update(cx, |m, cx| m.show_at(root, Arc::new(other), cx));
+        rechecks_ended(cx, &s);
+        assert_eq!(shown_verdicts(cx, &s), ["fail"], "{item} in {root:?}");
+    }
 }
 
 #[test]
