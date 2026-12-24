@@ -1,5 +1,6 @@
-//! A pattern Apinata did not write is searched only through `apinata_core::regex`, which limits
-//! the work it can do.
+//! In the sources under `crates/*/src`, only `apinata_core::regex`, which limits the work a
+//! pattern can do, and the files listed here may compile a pattern with the `regress` engine.
+//! Other engines and other places are not checked.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
