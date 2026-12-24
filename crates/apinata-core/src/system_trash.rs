@@ -2,9 +2,9 @@
 //!
 //! The `trash` crate's delete returns nothing, so where it can list the trash (freedesktop
 //! and Windows) the trashed item is found again by listing before and after, and restore goes
-//! through its `os_limited` API. A delete either puts the item in the bin or leaves it where it
-//! is and says why. macOS has no listing, so the item is looked up by name in
-//! `~/.Trash` and put back by a rename. Elsewhere there is no trash at all.
+//! through its `os_limited` API. An item still in place afterwards was refused. macOS has no
+//! listing, so the item is looked up by name in `~/.Trash` and put back by a rename. Elsewhere
+//! there is no trash at all.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -97,7 +97,6 @@ mod imp {
     use super::{TrashError, TrashHandle, failed};
     use std::collections::HashSet;
     use std::ffi::OsString;
-    use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
     use trash::os_limited;
 
@@ -173,10 +172,16 @@ mod imp {
         }
     }
 
-    /// Whether anything, a dangling link included, may still sit at `path`. Only a clear "not
-    /// found" counts as gone, so a share that stops answering never reads as a finished delete.
+    /// Whether anything, a dangling link included, may still sit at `path`.
     fn in_place(path: &Path) -> bool {
-        !matches!(path.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
+        !matches!(path.symlink_metadata(), Err(e) if says_gone(&e))
+    }
+
+    /// Whether `error` proves the path is missing. The error kind also calls an unreachable share
+    /// "not found", so this reads the code: 2 is a missing file everywhere, 3 a missing folder on
+    /// Windows.
+    fn says_gone(error: &std::io::Error) -> bool {
+        matches!(error.raw_os_error(), Some(2 | 3))
     }
 
     /// Why Windows would not recycle an item, for the shell's error `code`: plain words for the
@@ -327,6 +332,14 @@ mod imp {
             let link = dir.path().join("link.yml");
             std::os::unix::fs::symlink(dir.path().join("nowhere"), &link).expect("link");
             refused(take(&link, || Ok(()), lists(Vec::new(), Ok(Vec::new()))));
+        }
+
+        #[test]
+        fn an_unreachable_share_does_not_prove_an_item_gone() {
+            let code = std::io::Error::from_raw_os_error;
+            assert!(says_gone(&code(2)));
+            // Windows' "network path not found" and "network name not found".
+            assert!(!says_gone(&code(53)) && !says_gone(&code(67)));
         }
 
         #[test]
