@@ -147,17 +147,25 @@ pub(crate) fn refused_host(input: &str) -> Option<String> {
     if !plain || normalize_bare_host(&host).as_ref() != Some(&host) {
         return None;
     }
-    let is_host = |text: &str| normalize_host(text).as_ref() == Some(&host);
+    // The text must be the host itself: a path or query after it may hold colons and slashes.
+    let is_host = |text: &str| {
+        !text.contains(['/', '\\', '?', '#', ':']) && normalize_host(text).as_ref() == Some(&host)
+    };
+    // The parser skips extra slashes before a host, so the checks below do too.
+    let skip_slashes = |text| str::trim_start_matches(text, ['/', '\\']);
+    let text = skip_slashes(input);
     // In `https:/evil.example` the parser takes the scheme for the host, and in
     // `http://unix:/run/a.sock` the socket's prefix, so the text after a scheme is read too.
-    let after_scheme = input.split_once("://").map_or(input, |(_, rest)| rest);
-    let scheme_as_host = [input, after_scheme]
+    let after_scheme = text
+        .split_once("://")
+        .map_or(text, |(_, rest)| skip_slashes(rest));
+    let scheme_as_host = [text, after_scheme]
         .into_iter()
         .filter_map(|text| text.split_once(':'))
         .any(|(before, after)| is_host(before) && !starts_with_port(after));
     // So it does in `https//evil.example`, where the colon is missing.
     let slashes_after_word = !host.contains('.')
-        && input
+        && text
             .split_once("//")
             .is_some_and(|(before, _)| is_host(before));
     (!scheme_as_host && !slashes_after_word).then_some(host)
@@ -565,6 +573,12 @@ mod tests {
             ("http://[::1]:8080/x", "[::1]"),
             ("https://unix/x", "unix"),
             ("http://localhost:3000", "localhost"),
+            ("https://example.com/items:batch", "example.com"),
+            ("https://example.com/#a:b", "example.com"),
+            ("https://example.com/?u=http://x", "example.com"),
+            ("example.com/items:batch", "example.com"),
+            ("localhost/a//b", "localhost"),
+            ("localhost:3000//x", "localhost"),
         ] {
             assert_eq!(refused_host(input).as_deref(), Some(host), "{input:?}");
         }
@@ -610,6 +624,8 @@ mod tests {
             "ht\ttp://unix:/run/a.sock:/v1",
             "https://https:/x",
             "https://example.com:/x",
+            "///https//evil.example",
+            "////https:/evil.example",
         ] {
             assert_eq!(refused_host(input), None, "{input:?}");
         }
