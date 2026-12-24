@@ -40,6 +40,8 @@ yaml_serde.workspace = true
 tempfile.workspace = true
 # An independent PEM reader to check the CA bundle against.
 rustls-pki-types = "1.15"
+# Reads the lock files and the vendored crate's record.
+toml = "1"
 
 # A single test executable keeps the link count (and the target dir) small.
 [[test]]
