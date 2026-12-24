@@ -818,16 +818,20 @@ fn limited(secs: u32) -> ScriptOptions {
 }
 
 /// Clears `root`'s Blocked decision so the next send asks again, and tells the approvals
-/// model so every trust view follows; false if the write failed.
-pub(crate) fn ask_again(approvals: &Entity<Approvals>, root: &Path, cx: &mut App) -> bool {
+/// model so every trust view follows. On an error the collection stays blocked and the text
+/// says why.
+pub(crate) fn ask_again(
+    approvals: &Entity<Approvals>,
+    root: &Path,
+    cx: &mut App,
+) -> Result<(), String> {
     let Some(path) = approvals.read(cx).script_trust().map(Path::to_path_buf) else {
-        return false;
+        return Err("no script trust file".to_owned());
     };
-    if ScriptTrust::update(&path, |store| store.set_decision(root, None)).is_err() {
-        return false;
-    }
+    ScriptTrust::update(&path, |store| store.set_decision(root, None))
+        .map_err(|e| e.to_string())?;
     approvals.update(cx, |a, cx| a.note_script_decision(root, None, cx));
-    true
+    Ok(())
 }
 
 #[cfg(test)]

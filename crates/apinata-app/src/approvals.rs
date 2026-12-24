@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use apinata_core::{
     Approval, ApprovalInbox, CaptureApproval, Collection, ContextOptions, ItemPath, ScriptApproval,
-    ScriptDecision, ScriptText, ScriptTrust, SecretStore, TrustStore, VarContext, normalize_host,
-    plan_script_texts_across,
+    ScriptDecision, ScriptText, ScriptTrust, SecretStore, TrustError, TrustStore, VarContext,
+    normalize_host, plan_script_texts_across,
 };
 use gpui_kit::{AppContext, Context, EventEmitter, Task};
 use notify_debouncer_full::DebounceEventResult;
@@ -121,7 +121,8 @@ pub struct Approvals {
     set_aside: HashSet<(PathBuf, String)>,
     generation: u64,
     script_queue: Vec<ScriptPrompt>,
-    // Entry files whose approval failed to save; not shown again this run.
+    // Entry files whose approval failed to save for a reason other than a busy trust file, or
+    // that could not be deleted; not shown again this run.
     scripts_set_aside: HashSet<PathBuf>,
     script_generation: u64,
     capture_queue: Vec<CapturePrompt>,
@@ -274,8 +275,9 @@ impl Approvals {
     }
 
     /// Allow an undecided collection, approve the shown hashes, save, delete the entry. A
-    /// blocked collection stays blocked. On a store error nothing is written, the entry is
-    /// set aside for this run and the error text is returned.
+    /// blocked collection stays blocked. On an error nothing is written and its text is
+    /// returned; the entry stays queued when the trust file is busy, and is set aside for this
+    /// run otherwise.
     pub fn approve_scripts(
         &mut self,
         prompt: &ScriptPrompt,
@@ -300,8 +302,11 @@ impl Approvals {
                 Ok(())
             }
             Err(e) => {
-                self.scripts_set_aside.insert(prompt.entry.file.clone());
-                self.drop_script_entry(&prompt.entry.file, cx);
+                // A busy file is free again soon, so the entry stays queued to be asked again.
+                if !matches!(e, TrustError::Busy { .. }) {
+                    self.scripts_set_aside.insert(prompt.entry.file.clone());
+                    self.drop_script_entry(&prompt.entry.file, cx);
+                }
                 Err(e.to_string())
             }
         }
@@ -412,8 +417,9 @@ impl Approvals {
     }
 
     /// Records `decision` for the prompt's pair, unless the trust file already lists the pair,
-    /// then removes its requests and drops it from the queue. On a store error nothing is
-    /// written, the pair is set aside for this run and the error text is returned.
+    /// then removes its requests and drops it from the queue. On an error nothing is written
+    /// and its text is returned; the pair stays queued when the trust file is busy, and is set
+    /// aside otherwise.
     pub fn decide(
         &mut self,
         prompt: &Prompt,
@@ -421,9 +427,7 @@ impl Approvals {
         cx: &mut Context<Self>,
     ) -> Result<Outcome, String> {
         let (collection, host) = (prompt.collection.as_path(), prompt.host.as_str());
-        // Reload right before writing so a decision made elsewhere stands and the window
-        // in which a concurrent writer's entry can be lost stays small.
-        let recorded = TrustStore::load(&self.trust_file).and_then(|mut store| {
+        let recorded = TrustStore::update(&self.trust_file, |store| {
             if store.is_trusted(collection, host) {
                 return Ok(Outcome::AlreadyDecided(Decision::Trust));
             }
@@ -434,7 +438,7 @@ impl Approvals {
                 Decision::Trust => store.trust(collection, host)?,
                 Decision::Deny => store.deny(collection, host)?,
             }
-            store.save().map(|()| Outcome::Recorded)
+            Ok(Outcome::Recorded)
         });
         match recorded {
             Ok(outcome) => {
@@ -442,9 +446,12 @@ impl Approvals {
                 Ok(outcome)
             }
             Err(e) => {
-                self.set_aside
-                    .insert((prompt.collection.clone(), prompt.host.clone()));
-                self.drop_pair(&prompt.collection, &prompt.host, cx);
+                // A busy file is free again soon, so the pair stays queued to be asked again.
+                if !matches!(e, TrustError::Busy { .. }) {
+                    self.set_aside
+                        .insert((prompt.collection.clone(), prompt.host.clone()));
+                    self.drop_pair(&prompt.collection, &prompt.host, cx);
+                }
                 Err(e.to_string())
             }
         }

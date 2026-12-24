@@ -530,3 +530,28 @@ fn a_double_click_on_remove_removes_only_one_unreadable_entry(cx: &mut TestAppCo
         ["*.b.example"]
     );
 }
+
+#[gpui_kit::test]
+fn a_busy_trust_file_shows_why_and_keeps_the_typed_host(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    let (win, v) = view(cx, &fx);
+    let lock = hold_lock(&fx.trust_file());
+    replace_input(cx, win, None, "hosts-add", "a.example");
+    click(cx, win, "hosts-deny-button");
+    assert!(present(cx, win, "hosts-error"));
+    let error = v.read_with(cx, |v, _| v.error().map(str::to_owned));
+    assert_eq!(error, Some(busy_text(&fx.trust_file())));
+    let typed = cx
+        .update_window(win, |_, w, cx| {
+            w.render_frame(cx);
+            w.find("hosts-add").value().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(typed.as_deref(), Some("a.example"));
+    assert!(!fx.trust_file().exists());
+
+    lock.release();
+    click(cx, win, "hosts-deny-button");
+    assert!(fx.store().is_denied(fx.coll.path(), "a.example"));
+    assert!(!present(cx, win, "hosts-error"));
+}

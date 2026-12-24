@@ -438,3 +438,27 @@ fn an_unmasked_script_is_approvable_at_once(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert!(approved(&s, PLAIN));
 }
+
+#[gpui_kit::test]
+fn a_busy_trust_file_keeps_the_script_request_queued(cx: &mut TestAppContext) {
+    let fx = Fx::new();
+    fx.file(&[script_hash(CODE)]);
+    let model = fx.model(cx);
+    let prompt = model.read_with(cx, |a, _| a.script_queue()[0].clone());
+    let lock = hold_lock(&fx.trust_file());
+    let failed = model.update(cx, |a, cx| a.approve_scripts(&prompt, cx));
+    assert_eq!(failed, Err(busy_text(&fx.trust_file())));
+    assert_eq!(model.read_with(cx, |a, _| a.script_queue().len()), 1);
+    // A fresh read of the inbox must not drop it either.
+    model.update(cx, |a, cx| a.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(model.read_with(cx, |a, _| a.script_queue().len()), 1);
+
+    lock.release();
+    model
+        .update(cx, |a, cx| a.approve_scripts(&prompt, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(fx.trust().is_approved(fx.col.path(), &script_hash(CODE)));
+    assert!(model.read_with(cx, |a, _| a.script_queue().is_empty()));
+}
