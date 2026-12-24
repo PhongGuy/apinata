@@ -256,3 +256,38 @@ async fn a_second_h2_send_reuses_the_connection_with_no_connect_phase() {
     assert!(second.reused, "{second:?}");
     assert_eq!((second.dns, second.connect), (None, None), "{second:?}");
 }
+
+/// An h2c server that sends `ok` of a longer body, then resets the stream with NO_ERROR.
+async fn cut_off_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2::server::handshake(tcp).await.expect("handshake");
+        while let Some(Ok((_, mut respond))) = conn.accept().await {
+            let head = http::Response::new(());
+            let mut body = respond.send_response(head, false).expect("head");
+            body.send_data("ok".into(), false).expect("data");
+            // The reset drops data still queued, so it waits until the client has some.
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                body.send_reset(h2::Reason::NO_ERROR);
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_body_cut_off_by_a_no_error_reset_is_an_error_not_a_short_body() {
+    let port = cut_off_server().await;
+    let url = format!("http://127.0.0.1:{port}/");
+    let (exec, req) = (
+        executor(Http2PriorKnowledge),
+        resolved_one("GET", &url, "", ""),
+    );
+    let got = tokio::time::timeout(Duration::from_secs(10), exec.send(&req))
+        .await
+        .expect("bounded");
+    assert!(got.is_err(), "a cut-off body passed for a whole one");
+}
