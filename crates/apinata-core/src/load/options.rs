@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use super::limits::{LoadLimits, LoadMetric};
 use super::profile::{LoadProfile, ProfileKind, stage_total};
-use super::report::setting_secs;
-use super::schedule::LoadStage;
+use super::report::load_secs;
+use super::schedule::{LoadStage, schedule};
+use super::timeline::{bucket_width, joins_previous, target_at};
 use crate::ItemPath;
 
 /// The most virtual users one load run may start.
@@ -159,6 +160,45 @@ impl LoadOptions {
         self.limits.check()?;
         Ok(stages)
     }
+
+    /// The timeline buckets the run will have up to its bound, after every check of the
+    /// options; empty when only an iteration count ends the run.
+    pub fn planned_points(&self) -> Result<Vec<PlannedPoint>, LoadError> {
+        let stages = self.resolved_stages()?;
+        let Some(bound) = self.bound(&stages) else {
+            return Ok(Vec::new());
+        };
+        let width = bucket_width(Some(bound), self.grace, self.tick, self.timeline_points);
+        let changes = schedule(&stages);
+        let joins = joins_previous(width, bound);
+        let mut points = Vec::new();
+        let mut end = Duration::ZERO;
+        while end < bound {
+            let regular = end.saturating_add(width).min(bound);
+            // A short remainder stretches the last whole bucket to the bound, but its target
+            // stays that of the regular end, as in the report.
+            end = if joins && bound - regular < width {
+                bound
+            } else {
+                regular
+            };
+            points.push(PlannedPoint {
+                end,
+                target_users: target_at(&changes, regular),
+            });
+        }
+        Ok(points)
+    }
+}
+
+/// One bucket of a run's timeline before the run: when it ends and the users wanted then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PlannedPoint {
+    /// When the bucket ends, after the run begins.
+    pub end: Duration,
+    /// The users the schedule wants at the bucket's end.
+    pub target_users: usize,
 }
 
 /// The settings a load run ran with, as its report names them.
@@ -251,7 +291,7 @@ pub enum LoadError {
         users: usize,
     },
     /// The profile's stages outlast the run's duration.
-    #[error("the profile lasts {}, longer than the duration {}", secs_text(.profile), secs_text(.duration))]
+    #[error("{}", too_long_text(*.profile, *.duration))]
     ProfileTooLong {
         /// The sum of the stage durations.
         profile: Duration,
@@ -282,9 +322,20 @@ pub enum LoadError {
     },
 }
 
-/// A duration as the report prints a setting.
-fn secs_text(d: &Duration) -> String {
-    setting_secs(*d)
+/// The refusal of a profile that outlasts its run. Both times read as the report prints them,
+/// unless rounding makes them the same: then each shows every digit it has.
+fn too_long_text(profile: Duration, duration: Duration) -> String {
+    let (mut lasts, mut limit) = (load_secs(profile), load_secs(duration));
+    if lasts == limit {
+        (lasts, limit) = (exact_secs(profile), exact_secs(duration));
+    }
+    format!("the profile lasts {lasts}, longer than the duration {limit}")
+}
+
+/// A duration in seconds without rounding: "10.03s", or "10s" for a whole number.
+fn exact_secs(d: Duration) -> String {
+    let text = format!("{}.{:09}", d.as_secs(), d.subsec_nanos());
+    format!("{}s", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
 #[cfg(test)]
@@ -363,6 +414,30 @@ mod tests {
         ];
         for (error, text) in cases {
             assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_profile_just_over_the_duration_reads_as_longer() {
+        let ms = Duration::from_millis;
+        for (profile, duration, text) in [
+            (ms(10_030), secs(10), "10.03s, longer than the duration 10s"),
+            (
+                ms(10_049),
+                ms(10_020),
+                "10.049s, longer than the duration 10.02s",
+            ),
+            (
+                secs(10) + Duration::from_nanos(1),
+                secs(10),
+                "10.000000001s, longer than the duration 10s",
+            ),
+            // Two labels that already differ stay as short as elsewhere.
+            (ms(10_060), secs(10), "10.1s, longer than the duration 10s"),
+            (secs(35), secs(30), "35s, longer than the duration 30s"),
+        ] {
+            let error = LoadError::ProfileTooLong { profile, duration };
+            assert_eq!(error.to_string(), format!("the profile lasts {text}"));
         }
     }
 
@@ -657,6 +732,73 @@ mod tests {
                 LoadStage::new(secs(30), 40),
                 LoadStage::new(secs(15), 4),
             ])
+        );
+    }
+
+    fn pairs(points: &[PlannedPoint]) -> Vec<(Duration, usize)> {
+        points.iter().map(|p| (p.end, p.target_users)).collect()
+    }
+
+    #[test]
+    fn planned_points_give_the_target_at_each_buckets_end() {
+        let spike = LoadOptions::new(10)
+            .duration(secs(30))
+            .profile(LoadProfile::spike());
+        let plan = pairs(&spike.planned_points().expect("a plan"));
+        assert_eq!(plan.len(), 30);
+        // The burst runs from 10 s to 15 s; a change at a bucket's very end is not in it yet.
+        for (second, users) in [(1, 1), (10, 1), (11, 10), (15, 10), (16, 1), (30, 1)] {
+            assert_eq!(plan[second - 1], (secs(second as u64), users));
+        }
+        let self_bounded =
+            LoadOptions::new(4).profile(LoadProfile::spike().base(1).at(secs(2)).hold(secs(1)));
+        assert_eq!(
+            pairs(&self_bounded.planned_points().expect("a plan")),
+            [(secs(1), 1), (secs(2), 1), (secs(3), 4)]
+        );
+    }
+
+    #[test]
+    fn planned_points_follow_the_timelines_buckets_and_end_at_the_bound() {
+        let short = LoadOptions::new(2).duration(Duration::from_millis(2500));
+        assert_eq!(
+            pairs(&short.planned_points().expect("a plan")),
+            [(secs(1), 2), (secs(2), 2), (Duration::from_millis(2500), 2)]
+        );
+        // A remainder too short for a point of its own joins the last one, as in the report.
+        let over = LoadOptions::new(2).duration(Duration::from_millis(2050));
+        assert_eq!(
+            pairs(&over.planned_points().expect("a plan")),
+            [(secs(1), 2), (Duration::from_millis(2050), 2)]
+        );
+        // The burst ends at 2 s; the joined point keeps it, not the drop just after.
+        let burst = LoadOptions::new(4)
+            .duration(Duration::from_millis(2050))
+            .profile(LoadProfile::spike().base(1).at(secs(1)).hold(secs(1)));
+        assert_eq!(
+            pairs(&burst.planned_points().expect("a plan")),
+            [(secs(1), 1), (Duration::from_millis(2050), 4)]
+        );
+        // 30 s and the 10 s grace fit 10 buckets only when each is 4 s wide.
+        let wide = LoadOptions::new(2).duration(secs(30)).timeline_points(10);
+        let plan = pairs(&wide.planned_points().expect("a plan"));
+        assert_eq!(
+            (plan.len(), plan[0], plan[7]),
+            (8, (secs(4), 2), (secs(30), 2))
+        );
+        let endless = LoadOptions::new(1).duration(Duration::from_secs(u64::MAX));
+        assert!(endless.planned_points().expect("a plan").len() <= DEFAULT_POINTS);
+    }
+
+    #[test]
+    fn planned_points_need_a_time_bound_and_valid_options() {
+        assert_eq!(
+            LoadOptions::new(2).iterations(5).planned_points(),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            LoadOptions::new(0).duration(secs(1)).planned_points(),
+            Err(LoadError::Users { n: 0 })
         );
     }
 }

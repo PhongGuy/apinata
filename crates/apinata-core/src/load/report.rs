@@ -327,7 +327,7 @@ impl LoadReport {
             n => format!("{n} users"),
         };
         if !shape.ramp_up.is_zero() {
-            let _ = write!(out, ", ramp-up {}", setting_secs(shape.ramp_up));
+            let _ = write!(out, ", ramp-up {}", load_secs(shape.ramp_up));
         }
         if matches!(
             self.profile,
@@ -337,10 +337,10 @@ impl LoadReport {
         }
         match (shape.duration, shape.iterations) {
             (Some(d), Some(n)) => {
-                let _ = write!(out, ", for {} or up to {}", setting_secs(d), iterations(n));
+                let _ = write!(out, ", for {} or up to {}", load_secs(d), iterations(n));
             }
             (Some(d), None) => {
-                let _ = write!(out, ", for {}", setting_secs(d));
+                let _ = write!(out, ", for {}", load_secs(d));
             }
             (None, Some(n)) => {
                 let _ = write!(out, ", up to {}", iterations(n));
@@ -364,13 +364,14 @@ fn percent(part: u64, whole: u64) -> f64 {
     share(part, whole) * 100.0
 }
 
-/// A setting prints as whole seconds when it has no fraction, else with one decimal.
-pub(crate) fn setting_secs(d: Duration) -> String {
+/// A load run's time as its report prints it: "3s", or "7.5s" when a tenth is left to show.
+pub fn load_secs(d: Duration) -> String {
+    // Whole seconds skip the float, which cannot hold the largest of them exactly.
     if d.subsec_nanos() == 0 {
-        format!("{}s", d.as_secs())
-    } else {
-        format!("{:.1}s", d.as_secs_f64())
+        return format!("{}s", d.as_secs());
     }
+    let text = format!("{:.1}", d.as_secs_f64());
+    format!("{}s", text.strip_suffix(".0").unwrap_or(&text))
 }
 
 /// Milliseconds via whole microseconds, which stays exact where seconds times 1000 can drift.
@@ -460,7 +461,7 @@ fn stage_lines(rows: &[StageStats]) -> Vec<String> {
             let label = row
                 .stage
                 .map_or_else(|| "tail".into(), |i| (i + 1).to_string());
-            let range = format!("{}-{}", setting_secs(row.start), setting_secs(row.end));
+            let range = format!("{}-{}", load_secs(row.start), load_secs(row.end));
             let users = match row.target_users {
                 1 => "1 user".to_string(),
                 n => format!("{n} users"),
@@ -1045,5 +1046,18 @@ Stopped: cancelled
         assert_eq!(json["by_stage"][1]["error_rate"], json!(3.0 / 812.0));
         assert_eq!(json["by_stage"][2]["stage"], json!("tail"));
         assert_eq!(json["ramp_up_ms"], json!(0));
+    }
+
+    #[test]
+    fn a_whole_second_has_one_label() {
+        for (millis, want) in [
+            (3000, "3s"),
+            (3003, "3s"),
+            (2999, "3s"),
+            (7500, "7.5s"),
+            (3, "0s"),
+        ] {
+            assert_eq!(load_secs(ms(millis)), want, "{millis} ms");
+        }
     }
 }

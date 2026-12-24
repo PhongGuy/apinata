@@ -5,7 +5,7 @@ use crate::support;
 
 use apinata_app::load_model::{LoadBound, LoadModel, LoadState, load_hosts_ask, parse_hosts};
 use apinata_core::SecretStore as _;
-use apinata_core::{ItemPath, TagFilter};
+use apinata_core::{ItemPath, ProfileKind, TagFilter};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use std::time::Duration;
 use support::*;
@@ -27,6 +27,7 @@ fn the_question_names_every_host_and_defaults_to_cancel() {
         &hosts,
         20,
         &LoadBound::Duration(Duration::from_secs(60)),
+        ProfileKind::RampUp,
         Duration::from_secs(10),
     );
     assert_eq!(ask.title.as_ref(), "Send load to 2 remote hosts?");
@@ -41,12 +42,31 @@ fn the_question_names_every_host_and_defaults_to_cancel() {
     let ids: Vec<&str> = ask.choices.iter().map(|c| c.id).collect();
     assert_eq!(ids, ["load-confirm-cancel", "load-confirm-start"]);
     assert_eq!((ask.default, ask.cancel), (0, 0));
-    let one = load_hosts_ask(&hosts[..1], 1, &LoadBound::Iterations(12), Duration::ZERO);
+    let one = load_hosts_ask(
+        &hosts[..1],
+        1,
+        &LoadBound::Iterations(12),
+        ProfileKind::Fixed,
+        Duration::ZERO,
+    );
     assert_eq!(one.title.as_ref(), "Send load to 1 remote host?");
     assert!(
         one.detail
             .expect("detail")
             .contains("1 users, for 12 iterations, ramp-up 0 s")
+    );
+    let spike = load_hosts_ask(
+        &hosts,
+        20,
+        &LoadBound::Duration(Duration::from_secs(60)),
+        ProfileKind::Spike,
+        Duration::from_secs(10),
+    );
+    let detail = spike.detail.expect("detail");
+    let detail: &str = &detail;
+    assert!(
+        detail.ends_with("up to 20 users, for 60 s, spike profile"),
+        "{detail}"
     );
 }
 
