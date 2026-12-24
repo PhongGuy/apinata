@@ -460,6 +460,10 @@ file, as the app does.
 `cert remove <domain>` deletes it. A path inside the collection is stored relative to
 it, and a relative path is read from the collection.
 
+A domain that needs too much work to match against the URL, or whose pattern is longer
+than 4096 characters (each `.` and `*` counts as two), fails the send with an error. The
+request is never sent without the certificate.
+
 A PEM entry takes a certificate file and a key that is plain or encrypted PKCS#8. A
 PKCS#12 entry (`.pfx` or `.p12`) is opened with its passphrase, which resolves
 `{{variables}}` like any other value; both the AES-256 bundles current OpenSSL writes
