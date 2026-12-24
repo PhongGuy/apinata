@@ -1,4 +1,5 @@
-# Checks the locked dependencies against the RustSec advisory database and the bans list.
+# Checks the locked dependencies against the RustSec advisory database and the bans list, and the
+# vendored regress against OSV.
 # Not a required check: its path filter skips most pull requests, and a skipped required check
 # would never report.
 name: Advisories
@@ -10,12 +11,14 @@ on:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - deny.toml
+      - vendor/regress/UPSTREAM.toml
       - .github/workflows/advisories.yml
   pull_request:
     paths:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - deny.toml
+      - vendor/regress/UPSTREAM.toml
       - .github/workflows/advisories.yml
   # New advisories land without any change here, so check daily as well.
   schedule:
@@ -37,3 +40,28 @@ jobs:
         with:
           arguments: --locked
           command: check advisories bans
+      # cargo-deny matches advisories by registry, so it never sees the vendored regex engine.
+      - name: Check the vendored regress for advisories
+        if: always()
+        timeout-minutes: 5
+        run: |
+          where="See https://osv.dev/list?ecosystem=crates.io&q=regress and vendor/regress/UPSTREAM.toml."
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' vendor/regress/UPSTREAM.toml || true)
+          if [ -z "$version" ]; then
+            echo "::error::No version of the vendored crate regress was found. $where"
+            exit 1
+          fi
+          query=$(jq -nc --arg version "$version" \
+            '{version: $version, package: {name: "regress", ecosystem: "crates.io"}}')
+          if ! reply=$(curl -sS --fail --retry 3 --retry-all-errors --max-time 30 \
+            -A apinata-advisories -H 'Content-Type: application/json' \
+            --data "$query" https://api.osv.dev/v1/query); then
+            echo "::error::OSV could not be asked about crates.io regress $version. $where"
+            exit 1
+          fi
+          if [ "$reply" != '{}' ]; then
+            # As JSON on one line, so nothing in the reply can start a workflow command.
+            ids=$(jq -ce '[.vulns[].id]' <<<"$reply" 2>/dev/null) || ids="an unexpected reply"
+            echo "::error::OSV answered for crates.io regress $version: $ids. $where"
+            exit 1
+          fi

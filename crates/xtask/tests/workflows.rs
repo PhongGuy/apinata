@@ -974,16 +974,23 @@ fn the_gate_holds_the_lock_and_builds_core_without_its_default_features() {
         .lines()
         .find_map(|l| l.strip_prefix("check:"))
         .expect("a check target");
-    assert!(
-        prereqs.split_whitespace().any(|t| t == "core-check"),
-        "make check skips core-check: {prereqs}"
-    );
+    for part in ["core-check", "vendor-check"] {
+        assert!(
+            prereqs.split_whitespace().any(|t| t == part),
+            "make check skips {part}: {prereqs}"
+        );
+    }
     assert_eq!(
         make_recipe("core-check"),
         [
             "$(CARGO) check -p apinata-core --no-default-features --locked",
             "RUSTDOCFLAGS=-Dwarnings $(CARGO) doc --no-deps -p apinata-core --features update --locked",
         ]
+    );
+    // Nothing else runs the vendored engine's tests: it is a workspace of its own.
+    assert_eq!(
+        make_recipe("vendor-check"),
+        ["$(CARGO) test --locked --manifest-path vendor/regress/Cargo.toml --features utf16"]
     );
 }
 
@@ -1066,6 +1073,7 @@ fn advisories_run_on_dependency_changes_daily_and_on_demand() {
         "**/Cargo.toml",
         "**/Cargo.lock",
         "deny.toml",
+        "vendor/regress/UPSTREAM.toml",
         ".github/workflows/advisories.yml",
     ];
     assert_eq!(strs(&on["push"]["paths"]), paths);
@@ -1078,6 +1086,112 @@ fn advisories_run_on_dependency_changes_daily_and_on_demand() {
         .expect("a cargo-deny step");
     assert_eq!(str_of(&deny["with"]["command"]), "check advisories bans");
     assert_eq!(str_of(&deny["with"]["arguments"]), "--locked");
+
+    // A failed cargo-deny must not hide what OSV says.
+    let all = steps(&wf, "advisories");
+    let osv = &all[step_running(&all, "api.osv.dev")];
+    assert_eq!(str_of(&osv["if"]), "always()");
+}
+
+/// Runs the step that asks OSV as a runner does, with a stand-in `curl` that prints `reply` and
+/// exits with `code`. Returns whether it passed, what it printed and what it asked.
+#[cfg(unix)]
+fn ask_osv(reply: &str, code: i32) -> (bool, String, String) {
+    let (passed, printed, sent) = ask_osv_from(&xtask::workspace_root(), reply, code);
+    (passed, printed, sent.expect("the step never ran curl"))
+}
+
+/// `ask_osv` with `root` as the checkout. What it asked is `None` when it never ran `curl`.
+#[cfg(unix)]
+fn ask_osv_from(root: &std::path::Path, reply: &str, code: i32) -> (bool, String, Option<String>) {
+    use std::os::unix::fs::PermissionsExt;
+    let all = steps(&load("advisories.yml"), "advisories");
+    let step = &all[step_running(&all, "api.osv.dev")];
+    let dir = tempfile::tempdir().unwrap();
+    let (curl, script) = (dir.path().join("curl"), dir.path().join("step.sh"));
+    let stand_in =
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SENT\"\nprintf '%s' \"$REPLY\"\nexit \"$CODE\"\n";
+    std::fs::write(&curl, stand_in).unwrap();
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&script, str_of(&step["run"])).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let out = std::process::Command::new("bash")
+        .arg("-e")
+        .arg(&script)
+        .env("PATH", format!("{}:{path}", dir.path().display()))
+        .env("SENT", dir.path().join("sent"))
+        .env("REPLY", reply)
+        .env("CODE", code.to_string())
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let sent = std::fs::read_to_string(dir.path().join("sent")).ok();
+    let printed = String::from_utf8(out.stdout).unwrap();
+    (out.status.success(), printed, sent)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_vendored_regress_passes_only_when_osv_knows_no_advisory() {
+    let record = xtask::workspace_root().join("vendor/regress/UPSTREAM.toml");
+    let record: toml::Value = toml::from_str(&std::fs::read_to_string(record).unwrap()).unwrap();
+    let version = record["version"].as_str().unwrap();
+
+    let (passed, printed, sent) = ask_osv("{}", 0);
+    assert!(passed, "{printed}");
+    let query = format!(
+        r#"{{"version":"{version}","package":{{"name":"regress","ecosystem":"crates.io"}}}}"#
+    );
+    assert!(sent.lines().any(|arg| arg == query), "{sent}");
+    assert!(sent.lines().any(|arg| arg == "--fail"), "{sent}");
+
+    let listed = r#"{"vulns":[{"id":"RUSTSEC-2099-0001"}]}"#;
+    let more = r#"{"next_page_token":"x"}"#;
+    // 22 is curl's exit code for an HTTP error, 6 for a host it cannot find.
+    for (reply, code) in [
+        (listed, 0),
+        (more, 0),
+        ("", 0),
+        ("<html>", 0),
+        ("{}", 22),
+        ("", 6),
+    ] {
+        let (passed, printed, _) = ask_osv(reply, code);
+        assert!(!passed, "passed on {reply:?} with exit code {code}");
+        for part in [
+            "::error::",
+            &format!("regress {version}"),
+            "https://osv.dev/",
+        ] {
+            assert!(printed.contains(part), "{reply:?}: {printed}");
+        }
+    }
+    assert!(ask_osv(listed, 0).1.contains("RUSTSEC-2099-0001"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_without_a_version_fails_before_osv_is_asked() {
+    // The stand-in would answer "no advisories", so only the version check can fail the step.
+    for record in [
+        None,
+        Some(""),
+        Some("version = \"\"\n"),
+        Some("crate = \"regress\"\n"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        if let Some(text) = record {
+            let dir = root.path().join("vendor/regress");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("UPSTREAM.toml"), text).unwrap();
+        }
+        let (passed, printed, sent) = ask_osv_from(root.path(), "{}", 0);
+        assert!(!passed, "passed on the record {record:?}");
+        assert_eq!(sent, None, "asked OSV on the record {record:?}");
+        for part in ["::error::No version", "regress", "https://osv.dev/"] {
+            assert!(printed.contains(part), "{record:?}: {printed}");
+        }
+    }
 }
 
 /// The `run` scripts of a job's steps, trimmed, in order.
