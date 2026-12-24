@@ -860,7 +860,13 @@ impl Collection {
     pub fn trash(&mut self, item: &ItemPath, bin: &dyn Trash) -> Result<Trashed, TreeError> {
         let removal = self.remove_with(item, |full, _| {
             bin.trash(full).map_err(|e| TreeError::Trash {
-                message: e.to_string(),
+                message: match e {
+                    TrashError::Refused(why) => format!(
+                        "{why}, so nothing was deleted; to delete it for good, use your file \
+                         manager"
+                    ),
+                    e => e.to_string(),
+                },
             })
         })?;
         Ok(Trashed {

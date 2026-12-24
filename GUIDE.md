@@ -182,7 +182,7 @@ trash. Undo on the notice that follows puts your version back. When there is no
 trash, or the file's staged version differs from the one on disk, the question
 says the discard cannot be undone and no Undo is offered. A file with unsaved
 edits in a tab or with conflicts is left alone, and so is a new or renamed file when
-there is no trash to keep it in.
+there is no trash to keep it in. When the trash cannot take a file, nothing is discarded.
 
 ### Search
 
@@ -348,7 +348,8 @@ from the collection's presets (`--in <folder>`, `--kind`, `--method`, `--url`), 
 everything in it, beside itself, `rename <path> <name>` renames a request or folder
 with its file, and `mv <path>` moves one `--into` a folder (`.` is the root) or
 `--before` or `--after` a sibling, renumbering both places. `rm <path>` moves the item
-to the system trash and fails when there is none, and `restore` puts back the newest item
+to the system trash and fails, leaving it in place, when there is none or the trash cannot
+take it, and `restore` puts back the newest item
 `rm` (or the MCP `delete_item` tool) trashed in this collection, refusing when something
 is at its path now. `restore --pruned` instead puts back every request the newest
 `apinata import --update --prune` removed, and `--batch <ID>` picks an older prune by the id
@@ -2711,7 +2712,9 @@ its banner. A folder that cannot be read is listed too, with Show in file manage
 Delete in the sidebar moves the selected items to the system trash, and Undo on
 the notice that follows, or in Recent notices, puts them back. Where there is no
 trash, the question first says the delete is permanent, and Cancel is its
-default, so a stray Enter keeps the files.
+default, so a stray Enter keeps the files. An item the trash cannot take, such as one
+on a Windows network drive or one too large for the Recycle Bin, stays where it is and
+the notice says why.
 
 A request's sidebar menu has Copy path, which copies the file's full path, and
 Copy relative path, which copies its path from the collection folder. The
@@ -3281,7 +3284,7 @@ Changing requests and folders:
 - `import_collection`: add a Postman, OpenAPI, Swagger, Insomnia, Thunder Client, Hoppscotch or HAR collection as a new folder, or refresh an earlier OpenAPI import with `update`.
 - `clone_request` and `clone_folder`: copy an item beside itself under a new name.
 - `rename_item` and `move_item`: rename an item, or move it into a folder or next to a sibling.
-- `delete_item`: move an item to the trash.
+- `delete_item`: move an item to the trash; one the trash cannot take stays where it is.
 - `restore_item`: put back the item the newest delete moved to the trash.
 - `restore_pruned`: put back the requests one pruning `import_collection` update moved to the trash.
 - `replace`: find and replace text across the requests and folder and collection scripts, previewing until `dry_run` is false.

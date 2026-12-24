@@ -1,6 +1,7 @@
 //! `discard` and `undo_discard` against real repositories in a sandbox, with a fake trash that
 //! never touches the platform's.
 
+use crate::common::NoBinHere;
 use crate::git_support;
 
 use std::collections::BTreeMap;
@@ -444,6 +445,22 @@ fn a_trash_refusing_midway_through_a_rename_leaves_the_worktree_as_it_was() {
     assert_eq!(read(&col, "c2.yml"), b"c\n");
     assert_eq!(read(&col, "c.yml"), b"recreated\n");
     assert_eq!(bin.len(), 0);
+    assert_eq!(sb.git(&repo, &["status", "--porcelain"]), before);
+}
+
+// Discard has its own way to finish without a trash, so it gets the reason and no advice.
+#[test]
+fn a_file_the_trash_refuses_keeps_its_changes_and_the_error_gives_only_the_reason() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    write(&col, "a.yml", "mine\n");
+    let before = sb.git(&repo, &["status", "--porcelain"]);
+    let err = discard(&col, &["a.yml"], &NoBinHere, &sb.options()).expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "the trash could not take a.yml: there is no Recycle Bin for this location"
+    );
+    assert_eq!(read(&col, "a.yml"), b"mine\n");
     assert_eq!(sb.git(&repo, &["status", "--porcelain"]), before);
 }
 

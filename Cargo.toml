@@ -139,9 +139,10 @@ uuid = { version = "=1.29.3", default-features = false, features = ["std", "v1",
 jiff = "1"
 gethostname = "1.1"
 notify-debouncer-full = "=0.8.0"
-# The platform trash: freedesktop, Windows and macOS. Exact, since restore on Linux and Windows
-# finds the item again through its `os_limited` listing.
-trash = "=5.4.0"
+# The platform trash: freedesktop, Windows and macOS. 5.4.2 is the last release of a crate that is
+# no longer maintained. Exact, since restore on Linux and Windows finds the item again through its
+# `os_limited` listing.
+trash = "=5.4.2"
 rmcp = { version = "=3.16.0", default-features = false }
 process-wrap = { version = "=11.1.0", default-features = false }
 schemars = "1"

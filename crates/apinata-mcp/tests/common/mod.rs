@@ -93,6 +93,26 @@ impl Trash for FakeTrash {
     }
 }
 
+/// A trash that looks usable and takes nothing, as the Recycle Bin does on a network share.
+#[derive(Debug)]
+pub struct NoBinHere;
+
+impl Trash for NoBinHere {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn trash(&self, _: &Path) -> Result<TrashHandle, TrashError> {
+        Err(TrashError::Refused(
+            "there is no Recycle Bin for this location".into(),
+        ))
+    }
+
+    fn restore(&self, _: &TrashHandle) -> Result<(), TrashError> {
+        Err(TrashError::Missing)
+    }
+}
+
 /// A server on a temporary collection and a connected client.
 pub struct TestServer {
     dir: TempDir,

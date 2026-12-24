@@ -1,6 +1,7 @@
 //! Deleting into a trash and restoring from it, with a fake trash that never touches the
 //! platform's.
 
+use crate::common::NoBinHere;
 use crate::tree_support;
 
 use apinata_core::{Trash, TrashError, TrashHandle, TreeError};
@@ -124,4 +125,21 @@ fn an_unavailable_trash_deletes_nothing() {
     let err = c.trash(&ip("a.yml"), &bin).expect_err("refused");
     assert!(matches!(err, TreeError::Trash { .. }), "{err:?}");
     assert!(exists(&dir, "a.yml") && c.request(&ip("a.yml")).is_some());
+}
+
+#[test]
+fn an_item_the_trash_refuses_stays_and_the_error_says_how_to_delete_it() {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("b.yml", &request("b", 2)),
+    ]);
+    let err = c.trash(&ip("a.yml"), &NoBinHere).expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "could not move it to the trash: there is no Recycle Bin for this location, so nothing \
+         was deleted; to delete it for good, use your file manager"
+    );
+    assert!(exists(&dir, "a.yml") && c.request(&ip("a.yml")).is_some());
+    assert_eq!(disk_seq(&dir, "b.yml"), Some(2), "no sibling is renumbered");
 }
