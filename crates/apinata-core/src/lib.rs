@@ -49,6 +49,8 @@ mod example;
 mod execute;
 pub mod export;
 mod file_access;
+#[allow(dead_code)]
+mod folder_key;
 mod git;
 mod global_env;
 mod graphql_query;

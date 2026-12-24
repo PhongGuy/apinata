@@ -5,15 +5,14 @@
 
 use crate::description_origin::DescriptionOrigin;
 use crate::file_access::FileAccess;
+use crate::folder_key::Pairs;
 use crate::mcp::launch::{LaunchConsent, key_path, read_key, read_or_make_key, revoke_consents};
 use crate::mcp::target::McpTarget;
 use crate::script::{ScriptFs, WriteFolderError};
 use crate::trust::{TrustError, display_host, key, refused_host, with_lock, write_atomic};
-use serde::de::{MapAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -292,42 +291,8 @@ struct EntryFile {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum HostAnswers {
-    Object(AnswerPairs),
+    Object(Pairs<serde_json::Value>),
     Other(serde_json::Value),
-}
-
-/// An object's pairs in written order. A JSON map keeps only the last of two equal keys, which
-/// would let a `true` hide the `false` before it.
-struct AnswerPairs(Vec<(String, serde_json::Value)>);
-
-impl Serialize for AnswerPairs {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(host, answer)| (host, answer)))
-    }
-}
-
-impl<'de> Deserialize<'de> for AnswerPairs {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Pairs;
-
-        impl<'de> Visitor<'de> for Pairs {
-            type Value = AnswerPairs;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("an object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<AnswerPairs, A::Error> {
-                let mut pairs = Vec::new();
-                while let Some(pair) = map.next_entry()? {
-                    pairs.push(pair);
-                }
-                Ok(AnswerPairs(pairs))
-            }
-        }
-
-        deserializer.deserialize_map(Pairs)
-    }
 }
 
 /// What a collection's `contract_hosts` refuses.
@@ -345,7 +310,7 @@ impl Refusals {
         let mut refusals = Refusals::default();
         let pairs = match hosts {
             None => return refusals,
-            Some(HostAnswers::Object(AnswerPairs(pairs))) => pairs,
+            Some(HostAnswers::Object(Pairs(pairs))) => pairs,
             Some(HostAnswers::Other(_)) => {
                 refusals.unreadable = true;
                 return refusals;
@@ -799,7 +764,7 @@ impl ScriptTrust {
                     approved_launches: e.launches.iter().map(|h| h.as_str().into()).collect(),
                     contract_hosts: (!e.contract_never.is_empty()).then(|| {
                         let never = e.contract_never.iter();
-                        HostAnswers::Object(AnswerPairs(
+                        HostAnswers::Object(Pairs(
                             never.map(|h| (h.clone(), false.into())).collect(),
                         ))
                     }),
