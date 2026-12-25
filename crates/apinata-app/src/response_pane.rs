@@ -1586,6 +1586,11 @@ impl ResponsePane {
         &self.body
     }
 
+    /// The download that saves the shown response's full body to a file.
+    pub fn download(&self) -> &Entity<DownloadModel> {
+        &self.download
+    }
+
     /// The status line of the received response, if any.
     pub fn summary(&self, cx: &App) -> Option<Summary> {
         let result = done(self.send.read(cx))?;

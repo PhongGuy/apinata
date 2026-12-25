@@ -346,6 +346,50 @@ impl TabView {
             TabView::Capture(e) => e.focus_handle(cx),
         }
     }
+
+    /// Ends the view's work that has sent nothing yet. HTTP work in flight, open sessions and
+    /// finished results are left alone, and calling it again does nothing.
+    fn release_unsent(&self, cx: &mut App) {
+        match self {
+            TabView::Request(e) => {
+                let editor = e.read(cx);
+                let send = editor.send_model().clone();
+                let download = editor.response().read(cx).download().clone();
+                send.update(cx, |m, cx| {
+                    if m.is_planning() {
+                        m.cancel(cx);
+                    }
+                });
+                download.update(cx, |m, cx| {
+                    if m.is_planning() {
+                        m.cancel(cx);
+                    }
+                });
+            }
+            TabView::Runner(e) => {
+                let view = e.read(cx);
+                let (run, load) = (view.model().clone(), view.load_model().cloned());
+                run.update(cx, |m, cx| {
+                    if m.is_planning() {
+                        m.cancel(cx);
+                    }
+                });
+                if let Some(load) = load {
+                    load.update(cx, |m, cx| {
+                        if m.is_unsent() {
+                            m.cancel(cx);
+                        }
+                    });
+                }
+            }
+            // None of these holds a send, a run, a load test or a download of its own.
+            TabView::Config(_)
+            | TabView::Env(_)
+            | TabView::Example(_)
+            | TabView::Broken(_)
+            | TabView::Capture(_) => {}
+        }
+    }
 }
 
 /// The payload of a tab drag: the tab, its collection and the label the drag preview shows.
@@ -963,14 +1007,20 @@ impl TabArea {
             !acked
         });
         // A tab that turned between a request and a broken file gets the other view.
-        self.editors.retain(|id, (kind, view)| {
-            ws.tabs().get(*id).is_some_and(|e| {
+        let dropped = self.editors.extract_if(|id, (kind, view)| {
+            !ws.tabs().get(*id).is_some_and(|e| {
                 let same_view =
                     matches!(view, TabView::Broken(_)) == matches!(e.kind, TabKind::Broken(_));
                 same_view
                     && (!matches!(view, TabView::Config(_) | TabView::Runner(_)) || e.kind == *kind)
             })
         });
+        // Whatever still holds a dropped view's models, such as the last drawn frame, would keep
+        // its unsent work going, so that work is ended here and not left to the drop.
+        for (_, (_, view)) in dropped.collect::<Vec<_>>() {
+            view.release_unsent(cx);
+        }
+        let ws = self.workspace.read(cx);
         let runners: Vec<TabEntry> = ws
             .tabs()
             .entries()
