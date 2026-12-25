@@ -516,7 +516,7 @@ impl Document {
                 Some(permissions) => std::fs::set_permissions(&temp, permissions),
                 None => Ok(()),
             })
-            .and_then(|()| std::fs::rename(&temp, &target));
+            .and_then(|()| crate::file_replace::rename_over(&temp, &target));
         if let Err(source) = written {
             // Best effort: the write error is the one worth reporting.
             let _ = std::fs::remove_file(&temp);

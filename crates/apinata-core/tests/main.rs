@@ -235,6 +235,7 @@ mod export_snapshots;
 mod export_write;
 mod export_wsse_edgegrid;
 mod failed_send_timeline;
+mod file_replace;
 mod fileless_secrets;
 mod fixtures_vendored;
 mod git_branch;

@@ -3,6 +3,7 @@
 use super::Collection;
 use crate::document::{hash_bytes, is_special_file, read_regular, temp_path};
 use crate::dotenv::parse_dotenv;
+use crate::file_replace::rename_over;
 use crate::git::{DotenvGit, GitOptions, ignore_dotenv};
 use crate::post_response::variable_name_problem;
 use std::collections::BTreeSet;
@@ -278,7 +279,7 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             Some(permissions) => fs::set_permissions(&temp, permissions),
             None => Ok(()),
         })
-        .and_then(|()| fs::rename(&temp, path));
+        .and_then(|()| rename_over(&temp, path));
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }
