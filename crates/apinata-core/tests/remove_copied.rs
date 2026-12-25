@@ -8,7 +8,7 @@ use apinata_core::{Collection, CopyReceipt, ItemPath, TreeError};
 use std::fs;
 use tempfile::TempDir;
 use tree_support::{
-    BROKEN, ROOT, changed_url, disk_seq, exists, folder, ip, item, open, read, request, write,
+    BROKEN, ROOT, changed_url, disk_seq, exists, folder, ip, item, open, read, request, write, yaml,
 };
 
 /// A target collection holding a copy of `rel` from `c`, and the receipt for it.
@@ -321,32 +321,46 @@ fn alone_and_nested(text: &str) -> [(TempDir, Collection, &'static str, &'static
     ]
 }
 
-// Written without their escapes or quotes, these read as something else or not at all.
+// Written plainly these would read as something else or not at all, so the copy needs the escapes
+// and quotes of its original.
 #[test]
-fn a_cut_whose_copy_would_not_read_back_fails_and_leaves_no_copy() {
+fn text_that_needs_its_escapes_or_quotes_moves_with_a_cut() {
     for value in ["\"a\\u2028b\"", "\"a\\u0085b\"", "\"0b11\""] {
         let text = noted(value);
-        for (dir, c, cut, file, _) in alone_and_nested(&text) {
-            let (to, mut target) = open(&[("opencollection.yml", ROOT)]);
-            let (source, _) = c.paste_source(&ip(cut)).expect("source").for_cut();
-            let err = target
-                .paste(&ItemPath::root(), &source)
-                .expect_err("would not read back");
-            let TreeError::Io { source: why, .. } = &err else {
-                panic!("{value}: {err:?}")
-            };
-            assert_eq!(why.kind(), std::io::ErrorKind::InvalidData, "{value}");
-            assert_eq!(why.to_string(), "the copy would not read back");
-            let left = fs::read_dir(to.path()).expect("lists").count();
-            assert_eq!(left, 1, "{value}: only opencollection.yml");
-            assert!(target.folder(&ip("f")).is_none() && target.request(&ip("x.yml")).is_none());
-            assert_eq!(read(&dir, file), text);
-
-            // A plain copy costs nothing, so it is written as before.
-            let source = c.paste_source(&ip(cut)).expect("source");
-            let _ = target.paste(&ItemPath::root(), &source);
-            assert!(exists(&to, file), "{value}: {cut}");
+        for (dir, mut c, cut, file, _) in alone_and_nested(&text) {
+            let (target, receipt) = copied(&c, cut);
+            assert_eq!(yaml(&target, file)["note"], yaml(&dir, file)["note"]);
+            c.remove_copied(&ip(cut), &receipt).expect(value);
+            assert!(!exists(&dir, file), "{value}: {cut}");
         }
+    }
+}
+
+// `1` and `1.0` are two keys that are both written `1`.
+#[test]
+fn a_cut_whose_copy_would_not_read_back_fails_and_leaves_no_copy() {
+    let value = "{1: a, 1.0: b}";
+    let text = noted(value);
+    for (dir, c, cut, file, _) in alone_and_nested(&text) {
+        let (to, mut target) = open(&[("opencollection.yml", ROOT)]);
+        let (source, _) = c.paste_source(&ip(cut)).expect("source").for_cut();
+        let err = target
+            .paste(&ItemPath::root(), &source)
+            .expect_err("would not read back");
+        let TreeError::Io { source: why, .. } = &err else {
+            panic!("{value}: {err:?}")
+        };
+        assert_eq!(why.kind(), std::io::ErrorKind::InvalidData, "{value}");
+        assert_eq!(why.to_string(), "the copy would not read back");
+        let left = fs::read_dir(to.path()).expect("lists").count();
+        assert_eq!(left, 1, "{value}: only opencollection.yml");
+        assert!(target.folder(&ip("f")).is_none() && target.request(&ip("x.yml")).is_none());
+        assert_eq!(read(&dir, file), text);
+
+        // A plain copy costs nothing, so it is written as before.
+        let source = c.paste_source(&ip(cut)).expect("source");
+        let _ = target.paste(&ItemPath::root(), &source);
+        assert!(exists(&to, file), "{value}: {cut}");
     }
 }
 

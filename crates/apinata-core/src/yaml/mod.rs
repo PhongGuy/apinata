@@ -5,3 +5,5 @@ mod scalar;
 
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod spelling_tests;
