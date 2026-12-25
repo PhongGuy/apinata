@@ -8,7 +8,7 @@ use crate::edit::VarValue;
 use crate::env_file::EnvVariable;
 use crate::env_ops::{self, EnvHost};
 use crate::global_env::GlobalEnvironments;
-use crate::secrets::{MemoryStore, SecretStore};
+use crate::secrets::SecretStore;
 
 /// What the file half wrote and what the secret half still has to store.
 pub(crate) struct WrittenEnvironment {
@@ -60,15 +60,12 @@ fn add_to<H: EnvHost>(
     Ok((written.name, report))
 }
 
-/// Create the environment, set its variables (secret values never written) and save. Touches no
-/// store.
+/// Write the environment with its variables (secret values never written). Touches no store, and
+/// a failure leaves nothing of the environment behind.
 pub(crate) fn write_environment_file<H: EnvHost>(
     host: &mut H,
     env: &ImportedEnvironment,
 ) -> Result<WrittenEnvironment, ImportError> {
-    // Creating an environment writes no secret, so a throwaway store keeps the real one untouched.
-    let (name, _) = env_ops::create_environment(host, &env.name, &MemoryStore::new())?;
-    let file = host.env_file_label(&name);
     let mut secrets = Vec::new();
     let mut variables = Vec::with_capacity(env.variables.len());
     for (j, variable) in env.variables.iter().enumerate() {
@@ -90,11 +87,8 @@ pub(crate) fn write_environment_file<H: EnvHost>(
         secret.enabled = variable.enabled;
         variables.push(secret);
     }
-    let Some(environment) = host.env_mut(&name) else {
-        return Err(env_ops::not_found(host, &name).into());
-    };
-    environment.set_variables(variables);
-    environment.save()?;
+    let name = env_ops::create_filled(host, &env.name, |made| made.set_variables(variables))?;
+    let file = host.env_file_label(&name);
     let mut notes: Vec<ImportNote> = placed(&env.notes, file.clone()).collect();
     // A name already taken gets a suffix, which the user would otherwise not see.
     if let Ok(base) = env_ops::check_environment_name(&env.name)
@@ -139,3 +133,6 @@ pub(crate) fn store_secrets<H: EnvHost>(
             .push((written.name.clone(), variable.clone()));
     }
 }
+
+#[cfg(test)]
+mod tests;
