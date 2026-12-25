@@ -57,7 +57,8 @@ fn a_file_saved_halfway_stays_and_the_removal_says_it_was_partial() {
     let (dir, result) = removed_after(&[("folder.yml", FOLDER), ("x.yml", X)], |f| {
         fs::write(f.join("folder.yml"), &newer).expect("write");
     });
-    let file = dir.path().join("f/folder.yml");
+    // Joined name by name, so that it prints as the error does on Windows too.
+    let file = dir.path().join("f").join("folder.yml");
     assert_eq!(
         result.expect_err("stops").to_string(),
         format!(
@@ -142,13 +143,15 @@ fn still_listed() -> (TempDir, PathBuf) {
 fn a_directory_whose_removed_entries_linger_is_waited_for() {
     let (dir, file) = still_listed();
     let f = dir.path().join("f");
-    let lingering = file.clone();
-    let closes = std::thread::spawn(move || {
-        sleep(Duration::from_millis(40));
-        fs::remove_file(lingering).expect("rm");
-    });
-    remove_emptied(&f, &f, &BTreeSet::from([file.as_path()]), sleep).expect("removes once empty");
-    closes.join().expect("joins");
+    let mut pauses = 0;
+    remove_emptied(&f, &f, &BTreeSet::from([file.as_path()]), |_| {
+        pauses += 1;
+        if pauses == 3 {
+            fs::remove_file(&file).expect("rm");
+        }
+    })
+    .expect("removes once empty");
+    assert_eq!(pauses, 3, "tries again until it is empty, and no longer");
     assert!(!f.exists());
 }
 
