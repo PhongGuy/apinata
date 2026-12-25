@@ -5,6 +5,8 @@ avoid-breaking-exported-api = false
 disallowed-methods = [
     { path = "gpui_component::WindowExt::open_dialog", reason = "open dialogs with apinata_app::ui::open_dialog, which counts them for tooltips" },
     { path = "gpui_component::WindowExt::open_alert_dialog", reason = "open alerts with apinata_app::ui::open_alert_dialog, which counts them for tooltips" },
+    { path = "tempfile::NamedTempFile::persist", reason = "on Windows it fails while the target is open; use apinata_core::replace_file, or file_replace::persist_over inside the core" },
+    { path = "tempfile::TempPath::persist", reason = "on Windows it fails while the target is open; use apinata_core::replace_file, or file_replace::persist_over inside the core" },
     { path = "apinata_core::prompt_labels", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
     { path = "apinata_core::known_secrets", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
     { path = "apinata_core::named_secrets", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
