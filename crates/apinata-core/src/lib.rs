@@ -70,6 +70,7 @@ mod hidden_place;
 mod host_guard;
 mod http_version;
 pub mod import;
+mod in_place;
 mod interpolate;
 pub mod item_ops;
 mod item_path;

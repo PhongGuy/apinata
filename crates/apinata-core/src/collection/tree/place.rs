@@ -4,6 +4,7 @@
 use super::{INFO_ORDER, child, io_error, numbered, write_folder};
 use crate::collection::{Collection, sort_lists};
 use crate::error::TreeError;
+use crate::in_place::is_free;
 use crate::item_path::ItemPath;
 use std::fs;
 use yaml_serde::Value;
@@ -73,7 +74,7 @@ impl Collection {
         }
         let new = to.to_path(&self.root);
         let old = item.to_path(&self.root);
-        if to != item && fs::symlink_metadata(&new).is_ok() && !same_file(&old, &new) {
+        if !is_free(&old, &new).map_err(|e| io_error(&new, e))? {
             return Err(TreeError::Taken { path: new });
         }
         // Each recorded item by where it is now: the placed item is still at `item`.
@@ -167,17 +168,4 @@ impl Collection {
             None => Ok(()),
         }
     }
-}
-
-// Whether `a` and `b` name one file, as a path differing only in letter case does on a
-// case-insensitive file system.
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if let (Ok(x), Ok(y)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
-            return x.dev() == y.dev() && x.ino() == y.ino();
-        }
-    }
-    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }

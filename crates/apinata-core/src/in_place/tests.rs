@@ -1,0 +1,132 @@
+//! What counts as a free name and as a file that is still in place.
+
+use super::*;
+use tempfile::TempDir;
+
+fn dir_with(files: &[&str]) -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    for name in files {
+        fs::write(dir.path().join(name), *name).expect("write");
+    }
+    dir
+}
+
+fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).expect("symlink");
+    #[cfg(windows)]
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, at).expect("symlink");
+    } else {
+        std::os::windows::fs::symlink_file(target, at).expect("symlink");
+    }
+}
+
+#[test]
+fn a_name_is_free_only_when_nothing_or_the_entry_itself_has_it() {
+    let dir = dir_with(&["a.yml", "b.yml"]);
+    let at = |name: &str| dir.path().join(name);
+    fs::create_dir(at("folder")).expect("mkdir");
+    link(&at("a.yml"), &at("to-a.yml"));
+    link(&at("nowhere"), &at("dangling.yml"));
+    link(&at("folder"), &at("to-folder"));
+    fs::hard_link(at("a.yml"), at("hard.yml")).expect("hard link");
+    let free = |from: &str, to: &str| is_free(&at(from), &at(to)).expect("answers");
+    assert!(free("a.yml", "new.yml"));
+    assert!(free("a.yml", "a.yml"), "its own name");
+    for (from, to) in [
+        ("a.yml", "b.yml"),
+        ("a.yml", "folder"),
+        // A link is an entry of its own, both ways round and wherever it leads.
+        ("to-a.yml", "a.yml"),
+        ("a.yml", "to-a.yml"),
+        ("to-folder", "folder"),
+        ("a.yml", "dangling.yml"),
+        // One file under two names: renaming one to the other would lose a name.
+        ("a.yml", "hard.yml"),
+        // A source that is gone can't be the entry that has the name.
+        ("gone.yml", "a.yml"),
+    ] {
+        assert!(!free(from, to), "{from} to {to}");
+    }
+}
+
+#[test]
+fn only_the_case_of_a_name_may_differ() {
+    let same = |a: &str, b: &str| differ_in_case(Path::new(a), Path::new(b));
+    assert!(same("f/get.yml", "f/Get.yml"));
+    assert!(same("f/\u{e6}ble", "f/\u{c6}BLE"));
+    assert!(!same("f/get.yml", "f/got.yml"));
+    assert!(!same("f/get.yml", "g/Get.yml"));
+    assert!(!same("f/get.yml", "F/Get.yml"), "one parent, spelled once");
+}
+
+// Everything below rests on rules only Windows has, so only its own CI job proves it.
+
+#[cfg(windows)]
+fn holding(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let mut options = fs::OpenOptions::new();
+    let file = options.read(true).share_mode(0).open(path);
+    file.expect("held for this test alone")
+}
+
+/// Makes a junction, which unlike a link needs no right that a user may lack.
+#[cfg(windows)]
+fn junction(target: &Path, at: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(at)
+        .arg(target)
+        .output()
+        .expect("cmd runs");
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_in_another_case_is_free_for_the_entry_that_has_it() {
+    let dir = dir_with(&["get.yml", "other.yml"]);
+    let at = |name: &str| dir.path().join(name);
+    fs::create_dir(at("users")).expect("mkdir");
+    assert!(is_free(&at("get.yml"), &at("Get.yml")).expect("answers"));
+    assert!(is_free(&at("users"), &at("Users")).expect("answers"));
+    assert!(!is_free(&at("other.yml"), &at("Get.yml")).expect("answers"));
+    // Another program that lets nobody read the file doesn't hide which file it is.
+    let held = holding(&at("get.yml"));
+    assert!(is_free(&at("get.yml"), &at("Get.yml")).expect("answers"));
+    drop(held);
+    // The link shares its target's name in another case only through what it leads to.
+    link(&at("get.yml"), &at("link.yml"));
+    assert!(!is_free(&at("link.yml"), &at("GET.yml")).expect("answers"));
+    assert!(is_free(&at("link.yml"), &at("Link.yml")).expect("answers"));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_is_an_entry_of_its_own() {
+    let dir = dir_with(&[]);
+    let at = |name: &str| dir.path().join(name);
+    fs::create_dir(at("real")).expect("mkdir");
+    junction(&at("real"), &at("junction"));
+    let meta = fs::symlink_metadata(at("junction")).expect("meta");
+    assert!(!meta.is_dir(), "not a real folder");
+    assert!(!is_free(&at("junction"), &at("real")).expect("answers"));
+    assert!(!is_free(&at("junction"), &at("Real")).expect("answers"));
+}
+
+// The premise of putting a name back: such a rename fails, whole, and passes once it is let go.
+#[cfg(windows)]
+#[test]
+fn a_folder_with_a_held_file_is_not_renamed() {
+    let dir = dir_with(&[]);
+    let (from, to) = (dir.path().join("f"), dir.path().join("g"));
+    fs::create_dir(&from).expect("mkdir");
+    fs::write(from.join("x.yml"), "x").expect("write");
+    let held = holding(&from.join("x.yml"));
+    fs::rename(&from, &to).expect_err("held");
+    assert!(from.join("x.yml").exists() && !to.exists());
+    drop(held);
+    fs::rename(&from, &to).expect("renames");
+    assert!(to.join("x.yml").exists());
+}
