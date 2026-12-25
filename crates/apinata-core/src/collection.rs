@@ -25,6 +25,7 @@ mod default_env;
 pub use default_env::EnvironmentChoice;
 mod dotenv_write;
 mod draft;
+mod durable;
 mod ignore;
 mod paste;
 mod reload;

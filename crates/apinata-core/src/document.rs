@@ -198,13 +198,26 @@ impl Document {
     /// Write `root` in Bruno's format to `path`, which must not exist (`create_new`), and
     /// return the document as saved. A failed write leaves no partial file behind.
     pub(crate) fn create(path: &Path, root: Mapping) -> std::io::Result<Document> {
+        Document::create_then(path, root, |_| Ok(()))
+    }
+
+    /// [`Document::create`], with `finish` run on the written file before it is closed. When
+    /// `finish` fails, the file is removed as after a failed write.
+    pub(crate) fn create_then(
+        path: &Path,
+        root: Mapping,
+        finish: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+    ) -> std::io::Result<Document> {
         use std::io::Write;
         let text = to_bruno_yaml(&root);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)?;
-        if let Err(e) = file.write_all(text.as_bytes()) {
+        let written = file.write_all(text.as_bytes()).and_then(|()| finish(&file));
+        // Closed first: Windows may refuse to remove an open file.
+        drop(file);
+        if let Err(e) = written {
             let _ = std::fs::remove_file(path);
             return Err(e);
         }
