@@ -404,9 +404,11 @@ impl Sidebar {
             .retain(|g| can_apply(ws, (&g.root, g.generation), cx));
     }
 
-    /// A finished restore came from an undo, so a redo deletes its items again.
+    /// A finished restore came from an undo, so a redo deletes its items again. An undo restores
+    /// the last deleted first; the redo keeps the order of the delete, which is the tree's.
     pub(super) fn note_restored(&mut self, batch: &Batch) {
-        let items = batch.restored();
+        let mut items = batch.restored();
+        items.reverse();
         if !items.is_empty() {
             self.redo.push(TreeStep::Retrash {
                 root: batch.root().to_path_buf(),

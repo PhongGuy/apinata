@@ -1069,4 +1069,6 @@ fn an_edit_made_while_a_cut_lands_keeps_the_source(cx: &mut TestAppContext) {
     let told = "Pasted the saved version of 1 item; unsaved edits were not copied and the \
                 original was left in place.";
     assert!(crate::sidebar_delete_for_good::logged(cx, told));
+    let twice = "Pasted a copy, but the original";
+    assert!(!crate::sidebar_delete_for_good::logged(cx, twice));
 }

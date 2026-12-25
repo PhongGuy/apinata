@@ -475,7 +475,7 @@ fn redoing_a_delete_of_a_request_without_a_row_names_its_file(cx: &mut TestAppCo
 }
 
 // Deletes `a.yml` and `c.yml` together and takes it back, removes the files of `gone`, then
-// expects the redo to name both.
+// expects the redo to name both in tree order.
 fn redo_of_two_names_files(cx: &mut TestAppContext, gone: &[&str]) {
     let (h, _bin) = shell(cx, multi_files());
     cx.update_window(h.win, |_, w, cx| w.click(row("a.yml"), cx))
@@ -490,13 +490,7 @@ fn redo_of_two_names_files(cx: &mut TestAppContext, gone: &[&str]) {
     redo(cx, &h);
     let (title, detail) = asked(cx);
     assert_eq!(title, "Delete 2 items?");
-    let names = ["\"a.yml\", \"c.yml\"", "\"c.yml\", \"a.yml\""];
-    assert!(
-        names
-            .map(|n| format!("Items: {n}. {LOST}"))
-            .contains(&detail),
-        "{detail}"
-    );
+    assert_eq!(detail, format!("Items: \"a.yml\", \"c.yml\". {LOST}"));
     answer_confirm(cx, "confirm-cancel");
     assert!(can_redo(cx, &h));
 }
