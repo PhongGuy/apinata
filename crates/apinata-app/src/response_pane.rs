@@ -6843,7 +6843,13 @@ fn retry_button(cx: &App) -> Button {
             &SendRequest,
             Some(crate::request_editor::KEY_CONTEXT),
         )
-        .on_click(|_, window, cx| window.dispatch_action(SendRequest.boxed_clone(), cx))
+        // It can come up where Cancel stood, so the second click of a double click on that one
+        // must not send again.
+        .on_click(|event, window, cx| {
+            if event.click_count() < 2 {
+                window.dispatch_action(SendRequest.boxed_clone(), cx);
+            }
+        })
 }
 
 // The intrinsic widths behind `ResponsePane::min_width`, each written by a probe in layout.
