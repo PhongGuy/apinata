@@ -499,6 +499,8 @@ impl LoadModel {
             }
             planned.context = cx.update(|cx| settings::with_send_settings(&planned.context, cx));
             // The prompt answers and the settings decide which hosts the plan reaches.
+            // Another tab can replace a secret meanwhile, so the values from before count too.
+            let known = planned.context.secret_values();
             let scan = cx.update(|cx| run_prep::scan_hosts(planned, &exec, cx));
             let (planned, mut hosts) = scan.await;
             if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
@@ -507,7 +509,7 @@ impl LoadModel {
             hosts.extend(typed);
             // Consent comes before the script question, so a refused run records no trust.
             let question = |hosts: &[String]| load_hosts_ask(hosts, users, &bound, kind, ramp);
-            let hosts = match consent(&this, &planned, hosts, question, cx).await {
+            let hosts = match consent(&this, &planned, known, hosts, question, cx).await {
                 Ok(hosts) => hosts,
                 Err(why) => {
                     let end = why.map_or(LoadState::Idle, LoadState::Failed);
@@ -797,21 +799,21 @@ const START: usize = 1;
 
 /// The remote hosts this run may reach, once the person agrees; `Err` holds why the run
 /// failed, or `None` when it was refused and goes back to idle. `hosts` are the plan's plus the
-/// typed ones; with none to reach, nothing is asked.
+/// typed ones; with none to reach, nothing is asked. A host holding one of the `known` secrets or
+/// one of the plan's current ones fails the run.
 async fn consent(
     this: &WeakEntity<LoadModel>,
     planned: &Planned,
+    known: Vec<String>,
     hosts: BTreeSet<String>,
     question: impl FnOnce(&[String]) -> Ask,
     cx: &mut AsyncApp,
 ) -> Result<Vec<String>, Option<String>> {
     let hosts: Vec<String> = hosts.into_iter().collect();
     // The question would show the host, so a secret in one refuses the run outright.
-    let secrets = planned.context.secret_values();
+    let current = planned.context.secret_values();
     let leaks = |h: &String| {
-        secrets
-            .iter()
-            .any(|s| !s.is_empty() && h.contains(s.as_str()))
+        (known.iter().chain(&current)).any(|s| !s.is_empty() && h.contains(s.as_str()))
     };
     if hosts.iter().any(leaks) {
         return Err(Some(

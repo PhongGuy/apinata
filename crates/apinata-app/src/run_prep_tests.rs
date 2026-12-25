@@ -58,7 +58,9 @@ pub(crate) fn open_with(
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("opencollection.yml"), config).unwrap();
     for (name, text) in files {
-        std::fs::write(dir.path().join(name), text).unwrap();
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
     let state = tempfile::tempdir().unwrap();
     let path = state.path().join("session.json");

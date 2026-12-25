@@ -31,7 +31,7 @@ use crate::run_launch::{
 };
 use crate::run_prep::{self, PlanAnswer};
 use crate::script_gate::{Gated, Prepared, dialog_window, prepare};
-use crate::send_model::plan_message;
+use crate::send_model::{context_secrets, extend_unique, plan_message};
 use crate::session::SavedRunnerOptions;
 use crate::settings;
 use crate::tokio_bridge;
@@ -1159,7 +1159,7 @@ impl RunnerModel {
             };
             // The secrets are gathered before the first request goes out. One that does not resolve
             // yet, for want of a data row or a token, adds none; its own result carries them later.
-            let (planned, secrets) = cx.update(|cx| run_prep::scan_secrets(planned, cx)).await;
+            let (planned, mut secrets) = cx.update(|cx| run_prep::scan_secrets(planned, cx)).await;
             if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
                 return;
             }
@@ -1198,6 +1198,9 @@ impl RunnerModel {
                 m.run_files = (planned.plan.items().cloned())
                     .zip(planned.plan.requests().cloned())
                     .collect();
+                // Another tab can set a secret after the job read a request, and a later response
+                // can still hold it.
+                extend_unique(&mut secrets, context_secrets(&planned.context));
                 m.run_secrets = secrets;
                 // A file the sidebar lists as a type the app cannot send is a skip, named as the
                 // sidebar names it; anything else is a load error with its path.

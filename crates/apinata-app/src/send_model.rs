@@ -1150,6 +1150,22 @@ pub(crate) fn extend_unique(into: &mut Vec<String>, values: Vec<String>) {
     }
 }
 
+/// The secrets `ctx` holds now, whichever request asks, runtime variables a person marked
+/// sensitive included; those under four characters are left out, as every scan does. It matches
+/// no certificate domain, so it may run on the UI thread.
+pub(crate) fn context_secrets(ctx: &VarContext) -> Vec<String> {
+    let mut found = ctx.secret_values();
+    let vars = ctx.runtime_vars();
+    let marked = vars.entries().into_iter();
+    let marked = marked.filter(|var| vars.is_sensitive(var.name()));
+    let marked = marked.filter_map(|var| var.value().map(str::to_owned));
+    extend_unique(
+        &mut found,
+        marked.filter(|v| v.chars().count() >= 4).collect(),
+    );
+    found
+}
+
 // Every secret value `file`'s context knows, the set saved examples replace too; none when
 // its resolution fails.
 #[expect(clippy::disallowed_methods, reason = "runs in a background job")]

@@ -5,11 +5,12 @@
 
 use std::time::{Duration, Instant};
 
-use apinata_core::{ItemPath, TagFilter};
+use apinata_core::{ItemPath, OverlayLayer, TagFilter};
 use gpui_kit::{App, AppContext as _, Context, Entity, TestAppContext, WeakEntity};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::download_model::{DownloadModel, DownloadState};
+use crate::last_response::{self, ResponseStore};
 use crate::load_model::{LoadBound, LoadModel, LoadState};
 use crate::run_prep::probe;
 use crate::run_prep_tests::{
@@ -20,10 +21,16 @@ use crate::send_model::{SendModel, SendState};
 use crate::tokio_bridge;
 
 fn serve(cx: &mut TestAppContext) -> MockServer {
+    serve_after(cx, Duration::ZERO)
+}
+
+/// A server that answers every request with 200 once `delay` has passed.
+fn serve_after(cx: &mut TestAppContext, delay: Duration) -> MockServer {
     cx.update(tokio_bridge::init);
     let handle = cx.update(|cx| tokio_bridge::handle(cx));
     let server = handle.block_on(MockServer::builder().start());
-    let mock = Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(200));
+    let mock = Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_delay(delay));
     handle.block_on(mock.mount(&server));
     server
 }
@@ -364,4 +371,94 @@ fn cancelling_a_planning_rerun_returns_to_the_earlier_results(cx: &mut TestAppCo
         assert_eq!(model.read_with(cx, |m, _| run_state(m)), "ended");
         assert_eq!(model.read_with(cx, |m, _| m.failed_items()), failed);
     }
+}
+
+/// An open collection of `files` whose selected environment declares the secret `vault`.
+fn open_with_vault(cx: &mut TestAppContext, files: &[(String, String)]) -> Fixture {
+    let dev = "name: dev\nvariables:\n  - name: vault\n    secret: true\n";
+    let mut all = vec![("environments/dev.yml".to_owned(), dev.to_owned())];
+    all.extend(files.iter().cloned());
+    let f = open(cx, &all);
+    f.ws.update(cx, |w, cx| {
+        w.select_environment(&f.root, Some("dev".into()), cx)
+    });
+    cx.run_until_parked();
+    f
+}
+
+/// Gives the secret `vault` another value, as a script run from another tab does.
+fn set_vault(cx: &mut TestAppContext, f: &Fixture, value: &str) {
+    let overlay = f.ws.read_with(cx, |w, cx| w.env_overlay(&f.root, cx));
+    overlay
+        .unwrap()
+        .set_text(OverlayLayer::Environment, "vault", value);
+}
+
+#[gpui_kit::test]
+fn a_host_from_a_secret_replaced_during_the_scan_is_never_shown(cx: &mut TestAppContext) {
+    let f = open_with_vault(
+        cx,
+        &[(
+            "a.yml".into(),
+            request("a", 1, "http://{{vault}}.example/", ""),
+        )],
+    );
+    set_vault(cx, &f, "old-vault");
+    let (ws, root) = (f.ws.clone(), f.root.clone());
+    let model = cx.new(|_| LoadModel::new(ws, root, ItemPath::root()));
+    assert!(model.update(cx, |m, cx| m.start(TagFilter::default(), false, cx)));
+    until_read(cx, "hosts", 1);
+    set_vault(cx, &f, "new-vault");
+    settle(cx);
+    // Without a window, a run that gets as far as the question fails for want of one.
+    let why = model.read_with(cx, |m, _| match m.state() {
+        LoadState::Failed(why) => why.clone(),
+        other => panic!("{other:?}"),
+    });
+    assert!(why.contains("secret variable"), "{why}");
+}
+
+#[gpui_kit::test]
+fn a_run_hides_a_secret_set_during_its_scan_and_gone_by_the_send(cx: &mut TestAppContext) {
+    let server = serve_after(cx, Duration::from_millis(500));
+    // The second request writes both values out and knows them for no secrets. Nothing listens
+    // there, so it lands in the failures.
+    let url = "http://127.0.0.1:1/ok/Fresh-env-7/Fresh-run-7";
+    let f = open_with_vault(
+        cx,
+        &[
+            ("a.yml".into(), request("a", 1, &server.uri(), "")),
+            ("b.yml".into(), request("b", 2, url, "")),
+        ],
+    );
+    let kept = tempfile::tempdir().unwrap();
+    let store = ResponseStore::new(kept.path().to_path_buf());
+    cx.update(|cx| last_response::install(store.clone(), cx));
+    let runtime = f.ws.read_with(cx, |w, cx| w.runtime_vars(&f.root, cx));
+    let runtime = runtime.unwrap();
+    let (ws, root) = (f.ws.clone(), f.root.clone());
+    let model = cx.new(|_| RunnerModel::new(ws, root, ItemPath::root()));
+    assert!(model.update(cx, |m, cx| m.start(cx)));
+    until_read(cx, "secrets", 2);
+    set_vault(cx, &f, "Fresh-env-7");
+    runtime.set_text("session", "Fresh-run-7");
+    runtime.mark_sensitive("session");
+    while model.read_with(cx, |m, _| run_state(m)) == "planning" {
+        assert!(cx.executor().tick(), "the run is stuck");
+    }
+    // The first request is still waiting, so the second one's own result carries neither value.
+    set_vault(cx, &f, "later-env-7");
+    runtime.unset("session");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let roots = [f.root.clone()];
+    while store.failures(&roots).is_empty() {
+        assert!(Instant::now() < deadline, "the run kept no failure");
+        settle(cx);
+    }
+    let failures = store.failures(&roots);
+    assert_eq!(failures.len(), 1, "only the refused request failed");
+    let url = &failures[0].url;
+    assert!(url.contains("/ok/"), "{url}");
+    assert!(!url.contains("Fresh-env-7"), "{url}");
+    assert!(!url.contains("Fresh-run-7"), "{url}");
 }
