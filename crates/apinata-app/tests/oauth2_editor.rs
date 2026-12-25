@@ -789,6 +789,46 @@ fn saving_with_focus_in_the_secret_moves_it(cx: &mut TestAppContext) {
     );
 }
 
+// A replaced secret leaves the request reading as saved, so nothing on screen offers to save it;
+// the key in its editor has to store it all the same.
+#[gpui_kit::test]
+fn the_save_key_stores_a_replaced_secret_of_a_request_that_reads_as_saved(cx: &mut TestAppContext) {
+    let file = PLAIN_FILE.replace("      clientSecret: old-plain\n", "");
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &file)]);
+    let (_state, win, ws, root, _ed) = auth_tab(cx, &col);
+    cx.update(apinata_app::keymap::init);
+    cx.update_window(win, |_, w, _| w.activate_window())
+        .unwrap();
+    frame(cx, win);
+    let secret = OAuth2Field::ClientSecret.id();
+    let env = || std::fs::read_to_string(col.path().join(".env")).unwrap_or_default();
+    let save = secondary("s");
+    type_at_end(cx, win, Some("auth"), secret, "old-s3cret");
+    press_key(cx, win, &save);
+    cx.run_until_parked();
+    frame(cx, win);
+    assert!(env().contains("'old-s3cret'"), "{}", env());
+    reveal(cx, win, "oauth2-client-secret-replace");
+    cx.update_window(win, |_, w, cx| w.click("oauth2-client-secret-replace", cx))
+        .unwrap();
+    frame(cx, win);
+    type_at_end(cx, win, Some("auth"), secret, "new-s3cret");
+    cx.update_window(win, |_, w, cx| {
+        w.within("auth").click(OAuth2Field::ClientId.id(), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, win);
+    let s = ws_snap(cx, &ws, &root);
+    let target = Target::Request(ip("a.yml"));
+    assert!(s.secrets_unsaved.contains(&target), "only held");
+    assert!(!s.content.requests[&ip("a.yml")].dirty, "reads as saved");
+    press_key(cx, win, &save);
+    cx.run_until_parked();
+    assert!(env().contains("'new-s3cret'"), "{}", env());
+    assert!(ws_snap(cx, &ws, &root).secrets_unsaved.is_empty());
+}
+
 // Types a client secret in an OAuth 2.0 request tab of a tab area and, without blurring,
 // dispatches `action`; `then` answers whatever the action asks.
 fn tab_area_secret_survives(

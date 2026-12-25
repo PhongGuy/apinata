@@ -783,6 +783,7 @@ mod sidebar_follow;
 mod sidebar_git;
 mod sidebar_header;
 mod sidebar_keys;
+mod sidebar_lost_edits;
 mod sidebar_menu;
 mod sidebar_menu_keys;
 mod sidebar_model;

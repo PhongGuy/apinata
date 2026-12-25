@@ -5,6 +5,7 @@ use crate::support::Opened as _;
 use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
+use apinata_app::command::Command;
 use apinata_app::import_link::{self, ImportLinkDialog, Mode, Phase};
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -814,4 +815,37 @@ fn an_edited_row_names_its_fields_and_says_when_the_spec_is_taken(cx: &mut TestA
             "(method), spec version will be taken".to_owned()
         )]
     );
+}
+
+// No tab or row shows a held back edit as unsaved, so the collection itself refuses the update.
+#[gpui_kit::test]
+fn held_back_edits_refuse_the_update_and_nothing_is_removed(cx: &mut TestAppContext) {
+    let r = rig(cx);
+    let root = r.open_v1(cx);
+    let rel = "legacy/removeLegacy.yml";
+    let ws = r.shell.read_with(cx, |s, _| s.workspace().clone());
+    let file = crate::actor_update::change_timeout(&root, rel);
+    ws.update(cx, |w, cx| {
+        w.send(&root, Command::Reload(vec![file.clone()]), cx);
+        w.send(&root, edit_url(rel, "http://mine/"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ws_snap(cx, &ws, &root).stale.len(), 1, "held back");
+    let server = serve(cx, V2);
+    let d = r.dialog(cx, &format!("{}/spec.json", server.uri()));
+    r.click(cx, "import-update-target-0");
+    r.click(cx, "import-link-import");
+    preview(cx, &d);
+    r.click(cx, "import-update-prune");
+    wait_for(cx, "the re-planned preview", |cx| {
+        matches!(phase(cx, &d), Phase::Preview { prune: true, .. })
+    });
+    r.click(cx, "import-update-apply");
+    wait_for(cx, "the answer", |cx| {
+        matches!(phase(cx, &d), Phase::Done(_) | Phase::Failed(_))
+    });
+    let text = d.read_with(cx, |d, _| d.error().unwrap_or_default().to_owned());
+    assert_eq!(text, import_link::UNSAVED);
+    assert!(file.exists());
+    assert_eq!(r.bin.len(), 0);
 }

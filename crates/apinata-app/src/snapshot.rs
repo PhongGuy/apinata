@@ -455,6 +455,9 @@ pub struct CollectionSnapshot {
     pub dotenv_stored: Arc<std::collections::BTreeSet<String>>,
     /// The `.env` names each target's unsaved draft holds a secret for, written when it is saved.
     pub dotenv_held: Arc<HashMap<Target, std::collections::BTreeSet<String>>>,
+    /// The targets with a secret value only the app holds until they are saved, for `.env` or for
+    /// an environment. The target itself can read as saved, when its reference kept its name.
+    pub secrets_unsaved: Arc<std::collections::HashSet<Target>>,
     /// What the collection's Network section says about settings changed outside the app.
     pub network_notice: Option<crate::network_gate::Notice>,
     /// The settings in memory when only the person's own unsaved edits set them apart from
@@ -776,7 +779,7 @@ impl Walk<'_> {
 }
 
 /// The unsupported kind `request` lists as, or `None` when the app opens it.
-fn unopenable(request: &RequestFile) -> Option<Unsupported> {
+pub(crate) fn unopenable(request: &RequestFile) -> Option<Unsupported> {
     match request.kind() {
         // An MCP item opens once its transport is one the app can connect over.
         RequestKind::Mcp if request.mcp_transport().is_none() => Some(Unsupported::Mcp),

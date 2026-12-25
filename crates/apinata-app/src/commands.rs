@@ -944,11 +944,13 @@ pub fn registry() -> Vec<Command> {
             shell(CopyRelativePath),
             &[],
         ),
+        // Not from a text field: some send their text only when focus leaves, so the delete could
+        // not ask about it.
         command(
             "request.delete",
             "Delete selected",
             Request,
-            shell(DeleteSelected),
+            vec![at(DeleteSelected, "Shell && !Input")],
             &[],
         ),
         {

@@ -400,10 +400,10 @@ impl Sidebar {
         }
     }
 
-    // A cut pasted into another collection: once a copy is written its source is removed if the
-    // copy holds all of it, and the item leaves the clipboard either way. A failed copy leaves
-    // both alone. A cut moved inside its collection leaves it once the move is confirmed. One
-    // notice tells which sources stayed, also when their collection takes no change now.
+    // A cut pasted into another collection: once a copy is written its source leaves the clipboard
+    // and is removed if the copy holds all of it. A source with unsaved edits by then, or a failed
+    // copy, leaves both alone. A cut moved inside its collection leaves the clipboard once the move
+    // is confirmed.
     pub(super) fn finish_cuts(
         &mut self,
         root: &Path,
@@ -450,7 +450,15 @@ impl Sidebar {
                     if let Some(cut) = self.cuts.remove(&key)
                         && self.generation(&cut.root, cx) == Some(cut.generation)
                     {
-                        copied.push(cut);
+                        // Only the app knows of edits held back or still on their way, so the
+                        // removal itself would not refuse them.
+                        if !self.loses_edits(&cut.root, std::slice::from_ref(&cut.item), cx) {
+                            copied.push(cut);
+                        } else if let Some(batch) = (self.batches.iter_mut())
+                            .find(|b| b.tracks(root, generation, notice.command))
+                        {
+                            batch.note_unsaved(vec![notice.command], true);
+                        }
                     }
                 }
                 NoticeKind::Failed { .. } | NoticeKind::NotFound(_) | NoticeKind::Stale(_) => {

@@ -511,9 +511,9 @@ fn the_permanent_prompts_say_so_and_the_trash_prompts_do_not() {
             .map(|d| d.to_lowercase().contains("permanent"))
             .unwrap_or(false)
     };
-    assert!(says(single_delete_ask("a", false, true)));
-    assert!(says(single_delete_ask("f", true, true)));
-    assert!(!says(single_delete_ask("a", false, false)));
+    assert!(says(single_delete_ask("a", false, true, false)));
+    assert!(says(single_delete_ask("f", true, true, false)));
+    assert!(!says(single_delete_ask("a", false, false, false)));
     let t = |folders, requests| apinata_app::sidebar::multi::Tally {
         folders,
         requests,
@@ -533,14 +533,20 @@ fn a_permanent_delete_defaults_to_cancel_and_a_trash_delete_to_delete() {
         requests,
         others: 0,
     };
-    assert_eq!(default_label(single_delete_ask("a", false, true)), "Cancel");
-    assert_eq!(default_label(single_delete_ask("f", true, true)), "Cancel");
+    assert_eq!(
+        default_label(single_delete_ask("a", false, true, false)),
+        "Cancel"
+    );
+    assert_eq!(
+        default_label(single_delete_ask("f", true, true, false)),
+        "Cancel"
+    );
     assert_eq!(
         default_label(permanent_delete_ask(t(1, 2), t(0, 1), true)),
         "Cancel"
     );
     assert_eq!(
-        default_label(single_delete_ask("a", false, false)),
+        default_label(single_delete_ask("a", false, false, false)),
         "Delete"
     );
     assert_eq!(
