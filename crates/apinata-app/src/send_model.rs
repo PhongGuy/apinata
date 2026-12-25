@@ -1177,6 +1177,8 @@ pub(crate) fn extend_unique(into: &mut Vec<String>, values: Vec<String>) {
 // Every secret value `file`'s context knows, the set saved examples replace too; none when
 // its resolution fails.
 pub(crate) fn secret_values(file: &RequestFile, ctx: &VarContext) -> Vec<String> {
+    #[cfg(test)]
+    crate::run_prep::probe::note_secret_scan();
     known_secrets(file, ctx)
         .map(|found| found.iter().map(|s| s.value().to_owned()).collect())
         .unwrap_or_default()

@@ -187,6 +187,8 @@ pub mod response_pane;
 pub mod row_move;
 pub mod run_launch;
 pub(crate) mod run_prep;
+#[cfg(test)]
+mod run_prep_tests;
 pub mod runner_export;
 pub mod runner_model;
 pub mod runner_view;
