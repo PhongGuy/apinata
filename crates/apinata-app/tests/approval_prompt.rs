@@ -240,10 +240,10 @@ fn requests_are_asked_one_at_a_time_open_collection_or_not(cx: &mut TestAppConte
     assert!(dialog_open(cx, &s));
 }
 
-// One half of a mouse click at `at`, as the platform reports it, then the app settles.
-fn mouse(
+// A mouse click at `at` that is the `count`th in a row, then the app settles.
+pub(crate) fn mouse(
     cx: &mut TestAppContext,
-    s: &Started,
+    win: gpui_kit::AnyWindowHandle,
     at: gpui_kit::Point<gpui_kit::Pixels>,
     count: usize,
 ) {
@@ -262,12 +262,12 @@ fn mouse(
         click_count: count,
     };
     for event in [down.to_platform_input(), up.to_platform_input()] {
-        cx.update_window(s.win, |_, w, cx| {
+        cx.update_window(win, |_, w, cx| {
             w.dispatch_event(event, cx);
         })
         .unwrap();
         cx.run_until_parked();
-        frame(cx, s.win);
+        frame(cx, win);
     }
 }
 
@@ -281,8 +281,8 @@ fn a_double_click_answers_only_the_first_prompt(cx: &mut TestAppContext) {
     let at = cx
         .update_window(s.win, |_, w, _| w.find("approval-trust").bounds().center())
         .unwrap();
-    mouse(cx, &s, at, 1);
-    mouse(cx, &s, at, 2);
+    mouse(cx, s.win, at, 1);
+    mouse(cx, s.win, at, 2);
     assert!(store(&s).is_trusted(&s.root, "a.example"));
     assert!(
         !store(&s).is_trusted(&s.root, "b.example"),
