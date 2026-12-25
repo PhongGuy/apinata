@@ -694,6 +694,13 @@ impl TabArea {
             .collect()
     }
 
+    /// Ends every tab's unsent work, as dropping its view would, and keeps the views.
+    pub(crate) fn release_unsent(&self, cx: &mut App) {
+        for (_, view) in self.editors.values() {
+            view.release_unsent(cx);
+        }
+    }
+
     /// The runner view of tab `id`; made as soon as the runner tab opens.
     pub fn runner(&self, id: TabId) -> Option<&Entity<RunnerView>> {
         match self.editors.get(&id).map(|(_, v)| v)? {

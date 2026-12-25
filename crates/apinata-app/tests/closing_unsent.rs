@@ -18,7 +18,7 @@ use apinata_app::send_model::{SendModel, SendState};
 use apinata_app::tabs::{TabId, TabKind};
 use apinata_core::{Outcome, TagFilter};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use support::*;
 use wiremock::{MockServer, ResponseTemplate};
 
@@ -239,4 +239,50 @@ fn a_download_whose_model_is_dropped_after_its_answer_sends_nothing(cx: &mut Tes
     settle_slowly(cx);
     settle_real(cx);
     assert_eq!(served(cx, &server), Vec::<String>::new());
+}
+
+/// The platform removes the window in a later task, so the close itself must end the send.
+#[gpui_kit::test]
+fn closing_a_window_without_a_team_cancels_its_unsent_send(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = suite(&server.uri());
+    let s = started(cx, &col);
+    let model = start_send(cx, &s);
+    assert!(model.read_with(cx, |m, _| m.is_planning()));
+    assert!(VisualTestContext::from_window(s.win, cx).simulate_close());
+    assert!(is_cancelled(cx, &model));
+    settle_real(cx);
+    assert_eq!(served(cx, &server), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn a_window_close_cancelled_at_the_save_prompt_keeps_an_unsent_send(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = suite(&server.uri());
+    let s = started(cx, &col);
+    tell(cx, &s, edit_url("b.yml", "http://x/9"));
+    let model = start_send(cx, &s);
+    assert!(!VisualTestContext::from_window(s.win, cx).simulate_close());
+    assert!(model.read_with(cx, |m, _| m.is_planning()));
+    assert!(confirm_open(cx));
+    answer_confirm(cx, "confirm-cancel");
+    assert_eq!(finished(cx, &model).outcome, Outcome::Passed);
+    assert_eq!(served(cx, &server).len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_window_close_cancelled_at_the_stop_prompt_keeps_an_unsent_run(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = suite(&server.uri());
+    let s = started(cx, &col);
+    let model = start_run(cx, &s);
+    assert!(!VisualTestContext::from_window(s.win, cx).simulate_close());
+    assert!(model.read_with(cx, |m, _| matches!(m.state(), RunState::Planning)));
+    assert!(confirm_open(cx));
+    answer_confirm(cx, "confirm-cancel");
+    wait_real(cx, |cx| model.read_with(cx, |m, _| !m.is_running()));
+    assert_eq!(served(cx, &server).len(), 3);
 }
