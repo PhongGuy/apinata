@@ -1073,8 +1073,35 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --lib system_trash::",
             "cargo test -p apinata-core --locked --test integration system_trash_windows::",
             "cargo test -p apinata-core --locked --test integration delete_link_check::",
-            "cargo test -p apinata-core --locked --test integration delete_for_good::"
+            "cargo test -p apinata-core --locked --test integration delete_for_good::",
+            "cargo test -p apinata-core --locked --lib keychain::tests::a_case_only_rename_keeps_the_secret_in_the_credential_manager -- --ignored"
         ]
+    );
+}
+
+#[test]
+fn the_credential_manager_step_names_a_test_that_exists() {
+    // A filter that matches nothing passes, and `--ignored` skips a test without the attribute,
+    // so a rename or a lost `#[ignore]` would quietly stop it from running.
+    let ci = load("ci.yml");
+    let named: Vec<String> = steps(&ci, "windows")
+        .iter()
+        .filter_map(|s| {
+            let run = str_of(&s["run"]).trim().strip_suffix(" -- --ignored")?;
+            Some(run.rsplit_once("keychain::tests::")?.1.to_owned())
+        })
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    let source = xtask::workspace_root().join("crates/apinata-core/src/keychain.rs");
+    let source = std::fs::read_to_string(source).unwrap();
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let header = format!("fn {}() {{", named[0]);
+    let at = lines.iter().position(|line| *line == header);
+    let at = at.expect("the test the step names is in keychain.rs");
+    assert!(
+        lines[at - 1].starts_with("#[ignore = \""),
+        "{}",
+        lines[at - 1]
     );
 }
 

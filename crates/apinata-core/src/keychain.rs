@@ -565,4 +565,64 @@ mod tests {
         own.delete(&key).unwrap();
         assert_eq!(keychain.get(&key).unwrap().as_deref(), Some("app"));
     }
+
+    /// The Credential Manager under a service name of the test's own, which no entry of the app
+    /// has. Its keys are deleted when it is dropped, so a failed test leaves nothing behind.
+    #[cfg(windows)]
+    struct OwnEntries {
+        store: KeychainStore,
+        keys: Vec<SecretKey>,
+    }
+
+    #[cfg(windows)]
+    impl Drop for OwnEntries {
+        fn drop(&mut self) {
+            for key in &self.keys {
+                let _ = self.store.delete(key);
+            }
+        }
+    }
+
+    // Continuous integration names this test in a step of its own.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes to this machine's Credential Manager"]
+    fn a_case_only_rename_keeps_the_secret_in_the_credential_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |rel: &str, text: &str| std::fs::write(dir.path().join(rel), text).unwrap();
+        std::fs::create_dir(dir.path().join("environments")).unwrap();
+        file(
+            "opencollection.yml",
+            "opencollection: 1.0.0\ninfo:\n  name: c\n",
+        );
+        file(
+            "environments/dev.yml",
+            "name: dev\nvariables:\n  - name: token\n    secret: true\n",
+        );
+        let mut c = crate::Collection::open(dir.path()).unwrap();
+        let (old, new) = (c.secret_key("dev", "token"), c.secret_key("Dev", "token"));
+        let own = OwnEntries {
+            store: KeychainStore {
+                store: platform_store().expect("the Credential Manager opens"),
+                service: "apinata-case-test",
+            },
+            keys: vec![old.clone(), new.clone()],
+        };
+        let store = &own.store;
+        store
+            .set(&old, "s3cret")
+            .expect("the Credential Manager takes a value");
+        assert_eq!(store.list(&old.collection).unwrap().len(), 1);
+
+        let warnings = c.rename_environment("dev", "Dev", store).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let listed = store.list(&old.collection).unwrap();
+        assert_eq!(listed.len(), 1, "Windows keeps two entries");
+        assert_eq!(store.get(&new).unwrap().as_deref(), Some("s3cret"));
+        // The one entry answers to its old name too.
+        assert_eq!(store.get(&old).unwrap().as_deref(), Some("s3cret"));
+
+        store.delete(&new).unwrap();
+        assert!(store.list(&old.collection).unwrap().is_empty());
+    }
 }

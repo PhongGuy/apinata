@@ -550,6 +550,7 @@ mod runner_subscription;
 mod runner_tags;
 mod runner_tests_only;
 mod runtime_vars;
+mod same_entry;
 mod save;
 mod saved_secret_names;
 mod schema_test;

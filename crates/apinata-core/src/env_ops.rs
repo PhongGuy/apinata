@@ -607,23 +607,7 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
     host.envs_mut()
         .sort_by(|a, b| name_order(a.name(), b.name()));
 
-    let mut warnings = Vec::new();
-    for variable in secrets {
-        let old = host.env_secret_key(from, &variable);
-        let moved = store.get(&old).and_then(|value| match value {
-            Some(value) => store
-                .set(&host.env_secret_key(to, &variable), &value)
-                .and_then(|()| store.delete(&old)),
-            None => Ok(()),
-        });
-        if let Err(error) = moved {
-            warnings.push(EnvWarning::Secret {
-                environment: to.to_owned(),
-                variable,
-                error,
-            });
-        }
-    }
+    let mut warnings = move_secrets(host, from, to, secrets, store);
     // Bruno also rewrites each such file's `name` to its file stem.
     for env in host.envs_mut() {
         if env.extends().as_deref() != Some(from) {
@@ -641,6 +625,42 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
         }
     }
     Ok(warnings)
+}
+
+/// Move the stored value of each of `variables` from environment `from` to `to`. A failed move is
+/// a warning, and the old entry goes only once the new one is written.
+fn move_secrets<H: EnvHost + ?Sized>(
+    host: &H,
+    from: &str,
+    to: &str,
+    variables: Vec<String>,
+    store: &dyn SecretStore,
+) -> Vec<EnvWarning> {
+    let mut warnings = Vec::new();
+    for variable in variables {
+        let old = host.env_secret_key(from, &variable);
+        let new = host.env_secret_key(to, &variable);
+        let moved = store.get(&old).and_then(|value| {
+            let Some(value) = value else {
+                return Ok(());
+            };
+            store.set(&new, &value)?;
+            // Where both names are one entry, deleting the old one would take the value just
+            // written.
+            if store.same_entry(&old, &new) {
+                return Ok(());
+            }
+            store.delete(&old)
+        });
+        if let Err(error) = moved {
+            warnings.push(EnvWarning::Secret {
+                environment: to.to_owned(),
+                variable,
+                error,
+            });
+        }
+    }
+    warnings
 }
 
 /// The body of [`Collection::check_environment_extends`] for any [`EnvHost`].
