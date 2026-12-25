@@ -283,3 +283,19 @@ fn a_run_masks_a_token_a_later_login_replaced(cx: &mut TestAppContext) {
     wait_real(cx, |_| used(&store, &root).len() == 2);
     assert_eq!(used(&store, &root), ["got [redacted]", "got [redacted]"]);
 }
+
+#[gpui_kit::test]
+fn a_run_masks_a_secret_only_another_of_its_requests_holds(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let body = "leaked other-request-token";
+    let server = mock_server(cx, ResponseTemplate::new(200).set_body_string(body));
+    let col = bearer_suite(&server.uri(), "other-request-token");
+    let (state, ws, root) = open_dir(cx, &col);
+    let store = ResponseStore::new(state.path().join("responses"));
+    cx.update(|cx| install(store.clone(), cx));
+    run_to_end(cx, &ws, &root, "api", None);
+    let login = ip("api/login.yml");
+    wait_real(cx, |_| store.load(&root, &login).is_some());
+    let kept = store.load(&root, &login).unwrap().result.response.unwrap();
+    assert_eq!(kept.text(), "leaked [redacted]");
+}

@@ -1648,8 +1648,12 @@ impl Render for RunnerView {
                     Button::new("run-rerun-failed")
                         .solid_ring(cx)
                         .label("Re-run failed")
-                        .on_click(move |_, _, cx| {
-                            m4.update(cx, |m, cx| m.rerun_failed(cx));
+                        // It takes Cancel's place when a planning re-run is cancelled, so the
+                        // second click of a double click there must not run again.
+                        .on_click(move |event, _, cx| {
+                            if event.click_count() < 2 {
+                                m4.update(cx, |m, cx| m.rerun_failed(cx));
+                            }
                         }),
                 )
             })

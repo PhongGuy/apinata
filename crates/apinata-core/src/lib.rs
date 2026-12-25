@@ -49,6 +49,7 @@ mod example;
 mod execute;
 pub mod export;
 mod file_access;
+mod file_replace;
 mod folder_key;
 mod git;
 mod global_env;
@@ -223,6 +224,7 @@ pub use edit::{
     TokenSource, VarValue, Variable, collection_relative, parse_auth_json,
 };
 pub use file_access::{FileAccess, FileReadError};
+pub use file_replace::replace_file;
 // The auth JSON parser's two paths, for the test that holds them equal.
 pub use connection::{TlsDetails, TlsVersion, status_description};
 pub use content_type_conflict::{ContentTypeConflict, body_content_type, content_type_conflict};
@@ -319,7 +321,8 @@ pub use load::{
     ErrorTally, LimitVerdict, LoadCounts, LoadError, LoadErrorKind, LoadEvent, LoadLimits,
     LoadMetric, LoadOptions, LoadPoint, LoadProfile, LoadReport, LoadShape, LoadSnapshot,
     LoadStage, LoadStop, LoadSummary, LoadTimeline, MAX_USERS, Percentiles, PlannedPoint,
-    ProfileKind, RequestStats, StageStats, load_hosts, load_secs, run_load,
+    ProfileKind, RequestStats, StageStats, load_hosts, load_secs, network_hosts, request_hosts,
+    run_load,
 };
 pub use mcp::command_line::{CommandLineError, split_command_line};
 pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};

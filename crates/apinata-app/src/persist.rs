@@ -1,11 +1,11 @@
 //! Reading and atomically writing the app's JSON files.
 
 use apinata_core::team::TeamStore;
-use apinata_core::{ApprovalInbox, ScriptTrust, TokenCache, TrustStore};
+use apinata_core::{ApprovalInbox, ScriptTrust, TokenCache, TrustStore, replace_file};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Where the settings, keymap, session, trust file, approval inbox, update state, kept responses, schemas, capture CA files, cookie jar and log live.
@@ -168,32 +168,15 @@ pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> Loaded<T> {
 /// goes to a temporary sibling that is synced and renamed over `path`, so a reader
 /// sees either the old file or the new one.
 pub fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(&mut file, value)?;
-    file.write_all(b"\n")?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    replace_file(path, &bytes)
 }
 
 /// Writes `bytes` to `path` as `save_json` does: parent created, temporary sibling synced and
 /// renamed over `path`.
 pub fn save_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    replace_file(path, bytes)
 }
 
 fn file_name(path: &Path) -> String {

@@ -198,8 +198,7 @@ impl RangeFile {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         write!(tmp, "{}\n{}\n", range.from, range.to)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&self.path).map_err(|e| e.error)?;
-        Ok(())
+        crate::file_replace::persist_over(tmp, &self.path)
     }
 
     fn pending(&self) -> Option<PullRange> {

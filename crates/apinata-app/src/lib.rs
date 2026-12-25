@@ -175,6 +175,8 @@ pub mod path_display;
 pub mod percent_codec;
 pub mod persist;
 pub mod persisted;
+#[cfg(test)]
+mod planning_tests;
 pub mod preferences;
 pub mod prefs_section;
 pub mod presets_section;
@@ -187,6 +189,8 @@ pub mod response_pane;
 pub mod row_move;
 pub mod run_launch;
 pub(crate) mod run_prep;
+#[cfg(test)]
+mod run_prep_tests;
 pub mod runner_export;
 pub mod runner_model;
 pub mod runner_view;

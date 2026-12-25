@@ -4,8 +4,8 @@
 use std::error::Error as _;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hyper_util::client::proxy::matcher::Matcher;
@@ -26,6 +26,7 @@ use crate::default_headers::{defaults_without, omits};
 use crate::digest;
 use crate::edgegrid;
 use crate::file_access::FileReadError;
+use crate::file_replace::{self, Fingerprint};
 use crate::grpc::transport::{GrpcLeg, NOT_H2, NotH2, RequireH2};
 use crate::hawk;
 use crate::host_guard::{
@@ -2523,7 +2524,51 @@ struct TempBody {
     target: PathBuf,
     temp: PathBuf,
     file: Option<tokio::fs::File>,
-    committed: bool,
+    handover: Arc<Handover>,
+}
+
+/// What a body shares with the blocking task that renames its file, which outlives a cancel.
+#[derive(Default)]
+struct Handover {
+    cancelled: AtomicBool,
+    /// Whether a cancel has nothing left to remove: the file left its temporary name, which
+    /// another body may have taken since, or the task failed and did what it could to remove it.
+    /// Locked while the file is renamed or removed: on Windows a removal that overlaps the
+    /// rename could delete the file at the target.
+    settled: Mutex<bool>,
+}
+
+impl Handover {
+    /// Renames the finished `temp` over `target` unless cancelled, and removes it otherwise.
+    /// Blocks for up to half a second on Windows while another program holds one of them.
+    fn install(&self, temp: &Path, target: &Path, ours: &Fingerprint) -> std::io::Result<()> {
+        let mut settled = self.settled.lock().unwrap_or_else(PoisonError::into_inner);
+        if *settled {
+            return Err(std::io::Error::other("cancelled before the body was saved"));
+        }
+        let wanted = || !self.cancelled.load(Ordering::SeqCst);
+        let renamed = file_replace::rename_while(temp, target, None, ours, wanted);
+        *settled = true;
+        renamed
+    }
+
+    /// Cancels a rename that has not happened yet and removes `temp`, without waiting: a rename
+    /// under way sees the flag and removes the file itself.
+    fn cancel(&self, temp: &Path) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let mut settled = match self.settled.try_lock() {
+            Ok(settled) => settled,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if !*settled {
+            // A removal that failed leaves the name taken, so the task may still try its own.
+            *settled = match std::fs::remove_file(temp) {
+                Ok(()) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+        }
+    }
 }
 
 impl TempBody {
@@ -2567,7 +2612,7 @@ impl TempBody {
             target: target.to_owned(),
             temp,
             file: Some(file),
-            committed: false,
+            handover: Arc::default(),
         })
     }
 
@@ -2581,19 +2626,23 @@ impl TempBody {
 
     /// Flushes, closes and renames the temp file over the target, returning the target.
     /// A symlink at the target is replaced by the file, never written through.
+    /// Dropping the future cancels it: the old target stays unless the rename already happened.
     async fn commit(mut self) -> Result<PathBuf, (PathBuf, std::io::Error)> {
         use tokio::io::AsyncWriteExt;
         let done = async {
             if let Some(mut file) = self.file.take() {
                 file.flush().await?;
             }
-            tokio::fs::rename(&self.temp, &self.target).await
+            let (temp, target) = (self.temp.clone(), self.target.clone());
+            let handover = Arc::clone(&self.handover);
+            // Taken before the task starts, which may be after a cancel freed the name.
+            let ours = Fingerprint::of(&temp);
+            tokio::task::spawn_blocking(move || handover.install(&temp, &target, &ours))
+                .await
+                .unwrap_or_else(|_| Err(std::io::Error::other("background task failed")))
         };
         match done.await {
-            Ok(()) => {
-                self.committed = true;
-                Ok(self.target.clone())
-            }
+            Ok(()) => Ok(self.target.clone()),
             Err(e) => Err((self.target.clone(), e)),
         }
     }
@@ -2601,10 +2650,8 @@ impl TempBody {
 
 impl Drop for TempBody {
     fn drop(&mut self) {
-        if !self.committed {
-            self.file = None;
-            let _ = std::fs::remove_file(&self.temp);
-        }
+        self.file = None;
+        self.handover.cancel(&self.temp);
     }
 }
 
@@ -3211,6 +3258,123 @@ mod tests {
             .map(|e| e.expect("entry").file_name())
             .collect();
         assert!(left.is_empty(), "leftover files: {left:?}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_saved_body_waits_for_a_brief_holder() {
+        use crate::file_replace::holders;
+        let dir = tempfile::tempdir().expect("dir");
+        let target = dir.path().join("out.bin");
+        std::fs::write(&target, b"old").expect("old file");
+        let mut body = TempBody::create(&target).await.expect("temp file");
+        body.write(b"new").await.expect("written");
+        holders::hold(&target);
+        assert_eq!(body.commit().await.expect("saved"), target);
+        assert!(!holders::is_held(&target), "saved without a retry");
+        assert_eq!(std::fs::read(&target).expect("read"), b"new");
+    }
+
+    /// A runtime with one blocking thread, so a blocking task runs after all queued before it.
+    fn one_blocking_thread() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .expect("runtime")
+    }
+
+    /// A finished body over an old `out.bin` in `dir`, with nothing left to flush.
+    async fn finished_body(dir: &Path) -> TempBody {
+        use tokio::io::AsyncWriteExt;
+        let target = dir.join("out.bin");
+        std::fs::write(&target, b"old").expect("old file");
+        let mut body = TempBody::create(&target).await.expect("temp file");
+        body.write(b"new").await.expect("written");
+        let file = body.file.as_mut().expect("open");
+        file.flush().await.expect("flushed");
+        body
+    }
+
+    /// Cancels a commit whose rename is still queued, then runs `before_rename` and the rename.
+    fn cancel_a_queued_commit(dir: &Path, before_rename: impl FnOnce(&Path)) {
+        use std::future::Future;
+        one_blocking_thread().block_on(async {
+            let body = finished_body(dir).await;
+            let temp = body.temp.clone();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || released.recv());
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let mut commit = Box::pin(body.commit());
+            assert!(commit.as_mut().poll(&mut cx).is_pending());
+            drop(commit);
+            assert!(!temp.exists(), "the cancel left the temporary file");
+            before_rename(&temp);
+            release.send(()).expect("released");
+            busy.await.expect("joined").expect("received");
+            tokio::task::spawn_blocking(|| ()).await.expect("renamed");
+        });
+        assert_eq!(std::fs::read(dir.join("out.bin")).expect("read"), b"old");
+    }
+
+    #[test]
+    fn a_cancelled_save_never_starts_its_rename() {
+        let dir = tempfile::tempdir().expect("dir");
+        cancel_a_queued_commit(dir.path(), |_| {});
+        assert_eq!(std::fs::read_dir(dir.path()).expect("read dir").count(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_save_leaves_a_later_file_of_the_same_temporary_name() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut later = PathBuf::new();
+        cancel_a_queued_commit(dir.path(), |temp| {
+            std::fs::write(temp, b"unfinished").expect("later file");
+            later = temp.to_owned();
+        });
+        assert_eq!(std::fs::read(later).expect("read"), b"unfinished");
+    }
+
+    /// Cancels a commit in the first pause of its rename, while the target is still held.
+    #[cfg(windows)]
+    fn cancel_in_the_first_pause(hold_temp: bool) {
+        use crate::file_replace::holders;
+        let dir = tempfile::tempdir().expect("dir");
+        let target = dir.path().join("out.bin");
+        one_blocking_thread().block_on(async {
+            let mut body = finished_body(dir.path()).await;
+            body.file = None;
+            if hold_temp {
+                holders::hold(&body.temp);
+            }
+            let (pause, paused) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            holders::hold_then(&target, move || {
+                pause.send(()).expect("waiting");
+                released.recv().expect("cancelled");
+            });
+            let mut commit = Box::pin(body.commit());
+            tokio::select! {
+                _ = &mut commit => panic!("ended before a pause"),
+                paused = paused => paused.expect("paused"),
+            }
+            drop(commit);
+            release.send(()).expect("released");
+            tokio::task::spawn_blocking(|| ()).await.expect("ended");
+        });
+        assert_eq!(std::fs::read(&target).expect("read"), b"old");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("read dir").count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cancelled_save_stops_waiting_for_the_target() {
+        cancel_in_the_first_pause(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cancelled_save_removes_a_temporary_file_that_was_held() {
+        cancel_in_the_first_pause(true);
     }
 
     /// Feeds `read_streaming` an event-stream whose chunks arrive after the given pauses on the

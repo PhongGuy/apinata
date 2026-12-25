@@ -29,15 +29,9 @@ pub fn load_from_server(
     let generation = cx.default_global::<SchemaStore>().begin(&url);
     let no_token =
         |e: &SchemaError| matches!(e, SchemaError::Resolve(ResolveError::OAuth2NoToken { .. }));
-    let planned = plan_and_resolve_with(
-        workspace,
-        root,
-        item,
-        introspection_request,
-        no_token,
-        window,
-        cx,
-    );
+    #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
+    let build = introspection_request;
+    let planned = plan_and_resolve_with(workspace, root, item, build, no_token, window, cx);
     cx.spawn(async move |cx| {
         let result = match planned.recv().await {
             Ok(Ok(Resolved { request, .. })) => {

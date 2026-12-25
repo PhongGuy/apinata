@@ -1,0 +1,25 @@
+# Clippy reads only the nearest file, so this one repeats every entry of the root clippy.toml.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+avoid-breaking-exported-api = false
+disallowed-methods = [
+    { path = "gpui_component::WindowExt::open_dialog", reason = "open dialogs with apinata_app::ui::open_dialog, which counts them for tooltips" },
+    { path = "gpui_component::WindowExt::open_alert_dialog", reason = "open alerts with apinata_app::ui::open_alert_dialog, which counts them for tooltips" },
+    { path = "tempfile::NamedTempFile::persist", reason = "on Windows it fails while the target is open; use apinata_core::replace_file, or file_replace::persist_over inside the core" },
+    { path = "tempfile::TempPath::persist", reason = "on Windows it fails while the target is open; use apinata_core::replace_file, or file_replace::persist_over inside the core" },
+    { path = "apinata_core::prompt_labels", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::known_secrets", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::named_secrets", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::request_secrets", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::load_hosts", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::request_hosts", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::resolve", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::resolve_prepared", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::introspection_request", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::unsent_hidden_warnings", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::prepare_ws", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::prepare_sio", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::prepare_mcp", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::prepare_grpc", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+    { path = "apinata_core::prepare_grpc_connection", reason = "matches the certificate domains, which can take most of a second: call it off the UI thread" },
+]

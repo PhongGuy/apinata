@@ -6347,6 +6347,7 @@ pub(crate) fn warning_texts(warnings: &[apinata_core::Warning]) -> Vec<String> {
 
 /// The hidden characters of a session request that did not resolve for want of an OAuth 2.0
 /// token, which is all that is known of it; none for any other error.
+#[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
 pub(crate) fn no_token_warnings(
     e: &apinata_core::ResolveError,
     file: &apinata_core::RequestFile,
@@ -6843,7 +6844,13 @@ fn retry_button(cx: &App) -> Button {
             &SendRequest,
             Some(crate::request_editor::KEY_CONTEXT),
         )
-        .on_click(|_, window, cx| window.dispatch_action(SendRequest.boxed_clone(), cx))
+        // It can come up where Cancel stood, so the second click of a double click on that one
+        // must not send again.
+        .on_click(|event, window, cx| {
+            if event.click_count() < 2 {
+                window.dispatch_action(SendRequest.boxed_clone(), cx);
+            }
+        })
 }
 
 // The intrinsic widths behind `ResponsePane::min_width`, each written by a probe in layout.

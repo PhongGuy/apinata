@@ -20,7 +20,7 @@ mod timeline;
 pub use aggregate::LoadSnapshot;
 pub use engine::{LoadEvent, LoadSummary, run_load};
 pub(crate) use gate::LoadGate;
-pub use hosts::load_hosts;
+pub use hosts::{load_hosts, network_hosts, request_hosts};
 pub use latency::Percentiles;
 pub use limits::{LimitVerdict, LoadLimits, LoadMetric};
 pub use options::{LoadError, LoadOptions, LoadShape, MAX_USERS, PlannedPoint};

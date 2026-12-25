@@ -1,6 +1,7 @@
 //! An order-preserving YAML document backing a typed file view.
 
 use crate::error::{FileError, SaveError};
+use crate::file_replace::{Fingerprint, install_temp, remove_temp};
 use crate::order;
 use crate::request::RequestKind;
 use crate::yaml::emit::to_bruno_yaml;
@@ -499,33 +500,37 @@ impl Document {
         {
             std::fs::create_dir_all(parent).map_err(io_err)?;
         }
-        let (target, permissions) = if force {
+        // The target is fingerprinted before the conflict check, so an edit made after the check
+        // ends a rename that has to wait.
+        let (target, permissions, seen) = if force {
             // No conflict check, but an existing file is still written through any symlink and
             // keeps its permissions.
             if std::fs::symlink_metadata(&self.path).is_ok() {
                 let target = std::fs::canonicalize(&self.path).map_err(io_err)?;
                 let permissions = std::fs::metadata(&target).map_err(io_err)?.permissions();
-                (target, Some(permissions))
+                (target, Some(permissions), None)
             } else {
-                (self.path.clone(), None)
+                (self.path.clone(), None, None)
             }
         } else {
             match self.loaded_hash {
                 // A new file may only be created where nothing exists, not even a dangling link.
                 None => {
+                    let seen = Fingerprint::of(&self.path);
                     if std::fs::symlink_metadata(&self.path).is_ok() {
                         return Err(SaveError::Conflict {
                             path: self.path.clone(),
                         });
                     }
-                    (self.path.clone(), None)
+                    (self.path.clone(), None, Some(seen))
                 }
                 Some(_) => {
                     // Write through a symlink to its target, so the link itself survives the rename.
                     let target = std::fs::canonicalize(&self.path).map_err(io_err)?;
+                    let seen = Fingerprint::of(&target);
                     self.check_unchanged()?;
                     let permissions = std::fs::metadata(&target).map_err(io_err)?.permissions();
-                    (target, Some(permissions))
+                    (target, Some(permissions), Some(seen))
                 }
             }
         };
@@ -533,21 +538,21 @@ impl Document {
         let temp = temp_path(&target);
         // A fresh file, so whatever sits at the temp name, a pipe included, is never opened.
         let _ = std::fs::remove_file(&temp);
-        let written = std::fs::OpenOptions::new()
+        // A name that is taken again belongs to another save, so nothing is removed then.
+        let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
-            .and_then(|()| match permissions {
-                Some(permissions) => std::fs::set_permissions(&temp, permissions),
-                None => Ok(()),
-            })
-            .and_then(|()| std::fs::rename(&temp, &target));
+            .map_err(io_err)?;
+        let written = std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| {
+            permissions.map_or(Ok(()), |permissions| file.set_permissions(permissions))
+        });
+        drop(file);
         if let Err(source) = written {
-            // Best effort: the write error is the one worth reporting.
-            let _ = std::fs::remove_file(&temp);
+            remove_temp(&temp);
             return Err(io_err(source));
         }
+        install_temp(&temp, &target, seen).map_err(io_err)?;
         self.loaded_hash = Some(hash_bytes(text.as_bytes()));
         self.left_out = false;
         self.conflict_hash = None;

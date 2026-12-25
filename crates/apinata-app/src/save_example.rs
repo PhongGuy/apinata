@@ -555,8 +555,11 @@ pub fn request_secrets(
         };
         match planned {
             Ok(Ok(planned)) => match planned.plan.requests().next() {
-                Some(file) => core_request_secrets(file, &planned.context, &derived)
-                    .map_err(|e| e.to_string()),
+                Some(file) => {
+                    #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
+                    let secrets = core_request_secrets(file, &planned.context, &derived);
+                    secrets.map_err(|e| e.to_string())
+                }
                 None => Err("there is no request to check".into()),
             },
             Ok(Err(e)) => Err(plan_message(&e)),
