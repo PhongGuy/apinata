@@ -294,6 +294,197 @@ fn a_saved_request_no_longer_has_the_block_that_was_left_out() {
     assert!(!exists(&dir, "x.yml"));
 }
 
+/// `request("x", 1)` with a `note` set to `value`, given as it stands in the file.
+fn noted(value: &str) -> String {
+    format!("{}note: {value}\n", request("x", 1))
+}
+
+/// Cut a folder holding `text` deep in it and a request holding `text` itself. Each entry is the
+/// cut item, the file with `text`, and how a refusal names that file.
+fn alone_and_nested(text: &str) -> [(TempDir, Collection, &'static str, &'static str, String); 2] {
+    let alone = open(&[("opencollection.yml", ROOT), ("x.yml", text)]);
+    let nested = open(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", &folder("f", 1)),
+        ("f/g/x.yml", text),
+        ("f/y.yml", &request("y", 1)),
+    ]);
+    [
+        (alone.0, alone.1, "x.yml", "x.yml", "it".to_owned()),
+        (
+            nested.0,
+            nested.1,
+            "f",
+            "f/g/x.yml",
+            "\"g/x.yml\" in it".to_owned(),
+        ),
+    ]
+}
+
+// Written without their escapes or quotes, these read as something else or not at all.
+#[test]
+fn a_cut_whose_copy_would_not_read_back_fails_and_leaves_no_copy() {
+    for value in ["\"a\\u2028b\"", "\"a\\u0085b\"", "\"0b11\""] {
+        let text = noted(value);
+        for (dir, c, cut, file, _) in alone_and_nested(&text) {
+            let (to, mut target) = open(&[("opencollection.yml", ROOT)]);
+            let (source, _) = c.paste_source(&ip(cut)).expect("source").for_cut();
+            let err = target
+                .paste(&ItemPath::root(), &source)
+                .expect_err("would not read back");
+            let TreeError::Io { source: why, .. } = &err else {
+                panic!("{value}: {err:?}")
+            };
+            assert_eq!(why.kind(), std::io::ErrorKind::InvalidData, "{value}");
+            assert_eq!(why.to_string(), "the copy would not read back");
+            let left = fs::read_dir(to.path()).expect("lists").count();
+            assert_eq!(left, 1, "{value}: only opencollection.yml");
+            assert!(target.folder(&ip("f")).is_none() && target.request(&ip("x.yml")).is_none());
+            assert_eq!(read(&dir, file), text);
+
+            // A plain copy costs nothing, so it is written as before.
+            let source = c.paste_source(&ip(cut)).expect("source");
+            let _ = target.paste(&ItemPath::root(), &source);
+            assert!(exists(&to, file), "{value}: {cut}");
+        }
+    }
+}
+
+#[test]
+fn what_the_writer_cannot_say_keeps_the_source_and_names_the_file() {
+    for value in [
+        "0.12345678901234567890",
+        "1.10",
+        "3.0",
+        "True",
+        "Null",
+        "!!binary aGk=",
+        "!<tag:example.com,2026:x> x",
+        "&a 1\nagain: *a",
+        // Read as a line break, which takes the spaces after it along.
+        "\"a: x\u{2028}  b\"",
+        "\"a\u{85}b\"",
+    ] {
+        let text = noted(value);
+        for (dir, mut c, cut, file, named) in alone_and_nested(&text) {
+            let (_target, receipt) = copied(&c, cut);
+            let err = c.remove_copied(&ip(cut), &receipt).expect_err(value);
+            assert!(matches!(err, TreeError::PartlyCopied { .. }), "{err:?}");
+            let why = format!("{named} has settings that were not copied");
+            assert_eq!(err.to_string(), why, "{value}");
+            assert_eq!(read(&dir, file), text, "{value}");
+            assert_eq!(exists(&dir, "f/y.yml"), cut == "f");
+        }
+    }
+}
+
+// The paste gives the copy a name and a `seq` of its own, in place of whatever was there.
+#[test]
+fn a_name_or_seq_the_paste_replaces_keeps_the_source_unless_it_is_an_ordinary_one() {
+    let x = request("x", 1);
+    for text in [
+        x.replace("name: x", "name: 404"),
+        x.replace("name: x", "name: [x]"),
+        x.replace("seq: 1", "seq: soon"),
+        x.replace("seq: 1", "seq: -1"),
+    ] {
+        let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("x.yml", &text)]);
+        let (_target, receipt) = copied(&c, "x.yml");
+        let err = c.remove_copied(&ip("x.yml"), &receipt).expect_err(&text);
+        assert_eq!(err.to_string(), "it has settings that were not copied");
+        assert_eq!(read(&dir, "x.yml"), text);
+    }
+    for text in [
+        "info:\n  name: 2024\n  type: folder\n",
+        "info: mine\n",
+        "info: [mine]\n",
+    ] {
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("f/folder.yml", text),
+            ("f/x.yml", &x),
+        ]);
+        let (_target, receipt) = copied(&c, "f");
+        let err = c.remove_copied(&ip("f"), &receipt).expect_err(text);
+        assert_eq!(
+            err.to_string(),
+            "\"folder.yml\" in it has settings that were not copied"
+        );
+        assert_eq!(read(&dir, "f/folder.yml"), text);
+        assert!(exists(&dir, "f/x.yml"));
+    }
+    for info in ["", "info:\n", "info: ~\n", "info:\n  name: ~\n  seq: ~\n"] {
+        let text = format!("{info}docs: mine\n");
+        let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("f/folder.yml", &text)]);
+        let (_target, receipt) = copied(&c, "f");
+        c.remove_copied(&ip("f"), &receipt).expect(&text);
+        assert!(!exists(&dir, "f"), "{text}");
+    }
+}
+
+// Below the top the copy keeps these as they are.
+#[test]
+fn a_nested_name_that_is_no_text_goes_with_its_folder() {
+    let numbered = request("x", 1).replace("name: x", "name: 404");
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("f/x.yml", &numbered),
+        ("f/g/folder.yml", "info:\n  name: 2024\n  type: folder\n"),
+    ]);
+    let (target, receipt) = copied(&c, "f");
+    assert!(read(&target, "f/x.yml").contains("name: 404\n"));
+    c.remove_copied(&ip("f"), &receipt).expect("removes");
+    assert!(!exists(&dir, "f"));
+}
+
+#[test]
+fn a_file_that_only_looks_unlike_its_copy_goes() {
+    let x = request("x", 1);
+    for (what, text) in [
+        ("quotes", noted("\"1.10\"")),
+        ("single quotes", noted("'it''s'")),
+        ("flow", noted("{a: [1, {b: 'x'}], c: []}")),
+        ("null", noted("~")),
+        ("nothing", noted("")),
+        ("comments", format!("# one\n{}", noted("x # two"))),
+        ("a literal block", noted("|\n  a: b\n\n    c\n")),
+        ("a kept block", noted("|+\n  a\n\n")),
+        ("a folded block", noted(">-\n  a\n  b\n\n  c")),
+        ("a long quoted line", noted("\"a\\n b\\n and many more letters after it\"")),
+        ("line endings", noted("|\n  a\n  b").replace('\n', "\r\n")),
+        ("a byte order mark", format!("\u{feff}{x}")),
+        ("document markers", format!("---\n{x}...\n")),
+        ("a tab after a colon", noted("x").replace("note: ", "note:\t")),
+        (
+            "key order",
+            "http:\n  url: https://x.test/x\n  method: GET\ninfo:\n  seq: 1\n  type: http\n  name: x\n".to_owned(),
+        ),
+        ("an old auth block", with_auth("x", 1, None, Some("a"))),
+    ] {
+        for (dir, mut c, cut, file, _) in alone_and_nested(&text) {
+            let (_target, receipt) = copied(&c, cut);
+            c.remove_copied(&ip(cut), &receipt)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(!exists(&dir, file), "{what}");
+        }
+    }
+}
+
+// A changed file can be cut again; what a copy cannot hold stays true, so that is said first.
+#[test]
+fn a_file_the_copy_cannot_hold_is_named_before_a_changed_one() {
+    let (dir, mut c) = tree();
+    write(&dir, "f/soap.yml", &noted("1.10"));
+    write(&dir, "f/g/y.yml", &noted("3.0"));
+    c.reload();
+    let (_target, receipt) = copied(&c, "f");
+    write(&dir, "f/x.yml", &changed_url("x", 1));
+    assert_eq!(
+        kept(&dir, &mut c, &receipt),
+        "\"g/y.yml\" and \"soap.yml\" in it have settings that were not copied"
+    );
+}
+
 #[test]
 fn files_copied_in_part_are_named_and_a_long_list_is_counted() {
     for (files, text) in [

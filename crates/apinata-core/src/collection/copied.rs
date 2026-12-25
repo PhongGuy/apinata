@@ -10,6 +10,7 @@ use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
 use crate::yaml::emit::to_bruno_yaml;
+use apinata_format::{read_mapping, same_content};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(any(windows, test))]
 use std::time::Duration;
+use yaml_serde::{Mapping, Value};
 
 /// What a cut copied from its original, handed out by [`PasteSource::for_cut`].
 /// [`Collection::remove_copied`] removes nothing that is not in it.
@@ -54,8 +56,8 @@ struct Found<'a> {
 impl Collection {
     /// Remove the original of a cut at `item` once its copy is written, then renumber its
     /// siblings as [`Collection::delete`] does. All of it must be in `receipt` and read as it was
-    /// copied, or differ only by the app's own renumbering; what is already gone counts as
-    /// removed.
+    /// copied, or differ only by the app's own renumbering, and say nothing but comments that the
+    /// copy does not; what is already gone counts as removed.
     ///
     /// Fails with `UnsavedEdits`, `NotCopied`, `Linked`, `PartlyCopied` or `CopyChanged` when the
     /// original holds anything else, `PartlyDeleted` when the removal stops after something is
@@ -131,10 +133,29 @@ fn check<'a>(
         }
         _ => return Err(changed()),
     };
-    let mut partial: Vec<String> = (found.files.iter())
-        .filter(|(_, copied)| copied.left_out)
-        .map(|(path, _)| path_in(full, path))
-        .collect();
+    let top = if is_folder {
+        full.join(FOLDER_FILE)
+    } else {
+        full.to_path_buf()
+    };
+    // Every file is judged before any is reported, so that all the copy lacks is named at once.
+    let (mut partial, mut failed) = (Vec::new(), None);
+    for (path, copied) in &found.files {
+        let mut lacks = copied.left_out;
+        match look(path, copied) {
+            Ok((State::AsCopied, bytes)) => lacks |= !copy_says_all(&bytes, *path == top),
+            Ok((State::Changed, _)) => {
+                failed.get_or_insert_with(changed);
+            }
+            Ok((State::Gone, _)) => {}
+            Err(e) => {
+                failed.get_or_insert_with(|| io_error(path, e));
+            }
+        }
+        if lacks {
+            partial.push(path_in(full, path));
+        }
+    }
     if !partial.is_empty() {
         partial.sort();
         return Err(TreeError::PartlyCopied {
@@ -142,12 +163,28 @@ fn check<'a>(
             files: if is_folder { partial } else { Vec::new() },
         });
     }
-    for (path, copied) in &found.files {
-        if state(path, copied).map_err(|e| io_error(path, e))? == State::Changed {
-            return Err(changed());
-        }
-    }
-    Ok(found)
+    failed.map_or(Ok(found), Err)
+}
+
+/// Whether a copy says all that its original `bytes` say, comments aside. That the original did
+/// not change is not enough, since reading and writing drop what they have no form for. `is_top`
+/// marks the file whose name and `seq` the paste replaced.
+fn copy_says_all(bytes: &[u8], is_top: bool) -> bool {
+    let (Ok(text), Ok(root)) = (std::str::from_utf8(bytes), read_mapping(bytes)) else {
+        return false;
+    };
+    (!is_top || replaced_info_is_ordinary(&root)) && same_content(text, &to_bruno_yaml(&root))
+}
+
+/// Whether what the paste replaced in `info` was a name and a `seq`, or nothing.
+fn replaced_info_is_ordinary(root: &Mapping) -> bool {
+    let Some(info) = root.get("info").filter(|info| !info.is_null()) else {
+        return true;
+    };
+    let is = |key: &str, ordinary: fn(&Value) -> bool| {
+        (info.get(key)).is_none_or(|value| value.is_null() || ordinary(value))
+    };
+    info.is_mapping() && is("name", Value::is_string) && is("seq", |seq| as_seq(seq).is_some())
 }
 
 /// `path` from the item at `full`, with `/`.
@@ -248,6 +285,11 @@ enum State {
 
 /// Look at the file at `path` itself, never through a link, which counts as a change.
 fn state(path: &Path, copied: &Copied) -> io::Result<State> {
+    look(path, copied).map(|(state, _)| state)
+}
+
+/// [`state`], with the bytes it was judged by when the file reads as copied.
+fn look(path: &Path, copied: &Copied) -> io::Result<(State, Vec<u8>)> {
     let read = fs::symlink_metadata(path).and_then(|meta| {
         if meta.is_file() {
             read_regular(path).map(Some)
@@ -256,14 +298,9 @@ fn state(path: &Path, copied: &Copied) -> io::Result<State> {
         }
     });
     match read {
-        Ok(bytes) => Ok(
-            if bytes.is_some_and(|bytes| reads_as_copied(path, bytes, copied)) {
-                State::AsCopied
-            } else {
-                State::Changed
-            },
-        ),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(State::Gone),
+        Ok(Some(bytes)) if reads_as_copied(path, &bytes, copied) => Ok((State::AsCopied, bytes)),
+        Ok(_) => Ok((State::Changed, Vec::new())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok((State::Gone, Vec::new())),
         Err(e) => Err(e),
     }
 }
@@ -271,14 +308,14 @@ fn state(path: &Path, copied: &Copied) -> io::Result<State> {
 /// Whether `bytes` are those the copy was read from, or what this app writes for that content
 /// under another `seq`, as it does when a sibling leaves. Any other rewrite counts as a change,
 /// since it may hold a comment the copy lacks.
-fn reads_as_copied(path: &Path, bytes: Vec<u8>, copied: &Copied) -> bool {
-    if copied.hash == Some(hash_bytes(&bytes)) {
+fn reads_as_copied(path: &Path, bytes: &[u8], copied: &Copied) -> bool {
+    if copied.hash == Some(hash_bytes(bytes)) {
         return true;
     }
-    let Ok(text) = String::from_utf8(bytes.clone()) else {
+    let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
-    let Ok(now) = Document::parse(path, bytes) else {
+    let Ok(now) = Document::parse(path, bytes.to_vec()) else {
         return false;
     };
     let Some(seq) = now

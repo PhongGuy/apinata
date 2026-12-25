@@ -1196,8 +1196,8 @@ pub enum TreeError {
         /// The links in it, sorted, each by its path from the item; empty when it is one itself.
         links: Vec<String>,
     },
-    /// The original of a cut has settings its copy lacks, since loading leaves them out, so
-    /// nothing was deleted.
+    /// The original of a cut says more than its copy, since loading, the writer or the paste
+    /// itself does not keep all of it, so nothing was deleted.
     #[error("{} settings that were not copied", partly_copied_text(files))]
     PartlyCopied {
         /// The original.

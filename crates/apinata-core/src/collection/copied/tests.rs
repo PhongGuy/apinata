@@ -212,3 +212,48 @@ fn a_read_only_directory_that_stays_full_is_read_only_again() {
     assert!(fs::metadata(&f).expect("stat").permissions().readonly());
     assert!(file.exists());
 }
+
+/// Every `.yml` file under `dir`, by its path from there.
+fn yml_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(at) = open.pop() {
+        for entry in fs::read_dir(&at).expect("lists") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                open.push(path);
+            } else if path.extension().is_some_and(|e| e == "yml") {
+                files.push((path_in(dir, &path), fs::read(&path).expect("read")));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+// Ordinary files must stay movable, so each one kept here needs a reason.
+#[test]
+fn a_copy_says_all_that_the_fixtures_say_but_for_these() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let files = yml_files(&dir);
+    let vendored = files.iter().filter(|(name, _)| name.starts_with("bruno/"));
+    assert_eq!(vendored.count(), 27);
+    let kept: Vec<&str> = (files.iter())
+        .filter(|(_, bytes)| !copy_says_all(bytes, true))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let cases = "reference/2026-10-09-writer-parity/expected/cases";
+    assert_eq!(
+        kept,
+        [
+            // Does not load: it holds a raw U+2028.
+            format!("{cases}/scalar-control.yml"),
+            // `0b11` reads as the number 3.
+            format!("{cases}/scalar-number-like.yml"),
+            // Its `info` is no mapping, so the paste would replace it.
+            format!("{cases}/struct-blockkey-after-blank.yml"),
+            // Does not load: it escapes half a surrogate pair.
+            "reference/2026-10-14-bru-migration-parity/expected/synthetic/basics/multiline-straddle-carrier.yml".to_owned(),
+        ]
+    );
+}
