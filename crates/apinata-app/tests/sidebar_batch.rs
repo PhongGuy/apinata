@@ -584,3 +584,70 @@ fn items_never_sent_are_failures_of_the_batch() {
     assert_eq!(text(&none), Some(format!("Deleted 0 of 1. {why}")));
     assert_eq!(kind(&none), Some(ToastKind::Error));
 }
+
+fn partly(command: u64, item: &str, why: &str) -> Notice {
+    let kind = NoticeKind::PartlyDeleted {
+        item: ip(item),
+        why: why.into(),
+    };
+    notice(command, kind)
+}
+
+#[test]
+fn originals_that_all_went_need_no_notice() {
+    let mut b = batch(Verb::RemoveOriginal);
+    for (id, p) in [(5, "a.yml"), (6, "b.yml"), (7, "f/c.yml")] {
+        b.record(&root(), 0, &notice(id, NoticeKind::Deleted(ip(p))));
+    }
+    assert!(b.is_finished());
+    assert_eq!(b.summary(), None);
+}
+
+#[test]
+fn a_kept_original_is_a_warning_that_says_the_copy_was_pasted() {
+    let one = || Batch::new(Verb::RemoveOriginal, root(), 0, vec![(5, ip("p/f"))]);
+    let mut b = one();
+    b.record(&root(), 0, &failed(5, "p/f", "it has unsaved edits"));
+    let told = "Pasted a copy, but the original was left in place: f (it has unsaved edits)";
+    assert_eq!(b.summary(), Some((ToastKind::Warning, told.to_owned())));
+
+    let mut b = one();
+    b.record(&root(), 0, &partly(5, "p/f", "p/f/x.yml: in use"));
+    let told = "Pasted a complete copy, but only part of the original was deleted: \
+                f (p/f/x.yml: in use)";
+    assert_eq!(b.summary(), Some((ToastKind::Warning, told.to_owned())));
+}
+
+// Every original went, but the siblings of one could not be renumbered.
+#[test]
+fn a_warning_is_still_told_when_every_original_went() {
+    let mut b = Batch::new(Verb::RemoveOriginal, root(), 0, vec![(5, ip("a.yml"))]);
+    let why = "Deleted, but could not renumber the siblings: in use";
+    let warned = NoticeKind::Warnings(vec![why.into()]);
+    b.record(&root(), 0, &notice(5, warned));
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    assert_eq!(b.summary(), Some((ToastKind::Warning, why.to_owned())));
+}
+
+#[test]
+fn several_originals_are_counted_and_each_says_why() {
+    let mut b = batch(Verb::RemoveOriginal);
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    b.record(&root(), 0, &notice(6, NoticeKind::Deleted(ip("b.yml"))));
+    b.record(
+        &root(),
+        0,
+        &failed(7, "f/c.yml", "it changed after it was copied"),
+    );
+    let one = "Pasted copies, but 1 of 3 originals was left in place: \
+               c.yml (it changed after it was copied)";
+    assert_eq!(b.summary(), Some((ToastKind::Warning, one.to_owned())));
+
+    let mut b = batch(Verb::RemoveOriginal);
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    b.record(&root(), 0, &failed(6, "b.yml", "it has unsaved edits"));
+    b.record(&root(), 0, &partly(7, "f/c.yml", "in use"));
+    let two = "Pasted copies, but 2 of 3 originals were not fully removed: \
+               b.yml (it has unsaved edits), c.yml (only part of it was deleted: in use)";
+    assert_eq!(b.summary(), Some((ToastKind::Warning, two.to_owned())));
+}

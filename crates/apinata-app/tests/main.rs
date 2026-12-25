@@ -762,6 +762,7 @@ mod sidebar_batch;
 mod sidebar_cap;
 mod sidebar_clicks;
 mod sidebar_collapse_all;
+mod sidebar_cut_keeps_files;
 mod sidebar_delete_for_good;
 mod sidebar_draft_folder;
 mod sidebar_drafts;

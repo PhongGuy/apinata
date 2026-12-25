@@ -10,6 +10,7 @@
     clippy::missing_assert_message
 )]
 
+mod content;
 mod deps;
 mod hostile;
 mod prepass;

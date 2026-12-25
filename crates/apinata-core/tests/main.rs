@@ -511,6 +511,7 @@ mod reload_folders;
 mod reload_full;
 mod reload_items;
 mod reload_root;
+mod remove_copied;
 mod replace;
 mod replace_secrets_forms;
 mod request_disable_cookies;

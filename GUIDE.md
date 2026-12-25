@@ -2722,6 +2722,15 @@ is, and the app asks whether to delete it for good. Cancel is the default there 
 a permanent delete has no Undo. Any other refusal leaves the item in place and the notice
 says why.
 
+Items cut in one collection and pasted into another are copied first, and an original
+goes only once its copy is written. Comments in the files are not copied, so they are
+lost with the original. An item stays as it is when its files hold anything else the copy
+would lose, such as a YAML tag, an anchor or a number written like `1.10`. If a copy would
+not read back correctly, the paste fails and the original stays. A folder that holds
+anything that was not copied, such as a file that fails to load, your notes or a `.env`,
+stays too, and so does an item that changed after it was copied or has unsaved edits. A
+notice says which originals stayed and names what was not copied.
+
 A request's sidebar menu has Copy path, which copies the file's full path, and
 Copy relative path, which copies its path from the collection folder. The
 environment editors' "…" menu has Show in file manager, which opens the folder

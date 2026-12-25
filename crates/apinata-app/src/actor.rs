@@ -18,10 +18,10 @@ use apinata_core::import::{
 };
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
-    AuthSpec, Change, ChangeKind, Collection, DiskState, DropTarget, EnvError, EnvOverlay,
-    EnvWarning, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions, PlanOptions,
-    RuntimeVars, SaveError, SecretError, SecretKey, SecretName, SecretStore, TokenCache, Trash,
-    Trashed, TreeError, VarContext, VariableSet,
+    AuthSpec, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, EnvError,
+    EnvOverlay, EnvWarning, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions,
+    PlanOptions, RuntimeVars, SaveError, SecretError, SecretKey, SecretName, SecretStore,
+    TokenCache, Trash, Trashed, TreeError, VarContext, VariableSet,
 };
 use async_channel::{Receiver, Sender};
 
@@ -991,6 +991,10 @@ impl Actor {
                     item: p(item),
                     folder,
                 },
+                TreeOp::RemoveCopied { item, receipt } => TreeOp::RemoveCopied {
+                    item: p(item),
+                    receipt,
+                },
                 TreeOp::Trash { item } => TreeOp::Trash { item: p(item) },
                 other @ (TreeOp::Restore { .. }
                 | TreeOp::ForgetTrash { .. }
@@ -1291,6 +1295,7 @@ impl Actor {
                 let result = self.collection.delete_for_good(&item, folder);
                 self.finish_delete(id, target, item, result)
             }
+            TreeOp::RemoveCopied { item, receipt } => self.remove_copied(id, item, &receipt),
             TreeOp::Trash { item } => self.trash_item(id, &item),
             TreeOp::Restore { ticket } => self.restore(id, ticket),
             TreeOp::ForgetTrash { ticket } => {
@@ -1472,6 +1477,31 @@ impl Actor {
         self.deleted_or_renumber_failed(id, &target, result)?;
         self.forget(|t| matches!(t, Target::Request(p) | Target::Folder(p) if is_within(p, &item)));
         Ok(Some(NoticeKind::Deleted(item)))
+    }
+
+    /// Remove the original of a cut as far as `receipt` holds it. One that neither the collection
+    /// nor the disk has any more counts as removed.
+    fn remove_copied(
+        &mut self,
+        id: u64,
+        item: ItemPath,
+        receipt: &CopyReceipt,
+    ) -> Result<Option<NoticeKind>, NoticeKind> {
+        let target = self.item_target(&item);
+        let root = self.collection.root().to_path_buf();
+        let gone = || {
+            std::fs::symlink_metadata(item.to_path(&root))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
+        let result = match self.collection.remove_copied(&item, receipt) {
+            Err(TreeError::PartlyDeleted { source, .. }) => {
+                let why = relative_to_root(&source.to_string(), &root);
+                return Err(NoticeKind::PartlyDeleted { item, why });
+            }
+            Err(TreeError::NotFound { .. }) if gone() => Ok(()),
+            result => result,
+        };
+        self.finish_delete(id, target, item, result)
     }
 
     /// Record a rename or move, carrying the changed-on-disk flags and held edits of the item

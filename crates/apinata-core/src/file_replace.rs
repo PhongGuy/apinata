@@ -225,7 +225,7 @@ fn rename_with(
 
 /// Whether `error` says that another program holds a file, or that access is denied.
 #[cfg(windows)]
-fn is_held_error(error: &io::Error) -> bool {
+pub(crate) fn is_held_error(error: &io::Error) -> bool {
     const ACCESS_DENIED: i32 = 5;
     const SHARING_VIOLATION: i32 = 32;
     matches!(

@@ -27,6 +27,32 @@ fn in_the_app_only_the_actor_calls_cores_permanent_delete() {
     assert_eq!(app, ["crates/apinata-app/src/actor.rs"]);
 }
 
+// A finished cut may only remove what its copy holds, so the paste never names another delete.
+#[test]
+fn a_finished_cut_only_removes_what_was_copied() {
+    let named: Vec<String> = files_with(&["TreeOp::RemoveCopied"]).into_iter().collect();
+    let expected = ["actor.rs", "sidebar/paste.rs"];
+    assert_eq!(named, expected.map(|f| format!("{APP}src/{f}")));
+    let calls: Vec<String> = files_with(&[".remove_copied("]).into_iter().collect();
+    assert_eq!(calls, [format!("{APP}src/actor.rs")]);
+    let paste = format!("{APP}src/sidebar/paste.rs");
+    // Only a paste for a cut waits for the disk.
+    let synced: Vec<String> = (files_with(&[".for_cut("]).into_iter())
+        .filter(|f| f.starts_with(APP))
+        .collect();
+    assert_eq!(synced, std::slice::from_ref(&paste));
+    let other = [
+        "TreeOp::Delete",
+        "TreeOp::Trash",
+        "Verb::Delete",
+        "remove_file",
+        "remove_dir",
+    ];
+    for needle in other {
+        assert!(!files_with(&[needle]).contains(&paste), "{needle}");
+    }
+}
+
 /// The names `text` takes from core's `item_ops`, by path or by import, and `*` or `as` for an
 /// import that would hide them.
 fn item_ops_names(text: &str) -> Vec<String> {
