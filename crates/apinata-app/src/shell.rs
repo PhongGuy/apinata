@@ -4458,6 +4458,9 @@ pub fn notice_message(kind: &NoticeKind) -> Option<String> {
         NoticeKind::CannotTrash { why, .. } => {
             Some(apinata_core::TreeError::TrashCannotHold { why: why.clone() }.to_string())
         }
+        NoticeKind::PartlyDeleted { item, why } => {
+            Some(format!("Only part of {item} was deleted: {why}"))
+        }
         NoticeKind::Warnings(warnings) => Some(warnings.join("\n")),
         NoticeKind::ExampleAdded { item, name } => {
             Some(format!("Saved example \"{name}\" to {item}"))
