@@ -1,7 +1,7 @@
-//! Tracks the commands of one multi-item delete, move, paste or undo, so the sidebar can show
-//! a single summary toast instead of one per item.
+//! Tracks the commands of one multi-item delete, move, paste, cut or undo, so the sidebar can
+//! show a single summary toast instead of one per item.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use apinata_core::{ItemPath, TreeError};
@@ -22,6 +22,8 @@ pub enum Verb {
     Paste,
     /// Every item comes back from the trash.
     Restore,
+    /// Every item is the original of a cut, removed now that its copy is written.
+    RemoveOriginal,
 }
 
 /// An item the trash can never hold, with the kind it had when it was refused.
@@ -45,6 +47,8 @@ pub struct Batch {
     outcomes: BTreeMap<u64, Result<(), String>>,
     // The failed commands whose item the trash can never hold.
     refused: BTreeMap<u64, Refusal>,
+    // The failed commands whose item is partly gone.
+    partly: BTreeSet<u64>,
     // Items no command could be sent for, with the reason; failures from the start.
     unsent: Vec<(ItemPath, String)>,
     // Side-effect warnings of tracked commands, each text once however many commands raised it.
@@ -76,6 +80,7 @@ impl Batch {
             items: sent.into_iter().collect(),
             outcomes: BTreeMap::new(),
             refused: BTreeMap::new(),
+            partly: BTreeSet::new(),
             unsent: Vec::new(),
             warnings: Vec::new(),
             tickets: Vec::new(),
@@ -254,6 +259,9 @@ impl Batch {
             };
             self.refused.insert(notice.command, refusal);
         }
+        if let NoticeKind::PartlyDeleted { .. } = &notice.kind {
+            self.partly.insert(notice.command);
+        }
         let outcome = match &notice.kind {
             NoticeKind::Deleted(_) | NoticeKind::Trashed { .. } | NoticeKind::Moved { .. } => {
                 Ok(())
@@ -261,6 +269,7 @@ impl Batch {
             NoticeKind::Created(_) if self.verb == Verb::Paste => Ok(()),
             NoticeKind::Restored(_) if self.verb == Verb::Restore => Ok(()),
             NoticeKind::Failed { message, .. } => Err(message.clone()),
+            NoticeKind::PartlyDeleted { why, .. } => Err(why.clone()),
             NoticeKind::CannotTrash { why, .. } => {
                 Err(TreeError::TrashCannotHold { why: why.clone() }.to_string())
             }
@@ -303,41 +312,66 @@ impl Batch {
 
     /// The toast kind and text, or None when nothing failed and nothing warned. A batch where
     /// nothing was done is an error; a partial one, or one with only side-effect warnings, is a
-    /// warning.
+    /// warning. An original of a cut that stayed is a warning too, since its copy was written.
     pub fn summary(&self) -> Option<(ToastKind, String)> {
-        let answered = (self.outcomes.iter())
-            .filter_map(|(id, outcome)| Some((&self.items[id], outcome.as_ref().err()?)));
-        let unsent = self.unsent.iter().map(|(item, why)| (item, why));
-        let failed: Vec<String> = (answered.chain(unsent))
-            .map(|(item, why)| format!("{} ({why})", item.file_name()))
-            .collect();
+        let total = self.items.len() + self.unsent.len();
+        let answered = (self.outcomes.iter()).filter_map(|(id, outcome)| {
+            let why = outcome.as_ref().err()?;
+            // A lone item needs no such note: the sentence before it says so.
+            let part = if total > 1 && self.partly.contains(id) {
+                "only part of it was deleted: "
+            } else {
+                ""
+            };
+            Some(format!("{} ({part}{why})", self.items[id].file_name()))
+        });
+        let unsent =
+            (self.unsent.iter()).map(|(item, why)| format!("{} ({why})", item.file_name()));
+        let failed: Vec<String> = answered.chain(unsent).collect();
         if failed.is_empty() {
             return (!self.warnings.is_empty())
                 .then(|| (ToastKind::Warning, self.warnings.join(". ")));
         }
-        let (past, bare) = match self.verb {
-            Verb::Delete => ("Deleted", "delete"),
-            Verb::Move => ("Moved", "move"),
-            Verb::Paste => ("Pasted", "paste"),
-            Verb::Restore => ("Restored", "restore"),
-        };
         let done = self.outcomes.values().filter(|o| o.is_ok()).count();
-        let mut text = format!(
-            "{past} {done} of {}. Could not {bare}: {}",
-            self.items.len() + self.unsent.len(),
-            failed.join(", ")
-        );
+        let could_not = |past, bare| format!("{past} {done} of {total}. Could not {bare}");
+        let start = match self.verb {
+            Verb::Delete => could_not("Deleted", "delete"),
+            Verb::Move => could_not("Moved", "move"),
+            Verb::Paste => could_not("Pasted", "paste"),
+            Verb::Restore => could_not("Restored", "restore"),
+            Verb::RemoveOriginal => originals_kept(failed.len(), total, !self.partly.is_empty()),
+        };
+        let mut text = format!("{start}: {}", failed.join(", "));
         for warning in &self.warnings {
             text.push_str(". ");
             text.push_str(warning);
         }
-        let kind = if done == 0 {
+        let kind = if done == 0 && self.verb != Verb::RemoveOriginal {
             ToastKind::Error
         } else {
             ToastKind::Warning
         };
         Some((kind, text))
     }
+}
+
+/// How the notice starts for a cut that left `kept` of its `total` originals; `partly` says some
+/// of what stayed is no longer whole.
+fn originals_kept(kept: usize, total: usize, partly: bool) -> String {
+    if total == 1 {
+        return if partly {
+            "Pasted a complete copy, but only part of the original was deleted".to_owned()
+        } else {
+            "Pasted a copy, but the original was left in place".to_owned()
+        };
+    }
+    let were = if kept == 1 { "was" } else { "were" };
+    let how = if partly {
+        "not fully removed"
+    } else {
+        "left in place"
+    };
+    format!("Pasted copies, but {kept} of {total} originals {were} {how}")
 }
 
 /// What a Ctrl+Z in the tree does while batches are landing.

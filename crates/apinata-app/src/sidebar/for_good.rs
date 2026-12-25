@@ -100,12 +100,23 @@ impl Sidebar {
             w.track_batch(&root, &ids);
             (sent, unsent)
         });
-        let nothing_sent = sent.is_empty();
+        if !sent.is_empty() {
+            self.clear_redo(cx);
+        }
         let batch = Batch::new(Verb::Delete, root, generation, sent)
             .for_good()
             .with_unsent(unsent);
-        if !nothing_sent {
-            self.clear_redo(cx);
+        self.track_or_tell(batch, window, cx);
+    }
+
+    // Waits for the answers `batch` is owed, or reports it now when nothing of it was sent.
+    pub(super) fn track_or_tell(
+        &mut self,
+        batch: Batch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !batch.is_finished() {
             self.push_batch(batch);
         } else if let Some((kind, summary)) = batch.summary() {
             window.push_toast(ui::kind_toast(kind, summary), cx);
@@ -113,13 +124,13 @@ impl Sidebar {
     }
 }
 
-fn is_stopped(ws: &Workspace, root: &Path, cx: &App) -> bool {
+pub(super) fn is_stopped(ws: &Workspace, root: &Path, cx: &App) -> bool {
     (ws.collections().iter()).any(|c| c.root() == root && c.stopped(cx))
 }
 
-// Why the open collection at `root` took no delete; `Workspace::send` refuses only when it is
+// Why the open collection at `root` took no change; `Workspace::send` refuses only when it is
 // held for a switch or pull, or read-only.
-fn why_unsent(ws: &Workspace, root: &Path, cx: &App) -> &'static str {
+pub(super) fn why_unsent(ws: &Workspace, root: &Path, cx: &App) -> &'static str {
     if is_stopped(ws, root, cx) {
         "the collection stopped after an internal error"
     } else if ws.is_switching(root) {

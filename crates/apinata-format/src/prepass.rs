@@ -24,12 +24,16 @@ pub enum Refusal {
     },
 }
 
+/// `text` with a space for each tab after `:`, which saphyr-parser rejects and libyaml accepts as
+/// a separator. The length stays, so every offset is valid for the caller's text.
+pub(crate) fn spaced(text: &str) -> String {
+    text.replace(":\t", ": ")
+}
+
 /// Stream `text`'s YAML events without building anything; refuse nesting past MAX_NESTING,
 /// more than `max_events` events once aliases are expanded, or a syntax error.
 pub fn prepass(text: &str, max_events: u64) -> Result<(), Refusal> {
-    // saphyr-parser rejects a tab after `:` that libyaml accepts as a separator; a same-length
-    // copy with spaces keeps every offset valid for the caller's text.
-    let text = &text.replace(":\t", ": ");
+    let text = &spaced(text);
     // saphyr-parser marks positions in chars; errors are rare, so converting on demand is enough.
     let at = |chars: usize, message: String| Refusal::At {
         offset: text

@@ -349,6 +349,12 @@ pub enum TreeOp {
         item: ItemPath,
         folder: bool,
     },
+    /// Remove `item`, the original of a cut, only as far as its copy holds it; answers
+    /// `Deleted`, `Failed` with the original whole, or `PartlyDeleted`.
+    RemoveCopied {
+        item: ItemPath,
+        receipt: apinata_core::CopyReceipt,
+    },
     /// Delete `item` into the platform trash; answers `Trashed` with a ticket that `Restore`
     /// takes until `ForgetTrash` drops it.
     Trash {
@@ -1006,6 +1012,13 @@ pub enum NoticeKind {
     },
     /// A request or folder was deleted from the app.
     Deleted(ItemPath),
+    /// Removing the original of a cut stopped after some of it was gone; the copy is complete.
+    PartlyDeleted {
+        /// Where it is in the collection.
+        item: ItemPath,
+        /// Why the removal stopped, for display.
+        why: String,
+    },
     /// A request or folder went to the trash; `ticket` undoes it.
     Trashed {
         /// Where it was in the collection.

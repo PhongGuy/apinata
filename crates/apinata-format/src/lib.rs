@@ -4,9 +4,11 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod content;
 mod error;
 mod prepass;
 
+pub use content::same_content;
 pub use error::{ReadError, ReadErrorKind};
 pub use prepass::{MAX_NESTING, Refusal, prepass};
 
