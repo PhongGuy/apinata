@@ -1,6 +1,7 @@
 //! Renames between two commits that leave a stored secret under an old name.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
+use crate::common::caseless_store::CaselessStore;
 use crate::git_support::{Sandbox, write};
 use crate::git_sync::rev;
 use crate::team_rebase::edit;
@@ -8,8 +9,8 @@ use crate::team_rebase::edit;
 use std::path::{Path, PathBuf};
 
 use apinata_core::{
-    Collection, EnvError, MemoryStore, PullRange, RenameStatus, SecretError, SecretKey, SecretName,
-    SecretRename, SecretRenames, SecretStore, TargetState,
+    Collection, EnvError, MemoryStore, PullRange, RenameRefusal, RenameStatus, SecretError,
+    SecretKey, SecretName, SecretRename, SecretRenames, SecretStore, TargetState,
 };
 
 /// An environment file `name` with a plain `host` and each of `secrets` marked secret.
@@ -568,4 +569,47 @@ fn a_forward_range_needs_head_to_have_moved_on_from_the_seen_commit() {
     write(&col, "x.txt", "x\n");
     sb.commit_all(&col, "unrelated");
     assert_eq!(PullRange::forward(&col, &base, &o).unwrap(), None);
+}
+
+#[test]
+fn a_pulled_rename_that_changes_only_the_case_is_offered_only_where_it_makes_two_entries() {
+    let sb = Sandbox::new();
+    let (col, base) = repo(
+        &sb,
+        &[("environments/dev.yml", env("dev", &["token"]).as_str())],
+    );
+    let renamed = env("dev", &["Token"]);
+    edit(
+        &sb,
+        &col,
+        &[("environments/dev.yml", Some(renamed.as_str()))],
+    );
+    let c = Collection::open(&col).unwrap();
+    let (from, to) = (
+        SecretName::new("dev", "token"),
+        SecretName::new("dev", "Token"),
+    );
+    let store = CaselessStore::new();
+    store.set(&c.secret_key("dev", "token"), "v").unwrap();
+    let found = scan(&sb, &col, &base, &store);
+    assert_eq!(found, SecretRenames::default());
+    for got in [
+        c.move_renamed_secret(&from, &to, &store),
+        c.finish_reentered(&from, &to, &store).map(|_| ()),
+    ] {
+        assert!(
+            matches!(
+                got,
+                Err(EnvError::RenameRefused {
+                    reason: RenameRefusal::NotOrphaned,
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
+    }
+    let kept = store.get(&c.secret_key("dev", "Token")).unwrap();
+    assert_eq!(kept.as_deref(), Some("v"));
+    let exact = scan(&sb, &col, &base, &stored(&c, &[("dev", "token")]));
+    assert_eq!(names(&exact), [row("dev/token", &["dev/Token"], false)]);
 }

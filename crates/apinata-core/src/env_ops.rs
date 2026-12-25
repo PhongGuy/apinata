@@ -13,7 +13,7 @@ use crate::error::{EnvError, SaveError};
 use crate::js;
 use crate::naming::{sanitize_name, validate_name};
 use crate::secrets::{EnvWarning, SecretError, SecretKey, SecretStore};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use yaml_serde::{Mapping, Value};
@@ -64,7 +64,9 @@ impl Collection {
     }
 
     /// The orphans of `env`, sorted, from a fresh read of its file and the store: names with a
-    /// stored value that the file does not mark `secret: true`.
+    /// stored value that the file does not mark `secret: true`. A name whose entry another
+    /// spelling reaches is no orphan while a file declares that one, and
+    /// [`EnvError::Unreadable`] when a file that may declare it gives no answer.
     pub fn orphaned_secrets(
         &self,
         env: &str,
@@ -85,13 +87,16 @@ impl Collection {
     }
 
     /// Every environment's orphans plus every secret with no file, from fresh reads of the
-    /// directory, the store and each file with stored keys. Never reads a value.
+    /// directory, the store and the files. Never reads a value. A secret in use under another
+    /// spelling of its name is left out.
     pub fn all_orphaned_secrets(&self, store: &dyn SecretStore) -> Result<OrphanReport, EnvError> {
         all_orphaned_secrets(self, store)
     }
 
     /// The variables stored under the raw name `env`, sorted. [`EnvError::HasFile`] when a file
-    /// exists for it, loadable or not. The name is compared, never joined into a path.
+    /// exists for it, loadable or not. The name is compared, never joined into a path. A secret
+    /// in use under another spelling is left out, and [`EnvError::Unreadable`] names a file that
+    /// may use one but gives no answer.
     pub fn fileless_secrets(
         &self,
         env: &str,
@@ -961,14 +966,24 @@ pub(crate) fn orphaned_secrets<H: EnvHost + ?Sized>(
         environment: env.to_owned(),
         error,
     })?;
-    let mut orphans: Vec<String> = stored
+    let open: BTreeSet<StoredName> = stored
         .into_iter()
         .filter(|key| key.environment == env && !declared.contains(&key.variable))
-        .map(|key| key.variable)
+        .map(|key| (key.environment, key.variable))
         .collect();
-    orphans.sort();
-    orphans.dedup();
-    Ok(orphans)
+    if open.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files = host.file_stems()?;
+    // The names just read are handed on: the file may have another name on disk by now.
+    let answers = BTreeMap::from([(env.to_owned(), Ok(declared.into_iter().collect()))]);
+    let ask = |environment: &str, variable: &str| {
+        entry_of(store, &root, environment, variable).map_err(|error| EnvError::SecretList {
+            environment: env.to_owned(),
+            error,
+        })
+    };
+    leftovers(host, &files, answers, open, ask)?.certain()
 }
 
 /// The body of [`Collection::remove_orphaned_secrets`] for any [`EnvHost`].
@@ -1031,8 +1046,8 @@ pub struct OrphanedSecret {
 pub struct OrphanReport {
     /// Sorted by environment, then variable, each once.
     pub orphans: Vec<OrphanedSecret>,
-    /// Sorted environments with stored keys and a file that gives no answer, so nothing is
-    /// listed for them.
+    /// Sorted environments whose file gives no answer and may declare a stored key, so that key
+    /// is not listed.
     pub unreadable: Vec<String>,
 }
 
@@ -1163,37 +1178,164 @@ pub(crate) fn all_orphaned_secrets<H: SecretHome + ?Sized>(
     home: &H,
     store: &dyn SecretStore,
 ) -> Result<OrphanReport, EnvError> {
-    let stems = home.file_stems()?;
+    let files = home.file_stems()?;
     let root = home.key("", "").collection;
     let keys = store
         .list(&root)
-        .map_err(|error| EnvError::SecretListRoot { root, error })?;
-    let mut by_env: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for key in keys {
-        let names = by_env.entry(key.environment).or_default();
-        names.insert(key.variable);
-    }
-    let mut report = OrphanReport::default();
-    for (environment, stored) in by_env {
-        let has_file = stems.contains(&environment);
-        // A file that gives no answer may declare any of these, so none of them is offered.
-        let declared = match has_file.then(|| home.declared(&environment)).transpose() {
-            Ok(declared) => declared.unwrap_or_default(),
-            Err(EnvError::NotFound { .. } | EnvError::Unreadable { .. }) => {
-                report.unreadable.push(environment);
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        for variable in stored.into_iter().filter(|v| !declared.contains(v)) {
-            report.orphans.push(OrphanedSecret {
-                environment: environment.clone(),
-                variable,
-                has_file,
+        .map_err(|error| EnvError::SecretListRoot {
+            root: root.clone(),
+            error,
+        })?;
+    let stored = (keys.into_iter())
+        .map(|key| (key.environment, key.variable))
+        .collect();
+    let ask = |environment: &str, variable: &str| {
+        entry_of(store, &root, environment, variable).map_err(|error| EnvError::SecretListRoot {
+            root: root.clone(),
+            error,
+        })
+    };
+    let found = leftovers(home, &files, BTreeMap::new(), stored, ask)?;
+    let orphans = (found.unused.into_iter())
+        .map(|(environment, variable)| OrphanedSecret {
+            has_file: files.contains(&environment),
+            environment,
+            variable,
+        })
+        .collect();
+    Ok(OrphanReport {
+        orphans,
+        unreadable: found.unanswered.into_keys().collect(),
+    })
+}
+
+/// An environment and a variable, as stored.
+type StoredName = (String, String);
+
+/// For each environment file the names it marks secret, or why it gives no answer.
+type Answers = BTreeMap<String, Result<BTreeSet<String>, String>>;
+
+/// The stored keys that no file declares, under their own name or another spelling of it.
+struct Leftovers {
+    /// The keys that are certainly not in use.
+    unused: BTreeSet<StoredName>,
+    /// The files that may use one of the other keys but give no answer, and why.
+    unanswered: BTreeMap<String, String>,
+}
+
+impl Leftovers {
+    /// The variables of the unused keys, or an error when a file left one of them open.
+    fn certain(self) -> Result<Vec<String>, EnvError> {
+        if let Some((environment, message)) = self.unanswered.into_iter().next() {
+            return Err(EnvError::Unreadable {
+                environment,
+                message,
             });
         }
+        Ok(self.unused.into_iter().map(|(_, name)| name).collect())
     }
-    Ok(report)
+}
+
+/// Which of `stored` nothing uses. `files` are the environments with a file, `answers` what is
+/// already known of some, and `ask` gives the entry that a name reaches. Its error, or one that
+/// leaves the files unknown, fails the whole call.
+fn leftovers<H: SecretHome + ?Sized>(
+    home: &H,
+    files: &[String],
+    mut answers: Answers,
+    stored: BTreeSet<StoredName>,
+    ask: impl Fn(&str, &str) -> Result<SecretKey, EnvError>,
+) -> Result<Leftovers, EnvError> {
+    // By exact name first: that reads only the files of stored keys and asks nothing.
+    let mut open = BTreeSet::new();
+    for (environment, variable) in stored {
+        if files.contains(&environment) {
+            read_answer(home, &environment, &mut answers)?;
+        }
+        let names = answers.get(&environment).and_then(|a| a.as_ref().ok());
+        if !names.is_some_and(|names| names.contains(&variable)) {
+            open.insert((environment, variable));
+        }
+    }
+    let mut found = Leftovers {
+        unused: BTreeSet::new(),
+        unanswered: BTreeMap::new(),
+    };
+    if open.is_empty() || (files.is_empty() && answers.is_empty()) {
+        found.unused = open;
+        return Ok(found);
+    }
+    for file in files {
+        read_answer(home, file, &mut answers)?;
+    }
+
+    // A declared secret settles its entry, whatever the unreadable files may hold.
+    let mut in_use = HashSet::new();
+    for (file, names) in &answers {
+        for name in names.iter().flatten() {
+            in_use.insert(ask(file, name)?);
+        }
+    }
+    let mut undecided = Vec::new();
+    for key in open {
+        let entry = ask(&key.0, &key.1)?;
+        if !in_use.contains(&entry) {
+            undecided.push((key, entry));
+        }
+    }
+
+    // A file without an answer may declare any variable, so each open one is tried under it.
+    let variables: BTreeSet<&str> = undecided.iter().map(|((_, v), _)| v.as_str()).collect();
+    let mut may_use: HashMap<SecretKey, Vec<(&String, &String)>> = HashMap::new();
+    for (file, answer) in &answers {
+        let Err(reason) = answer else { continue };
+        for variable in &variables {
+            let entry = ask(file, variable)?;
+            may_use.entry(entry).or_default().push((file, reason));
+        }
+    }
+    for (key, entry) in &undecided {
+        match may_use.get(entry) {
+            Some(files) => {
+                let files = files.iter().map(|(f, r)| ((*f).clone(), (*r).clone()));
+                found.unanswered.extend(files);
+            }
+            None => {
+                found.unused.insert(key.clone());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Read what `environment`'s file declares into `answers`, unless it is there already.
+fn read_answer<H: SecretHome + ?Sized>(
+    home: &H,
+    environment: &str,
+    answers: &mut Answers,
+) -> Result<(), EnvError> {
+    if answers.contains_key(environment) {
+        return Ok(());
+    }
+    let answer = match home.declared(environment) {
+        Ok(names) => Ok(names.into_iter().collect()),
+        Err(EnvError::Unreadable { message, .. }) => Err(message),
+        Err(EnvError::NotFound { .. }) => Err("the file is not loaded".to_owned()),
+        Err(e) => return Err(e),
+    };
+    answers.insert(environment.to_owned(), answer);
+    Ok(())
+}
+
+/// The entry that a name under the listed `root` reaches. The key is built from that root,
+/// because a home resolves its own on disk at every call.
+fn entry_of(
+    store: &dyn SecretStore,
+    root: &Path,
+    environment: &str,
+    variable: &str,
+) -> Result<SecretKey, SecretError> {
+    store.entry_of(&SecretKey::new(root, environment, variable))
 }
 
 /// The body of `fileless_secrets` for anything secrets are stored under.
@@ -1202,7 +1344,8 @@ pub(crate) fn fileless_secrets<H: SecretHome + ?Sized>(
     env: &str,
     store: &dyn SecretStore,
 ) -> Result<Vec<String>, EnvError> {
-    if home.file_stems()?.iter().any(|stem| stem == env) {
+    let files = home.file_stems()?;
+    if files.iter().any(|stem| stem == env) {
         return Err(EnvError::HasFile {
             environment: env.to_owned(),
         });
@@ -1212,14 +1355,17 @@ pub(crate) fn fileless_secrets<H: SecretHome + ?Sized>(
         environment: env.to_owned(),
         error,
     })?;
-    let mut names: Vec<String> = stored
-        .into_iter()
+    let stored = (stored.into_iter())
         .filter(|key| key.environment == env)
-        .map(|key| key.variable)
+        .map(|key| (key.environment, key.variable))
         .collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
+    let ask = |environment: &str, variable: &str| {
+        entry_of(store, &root, environment, variable).map_err(|error| EnvError::SecretList {
+            environment: env.to_owned(),
+            error,
+        })
+    };
+    leftovers(home, &files, BTreeMap::new(), stored, ask)?.certain()
 }
 
 /// The body of `remove_fileless_secrets` for anything secrets are stored under.

@@ -911,31 +911,10 @@ mod tests {
         assert_eq!(both(&keychain, &old, &new), [Some("1".into()), None]);
     }
 
-    /// The Credential Manager under a service name of the test's own, which no entry of the app
-    /// has. Its keys are deleted when it is dropped, so a failed test leaves nothing behind.
-    #[cfg(windows)]
-    struct OwnEntries {
-        store: KeychainStore,
-        keys: Vec<SecretKey>,
-    }
-
-    #[cfg(windows)]
-    impl Drop for OwnEntries {
-        fn drop(&mut self) {
-            for key in &self.keys {
-                let _ = self.store.delete(key);
-            }
-        }
-    }
-
-    // Continuous integration names this test in a step of its own.
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "writes to this machine's Credential Manager"]
-    fn a_case_only_rename_keeps_the_secret_in_the_credential_manager() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = |rel: &str, text: &str| std::fs::write(dir.path().join(rel), text).unwrap();
-        std::fs::create_dir(dir.path().join("environments")).unwrap();
+    /// A collection whose environment `dev` declares the secret `token`.
+    fn collection(dir: &Path) -> crate::Collection {
+        let file = |rel: &str, text: &str| std::fs::write(dir.join(rel), text).unwrap();
+        std::fs::create_dir(dir.join("environments")).unwrap();
         file(
             "opencollection.yml",
             "opencollection: 1.0.0\ninfo:\n  name: c\n",
@@ -944,31 +923,252 @@ mod tests {
             "environments/dev.yml",
             "name: dev\nvariables:\n  - name: token\n    secret: true\n",
         );
-        let mut c = crate::Collection::open(dir.path()).unwrap();
-        let (old, new) = (c.secret_key("dev", "token"), c.secret_key("Dev", "token"));
-        let own = OwnEntries {
-            store: KeychainStore {
-                store: platform_store().expect("the Credential Manager opens"),
-                service: "apinata-case-test",
-                ignores_case: true,
-            },
-            keys: vec![old.clone(), new.clone()],
-        };
-        let store = &own.store;
-        store
-            .set(&old, "s3cret")
-            .expect("the Credential Manager takes a value");
-        assert_eq!(store.list(&old.collection).unwrap().len(), 1);
+        crate::Collection::open(dir).unwrap()
+    }
 
+    /// The whole life of a secret whose environment changes only its case: renamed, changed, left
+    /// out of every list and removed.
+    fn a_secret_lives_through_a_case_only_rename(store: &KeychainStore, c: &mut crate::Collection) {
+        let (old, new) = (c.secret_key("dev", "token"), c.secret_key("Dev", "token"));
+        store.set(&old, "one").expect("the store takes a value");
         let warnings = c.rename_environment("dev", "Dev", store).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
-        let listed = store.list(&old.collection).unwrap();
-        assert_eq!(listed.len(), 1, "Windows keeps two entries");
-        assert_eq!(store.get(&new).unwrap().as_deref(), Some("s3cret"));
-        // The one entry answers to its old name too.
-        assert_eq!(store.get(&old).unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(both(store, &old, &new), twice("one"));
 
-        store.delete(&new).unwrap();
+        c.set_secret_value("Dev", "token", "two", store).unwrap();
+        assert_eq!(both(store, &old, &new), twice("two"));
+        assert_eq!(
+            store.list(&old.collection).unwrap(),
+            std::slice::from_ref(&old)
+        );
+
+        let report = c.all_orphaned_secrets(store).unwrap();
+        assert_eq!(report, crate::OrphanReport::default());
+        assert!(c.orphaned_secrets("Dev", store).unwrap().is_empty());
+        assert!(c.fileless_secrets("dev", store).unwrap().is_empty());
+        c.remove_fileless_secrets("dev", &["token".to_owned()], store)
+            .expect_err("a secret in use is no leftover");
+        assert_eq!(both(store, &old, &new), twice("two"));
+
+        let warnings = c.remove_variable("Dev", "token", true, store).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(both(store, &old, &new), [None, None]);
         assert!(store.list(&old.collection).unwrap().is_empty());
+    }
+
+    /// Some names of one entry, written as earlier versions can have left them. The label goes into
+    /// every message, since each scenario rests on something else that the store must do.
+    struct Pile<'a> {
+        store: &'a KeychainStore,
+        label: &'a str,
+        names: Vec<SecretKey>,
+    }
+
+    impl Pile<'_> {
+        /// Checks what every name reads.
+        fn read(&self, value: Option<&str>) {
+            for key in &self.names {
+                let got = self.store.get(key).unwrap();
+                assert_eq!(got.as_deref(), value, "{}: {key:?}", self.label);
+            }
+        }
+
+        /// Deletes under `key`, and checks that nothing is left under any name.
+        fn cleared_by(&self, key: &SecretKey) {
+            let label = self.label;
+            self.store.delete(key).expect(label);
+            self.read(None);
+            assert_eq!(self.store.list(&key.collection), Ok(vec![]), "{label}");
+        }
+    }
+
+    /// No such folder is needed.
+    const PILE_ROOT: &str = r"\\?\C:\Case-Test\api";
+
+    fn pile<'a, const N: usize>(
+        store: &'a KeychainStore,
+        label: &'a str,
+        environments: [&str; N],
+    ) -> (Pile<'a>, [SecretKey; N]) {
+        let keys = environments.map(|env| SecretKey::new(PILE_ROOT, env, "t"));
+        let names = keys.to_vec();
+        (
+            Pile {
+                store,
+                label,
+                names,
+            },
+            keys,
+        )
+    }
+
+    fn two_spellings(store: &KeychainStore, label: &str) {
+        let (pile, [old, new]) = pile(store, label, ["dev", "Dev"]);
+        put_as_before(store, &old, "1");
+        put_as_before(store, &new, "2");
+        // The write under the hidden spelling succeeds and is not seen.
+        put_as_before(store, &old, "3");
+        pile.read(Some("2"));
+        store.set(&old, "4").unwrap();
+        pile.read(Some("4"));
+        pile.cleared_by(&old);
+    }
+
+    fn three_spellings(store: &KeychainStore, label: &str) {
+        let (pile, [old, new, third]) = pile(store, label, ["dev", "Dev", "DEV"]);
+        put_as_before(store, &old, "1");
+        put_as_before(store, &new, "2");
+        put_as_before(store, &third, "3");
+        pile.read(Some("3"));
+        assert_eq!(store.entry_of(&old), Ok(third.clone()), "{label}");
+        let listed = store.list(&old.collection).unwrap();
+        assert_eq!(listed, [third], "{label}");
+        store.set(&new, "4").unwrap();
+        pile.read(Some("4"));
+        pile.cleared_by(&new);
+    }
+
+    /// One entry, named under the path that was asked with.
+    fn a_folder_in_another_case(store: &KeychainStore, label: &str) {
+        let (mut pile, [old]) = pile(store, label, ["dev"]);
+        let moved = SecretKey::new(r"\\?\C:\case-test\API", "dev", "t");
+        pile.names.push(moved.clone());
+        store.set(&old, "1").unwrap();
+        store.set(&moved, "2").unwrap();
+        pile.read(Some("2"));
+        assert_eq!(store.entry_of(&moved), Ok(moved.clone()), "{label}");
+        let listed = store.list(&moved.collection).unwrap();
+        assert_eq!(listed, std::slice::from_ref(&moved), "{label}");
+        put_as_before(store, &moved, "3");
+        store.set(&old, "4").unwrap();
+        pile.read(Some("4"));
+        pile.cleared_by(&moved);
+    }
+
+    /// Both entries are listed, and the newer is the one that both names read.
+    fn an_old_prefix_beside_a_plain_name(store: &KeychainStore, label: &str) {
+        let (pile, [old, new]) = pile(store, label, ["dev", "Dev"]);
+        put_with_prefix(store, &old, "1");
+        put_as_before(store, &new, "2");
+        pile.read(Some("2"));
+        assert_eq!(store.list(&old.collection).unwrap().len(), 2, "{label}");
+        for key in [&old, &new] {
+            assert_eq!(store.entry_of(key), Ok(new.clone()), "{label}");
+        }
+        store.set(&old, "3").unwrap();
+        pile.read(Some("3"));
+        pile.cleared_by(&new);
+    }
+
+    type Scenario = fn(&KeychainStore, &str);
+
+    const SCENARIOS: [(&str, Scenario); 5] = [
+        ("the whole life of a secret", |store, _| {
+            let dir = tempfile::tempdir().unwrap();
+            a_secret_lives_through_a_case_only_rename(store, &mut collection(dir.path()));
+        }),
+        ("two spellings", two_spellings),
+        ("three spellings", three_spellings),
+        ("a folder in another case", a_folder_in_another_case),
+        (
+            "an old prefix beside a plain name",
+            an_old_prefix_beside_a_plain_name,
+        ),
+    ];
+
+    /// Runs every scenario from an empty service, and fails once with all that went wrong: a run
+    /// on Windows is slow to repeat.
+    fn run_scenarios(store: &KeychainStore) {
+        let mut failed = Vec::new();
+        for (label, run) in SCENARIOS {
+            if !clear(store) {
+                failed.push(format!("{label}: not run, the store could not be emptied"));
+                continue;
+            }
+            let run = std::panic::AssertUnwindSafe(|| run(store, label));
+            if let Err(panic) = std::panic::catch_unwind(run) {
+                let text = panic.downcast_ref::<String>().map(String::as_str);
+                let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+                failed.push(format!("{label}: {}", text.unwrap_or("no message")));
+            }
+        }
+        let (n, all) = (failed.len(), SCENARIOS.len());
+        assert!(
+            n == 0,
+            "{n} of {all} scenarios failed\n{}",
+            failed.join("\n")
+        );
+    }
+
+    /// Removes every entry of the store's service, and says whether that worked. Not through
+    /// `delete`, which is under test. A hidden entry is found once the one above it is gone, so
+    /// the search is repeated.
+    fn clear(keychain: &KeychainStore) -> bool {
+        let spec = search_spec(keychain.service);
+        let spec = spec.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        for _ in 0..DELETE_LIMIT {
+            let Ok(mut found) = keychain.store.search(&spec) else {
+                return false;
+            };
+            found.retain(|e| {
+                e.get_specifiers()
+                    .is_some_and(|(s, _)| s == keychain.service)
+            });
+            if found.is_empty() {
+                return true;
+            }
+            for entry in found {
+                let _ = entry.delete_credential();
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_case_only_rename_keeps_the_secret_in_a_store_that_ignores_case() {
+        let (_raw, keychain, _, _) = two_cases();
+        run_scenarios(&keychain);
+    }
+
+    #[test]
+    fn one_failure_names_every_scenario_that_broke() {
+        let mut raw = Stacked::new(true);
+        raw.exact_folders = true;
+        raw.state.lock().unwrap().room = Some(2);
+        let keychain = KeychainStore::ignoring_case(raw.store());
+        let run = std::panic::AssertUnwindSafe(|| run_scenarios(&keychain));
+        let panic = std::panic::catch_unwind(run).unwrap_err();
+        let text = panic.downcast_ref::<String>().unwrap();
+        assert!(text.starts_with("2 of 5 scenarios failed\n"), "{text}");
+        for (label, _) in SCENARIOS {
+            let broke = ["three spellings", "a folder in another case"].contains(&label);
+            assert_eq!(text.contains(&format!("\n{label}: ")), broke, "{text}");
+        }
+        assert!(text.contains("no room"), "{text}");
+        assert!(text.contains(r#"left: Some("1")"#), "{text}");
+    }
+
+    /// The keychain as the app opens it, under a service name of the test's own, which no entry of
+    /// the app has. It is emptied when this is dropped, so a failed test leaves nothing behind.
+    #[cfg(windows)]
+    struct OwnService(KeychainStore);
+
+    #[cfg(windows)]
+    impl Drop for OwnService {
+        fn drop(&mut self) {
+            clear(&self.0);
+        }
+    }
+
+    // Continuous integration names this test in a step of its own.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes to this machine's Credential Manager"]
+    fn a_case_only_rename_keeps_the_secret_in_the_credential_manager() {
+        let own = OwnService(KeychainStore {
+            service: "apinata-case-test",
+            ..KeychainStore::new().expect("the Credential Manager opens")
+        });
+        run_scenarios(&own.0);
     }
 }

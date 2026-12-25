@@ -3,7 +3,12 @@
 use crate::common::caseless_store::CaselessStore;
 use crate::common::write_tree;
 
-use apinata_core::{Collection, EnvWarning, MemoryStore, SecretError, SecretStore};
+use apinata_core::{
+    Collection, EnvError, EnvWarning, GlobalEnvironments, MemoryStore, OrphanReport, SecretError,
+    SecretKey, SecretStore,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use tempfile::TempDir;
 
@@ -85,4 +90,259 @@ fn a_rename_that_cannot_ask_or_write_warns_and_keeps_the_value() {
     store.refuse_writes.store(true, Ordering::SeqCst);
     warned(c.rename_environment("one", "two", &store).unwrap(), "two");
     assert!(get(&store, &c, "one", "token").is_some());
+}
+
+fn strings(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+fn rows(report: &OrphanReport) -> Vec<(&str, &str, bool)> {
+    (report.orphans.iter())
+        .map(|o| (o.environment.as_str(), o.variable.as_str(), o.has_file))
+        .collect()
+}
+
+fn not_orphaned<T: std::fmt::Debug>(got: Result<T, EnvError>) {
+    assert!(matches!(got, Err(EnvError::NotOrphaned { .. })), "{got:?}");
+}
+
+fn unreadable<T: std::fmt::Debug>(got: Result<T, EnvError>, file: &str) {
+    match got {
+        Err(EnvError::Unreadable { environment, .. }) => assert_eq!(environment, file),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_renamed_environments_secret_is_no_leftover_under_either_spelling() {
+    let store = CaselessStore::new();
+    let (_dir, c) = renamed(&store);
+    let report = c.all_orphaned_secrets(&store).unwrap();
+    assert_eq!(report, OrphanReport::default());
+    assert!(c.orphaned_secrets("Dev", &store).unwrap().is_empty());
+    assert!(c.fileless_secrets("dev", &store).unwrap().is_empty());
+    not_orphaned(c.remove_orphaned_secrets("Dev", &strings(&["token"]), &store));
+    not_orphaned(c.remove_fileless_secrets("dev", &strings(&["token"]), &store));
+    assert!(get(&store, &c, "Dev", "token").is_some());
+}
+
+#[test]
+fn a_variable_declared_in_another_case_is_no_leftover() {
+    let dir = tree("dev.yml", &env("dev", &["Token"]));
+    let c = Collection::open(dir.path()).unwrap();
+    let store = CaselessStore::new();
+    put(&store, &c, "dev", "token");
+    assert!(c.orphaned_secrets("dev", &store).unwrap().is_empty());
+    let report = c.all_orphaned_secrets(&store).unwrap();
+    assert_eq!(report, OrphanReport::default());
+    not_orphaned(c.remove_orphaned_secrets("dev", &strings(&["token"]), &store));
+    assert!(get(&store, &c, "dev", "token").is_some());
+}
+
+#[test]
+fn a_file_in_another_case_that_cannot_be_read_protects_the_key() {
+    // Broken after the load, or broken so that it never loaded.
+    for reopen in [false, true] {
+        let store = CaselessStore::new();
+        let (dir, mut c) = renamed(&store);
+        fs::write(dir.path().join("environments/Dev.yml"), "a: [\n").unwrap();
+        if reopen {
+            c = Collection::open(dir.path()).unwrap();
+            assert!(c.environment("Dev").is_none());
+        }
+        // A second spelling of the environment still names the one file once.
+        put(&store, &c, "DEV", "other");
+        let report = c.all_orphaned_secrets(&store).unwrap();
+        assert!(report.orphans.is_empty(), "{report:?}");
+        assert_eq!(report.unreadable, ["Dev"]);
+        unreadable(c.fileless_secrets("DEV", &store), "Dev");
+        unreadable(
+            c.remove_fileless_secrets("DEV", &strings(&["other"]), &store),
+            "Dev",
+        );
+        assert!(
+            c.remove_fileless_secrets("dev", &strings(&["token"]), &store)
+                .is_err()
+        );
+        assert!(get(&store, &c, "Dev", "token").is_some());
+        assert!(get(&store, &c, "DEV", "other").is_some());
+    }
+}
+
+// Two files whose names differ only in case need a file system that tells them apart.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_broken_twin_file_makes_a_loaded_environments_answer_unknown() {
+    let dir = tree("dev.yml", &env("dev", &["live"]));
+    fs::write(dir.path().join("environments/DEV.yml"), "a: [\n").unwrap();
+    let c = Collection::open(dir.path()).unwrap();
+    let store = CaselessStore::new();
+    assert!(c.orphaned_secrets("dev", &store).unwrap().is_empty());
+    put(&store, &c, "dev", "token");
+    unreadable(c.orphaned_secrets("dev", &store), "DEV");
+    unreadable(
+        c.remove_orphaned_secrets("dev", &strings(&["token"]), &store),
+        "DEV",
+    );
+    assert!(get(&store, &c, "dev", "token").is_some());
+}
+
+/// An exact store. Listing it renames `dev.yml` to `Dev.yml`, as another program could between
+/// the read of the file and the look at the folder.
+struct RenamesOnList {
+    inner: MemoryStore,
+    environments: PathBuf,
+}
+
+impl SecretStore for RenamesOnList {
+    fn get(&self, key: &SecretKey) -> Result<Option<String>, SecretError> {
+        self.inner.get(key)
+    }
+    fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError> {
+        self.inner.set(key, value)
+    }
+    fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
+        self.inner.delete(key)
+    }
+    fn list(&self, collection: &Path) -> Result<Vec<SecretKey>, SecretError> {
+        let file = |name: &str| self.environments.join(name);
+        fs::rename(file("dev.yml"), file("Dev.yml")).unwrap();
+        self.inner.list(collection)
+    }
+}
+
+#[test]
+fn a_file_renamed_outside_the_app_still_protects_what_it_declares() {
+    let start = || {
+        let dir = tree("dev.yml", &env("dev", &["token"]));
+        let c = Collection::open(dir.path()).unwrap();
+        let store = RenamesOnList {
+            inner: MemoryStore::new(),
+            environments: dir.path().join("environments"),
+        };
+        put(&store, &c, "dev", "token");
+        (dir, c, store)
+    };
+    let (_dir, c, store) = start();
+    let listed = c.orphaned_secrets("dev", &store).unwrap();
+    assert!(listed.is_empty(), "{listed:?}");
+    let (_dir, c, store) = start();
+    let got = c.remove_orphaned_secrets("dev", &strings(&["token"]), &store);
+    assert!(get(&store, &c, "dev", "token").is_some());
+    not_orphaned(got);
+}
+
+#[test]
+fn a_real_leftover_under_the_other_spelling_is_listed_and_removed() {
+    let dir = tree("Dev.yml", &env("Dev", &["token"]));
+    let c = Collection::open(dir.path()).unwrap();
+    let store = CaselessStore::new();
+    put(&store, &c, "Dev", "token");
+    put(&store, &c, "dev", "old");
+    put(&store, &c, "Dev", "gone");
+    let report = c.all_orphaned_secrets(&store).unwrap();
+    assert_eq!(
+        rows(&report),
+        [("Dev", "gone", true), ("dev", "old", false)]
+    );
+    assert_eq!(c.fileless_secrets("dev", &store).unwrap(), ["old"]);
+    assert_eq!(c.orphaned_secrets("Dev", &store).unwrap(), ["gone"]);
+    c.remove_fileless_secrets("dev", &strings(&["old"]), &store)
+        .unwrap();
+    c.remove_orphaned_secrets("Dev", &strings(&["gone"]), &store)
+        .unwrap();
+    assert_eq!(get(&store, &c, "dev", "old"), None);
+    assert_eq!(get(&store, &c, "Dev", "gone"), None);
+    assert!(get(&store, &c, "Dev", "token").is_some());
+}
+
+#[test]
+fn where_case_makes_two_entries_the_old_one_is_still_a_leftover() {
+    let dir = tree("Dev.yml", &env("Dev", &["Token"]));
+    let c = Collection::open(dir.path()).unwrap();
+    let store = MemoryStore::new();
+    for (env, var) in [("Dev", "Token"), ("Dev", "token"), ("dev", "Token")] {
+        put(&store, &c, env, var);
+    }
+    let report = c.all_orphaned_secrets(&store).unwrap();
+    assert_eq!(
+        rows(&report),
+        [("Dev", "token", true), ("dev", "Token", false)]
+    );
+    c.remove_fileless_secrets("dev", &strings(&["Token"]), &store)
+        .unwrap();
+    assert!(get(&store, &c, "Dev", "Token").is_some());
+}
+
+#[test]
+fn the_global_environments_follow_the_same_rule() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("g.yml"), env("g", &["token"])).unwrap();
+    let mut globals = GlobalEnvironments::open(dir.path()).unwrap();
+    let store = CaselessStore::new();
+    store
+        .set(&globals.secret_key("g", "token"), "s3cret")
+        .unwrap();
+    globals.rename_environment("g", "G", &store).unwrap();
+    let kept = store.get(&globals.secret_key("G", "token")).unwrap();
+    assert_eq!(kept.as_deref(), Some("s3cret"));
+    let report = globals.all_orphaned_secrets(&store).unwrap();
+    assert_eq!(report, OrphanReport::default());
+}
+
+#[test]
+fn a_store_that_does_not_say_which_entry_it_is_offers_nothing() {
+    let store = CaselessStore::new();
+    let (_dir, c) = renamed(&store);
+    store.refuse_names.store(true, Ordering::SeqCst);
+    let list = c.all_orphaned_secrets(&store);
+    assert!(
+        matches!(list, Err(EnvError::SecretListRoot { .. })),
+        "{list:?}"
+    );
+    let list = c.fileless_secrets("dev", &store);
+    assert!(matches!(list, Err(EnvError::SecretList { .. })), "{list:?}");
+    c.remove_fileless_secrets("dev", &strings(&["token"]), &store)
+        .unwrap_err();
+    assert!(get(&store, &c, "Dev", "token").is_some());
+}
+
+/// Ten files of 30 secrets, every one stored under another case. The store is listed once and
+/// asked once for each declared secret and once for each key without a declaration of its own.
+#[test]
+fn listing_many_secrets_asks_the_store_once_for_each_name() {
+    let vars: Vec<String> = (0..30).map(|i| format!("v{i}")).collect();
+    let vars: Vec<&str> = vars.iter().map(String::as_str).collect();
+    let mut files = vec![("opencollection.yml".to_owned(), ROOT.to_owned())];
+    for e in 0..10 {
+        let name = format!("e{e}");
+        files.push((format!("environments/{name}.yml"), env(&name, &vars)));
+    }
+    let files: Vec<(&str, &str)> = (files.iter())
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let dir = write_tree(&files);
+    let c = Collection::open(dir.path()).unwrap();
+    let store = CaselessStore::new();
+    for e in 0..10 {
+        for var in &vars {
+            put(&store, &c, &format!("E{e}"), var);
+        }
+    }
+    let report = c.all_orphaned_secrets(&store).unwrap();
+    assert_eq!(report, OrphanReport::default());
+    assert_eq!(store.lists.load(Ordering::SeqCst), 1);
+    assert_eq!(store.asks.load(Ordering::SeqCst), 300 + 300);
+}
+
+#[test]
+fn a_list_with_nothing_left_over_asks_for_no_entry() {
+    let dir = tree("dev.yml", &env("dev", &["token"]));
+    let c = Collection::open(dir.path()).unwrap();
+    let store = CaselessStore::new();
+    put(&store, &c, "dev", "token");
+    let report = c.all_orphaned_secrets(&store).unwrap();
+    assert_eq!(report, OrphanReport::default());
+    assert!(c.orphaned_secrets("dev", &store).unwrap().is_empty());
+    assert_eq!(store.asks.load(Ordering::SeqCst), 0);
 }
