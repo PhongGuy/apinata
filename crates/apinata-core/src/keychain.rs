@@ -209,10 +209,16 @@ pub(crate) fn same_account(a: &SecretKey, b: &SecretKey) -> bool {
     a == b || (cfg!(windows) && equal_ignoring_case(&a, &b))
 }
 
-/// Equal in lower case or in upper case. Windows does not say how it folds a name, so either is
-/// enough: a wrong "equal" only leaves an entry behind, a wrong "different" could delete a value.
+/// Equal once each character is put in lower case and then in upper case. Windows does not say how
+/// it folds a name, so this joins every pair that either case joins: a wrong "equal" only leaves an
+/// entry behind, a wrong "different" could delete a value.
 fn equal_ignoring_case(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase() || a.to_uppercase() == b.to_uppercase()
+    fn folded(name: &str) -> impl Iterator<Item = char> {
+        name.chars()
+            .flat_map(char::to_lowercase)
+            .flat_map(char::to_uppercase)
+    }
+    folded(a).eq(folded(b))
 }
 
 /// The account name saved before the verbatim prefix was dropped, or `None` when the path has
@@ -518,6 +524,10 @@ mod tests {
             ("\u{3bf}\u{3c2}", "\u{3bf}\u{3c3}"),
             // The Kelvin sign and `k` are equal only in lower case.
             ("\u{212a}", "k"),
+            // The capital sharp s and the small one are equal only if lower case is applied first.
+            ("\u{1e9e}", "\u{df}"),
+            // One name that needs lower case for the Kelvin sign and upper case for the sigma.
+            ("\u{212a}\u{3bf}\u{3c2}", "k\u{3bf}\u{3c3}"),
         ] {
             assert!(equal_ignoring_case(a, b), "{a} {b}");
         }
