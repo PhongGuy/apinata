@@ -345,6 +345,27 @@ fn closing_the_window_pushes_before_it_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn closing_a_team_window_cancels_an_unsent_send_before_it_pushes(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    http_ready(cx);
+    let server = mock_server(cx, wiremock::ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let _bare = shared(&sb, &col);
+    let s = team_app(cx, &sb, &col, Duration::from_secs(60));
+    let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    let model = editor_of(cx, &s, tab).read_with(cx, |e, _| e.send_model().clone());
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    let closed_at_once = VisualTestContext::from_window(s.win, cx).simulate_close();
+    assert!(!closed_at_once, "the close waits for the flush");
+    assert!(!model.read_with(cx, |m, _| m.is_planning()));
+    wait_for(cx, "the window to close", |cx| {
+        cx.update(|cx| cx.windows().is_empty())
+    });
+    assert_eq!(served(cx, &server), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
 fn a_close_that_saves_unsaved_edits_pushes_them_before_it_closes(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let col = collection();

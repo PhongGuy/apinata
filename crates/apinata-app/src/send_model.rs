@@ -397,13 +397,21 @@ impl SendModel {
             };
             let (tx, rx) = async_channel::unbounded::<RunEvent>();
             let on_event = Box::new(move |event: RunEvent| drop(tx.try_send(event)));
-            // The timer starts here, as the plan is handed to the run.
-            let _ = this.update(cx, |m, cx| {
+            // The timer starts here, as the plan is handed to the run. This is also the last look:
+            // a send ended meanwhile, or whose model is gone, sends nothing.
+            let begin = |m: &mut SendModel, cx: &mut Context<SendModel>| {
+                if !m.is_planning() {
+                    return false;
+                }
                 m.running = true;
                 m.waiting = false;
                 m.since = Some(Instant::now());
                 cx.notify();
-            });
+                true
+            };
+            if !this.update(cx, begin).unwrap_or(false) {
+                return;
+            }
             let run = cx.update(|cx| {
                 let opts = RunOptions::new()
                     .authorize(crate::oauth2_signin::authorize_options_from(opener, cx))

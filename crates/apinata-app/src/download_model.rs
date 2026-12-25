@@ -110,7 +110,7 @@ impl DownloadModel {
     }
 
     /// Whether a download is under way and its run has not started.
-    pub(crate) fn is_planning(&self) -> bool {
+    pub fn is_planning(&self) -> bool {
         self.is_running() && !self.in_flight
     }
 
@@ -192,7 +192,16 @@ impl DownloadModel {
             };
             let (tx, rx) = async_channel::unbounded::<RunEvent>();
             let on_event = Box::new(move |event: RunEvent| drop(tx.try_send(event)));
-            let _ = this.update(cx, |m, _| m.in_flight = true);
+            // The last look before the plan is handed over: a download ended meanwhile, or whose
+            // model is gone, sends nothing.
+            let begin = |m: &mut DownloadModel, _: &mut Context<DownloadModel>| {
+                let unsent = m.is_planning();
+                m.in_flight |= unsent;
+                unsent
+            };
+            if !this.update(cx, begin).unwrap_or(false) {
+                return;
+            }
             let run = cx.update(|cx| {
                 let opts = RunOptions::new()
                     .authorize(crate::oauth2_signin::authorize_options(cx))

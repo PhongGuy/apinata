@@ -34,11 +34,13 @@ use crate::draft_store;
 use crate::env_editor::EnvEditor;
 use crate::example_view::ExampleView;
 use crate::git_status::{GitChange, item_file};
+use crate::grpc_call_model::GrpcCallPhase;
 use crate::har_export;
 use crate::keymap::{
     DiscardChanges, FocusResponse, FocusUrl, NewRequest, NextSection, OpenEnvironments,
     PreviousSection, RedoActive, SHELL_CONTEXT, SaveActive, UndoActive,
 };
+use crate::mcp_model::McpPhase;
 use crate::menu_focus::{self, Before};
 use crate::palette::{OpenCommandPalette, TabSwitchEntry, TabTarget};
 use crate::request_editor::{CancelRequest, RequestEditor, SendRequest};
@@ -51,6 +53,7 @@ use crate::style::{self, ROW_HEIGHT, SPACE_1, TAB_MAX_WIDTH};
 use crate::tabs::{Side, TabEntry, TabId, TabKind, Tabs, tab_details, tab_place};
 use crate::ui;
 use crate::workspace::{Workspace, WorkspaceEvent, label_or_dir};
+use crate::ws_model::WsPhase;
 use crate::zoom;
 use gpui_kit::component::WindowExt as _;
 
@@ -346,6 +349,78 @@ impl TabView {
             TabView::Capture(e) => e.focus_handle(cx),
         }
     }
+
+    /// Ends the view's work that has sent nothing yet, and sessions still connecting. HTTP work in
+    /// flight, open sessions and finished results are left alone, and calling it again does
+    /// nothing.
+    fn release_unsent(&self, cx: &mut App) {
+        match self {
+            TabView::Request(e) => {
+                let editor = e.read(cx);
+                let send = editor.send_model().clone();
+                let download = editor.response().read(cx).download().clone();
+                let ws = editor.ws_model().clone();
+                let mcp = editor.mcp_model().clone();
+                let grpc_call = editor.grpc_call().clone();
+                let grpc_schema = editor.grpc_model().clone();
+                send.update(cx, |m, cx| {
+                    if m.is_planning() {
+                        m.cancel(cx);
+                    }
+                });
+                download.update(cx, |m, cx| {
+                    if m.is_planning() {
+                        m.cancel(cx);
+                    }
+                });
+                ws.update(cx, |m, cx| {
+                    if *m.phase() == WsPhase::Connecting {
+                        m.disconnect(cx);
+                    }
+                });
+                mcp.update(cx, |m, cx| {
+                    if matches!(m.phase(), McpPhase::Approving | McpPhase::Connecting) {
+                        m.disconnect(cx);
+                    } else if m.is_call_unsent() {
+                        m.cancel_call(cx);
+                    }
+                });
+                // The call goes first: it would take its schema load's end as its own failure.
+                grpc_call.update(cx, |m, cx| {
+                    if *m.phase() == GrpcCallPhase::Starting {
+                        m.cancel(cx);
+                    }
+                });
+                grpc_schema.update(cx, |m, cx| {
+                    if m.is_loading() {
+                        m.cancel_load(cx);
+                    }
+                });
+            }
+            TabView::Runner(e) => {
+                let view = e.read(cx);
+                let (run, load) = (view.model().clone(), view.load_model().cloned());
+                run.update(cx, |m, cx| {
+                    if m.is_planning() {
+                        m.cancel(cx);
+                    }
+                });
+                if let Some(load) = load {
+                    load.update(cx, |m, cx| {
+                        if m.is_unsent() {
+                            m.cancel(cx);
+                        }
+                    });
+                }
+            }
+            // None of these ever starts a send, a run, a load test, a download or a session.
+            TabView::Config(_)
+            | TabView::Env(_)
+            | TabView::Example(_)
+            | TabView::Broken(_)
+            | TabView::Capture(_) => {}
+        }
+    }
 }
 
 /// The payload of a tab drag: the tab, its collection and the label the drag preview shows.
@@ -617,6 +692,13 @@ impl TabArea {
             })
             .filter(|m| m.read(cx).is_running())
             .collect()
+    }
+
+    /// Ends every tab's unsent work, as dropping its view would, and keeps the views.
+    pub(crate) fn release_unsent(&self, cx: &mut App) {
+        for (_, view) in self.editors.values() {
+            view.release_unsent(cx);
+        }
     }
 
     /// The runner view of tab `id`; made as soon as the runner tab opens.
@@ -963,14 +1045,20 @@ impl TabArea {
             !acked
         });
         // A tab that turned between a request and a broken file gets the other view.
-        self.editors.retain(|id, (kind, view)| {
-            ws.tabs().get(*id).is_some_and(|e| {
+        let dropped = self.editors.extract_if(|id, (kind, view)| {
+            !ws.tabs().get(*id).is_some_and(|e| {
                 let same_view =
                     matches!(view, TabView::Broken(_)) == matches!(e.kind, TabKind::Broken(_));
                 same_view
                     && (!matches!(view, TabView::Config(_) | TabView::Runner(_)) || e.kind == *kind)
             })
         });
+        // Whatever still holds a dropped view's models, such as the last drawn frame, would keep
+        // its unsent work going, so that work is ended here and not left to the drop.
+        for (_, (_, view)) in dropped.collect::<Vec<_>>() {
+            view.release_unsent(cx);
+        }
+        let ws = self.workspace.read(cx);
         let runners: Vec<TabEntry> = ws
             .tabs()
             .entries()
