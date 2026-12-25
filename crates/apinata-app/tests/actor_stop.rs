@@ -161,3 +161,29 @@ fn a_send_after_a_failed_open_fails_fast(cx: &mut TestAppContext) {
         "{found:?}"
     );
 }
+
+// A delete asks about edits no snapshot shows yet, so a stop or a refusal must not leave one
+// counted for good.
+#[gpui_kit::test]
+fn an_edit_is_in_flight_only_until_a_snapshot_or_a_stop(cx: &mut TestAppContext) {
+    let dir = two_requests();
+    // The opening snapshot is seq 1 and the first edit's is 2; the one after it panics.
+    let faults = Faults {
+        publish: Some(|seq| assert!(seq < 3, "publish exploded")),
+        ..Faults::default()
+    };
+    let model = faulty(cx, &dir, faults);
+    let targets = |cx: &mut TestAppContext| -> Vec<Target> {
+        model.read_with(cx, |m, _| m.targets_in_flight().cloned().collect())
+    };
+    for _ in 0..2 {
+        assert!(targets(cx).is_empty());
+        send(cx, &model, edit_url("a.yml", "http://x/1"));
+        assert_eq!(targets(cx), [Target::Request(ip("a.yml"))]);
+        cx.run_until_parked();
+    }
+    assert!(model.read_with(cx, |m, _| m.stopped()));
+    assert!(targets(cx).is_empty(), "a stop drops them");
+    send(cx, &model, edit_url("a.yml", "http://x/2"));
+    assert!(targets(cx).is_empty(), "a refused edit never counts");
+}

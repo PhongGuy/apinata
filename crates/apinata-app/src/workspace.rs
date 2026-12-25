@@ -2770,6 +2770,14 @@ impl Workspace {
             .is_some_and(|c| c.model.read(cx).in_flight(target, field))
     }
 
+    /// The targets in the collection at `root` with an edit the actor has not acknowledged yet,
+    /// once for each such field; empty when it is not open.
+    pub fn targets_in_flight(&self, root: &Path, cx: &App) -> Vec<Target> {
+        self.entry(root).map_or_else(Vec::new, |c| {
+            c.model.read(cx).targets_in_flight().cloned().collect()
+        })
+    }
+
     /// Sets how collections are watched and restarts every watcher with it; `None` stops
     /// watching. A collection whose watching failed stays stopped.
     pub fn set_watch_factory(&mut self, factory: Option<WatchFactory>, cx: &mut Context<Self>) {

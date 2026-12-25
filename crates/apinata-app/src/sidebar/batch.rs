@@ -422,7 +422,7 @@ pub fn items_label(n: usize) -> String {
 
 /// The detail line shared by the bulk prompts, before any permanence note: the `unpicked` rows
 /// a selected folder takes along (or that folders go whole when there are none) and lost edits.
-fn bulk_detail(items: Tally, unpicked: Tally, dirty: bool) -> Option<String> {
+fn bulk_detail(items: Tally, unpicked: Tally, dirty: bool, permanent: bool) -> Option<String> {
     let count = |n: usize, noun: &str| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
     let along: Vec<String> = [
         (unpicked.requests, "request"),
@@ -452,21 +452,36 @@ fn bulk_detail(items: Tally, unpicked: Tally, dirty: bool) -> Option<String> {
     };
     let parts: Vec<String> = folder
         .into_iter()
-        .chain(dirty.then(|| "Unsaved edits are lost.".to_owned()))
+        .chain(dirty.then(|| lost_edits(permanent).to_owned()))
         .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// The prompt for deleting one row. `permanent` says the delete cannot be undone, as it is
-/// when there is no trash, and makes Cancel the default so a stray Enter keeps the files.
-pub fn single_delete_ask(name: &str, folder: bool, permanent: bool) -> Ask {
-    let inside = folder.then_some("Everything inside it is deleted too.");
-    let mut ask = delete_ask(format!("Delete \"{name}\"?"), inside);
+/// The sentence about edits a delete drops: Undo brings the items back without them, and a
+/// `permanent` delete has no Undo to speak of.
+fn lost_edits(permanent: bool) -> &'static str {
     if permanent {
-        ask.detail = Some(match inside {
-            Some(text) => format!("{text} This is permanent.").into(),
-            None => "This is permanent.".into(),
-        });
+        "Unsaved edits are lost."
+    } else {
+        "Unsaved edits are lost, and Undo doesn't bring them back."
+    }
+}
+
+/// The prompt for deleting one row; `dirty` says unsaved edits go with it. `permanent` says the
+/// delete cannot be undone, as it is when there is no trash, and makes Cancel the default so a
+/// stray Enter keeps the files.
+pub fn single_delete_ask(name: &str, folder: bool, permanent: bool, dirty: bool) -> Ask {
+    let parts: Vec<&str> = [
+        folder.then_some("Everything inside it is deleted too."),
+        dirty.then(|| lost_edits(permanent)),
+        permanent.then_some("This is permanent."),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut ask = delete_ask(format!("Delete \"{name}\"?"), None);
+    ask.detail = (!parts.is_empty()).then(|| parts.join(" ").into());
+    if permanent {
         ask.default = ask.cancel;
     }
     ask
@@ -476,7 +491,7 @@ pub fn single_delete_ask(name: &str, folder: bool, permanent: bool) -> Ask {
 /// and Cancel is the default.
 pub fn permanent_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
     let mut ask = bulk_delete_ask(items, unpicked, dirty);
-    ask.detail = Some(match bulk_detail(items, unpicked, dirty) {
+    ask.detail = Some(match bulk_detail(items, unpicked, dirty, true) {
         Some(text) => format!("{text} This is permanent.").into(),
         None => "This is permanent.".into(),
     });
@@ -488,7 +503,7 @@ pub fn permanent_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
 /// selected folders that were not selected themselves.
 pub fn bulk_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
     let mut ask = delete_ask(format!("Delete {}?", items.describe()), None);
-    ask.detail = bulk_detail(items, unpicked, dirty).map(Into::into);
+    ask.detail = bulk_detail(items, unpicked, dirty, false).map(Into::into);
     ask
 }
 

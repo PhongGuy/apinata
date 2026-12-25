@@ -1,7 +1,7 @@
 use apinata_app::command::{Notice, NoticeKind, Target};
 use apinata_app::sidebar::batch::{
     Batch, Refusal, UndoClaim, Verb, bulk_delete_ask, claim_undo, delete_for_good_ask, items_label,
-    permanent_delete_ask,
+    permanent_delete_ask, single_delete_ask,
 };
 use apinata_app::sidebar::multi::Tally;
 use apinata_app::ui::ToastKind;
@@ -163,7 +163,10 @@ fn counts_and_the_delete_prompt_text() {
     let dirty = bulk_delete_ask(t(1, 1), none, true);
     assert_eq!(
         dirty.detail.as_deref(),
-        Some("Folders are deleted with everything inside them. Unsaved edits are lost.")
+        Some(
+            "Folders are deleted with everything inside them. Unsaved edits are lost, and Undo \
+             doesn't bring them back."
+        )
     );
     assert_eq!((dirty.default, dirty.cancel), (1, 0));
     // Without a folder in the set, the folder sentence is left out.
@@ -174,7 +177,7 @@ fn counts_and_the_delete_prompt_text() {
     assert_eq!(bulk_delete_ask(t(0, 2), none, false).detail, None);
     assert_eq!(
         bulk_delete_ask(t(0, 2), none, true).detail.as_deref(),
-        Some("Unsaved edits are lost.")
+        Some("Unsaved edits are lost, and Undo doesn't bring them back.")
     );
 }
 
@@ -195,7 +198,7 @@ fn the_delete_prompt_counts_rows_inside_folders_that_were_not_selected() {
         detail(bulk_delete_ask(t(2, 4, 0), t(0, 3, 0), true)).as_deref(),
         Some(
             "3 requests in these folders were not selected and will be deleted too. \
-             Unsaved edits are lost."
+             Unsaved edits are lost, and Undo doesn't bring them back."
         )
     );
     assert_eq!(
@@ -650,4 +653,48 @@ fn several_originals_are_counted_and_each_says_why() {
     let two = "Pasted copies, but 2 of 3 originals were not fully removed: \
                b.yml (it has unsaved edits), c.yml (only part of it was deleted: in use)";
     assert_eq!(b.summary(), Some((ToastKind::Warning, two.to_owned())));
+}
+
+#[test]
+fn the_question_for_one_item_names_lost_edits_and_undo_only_where_there_is_one() {
+    let detail = |folder, permanent, dirty| {
+        let ask = single_delete_ask("users", folder, permanent, dirty);
+        assert_eq!(&*ask.title, "Delete \"users\"?");
+        assert_eq!(ask.default, if permanent { ask.cancel } else { 1 });
+        ask.detail.map(|d| d.to_string())
+    };
+    assert_eq!(detail(false, false, false), None);
+    assert_eq!(
+        detail(true, false, false).as_deref(),
+        Some("Everything inside it is deleted too.")
+    );
+    assert_eq!(
+        detail(false, false, true).as_deref(),
+        Some("Unsaved edits are lost, and Undo doesn't bring them back.")
+    );
+    assert_eq!(
+        detail(true, false, true).as_deref(),
+        Some(
+            "Everything inside it is deleted too. Unsaved edits are lost, and Undo doesn't bring \
+             them back."
+        )
+    );
+    assert_eq!(
+        detail(false, true, true).as_deref(),
+        Some("Unsaved edits are lost. This is permanent.")
+    );
+    assert_eq!(
+        detail(true, true, false).as_deref(),
+        Some("Everything inside it is deleted too. This is permanent.")
+    );
+    let several = Tally {
+        folders: 0,
+        requests: 2,
+        others: 0,
+    };
+    let ask = permanent_delete_ask(several, Tally::default(), true);
+    assert_eq!(
+        ask.detail.as_deref(),
+        Some("Unsaved edits are lost. This is permanent.")
+    );
 }

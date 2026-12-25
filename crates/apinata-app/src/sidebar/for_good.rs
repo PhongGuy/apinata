@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use apinata_core::ItemPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Context, Window};
 
@@ -31,7 +32,8 @@ impl Sidebar {
             return;
         }
         let (root, generation) = (batch.root().to_path_buf(), batch.generation());
-        let ask = delete_for_good_ask(&refused, self.loses_edits(&root, &refused, cx));
+        let items: Vec<ItemPath> = refused.iter().map(|r| r.item.clone()).collect();
+        let ask = delete_for_good_ask(&refused, self.loses_edits(&root, &items, cx));
         let answer = crate::confirm::ask(ask, window, cx);
         self.offering = true;
         cx.spawn_in(window, async move |this, cx| {
@@ -48,23 +50,25 @@ impl Sidebar {
         .detach();
     }
 
-    // Whether any of `refused` holds unsaved edits: a never saved request's, which only `requests`
-    // lists, or ones held back from a changed file, only in `stale`. Never read from the tree,
-    // where a filter hides rows.
-    fn loses_edits(&self, root: &Path, refused: &[Refusal], cx: &Context<Self>) -> bool {
-        let Some(snapshot) = self.workspace.read(cx).snapshot(root, cx) else {
+    /// Whether unsaved edits at or under any of `items` would go with them: a never saved
+    /// request's, which only `requests` lists, ones held back from a changed file, only in `stale`,
+    /// or ones no snapshot has yet. Never read from the tree, where a filter hides rows.
+    pub(super) fn loses_edits(&self, root: &Path, items: &[ItemPath], cx: &App) -> bool {
+        let workspace = self.workspace.read(cx);
+        let Some(snapshot) = workspace.snapshot(root, cx) else {
             return false;
         };
         let content = &snapshot.content;
         let rows = content.rows.iter().filter(|r| r.dirty).map(|r| &r.path);
         let requests = (content.requests.iter()).filter(|(_, v)| v.dirty);
-        let held = snapshot.stale.keys().filter_map(|target| match target {
+        let in_flight = workspace.targets_in_flight(root, cx);
+        let unseen = (snapshot.stale.keys().chain(&in_flight)).filter_map(|target| match target {
             Target::Request(path) | Target::Folder(path) => Some(path),
             Target::Collection | Target::Environment(_) => None,
         });
         rows.chain(requests.map(|(path, _)| path))
-            .chain(held)
-            .any(|path| refused.iter().any(|r| is_within(path, &r.item)))
+            .chain(unseen)
+            .any(|path| items.iter().any(|item| is_within(path, item)))
     }
 
     // Deletes what the user agreed to, only in the instance they were asked about, and reports

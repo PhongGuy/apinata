@@ -260,6 +260,11 @@ impl CollectionModel {
         self.fields.contains_key(&(target.clone(), field))
     }
 
+    /// The targets with a sent edit that is not yet in a snapshot, once for each such field.
+    pub fn targets_in_flight(&self) -> impl Iterator<Item = &Target> {
+        self.fields.keys().map(|(target, _)| target)
+    }
+
     /// How many commands other than `Plan`, `WsPrepare`, `SioPrepare`, `McpPrepare`,
     /// `GrpcPrepare`, `SecretValues`, `Search`, `RevealSecret` and the orphan commands await
     /// acknowledgement; 0 after an open failure.

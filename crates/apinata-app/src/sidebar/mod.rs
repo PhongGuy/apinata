@@ -2332,11 +2332,11 @@ impl Sidebar {
             return;
         }
         let rows = &snapshot.content.rows;
-        let dirty = self.dirty_within(&root, keys.iter().map(|k| &k.path));
         let items = multi::tally(rows, &keys);
         let unpicked = self.multi.unpicked(rows);
         let unpicked_rows = multi::tally_rows(unpicked.iter().copied());
         let paths: Vec<ItemPath> = keys.into_iter().map(|k| k.path).collect();
+        let dirty = self.loses_edits(&root, &paths, cx);
         let trash = self.workspace.read(cx).trash_available();
         // The trash makes a prompt needless unless unsaved edits, or rows nobody selected inside
         // a selected folder, would go with the items.
@@ -2369,18 +2369,6 @@ impl Sidebar {
         (self.workspace.read(cx).snapshot(root, cx)).is_some_and(|snapshot| {
             let mut rows = snapshot.content.rows.iter();
             rows.any(|r| r.dirty && crate::stale::is_within(&r.path, item))
-        })
-    }
-
-    // Whether a request with unsaved edits sits at or under any of `paths` of `root`.
-    fn dirty_within<'a>(&self, root: &Path, paths: impl Iterator<Item = &'a ItemPath>) -> bool {
-        let paths: Vec<&ItemPath> = paths.collect();
-        self.rows.values().any(|n| {
-            n.dirty
-                && n.root == root
-                && paths
-                    .iter()
-                    .any(|p| n.path == **p || crate::stale::is_within(&n.path, p))
         })
     }
 
@@ -2430,7 +2418,8 @@ impl Sidebar {
         let (root, item, example) = (node.root.clone(), node.path.clone(), node.example);
         let folder = node.kind == NodeKind::Folder;
         let trash = example.is_none() && self.workspace.read(cx).trash_available();
-        if trash && !self.dirty_within(&root, std::iter::once(&item)) {
+        let dirty = example.is_none() && self.loses_edits(&root, std::slice::from_ref(&item), cx);
+        if trash && !dirty {
             self.clear_redo(cx);
             self.send_deletes(&root, vec![item], true, window, cx);
             return;
@@ -2438,9 +2427,9 @@ impl Sidebar {
         let ask = match example {
             Some(_) => crate::confirm::delete_ask(format!("Delete \"{}\"?", node.name), None),
             None if node.kind == NodeKind::Broken => {
-                single_delete_ask(node.path.file_name(), false, !trash)
+                single_delete_ask(node.path.file_name(), false, !trash, dirty)
             }
-            None => single_delete_ask(&node.name, folder, !trash),
+            None => single_delete_ask(&node.name, folder, !trash, dirty),
         };
         let answer = crate::confirm::ask(ask, window, cx);
         cx.spawn_in(window, async move |this, cx| {
