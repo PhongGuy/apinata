@@ -544,15 +544,15 @@ impl SecretStore for ListOnce<'_> {
         self.inner.list_roots()
     }
 
-    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
-        self.inner.same_entry(a, b)
+    fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+        self.inner.entry_of(key)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::ListOnce;
-    use apinata_core::{MemoryStore, SecretKey, SecretStore};
+    use apinata_core::{MemoryStore, SecretError, SecretKey, SecretStore};
     use std::path::PathBuf;
 
     #[test]
@@ -565,14 +565,29 @@ mod tests {
         assert_eq!(store.list_roots().unwrap(), [PathBuf::from("/old/c")]);
     }
 
-    // A long Windows path and its plain form are one keychain entry on every system, and a
-    // comparison opens no keychain.
+    /// Lists every entry under a lower-case environment.
+    struct LowerCase;
+
+    impl SecretStore for LowerCase {
+        fn get(&self, _: &SecretKey) -> Result<Option<String>, SecretError> {
+            Ok(None)
+        }
+        fn set(&self, _: &SecretKey, _: &str) -> Result<(), SecretError> {
+            Ok(())
+        }
+        fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
+            Ok(())
+        }
+        fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+            let environment = key.environment.to_lowercase();
+            Ok(SecretKey::new(&key.collection, environment, &key.variable))
+        }
+    }
+
     #[test]
-    fn same_entry_is_passed_through() {
-        let keychain = apinata_core::LazyKeychain::default();
-        let store = ListOnce::new(&keychain);
-        let long = SecretKey::new(r"\\?\C:\work\api", "dev", "t");
-        assert!(store.same_entry(&long, &SecretKey::new(r"C:\work\api", "dev", "t")));
-        assert!(!store.same_entry(&long, &SecretKey::new(r"C:\work\api", "dev", "u")));
+    fn entry_of_is_passed_through() {
+        let store = ListOnce::new(&LowerCase);
+        let asked = SecretKey::new("/c", "Dev", "t");
+        assert_eq!(store.entry_of(&asked), Ok(SecretKey::new("/c", "dev", "t")));
     }
 }

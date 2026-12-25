@@ -284,10 +284,6 @@ impl SecretStore for KeychainStore {
         }
         Ok(roots.into_iter().collect())
     }
-
-    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
-        same_account(a, b)
-    }
 }
 
 /// An account's path without the verbatim prefix a legacy account kept, so both name one root.
@@ -315,25 +311,6 @@ fn search_spec(service: &str) -> HashMap<&'static str, String> {
 fn account(key: &SecretKey) -> String {
     let lossy = key.collection.to_string_lossy();
     account_for(&strip_verbatim(&lossy), key)
-}
-
-/// Whether two keys name one keychain entry: one account name, ignoring case on Windows, whose
-/// credential names are case-insensitive.
-pub(crate) fn same_account(a: &SecretKey, b: &SecretKey) -> bool {
-    let (a, b) = (account(a), account(b));
-    a == b || (cfg!(windows) && equal_ignoring_case(&a, &b))
-}
-
-/// Equal once each character is put in lower case and then in upper case. Windows does not say how
-/// it folds a name, so this joins every pair that either case joins: a wrong "equal" only leaves an
-/// entry behind, a wrong "different" could delete a value.
-fn equal_ignoring_case(a: &str, b: &str) -> bool {
-    fn folded(name: &str) -> impl Iterator<Item = char> {
-        name.chars()
-            .flat_map(char::to_lowercase)
-            .flat_map(char::to_uppercase)
-    }
-    folded(a).eq(folded(b))
 }
 
 /// The account name saved before the verbatim prefix was dropped, or `None` when the path has
@@ -631,51 +608,6 @@ mod tests {
         cred.set_error(Error::Invalid("armed".into(), "armed".into()));
         assert_eq!(listed(&keychain, "/home/u/c").len(), 1);
         assert!(entry.get_password().is_err());
-    }
-
-    #[test]
-    fn case_is_ignored_in_every_script_and_nothing_else_is() {
-        for (a, b) in [
-            ("dev", "Dev"),
-            ("caf\u{e9}", "CAF\u{c9}"),
-            ("\u{434}\u{435}\u{432}", "\u{414}\u{415}\u{412}"),
-            // A final sigma and a plain one are equal only in upper case.
-            ("\u{3bf}\u{3c2}", "\u{3bf}\u{3c3}"),
-            // The Kelvin sign and `k` are equal only in lower case.
-            ("\u{212a}", "k"),
-            // The capital sharp s and the small one are equal only if lower case is applied first.
-            ("\u{1e9e}", "\u{df}"),
-            // One name that needs lower case for the Kelvin sign and upper case for the sigma.
-            ("\u{212a}\u{3bf}\u{3c2}", "k\u{3bf}\u{3c3}"),
-        ] {
-            assert!(equal_ignoring_case(a, b), "{a} {b}");
-        }
-        for (a, b) in [
-            ("dev", "dev2"),
-            ("dev", "d\u{e9}v"),
-            ("a-b", "a_b"),
-            ("dev ", "dev"),
-        ] {
-            assert!(!equal_ignoring_case(a, b), "{a} {b}");
-        }
-    }
-
-    #[test]
-    fn two_keys_are_one_entry_by_account_and_by_case_only_on_windows() {
-        let (keychain, _raw) = store();
-        let key = SecretKey::new("/home/u/c", "dev", "token");
-        assert!(keychain.same_entry(&key, &key));
-        for other in [
-            SecretKey::new("/home/u/c", "Dev", "token"),
-            SecretKey::new("/home/u/c", "dev", "Token"),
-            SecretKey::new("/home/u/C", "dev", "token"),
-        ] {
-            assert_eq!(keychain.same_entry(&key, &other), cfg!(windows));
-        }
-        assert!(!keychain.same_entry(&key, &SecretKey::new("/home/u/c", "dev", "t")));
-        // The two spellings of one Windows path share an account on every system.
-        let plain = SecretKey::new(r"C:\work\api", "dev", "t");
-        assert!(keychain.same_entry(&verbatim_key(), &plain));
     }
 
     #[test]

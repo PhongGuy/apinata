@@ -627,8 +627,9 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
     Ok(warnings)
 }
 
-/// Move the stored value of each of `variables` from environment `from` to `to`. A failed move is
-/// a warning, and the old entry goes only once the new one is written.
+/// Move the stored value of each of `variables` from environment `from` to `to`, unless both names
+/// are one entry. A failed move is a warning, and the old entry goes only once the new one is
+/// written.
 fn move_secrets<H: EnvHost + ?Sized>(
     host: &H,
     from: &str,
@@ -644,12 +645,12 @@ fn move_secrets<H: EnvHost + ?Sized>(
             let Some(value) = value else {
                 return Ok(());
             };
-            store.set(&new, &value)?;
-            // Where both names are one entry, deleting the old one would take the value just
-            // written.
-            if store.same_entry(&old, &new) {
+            // Where both names are one entry the value is in place already, and deleting the old
+            // name would remove it.
+            if store.entry_of(&old)? == store.entry_of(&new)? {
                 return Ok(());
             }
+            store.set(&new, &value)?;
             store.delete(&old)
         });
         if let Err(error) = moved {

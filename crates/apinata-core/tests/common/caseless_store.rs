@@ -1,37 +1,28 @@
-//! A secret store that takes names differing only in case for one entry, as Windows documents
-//! its own. The app's suite includes this file too, so both share one definition.
+//! A secret store that takes names differing only in case for one entry, as the keychain does on
+//! Windows. The app's suite includes this file too, so both share one definition.
 #![allow(dead_code)] // each including suite uses a different subset
 
 use apinata_core::{MemoryStore, SecretError, SecretKey, SecretStore};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Which spelling an entry has after a write under another one. Windows documents neither.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Spelling {
-    KeepsOld,
-    TakesNew,
-}
-
-pub const BOTH: [Spelling; 2] = [Spelling::KeepsOld, Spelling::TakesNew];
-
+/// One entry per name, which keeps the spelling it was first written with.
+#[derive(Default)]
 pub struct CaselessStore {
     inner: MemoryStore,
-    spelling: Spelling,
     /// Calls of `list`.
     pub lists: AtomicUsize,
-    /// Calls of `same_entry`.
-    pub compares: AtomicUsize,
+    /// Calls of `entry_of`.
+    pub asks: AtomicUsize,
+    /// `entry_of` fails.
+    pub refuse_names: AtomicBool,
+    /// `set` fails.
+    pub refuse_writes: AtomicBool,
 }
 
 impl CaselessStore {
-    pub fn new(spelling: Spelling) -> CaselessStore {
-        CaselessStore {
-            inner: MemoryStore::new(),
-            spelling,
-            lists: AtomicUsize::new(0),
-            compares: AtomicUsize::new(0),
-        }
+    pub fn new() -> CaselessStore {
+        CaselessStore::default()
     }
 
     /// The key the entry `key` names is held under now, or `key` itself when there is none.
@@ -43,9 +34,17 @@ impl CaselessStore {
 }
 
 fn same(a: &SecretKey, b: &SecretKey) -> bool {
-    a.collection == b.collection
-        && a.environment.to_lowercase() == b.environment.to_lowercase()
-        && a.variable.to_lowercase() == b.variable.to_lowercase()
+    let fold = |k: &SecretKey| (k.environment.to_lowercase(), k.variable.to_lowercase());
+    a.collection == b.collection && fold(a) == fold(b)
+}
+
+fn refuse_if(switch: &AtomicBool) -> Result<(), SecretError> {
+    if switch.load(Ordering::SeqCst) {
+        return Err(SecretError::Unavailable {
+            message: "locked".into(),
+        });
+    }
+    Ok(())
 }
 
 impl SecretStore for CaselessStore {
@@ -54,14 +53,8 @@ impl SecretStore for CaselessStore {
     }
 
     fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError> {
-        let held = self.held(key)?;
-        match self.spelling {
-            Spelling::KeepsOld => self.inner.set(&held, value),
-            Spelling::TakesNew => {
-                self.inner.delete(&held)?;
-                self.inner.set(key, value)
-            }
-        }
+        refuse_if(&self.refuse_writes)?;
+        self.inner.set(&self.held(key)?, value)
     }
 
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
@@ -77,8 +70,9 @@ impl SecretStore for CaselessStore {
         self.inner.list_roots()
     }
 
-    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
-        self.compares.fetch_add(1, Ordering::SeqCst);
-        same(a, b)
+    fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+        self.asks.fetch_add(1, Ordering::SeqCst);
+        refuse_if(&self.refuse_names)?;
+        self.held(key)
     }
 }

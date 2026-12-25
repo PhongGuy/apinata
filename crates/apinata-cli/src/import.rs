@@ -1285,9 +1285,9 @@ impl SecretStore for ReportOnUse {
         self.inner.list_roots()
     }
 
-    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
-        // Not reported: a comparison does not use the store.
-        self.inner.same_entry(a, b)
+    fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+        self.report();
+        self.inner.entry_of(key)
     }
 }
 
@@ -1513,18 +1513,35 @@ mod tests {
         assert_eq!(store.list(Path::new("/a")).unwrap().len(), 1);
     }
 
-    // A long Windows path and its plain form are one keychain entry on every system, and a
-    // comparison opens no keychain.
     #[cfg(debug_assertions)]
     #[test]
-    fn the_reporting_wrapper_passes_same_entry_through() {
-        use apinata_core::{LazyKeychain, SecretKey, SecretStore};
-        let store = super::ReportOnUse {
-            name: "keychain",
-            inner: std::sync::Arc::new(LazyKeychain::default()),
+    fn the_reporting_wrapper_passes_entry_of_through() {
+        use super::{Arc, ReportOnUse, SecretError, SecretKey, SecretStore};
+
+        /// Lists every entry under a lower-case environment.
+        struct LowerCase;
+
+        impl SecretStore for LowerCase {
+            fn get(&self, _: &SecretKey) -> Result<Option<String>, SecretError> {
+                Ok(None)
+            }
+            fn set(&self, _: &SecretKey, _: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
+            fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
+                Ok(())
+            }
+            fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+                let environment = key.environment.to_lowercase();
+                Ok(SecretKey::new(&key.collection, environment, &key.variable))
+            }
+        }
+
+        let store = ReportOnUse {
+            name: "lower case",
+            inner: Arc::new(LowerCase),
         };
-        let long = SecretKey::new(r"\\?\C:\work\api", "dev", "t");
-        assert!(store.same_entry(&long, &SecretKey::new(r"C:\work\api", "dev", "t")));
-        assert!(!store.same_entry(&long, &SecretKey::new(r"C:\work\api", "dev", "u")));
+        let asked = SecretKey::new("/c", "Dev", "t");
+        assert_eq!(store.entry_of(&asked), Ok(SecretKey::new("/c", "dev", "t")));
     }
 }
