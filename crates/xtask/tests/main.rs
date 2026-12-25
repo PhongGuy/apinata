@@ -6,6 +6,7 @@
 // Test helpers panic by design; a failed unwrap or expect there is a failed test.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod clippy_config;
 mod dev_desktop;
 mod foreign_patterns;
 mod icons;

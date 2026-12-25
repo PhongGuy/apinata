@@ -67,15 +67,9 @@ pub(crate) fn plan_and_resolve(
     cx: &mut App,
 ) -> async_channel::Receiver<Result<Resolved, String>> {
     let no_token = |e: &ResolveError| matches!(e, ResolveError::OAuth2NoToken { .. });
-    plan_and_resolve_with(
-        workspace,
-        root,
-        item,
-        apinata_core::resolve,
-        no_token,
-        window,
-        cx,
-    )
+    #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
+    let build = apinata_core::resolve;
+    plan_and_resolve_with(workspace, root, item, build, no_token, window, cx)
 }
 
 /// `plan_and_resolve`, building the request with `build`; `no_token` says which of its errors
@@ -158,6 +152,7 @@ fn masking_secrets(
     ctx: &VarContext,
     request: &ResolvedRequest,
 ) -> Vec<NamedSecret> {
+    #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
     let mut found = known_secrets(file, ctx).unwrap_or_default();
     let missed: Vec<String> = (request.sensitive_values().iter())
         .filter(|v| !found.iter().any(|s| s.value() == v.as_str()))

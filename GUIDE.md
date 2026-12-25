@@ -941,7 +941,9 @@ a script. When the run would reach any host that is not local, Start load test
 names those hosts in a confirmation every time, and the answer is never
 remembered. While it runs, a live strip shows the active users, requests sent,
 rate per second, error rate and latency (p50, p95 and p99). Cancel stops it and
-keeps the report so far. The finished report is the same text
+keeps the report so far. Cancel also shows while the test is still being planned or
+waits for that confirmation; there it goes back to the settings with no report. The
+finished report is the same text
 `apinata run --users` prints, with Copy and Export JSON; when limits are set, its
 headline ends in a green "limits met" or a red "limits failed" naming the limits
 that were not met. The app runs one load test at a time,

@@ -77,6 +77,7 @@ pub fn pending_launches(
             scripts_enabled && !request.script(ScriptPhase::BeforeConnect).trim().is_empty();
         for index in 0..total {
             let iteration = ctx.for_iteration(data, index, total);
+            #[expect(clippy::disallowed_methods, reason = "runs on a background thread")]
             let resolved = prepare_mcp(request, &iteration, root)
                 .ok()
                 .and_then(|target| {

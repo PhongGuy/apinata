@@ -1067,6 +1067,10 @@ pub fn env_view(
 }
 
 /// Store `sid` and `theme` for 127.0.0.1 in `exec`'s jar through a real send.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sends a request it resolves itself"
+)]
 pub fn fill_jar(exec: &apinata_core::Executor) {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -1106,6 +1110,10 @@ pub fn network_installed(cx: &mut gpui_kit::TestAppContext) {
 }
 
 /// Sends a GET to `<uri>/ok` through `exec` directly, on the app's tokio runtime.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sends a request it resolves itself"
+)]
 pub fn send_direct(cx: &mut gpui_kit::TestAppContext, exec: &apinata_core::Executor, uri: &str) {
     let col = collection_for(uri, "");
     let c = apinata_core::Collection::open(col.path()).unwrap();

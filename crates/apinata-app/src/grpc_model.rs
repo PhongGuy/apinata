@@ -473,6 +473,7 @@ async fn fetch(
     let source = match SchemaSource::for_item_with(&prepared.file, &prepared.protobuf, &context) {
         Ok(source) => source,
         Err(e) => {
+            #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
             let hidden = prepare_grpc_connection(&prepared.file, &context)
                 .map(|t| t.hidden_values())
                 .unwrap_or_default();
@@ -499,13 +500,17 @@ async fn fetch(
             // Reflection carries the token, so it is made ready first; a proto compile never signs in.
             let cancel = CancelHandle::new();
             if let Err(e) = exec.prepare_auth(&file, &context, &how, &cancel).await {
+                #[expect(clippy::disallowed_methods, reason = "runs on the tokio runtime")]
                 let hidden = prepare_grpc_connection(&file, &context)
                     .map(|t| t.hidden_values())
                     .unwrap_or_default();
                 let failure: LoadFailure = SecretMask::new(&hidden).redact(&e.to_string()).into();
                 // Nothing was sent, so only the request's hidden characters are true of it.
-                return Err(failure.warned(unsent_hidden_warnings(&file, &context)));
+                #[expect(clippy::disallowed_methods, reason = "runs on the tokio runtime")]
+                let unsent = unsent_hidden_warnings(&file, &context);
+                return Err(failure.warned(unsent));
             }
+            #[expect(clippy::disallowed_methods, reason = "runs on the tokio runtime")]
             let target = prepare_grpc_connection(&file, &context)
                 .map_err(|e| crate::response_pane::resolve_line(&e))?;
             let mask = SecretMask::new(&target.hidden_values());

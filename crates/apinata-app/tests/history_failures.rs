@@ -506,3 +506,61 @@ fn grpc_rows_never_reach_history_or_the_failure_list(cx: &mut TestAppContext) {
     assert_eq!(runner_failures(&rows), [web]);
     assert_eq!(rows.len(), 1, "a gRPC row was kept");
 }
+
+#[gpui_kit::test]
+fn a_refused_send_keeps_its_method_and_hides_its_credential(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let secret = "Fail-S3cret-7";
+    let url = format!("http://127.0.0.1:{}/ok/{secret}", dead_port());
+    let file = format!(
+        "{}  auth:\n    type: bearer\n    token: {secret}\n",
+        request("a", &url).replace("method: GET", "method: POST")
+    );
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &file)]);
+    let s = started(cx, &col);
+    let store = cx.update(|cx| cx.global::<ResponseStore>().clone());
+    let model = sender(cx, &s.ws);
+    assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+    finished(cx, &model);
+    let roots = [s.root.clone()];
+    wait_real(cx, |_| !store.failures(&roots).is_empty());
+    let got = store.failures(&roots).remove(0);
+    assert_eq!(got.method, "POST");
+    assert!(got.url.contains("/ok/"), "{}", got.url);
+    assert!(!got.url.contains(secret), "{}", got.url);
+}
+
+#[gpui_kit::test]
+fn a_runs_failure_hides_a_token_only_another_of_its_requests_holds(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, wiremock::ResponseTemplate::new(200));
+    let secret = "Other-S3cret-7";
+    // The refused request writes the token out in its path and knows it for no secret.
+    let refused = format!("http://127.0.0.1:{}/ok/{secret}", dead_port());
+    let holder = format!(
+        "{}  auth:\n    type: bearer\n    token: {secret}\n",
+        request("up", &format!("{}/up", server.uri()))
+    );
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("api/folder.yml", &folder("api")),
+        (
+            "api/down.yml",
+            &request("down", &refused).replace("method: GET", "method: POST"),
+        ),
+        ("api/up.yml", &holder),
+    ]);
+    let s = started(cx, &col);
+    run_api(cx, &s);
+    let store = cx.update(|cx| cx.global::<ResponseStore>().clone());
+    let roots = [s.root.clone()];
+    wait_real(cx, |_| !store.failures(&roots).is_empty());
+    let failures = store.failures(&roots);
+    assert_eq!(failures.len(), 1, "only the refused request failed");
+    let got = &failures[0];
+    assert_eq!((got.item.as_str(), &*got.method), ("api/down.yml", "POST"));
+    assert!(got.url.contains("/ok/"), "{}", got.url);
+    assert!(!got.url.contains(secret), "{}", got.url);
+    let on_disk = std::fs::read_to_string(store.dir().join("failures.json")).unwrap();
+    assert!(!on_disk.contains(secret), "{on_disk}");
+}

@@ -465,7 +465,9 @@ async fn open_call(
         .ok()?;
     let file = prepared.file;
     // Kept before the schema loads, so a failed reflection still shows them.
-    if let Ok(connection) = prepare_grpc_connection(&file, &context) {
+    #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
+    let connection = prepare_grpc_connection(&file, &context);
+    if let Ok(connection) = connection {
         this.update(cx, |m, cx| {
             m.keep_warnings(attempt, &connection.warnings(), cx);
         })
@@ -477,6 +479,7 @@ async fn open_call(
     };
     // Until the call target exists, its connection side names the values to hide.
     let early_mask = || {
+        #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
         let hidden = prepare_grpc_connection(&file, &context)
             .map(|t| t.hidden_values())
             .unwrap_or_default();
@@ -506,6 +509,7 @@ async fn open_call(
     } else {
         None
     };
+    #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
     let target = match prepare_grpc(&file, &context) {
         Ok(target) => target,
         Err(e) => {

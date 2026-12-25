@@ -4783,7 +4783,13 @@ impl RequestEditor {
                         .tooltip_with_action("Send", &SendRequest, Some(KEY_CONTEXT))
                         // A press leaves focus where it was, so a sign-in this send opens
                         // returns to the slot instead, which keeps the Auth tab where it is.
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                            // Cancel stood here a moment ago, so the second click of a double
+                            // click on it must not send again.
+                            let state = this.send_model.read(cx).state();
+                            if event.click_count() >= 2 && matches!(state, SendState::Cancelled) {
+                                return;
+                            }
                             let slot = this.slot_focus.downgrade();
                             this.send_from(Some(slot), cx)
                         })),

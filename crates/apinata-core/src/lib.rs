@@ -320,7 +320,8 @@ pub use load::{
     ErrorTally, LimitVerdict, LoadCounts, LoadError, LoadErrorKind, LoadEvent, LoadLimits,
     LoadMetric, LoadOptions, LoadPoint, LoadProfile, LoadReport, LoadShape, LoadSnapshot,
     LoadStage, LoadStop, LoadSummary, LoadTimeline, MAX_USERS, Percentiles, PlannedPoint,
-    ProfileKind, RequestStats, StageStats, load_hosts, load_secs, run_load,
+    ProfileKind, RequestStats, StageStats, load_hosts, load_secs, network_hosts, request_hosts,
+    run_load,
 };
 pub use mcp::command_line::{CommandLineError, split_command_line};
 pub use mcp::event::{McpBatch, McpDirection, McpEvent, McpEventKind};
