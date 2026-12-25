@@ -7,6 +7,8 @@ use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
 use apinata_app::command::{Command, Edit, MOVE_SLOT, Target};
+use apinata_app::oauth2_editor::OAuth2Field;
+use apinata_app::request_editor::Section;
 use apinata_app::sidebar::UndoDelete;
 use apinata_core::{AuthSpec, OAuth2Flow, OAuth2Spec};
 use gpui_kit::test::TestWindowExt as _;
@@ -257,10 +259,14 @@ fn edit_auth(cx: &mut TestAppContext, h: &SidebarHarness, edit: Edit) {
     cx.run_until_parked();
 }
 
-fn save_request(cx: &mut TestAppContext, h: &SidebarHarness) {
-    let save = Command::Save(Target::Request(ip("f/z.yml")));
+fn save(cx: &mut TestAppContext, h: &SidebarHarness, rel: &str) {
+    let save = Command::Save(Target::Request(ip(rel)));
     h.ws.update(cx, |w, cx| w.send(&h.root, save, cx));
     cx.run_until_parked();
+}
+
+fn save_request(cx: &mut TestAppContext, h: &SidebarHarness) {
+    save(cx, h, "f/z.yml");
     let snap = ws_snap(cx, &h.ws, &h.root);
     assert!(snap.content.rows.iter().all(|r| !r.dirty), "saved");
 }
@@ -503,4 +509,69 @@ fn redoing_a_delete_of_several_without_rows_names_their_files(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn redoing_a_delete_of_several_with_one_row_gone_counts_both(cx: &mut TestAppContext) {
     redo_of_two_names_files(cx, &["a.yml"]);
+}
+
+const DELETE_KEY: &str = "f9";
+
+// `a.yml` open on its Auth section, with a key of the user's own on "Delete selected".
+fn auth_open_with_a_delete_key(cx: &mut TestAppContext) -> (SidebarHarness, Arc<FakeTrash>) {
+    let auth = "  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: http://id/token\n    credentials:\n      clientId: svc\n";
+    let a = format!("{}{auth}", request("A", "http://x/a"));
+    let files = vec![("opencollection.yml", ROOT.to_owned()), ("a.yml", a)];
+    let (h, bin) = shell(cx, files);
+    let keys = overrides(&[("request.delete", &[DELETE_KEY])]);
+    cx.update(|cx| apinata_app::keymap::apply(&keys, cx));
+    open_tab(cx, &h.ws, &h.root, "a.yml");
+    frame(cx, h.win);
+    cx.update_window(h.win, |_, w, cx| {
+        w.activate_window();
+        w.click(("section", Section::Auth as usize), cx);
+    })
+    .unwrap();
+    frame(cx, h.win);
+    (h, bin)
+}
+
+// The secret field sends its text only when focus leaves it, so no check could see it yet.
+#[gpui_kit::test]
+fn an_assigned_delete_key_does_nothing_while_typing(cx: &mut TestAppContext) {
+    let (h, bin) = auth_open_with_a_delete_key(cx);
+    let secret = OAuth2Field::ClientSecret.id();
+    type_at_end(cx, h.win, Some("auth"), secret, "typed-secret");
+    press(cx, &h, DELETE_KEY);
+    frame(cx, h.win);
+    assert!(h.root.join("a.yml").exists(), "the file stays");
+    assert_eq!(bin.len(), 0);
+    assert!(!confirm_open(cx));
+    let a = Target::Request(ip("a.yml"));
+    let held = |cx: &mut TestAppContext| {
+        let snap = ws_snap(cx, &h.ws, &h.root);
+        snap.secrets_unsaved.contains(&a)
+    };
+    assert!(!held(cx), "focus is still in the field");
+    cx.update_window(h.win, |_, w, cx| {
+        w.within("auth").click(OAuth2Field::ClientId.id(), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(held(cx), "leaving the field sends the text typed in it");
+    save(cx, &h, "a.yml");
+    let env = fs::read_to_string(h.root.join(".env")).unwrap();
+    assert!(env.contains("typed-secret"), "{env}");
+}
+
+#[gpui_kit::test]
+fn an_assigned_delete_key_works_in_the_tree(cx: &mut TestAppContext) {
+    let (h, bin) = auth_open_with_a_delete_key(cx);
+    edit(cx, &h, "a.yml");
+    focus_tree(cx, &h);
+    press(cx, &h, DELETE_KEY);
+    assert_eq!(asked(cx), ("Delete \"A\"?".to_owned(), LOST.to_owned()));
+    answer_confirm(cx, "confirm-cancel");
+    save(cx, &h, "a.yml");
+    focus_tree(cx, &h);
+    press(cx, &h, DELETE_KEY);
+    assert!(!confirm_open(cx), "nothing is lost now");
+    assert!(!h.root.join("a.yml").exists());
+    assert_eq!(bin.len(), 1);
 }

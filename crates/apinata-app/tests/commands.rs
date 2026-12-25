@@ -623,10 +623,15 @@ fn the_palette_and_the_app_menu_come_from_the_registry() {
             "collection.toggle_mock" => "Start mock server",
             _ => c.label,
         };
-        assert_eq!(
-            (e.label, e.group, e.context),
-            (label, c.group, c.targets[0].context)
-        );
+        // Its key keeps off text fields; the row looks the key up in the shell.
+        let context = match c.id {
+            "request.delete" => {
+                assert_eq!(c.targets[0].context, "Shell && !Input");
+                "Shell"
+            }
+            _ => c.targets[0].context,
+        };
+        assert_eq!((e.label, e.group, e.context), (label, c.group, context));
         assert!(
             e.action.partial_eq(c.targets[0].action.as_ref()),
             "{}",
