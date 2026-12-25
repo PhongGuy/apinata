@@ -15,7 +15,11 @@ fn tree() -> tempfile::TempDir {
     ])
 }
 
-fn create(cx: &mut TestAppContext, model: &Entity<CollectionModel>, parent: ItemPath) -> ItemPath {
+pub(crate) fn create(
+    cx: &mut TestAppContext,
+    model: &Entity<CollectionModel>,
+    parent: ItemPath,
+) -> ItemPath {
     send(
         cx,
         model,

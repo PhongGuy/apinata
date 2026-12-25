@@ -779,7 +779,7 @@ impl Walk<'_> {
 }
 
 /// The unsupported kind `request` lists as, or `None` when the app opens it.
-fn unopenable(request: &RequestFile) -> Option<Unsupported> {
+pub(crate) fn unopenable(request: &RequestFile) -> Option<Unsupported> {
     match request.kind() {
         // An MCP item opens once its transport is one the app can connect over.
         RequestKind::Mcp if request.mcp_transport().is_none() => Some(Unsupported::Mcp),

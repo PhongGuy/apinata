@@ -36,7 +36,7 @@ use crate::env_table;
 use crate::model::OPEN_PANIC_MESSAGE;
 use crate::network_secrets;
 use crate::orphan_section::{FilelessGroup, ListOnce, fileless_groups};
-use crate::snapshot::{CollectionSnapshot, SnapshotCache};
+use crate::snapshot::{CollectionSnapshot, SnapshotCache, unopenable};
 use crate::stale::{Reloaded, StaleLedger, is_within, moved};
 
 /// The notice for an import sent before a reload of its request.
@@ -1833,6 +1833,22 @@ impl Actor {
         Err(TRASH_UNAVAILABLE.to_owned())
     }
 
+    // Whether edits held back from a changed file, or a typed secret, wait for a request or
+    // folder that can still be saved or discarded. Any other would block updates for good.
+    fn holds_unsaved(&self) -> bool {
+        let c = &self.collection;
+        (self.stale.keys())
+            .chain(&self.secrets_unsaved())
+            .any(|target| match target {
+                // An update leaves a draft alone.
+                Target::Request(path) => {
+                    !path.is_draft() && c.request(path).is_some_and(|r| unopenable(r).is_none())
+                }
+                Target::Folder(path) => c.folder(path).is_some(),
+                Target::Collection | Target::Environment(_) => false,
+            })
+    }
+
     /// Update from a spec. The actor holds the unsaved edits,
     /// so the refusal is decided here and no caller flag is needed; pruned files go to `trash`
     /// and each is answered as a `Trashed` notice for command `id`, which an undo restores.
@@ -1847,7 +1863,10 @@ impl Actor {
         if !has_baseline(&self.collection, folder.as_ref()) {
             return Err(NO_BASELINE.to_owned());
         }
-        if self.collection.file().is_dirty() || folder_unsaved(self.collection.tree()) {
+        if self.collection.file().is_dirty()
+            || folder_unsaved(self.collection.tree())
+            || self.holds_unsaved()
+        {
             return Err(UNSAVED_UPDATE.to_owned());
         }
         let options = update_options(prune, folder, take, &self.store);

@@ -3,13 +3,13 @@
 use crate::support;
 
 use apinata_app::actor::Faults;
-use apinata_app::command::{Command, NoticeKind, TreeOp};
+use apinata_app::command::{Command, Edit, NoticeKind, Target, TreeOp};
 use apinata_app::model::CollectionModel;
-use apinata_core::MemoryStore;
 use apinata_core::import::{
     CollectionFormat, CollectionOptions, ImportBundle, UpdateSummary, parse_collections,
     write_collection,
 };
+use apinata_core::{AuthSpec, MemoryStore, OAuth2Flow, OAuth2Spec};
 use gpui_kit::{Entity, TestAppContext};
 use std::fs;
 use std::path::Path;
@@ -354,4 +354,168 @@ fn undo_after_a_later_update_re_added_the_request_never_overwrites_it(cx: &mut T
         .collect();
     assert_eq!(now, re_added, "the re-added files are untouched");
     assert_eq!(bin.len(), 2, "the removed ones stay in the trash");
+}
+
+/// Changes the file at `rel` on disk in a setting no spec owns, so a prune still takes it.
+pub(crate) fn change_timeout(root: &Path, rel: &str) -> std::path::PathBuf {
+    let file = root.join(rel);
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("timeout: inherit"), "{text}");
+    fs::write(&file, text.replace("timeout: inherit", "timeout: 5000")).unwrap();
+    file
+}
+
+#[gpui_kit::test]
+fn held_back_edits_block_apply_and_remove_nothing(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let bin = Arc::new(FakeTrash::new());
+    let (model, root) = open_v1(cx, parent.path(), bin.clone());
+    let rel = "legacy/removeLegacy.yml";
+    let file = change_timeout(&root, rel);
+    send(cx, &model, Command::Reload(vec![file.clone()]));
+    send(cx, &model, edit_url(rel, "http://mine/"));
+    cx.run_until_parked();
+    let held = Target::Request(ip(rel));
+    assert!(snap(cx, &model).stale.contains_key(&held), "held back");
+    let user = fs::read_to_string(root.join("people/getUser.yml")).unwrap();
+    for prune in [true, false] {
+        let message = apply(cx, &model, V2, prune).expect_err("blocked");
+        assert_eq!(
+            message,
+            "Save or discard your unsaved edits in this collection first"
+        );
+        assert!(file.exists());
+        assert_eq!(bin.len(), 0);
+        let now = fs::read_to_string(root.join("people/getUser.yml")).unwrap();
+        assert_eq!(now, user, "nothing was written");
+        assert!(snap(cx, &model).stale.contains_key(&held), "still held");
+    }
+    assert!(
+        plan(cx, &model, V2, true).is_ok(),
+        "a plan is still allowed"
+    );
+    send(cx, &model, Command::DiscardStale(held));
+    cx.run_until_parked();
+    let done = apply(cx, &model, V2, true).expect("applied once discarded");
+    assert_eq!(done.pruned, [ip(rel)]);
+}
+
+// With its request gone from the collection no banner offers to discard the edit, and the
+// update cannot lose it, so it must not block every update until the collection closes.
+#[gpui_kit::test]
+fn an_edit_held_for_a_request_no_longer_there_does_not_block(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let (model, root) = open_v1(cx, parent.path(), Arc::new(FakeTrash::new()));
+    let rel = "legacy/removeLegacy.yml";
+    fs::remove_file(root.join(rel)).unwrap();
+    send(cx, &model, Command::Reload(vec![root.join(rel)]));
+    send(cx, &model, edit_url(rel, "http://mine/"));
+    cx.run_until_parked();
+    let s = snap(cx, &model);
+    assert!(s.stale.contains_key(&Target::Request(ip(rel))), "held back");
+    assert!(!s.content.requests.contains_key(&ip(rel)), "gone");
+    apply(cx, &model, V2, false).expect("applied");
+}
+
+#[gpui_kit::test]
+fn held_back_folder_settings_block_apply(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let bin = Arc::new(FakeTrash::new());
+    let (model, root) = open_v1(cx, parent.path(), bin.clone());
+    let file = root.join("legacy/folder.yml");
+    fs::write(&file, folder("Changed on disk")).unwrap();
+    let held = Target::Folder(ip("legacy"));
+    send(cx, &model, Command::Reload(vec![file]));
+    let edit = Command::Edit {
+        target: held.clone(),
+        edit: Edit::Docs("mine".into()),
+    };
+    send(cx, &model, edit);
+    cx.run_until_parked();
+    assert!(snap(cx, &model).stale.contains_key(&held), "held back");
+    let message = apply(cx, &model, V2, true).expect_err("blocked");
+    assert!(message.contains("unsaved edits"), "{message}");
+    assert_eq!(bin.len(), 0);
+    send(cx, &model, Command::DiscardStale(held));
+    cx.run_until_parked();
+    apply(cx, &model, V2, true).expect("applied once discarded");
+}
+
+// The app lists such an item but cannot open it, so nobody could discard the edit.
+#[gpui_kit::test]
+fn an_edit_held_for_an_item_the_app_cannot_open_does_not_block(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let (model, root) = open_v1(cx, parent.path(), Arc::new(FakeTrash::new()));
+    let file = root.join("odd.yml");
+    fs::write(&file, ODD_MCP).unwrap();
+    send(cx, &model, Command::Reload(vec![file.clone()]));
+    cx.run_until_parked();
+    fs::write(&file, ODD_MCP.replace("command: node", "command: deno")).unwrap();
+    send(cx, &model, Command::Reload(vec![file]));
+    send(cx, &model, edit_url("odd.yml", "http://mine/"));
+    cx.run_until_parked();
+    let held = Target::Request(ip("odd.yml"));
+    assert!(snap(cx, &model).stale.contains_key(&held), "held back");
+    apply(cx, &model, V2, true).expect("applied");
+}
+
+fn type_secret(
+    cx: &mut TestAppContext,
+    model: &Entity<CollectionModel>,
+    target: &Target,
+    secret: &str,
+) {
+    let mut auth = OAuth2Spec::new(OAuth2Flow::ClientCredentials);
+    auth.access_token_url = "http://id/token".into();
+    auth.client_id = "svc".into();
+    auth.client_secret = secret.into();
+    let typed = Command::Edit {
+        target: target.clone(),
+        edit: Edit::Auth(AuthSpec::OAuth2(auth)),
+    };
+    send(cx, model, typed);
+    cx.run_until_parked();
+}
+
+// The reference to `.env` keeps its name, so the request reads as saved while only the app holds
+// the new value.
+#[gpui_kit::test]
+fn a_replaced_secret_blocks_apply_until_it_is_saved(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let bin = Arc::new(FakeTrash::new());
+    let (model, root) = open_v1(cx, parent.path(), bin.clone());
+    let rel = "legacy/removeLegacy.yml";
+    let target = Target::Request(ip(rel));
+    type_secret(cx, &model, &target, "old-secret");
+    send(cx, &model, Command::Save(target.clone()));
+    type_secret(cx, &model, &target, "new-secret");
+    let s = snap(cx, &model);
+    assert!(s.secrets_unsaved.contains(&target), "only held");
+    assert!(!s.content.requests[&ip(rel)].dirty, "reads as saved");
+    for prune in [true, false] {
+        let message = apply(cx, &model, V2, prune).expect_err("blocked");
+        assert!(message.contains("unsaved edits"), "{message}");
+        assert!(root.join(rel).exists());
+        assert_eq!(bin.len(), 0);
+        assert!(snap(cx, &model).secrets_unsaved.contains(&target));
+    }
+    send(cx, &model, Command::Save(target));
+    cx.run_until_parked();
+    let env = fs::read_to_string(root.join(".env")).unwrap();
+    assert!(env.contains("new-secret"), "{env}");
+    let done = apply(cx, &model, V2, true).expect("applied once saved");
+    assert_eq!(done.pruned, [ip(rel)]);
+}
+
+// An update never touches a request that was never saved, so its secret is not at risk.
+#[gpui_kit::test]
+fn a_secret_of_a_never_saved_request_does_not_block(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let (model, _) = open_v1(cx, parent.path(), Arc::new(FakeTrash::new()));
+    let draft = crate::actor_drafts::create(cx, &model, ip("legacy"));
+    let draft = Target::Request(draft);
+    type_secret(cx, &model, &draft, "typed-secret");
+    assert!(snap(cx, &model).secrets_unsaved.contains(&draft), "held");
+    apply(cx, &model, V2, true).expect("applied");
+    assert!(snap(cx, &model).secrets_unsaved.contains(&draft), "kept");
 }
