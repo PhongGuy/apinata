@@ -99,8 +99,9 @@ impl ConversionPlan {
 /// Plan converting the legacy collection at `root` to OpenCollection YAML. Reads only.
 ///
 /// Fails with `NotLegacy` when `root/bruno.json` is not a file, `Parse` with every file that
-/// cannot be read (only `bruno.json` when that one fails), and `TargetExists` with every
-/// path the conversion would create that already exists in the tree.
+/// cannot be read (only `bruno.json` when that one fails), `Io` with the first new file that
+/// would not read back, and `TargetExists` with every path the conversion would create that
+/// already exists in the tree.
 pub fn plan_conversion(root: &Path) -> Result<ConversionPlan, ConvertError> {
     let bruno_json_rel = Path::new(BRUNO_JSON);
     if !root.join(bruno_json_rel).is_file() {

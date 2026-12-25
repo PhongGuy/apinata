@@ -338,29 +338,29 @@ fn text_that_needs_its_escapes_or_quotes_moves_with_a_cut() {
 
 // `1` and `1.0` are two keys that are both written `1`.
 #[test]
-fn a_cut_whose_copy_would_not_read_back_fails_and_leaves_no_copy() {
-    let value = "{1: a, 1.0: b}";
-    let text = noted(value);
+fn a_copy_that_would_not_read_back_fails_the_paste_and_leaves_no_copy() {
+    let text = noted("{1: a, 1.0: b}");
     for (dir, c, cut, file, _) in alone_and_nested(&text) {
         let (to, mut target) = open(&[("opencollection.yml", ROOT)]);
-        let (source, _) = c.paste_source(&ip(cut)).expect("source").for_cut();
-        let err = target
-            .paste(&ItemPath::root(), &source)
-            .expect_err("would not read back");
-        let TreeError::Io { source: why, .. } = &err else {
-            panic!("{value}: {err:?}")
-        };
-        assert_eq!(why.kind(), std::io::ErrorKind::InvalidData, "{value}");
-        assert_eq!(why.to_string(), "the copy would not read back");
-        let left = fs::read_dir(to.path()).expect("lists").count();
-        assert_eq!(left, 1, "{value}: only opencollection.yml");
-        assert!(target.folder(&ip("f")).is_none() && target.request(&ip("x.yml")).is_none());
+        for for_cut in [true, false] {
+            let mut source = c.paste_source(&ip(cut)).expect("source");
+            if for_cut {
+                source = source.for_cut().0;
+            }
+            let err = (target.paste(&ItemPath::root(), &source)).expect_err("would not read back");
+            let TreeError::Io { source: why, .. } = &err else {
+                panic!("{err:?}")
+            };
+            assert_eq!(why.kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(
+                why.to_string(),
+                "not saved: the file would not read back correctly (note)"
+            );
+            let left = fs::read_dir(to.path()).expect("lists").count();
+            assert_eq!(left, 1, "only opencollection.yml");
+            assert!(target.folder(&ip("f")).is_none() && target.request(&ip("x.yml")).is_none());
+        }
         assert_eq!(read(&dir, file), text);
-
-        // A plain copy costs nothing, so it is written as before.
-        let source = c.paste_source(&ip(cut)).expect("source");
-        let _ = target.paste(&ItemPath::root(), &source);
-        assert!(exists(&to, file), "{value}: {cut}");
     }
 }
 
