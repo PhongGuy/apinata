@@ -931,11 +931,12 @@ fn the_toolchain_action_is_pinned_to_a_master_commit_named_by_its_tag() {
         for (job, body) in wf["jobs"].as_mapping().unwrap() {
             for step in body["steps"].as_sequence().unwrap() {
                 if str_of(&step["uses"]).starts_with("dtolnay/rust-toolchain@") {
-                    assert_eq!(
-                        str_of(&step["with"]["toolchain"]),
-                        "stable",
-                        "{name}: {job:?}"
-                    );
+                    let want = if (name.as_str(), str_of(job)) == ("ci.yml", OLDEST_RUST) {
+                        OLDEST_RUST_VERSION
+                    } else {
+                        "stable"
+                    };
+                    assert_eq!(str_of(&step["with"]["toolchain"]), want, "{name}: {job:?}");
                 }
             }
         }
@@ -1454,4 +1455,133 @@ fn dependabot_bumps_the_containerfile_base_digest() {
         base.contains("gcr.io/distroless/static-debian13:nonroot@sha256:"),
         "{base}"
     );
+}
+
+/// The CI job that builds with the oldest Rust the project promises.
+const OLDEST_RUST: &str = "oldest-rust";
+
+/// The version that job reads from the root manifest, as its later steps see it.
+const OLDEST_RUST_VERSION: &str = "${{ steps.oldest.outputs.version }}";
+
+/// The `rust-version` in the root manifest.
+fn promised_rust() -> String {
+    let text = std::fs::read_to_string(xtask::workspace_root().join("Cargo.toml")).unwrap();
+    let manifest: toml::Value = toml::from_str(&text).unwrap();
+    manifest["workspace"]["package"]["rust-version"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn ci_checks_the_workspace_with_the_oldest_rust_on_every_change() {
+    let ci = load("ci.yml");
+    let job = &ci["jobs"][OLDEST_RUST];
+    assert!(job.is_mapping(), "ci.yml has no {OLDEST_RUST} job");
+    // A check that may become required must report on every pull request.
+    assert!(job.get("if").is_none(), "{OLDEST_RUST} runs always");
+    assert!(job.get("continue-on-error").is_none());
+    assert!(job.get("permissions").is_none(), "reads only");
+
+    let all = steps(&ci, OLDEST_RUST);
+    let read = all
+        .iter()
+        .position(|s| str_of(&s["id"]) == "oldest")
+        .expect("a step that reads the version");
+    let toolchain = all
+        .iter()
+        .position(|s| str_of(&s["uses"]).starts_with("dtolnay/rust-toolchain@"))
+        .expect("a toolchain step");
+    let check = step_running(&all, "cargo ");
+    assert!(
+        read < toolchain && toolchain < check,
+        "read, install, check"
+    );
+    for step in &all {
+        assert!(step.get("if").is_none(), "{:?} runs always", step["name"]);
+        assert!(step.get("continue-on-error").is_none());
+    }
+    assert_eq!(
+        str_of(&all[check]["run"]).trim(),
+        "cargo check --workspace --all-targets --all-features --locked"
+    );
+    // The installed toolchain is named outright, so no default or override can stand in for it.
+    assert_eq!(
+        str_of(&all[check]["env"]["RUSTUP_TOOLCHAIN"]),
+        OLDEST_RUST_VERSION
+    );
+
+    // A second copy of the version would keep checking the old one after the promise moves.
+    let text = yaml_serde::to_string(job).unwrap();
+    assert!(
+        !text.contains(&promised_rust()),
+        "{OLDEST_RUST} spells out the Rust version instead of reading Cargo.toml"
+    );
+}
+
+/// Runs the step that reads the oldest Rust version in `root`, as a runner does. Returns whether
+/// it passed and what it handed to later steps.
+#[cfg(unix)]
+fn read_oldest_rust(root: &std::path::Path) -> (bool, String) {
+    let all = steps(&load("ci.yml"), OLDEST_RUST);
+    let step = all
+        .iter()
+        .find(|s| str_of(&s["id"]) == "oldest")
+        .expect("a step that reads the version");
+    let dir = tempfile::tempdir().unwrap();
+    let (script, output) = (dir.path().join("step.sh"), dir.path().join("output"));
+    std::fs::write(&script, str_of(&step["run"])).unwrap();
+    std::fs::write(&output, "").unwrap();
+    let out = std::process::Command::new("bash")
+        .arg("-e")
+        .arg(&script)
+        .env("GITHUB_OUTPUT", &output)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let handed_on = std::fs::read_to_string(&output).unwrap();
+    (out.status.success(), handed_on)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_oldest_rust_job_takes_its_version_from_the_root_manifest() {
+    let (passed, handed_on) = read_oldest_rust(&xtask::workspace_root());
+    assert!(passed);
+    assert_eq!(handed_on, format!("version={}\n", promised_rust()));
+
+    // Another manifest gives another version, and one without a usable version stops the job
+    // rather than letting it install some default.
+    let root = tempfile::tempdir().unwrap();
+    for (line, want) in [
+        ("rust-version = \"1.2.3\"", Some("version=1.2.3\n")),
+        ("rust-version = \"stable\"", None),
+        ("rust-version = \"\"", None),
+        ("", None),
+    ] {
+        let manifest = format!("[workspace.package]\nedition = \"2024\"\n{line}\n");
+        std::fs::write(root.path().join("Cargo.toml"), manifest).unwrap();
+        let (passed, handed_on) = read_oldest_rust(root.path());
+        assert_eq!(passed, want.is_some(), "{line:?}");
+        assert_eq!(handed_on, want.unwrap_or(""), "{line:?}");
+    }
+}
+
+#[test]
+fn the_docs_name_the_oldest_rust_the_manifest_promises() {
+    let promised = promised_rust();
+    for name in ["README.md", "GUIDE.md", "CONTRIBUTING.md"] {
+        let text = std::fs::read_to_string(xtask::workspace_root().join(name)).unwrap();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let named: Vec<&str> = words
+            .windows(4)
+            .filter(|w| w[0] == "Rust" && w[2] == "or" && w[3].starts_with("newer"))
+            .map(|w| w[1])
+            .collect();
+        assert_eq!(
+            named,
+            [promised.as_str()],
+            "{name}: Rust <version> or newer"
+        );
+    }
 }
