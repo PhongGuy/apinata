@@ -100,6 +100,37 @@ jobs:
         timeout-minutes: 70
         run: make check icons-check windows-check workflows-lint
 
+  # Every other job uses the newest Rust, which accepts code the oldest promised one refuses.
+  oldest-rust:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the oldest Rust version from Cargo.toml
+        id: oldest
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [[ ! $version =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::No usable rust-version in Cargo.toml: '$version'"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.oldest.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install build dependencies
+        timeout-minutes: 15
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $LINUX_BUILD_DEPS
+      - name: Check the workspace
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.oldest.outputs.version }}
+        run: cargo check --workspace --all-targets --all-features --locked
+
   # Builds the static CLI and the container image, then smoke-tests it. Not a required check.
   container:
     runs-on: ubuntu-26.04
