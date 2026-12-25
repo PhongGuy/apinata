@@ -65,11 +65,11 @@ pub(super) struct Numbered {
 /// What [`Collection::remove_with`] did: the remover's value, the item's tail (the siblings
 /// after it, as (path, old seq, new seq)), the other siblings it changed and whether the
 /// renumbering itself succeeded.
-struct Removal<T> {
+pub(super) struct Removal<T> {
     value: T,
     renumbered: Vec<(ItemPath, u64, u64)>,
     ahead: Vec<(ItemPath, u64, u64)>,
-    renumber: Result<(), TreeError>,
+    pub(super) renumber: Result<(), TreeError>,
 }
 
 /// An item [`Collection::trash`] moved to a bin, with what undoing it needs.
@@ -1096,12 +1096,12 @@ impl Collection {
         self.write_seqs(changes)
     }
 
-    /// The shared body of `delete`, `delete_for_good`, `delete_empty_folder` and `trash`: check
-    /// the renumbering and that the item is still in place, let `remove` take it off the disk
-    /// (given its path and whether it is a folder), then renumber the siblings. `remove` runs
-    /// after every check and before any write. The result's tail is every numbered sibling after
-    /// the item, whether or not its number changed.
-    fn remove_with<T>(
+    /// The shared body of `delete`, `delete_for_good`, `delete_empty_folder`, `trash` and
+    /// `remove_copied`: check the renumbering and that the item is still in place, let `remove`
+    /// take it off the disk (given its path and whether it is a folder), then renumber the
+    /// siblings. `remove` runs after every check and before any write. The result's tail is every
+    /// numbered sibling after the item, whether or not its number changed.
+    pub(super) fn remove_with<T>(
         &mut self,
         item: &ItemPath,
         remove: impl FnOnce(&Path, bool) -> Result<T, TreeError>,

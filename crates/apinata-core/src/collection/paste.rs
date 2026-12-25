@@ -1,19 +1,26 @@
 //! Pasting a request or a folder subtree, copied from the saved files of a source collection,
 //! and duplicating a folder beside itself.
 
+use super::durable::{Disk, SystemDisk, synced};
 use super::tree::{
     Class, INFO_ORDER, create_error, folder_stem, io_error, mapping, new_seq, numbered,
 };
-use super::{Collection, FOLDER_FILE, Folder, sort_lists, walk};
+use super::{Collection, CopyReceipt, FOLDER_FILE, Folder, sort_lists, walk};
 use crate::document::{Document, set_value};
 use crate::error::TreeError;
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::naming::{create_unique, create_unique_numbered, suffixed};
 use crate::opaque::OpaqueItem;
+use crate::yaml::emit::to_bruno_yaml;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use yaml_serde::{Mapping, Value};
+
+/// How many files are written at once when each is synced; one at a time is several times slower.
+const WRITERS: usize = 8;
 
 /// What was copied from the source: the saved content of one request or folder subtree.
 #[derive(Debug)]
@@ -23,20 +30,42 @@ pub struct PasteSource {
     item: ItemPath,
     name: String,
     unsaved: bool,
-    entry: Entry,
+    /// Whether the original goes once this is pasted, so the copy must be on the disk first.
+    cut: bool,
+    entry: Arc<Entry>,
 }
 
 #[derive(Debug)]
-enum Entry {
+pub(super) enum Entry {
     File {
         file_name: String,
-        content: Mapping,
+        copied: Copied,
     },
     Dir {
         dir_name: String,
-        folder_file: Option<Mapping>,
+        folder_file: Option<Copied>,
         children: Vec<Entry>,
     },
+}
+
+impl Entry {
+    /// The name of the file or directory that was copied.
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Entry::File { file_name, .. } => file_name,
+            Entry::Dir { dir_name, .. } => dir_name,
+        }
+    }
+}
+
+/// The content taken from one file.
+#[derive(Debug, Clone)]
+pub(super) struct Copied {
+    pub(super) content: Mapping,
+    /// Hash of the bytes the saved content was read from; `None` for a file not on disk.
+    pub(super) hash: Option<u64>,
+    /// Whether those bytes have settings that loading left out of the content.
+    pub(super) left_out: bool,
 }
 
 impl PasteSource {
@@ -47,13 +76,21 @@ impl PasteSource {
 
     /// Whether the copied item is a folder.
     pub fn is_folder(&self) -> bool {
-        matches!(self.entry, Entry::Dir { .. })
+        matches!(*self.entry, Entry::Dir { .. })
     }
 
     /// Whether the source item, or anything under it, had edits that were not saved. The copy
     /// holds the saved content only.
     pub fn has_unsaved_edits(&self) -> bool {
         self.unsaved
+    }
+
+    /// Mark the source as cut: the receipt lets [`Collection::remove_copied`] remove the original
+    /// once the returned source has been pasted. That paste waits until the copy is on the disk.
+    pub fn for_cut(mut self) -> (PasteSource, CopyReceipt) {
+        self.cut = true;
+        let receipt = CopyReceipt::new(Arc::clone(&self.entry));
+        (self, receipt)
     }
 }
 
@@ -66,10 +103,15 @@ enum Content {
 }
 
 impl Content {
-    fn of(self, doc: &Document) -> &Mapping {
-        match self {
+    fn of(self, doc: &Document) -> Copied {
+        let content = match self {
             Content::Saved => doc.saved(),
             Content::Current => doc.mapping(),
+        };
+        Copied {
+            content: content.clone(),
+            hash: doc.loaded_hash(),
+            left_out: doc.left_out(),
         }
     }
 }
@@ -103,7 +145,7 @@ fn snapshot_dir(folder: &Folder, drafts_below: bool, content: Content) -> (Entry
         .filter(|f| {
             f.document().loaded_hash().is_some() || (content == Content::Current && f.is_dirty())
         })
-        .map(|f| content.of(f.document()).clone());
+        .map(|f| content.of(f.document()));
     let entry = Entry::Dir {
         dir_name: folder.dir_name.clone(),
         folder_file,
@@ -112,17 +154,17 @@ fn snapshot_dir(folder: &Folder, drafts_below: bool, content: Content) -> (Entry
     (entry, unsaved)
 }
 
-fn file_entry(file_name: &str, content: &Mapping) -> Entry {
+fn file_entry(file_name: &str, copied: Copied) -> Entry {
     Entry::File {
         file_name: file_name.to_owned(),
-        content: content.clone(),
+        copied,
     }
 }
 
 /// The top `folder.yml` of a written copy: the source's, or a bare folder file when it had
 /// none, with the copy's `name` and `seq`.
-fn top_folder_root(folder_file: Option<&Mapping>, name: &str, seq: u64) -> Mapping {
-    let mut root = folder_file.cloned().unwrap_or_else(|| {
+pub(super) fn top_folder_root(folder_file: Option<&Copied>, name: &str, seq: u64) -> Mapping {
+    let mut root = folder_file.map(|f| f.content.clone()).unwrap_or_else(|| {
         mapping(vec![
             (
                 "info",
@@ -171,10 +213,10 @@ impl Collection {
             let (entry, unsaved) = snapshot_dir(folder, drafts, Content::Saved);
             (entry, folder.name().to_owned(), unsaved)
         } else if let Some(r) = self.request(item) {
-            let entry = file_entry(r.file_name(), r.document().saved());
+            let entry = file_entry(r.file_name(), Content::Saved.of(r.document()));
             (entry, r.name().to_owned(), r.is_dirty())
         } else if let Some(o) = self.opaque_item(item) {
-            let entry = file_entry(o.file_name(), o.document().saved());
+            let entry = file_entry(o.file_name(), Content::Saved.of(o.document()));
             (entry, o.name().to_owned(), o.is_dirty())
         } else {
             return Err(not_found());
@@ -184,23 +226,37 @@ impl Collection {
             item: item.clone(),
             name,
             unsaved,
-            entry,
+            cut: false,
+            entry: Arc::new(entry),
         })
     }
 
     /// Write a copy of `source` into the folder `target` (the root is `ItemPath::root()`),
     /// through the writer. A taken file or display name gets ` (copy)`, then ` (copy 2)` and so
     /// on, on both the file and `info.name`. The copy takes the next `seq` among its siblings.
-    /// Returns the new item's path.
+    /// Returns the new item's path. A source from [`PasteSource::for_cut`] is synced to the disk
+    /// first, where the file system can do that.
     ///
     /// Fails with `NotFound` for an unknown target folder, `IntoItself` for a folder pasted into
     /// itself or below, `InvalidName` for a path the ignore rule hides, and `Io` when a write
-    /// fails (a half-written folder is removed).
+    /// or a sync fails or the copy of a cut would not read back (what was written is removed as
+    /// well as it can be).
     pub fn paste(
         &mut self,
         target: &ItemPath,
         source: &PasteSource,
     ) -> Result<ItemPath, TreeError> {
+        self.paste_onto(&SystemDisk, target, source)
+    }
+
+    /// [`Collection::paste`], with the disk that the copy of a cut is synced to.
+    fn paste_onto(
+        &mut self,
+        disk: &dyn Disk,
+        target: &ItemPath,
+        source: &PasteSource,
+    ) -> Result<ItemPath, TreeError> {
+        let disk = source.cut.then_some(disk);
         let dir = self.folder(target).ok_or_else(|| TreeError::NotFound {
             item: target.clone(),
         })?;
@@ -216,8 +272,8 @@ impl Collection {
         let dir_path = dir.path.clone();
         let siblings = numbered(target, dir);
         let seq = new_seq(target, dir);
-        match &source.entry {
-            Entry::File { file_name, content } => {
+        match &*source.entry {
+            Entry::File { file_name, copied } => {
                 let stem = file_name.strip_suffix(".yml").unwrap_or(file_name);
                 let names: Vec<&str> = siblings
                     .iter()
@@ -234,7 +290,7 @@ impl Collection {
                     })
                     .expect("an unbounded range has a free name");
                 let name = copy_name(&source.name, n);
-                let mut root = content.clone();
+                let mut root = copied.content.clone();
                 set_value(
                     &mut root,
                     &["info", "name"],
@@ -250,9 +306,15 @@ impl Collection {
                 let stem = copy_name(stem, n);
                 self.refuse_hidden(&dir_path.join(format!("{stem}.yml")), &name)?;
                 let (path, _) = create_unique(&dir_path, &stem, Some("yml"), |p| {
-                    Document::create(p, root.clone())
+                    create_synced(p, root.clone(), disk)
                 })
                 .map_err(|e| create_error(&name, &dir_path, e))?;
+                if let Some(disk) = disk
+                    && let Err(e) = sync_dir(disk, &dir_path)
+                {
+                    let _ = fs::remove_file(&path);
+                    return Err(e);
+                }
                 self.insert_file(target, &path)
             }
             Entry::Dir {
@@ -277,7 +339,7 @@ impl Collection {
                 let stem = copy_name(dir_name, n);
                 self.refuse_hidden(&dir_path.join(&stem), &name)?;
                 let root = top_folder_root(folder_file.as_ref(), &name, seq);
-                self.write_copy(target, &dir_path, &stem, &name, &root, children)
+                self.write_copy(target, &stem, &name, &root, children, disk)
             }
         }
     }
@@ -318,30 +380,34 @@ impl Collection {
         let dir_path = dir.path.clone();
         self.refuse_hidden(&dir_path.join(&stem), name)?;
         let root = top_folder_root(folder_file.as_ref(), name, seq);
-        self.write_copy(&parent, &dir_path, &stem, name, &root, &children)
+        self.write_copy(&parent, &stem, name, &root, &children, None)
     }
 
-    /// Write a folder copy as a new directory `stem` (numbered when taken) in `parent`, whose
-    /// directory is `dir_path`, and load it. A failed write removes the whole new directory.
+    /// Write a folder copy as a new directory `stem` (numbered when taken) in the folder
+    /// `parent` and load it, synced first when there is a `disk`. A failed write or sync removes
+    /// the whole new directory.
     fn write_copy(
         &mut self,
         parent: &ItemPath,
-        dir_path: &Path,
         stem: &str,
         name: &str,
         root: &Mapping,
         children: &[Entry],
+        disk: Option<&dyn Disk>,
     ) -> Result<ItemPath, TreeError> {
+        let dir = self.folder(parent).ok_or_else(|| TreeError::NotFound {
+            item: parent.clone(),
+        })?;
         let (path, n) =
-            create_unique_numbered(dir_path, stem, None, |p, n| fs::create_dir(p).map(|()| n))
-                .map_err(|e| create_error(name, dir_path, e))?;
+            create_unique_numbered(&dir.path, stem, None, |p, n| fs::create_dir(p).map(|()| n))
+                .map_err(|e| create_error(name, &dir.path, e))?;
         // A numbered directory numbers the copy's display name the same way.
         let mut root = root.clone();
         if n > 0 {
             let shown = suffixed(name, None, n);
             set_value(&mut root, &["info", "name"], Value::from(shown), INFO_ORDER);
         }
-        if let Err(e) = write_dir(&path, &root, children) {
+        if let Err(e) = write_dir(&path, &root, children, disk) {
             let _ = fs::remove_dir_all(&path);
             return Err(e);
         }
@@ -385,34 +451,125 @@ impl Collection {
     }
 }
 
-/// Write `folder.yml` and every child into the existing directory `dir`.
-fn write_dir(dir: &Path, folder_root: &Mapping, children: &[Entry]) -> Result<(), TreeError> {
-    let folder_file = dir.join(FOLDER_FILE);
-    Document::create(&folder_file, folder_root.clone()).map_err(|e| io_error(&folder_file, e))?;
-    write_children(dir, children)
+/// Write `folder.yml` and every child into the existing directory `dir`. With a `disk`, all of it
+/// is synced, and so is the name of `dir` in its parent.
+fn write_dir(
+    dir: &Path,
+    folder_root: &Mapping,
+    children: &[Entry],
+    disk: Option<&dyn Disk>,
+) -> Result<(), TreeError> {
+    let mut dirs = vec![dir.to_path_buf()];
+    let mut files = vec![(dir.join(FOLDER_FILE), folder_root)];
+    create_dirs(dir, children, &mut dirs, &mut files)?;
+    let Some(disk) = disk else {
+        return files
+            .iter()
+            .try_for_each(|(path, root)| write_file(path, root, None));
+    };
+    write_synced(&files, disk)?;
+    dirs.iter()
+        .map(PathBuf::as_path)
+        .chain(dir.parent())
+        .try_for_each(|dir| sync_dir(disk, dir))
 }
 
-fn write_children(dir: &Path, children: &[Entry]) -> Result<(), TreeError> {
+/// Create the directories of `children` in `dir`, adding each to `dirs` and every file still to
+/// be written to `files`.
+fn create_dirs<'a>(
+    dir: &Path,
+    children: &'a [Entry],
+    dirs: &mut Vec<PathBuf>,
+    files: &mut Vec<(PathBuf, &'a Mapping)>,
+) -> Result<(), TreeError> {
     for child in children {
+        let path = dir.join(child.name());
         match child {
-            Entry::File { file_name, content } => {
-                let path = dir.join(file_name);
-                Document::create(&path, content.clone()).map_err(|e| io_error(&path, e))?;
-            }
+            Entry::File { copied, .. } => files.push((path, &copied.content)),
             Entry::Dir {
-                dir_name,
                 folder_file,
                 children,
+                ..
             } => {
-                let path = dir.join(dir_name);
                 fs::create_dir(&path).map_err(|e| io_error(&path, e))?;
-                if let Some(root) = folder_file {
-                    let file = path.join(FOLDER_FILE);
-                    Document::create(&file, root.clone()).map_err(|e| io_error(&file, e))?;
+                dirs.push(path.clone());
+                if let Some(copied) = folder_file {
+                    files.push((path.join(FOLDER_FILE), &copied.content));
                 }
-                write_children(&path, children)?;
+                create_dirs(&path, children, dirs, files)?;
             }
         }
     }
     Ok(())
 }
+
+/// Write and sync `files`, several at a time because each sync waits for the disk. Every writer
+/// has stopped when this returns, so a caller can remove what a failure left.
+fn write_synced(files: &[(PathBuf, &Mapping)], disk: &dyn Disk) -> Result<(), TreeError> {
+    let Some((first, _)) = files.first() else {
+        return Ok(());
+    };
+    let next = AtomicUsize::new(0);
+    let write = || {
+        while let Some((path, root)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if let Err(e) = write_file(path, root, Some(disk)) {
+                // Leaves the other writers nothing more to take.
+                next.store(files.len(), Ordering::Relaxed);
+                return Err(e);
+            }
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        let mut writers = Vec::new();
+        for _ in 0..files.len().min(WRITERS) {
+            match std::thread::Builder::new().spawn_scoped(scope, write) {
+                Ok(writer) => writers.push(writer),
+                // The writers that did start take all the files between them.
+                Err(e) if writers.is_empty() => return Err(io_error(first, e)),
+                Err(_) => break,
+            }
+        }
+        // A writer that panicked may have left its file unwritten, so the copy does not count.
+        let died = |_| Err(io_error(first, std::io::Error::other("a writer stopped")));
+        // Every writer is joined, since the scope itself panics for one that is not.
+        writers
+            .into_iter()
+            .map(|writer| writer.join().unwrap_or_else(died))
+            .fold(Ok(()), Result::and)
+    })
+}
+
+/// Write `root` to the new file `path`, synced when there is a `disk`.
+fn write_file(path: &Path, root: &Mapping, disk: Option<&dyn Disk>) -> Result<(), TreeError> {
+    create_synced(path, root.clone(), disk).map_err(|e| io_error(path, e))
+}
+
+/// [`Document::create`]. With a `disk` the original goes next, so the file is synced before it is
+/// closed, and one that would not read back fails with `InvalidData` before anything is written.
+fn create_synced(path: &Path, root: Mapping, disk: Option<&dyn Disk>) -> std::io::Result<()> {
+    if disk.is_some() && !reads_back(&root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the copy would not read back",
+        ));
+    }
+    Document::create_then(path, root, |file| {
+        disk.map_or(Ok(()), |disk| synced(disk.sync_file(file)))
+    })
+    .map(drop)
+}
+
+/// Whether the text written for `root` loads as something that is written the same way. The trees
+/// may differ, as `3.0` is written `3`.
+fn reads_back(root: &Mapping) -> bool {
+    let text = to_bruno_yaml(root);
+    apinata_format::read_mapping(text.as_bytes()).is_ok_and(|read| to_bruno_yaml(&read) == text)
+}
+
+fn sync_dir(disk: &dyn Disk, dir: &Path) -> Result<(), TreeError> {
+    synced(disk.sync_dir(dir)).map_err(|e| io_error(dir, e))
+}
+
+#[cfg(test)]
+mod tests;

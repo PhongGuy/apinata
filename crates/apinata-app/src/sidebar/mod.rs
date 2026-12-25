@@ -317,9 +317,8 @@ pub struct Sidebar {
     drawn: bool,
     // What Copy or Cut last took; see `paste`.
     clipboard: Option<paste::Clipboard>,
-    // Cross-collection cut pastes in flight, by target command: the source root, the
-    // generation the copy was taken from, and the item to delete once the copy is written.
-    cuts: HashMap<Tracked, (PathBuf, u64, ItemPath)>,
+    // Cross-collection cut pastes in flight, by target command.
+    cuts: HashMap<Tracked, paste::Cut>,
     // Moves sent for a same-collection cut; a confirmed one takes its item off the clipboard.
     moves: HashMap<Tracked, ItemPath>,
     // Keys a rebuild could not find, held until the move notice that explains them arrives.
@@ -2067,7 +2066,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.finish_cuts(root, generation, notices, cx);
+        self.finish_cuts(root, generation, notices, window, cx);
         self.record_outside_trash(root, generation, notices, window, cx);
         if self.batches.is_empty() {
             return;
