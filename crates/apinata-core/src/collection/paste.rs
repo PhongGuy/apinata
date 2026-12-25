@@ -56,6 +56,8 @@ pub(super) struct Copied {
     pub(super) content: Mapping,
     /// Hash of the bytes the saved content was read from; `None` for a file not on disk.
     pub(super) hash: Option<u64>,
+    /// Whether those bytes have settings that loading left out of the content.
+    pub(super) left_out: bool,
 }
 
 impl PasteSource {
@@ -100,6 +102,7 @@ impl Content {
         Copied {
             content: content.clone(),
             hash: doc.loaded_hash(),
+            left_out: doc.left_out(),
         }
     }
 }

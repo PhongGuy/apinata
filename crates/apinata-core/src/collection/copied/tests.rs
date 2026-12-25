@@ -9,7 +9,8 @@ const FOLDER: &str = "info:\n  name: f\n  type: folder\n  seq: 1\n";
 const X: &str =
     "info:\n  name: x\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: https://x.test\n";
 
-/// Copies and checks the folder `f`, runs `meanwhile` on its path, then removes it.
+/// Copies and checks the folder `f` of `files`, where a name that ends in `/` is a directory,
+/// runs `meanwhile` on its path, then removes it.
 fn removed_after(
     files: &[(&str, &str)],
     meanwhile: impl FnOnce(&Path),
@@ -19,7 +20,13 @@ fn removed_after(
     fs::create_dir(&full).expect("mkdir");
     fs::write(dir.path().join("opencollection.yml"), ROOT).expect("write");
     for (name, text) in files {
-        fs::write(full.join(name), text).expect("write");
+        let path = full.join(name);
+        if name.ends_with('/') {
+            fs::create_dir_all(path).expect("mkdir");
+            continue;
+        }
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
     }
     let item = ItemPath::new("f").expect("path");
     let c = Collection::open(dir.path()).expect("opens");
@@ -72,6 +79,35 @@ fn a_file_swapped_for_a_link_after_the_check_stays() {
     let err = result.expect_err("kept");
     assert!(matches!(err, TreeError::CopyChanged { .. }), "{err:?}");
     assert!(fs::symlink_metadata(dir.path().join("f/x.yml")).is_ok());
+}
+
+// Through the link both a file and an inner directory would still look as they were checked.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_check_keeps_what_it_leads_to() {
+    for (files, inside, partly) in [
+        (&[("g/x.yml", X)][..], "x.yml", false),
+        (&[("g/h/", "")], "h", false),
+        (&[("a.yml", X), ("g/x.yml", X)], "x.yml", true),
+    ] {
+        let (dir, result) = removed_after(files, |f| {
+            fs::rename(f.join("g"), f.with_file_name("moved")).expect("moves");
+            std::os::unix::fs::symlink("../moved", f.join("g")).expect("link");
+        });
+        let err = result.expect_err("kept");
+        assert!(dir.path().join("moved").join(inside).exists(), "{err:?}");
+        assert!(fs::symlink_metadata(dir.path().join("f/g")).is_ok());
+        let link = dir.path().join("f/g");
+        if partly {
+            let why = format!(
+                "only part of it was deleted: {}: it changed after it was copied",
+                link.join(inside).display()
+            );
+            assert_eq!(err.to_string(), why);
+        } else {
+            assert!(matches!(err, TreeError::CopyChanged { .. }), "{err:?}");
+        }
+    }
 }
 
 #[test]

@@ -179,6 +179,11 @@ fn every_rewrite_of_a_copied_file_but_a_renumbering_keeps_the_folder() {
             "a comment beside a new seq",
             format!("# keep\n{}", request("x", 7)),
         ),
+        // Laid out as the app writes it, so only the `seq` is not one the app would give.
+        (
+            "a seq that is no number",
+            "info:\n  name: x\n  type: http\n  seq: soon\n\nhttp:\n  method: GET\n  url: https://x.test/x\n".to_owned(),
+        ),
         ("an unknown key", format!("{read_as}note: mine\n")),
         (
             "key order",
@@ -207,6 +212,107 @@ fn an_untouched_source_goes_however_it_was_written() {
     assert_ne!(read(&target, "f/x.yml"), text);
     c.remove_copied(&ip("f"), &receipt).expect("removes");
     assert!(!exists(&dir, "f"));
+}
+
+/// `request(name, seq)` with an auth block in each place that has a token: the current one and the
+/// old one under `runtime`.
+fn with_auth(name: &str, seq: u64, current: Option<&str>, old: Option<&str>) -> String {
+    let auth = |token| format!("  auth:\n    type: bearer\n    token: {token}\n");
+    let current = current.map(auth).unwrap_or_default();
+    let old = old.map_or_else(String::new, |token| format!("runtime:\n{}", auth(token)));
+    format!("{}{current}{old}", request(name, seq))
+}
+
+// Loading drops the old block when there is a current one, so the copy never had it.
+#[test]
+fn an_auth_block_that_loading_left_out_keeps_the_source() {
+    let both = with_auth("x", 1, Some("new"), Some("old"));
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &both),
+        ("f/folder.yml", &folder("f", 2)),
+        ("f/g/x.yml", &both),
+        ("f/y.yml", &request("y", 1)),
+    ]);
+    for (cut, file, why) in [
+        ("a.yml", "a.yml", "it has settings that were not copied"),
+        (
+            "f",
+            "f/g/x.yml",
+            "\"g/x.yml\" in it has settings that were not copied",
+        ),
+    ] {
+        let (_target, receipt) = copied(&c, cut);
+        let err = c.remove_copied(&ip(cut), &receipt).expect_err(cut);
+        assert!(matches!(err, TreeError::PartlyCopied { .. }), "{err:?}");
+        assert_eq!(err.to_string(), why);
+        assert_eq!(read(&dir, file), both, "{cut}");
+    }
+    assert!(exists(&dir, "f/y.yml") && exists(&dir, "f/folder.yml"));
+}
+
+#[test]
+fn an_old_auth_block_the_copy_holds_keeps_nothing() {
+    for (current, old) in [(None, "a"), (Some("a"), "a")] {
+        let text = with_auth("x", 1, current, Some(old));
+        let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("f/x.yml", &text)]);
+        let (target, receipt) = copied(&c, "f");
+        assert!(read(&target, "f/x.yml").contains("token: a"));
+        c.remove_copied(&ip("f"), &receipt).expect("removes");
+        assert!(!exists(&dir, "f"), "{current:?}");
+    }
+}
+
+// Such an edit changes nothing the app shows, alone or beside a new `seq`.
+#[test]
+fn an_old_auth_block_added_from_outside_keeps_the_source_after_a_reload() {
+    for seq in [1, 2] {
+        let before = with_auth("x", 1, Some("new"), None);
+        let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("x.yml", &before)]);
+        let now = with_auth("x", seq, Some("new"), Some("old"));
+        write(&dir, "x.yml", &now);
+        c.reload();
+        let (_target, receipt) = copied(&c, "x.yml");
+        let err = c.remove_copied(&ip("x.yml"), &receipt).expect_err("kept");
+        assert!(matches!(err, TreeError::PartlyCopied { .. }), "{err:?}");
+        assert_eq!(read(&dir, "x.yml"), now, "{seq}");
+    }
+}
+
+// Saving writes the file without the old block, so from then on the copy holds all of it.
+#[test]
+fn a_saved_request_no_longer_has_the_block_that_was_left_out() {
+    let both = with_auth("x", 1, Some("new"), Some("old"));
+    let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("x.yml", &both)]);
+    let x = c.request_mut(&ip("x.yml")).expect("there");
+    x.set_url("https://x.test/mine");
+    x.save().expect("saves");
+    assert!(!read(&dir, "x.yml").contains("old"));
+    let (_target, receipt) = copied(&c, "x.yml");
+    c.remove_copied(&ip("x.yml"), &receipt).expect("removes");
+    assert!(!exists(&dir, "x.yml"));
+}
+
+#[test]
+fn files_copied_in_part_are_named_and_a_long_list_is_counted() {
+    for (files, text) in [
+        (&[][..], "it has settings that were not copied"),
+        (&["x"], "\"x\" in it has settings that were not copied"),
+        (
+            &["a", "b"],
+            "\"a\" and \"b\" in it have settings that were not copied",
+        ),
+        (
+            &["a", "b", "c", "d", "e"],
+            "\"a\", \"b\", \"c\" and 2 more in it have settings that were not copied",
+        ),
+    ] {
+        let err = TreeError::PartlyCopied {
+            item: ip("f"),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        assert_eq!(err.to_string(), text);
+    }
 }
 
 /// Cut every item of `files` together, remove the originals one by one in the order of `items`,

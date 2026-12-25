@@ -1196,6 +1196,16 @@ pub enum TreeError {
         /// The links in it, sorted, each by its path from the item; empty when it is one itself.
         links: Vec<String>,
     },
+    /// The original of a cut has settings its copy lacks, since loading leaves them out, so
+    /// nothing was deleted.
+    #[error("{} settings that were not copied", partly_copied_text(files))]
+    PartlyCopied {
+        /// The original.
+        item: ItemPath,
+        /// The files that have such settings, sorted, each by its path from the item; empty when
+        /// the item is one itself.
+        files: Vec<String>,
+    },
     /// The original of a cut is no longer what was copied, so nothing was deleted.
     #[error("it changed after it was copied")]
     CopyChanged {
@@ -1301,6 +1311,15 @@ fn linked_text(links: &[String]) -> String {
         "it is a link".to_owned()
     } else {
         in_it(links, "is a link", "are links")
+    }
+}
+
+/// Which files of an original have settings its copy lacks, up to the verb.
+fn partly_copied_text(files: &[String]) -> String {
+    if files.is_empty() {
+        "it has".to_owned()
+    } else {
+        in_it(files, "has", "have")
     }
 }
 

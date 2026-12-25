@@ -4,7 +4,7 @@ use super::paste::{Copied, Entry, top_folder_root};
 use super::tree::{INFO_ORDER, io_error};
 use super::{Collection, FOLDER_FILE, Folder};
 use crate::config_file::FolderFile;
-use crate::document::{Document, hash_bytes, read_regular, set_value};
+use crate::document::{Document, as_seq, hash_bytes, read_regular, set_value};
 use crate::error::TreeError;
 use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
@@ -55,10 +55,10 @@ impl Collection {
     /// copied, or differ only by the app's own renumbering; what is already gone counts as
     /// removed.
     ///
-    /// Fails with `UnsavedEdits`, `NotCopied`, `Linked` or `CopyChanged` when the original holds
-    /// anything else, `PartlyDeleted` when the removal stops after something is gone, and
-    /// otherwise as `delete` does. Nothing is deleted on any error but `PartlyDeleted` and
-    /// `DeletedRenumber`.
+    /// Fails with `UnsavedEdits`, `NotCopied`, `Linked`, `PartlyCopied` or `CopyChanged` when the
+    /// original holds anything else, `PartlyDeleted` when the removal stops after something is
+    /// gone, and otherwise as `delete` does. Nothing is deleted on any error but `PartlyDeleted`
+    /// and `DeletedRenumber`.
     pub fn remove_copied(
         &mut self,
         item: &ItemPath,
@@ -102,7 +102,7 @@ fn folder_has_edits(folder: &Folder) -> bool {
 
 /// Check that everything at `full` is in `receipt` and reads as it was copied, changing nothing.
 /// Names are gathered before any content is judged, so what was not copied is reported first,
-/// then links, then a changed file.
+/// then links, then settings the copy lacks, then a changed file.
 fn check<'a>(
     full: &Path,
     item: &ItemPath,
@@ -129,12 +129,31 @@ fn check<'a>(
         }
         _ => return Err(changed()),
     };
+    let mut partial: Vec<String> = (found.files.iter())
+        .filter(|(_, copied)| copied.left_out)
+        .map(|(path, _)| path_in(full, path))
+        .collect();
+    if !partial.is_empty() {
+        partial.sort();
+        return Err(TreeError::PartlyCopied {
+            item: item.clone(),
+            files: if is_folder { partial } else { Vec::new() },
+        });
+    }
     for (path, copied) in &found.files {
         if state(path, copied).map_err(|e| io_error(path, e))? == State::Changed {
             return Err(changed());
         }
     }
     Ok(found)
+}
+
+/// `path` from the item at `full`, with `/`.
+fn path_in(full: &Path, path: &Path) -> String {
+    let names: Vec<_> = (path.strip_prefix(full).unwrap_or(path).iter())
+        .map(OsStr::to_string_lossy)
+        .collect();
+    names.join("/")
 }
 
 /// Everything under the folder `full`, once each entry on the disk is matched with the one that
@@ -174,6 +193,7 @@ fn list<'a>(full: &Path, item: &ItemPath, top: &'a Entry) -> Result<Found<'a>, T
                         let bare = Copied {
                             content: top_folder_root(None, dir_name, 1),
                             hash: None,
+                            left_out: false,
                         };
                         match state(&path, &bare).map_err(|e| io_error(&path, e))? {
                             State::Changed => left.push(shown),
@@ -259,7 +279,10 @@ fn reads_as_copied(path: &Path, bytes: Vec<u8>, copied: &Copied) -> bool {
     let Ok(now) = Document::parse(path, bytes) else {
         return false;
     };
-    let Some(seq) = now.get(&["info", "seq"]) else {
+    let Some(seq) = now
+        .get(&["info", "seq"])
+        .filter(|seq| as_seq(seq).is_some())
+    else {
         return false;
     };
     let mut renumbered = copied.content.clone();
@@ -267,45 +290,85 @@ fn reads_as_copied(path: &Path, bytes: Vec<u8>, copied: &Copied) -> bool {
     to_bruno_yaml(&renumbered) == text
 }
 
+/// Whether every folder from `full` down to `dir` is still a real one. A link in their place
+/// counts as a change, since what lies beyond it is not the original. Outer folders are asked
+/// first, as an inner one is looked up through them. `AsCopied` when `dir` is above `full`.
+fn folders_state(full: &Path, dir: &Path) -> std::io::Result<State> {
+    let within: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|dir| dir.starts_with(full))
+        .collect();
+    for dir in within.into_iter().rev() {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(State::Changed),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(State::Gone),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(State::AsCopied)
+}
+
 /// Remove what `check` found, one entry at a time, and stop at the first that cannot go. Each file
-/// is looked at again right before, since it may have been saved in the meantime; a directory goes
-/// only once it is empty, so what arrives late stays.
+/// and the folders it is in are looked at again right before, since they may have changed in the
+/// meantime; a directory goes only once it is empty, so what arrives late stays.
 fn remove(full: &Path, item: &ItemPath, found: &Found) -> Result<(), TreeError> {
-    let mut went = false;
+    let mut removal = Removing {
+        full,
+        item,
+        went: false,
+    };
     for (path, copied) in &found.files {
-        let removed = match state(path, copied) {
-            Ok(State::AsCopied) => fs::remove_file(path),
-            Ok(State::Gone) => continue,
-            Ok(State::Changed) => {
-                let changed = TreeError::CopyChanged { item: item.clone() };
-                if went {
-                    return Err(partly(full, path, ErrorKind::Other, &changed));
-                }
-                return Err(changed);
-            }
-            Err(e) => Err(e),
+        let now = match folders_state(full, path.parent().unwrap_or(path)) {
+            Ok(State::AsCopied) => state(path, copied),
+            folders => folders,
         };
-        went |= settle(full, path, removed, went)?;
+        removal.take(path, now, || fs::remove_file(path))?;
     }
     for path in &found.dirs {
-        went |= settle(full, path, fs::remove_dir(path), went)?;
+        let now = folders_state(full, path);
+        removal.take(path, now, || fs::remove_dir(path))?;
     }
     Ok(())
 }
 
-/// Whether the removal of `path` took anything away: not when it was already gone. A failure is
-/// `PartlyDeleted` once something `went`, else `Io`.
-fn settle(
-    full: &Path,
-    path: &Path,
-    removed: std::io::Result<()>,
+/// A removal under way, and whether anything `went` yet.
+struct Removing<'a> {
+    full: &'a Path,
+    item: &'a ItemPath,
     went: bool,
-) -> Result<bool, TreeError> {
-    match removed {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) if went => Err(partly(full, path, e.kind(), &e)),
-        Err(e) => Err(io_error(path, e)),
+}
+
+impl Removing<'_> {
+    /// Run `remove` for `path` if it is `now` as it was copied; one already gone is no failure.
+    /// Any other end is `PartlyDeleted` once something went.
+    fn take(
+        &mut self,
+        path: &Path,
+        now: std::io::Result<State>,
+        remove: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), TreeError> {
+        let removed = match now {
+            Ok(State::AsCopied) => remove(),
+            Ok(State::Gone) => return Ok(()),
+            Ok(State::Changed) => {
+                let item = self.item.clone();
+                let changed = TreeError::CopyChanged { item };
+                return Err(if self.went {
+                    partly(self.full, path, ErrorKind::Other, &changed)
+                } else {
+                    changed
+                });
+            }
+            Err(e) => Err(e),
+        };
+        match removed {
+            Ok(()) => self.went = true,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) if self.went => return Err(partly(self.full, path, e.kind(), &e)),
+            Err(e) => return Err(io_error(path, e)),
+        }
+        Ok(())
     }
 }
 

@@ -99,6 +99,8 @@ pub(crate) struct Document {
     /// Hash of the bytes last read from or written to disk, for conflict detection; `None` for
     /// a file not yet on disk.
     loaded_hash: Option<u64>,
+    /// Whether the bytes behind `loaded_hash` hold an old auth block that loading left out.
+    left_out: bool,
     /// Hash of the foreign content last reported as a conflict, so a repeat event stays quiet.
     conflict_hash: Option<u64>,
     disk: DiskState,
@@ -151,6 +153,7 @@ impl Document {
             saved: root.clone(),
             root,
             loaded_hash: Some(loaded_hash),
+            left_out: false,
             conflict_hash: None,
             disk: DiskState::Present,
             in_memory: false,
@@ -166,6 +169,7 @@ impl Document {
             root,
             saved: Mapping::new(),
             loaded_hash: None,
+            left_out: false,
             conflict_hash: None,
             disk: DiskState::Present,
             in_memory: false,
@@ -182,6 +186,7 @@ impl Document {
             saved: root.clone(),
             root,
             loaded_hash: None,
+            left_out: false,
             conflict_hash: None,
             disk: DiskState::Present,
             in_memory: true,
@@ -208,6 +213,7 @@ impl Document {
             saved: root.clone(),
             root,
             loaded_hash: Some(hash_bytes(text.as_bytes())),
+            left_out: false,
             conflict_hash: None,
             disk: DiskState::Present,
             in_memory: false,
@@ -285,7 +291,8 @@ impl Document {
 
     /// Move an early-preview `runtime.auth` under `root_key`, in the snapshot and the draft alike
     /// so the document stays clean. An `auth` already under the root wins; the legacy key is
-    /// dropped either way, so the next save writes only the current place.
+    /// dropped either way, so the next save writes only the current place. Dropping one that
+    /// differs is remembered for [`Document::left_out`].
     pub(crate) fn migrate_runtime_auth(&mut self, root_key: &str) {
         for tree in [&mut self.root, &mut self.saved] {
             let Some(Value::Mapping(runtime)) = tree.get_mut("runtime") else {
@@ -297,11 +304,16 @@ impl Document {
             if runtime.is_empty() {
                 tree.shift_remove("runtime");
             }
-            let has_current = tree
+            if legacy.is_null() {
+                continue;
+            }
+            let current = tree
                 .get(root_key)
                 .and_then(|r| r.get("auth"))
-                .is_some_and(|a| !a.is_null());
-            if !has_current && !legacy.is_null() {
+                .filter(|a| !a.is_null());
+            if let Some(current) = current {
+                self.left_out |= *current != legacy;
+            } else {
                 let orders: &[&[&str]] = &[order::TOP, order::children_of(root_key)];
                 set_in(tree, &[root_key, "auth"], legacy, orders, 0);
             }
@@ -366,6 +378,7 @@ impl Document {
     pub(crate) fn mark_removed(&mut self) {
         self.disk = DiskState::Removed;
         self.loaded_hash = None;
+        self.left_out = false;
     }
 
     /// The file no longer loads. The hash is kept, so a plain save conflicts.
@@ -523,6 +536,7 @@ impl Document {
             return Err(io_err(source));
         }
         self.loaded_hash = Some(hash_bytes(text.as_bytes()));
+        self.left_out = false;
         self.conflict_hash = None;
         self.disk = DiskState::Present;
         Ok(())
@@ -532,6 +546,7 @@ impl Document {
     pub(crate) fn adopt_saved(&mut self, written: Document) {
         self.saved = written.saved;
         self.loaded_hash = written.loaded_hash;
+        self.left_out = written.left_out;
         self.disk = written.disk;
     }
 
@@ -560,6 +575,12 @@ impl Document {
         self.loaded_hash
     }
 
+    /// Whether the file, as last read, has settings this document does not: an old auth block
+    /// that differs from the current one.
+    pub(crate) fn left_out(&self) -> bool {
+        self.left_out
+    }
+
     /// Take what a fresh load of the same file means for this one. The checks run from the
     /// cheapest no-op to the real change, so a format-only rewrite never reads as seq-only and
     /// a seq-only change never conflicts with a draft.
@@ -574,6 +595,7 @@ impl Document {
         if same_tree(&self.saved, &fresh.saved) {
             self.conflict_hash = None;
             self.loaded_hash = fresh.loaded_hash;
+            self.left_out = fresh.left_out;
             return Refresh::Unchanged;
         }
         // Seq is sidebar order the app writes itself, so a seq-only change merges silently by design.
@@ -602,6 +624,7 @@ impl Document {
             }
             self.conflict_hash = None;
             self.loaded_hash = fresh.loaded_hash;
+            self.left_out = fresh.left_out;
             return Refresh::SeqOnly;
         }
         if self.is_dirty() {

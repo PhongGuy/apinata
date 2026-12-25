@@ -1098,9 +1098,9 @@ impl Collection {
 
     /// The shared body of `delete`, `delete_for_good`, `delete_empty_folder`, `trash` and
     /// `remove_copied`: check the renumbering and that the item is still in place, let `remove`
-    /// take it off the disk (given its path and whether it is a folder), then renumber the siblings. `remove` runs
-    /// after every check and before any write. The result's tail is every numbered sibling after
-    /// the item, whether or not its number changed.
+    /// take it off the disk (given its path and whether it is a folder), then renumber the
+    /// siblings. `remove` runs after every check and before any write. The result's tail is every
+    /// numbered sibling after the item, whether or not its number changed.
     pub(super) fn remove_with<T>(
         &mut self,
         item: &ItemPath,
