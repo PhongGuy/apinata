@@ -1080,6 +1080,7 @@ async fn open_session(
             settings::with_send_settings(&prepared.context, cx)
         })
         .ok()?;
+    #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
     let target = match apinata_core::prepare_mcp(&prepared.file, &context, root) {
         Ok(target) => target,
         Err(apinata_core::ResolveError::McpCommandLine { .. }) => {

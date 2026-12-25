@@ -147,6 +147,10 @@ async fn the_jobs_read_each_file_once_and_list_each_value_once(cx: &mut TestAppC
 
     let exec = exec(cx);
     let (planned, hosts) = cx.update(|cx| scan_hosts(planned, &exec, cx)).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the whole-plan list the job must match"
+    )]
     let whole = apinata_core::load_hosts(&planned.plan, &planned.context, exec.network());
     assert_eq!(hosts.into_iter().collect::<Vec<_>>(), whole);
 
@@ -172,6 +176,10 @@ async fn the_hosts_include_where_the_proxy_file_comes_from(cx: &mut TestAppConte
     let (planned, hosts) = cx.update(|cx| scan_hosts(planned, &exec, cx)).await;
     let hosts: Vec<String> = hosts.into_iter().collect();
     assert_eq!(hosts, ["api.example", "pac.example"]);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the whole-plan list the job must match"
+    )]
     let whole = apinata_core::load_hosts(&planned.plan, &planned.context, exec.network());
     assert_eq!(hosts, whole);
 }

@@ -309,6 +309,10 @@ fn no_step_on_the_main_thread_is_as_long_as_one_match(cx: &mut TestAppContext) {
     let planned = plan(cx, &f);
     let file = planned.plan.requests().next().unwrap();
     let started = Instant::now();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "times one match to compare the steps with"
+    )]
     let resolved = apinata_core::resolve(file, &planned.context);
     let one_match = started.elapsed();
     assert!(resolved.is_ok(), "over the limit, so nothing after it runs");

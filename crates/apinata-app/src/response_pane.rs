@@ -6347,6 +6347,7 @@ pub(crate) fn warning_texts(warnings: &[apinata_core::Warning]) -> Vec<String> {
 
 /// The hidden characters of a session request that did not resolve for want of an OAuth 2.0
 /// token, which is all that is known of it; none for any other error.
+#[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
 pub(crate) fn no_token_warnings(
     e: &apinata_core::ResolveError,
     file: &apinata_core::RequestFile,

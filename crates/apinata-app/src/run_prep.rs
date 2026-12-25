@@ -79,6 +79,7 @@ pub(crate) fn scan_labels(planned: Planned, cx: &App) -> Task<(Planned, Vec<Stri
         Vec::new(),
         cx,
         |labels, file, context| {
+            #[expect(clippy::disallowed_methods, reason = "runs in a background job")]
             extend_unique(labels, apinata_core::prompt_labels(file, context));
         },
     )
@@ -106,6 +107,7 @@ pub(crate) fn scan_hosts(
 ) -> Task<(Planned, BTreeSet<String>)> {
     let proxies = apinata_core::network_hosts(exec.network());
     scan("hosts", planned, proxies, cx, |hosts, file, context| {
+        #[expect(clippy::disallowed_methods, reason = "runs in a background job")]
         hosts.extend(apinata_core::request_hosts(file, context));
     })
 }

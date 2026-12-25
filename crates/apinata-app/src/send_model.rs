@@ -769,6 +769,7 @@ impl SendModel {
             );
             let file = planned.plan.requests().next()?;
             // Prompt variables read the answers last given, since a re-check asks nothing.
+            #[expect(clippy::disallowed_methods, reason = "runs on a background thread")]
             let answers: Vec<(String, String)> =
                 apinata_core::prompt_labels(file, &planned.context)
                     .into_iter()
@@ -1151,6 +1152,7 @@ pub(crate) fn extend_unique(into: &mut Vec<String>, values: Vec<String>) {
 
 // Every secret value `file`'s context knows, the set saved examples replace too; none when
 // its resolution fails.
+#[expect(clippy::disallowed_methods, reason = "runs in a background job")]
 pub(crate) fn secret_values(file: &RequestFile, ctx: &VarContext) -> Vec<String> {
     #[cfg(test)]
     crate::run_prep::probe::note_secret_scan();

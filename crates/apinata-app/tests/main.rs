@@ -236,6 +236,10 @@ mod contract_unsaved;
 mod contract_view;
 mod convert_kind;
 mod cookie_expiry_zone;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sends requests it resolves itself"
+)]
 mod cookie_jar;
 mod cookie_jar_confirm;
 mod cookie_jar_form_focus;
@@ -394,9 +398,17 @@ mod hidden_chars_editors;
 mod hidden_chars_inputs;
 mod hidden_chars_labels;
 mod hidden_chars_notices;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sends requests it resolves itself"
+)]
 mod hidden_chars_panels;
 mod hidden_chars_spike;
 mod hidden_chars_tables;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sends or checks requests it resolves itself"
+)]
 mod hidden_chars_views;
 mod hidden_chars_wiring;
 mod history_drafts;
@@ -490,6 +502,10 @@ mod mcp_calls;
 mod mcp_calls_tab;
 mod mcp_command_paste;
 mod mcp_connect;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "resolves requests to check them against"
+)]
 mod mcp_launch;
 mod mcp_launch_connect;
 mod mcp_launch_lifetime;
@@ -505,6 +521,10 @@ mod mcp_script_section;
 mod mcp_script_tab;
 mod mcp_secret_args;
 mod mcp_stdio_child;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sends requests it resolves itself"
+)]
 mod mcp_stdio_fixture;
 mod mcp_stdio_tab;
 mod mcp_tab;
@@ -527,6 +547,10 @@ mod network_certificates;
 mod network_changed;
 mod network_edits;
 mod network_hosts;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sends requests it resolves itself"
+)]
 mod network_live;
 mod network_prefs;
 mod network_secrets;
@@ -627,6 +651,10 @@ mod ring_gap;
 mod ring_room;
 mod row_move;
 mod row_move_edit;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "resolves requests to check them against"
+)]
 mod run_launch;
 mod runner_checkboxes;
 mod runner_data_preview;
@@ -637,6 +665,10 @@ mod runner_isolation;
 mod runner_layout;
 mod runner_mcp;
 mod runner_mcp_consent;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "resolves requests to check them against"
+)]
 mod runner_mcp_mid_ask;
 mod runner_model;
 mod runner_parallel;
@@ -653,6 +685,10 @@ mod runtime_vars;
 mod runtime_vars_dialog;
 mod same_name_collections;
 mod save_ends_typing;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "resolves requests to check them against"
+)]
 mod save_example;
 mod schema_cache;
 mod schema_test_button;
@@ -837,6 +873,10 @@ mod team_sign_in_again;
 mod team_state;
 mod team_status_bar;
 mod team_sync;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "resolves requests to check them against"
+)]
 mod team_sync_dialog;
 mod team_text;
 mod team_workspaces;
@@ -897,12 +937,20 @@ mod window_drop;
 mod window_identity;
 mod workspace;
 mod workspace_tabs;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sends requests it resolves itself"
+)]
 mod ws_connect;
 mod ws_draft_save;
 mod ws_log;
 mod ws_log_view;
 mod ws_messages;
 mod ws_pane;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "resolves requests to check them against"
+)]
 mod ws_prepare;
 mod ws_send;
 mod ws_tab;

@@ -584,6 +584,7 @@ async fn open_session(
         })
     };
     let (url, handshake) = if sio {
+        #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
         let target = match apinata_core::prepare_sio(&prepared.file, &context) {
             Ok(target) => target,
             Err(e) => {
@@ -604,6 +605,7 @@ async fn open_session(
         });
         (url, task)
     } else {
+        #[expect(clippy::disallowed_methods, reason = "on the UI thread until #1758")]
         let target = match apinata_core::prepare_ws(&prepared.file, &context) {
             Ok(target) => target,
             Err(e) => {
