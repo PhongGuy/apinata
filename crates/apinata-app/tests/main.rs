@@ -560,6 +560,7 @@ mod path_display;
 mod percent_codec;
 mod persisted;
 mod pin_tabs;
+mod planning_close;
 mod planning_redraws;
 mod post_response_editor;
 mod preferences_editor_font;
