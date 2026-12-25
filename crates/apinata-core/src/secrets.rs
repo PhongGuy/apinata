@@ -58,15 +58,23 @@ pub enum SecretError {
 pub trait SecretStore: Send + Sync {
     /// The value for `key`, or `None` when there is none.
     fn get(&self, key: &SecretKey) -> Result<Option<String>, SecretError>;
-    /// Store `value` for `key`, replacing any earlier value.
+    /// Store `value` for `key`, replacing any earlier value, also one that was stored under another
+    /// name for the same entry.
     fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError>;
-    /// Remove the value for `key`; removing a missing value succeeds.
+    /// Remove the value for `key`, under every name of its entry, so that no older value comes
+    /// back; removing a missing value succeeds. After an error an older value may be readable.
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError>;
     /// Whether `a` and `b` name one entry in this store. Never asks the store and never blocks.
     /// In doubt it answers true: that can only leave an entry behind, where a wrong false could
     /// delete a value still in use.
     fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
         a == b
+    }
+    /// The key that `key`'s entry is listed under, or `key` itself when nothing is stored for it.
+    /// Two keys with a value are one entry when their answers are equal. May block; a caller that
+    /// gets an error does not know, so it deletes nothing.
+    fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+        Ok(key.clone())
     }
     /// The keys stored under `collection`, in every environment, in no fixed order. Never reads
     /// a value. The default is `SecretError::Failed`: a store that cannot list has no orphans
