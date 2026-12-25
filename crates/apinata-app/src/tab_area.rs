@@ -34,11 +34,13 @@ use crate::draft_store;
 use crate::env_editor::EnvEditor;
 use crate::example_view::ExampleView;
 use crate::git_status::{GitChange, item_file};
+use crate::grpc_call_model::GrpcCallPhase;
 use crate::har_export;
 use crate::keymap::{
     DiscardChanges, FocusResponse, FocusUrl, NewRequest, NextSection, OpenEnvironments,
     PreviousSection, RedoActive, SHELL_CONTEXT, SaveActive, UndoActive,
 };
+use crate::mcp_model::McpPhase;
 use crate::menu_focus::{self, Before};
 use crate::palette::{OpenCommandPalette, TabSwitchEntry, TabTarget};
 use crate::request_editor::{CancelRequest, RequestEditor, SendRequest};
@@ -51,6 +53,7 @@ use crate::style::{self, ROW_HEIGHT, SPACE_1, TAB_MAX_WIDTH};
 use crate::tabs::{Side, TabEntry, TabId, TabKind, Tabs, tab_details, tab_place};
 use crate::ui;
 use crate::workspace::{Workspace, WorkspaceEvent, label_or_dir};
+use crate::ws_model::WsPhase;
 use crate::zoom;
 use gpui_kit::component::WindowExt as _;
 
@@ -347,14 +350,19 @@ impl TabView {
         }
     }
 
-    /// Ends the view's work that has sent nothing yet. HTTP work in flight, open sessions and
-    /// finished results are left alone, and calling it again does nothing.
+    /// Ends the view's work that has sent nothing yet, and sessions still connecting. HTTP work in
+    /// flight, open sessions and finished results are left alone, and calling it again does
+    /// nothing.
     fn release_unsent(&self, cx: &mut App) {
         match self {
             TabView::Request(e) => {
                 let editor = e.read(cx);
                 let send = editor.send_model().clone();
                 let download = editor.response().read(cx).download().clone();
+                let ws = editor.ws_model().clone();
+                let mcp = editor.mcp_model().clone();
+                let grpc_call = editor.grpc_call().clone();
+                let grpc_schema = editor.grpc_model().clone();
                 send.update(cx, |m, cx| {
                     if m.is_planning() {
                         m.cancel(cx);
@@ -363,6 +371,29 @@ impl TabView {
                 download.update(cx, |m, cx| {
                     if m.is_planning() {
                         m.cancel(cx);
+                    }
+                });
+                ws.update(cx, |m, cx| {
+                    if *m.phase() == WsPhase::Connecting {
+                        m.disconnect(cx);
+                    }
+                });
+                mcp.update(cx, |m, cx| {
+                    if matches!(m.phase(), McpPhase::Approving | McpPhase::Connecting) {
+                        m.disconnect(cx);
+                    } else if m.is_call_unsent() {
+                        m.cancel_call(cx);
+                    }
+                });
+                // The call goes first: it would take its schema load's end as its own failure.
+                grpc_call.update(cx, |m, cx| {
+                    if *m.phase() == GrpcCallPhase::Starting {
+                        m.cancel(cx);
+                    }
+                });
+                grpc_schema.update(cx, |m, cx| {
+                    if m.is_loading() {
+                        m.cancel_load(cx);
                     }
                 });
             }
@@ -382,7 +413,7 @@ impl TabView {
                     });
                 }
             }
-            // None of these holds a send, a run, a load test or a download of its own.
+            // None of these ever starts a send, a run, a load test, a download or a session.
             TabView::Config(_)
             | TabView::Env(_)
             | TabView::Example(_)
