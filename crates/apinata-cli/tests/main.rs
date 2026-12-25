@@ -171,5 +171,6 @@ mod cli_ws;
 mod cli_ws_json;
 mod cli_ws_messages;
 mod cli_ws_stops;
+mod readable_saves;
 mod readme;
 mod spawn_guard;

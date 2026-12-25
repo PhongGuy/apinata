@@ -610,6 +610,7 @@ mod proxy_password_async;
 mod pull_renames;
 mod px_literals;
 mod query_mismatch_notice;
+mod readable_saves;
 mod redo_keys;
 mod redraw_scope;
 mod reference_workspace;
