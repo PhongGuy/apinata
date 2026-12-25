@@ -158,6 +158,24 @@ async fn the_jobs_read_each_file_once_and_list_each_value_once(cx: &mut TestAppC
     assert_eq!(probe::seen(), want);
 }
 
+// The proxy file is read from its own host before any request goes out, so it needs a yes too.
+#[gpui_kit::test]
+async fn the_hosts_include_where_the_proxy_file_comes_from(cx: &mut TestAppContext) {
+    let f = open(cx, &three("http://api.example"));
+    let mut settings = Settings::default();
+    settings.proxy.mode = ProxyMode::Pac;
+    settings.proxy.pac_source = "http://pac.example/p.pac".into();
+    cx.update(|cx| executor::install(&settings, &MemoryStore::new(), cx))
+        .unwrap();
+    let planned = plan(cx, &f);
+    let exec = exec(cx);
+    let (planned, hosts) = cx.update(|cx| scan_hosts(planned, &exec, cx)).await;
+    let hosts: Vec<String> = hosts.into_iter().collect();
+    assert_eq!(hosts, ["api.example", "pac.example"]);
+    let whole = apinata_core::load_hosts(&planned.plan, &planned.context, exec.network());
+    assert_eq!(hosts, whole);
+}
+
 #[gpui_kit::test]
 fn a_dropped_job_reads_no_further_request(cx: &mut TestAppContext) {
     let f = open(cx, &three("http://x.example"));

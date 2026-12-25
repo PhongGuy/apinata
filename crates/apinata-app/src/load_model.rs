@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use apinata_core::{
-    CancelHandle, Executor, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadPoint,
-    LoadProfile, LoadReport, LoadSnapshot, LoadStage, PlanOptions, PlannedPoint, ProfileKind,
-    RunOptions, TagFilter, load_secs,
+    CancelHandle, ItemPath, LoadError, LoadEvent, LoadLimits, LoadOptions, LoadPoint, LoadProfile,
+    LoadReport, LoadSnapshot, LoadStage, PlanOptions, PlannedPoint, ProfileKind, RunOptions,
+    TagFilter, load_secs,
 };
 use gpui_kit::{App, AsyncApp, Context, Entity, EntityId, Global, Task, WeakEntity};
 
@@ -412,6 +412,11 @@ impl LoadModel {
         )
     }
 
+    // Whether a run is under way that has asked for no consent and sent nothing yet.
+    fn is_planning(&self) -> bool {
+        matches!(self.state, LoadState::Planning)
+    }
+
     /// Starts a load run of the target narrowed by `filter` and `tests_only`; false while a
     /// run is already going. Every outcome, refusal included, lands in [`Self::state`].
     pub fn start(&mut self, filter: TagFilter, tests_only: bool, cx: &mut Context<Self>) -> bool {
@@ -475,9 +480,12 @@ impl LoadModel {
                 Ok(plan) => plan,
                 Err(why) => return fail(&this, why, cx),
             };
-            let mut planned = Planned { plan, context };
+            let planned = Planned { plan, context };
+            let (mut planned, labels) = cx.update(|cx| run_prep::scan_labels(planned, cx)).await;
+            if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
+                return;
+            }
             // A cancelled prompt starts nothing and returns the panel to idle.
-            let labels = run_prep::prompt_labels_of(&planned);
             if !labels.is_empty() {
                 let memory = this
                     .update(cx, |m, cx| m.workspace.read(cx).prompt_memory(&root, cx))
@@ -490,9 +498,16 @@ impl LoadModel {
                 planned.context = planned.context.with_prompt_values(answers);
             }
             planned.context = cx.update(|cx| settings::with_send_settings(&planned.context, cx));
+            // The prompt answers and the settings decide which hosts the plan reaches.
+            let scan = cx.update(|cx| run_prep::scan_hosts(planned, &exec, cx));
+            let (planned, mut hosts) = scan.await;
+            if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
+                return;
+            }
+            hosts.extend(typed);
             // Consent comes before the script question, so a refused run records no trust.
             let question = |hosts: &[String]| load_hosts_ask(hosts, users, &bound, kind, ramp);
-            let hosts = match consent(&this, &planned, &exec, typed, question, cx).await {
+            let hosts = match consent(&this, &planned, hosts, question, cx).await {
                 Ok(hosts) => hosts,
                 Err(why) => {
                     let end = why.map_or(LoadState::Idle, LoadState::Failed);
@@ -781,21 +796,15 @@ pub fn load_hosts_ask(
 const START: usize = 1;
 
 /// The remote hosts this run may reach, once the person agrees; `Err` holds why the run
-/// failed, or `None` when it was refused and goes back to idle. Hosts are the plan's plus the
+/// failed, or `None` when it was refused and goes back to idle. `hosts` are the plan's plus the
 /// typed ones; with none to reach, nothing is asked.
 async fn consent(
     this: &WeakEntity<LoadModel>,
     planned: &Planned,
-    exec: &Executor,
-    typed: Vec<String>,
+    hosts: BTreeSet<String>,
     question: impl FnOnce(&[String]) -> Ask,
     cx: &mut AsyncApp,
 ) -> Result<Vec<String>, Option<String>> {
-    let mut hosts: BTreeSet<String> =
-        apinata_core::load_hosts(&planned.plan, &planned.context, exec.network())
-            .into_iter()
-            .collect();
-    hosts.extend(typed);
     let hosts: Vec<String> = hosts.into_iter().collect();
     // The question would show the host, so a secret in one refuses the run outright.
     let secrets = planned.context.secret_values();

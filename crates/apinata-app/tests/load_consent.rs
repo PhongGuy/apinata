@@ -4,8 +4,10 @@
 use crate::support;
 
 use apinata_app::load_model::{LoadBound, LoadModel, LoadState, load_hosts_ask, parse_hosts};
+use apinata_app::settings::ProxyMode;
 use apinata_core::SecretStore as _;
 use apinata_core::{ItemPath, ProfileKind, TagFilter};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use std::time::Duration;
 use support::*;
@@ -102,6 +104,33 @@ fn a_named_remote_host_is_asked_and_start_runs(cx: &mut TestAppContext) {
         other => panic!("{other:?}"),
     });
     assert_eq!(sent, 2);
+}
+
+#[gpui_kit::test]
+fn the_question_lists_the_plans_the_proxy_files_and_the_typed_hosts(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://api.example", "");
+    let s = started(cx, &col);
+    let mut settings = test_settings();
+    settings.proxy.mode = ProxyMode::Pac;
+    settings.proxy.pac_source = "http://pac.example/p.pac".into();
+    let store = apinata_core::MemoryStore::new();
+    cx.update(|cx| apinata_app::executor::install(&settings, &store, cx))
+        .unwrap();
+    let m = model(cx, &s, "typed.example");
+    wait_real(cx, confirm_open);
+    let detail = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            w.find("confirm-detail").label().map(str::to_owned)
+        })
+        .unwrap()
+        .expect("the question lists its hosts");
+    for host in ["api.example", "pac.example", "typed.example"] {
+        assert!(detail.contains(host), "{host}: {detail}");
+    }
+    answer_confirm(cx, "load-confirm-cancel");
+    assert!(m.read_with(cx, |m, _| matches!(m.state(), LoadState::Idle)));
 }
 
 #[gpui_kit::test]

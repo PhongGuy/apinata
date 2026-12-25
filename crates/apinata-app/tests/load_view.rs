@@ -755,3 +755,21 @@ fn tab_brings_the_report_buttons_into_view(cx: &mut TestAppContext) {
         assert!(in_view(cx, &s, id), "{id}");
     }
 }
+
+#[gpui_kit::test]
+fn cancel_shows_while_the_hosts_are_confirmed(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = collection_for("http://127.0.0.1:9", "");
+    let s = started(cx, &col);
+    let m = load_tab(cx, &s);
+    m.update(cx, |m, cx| m.set_remote_hosts("api.example.com".into(), cx));
+    pick(cx, &s, "load-start");
+    wait_real(cx, confirm_open);
+    frame(cx, s.win);
+    assert!(m.read_with(cx, |m, _| matches!(m.state(), LoadState::Confirming)));
+    assert!(present(cx, s.win, "load-cancel"));
+    assert!(!present(cx, s.win, "load-start"));
+    answer_confirm(cx, "load-confirm-cancel");
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "load-start"));
+}

@@ -267,6 +267,7 @@ mod discard_changes;
 mod discard_drops_typing;
 mod discard_shows_saved;
 mod dotenv_open;
+mod double_click;
 mod download_model;
 mod download_ui;
 mod draft_file;

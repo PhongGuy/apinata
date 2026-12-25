@@ -5,11 +5,12 @@
 
 use std::time::{Duration, Instant};
 
-use apinata_core::ItemPath;
+use apinata_core::{ItemPath, TagFilter};
 use gpui_kit::{App, AppContext as _, Context, Entity, TestAppContext, WeakEntity};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::download_model::{DownloadModel, DownloadState};
+use crate::load_model::{LoadBound, LoadModel, LoadState};
 use crate::run_prep::probe;
 use crate::run_prep_tests::{
     Fixture, NAMES, open, open_with, plan, read, request, three, until_read,
@@ -95,16 +96,18 @@ enum Kind {
     Send,
     Download,
     Run,
+    Load,
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Send, Kind::Download, Kind::Run];
+    const ALL: [Kind; 4] = [Kind::Send, Kind::Download, Kind::Run, Kind::Load];
 
     /// Its jobs in order, each with how many requests it reads.
     fn jobs(self) -> &'static [(&'static str, usize)] {
         match self {
             Kind::Send | Kind::Download => &[("labels", 1)],
             Kind::Run => &[("labels", 3), ("secrets", 3)],
+            Kind::Load => &[("labels", 3), ("hosts", 3)],
         }
     }
 
@@ -112,6 +115,7 @@ impl Kind {
     fn cancelled(self) -> &'static str {
         match self {
             Kind::Send | Kind::Download | Kind::Run => "cancelled",
+            Kind::Load => "idle",
         }
     }
 
@@ -164,6 +168,22 @@ impl Kind {
                     RunnerModel::cancel,
                     run_state,
                 )
+            }
+            Kind::Load => {
+                let model = cx.new(|_| LoadModel::new(ws, root, ItemPath::root()));
+                model.update(cx, |m, cx| {
+                    m.set_users(1, cx);
+                    m.set_bound(LoadBound::Iterations(1), cx);
+                });
+                let start = |m: &mut LoadModel, cx: &mut Context<LoadModel>| {
+                    m.start(TagFilter::default(), false, cx)
+                };
+                work(cx, model, start, LoadModel::cancel, |m| match m.state() {
+                    LoadState::Planning => "planning",
+                    LoadState::Idle => "idle",
+                    LoadState::Finished(_) => "ended",
+                    _ => "other",
+                })
             }
         }
     }
@@ -246,6 +266,7 @@ fn dropping_the_model_during_a_job_sends_nothing(cx: &mut TestAppContext) {
             assert!(!alive(), "{at}: something holds the model");
             assert_stopped(&before, &at);
             assert_eq!(served(cx, &server), 0, "{at}");
+            assert!(cx.update(|cx| LoadModel::slot_free(cx)), "{at}");
         }
     }
 }

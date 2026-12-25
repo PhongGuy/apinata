@@ -71,19 +71,6 @@ fn choose_checked(
     plan.choose(&chosen)
 }
 
-/// The union of the plan's prompt labels, in plan order.
-pub(crate) fn prompt_labels_of(planned: &Planned) -> Vec<String> {
-    let mut labels: Vec<String> = Vec::new();
-    for request in planned.plan.requests() {
-        for label in apinata_core::prompt_labels(request, &planned.context) {
-            if !labels.contains(&label) {
-                labels.push(label);
-            }
-        }
-    }
-    labels
-}
-
 /// The union of the plan's prompt labels, in plan order, with the plan handed back.
 pub(crate) fn scan_labels(planned: Planned, cx: &App) -> Task<(Planned, Vec<String>)> {
     scan(
@@ -112,10 +99,6 @@ pub(crate) fn scan_secrets(planned: Planned, cx: &App) -> Task<(Planned, Vec<Str
 
 /// Every non-local host the plan can reach through `exec`, proxies included, with the plan handed
 /// back.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used once the models wait for it")
-)]
 pub(crate) fn scan_hosts(
     planned: Planned,
     exec: &Executor,

@@ -550,11 +550,9 @@ pub(crate) fn panel(
         ],
         _ => Vec::new(),
     };
-    // Start gives way to Cancel once the users are running.
-    let action = if matches!(
-        m.state(),
-        LoadState::Running { .. } | LoadState::Stopping { .. }
-    ) {
+    // Cancel takes Start's place at once, planning included. Each ignores the second click of a
+    // double click, which would undo what the first one did.
+    let action = if m.is_running() {
         let stopping = matches!(m.state(), LoadState::Stopping { .. });
         let load = load.clone();
         Button::new("load-cancel")
@@ -566,19 +564,26 @@ pub(crate) fn panel(
                 "Cancel"
             })
             .lock(stopping, cx)
-            .on_click(move |_, _, cx| load.update(cx, |m, cx| m.cancel(cx)))
+            .on_click(move |event, _, cx| {
+                if event.click_count() < 2 {
+                    load.update(cx, |m, cx| m.cancel(cx));
+                }
+            })
     } else {
         let (load, runner) = (load.clone(), runner.clone());
         // Another model holding the app's one load run locks Start and says why on hover.
-        let busy = !m.is_running() && !LoadModel::slot_free(cx);
+        let busy = !LoadModel::slot_free(cx);
         Button::new("load-start")
             .solid_ring(cx)
             .primary()
             .min_w(style::SEND_SLOT_WIDTH)
             .label("Start load test")
-            .lock_filled(m.is_running() || busy, cx)
+            .lock_filled(busy, cx)
             .when(busy, |b| b.tooltip(LOAD_BUSY))
-            .on_click(move |_, _, cx| {
+            .on_click(move |event, _, cx| {
+                if event.click_count() >= 2 {
+                    return;
+                }
                 let r = runner.read(cx);
                 let (filter, tests_only) = (r.tag_filter(), r.tests_only());
                 load.update(cx, |m, cx| {
