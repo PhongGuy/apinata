@@ -1921,6 +1921,17 @@ impl Actor {
         by
     }
 
+    // The targets whose next save would store a held secret. A `.env` one counts only while the
+    // draft refers to it, as in `write_held`; a save ends every environment one.
+    fn secrets_unsaved(&self) -> HashSet<Target> {
+        let for_dotenv = self.held_by_target().into_iter().filter(|(target, held)| {
+            !network_secrets::referenced_names(&self.collection, target).is_disjoint(held)
+        });
+        (for_dotenv.map(|(target, _)| target))
+            .chain(self.held_env.keys().map(|(target, _)| target.clone()))
+            .collect()
+    }
+
     /// The next snapshot, carrying every notice since the last one.
     fn publish(&mut self) -> Arc<CollectionSnapshot> {
         self.seq += 1;
@@ -1939,6 +1950,7 @@ impl Actor {
             save_seq: self.save_seq,
             dotenv_stored: self.dotenv_stored(),
             dotenv_held: Arc::new(self.held_by_target()),
+            secrets_unsaved: Arc::new(self.secrets_unsaved()),
             network_notice: self.network_notice(),
             network_own: self.network_own.clone(),
             stale: Arc::clone(&self.stale),

@@ -6,7 +6,7 @@ use crate::sidebar_trash::{press, select_and_delete, shell_with_bin};
 use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
-use apinata_app::command::{Command, Edit, Target};
+use apinata_app::command::{Command, Edit, MOVE_SLOT, Target};
 use apinata_core::{AuthSpec, OAuth2Flow, OAuth2Spec};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
@@ -244,6 +244,76 @@ fn a_replaced_secret_no_row_shows_is_asked_about(cx: &mut TestAppContext) {
 fn a_saved_secret_is_not_asked_about(cx: &mut TestAppContext) {
     let (h, bin) = replace_secret(cx);
     save_z(cx, &h, "new-secret");
+    select_and_delete(cx, &h, "f");
+    assert!(!confirm_open(cx));
+    assert_eq!(bin.len(), 1);
+}
+
+fn edit_auth(cx: &mut TestAppContext, h: &SidebarHarness, edit: Edit) {
+    let target = Target::Request(ip("f/z.yml"));
+    let command = Command::Edit { target, edit };
+    h.ws.update(cx, |w, cx| w.send(&h.root, command, cx));
+    cx.run_until_parked();
+}
+
+fn save_request(cx: &mut TestAppContext, h: &SidebarHarness) {
+    let save = Command::Save(Target::Request(ip("f/z.yml")));
+    h.ws.update(cx, |w, cx| w.send(&h.root, save, cx));
+    cx.run_until_parked();
+    let snap = ws_snap(cx, &h.ws, &h.root);
+    assert!(snap.content.rows.iter().all(|r| !r.dirty), "saved");
+}
+
+// The value stays held in case the auth is switched back, but the saved request has no use for it.
+#[gpui_kit::test]
+fn a_secret_the_saved_auth_does_not_use_is_not_asked_about(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, range_files());
+    type_secret(cx, &h, "typed-secret");
+    edit_auth(cx, &h, Edit::Auth(AuthSpec::None));
+    save_request(cx, &h);
+    let held = ws_snap(cx, &h.ws, &h.root).dotenv_held.clone();
+    assert!(held.contains_key(&Target::Request(ip("f/z.yml"))), "held");
+    select_and_delete(cx, &h, "f");
+    assert!(!confirm_open(cx));
+    assert_eq!(bin.len(), 1);
+}
+
+// Moves a typed token to a secret of the environment. The saved token already refers to the name
+// the move picks, so the request reads as saved.
+fn move_token_to_environment(cx: &mut TestAppContext) -> (SidebarHarness, Arc<FakeTrash>) {
+    let bearer = |token: &str| AuthSpec::Bearer {
+        token: token.into(),
+    };
+    let mut files = range_files();
+    files.push(("environments/dev.yml", "name: dev\n".to_owned()));
+    let (h, bin) = shell(cx, files);
+    let select = Command::SelectEnvironment(Some("dev".into()));
+    h.ws.update(cx, |w, cx| w.send(&h.root, select, cx));
+    edit_auth(cx, &h, Edit::Auth(bearer("{{z_token}}")));
+    save_request(cx, &h);
+    edit_auth(cx, &h, Edit::Auth(bearer("typed-token")));
+    let slotted = Box::new(bearer(MOVE_SLOT));
+    let pinned = None;
+    edit_auth(cx, &h, Edit::MoveToSecret { slotted, pinned });
+    let auth = view_of(cx, &h.ws, &h.root, "f/z.yml").auth.clone();
+    assert_eq!(auth, bearer("{{z_token}}"));
+    let snap = ws_snap(cx, &h.ws, &h.root);
+    assert!(snap.content.rows.iter().all(|r| !r.dirty), "no row dirty");
+    (h, bin)
+}
+
+#[gpui_kit::test]
+fn a_token_held_for_an_environment_is_asked_about(cx: &mut TestAppContext) {
+    let (h, bin) = move_token_to_environment(cx);
+    deleting_f_asks(cx, &h, &bin);
+}
+
+#[gpui_kit::test]
+fn a_token_saved_to_an_environment_is_not_asked_about(cx: &mut TestAppContext) {
+    let (h, bin) = move_token_to_environment(cx);
+    save_request(cx, &h);
+    let env = fs::read_to_string(h.root.join("environments/dev.yml")).unwrap();
+    assert!(env.contains("z_token"), "the save kept it: {env}");
     select_and_delete(cx, &h, "f");
     assert!(!confirm_open(cx));
     assert_eq!(bin.len(), 1);

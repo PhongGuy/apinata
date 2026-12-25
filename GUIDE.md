@@ -2716,16 +2716,15 @@ the tab turns into the request's own tab, and a request tab whose file breaks on
 disk turns into the read-only tab instead of closing. A tab with unsaved edits keeps
 its banner. A folder that cannot be read is listed too, with Show in file manager.
 
-Delete in the sidebar moves the selected items to the system trash, and Undo on
-the notice that follows, or in Recent notices, puts them back. When
-unsaved edits would go with an item, the app asks first, even when the filter hides
-them: Undo brings the item back, but not those edits. Where there is no trash, the
-question first says the delete is permanent, and Cancel is its default, so a stray
-Enter keeps the files. On Windows, an item the Recycle Bin
-can never hold, such as one on a network drive or one that is too large, stays where it
-is, and the app asks whether to delete it for good. Cancel is the default there too, and
-a permanent delete has no Undo. Any other refusal leaves the item in place and the notice
-says why.
+Delete in the sidebar moves the selected items to the system trash, and Undo on the
+notice that follows, or in Recent notices, puts them back. When unsaved edits would go
+with an item, the app asks first, even when the filter hides them: Undo brings the
+item back, but not those edits. Where there is no trash, the question first says the
+delete is permanent, and Cancel is its default, so a stray Enter keeps the files. On
+Windows, an item the Recycle Bin can never hold, such as one on a network drive or one
+that is too large, stays where it is, and the app asks whether to delete it for good.
+Cancel is the default there too, and a permanent delete has no Undo. Any other refusal
+leaves the item in place and the notice says why.
 
 Items cut in one collection and pasted into another are copied first, and an original
 goes only once its copy is written. Comments in the files are not copied, so they are
