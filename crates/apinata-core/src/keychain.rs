@@ -371,7 +371,7 @@ pub(crate) mod stacked;
 
 #[cfg(test)]
 mod tests {
-    use super::stacked::Stacked;
+    use super::stacked::{Stacked, Third};
     use super::*;
 
     #[test]
@@ -721,6 +721,25 @@ mod tests {
         }
     }
 
+    // Only the first of the two was measured. The other must differ, or running both shows nothing.
+    #[test]
+    fn a_third_spelling_goes_where_the_stacked_store_is_told() {
+        for (third, seen) in [(Third::Below, "2"), (Third::OnTop, "3")] {
+            let mut stacked = Stacked::new(true);
+            stacked.third = third;
+            let raw = stacked.store();
+            let names = ["dev", "Dev", "DEV"];
+            let entry = |name: &str| raw.build("s", name, None).unwrap();
+            for (name, value) in names.into_iter().zip(["1", "2", "3"]) {
+                entry(name).set_password(value).unwrap();
+            }
+            for name in names {
+                assert_eq!(entry(name).get_password().unwrap(), seen, "{third:?}");
+            }
+            assert_eq!(stacked.state.lock().unwrap().len(), 3, "{third:?}");
+        }
+    }
+
     #[test]
     fn a_write_under_another_case_replaces_the_value() {
         let (raw, keychain, old, new) = two_cases();
@@ -1014,18 +1033,32 @@ mod tests {
         pile.cleared_by(&old);
     }
 
+    /// Which of the three is visible is up to the store; all that counts is that every name agrees.
     fn three_spellings(store: &KeychainStore, label: &str) {
-        let (pile, [old, new, third]) = pile(store, label, ["dev", "Dev", "DEV"]);
-        put_as_before(store, &old, "1");
-        put_as_before(store, &new, "2");
-        put_as_before(store, &third, "3");
-        pile.read(Some("3"));
-        assert_eq!(store.entry_of(&old), Ok(third.clone()), "{label}");
-        let listed = store.list(&old.collection).unwrap();
-        assert_eq!(listed, [third], "{label}");
-        store.set(&new, "4").unwrap();
-        pile.read(Some("4"));
-        pile.cleared_by(&new);
+        let (pile, keys) = pile(store, label, ["dev", "Dev", "DEV"]);
+        let written = ["1", "2", "3"];
+        for (key, value) in keys.iter().zip(written) {
+            put_as_before(store, key, value);
+        }
+        let value = store.get(&keys[0]).unwrap().expect(label);
+        assert!(written.contains(&value.as_str()), "{label}: {value}");
+        pile.read(Some(&value));
+
+        let visible = store.entry_of(&keys[0]).unwrap();
+        assert!(keys.contains(&visible), "{label}: {visible:?}");
+        for key in &keys {
+            assert_eq!(store.entry_of(key).as_ref(), Ok(&visible), "{label}");
+        }
+        let listed = store.list(&visible.collection).unwrap();
+        assert_eq!(listed, std::slice::from_ref(&visible), "{label}");
+
+        // A write under either hidden name must reach the visible entry.
+        let hidden: Vec<_> = keys.iter().filter(|key| **key != visible).collect();
+        for (key, value) in hidden.iter().zip(["4", "5"]) {
+            store.set(key, value).unwrap();
+            pile.read(Some(value));
+        }
+        pile.cleared_by(hidden[0]);
     }
 
     /// One entry, named under the path that was asked with.
@@ -1128,6 +1161,13 @@ mod tests {
     fn a_case_only_rename_keeps_the_secret_in_a_store_that_ignores_case() {
         let (_raw, keychain, _, _) = two_cases();
         run_scenarios(&keychain);
+    }
+
+    #[test]
+    fn a_case_only_rename_keeps_the_secret_wherever_a_third_spelling_lies() {
+        let mut raw = Stacked::new(true);
+        raw.third = Third::OnTop;
+        run_scenarios(&KeychainStore::ignoring_case(raw.store()));
     }
 
     #[test]

@@ -1,11 +1,21 @@
-//! A credential store that behaves as the Windows Credential Manager was measured to: a write
-//! under another case puts a new entry on top of the old one, and each delete takes off the top.
+//! A credential store that ignores case as the Windows Credential Manager was measured to: a write
+//! under a second case hides the first entry, and each delete takes off the visible one. Of a third
+//! case only its write is measured: it is not seen. Where that entry goes is this store's guess.
 
 use keyring_core::api::{CredentialApi, CredentialStoreApi};
 use keyring_core::{Credential, CredentialStore, Entry, Error, Result};
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+/// Where a write under a third case puts its entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Third {
+    /// Right below the visible entry, which stays visible as it was measured to.
+    Below,
+    /// Above the visible entry. Not what Windows does: it shows that nothing depends on the place.
+    OnTop,
+}
 
 /// One stored credential. The user name is the first spelling, whatever covers it later.
 #[derive(Debug, Clone)]
@@ -17,7 +27,7 @@ struct Item {
 
 #[derive(Debug, Default)]
 pub(crate) struct State {
-    /// Oldest first, so of several items with one name the last is the one that is seen.
+    /// Lowest first: of several items with one name the last is the one that is seen.
     items: Vec<Item>,
     /// A look-up of attributes fails.
     pub(crate) refuse_attributes: bool,
@@ -45,6 +55,7 @@ pub(crate) struct Stacked {
     ignores_case: bool,
     /// Whether case counts in the first part of a name all the same.
     pub(crate) exact_folders: bool,
+    pub(crate) third: Third,
 }
 
 impl Stacked {
@@ -53,6 +64,7 @@ impl Stacked {
             state: Arc::default(),
             ignores_case,
             exact_folders: false,
+            third: Third::Below,
         }
     }
 
@@ -69,6 +81,15 @@ impl Stacked {
         }
         let folds = a.to_lowercase() == b.to_lowercase() && a.to_uppercase() == b.to_uppercase();
         a == b || (self.ignores_case && folds)
+    }
+
+    /// The place a new item gets, which is the end unless it goes below the visible one.
+    fn place(&self, items: &[Item], target: &str) -> usize {
+        let spellings = items.iter().filter(|i| self.same(&i.target, target));
+        match self.seen(items, target) {
+            Some(top) if self.third == Third::Below && spellings.count() > 1 => top,
+            _ => items.len(),
+        }
     }
 
     /// The place of the item that `target` finds.
@@ -143,11 +164,16 @@ impl CredentialApi for Named {
             None if full => {
                 return Err(Error::PlatformFailure("no room".into()));
             }
-            None => items.push(Item {
-                target,
-                username,
-                secret: secret.to_vec(),
-            }),
+            None => {
+                let at = self.store.place(items, &target);
+                let secret = secret.to_vec();
+                let item = Item {
+                    target,
+                    username,
+                    secret,
+                };
+                items.insert(at, item);
+            }
         }
         Ok(())
     }
