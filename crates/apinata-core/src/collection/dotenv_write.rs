@@ -6,6 +6,7 @@ use crate::dotenv::parse_dotenv;
 use crate::file_replace::{Fingerprint, remove_temp, rename_over};
 use crate::git::{DotenvGit, GitOptions, ignore_dotenv};
 use crate::post_response::variable_name_problem;
+use crate::trust::symlink_target;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Error, ErrorKind, Write};
@@ -147,7 +148,7 @@ impl Collection {
         for (name, line) in lines {
             text = with_line(&text, name, &line);
         }
-        write_replacing(&path, text.as_bytes(), seen)?;
+        write_replacing(&path, text.as_bytes(), seen, NewFile::Private)?;
         self.dotenv_hash = Some(hash_bytes(text.as_bytes()));
         written.dotenv = Some(text.into_bytes());
         Ok(())
@@ -213,17 +214,28 @@ pub(crate) fn add_dotenv_rule(path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Append a `.env` line to the ignore file at `path`, in the file's own line-ending style.
+/// Append a `.env` line to the ignore file at `path`, in the file's own line-ending style. The
+/// file is replaced whole or not at all, and a link to it stays a link.
 pub(crate) fn append_dotenv_rule(path: &Path) -> std::io::Result<()> {
     refuse_special(path)?;
+    let path = &symlink_target(path);
+    let seen = Fingerprint::of(path);
     let mut text = read_optional(path)?;
+    // A rename asks nothing of the file it replaces, so one the user may not write is refused
+    // here. Windows refuses to rename over a read-only file itself.
+    #[cfg(unix)]
+    if let Err(e) = fs::OpenOptions::new().append(true).open(path)
+        && e.kind() != ErrorKind::NotFound
+    {
+        return Err(e);
+    }
     let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
     if !text.is_empty() && !text.ends_with('\n') {
         text.push_str(ending);
     }
     text.push_str(".env");
     text.push_str(ending);
-    fs::write(path, text)
+    write_replacing(path, text.as_bytes(), seen, NewFile::Shared)
 }
 
 /// The file's bytes, or None when it does not exist.
@@ -239,7 +251,7 @@ fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 /// Write `bytes` to `path` as [`write_replacing`] does, or remove it when there were none.
 fn restore(path: &Path, bytes: Option<&[u8]>, seen: Fingerprint) -> std::io::Result<()> {
     match bytes {
-        Some(bytes) => write_replacing(path, bytes, seen),
+        Some(bytes) => write_replacing(path, bytes, seen, NewFile::Private),
         None => match fs::remove_file(path) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -320,10 +332,25 @@ fn defines(line: &str, key: &str) -> bool {
     })
 }
 
+/// Who may read a file that [`write_replacing`] creates, on Unix.
+#[derive(Clone, Copy)]
+enum NewFile {
+    /// Its owner only, as `.env` holds secrets.
+    Private,
+    /// Whoever the umask lets, as for any other new file.
+    Shared,
+}
+
 /// Replace `path` through a temporary file and a rename, keeping an existing file's mode;
-/// a new file is private to its owner on Unix. A rename that has to wait fails once `path` no
+/// `new_file` decides the mode of a new one. A rename that has to wait fails once `path` no
 /// longer matches `seen`.
-fn write_replacing(path: &Path, bytes: &[u8], seen: Fingerprint) -> std::io::Result<()> {
+fn write_replacing(
+    path: &Path,
+    bytes: &[u8],
+    seen: Fingerprint,
+    #[cfg_attr(not(unix), expect(unused_variables, reason = "modes are Unix only"))]
+    new_file: NewFile,
+) -> std::io::Result<()> {
     let existing = match fs::metadata(path) {
         Ok(meta) => Some(meta.permissions()),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -336,7 +363,10 @@ fn write_replacing(path: &Path, bytes: &[u8], seen: Fingerprint) -> std::io::Res
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(match new_file {
+            NewFile::Private => 0o600,
+            NewFile::Shared => 0o666,
+        });
     }
     let written = options
         .open(&temp)
