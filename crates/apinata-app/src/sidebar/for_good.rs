@@ -52,7 +52,8 @@ impl Sidebar {
 
     /// Whether unsaved edits at or under any of `items` would go with them: a never saved
     /// request's, which only `requests` lists, ones held back from a changed file, only in `stale`,
-    /// or ones no snapshot has yet. Never read from the tree, where a filter hides rows.
+    /// a replaced secret, only in `dotenv_held` when its reference kept its name, or ones no
+    /// snapshot has yet. Never read from the tree, where a filter hides rows.
     pub(super) fn loses_edits(&self, root: &Path, items: &[ItemPath], cx: &App) -> bool {
         let workspace = self.workspace.read(cx);
         let Some(snapshot) = workspace.snapshot(root, cx) else {
@@ -62,10 +63,13 @@ impl Sidebar {
         let rows = content.rows.iter().filter(|r| r.dirty).map(|r| &r.path);
         let requests = (content.requests.iter()).filter(|(_, v)| v.dirty);
         let in_flight = workspace.targets_in_flight(root, cx);
-        let unseen = (snapshot.stale.keys().chain(&in_flight)).filter_map(|target| match target {
-            Target::Request(path) | Target::Folder(path) => Some(path),
-            Target::Collection | Target::Environment(_) => None,
-        });
+        let unseen = (snapshot.stale.keys())
+            .chain(snapshot.dotenv_held.keys())
+            .chain(&in_flight)
+            .filter_map(|target| match target {
+                Target::Request(path) | Target::Folder(path) => Some(path),
+                Target::Collection | Target::Environment(_) => None,
+            });
         rows.chain(requests.map(|(path, _)| path))
             .chain(unseen)
             .any(|path| items.iter().any(|item| is_within(path, item)))

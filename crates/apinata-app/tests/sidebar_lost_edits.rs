@@ -7,6 +7,7 @@ use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
 use apinata_app::command::{Command, Edit, Target};
+use apinata_core::{AuthSpec, OAuth2Flow, OAuth2Spec};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use std::fs;
@@ -194,5 +195,56 @@ fn a_clean_folder_under_a_filter_goes_without_a_question(cx: &mut TestAppContext
     select_and_delete(cx, &h, "f");
     assert!(!confirm_open(cx));
     assert!(!h.root.join("f").exists());
+    assert_eq!(bin.len(), 1);
+}
+
+fn type_secret(cx: &mut TestAppContext, h: &SidebarHarness, secret: &str) {
+    let mut auth = OAuth2Spec::new(OAuth2Flow::ClientCredentials);
+    auth.access_token_url = "http://id/token".into();
+    auth.client_id = "svc".into();
+    auth.client_secret = secret.into();
+    let typed = Command::Edit {
+        target: Target::Request(ip("f/z.yml")),
+        edit: Edit::Auth(AuthSpec::OAuth2(auth)),
+    };
+    h.ws.update(cx, |w, cx| w.send(&h.root, typed, cx));
+    cx.run_until_parked();
+}
+
+fn save_z(cx: &mut TestAppContext, h: &SidebarHarness, secret: &str) {
+    let save = Command::Save(Target::Request(ip("f/z.yml")));
+    h.ws.update(cx, |w, cx| w.send(&h.root, save, cx));
+    cx.run_until_parked();
+    let env = fs::read_to_string(h.root.join(".env")).unwrap();
+    assert!(env.contains(secret), "the save wrote it");
+}
+
+// Replaces the saved client secret of `f/z.yml`. The reference to `.env` keeps its name, so the
+// request reads as saved and only the collection holds the new value.
+fn replace_secret(cx: &mut TestAppContext) -> (SidebarHarness, Arc<FakeTrash>) {
+    let (h, bin) = shell(cx, range_files());
+    type_secret(cx, &h, "old-secret");
+    save_z(cx, &h, "old-secret");
+    type_secret(cx, &h, "new-secret");
+    let snap = ws_snap(cx, &h.ws, &h.root);
+    let z = Target::Request(ip("f/z.yml"));
+    assert!(snap.dotenv_held.contains_key(&z), "the new value is held");
+    assert!(snap.content.rows.iter().all(|r| !r.dirty), "no row dirty");
+    assert!(snap.content.requests.values().all(|v| !v.dirty));
+    (h, bin)
+}
+
+#[gpui_kit::test]
+fn a_replaced_secret_no_row_shows_is_asked_about(cx: &mut TestAppContext) {
+    let (h, bin) = replace_secret(cx);
+    deleting_f_asks(cx, &h, &bin);
+}
+
+#[gpui_kit::test]
+fn a_saved_secret_is_not_asked_about(cx: &mut TestAppContext) {
+    let (h, bin) = replace_secret(cx);
+    save_z(cx, &h, "new-secret");
+    select_and_delete(cx, &h, "f");
+    assert!(!confirm_open(cx));
     assert_eq!(bin.len(), 1);
 }
