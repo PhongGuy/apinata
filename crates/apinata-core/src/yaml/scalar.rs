@@ -4,6 +4,7 @@
 //! Bruno's options (`lineWidth: 0`, `blockQuote: true`, `defaultStringType: 'PLAIN'`) make line
 //! folding the identity and block style always literal, so those branches are not ported.
 //! Every scalar sits at least one indent step deep, because the document root is a mapping.
+//! It departs from the port only where our own reader would refuse or misread those bytes.
 
 use yaml_serde::Number;
 
@@ -16,10 +17,11 @@ const DOUBLE_QUOTED_MIN_MULTI_LINE_LENGTH: usize = 40;
 /// Style a string scalar at `indent`, as a mapping key when `implicit_key` is set.
 /// Port of `stringifyString` with no explicit scalar type, so `PLAIN` is the starting style.
 pub(super) fn stringify_string(value: &str, indent: &str, implicit_key: bool) -> String {
-    // Control characters (but not tab or newline) force double quotes before anything else.
+    // Control characters (but not tab or newline) and those our reader does not keep raw force
+    // double quotes before anything else.
     let forces_double = value
         .chars()
-        .any(|c| matches!(c, '\x00'..='\x08' | '\x0b'..='\x1f' | '\x7f'..='\u{9f}'));
+        .any(|c| matches!(c, '\x00'..='\x08' | '\x0b'..='\x1f') || needs_unicode_escape(c));
     if forces_double {
         double_quoted(value, indent, implicit_key)
     } else {
@@ -27,7 +29,16 @@ pub(super) fn stringify_string(value: &str, indent: &str, implicit_key: bool) ->
     }
 }
 
-/// Port of `stringifyNumber`: integers keep their exact digits, floats print as JavaScript would.
+/// Whether our reader refuses `c` or changes it when it stands raw, so it is written as `\uXXXX`.
+fn needs_unicode_escape(c: char) -> bool {
+    matches!(
+        c,
+        '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
+    )
+}
+
+/// Port of `stringifyNumber`: integers keep their exact digits, floats print as JavaScript would,
+/// except that a whole float whose digits fit no integer type takes an exponent.
 pub(super) fn stringify_number(n: &Number) -> String {
     if let Some(u) = n.as_u64() {
         return u.to_string();
@@ -36,7 +47,17 @@ pub(super) fn stringify_number(n: &Number) -> String {
         return i.to_string();
     }
     match n.as_f64() {
-        Some(f) if f.is_finite() => ryu_js::Buffer::new().format_finite(f).to_owned(),
+        Some(f) if f.is_finite() => {
+            let mut buffer = ryu_js::Buffer::new();
+            let printed = buffer.format_finite(f);
+            // The printed digits decide, not the float: -2^63 fits `i64`, its digits do not.
+            let whole = printed.bytes().all(|c| c == b'-' || c.is_ascii_digit());
+            if whole && printed.parse::<u64>().is_err() && printed.parse::<i64>().is_err() {
+                format!("{f:e}").replace('e', "e+")
+            } else {
+                printed.to_owned()
+            }
+        }
         Some(f) if f.is_nan() => ".nan".to_owned(),
         Some(f) if f < 0.0 => "-.inf".to_owned(),
         _ => ".inf".to_owned(),
@@ -98,9 +119,10 @@ fn contains_document_marker(value: &str) -> bool {
         .any(|line| line.starts_with('%') || line.starts_with("---") || line.starts_with("..."))
 }
 
-/// True when the core schema would resolve the plain string as null, a boolean or a number.
+/// True when the core schema or our reader would resolve the plain string as null, a boolean or a
+/// number. Our reader also takes `0b11`, and a sign before any base prefix.
 /// Hand ports of the `test` regexes in `src/schema/common/null.ts` and `src/schema/core/{bool,int,float}.ts`;
-/// `yaml_serde`'s resolver disagrees on `0b11` and `017`.
+/// `yaml_serde`'s resolver disagrees on `017`.
 fn resolves_as_non_string(s: &str) -> bool {
     let all_digits = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit());
     let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
@@ -108,12 +130,14 @@ fn resolves_as_non_string(s: &str) -> bool {
     let null = matches!(s, "" | "~" | "null" | "Null" | "NULL");
     let bool = matches!(s, "true" | "True" | "TRUE" | "false" | "False" | "FALSE");
     let int = all_digits(unsigned);
-    let oct = s
-        .strip_prefix("0o")
-        .is_some_and(|t| !t.is_empty() && t.bytes().all(|c| matches!(c, b'0'..=b'7')));
-    let hex = s
-        .strip_prefix("0x")
-        .is_some_and(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_hexdigit()));
+    let based = |prefix: &str, digit: fn(&u8) -> bool| {
+        unsigned
+            .strip_prefix(prefix)
+            .is_some_and(|t| !t.is_empty() && t.as_bytes().iter().all(digit))
+    };
+    let bin = based("0b", |c| matches!(c, b'0' | b'1'));
+    let oct = based("0o", |c| matches!(c, b'0'..=b'7'));
+    let hex = based("0x", u8::is_ascii_hexdigit);
     let nan = matches!(
         unsigned,
         ".inf" | ".Inf" | ".INF" | ".nan" | ".NaN" | ".NAN"
@@ -122,7 +146,7 @@ fn resolves_as_non_string(s: &str) -> bool {
     let exp = decimal_prefix(unsigned)
         .and_then(|(rest, _)| rest.strip_prefix(['e', 'E']))
         .is_some_and(|e| all_digits(e.strip_prefix(['+', '-']).unwrap_or(e)));
-    null || bool || int || oct || hex || nan || float || exp
+    null || bool || int || bin || oct || hex || nan || float || exp
 }
 
 /// Match `\.[0-9]+|[0-9]+(?:\.[0-9]*)?` at the start of `s`.
@@ -220,7 +244,9 @@ fn double_quoted(value: &str, indent: &str, implicit_key: bool) -> String {
                         i += 2;
                     }
                     out.push_str(indent);
-                    if at(i + 2) == Some(b' ') {
+                    // A lone space before the next break gets its backslash there, not twice.
+                    let before_break = at(i + 3) == Some(b'\\') && at(i + 4) == Some(b'n');
+                    if at(i + 2) == Some(b' ') && !before_break {
                         out.push('\\');
                     }
                     i += 1;
@@ -232,6 +258,20 @@ fn double_quoted(value: &str, indent: &str, implicit_key: bool) -> String {
         i += 1;
     }
     out.push_str(&json[start..]);
+    escape_unkept(&out)
+}
+
+/// Write each character our reader does not keep as `\uXXXX`. It runs on the finished text, so the
+/// escapes neither count toward the length limit nor get rewritten as `\x`.
+fn escape_unkept(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if needs_unicode_escape(c) {
+            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
     out
 }
 
@@ -261,13 +301,14 @@ fn block(value: &str, indent: &str, implicit_key: bool) -> String {
         .take_while(|c| matches!(c, b' ' | b'\n'))
         .count();
     let lead = &body[..lead_len];
-    let starts_with_space = lead.contains(' ');
+    // Our reader refuses a tab where it still has to detect the indent, so a tab needs one too.
+    let needs_indicator = lead.contains(' ') || body.trim_start_matches('\n').starts_with('\t');
     let start_len = lead.rfind('\n').map_or(0, |nl| nl + 1);
     let (start, body) = body.split_at(start_len);
 
     format!(
         "|{}{chomp}\n{indent}{}{}{end}",
-        if starts_with_space { "2" } else { "" },
+        if needs_indicator { "2" } else { "" },
         after_newline_runs(start, indent, false),
         after_newline_runs(body, indent, false),
     )

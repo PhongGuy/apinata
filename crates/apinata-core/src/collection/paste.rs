@@ -12,7 +12,6 @@ use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::naming::{create_unique, create_unique_numbered, suffixed};
 use crate::opaque::OpaqueItem;
-use crate::yaml::emit::to_bruno_yaml;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -239,8 +238,8 @@ impl Collection {
     ///
     /// Fails with `NotFound` for an unknown target folder, `IntoItself` for a folder pasted into
     /// itself or below, `InvalidName` for a path the ignore rule hides, and `Io` when a write
-    /// or a sync fails or the copy of a cut would not read back (what was written is removed as
-    /// well as it can be).
+    /// or a sync fails or a copy would not read back (what was written is removed as well as it can
+    /// be).
     pub fn paste(
         &mut self,
         target: &ItemPath,
@@ -546,25 +545,12 @@ fn write_file(path: &Path, root: &Mapping, disk: Option<&dyn Disk>) -> Result<()
 }
 
 /// [`Document::create`]. With a `disk` the original goes next, so the file is synced before it is
-/// closed, and one that would not read back fails with `InvalidData` before anything is written.
+/// closed.
 fn create_synced(path: &Path, root: Mapping, disk: Option<&dyn Disk>) -> std::io::Result<()> {
-    if disk.is_some() && !reads_back(&root) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "the copy would not read back",
-        ));
-    }
     Document::create_then(path, root, |file| {
         disk.map_or(Ok(()), |disk| synced(disk.sync_file(file)))
     })
     .map(drop)
-}
-
-/// Whether the text written for `root` loads as something that is written the same way. The trees
-/// may differ, as `3.0` is written `3`.
-fn reads_back(root: &Mapping) -> bool {
-    let text = to_bruno_yaml(root);
-    apinata_format::read_mapping(text.as_bytes()).is_ok_and(|read| to_bruno_yaml(&read) == text)
 }
 
 fn sync_dir(disk: &dyn Disk, dir: &Path) -> Result<(), TreeError> {

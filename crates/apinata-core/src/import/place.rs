@@ -203,7 +203,6 @@ pub fn place_items(
         }
     }
     for env in &bundle.environments {
-        let before: Vec<String> = environment_names(collection);
         match add_environment(collection, env, secrets) {
             Ok((name, one)) => {
                 undo.environments.push(name);
@@ -212,11 +211,6 @@ pub fn place_items(
                 report.secrets_to_enter.extend(one.secrets_to_enter);
             }
             Err(e) => {
-                // A failed write may have created its file first, so every new name goes.
-                let made = environment_names(collection)
-                    .into_iter()
-                    .filter(|n| !before.contains(n));
-                undo.environments.extend(made);
                 undo.run(collection, secrets);
                 return Err(e);
             }
@@ -296,14 +290,6 @@ impl Undo {
         }
         collection.reload();
     }
-}
-
-fn environment_names(collection: &Collection) -> Vec<String> {
-    collection
-        .environments()
-        .iter()
-        .map(|e| e.name().to_owned())
-        .collect()
 }
 
 /// The imported root's own settings and notes, which a placement writes onto the folder.

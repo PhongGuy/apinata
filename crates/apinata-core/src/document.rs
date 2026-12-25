@@ -4,7 +4,7 @@ use crate::error::{FileError, SaveError};
 use crate::file_replace::{Fingerprint, install_temp, remove_temp};
 use crate::order;
 use crate::request::RequestKind;
-use crate::yaml::emit::to_bruno_yaml;
+use crate::yaml::checked::to_checked_yaml;
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};
 use yaml_serde::{Mapping, Value};
@@ -197,7 +197,8 @@ impl Document {
     }
 
     /// Write `root` in Bruno's format to `path`, which must not exist (`create_new`), and
-    /// return the document as saved. A failed write leaves no partial file behind.
+    /// return the document as saved. A text that would not read back fails with `InvalidData`
+    /// before the file is made, and a failed write leaves no partial file behind.
     pub(crate) fn create(path: &Path, root: Mapping) -> std::io::Result<Document> {
         Document::create_then(path, root, |_| Ok(()))
     }
@@ -210,7 +211,7 @@ impl Document {
         finish: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
     ) -> std::io::Result<Document> {
         use std::io::Write;
-        let text = to_bruno_yaml(&root);
+        let text = to_checked_yaml(&root)?;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -494,6 +495,8 @@ impl Document {
             let source = std::io::Error::new(std::io::ErrorKind::NotFound, "a draft has no file");
             return Err(io_err(source));
         }
+        // Checked before anything on the disk is looked at, so a refused save changes nothing.
+        let text = to_checked_yaml(tree).map_err(io_err)?;
         // A removed file may have taken its directories with it.
         if self.disk == DiskState::Removed
             && let Some(parent) = self.path.parent()
@@ -534,7 +537,6 @@ impl Document {
                 }
             }
         };
-        let text = to_bruno_yaml(tree);
         let temp = temp_path(&target);
         // A fresh file, so whatever sits at the temp name, a pipe included, is never opened.
         let _ = std::fs::remove_file(&temp);

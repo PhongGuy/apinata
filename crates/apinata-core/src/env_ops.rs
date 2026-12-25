@@ -490,19 +490,40 @@ pub(crate) fn create_environment<H: EnvHost + ?Sized>(
     name: &str,
     _store: &dyn SecretStore,
 ) -> Result<(String, Vec<EnvWarning>), EnvError> {
+    Ok((create_filled(host, name, |_| {})?, Vec::new()))
+}
+
+/// Create an environment named as [`create_environment`] does and written once, after `fill` has
+/// set what else it holds. A failure leaves no file and no entry, and takes the directory along
+/// if this call made it. Returns the name used.
+pub(crate) fn create_filled<H: EnvHost + ?Sized>(
+    host: &mut H,
+    name: &str,
+    fill: impl FnOnce(&mut Environment),
+) -> Result<String, EnvError> {
     let base = check_environment_name(name)?;
     let dir = host.env_dir();
     let taken = stems_on_disk(&dir)?;
     let unique = unique_name(&base, |n| taken.iter().any(|t| t == n));
+    let made_dir =
+        fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     fs::create_dir_all(&dir).map_err(|source| io(&dir, source))?;
     let mut root = Mapping::new();
     root.insert(Value::from("name"), Value::from(unique.as_str()));
-    let mut doc = Document::new(dir.join(format!("{unique}.yml")), root);
-    doc.save()?;
+    let doc = Document::new(dir.join(format!("{unique}.yml")), root);
+    let mut env = Environment::from_parts(unique.clone(), doc);
+    fill(&mut env);
+    if let Err(error) = env.save() {
+        // Only an empty directory goes, so a file someone put there meanwhile keeps it.
+        if made_dir {
+            let _ = fs::remove_dir(&dir);
+        }
+        return Err(error.into());
+    }
     let envs = host.envs_mut();
-    envs.push(Environment::from_parts(unique.clone(), doc));
+    envs.push(env);
     envs.sort_by(|a, b| name_order(a.name(), b.name()));
-    Ok((unique, Vec::new()))
+    Ok(unique)
 }
 
 /// The body of [`Collection::duplicate_environment`] for any [`EnvHost`].
@@ -514,17 +535,12 @@ pub(crate) fn duplicate_environment<H: EnvHost + ?Sized>(
     let source = host.env(from).ok_or_else(|| not_found(host, from))?;
     let variables = source.variables();
     let (color, extends) = (source.color(), source.extends());
-    // Same naming and file creation as a new environment, then fill the fresh file.
-    let (unique, mut warnings) = create_environment(host, from, store)?;
-    // `create_environment` has just added this name to the host.
-    #[allow(clippy::expect_used)]
-    let env = host
-        .env_mut(&unique)
-        .expect("the environment was just created");
-    env.set_variables(variables.clone());
-    env.set_color(color);
-    env.set_extends(extends);
-    env.save()?;
+    let unique = create_filled(host, from, |env| {
+        env.set_variables(variables.clone());
+        env.set_color(color);
+        env.set_extends(extends);
+    })?;
+    let mut warnings = Vec::new();
     // A secret with no stored value stays unset in the copy.
     for variable in variables.into_iter().filter(|v| v.secret) {
         let copied = store
@@ -1236,6 +1252,7 @@ fn io(path: &Path, source: std::io::Error) -> SaveError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::global_env::GlobalEnvironments;
     use std::ffi::OsString;
 
     #[test]
@@ -1290,5 +1307,43 @@ mod tests {
         ];
         let error = stems_from(names.into_iter(), Path::new("d")).expect_err("fails");
         assert!(matches!(error, EnvError::Save(SaveError::Io { .. })));
+    }
+
+    /// Neither the copy of `from` nor a new environment with an unwritable name leaves a trace.
+    fn leaves_nothing_when_it_fails<H: EnvHost>(host: &mut H, from: &str) {
+        let store = crate::MemoryStore::new();
+        let unreadable = crate::yaml::checked::UNREADABLE;
+        let source = host.env_mut(from).expect("loaded");
+        let value = VarValue::Text(unreadable.to_owned());
+        source.set_variables(vec![EnvVariable::new("host", value)]);
+        // Gone since it was loaded, so the copy has to make the directory again.
+        let dir = host.env_dir();
+        fs::remove_dir_all(&dir).expect("remove");
+        for made in [
+            duplicate_environment(host, from, &store),
+            create_environment(host, unreadable, &store),
+        ] {
+            let error = made.expect_err("refused").to_string();
+            assert!(error.contains("would not read back"), "{error}");
+            assert!(!dir.exists(), "the directory goes again");
+            assert_eq!(host.envs().len(), 1, "only the source is listed");
+        }
+        fs::create_dir(&dir).expect("mkdir");
+        duplicate_environment(host, from, &store).expect_err("refused");
+        assert_eq!(fs::read_dir(&dir).expect("still there").count(), 0);
+    }
+
+    #[test]
+    fn a_failed_copy_or_creation_leaves_no_file_no_entry_and_no_new_directory() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = "opencollection: 1.0.0\ninfo:\n  name: C\n";
+        fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        let environments = dir.path().join(ENVIRONMENTS_DIR);
+        fs::create_dir(&environments).expect("mkdir");
+        fs::write(environments.join("dev.yml"), "name: dev\n").expect("write");
+        let mut globals = GlobalEnvironments::open(&environments).expect("opens");
+        let mut collection = Collection::open(dir.path()).expect("opens");
+        leaves_nothing_when_it_fails(&mut collection, "dev");
+        leaves_nothing_when_it_fails(&mut globals, "dev");
     }
 }
