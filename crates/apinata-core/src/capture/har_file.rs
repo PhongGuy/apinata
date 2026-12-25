@@ -18,8 +18,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = tempfile::Builder::new().tempfile_in(parent)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    crate::file_replace::persist_over(file, path)
 }
 
 /// Writes the recorder's HAR to `path` in its write turn, built only once the turn is held.

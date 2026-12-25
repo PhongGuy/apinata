@@ -25,6 +25,10 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Moves a finished temporary file over `to`, keeping its mode; removes it on failure.
 #[cfg(not(windows))]
 pub(crate) fn persist_over(temp: NamedTempFile, to: &Path) -> io::Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "off Windows a rename replaces an open file"
+    )]
     temp.persist(to).map(drop).map_err(|e| e.error)
 }
 
@@ -249,7 +253,7 @@ fn may_pass(error: &io::Error, to: &Path) -> bool {
 /// `unchanged` after a pause, or the pauses, each twice as long as the one before, reach 250 ms.
 /// The last failure is returned.
 #[cfg(any(windows, test))]
-fn retry(
+pub(crate) fn retry(
     mut op: impl FnMut() -> io::Result<()>,
     may_pass: impl Fn(&io::Error) -> bool,
     mut unchanged: impl FnMut() -> bool,

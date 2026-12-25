@@ -299,7 +299,7 @@ fn keep_copy(root: &Path, id: &str, dest: &Path, opts: &GitOptions) -> Result<()
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(&out.stdout)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(dest).map_err(|e| e.error)?;
+    crate::file_replace::persist_over(tmp, dest)?;
     Ok(())
 }
 

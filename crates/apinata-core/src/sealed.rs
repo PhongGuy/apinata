@@ -113,8 +113,7 @@ pub(crate) fn write<T: Serialize + ?Sized>(
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| failed(&e))?;
     file.write_all(&serde_json::to_vec(&body).map_err(|e| failed(&e))?)
         .map_err(|e| failed(&e))?;
-    file.persist(path).map_err(|e| failed(&e.error))?;
-    Ok(())
+    crate::file_replace::persist_over(file, path).map_err(|e| failed(&e))
 }
 
 #[cfg(test)]

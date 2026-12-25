@@ -617,8 +617,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), TrustError> 
     temp.write_all(bytes).map_err(|e| io(path, e))?;
     // Synced before the rename, so a power cut never leaves the new name on an empty file.
     temp.as_file().sync_all().map_err(|e| io(path, e))?;
-    temp.persist(path).map_err(|e| io(path, e.error))?;
-    Ok(())
+    crate::file_replace::persist_over(temp, path).map_err(|e| io(path, e))
 }
 
 /// The file a write to `path` should replace: `path` itself, or the end of its symlink

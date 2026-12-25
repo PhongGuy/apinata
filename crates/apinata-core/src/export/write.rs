@@ -79,8 +79,7 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Ok(existing) = std::fs::metadata(path) {
         file.as_file().set_permissions(existing.permissions())?;
     }
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    crate::file_replace::persist_over(file, path)
 }
 
 #[cfg(test)]

@@ -72,6 +72,27 @@ mod held {
     }
 
     #[test]
+    fn the_trust_file_and_an_export_are_replaced_while_open() {
+        use apinata_core::{TrustStore, export};
+        let state = TempDir::new().unwrap();
+        let collection = TempDir::new().unwrap();
+        let hosts = state.path().join("trusted-hosts.json");
+        TrustStore::update(&hosts, |s| s.deny(collection.path(), "a.example")).unwrap();
+        let reader = File::open(&hosts).unwrap();
+        TrustStore::update(&hosts, |s| s.deny(collection.path(), "b.example")).unwrap();
+        drop(reader);
+        let back = TrustStore::load(&hosts).unwrap();
+        assert_eq!(back.denied(collection.path()).len(), 2);
+
+        let exported = state.path().join("c.json");
+        fs::write(&exported, "old").unwrap();
+        let reader = File::open(&exported).unwrap();
+        export::write_atomic(&exported, b"new").unwrap();
+        drop(reader);
+        assert_eq!(fs::read(&exported).unwrap(), b"new");
+    }
+
+    #[test]
     fn a_lasting_holder_ends_in_an_error_and_keeps_the_old_file() {
         let dir = TempDir::new().unwrap();
         let file = dir.path().join("t.json");

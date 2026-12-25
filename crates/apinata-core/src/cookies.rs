@@ -897,8 +897,7 @@ impl CookieJar {
                 .map_err(|e| failed(&e))?;
         }
         file.write_all(&json).map_err(|e| failed(&e))?;
-        file.persist(path).map_err(|e| failed(&e.error))?;
-        Ok(())
+        crate::file_replace::persist_over(file, path).map_err(|e| failed(&e))
     }
 
     /// Merges saved cookies in: expired ones and ones already in memory are skipped, and one
