@@ -11,8 +11,9 @@ pub trait Trash: Send + Sync + Debug {
     fn available(&self) -> bool;
 
     /// Move the file or directory at `path` into the trash and return how to find it again.
-    /// Fails with [`TrashError::Unavailable`] when there is no trash and with
-    /// [`TrashError::Refused`] when it will not take this item, leaving `path` in place.
+    /// Fails with [`TrashError::Unavailable`] when there is no trash. Two refusals leave `path`
+    /// in place: [`TrashError::CannotHold`] when this trash can never hold the item there, and
+    /// [`TrashError::Refused`] for any other reason.
     fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError>;
 
     /// Move the item behind `handle` back to its original path, or fail with
@@ -38,6 +39,9 @@ pub enum TrashError {
     /// The trash would not take the item, which is still where it was. The text says why.
     #[error("{0}")]
     Refused(String),
+    /// The trash can never hold this item where it is, and it is still there. The text says why.
+    #[error("{0}")]
+    CannotHold(String),
     /// The trash exists but the operation failed.
     #[error("{0}")]
     Failed(String),

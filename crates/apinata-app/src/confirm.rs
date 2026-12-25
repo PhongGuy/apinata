@@ -128,12 +128,18 @@ pub fn ask_question(
                 .enumerate()
                 .map(|(ix, c)| {
                     let tx = tx.clone();
+                    let danger = c.danger;
                     Button::new(c.id)
                         .solid_ring(cx)
                         .label(c.label.shown())
                         .when(c.danger, |b| b.danger())
                         .when(!c.danger && ix == spec.default, |b| b.primary())
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |event, window, cx| {
+                            // This may have opened under the pointer after another question, so
+                            // the second half of a double click must not destroy anything.
+                            if danger && event.click_count() > 1 {
+                                return;
+                            }
                             let _ = tx.try_send(ix);
                             window.close_dialog(cx);
                         })

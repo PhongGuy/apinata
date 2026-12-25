@@ -2,7 +2,7 @@
 //! picks Bruno's file names and `seq` values; writes that touch siblings are retried once.
 
 use apinata_core::{
-    Collection, ItemError, ItemPath, NewRequest, RequestKind, Trash, TrashLog, item_ops,
+    Collection, ItemError, ItemPath, NewRequest, RequestKind, Trash, TrashLog, TreeError, item_ops,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -225,7 +225,14 @@ pub(crate) fn delete_item(
         return Err(TRASH_UNAVAILABLE.to_owned());
     }
     let warnings = write_retrying(c, |c| {
-        item_ops::trash_item_logged(c, raw, bin, log).map_err(Failure::item)
+        item_ops::trash_item_logged(c, raw, bin, log).map_err(|e| match e {
+            // An agent never deletes for good, so it is sent to the user, not to a file manager.
+            ItemError::Tree(TreeError::TrashCannotHold { why }) => Failure::refused(format!(
+                "could not move it to the trash: {why}, so nothing was deleted; only the user \
+                 can delete it for good, in the Apinata app"
+            )),
+            e => Failure::item(e),
+        })
     })?;
     Ok(Deleted {
         deleted: raw.to_owned(),
