@@ -9,6 +9,7 @@ use std::rc::Rc;
 use apinata_app::last_response::{KeptSend, ResponseStore, StoreOp, enqueue, install};
 use apinata_app::runner_model::{RowState, RunState, RunnerModel};
 use apinata_app::send_model::{SendModel, SendState};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext};
 use support::*;
 use wiremock::ResponseTemplate;
@@ -131,6 +132,37 @@ fn a_run_that_asks_nothing_redraws_twice_before_its_first_event(cx: &mut TestApp
             "running 1/2",
             "running 2/2",
             "finished 2/2"
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_run_stops_waiting_once_its_question_is_answered(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let script = "runtime:\n  scripts:\n    - type: before-request\n      code: \"req.setHeader('x-ran', 'yes')\"\n";
+    let col = collection_for(&server.uri(), script);
+    let s = started(cx, &col);
+    let (ws, root) = (s.ws.clone(), s.root.clone());
+    let model = cx.new(|_| RunnerModel::new(ws, root, ip("")));
+    let seen = redraws(cx, &model, |m, _| run_look(m));
+    assert!(model.update(cx, |m, cx| m.start(cx)));
+    wait_real(cx, |cx| {
+        frame(cx, s.win);
+        present(cx, s.win, "script-trust-run")
+    });
+    cx.update_window(s.win, |_, w, cx| w.click("script-trust-run", cx))
+        .unwrap();
+    wait_real(cx, |cx| model.read_with(cx, |m, _| !m.is_running()));
+    assert_eq!(
+        distinct(&seen),
+        [
+            "planning 0/0",
+            "planning 0/0, waiting",
+            "planning 0/0",
+            "running 0/1",
+            "running 1/1",
+            "finished 1/1"
         ]
     );
 }

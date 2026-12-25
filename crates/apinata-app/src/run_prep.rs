@@ -98,10 +98,6 @@ pub(crate) fn scan_labels(planned: Planned, cx: &App) -> Task<(Planned, Vec<Stri
 }
 
 /// Every secret value the plan's requests know, in plan order, with the plan handed back.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used once the models wait for it")
-)]
 pub(crate) fn scan_secrets(planned: Planned, cx: &App) -> Task<(Planned, Vec<String>)> {
     scan(
         "secrets",

@@ -31,7 +31,7 @@ use crate::run_launch::{
 };
 use crate::run_prep::{self, PlanAnswer};
 use crate::script_gate::{Gated, Prepared, dialog_window, prepare};
-use crate::send_model::{extend_unique, plan_message, secret_values};
+use crate::send_model::plan_message;
 use crate::session::SavedRunnerOptions;
 use crate::settings;
 use crate::tokio_bridge;
@@ -201,10 +201,10 @@ pub struct RunnerModel {
     preview_task: Option<Task<()>>,
     // The parsed tags, exclude tags and data file the shown rows ran with.
     ran_with: RunChoice,
-    // What a finished send is scrubbed with before it is kept: each planned request's file
-    // by path, the run's context, and the secrets every planned request substitutes.
+    // Each planned request's file by path, for the kind and the method of a finished send.
     run_files: HashMap<ItemPath, RequestFile>,
-    run_context: Option<VarContext>,
+    // The secrets every planned request substitutes, found before the first one goes out: a
+    // response or a failed URL can hold a secret that only another request of the run knows.
     run_secrets: Vec<String>,
     // Each row (as an index into `rows`) waiting out the pause before a retry, with the attempt
     // about to start and the most there may be; a parallel run can have several at once.
@@ -300,7 +300,6 @@ impl RunnerModel {
             preview_task: None,
             ran_with: Default::default(),
             run_files: HashMap::new(),
-            run_context: None,
             run_secrets: Vec::new(),
             retrying: HashMap::new(),
             own_jar: None,
@@ -803,6 +802,11 @@ impl RunnerModel {
         Some(report.with_skipped_files(self.skipped_file_rows.clone()))
     }
 
+    // Whether a run is under way and has sent nothing yet.
+    fn is_planning(&self) -> bool {
+        matches!(self.state, RunState::Planning)
+    }
+
     /// Whether the shown run stopped at its first failure.
     pub fn ran_with_bail(&self) -> bool {
         self.ran_with.4
@@ -1013,7 +1017,11 @@ impl RunnerModel {
             };
             // One question covers every kept request: the union of their prompts in plan
             // order. A cancel here, by button or by `cancel()`, starts nothing.
-            let labels = run_prep::prompt_labels_of(&planned);
+            let (scanned, labels) = cx.update(|cx| run_prep::scan_labels(planned, cx)).await;
+            planned = scanned;
+            if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
+                return;
+            }
             if !labels.is_empty() {
                 let memory = this
                     .update(cx, |m, cx| m.workspace.read(cx).prompt_memory(&root, cx))
@@ -1037,7 +1045,9 @@ impl RunnerModel {
                 Prepared::Ready(gated) => gated,
                 Prepared::Ask(question) => {
                     let _ = this.update(cx, |m, cx| m.wait(true, cx));
-                    question.ask(cx).await
+                    let gated = question.ask(cx).await;
+                    let _ = this.update(cx, |m, cx| m.wait(false, cx));
+                    gated
                 }
             };
             let Planned { plan, context } = planned;
@@ -1108,7 +1118,10 @@ impl RunnerModel {
                 });
                 // A withdrawn question drops its sender, so a closed channel is a Cancel.
                 let index = answer.recv().await.ok();
-                let _ = this.update(cx, |m, _| m.asking = None);
+                let _ = this.update(cx, |m, cx| {
+                    m.asking = None;
+                    m.wait(false, cx);
+                });
                 let picked = index.map_or(RunLaunchAnswer::Cancel, |i| run_answer_of(&ask, i));
                 if picked == RunLaunchAnswer::Cancel || cancel.is_cancelled() {
                     return drop(this.update(cx, |m, cx| m.finish(RunState::Cancelled, cx)));
@@ -1144,6 +1157,11 @@ impl RunnerModel {
                 }
                 _ => None,
             };
+            // Every request's secrets are known before the first one goes out.
+            let (planned, secrets) = cx.update(|cx| run_prep::scan_secrets(planned, cx)).await;
+            if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
+                return;
+            }
             // One approved set serves the consent and the mid-run question, so a yes given
             // mid-run covers the later iterations' connects.
             let approved: Approved = Arc::new(Mutex::new(approved));
@@ -1160,7 +1178,6 @@ impl RunnerModel {
                 declined: Mutex::default(),
             };
             let _ = this.update(cx, |m, cx| {
-                m.waiting = false;
                 m.template = planned
                     .plan
                     .items()
@@ -1180,11 +1197,7 @@ impl RunnerModel {
                 m.run_files = (planned.plan.items().cloned())
                     .zip(planned.plan.requests().cloned())
                     .collect();
-                m.run_secrets = Vec::new();
-                for file in m.run_files.values() {
-                    extend_unique(&mut m.run_secrets, secret_values(file, &planned.context));
-                }
-                m.run_context = Some(planned.context.clone());
+                m.run_secrets = secrets;
                 // A file the sidebar lists as a type the app cannot send is a skip, named as the
                 // sidebar names it; anything else is a load error with its path.
                 if m.rerun_of.is_some() {
@@ -1450,9 +1463,8 @@ impl RunnerModel {
         cx.notify();
     }
 
-    // Keeps a finished send as a run, or a network failure in the failure list. The context's
-    // clones share the token cache, so a lookup after the send also sees a token the run
-    // fetched or refreshed.
+    // Keeps a finished send as a run, or a network failure in the failure list. The store adds
+    // the credentials the result carries, a token the run fetched included, to the run's own.
     fn record(&self, result: Arc<RequestResult>, cx: &App) {
         // History keeps HTTP sends only. The kind check also catches a gRPC or MCP call that
         // never started, which carries no outcome but would be filed as a failure.
@@ -1463,10 +1475,7 @@ impl RunnerModel {
         {
             return;
         }
-        let mut secrets = self.run_secrets.clone();
-        if let (Some(file), Some(ctx)) = (file, &self.run_context) {
-            extend_unique(&mut secrets, secret_values(file, ctx));
-        }
+        let secrets = self.run_secrets.clone();
         if result.response.is_none() {
             let method = file.map(|f| f.method().to_owned()).unwrap_or_default();
             let (item, origin) = (result.path.clone(), Some(last_response::RUN_ORIGIN.into()));

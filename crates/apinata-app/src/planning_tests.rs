@@ -14,6 +14,7 @@ use crate::run_prep::probe;
 use crate::run_prep_tests::{
     Fixture, NAMES, open, open_with, plan, read, request, three, until_read,
 };
+use crate::runner_model::{RunState, RunnerModel};
 use crate::send_model::{SendModel, SendState};
 use crate::tokio_bridge;
 
@@ -93,22 +94,24 @@ fn work<M: 'static>(
 enum Kind {
     Send,
     Download,
+    Run,
 }
 
 impl Kind {
-    const ALL: [Kind; 2] = [Kind::Send, Kind::Download];
+    const ALL: [Kind; 3] = [Kind::Send, Kind::Download, Kind::Run];
 
     /// Its jobs in order, each with how many requests it reads.
     fn jobs(self) -> &'static [(&'static str, usize)] {
         match self {
             Kind::Send | Kind::Download => &[("labels", 1)],
+            Kind::Run => &[("labels", 3), ("secrets", 3)],
         }
     }
 
     /// The state a Cancel while planning leaves.
     fn cancelled(self) -> &'static str {
         match self {
-            Kind::Send | Kind::Download => "cancelled",
+            Kind::Send | Kind::Download | Kind::Run => "cancelled",
         }
     }
 
@@ -151,6 +154,16 @@ impl Kind {
                         _ => "other",
                     }
                 })
+            }
+            Kind::Run => {
+                let model = cx.new(|_| RunnerModel::new(ws, root, ItemPath::root()));
+                work(
+                    cx,
+                    model,
+                    RunnerModel::start,
+                    RunnerModel::cancel,
+                    run_state,
+                )
             }
         }
     }
@@ -289,5 +302,41 @@ fn no_step_on_the_main_thread_is_as_long_as_one_match(cx: &mut TestAppContext) {
             })
             .find(|step| *step < one_match / 2);
         assert!(longest.is_some(), "{kind:?} blocks the main thread");
+    }
+}
+
+fn run_state(m: &RunnerModel) -> &'static str {
+    match m.state() {
+        RunState::Planning => "planning",
+        RunState::Cancelled => "cancelled",
+        RunState::Finished(_) => "ended",
+        _ => "other",
+    }
+}
+
+#[gpui_kit::test]
+fn cancelling_a_planning_rerun_returns_to_the_earlier_results(cx: &mut TestAppContext) {
+    // Nothing listens on port 1, so every request of the first run fails.
+    let f = open(cx, &three("http://127.0.0.1:1"));
+    let (ws, root) = (f.ws.clone(), f.root.clone());
+    let model = cx.new(|_| RunnerModel::new(ws, root, ItemPath::root()));
+    assert!(model.update(cx, |m, cx| m.start(cx)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while model.read_with(cx, |m, _| m.is_running()) {
+        assert!(Instant::now() < deadline, "the run did not end");
+        settle(cx);
+    }
+    let failed = model.read_with(cx, |m, _| m.failed_items());
+    assert_eq!(failed.len(), 3);
+    for (job, reads) in Kind::Run.stops() {
+        probe::clear();
+        assert!(model.update(cx, |m, cx| m.rerun_failed(cx)));
+        until_read(cx, job, reads);
+        assert_eq!(model.read_with(cx, |m, _| run_state(m)), "planning");
+        model.update(cx, |m, cx| m.cancel(cx));
+        assert_eq!(model.read_with(cx, |m, _| run_state(m)), "ended");
+        settle(cx);
+        assert_eq!(model.read_with(cx, |m, _| run_state(m)), "ended");
+        assert_eq!(model.read_with(cx, |m, _| m.failed_items()), failed);
     }
 }
