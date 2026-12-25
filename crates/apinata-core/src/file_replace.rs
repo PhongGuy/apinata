@@ -53,11 +53,20 @@ pub(crate) fn remove_temp(path: &Path) {
 /// 250 ms for a program that holds the file.
 #[cfg(windows)]
 pub(crate) fn remove_temp(path: &Path) {
+    remove_temp_while(path, || true);
+}
+
+/// `remove_temp`, giving up once the file at `path` is no longer `ours`.
+#[cfg(windows)]
+fn remove_temp_while(path: &Path, ours: impl Fn() -> bool) {
+    if !ours() {
+        return;
+    }
     // Not `may_pass`: a read-only temporary file can be removed once nothing holds it.
     let _ = retry(
         || fs::remove_file(path),
         is_held_error,
-        || true,
+        ours,
         |time| {
             #[cfg(test)]
             holders::let_go(path);
@@ -136,19 +145,70 @@ pub(crate) fn rename_over(from: &Path, to: &Path, _seen: Option<Fingerprint>) ->
 /// is by default how it was before the first attempt.
 #[cfg(windows)]
 pub(crate) fn rename_over(from: &Path, to: &Path, seen: Option<Fingerprint>) -> io::Result<()> {
-    rename_with(from, to, seen, |time| {
-        #[cfg(test)]
-        holders::let_go(to);
-        std::thread::sleep(time);
-    })
+    rename_with(from, to, seen, || true, |time| pause_rename(to, time))
 }
 
-/// `rename_over` with its pause passed in.
+/// Waits before the next attempt to rename a file over `to`.
+#[cfg(windows)]
+fn pause_rename(_to: &Path, time: Duration) {
+    #[cfg(test)]
+    holders::let_go(_to);
+    std::thread::sleep(time);
+}
+
+/// `rename_over` for a temporary file whose owner may cancel: makes no further attempt once it is
+/// not `wanted`, and removes `temp` if it was not renamed. On Windows the removal waits like
+/// `remove_temp`, and spares a file that differs from `ours`, which describes `temp`.
+#[cfg(not(windows))]
+pub(crate) fn rename_while(
+    temp: &Path,
+    to: &Path,
+    _ours: &Fingerprint,
+    wanted: impl Fn() -> bool,
+) -> io::Result<()> {
+    let renamed = if wanted() {
+        rename_over(temp, to, None)
+    } else {
+        Err(cancelled())
+    };
+    if renamed.is_err() {
+        remove_temp(temp);
+    }
+    renamed
+}
+
+/// `rename_over` for a temporary file whose owner may cancel: makes no further attempt once it is
+/// not `wanted`, and removes `temp` if it was not renamed. On Windows the removal waits like
+/// `remove_temp`, and spares a file that differs from `ours`, which describes `temp`.
+#[cfg(windows)]
+pub(crate) fn rename_while(
+    temp: &Path,
+    to: &Path,
+    ours: &Fingerprint,
+    wanted: impl Fn() -> bool,
+) -> io::Result<()> {
+    let renamed = if wanted() {
+        rename_with(temp, to, None, wanted, |time| pause_rename(to, time))
+    } else {
+        Err(cancelled())
+    };
+    if renamed.is_err() {
+        remove_temp_while(temp, || ours.still_matches(temp));
+    }
+    renamed
+}
+
+fn cancelled() -> io::Error {
+    io::Error::other("cancelled before the file was replaced")
+}
+
+/// `rename_over` with its pause passed in, which also gives up once it is not `wanted`.
 #[cfg(windows)]
 fn rename_with(
     from: &Path,
     to: &Path,
     seen: Option<Fingerprint>,
+    wanted: impl Fn() -> bool,
     sleep: impl FnMut(Duration),
 ) -> io::Result<()> {
     let target = seen.unwrap_or_else(|| Fingerprint::of(to));
@@ -158,7 +218,7 @@ fn rename_with(
         |error| may_pass(error, to),
         // The program waited for may have been saving `to`, and another save may have reused
         // the name `from`: a retry would lose the one or install the other half-written.
-        || target.still_matches(to) && temp.still_matches(from),
+        || wanted() && target.still_matches(to) && temp.still_matches(from),
         sleep,
     )
 }
@@ -385,6 +445,42 @@ mod tests {
         assert_eq!(names(dir.path()), ["folder"]);
     }
 
+    #[test]
+    fn a_wanted_rename_replaces_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("t.json"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        rename_while(&from, &to, &Fingerprint::of(&from), || true).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "new");
+        assert_eq!(names(dir.path()), ["t.json"]);
+    }
+
+    #[test]
+    fn an_unwanted_rename_keeps_the_target_and_removes_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("t.json"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        rename_while(&from, &to, &Fingerprint::of(&from), || false).unwrap_err();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "old");
+        assert_eq!(names(dir.path()), ["t.json"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unwanted_rename_keeps_another_file_of_the_temporary_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("t.json"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        let seen = Fingerprint::of(&from);
+        fs::write(&from, "unfinished").unwrap();
+        rename_while(&from, &to, &seen, || false).unwrap_err();
+        assert_eq!(fs::read_to_string(&from).unwrap(), "unfinished");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "old");
+    }
+
     #[cfg(windows)]
     #[test]
     fn only_a_held_file_is_worth_waiting_for() {
@@ -446,10 +542,16 @@ mod tests {
         fs::write(&to, "old").unwrap();
         let mut held = Some(holders::open(&to));
         let mut pauses = 0;
-        rename_with(&from, &to, None, |_| {
-            pauses += 1;
-            held = None;
-        })
+        rename_with(
+            &from,
+            &to,
+            None,
+            || true,
+            |_| {
+                pauses += 1;
+                held = None;
+            },
+        )
         .unwrap();
         assert_eq!(pauses, 1);
         assert_eq!(fs::read_to_string(&to).unwrap(), "new");
@@ -567,11 +669,17 @@ mod tests {
         let (from, to) = (dir.join("new"), dir.join("t.json"));
         let mut holder = Some(holders::open(&dir.join(held)));
         let mut pauses = 0;
-        let error = rename_with(&from, &to, seen, |_| {
-            pauses += 1;
-            change();
-            holder = None;
-        })
+        let error = rename_with(
+            &from,
+            &to,
+            seen,
+            || true,
+            |_| {
+                pauses += 1;
+                change();
+                holder = None;
+            },
+        )
         .unwrap_err();
         assert_eq!(pauses, 1);
         let read = |path: &Path| fs::read_to_string(path).unwrap();
