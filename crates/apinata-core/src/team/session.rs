@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::{Account, Me, ServerUrl, SignIn, TeamApi, TeamError, TeamStore, TeamToken, token_key};
-use crate::{CancelFlag, SecretError, SecretStore};
+use crate::{CancelFlag, SecretError, SecretKey, SecretStore};
 
 pub(super) fn secrets_error(e: SecretError) -> TeamError {
     TeamError::Secrets(e.to_string())
@@ -61,7 +61,8 @@ pub async fn sign_in(
 /// Keeps a fresh session: the token in the keychain under `token_key`, the account in the team
 /// file, replacing any earlier account on this server. The earlier token is revoked only once
 /// the new one is kept, so a failure at any step leaves the working session as it was and gives
-/// the new token back.
+/// the new token back. The keychain may take the old and the new username for one entry; when it
+/// does not say, neither key is deleted.
 pub(super) async fn keep_session(
     api: &dyn TeamApi,
     secrets: &dyn SecretStore,
@@ -88,15 +89,20 @@ pub(super) async fn keep_session(
         let _ = api.revoke(&signed.token, &signed.token_id).await;
         return Err(secrets_error(e));
     }
+    // Asked only now: before the write a lost old token would make one entry look like two.
+    let old_key = (previous.as_ref()).map(|a| token_key(server, &a.username));
+    let one_entry = match &old_key {
+        Some(old) => is_one_entry(secrets, old, &key),
+        None => Ok(false),
+    };
     if let Err(e) = TeamStore::update(team_file, |t| t.put_account(account.clone())) {
-        // The file still names the old session, so the key must hold its token again (same
-        // user) or nothing (a new user), never the token about to be revoked.
-        let same_user = previous
-            .as_ref()
-            .is_some_and(|a| a.username == account.username);
-        let _ = match previous_token.as_ref().filter(|_| same_user) {
-            Some(old) => secrets.set(&key, old.expose()),
-            None => secrets.delete(&key),
+        // The file still names the old session, so its key must read its token again. The token
+        // about to be revoked goes, unless that could take the old one with it.
+        let old = old_key.as_ref().zip(previous_token.as_ref());
+        let _ = match (one_entry, old) {
+            (Ok(true) | Err(_), Some((old_key, token))) => secrets.set(old_key, token.expose()),
+            (Err(_), None) => Ok(()),
+            (Ok(_), _) => secrets.delete(&key),
         };
         let _ = api.revoke(&signed.token, &signed.token_id).await;
         return Err(e);
@@ -111,11 +117,21 @@ pub(super) async fn keep_session(
         } else if let Some(token) = previous_token {
             let _ = api.revoke(&token, &old.token_id).await;
         }
-        if old.username != account.username {
-            let _ = secrets.delete(&token_key(server, &old.username));
-        }
+    }
+    if let (Some(old_key), Ok(false)) = (old_key, one_entry) {
+        let _ = secrets.delete(&old_key);
     }
     Ok(account)
+}
+
+/// Whether `a` and `b` are one entry in the keychain, once a value is stored under either. Equal
+/// keys always are, without asking.
+fn is_one_entry(
+    secrets: &dyn SecretStore,
+    a: &SecretKey,
+    b: &SecretKey,
+) -> Result<bool, SecretError> {
+    Ok(a == b || secrets.entry_of(a)? == secrets.entry_of(b)?)
 }
 
 /// Revokes this server's token and forgets it and the account; bindings are kept. A revoke

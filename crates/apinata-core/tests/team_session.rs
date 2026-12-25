@@ -1,5 +1,6 @@
 //! The team file, the keychain token and the sign-in, session and sign-out flows.
 
+use crate::common::caseless_store::CaselessStore;
 use crate::common::dead_port;
 use crate::common::potluck::*;
 use apinata_core::team::{
@@ -43,7 +44,7 @@ fn unauthenticated() -> ResponseTemplate {
     ResponseTemplate::new(401).set_body_json(error("unauthenticated", "Sign in again.", None))
 }
 
-async fn joined(s: &MockServer, secrets: &MemoryStore, team_file: &Path) -> Account {
+async fn joined(s: &MockServer, secrets: &dyn SecretStore, team_file: &Path) -> Account {
     answer(s, "GET", "/api/v1/server", info(true)).await;
     answer(s, "POST", "/api/v1/session", session(7, true)).await;
     team::sign_in(
@@ -637,22 +638,22 @@ fn a_corrupt_team_file_is_a_store_error_and_is_not_overwritten() {
 }
 
 /// A session answer for `name` with a token unlike `tok()`, so the keychain shows which one it holds.
-#[cfg(unix)]
 fn other_session(name: &str, id: i64) -> (String, ResponseTemplate) {
     let fresh = format!("plk_{}", "B".repeat(43));
     let body = serde_json::json!({"token": fresh, "token_meta": token_meta(id), "user": user(name, false)});
     (fresh, ResponseTemplate::new(201).set_body_json(body))
 }
 
-/// Rejoins as `name` while the team file's folder refuses writes, and checks ada's session survives.
+/// Rejoins as `name` while the team file's folder refuses writes, and checks ada's session
+/// survives. With `lost`, the keychain has forgotten ada's token before that.
 #[cfg(unix)]
-async fn rejoin_with_an_unwritable_team_file(name: &str) {
-    let (s, dir, secrets) = (
-        MockServer::start().await,
-        TempDir::new().unwrap(),
-        MemoryStore::new(),
-    );
-    joined(&s, &secrets, &file(&dir)).await;
+async fn rejoin_with_an_unwritable_team_file(name: &str, secrets: &dyn SecretStore, lost: bool) {
+    let (s, dir) = (MockServer::start().await, TempDir::new().unwrap());
+    joined(&s, secrets, &file(&dir)).await;
+    let (ada, joining) = (token_key(&url(&s), "ada"), token_key(&url(&s), name));
+    if lost {
+        secrets.delete(&ada).unwrap();
+    }
     s.reset().await;
     let (fresh, response) = other_session(name, 8);
     answer(&s, "GET", "/api/v1/server", info(true)).await;
@@ -662,7 +663,7 @@ async fn rejoin_with_an_unwritable_team_file(name: &str) {
     let guard = crate::common::ModeGuard::set(&parent, 0o555);
     let e = team::sign_in(
         &client(&s),
-        &secrets,
+        secrets,
         &file(&dir),
         name,
         "pw",
@@ -674,17 +675,11 @@ async fn rejoin_with_an_unwritable_team_file(name: &str) {
     assert!(matches!(e, TeamError::Store(_)), "{e:?}");
     assert_eq!(hits(&s, "DELETE", "/api/v1/tokens/8").await, 1);
     assert_eq!(hits(&s, "DELETE", "/api/v1/tokens/7").await, 0);
-    assert_eq!(
-        secrets.get(&token_key(&url(&s), "ada")).unwrap(),
-        Some(tok())
-    );
-    if name != "ada" {
-        assert_eq!(secrets.get(&token_key(&url(&s), name)).unwrap(), None);
+    assert_eq!(secrets.get(&ada).unwrap(), (!lost).then(tok));
+    if secrets.entry_of(&ada) != secrets.entry_of(&joining) {
+        assert_eq!(secrets.get(&joining).unwrap(), None);
     }
-    assert_ne!(
-        secrets.get(&token_key(&url(&s), name)).unwrap(),
-        Some(fresh)
-    );
+    assert_ne!(secrets.get(&joining).unwrap(), Some(fresh));
     assert_eq!(
         TeamStore::load(&file(&dir))
             .unwrap()
@@ -698,13 +693,13 @@ async fn rejoin_with_an_unwritable_team_file(name: &str) {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_save_on_rejoining_restores_the_previous_token() {
-    rejoin_with_an_unwritable_team_file("ada").await;
+    rejoin_with_an_unwritable_team_file("ada", &MemoryStore::new(), false).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_save_on_joining_as_another_user_leaves_no_dead_token() {
-    rejoin_with_an_unwritable_team_file("bob").await;
+    rejoin_with_an_unwritable_team_file("bob", &MemoryStore::new(), false).await;
 }
 
 /// A server whose `/me` refuses the session after `during` has run, as a sign-in that lands
@@ -817,4 +812,126 @@ async fn a_session_replaced_while_the_check_was_refused_keeps_its_token() {
 fn the_default_team_file_is_under_the_local_data_dir() {
     let expected = dirs::data_local_dir().map(|d| d.join("apinata/team.json"));
     assert_eq!(TeamStore::default_path(), expected);
+}
+
+#[tokio::test]
+async fn rejoining_under_another_case_of_the_name_keeps_the_new_token() {
+    let (s, dir, secrets) = (
+        MockServer::start().await,
+        TempDir::new().unwrap(),
+        CaselessStore::new(),
+    );
+    joined(&s, &secrets, &file(&dir)).await;
+    s.reset().await;
+    let (fresh, response) = other_session("Ada", 8);
+    answer(&s, "GET", "/api/v1/server", info(true)).await;
+    answer(&s, "POST", "/api/v1/session", response).await;
+    answer(&s, "DELETE", "/api/v1/tokens/7", ResponseTemplate::new(204)).await;
+    let account = team::sign_in(
+        &client(&s),
+        &secrets,
+        &file(&dir),
+        "ada",
+        "hunter2",
+        &CancelFlag::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(account.username, "Ada");
+    let kept = secrets.get(&token_key(&url(&s), "Ada")).unwrap();
+    assert_eq!(kept, Some(fresh));
+    assert_eq!(hits(&s, "DELETE", "/api/v1/tokens/7").await, 1);
+}
+
+#[tokio::test]
+async fn rejoining_under_another_case_clears_the_old_key_where_they_are_two_entries() {
+    let (s, dir, secrets) = (
+        MockServer::start().await,
+        TempDir::new().unwrap(),
+        MemoryStore::new(),
+    );
+    joined(&s, &secrets, &file(&dir)).await;
+    s.reset().await;
+    let (fresh, response) = other_session("Ada", 8);
+    answer(&s, "GET", "/api/v1/server", info(true)).await;
+    answer(&s, "POST", "/api/v1/session", response).await;
+    answer(&s, "DELETE", "/api/v1/tokens/7", ResponseTemplate::new(204)).await;
+    let (api, file) = (client(&s), file(&dir));
+    team::sign_in(&api, &secrets, &file, "ada", "pw", &CancelFlag::new())
+        .await
+        .unwrap();
+    let read = |name: &str| secrets.get(&token_key(&url(&s), name)).unwrap();
+    assert_eq!((read("ada"), read("Ada")), (None, Some(fresh)));
+}
+
+#[tokio::test]
+async fn rejoining_after_the_old_token_was_lost_keeps_the_new_one() {
+    let (s, dir, secrets) = (
+        MockServer::start().await,
+        TempDir::new().unwrap(),
+        CaselessStore::new(),
+    );
+    joined(&s, &secrets, &file(&dir)).await;
+    secrets.delete(&token_key(&url(&s), "ada")).unwrap();
+    s.reset().await;
+    let (fresh, response) = other_session("Ada", 8);
+    answer(&s, "GET", "/api/v1/server", info(true)).await;
+    answer(&s, "POST", "/api/v1/session", response).await;
+    let (api, file) = (client(&s), file(&dir));
+    team::sign_in(&api, &secrets, &file, "ada", "pw", &CancelFlag::new())
+        .await
+        .unwrap();
+    let kept = secrets.get(&token_key(&url(&s), "Ada")).unwrap();
+    assert_eq!(kept, Some(fresh));
+}
+
+#[tokio::test]
+async fn a_keychain_that_does_not_say_keeps_both_users_keys() {
+    let (s, dir, secrets) = (
+        MockServer::start().await,
+        TempDir::new().unwrap(),
+        CaselessStore::new(),
+    );
+    joined(&s, &secrets, &file(&dir)).await;
+    s.reset().await;
+    let (fresh, response) = other_session("bob", 8);
+    answer(&s, "GET", "/api/v1/server", info(true)).await;
+    answer(&s, "POST", "/api/v1/session", response).await;
+    answer(&s, "DELETE", "/api/v1/tokens/7", ResponseTemplate::new(204)).await;
+    secrets
+        .refuse_names
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (api, file) = (client(&s), file(&dir));
+    team::sign_in(&api, &secrets, &file, "bob", "pw", &CancelFlag::new())
+        .await
+        .unwrap();
+    let read = |name: &str| secrets.get(&token_key(&url(&s), name)).unwrap();
+    assert_eq!((read("ada"), read("bob")), (Some(tok()), Some(fresh)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_save_on_rejoining_under_another_case_restores_the_previous_token() {
+    rejoin_with_an_unwritable_team_file("Ada", &CaselessStore::new(), false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_save_after_the_old_token_was_lost_leaves_no_dead_token() {
+    rejoin_with_an_unwritable_team_file("Ada", &CaselessStore::new(), true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_save_writes_the_old_token_back_when_the_keychain_does_not_say() {
+    let secrets = CaselessStore::new();
+    let refuse = &secrets.refuse_names;
+    refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    rejoin_with_an_unwritable_team_file("Ada", &secrets, false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_save_under_another_case_clears_the_new_key_where_they_are_two_entries() {
+    rejoin_with_an_unwritable_team_file("Ada", &MemoryStore::new(), false).await;
 }
