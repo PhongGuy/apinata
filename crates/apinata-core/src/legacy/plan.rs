@@ -5,7 +5,7 @@ use super::convert::{hash_stream, open_regular};
 use super::error::{BruError, ConvertError};
 use super::yml::{FileError, ROOT_COLLECTION, ignored_names, is_bru, plan_walked, walk_files};
 use crate::document::read_regular;
-use crate::yaml::emit::to_bruno_yaml;
+use crate::yaml::checked::to_checked_yaml;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -161,8 +161,14 @@ pub fn plan_conversion(root: &Path) -> Result<ConversionPlan, ConvertError> {
         })?;
     let files: Vec<(PathBuf, String)> = documents
         .into_iter()
-        .map(|(path, doc)| (path, to_bruno_yaml(&doc)))
-        .collect();
+        .map(|(path, doc)| match to_checked_yaml(&doc) {
+            Ok(text) => Ok((path, text)),
+            Err(e) => Err(ConvertError::Io {
+                path,
+                message: e.to_string(),
+            }),
+        })
+        .collect::<Result<_, _>>()?;
 
     // `symlink_metadata` also sees a dangling link, which a write would still collide with.
     let collisions: Vec<PathBuf> = files

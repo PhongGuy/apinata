@@ -85,13 +85,26 @@ fn block_seq(seq: &Sequence, indent: &str) -> String {
     lines.join(&format!("\n{indent}"))
 }
 
+fn is_collection(value: &Value) -> bool {
+    matches!(value, Value::Mapping(_) | Value::Sequence(_))
+}
+
+/// A key whose own lines continue at `indent`. A collection stands in the explicit `? key` form.
+fn key_at(key: &Value, indent: &str) -> String {
+    node(key, indent, !is_collection(key))
+}
+
+/// How `key` is written in a mapping, to compare it with the keys beside it.
+pub(super) fn key_text(key: &Value) -> String {
+    key_at(key, INDENT_STEP)
+}
+
 /// Port of `stringifyPair` without comments, anchors or flow: `key: value`, with a non-empty
 /// collection value starting on the next line one step in.
 fn pair(key: &Value, value: &Value, indent: &str) -> String {
     let inner = format!("{indent}{INDENT_STEP}");
-    let is_collection = |v: &Value| matches!(v, Value::Mapping(_) | Value::Sequence(_));
     let mut explicit = is_collection(key);
-    let key = node(key, &inner, !explicit);
+    let key = key_at(key, &inner);
     explicit |= key.encode_utf16().count() > MAX_IMPLICIT_KEY_LENGTH;
 
     let value_str = node(value, &inner, false);
