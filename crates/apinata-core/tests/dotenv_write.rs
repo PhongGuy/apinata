@@ -237,9 +237,67 @@ fn an_undo_keeps_a_gitignore_that_changes_while_dotenv_goes_back() {
     let backup = c.backup_dotenv().expect("backed up");
     c.set_dotenv("K", "v").expect("written");
     let written = c.backup_dotenv().expect("backed up");
-    assert!(!c.undo_dotenv(&backup, &written).expect("checked"));
+    let err = c.undo_dotenv(&backup, &written).expect_err("half undone");
+    assert_eq!(
+        err.to_string(),
+        ".gitignore changed meanwhile, so it was kept; .env itself is back as it was"
+    );
     assert_eq!(dotenv(&dir), "A=1\n");
     assert!(c.reload_path(&dir.path().join(".env")).is_empty());
     let kept = fs::symlink_metadata(&ignore).expect(".gitignore");
     assert!(kept.is_symlink(), "the changed .gitignore was replaced");
+}
+
+#[test]
+fn an_undo_leaves_a_file_the_write_never_changed() {
+    let (dir, mut c) = opened(Some("A=1\n"));
+    let backup = c.backup_dotenv().expect("backed up");
+    assert!(c.ensure_dotenv_ignored().expect("ignored"));
+    let written = c.backup_dotenv().expect("backed up");
+    fs::write(dir.path().join(".env"), "A=1\nB=elsewhere\n").expect("changed");
+    assert!(c.undo_dotenv(&backup, &written).expect("undone"));
+    assert_eq!(dotenv(&dir), "A=1\nB=elsewhere\n");
+    assert!(!dir.path().join(".gitignore").exists());
+    // The outside edit still counts as one when the file is reloaded.
+    assert!(!c.reload_path(&dir.path().join(".env")).is_empty());
+}
+
+fn pairs(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(k, v): &(&str, &str)| ((*k).to_owned(), (*v).to_owned());
+    entries.iter().map(owned).collect()
+}
+
+#[test]
+fn several_values_are_written_or_none() {
+    let (dir, mut c) = opened(Some("A=1\r\nK=2"));
+    let mut backup = c.backup_dotenv().expect("backed up");
+    let mut written = backup.clone();
+    let bad = pairs(&[("K", "v"), ("BAD NAME", "w")]);
+    c.set_dotenv_all(&bad, &mut backup, &mut written)
+        .expect_err("a bad name");
+    assert_eq!(dotenv(&dir), "A=1\r\nK=2");
+    assert_eq!(backup, written);
+
+    let good = pairs(&[("K", "v"), ("L", "w")]);
+    c.set_dotenv_all(&good, &mut backup, &mut written)
+        .expect("written");
+    assert_eq!(dotenv(&dir), "A=1\r\nK='v'\r\nL='w'\r\n");
+    assert_eq!(c.backup_dotenv().expect("backed up"), written);
+    assert!(c.reload_path(&dir.path().join(".env")).is_empty());
+    assert!(c.undo_dotenv(&backup, &written).expect("undone"));
+    assert_eq!(dotenv(&dir), "A=1\r\nK=2");
+}
+
+#[test]
+fn an_undo_keeps_an_edit_made_between_the_backup_and_the_write() {
+    let (dir, mut c) = opened(Some("A=1\n"));
+    let mut backup = c.backup_dotenv().expect("backed up");
+    let env = dir.path().join(".env");
+    fs::write(&env, "A=1\nB=elsewhere\n").expect("changed");
+    let mut written = c.backup_dotenv().expect("backed up");
+    c.set_dotenv_all(&pairs(&[("K", "v")]), &mut backup, &mut written)
+        .expect("written");
+    assert_eq!(dotenv(&dir), "A=1\nB=elsewhere\nK='v'\n");
+    assert!(c.undo_dotenv(&backup, &written).expect("undone"));
+    assert_eq!(dotenv(&dir), "A=1\nB=elsewhere\n");
 }

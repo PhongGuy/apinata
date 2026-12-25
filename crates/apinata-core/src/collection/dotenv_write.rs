@@ -53,10 +53,11 @@ impl Collection {
         Ok(())
     }
 
-    /// Undo a write: restore `backup` only while both files are still exactly as `written`
-    /// recorded them after the write. Ok(false) means something else changed them since, and
-    /// they are left alone; if only `.gitignore` changed, while `.env` was being put back, `.env`
-    /// is restored and `.gitignore` left alone.
+    /// Undo a write: restore `backup` only while the files are still exactly as `written`
+    /// recorded them after the write. A file both record alike was not written, and is neither
+    /// compared nor touched. Ok(false) means something else changed a written file since, and
+    /// both are left alone. When `.gitignore` changes only while `.env` goes back, it is kept
+    /// and the error says so.
     pub fn undo_dotenv(
         &mut self,
         backup: &DotenvBackup,
@@ -64,18 +65,31 @@ impl Collection {
     ) -> std::io::Result<bool> {
         let dotenv = self.root().join(".env");
         let gitignore = self.root().join(".gitignore");
+        let wrote_dotenv = backup.dotenv != written.dotenv;
+        let wrote_gitignore = backup.gitignore != written.gitignore;
         let seen = Fingerprint::of(&dotenv);
-        if self.backup_dotenv()? != *written {
+        if (wrote_dotenv && read_bytes(&dotenv)? != written.dotenv)
+            || (wrote_gitignore && read_bytes(&gitignore)? != written.gitignore)
+        {
             return Ok(false);
         }
-        restore(&dotenv, backup.dotenv.as_deref(), seen)?;
-        self.dotenv_hash = backup.dotenv.as_deref().map(hash_bytes);
-        // Putting `.env` back may have waited for another program, so look again.
-        let seen = Fingerprint::of(&gitignore);
-        if read_bytes(&gitignore)? != written.gitignore {
-            return Ok(false);
+        if wrote_dotenv {
+            restore(&dotenv, backup.dotenv.as_deref(), seen)?;
+            self.dotenv_hash = backup.dotenv.as_deref().map(hash_bytes);
         }
-        restore(&gitignore, backup.gitignore.as_deref(), seen)?;
+        if wrote_gitignore {
+            // Putting `.env` back may have waited for another program, so look again.
+            let seen = Fingerprint::of(&gitignore);
+            if read_bytes(&gitignore)? != written.gitignore {
+                if !wrote_dotenv {
+                    return Ok(false);
+                }
+                return Err(Error::other(
+                    ".gitignore changed meanwhile, so it was kept; .env itself is back as it was",
+                ));
+            }
+            restore(&gitignore, backup.gitignore.as_deref(), seen)?;
+        }
         Ok(true)
     }
 
@@ -90,41 +104,52 @@ impl Collection {
     /// other line byte for byte, and remember the new hash so a reload reports no change.
     /// A pipe, socket or device at `.env` is `InvalidInput` and stays as it is.
     pub fn set_dotenv(&mut self, name: &str, value: &str) -> std::io::Result<()> {
-        // One name rule for every variable writer; only the wording is local.
-        if variable_name_problem(name).is_some() {
-            return Err(invalid(
-                "the variable name may hold only letters, digits, _, . and -",
-            ));
-        }
-        let line = format!("{name}={}", quote(value)?);
-        let path = self.root().join(".env");
-        refuse_special(&path)?;
-        let seen = Fingerprint::of(&path);
-        let text = read_optional(&path)?;
+        let mut unused = DotenvBackup {
+            dotenv: None,
+            gitignore: None,
+        };
+        let entry = [(name.to_owned(), value.to_owned())];
+        self.set_dotenv_all(&entry, &mut unused.clone(), &mut unused)
+    }
 
-        // Rewrite the last line the reader takes the key from, keeping its terminator;
-        // with no such line, append one in the file's own line-ending style.
-        let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-        let mut out = String::with_capacity(text.len() + line.len() + 2);
-        match lines.iter().rposition(|l| defines(l, name)) {
-            Some(at) => {
-                let ending = &lines[at][lines[at].trim_end_matches(['\r', '\n']).len()..];
-                let replaced = format!("{line}{ending}");
-                lines[at] = &replaced;
-                out.extend(lines);
+    /// Set every `(name, value)` as [`set_dotenv`](Self::set_dotenv) does, in one write: on an
+    /// error `.env` holds none of them. For [`undo_dotenv`](Self::undo_dotenv), `backup` takes
+    /// the `.env` bytes this write started from and `written` the ones it left, which are the
+    /// same after an error. Neither one's `.gitignore` changes.
+    pub fn set_dotenv_all(
+        &mut self,
+        entries: &[(String, String)],
+        backup: &mut DotenvBackup,
+        written: &mut DotenvBackup,
+    ) -> std::io::Result<()> {
+        written.dotenv.clone_from(&backup.dotenv);
+        let mut lines = Vec::with_capacity(entries.len());
+        for (name, value) in entries {
+            // One name rule for every variable writer; only the wording is local.
+            if variable_name_problem(name).is_some() {
+                return Err(invalid(
+                    "the variable name may hold only letters, digits, _, . and -",
+                ));
             }
-            None => {
-                let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
-                out.push_str(&text);
-                if !text.is_empty() && !text.ends_with('\n') {
-                    out.push_str(ending);
-                }
-                out.push_str(&line);
-                out.push_str(ending);
-            }
+            lines.push((name, format!("{name}={}", quote(value)?)));
         }
-        write_replacing(&path, out.as_bytes(), seen)?;
-        self.dotenv_hash = Some(hash_bytes(out.as_bytes()));
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let path = self.root().join(".env");
+        let seen = Fingerprint::of(&path);
+        // The bytes this write builds on, not older ones, so an undo keeps an edit made since.
+        let old = read_bytes(&path)?;
+        backup.dotenv.clone_from(&old);
+        written.dotenv.clone_from(&old);
+        let mut text = String::from_utf8(old.unwrap_or_default())
+            .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        for (name, line) in lines {
+            text = with_line(&text, name, &line);
+        }
+        write_replacing(&path, text.as_bytes(), seen)?;
+        self.dotenv_hash = Some(hash_bytes(text.as_bytes()));
+        written.dotenv = Some(text.into_bytes());
         Ok(())
     }
 
@@ -149,6 +174,31 @@ impl Collection {
         }
         add_dotenv_rule(&path)
     }
+}
+
+/// `text` with `line` as the definition of `name`: it replaces the last line the reader takes
+/// the key from, keeping its terminator, or is appended in the text's own line-ending style.
+fn with_line(text: &str, name: &str, line: &str) -> String {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(text.len() + line.len() + 2);
+    match lines.iter().rposition(|l| defines(l, name)) {
+        Some(at) => {
+            let ending = &lines[at][lines[at].trim_end_matches(['\r', '\n']).len()..];
+            let replaced = format!("{line}{ending}");
+            lines[at] = &replaced;
+            out.extend(lines);
+        }
+        None => {
+            let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(text);
+            if !text.is_empty() && !text.ends_with('\n') {
+                out.push_str(ending);
+            }
+            out.push_str(line);
+            out.push_str(ending);
+        }
+    }
+    out
 }
 
 /// Make the ignore file at `path` name `.env`, unless a line already does; true when a line
@@ -179,7 +229,7 @@ pub(crate) fn append_dotenv_rule(path: &Path) -> std::io::Result<()> {
 /// The file's bytes, or None when it does not exist.
 fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     refuse_special(path)?;
-    match fs::read(path) {
+    match read_regular(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),

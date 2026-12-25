@@ -513,13 +513,33 @@ mod tests {
         let (dir, file, mut collection) = with_dotenv();
         let ignore = dir.path().join(".gitignore");
         let backup = collection.backup_dotenv().unwrap();
+        assert!(collection.ensure_dotenv_ignored().unwrap());
         collection.set_dotenv("K", "new").unwrap();
         let written = collection.backup_dotenv().unwrap();
         let path = ignore.clone();
         holders::hold_then(&file, move || fs::write(path, "theirs\n").unwrap());
-        assert!(!collection.undo_dotenv(&backup, &written).unwrap());
+        let error = collection.undo_dotenv(&backup, &written).unwrap_err();
+        assert!(
+            error.to_string().starts_with(".gitignore changed"),
+            "{error}"
+        );
         assert_eq!(fs::read_to_string(&file).unwrap(), "K=old\n");
         assert_eq!(fs::read_to_string(&ignore).unwrap(), "theirs\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn undoing_a_write_that_gave_up_keeps_the_edit() {
+        let (_dir, file, mut collection) = with_dotenv();
+        let mut backup = collection.backup_dotenv().unwrap();
+        let mut written = backup.clone();
+        let path = file.clone();
+        holders::hold_then(&file, move || fs::write(path, "K=theirs\n").unwrap());
+        let entries = [("K".to_owned(), "new".to_owned())];
+        let failed = collection.set_dotenv_all(&entries, &mut backup, &mut written);
+        assert_held(&failed.unwrap_err());
+        assert!(collection.undo_dotenv(&backup, &written).unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "K=theirs\n");
     }
 
     #[cfg(windows)]

@@ -1984,23 +1984,21 @@ impl Actor {
             message,
             row: None,
         };
-        let backup = (self.collection.backup_dotenv())
+        let mut backup = (self.collection.backup_dotenv())
             .map_err(|e| refused(format!("Could not read .env: {e}")))?;
         // What the write left behind is kept too, so an undo can tell if anything changed since.
-        let wrote = network_secrets::write(&mut self.collection, &planned).and_then(|warnings| {
-            let written = (self.collection.backup_dotenv())
-                .map_err(|e| format!("Could not read .env: {e}"))?;
-            Ok((written, warnings))
-        });
-        match wrote {
-            Ok((written, warnings)) => Ok(Some(HeldWrite {
+        let mut written = backup.clone();
+        let c = &mut self.collection;
+        match network_secrets::write(c, &planned, &mut backup, &mut written) {
+            Ok(warnings) => Ok(Some(HeldWrite {
                 backup,
                 written,
                 warnings,
             })),
             Err(message) => {
-                // A write that failed partway is undone, so `.env` stays as it was.
-                let _ = self.collection.restore_dotenv(&backup);
+                // Only what the failed write did itself is undone: an outside edit may be why
+                // it failed, and stays.
+                let _ = self.collection.undo_dotenv(&backup, &written);
                 self.dotenv_stored_stale = true;
                 Err(refused(message))
             }
