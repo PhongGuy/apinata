@@ -175,6 +175,8 @@ pub mod path_display;
 pub mod percent_codec;
 pub mod persist;
 pub mod persisted;
+#[cfg(test)]
+mod planning_tests;
 pub mod preferences;
 pub mod prefs_section;
 pub mod presets_section;

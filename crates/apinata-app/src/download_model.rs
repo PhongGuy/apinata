@@ -14,6 +14,7 @@ use crate::command::Command;
 use crate::executor;
 use crate::prompt_vars::prompt_answers;
 use crate::response_pane::warning_lines;
+use crate::run_prep;
 use crate::script_gate::{Gated, Prepared, prepare};
 use crate::send_model::await_plan;
 use crate::settings;
@@ -108,6 +109,11 @@ impl DownloadModel {
         matches!(self.state, DownloadState::Running { .. })
     }
 
+    /// Whether a download is under way and its run has not started.
+    pub(crate) fn is_planning(&self) -> bool {
+        self.is_running() && !self.in_flight
+    }
+
     /// A short text of the state, for assertion messages.
     pub fn describe(&self) -> String {
         format!("{:?}", self.state)
@@ -163,12 +169,11 @@ impl DownloadModel {
                 }
             };
             // A prompt in the request's scripts is asked again; Cancel sends nothing.
-            let labels = planned
-                .plan
-                .requests()
-                .next()
-                .map(|file| apinata_core::prompt_labels(file, &planned.context))
-                .unwrap_or_default();
+            let (scanned, labels) = cx.update(|cx| run_prep::scan_labels(planned, cx)).await;
+            planned = scanned;
+            if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
+                return;
+            }
             if !labels.is_empty() {
                 let memory = this
                     .update(cx, |m, cx| m.workspace.read(cx).prompt_memory(&root, cx))

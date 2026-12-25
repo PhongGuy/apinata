@@ -22,7 +22,7 @@ use crate::executor;
 use crate::last_response::{self, KeptDigests, SendExtra, Stored};
 use crate::live_stream::{EventTimes, LiveStream};
 use crate::prompt_vars::{PromptMemory, prompt_answers};
-use crate::run_prep::PlanAnswer;
+use crate::run_prep::{self, PlanAnswer};
 use crate::script_gate::{Gated, Prepared, prepare};
 use crate::scrub;
 use crate::settings;
@@ -79,10 +79,8 @@ pub struct SendModel {
     task: Option<Task<()>>,
     since: Option<Instant>,
     keep_as: Option<(PathBuf, ItemPath)>,
-    // The secret values this send's request substitutes, scrubbed from what the store keeps,
-    // and the request and context to look them up again once the run has fetched a token.
-    secrets: Vec<String>,
-    secrets_of: Option<(RequestFile, VarContext)>,
+    // The method of the send's request, for the failure list.
+    method: String,
     // The scrub set of the send on screen, for comparing it with a kept one; empty when the
     // shown result was kept (already scrubbed).
     shown_secrets: Vec<String>,
@@ -142,8 +140,7 @@ impl SendModel {
             task: None,
             since: None,
             keep_as: None,
-            secrets: Vec::new(),
-            secrets_of: None,
+            method: String::new(),
             shown_secrets: Vec::new(),
             snapshot: None,
             pending_json_note: None,
@@ -235,6 +232,11 @@ impl SendModel {
         matches!(self.state, SendState::Sending | SendState::Streaming)
     }
 
+    /// Whether a send is under way and its run has not started.
+    pub fn is_planning(&self) -> bool {
+        matches!(self.state, SendState::Sending) && !self.running
+    }
+
     /// Whether the response headers are in and the body is still open.
     pub fn is_streaming(&self) -> bool {
         matches!(self.state, SendState::Streaming)
@@ -303,8 +305,7 @@ impl SendModel {
         self.root = Some(root.to_path_buf());
         let draft = key.as_ref().is_some_and(|(_, k)| k.is_draft());
         self.keep_as = key;
-        self.secrets = Vec::new();
-        self.secrets_of = None;
+        self.method = String::new();
         self.snapshot = None;
         self.pending_json_note = None;
         self.pending_contract_note = None;
@@ -336,12 +337,11 @@ impl SendModel {
                 }
             };
             // Prompt variables are asked for once, before the scripts gate; Cancel sends nothing.
-            let labels = planned
-                .plan
-                .requests()
-                .next()
-                .map(|file| apinata_core::prompt_labels(file, &planned.context))
-                .unwrap_or_default();
+            let (scanned, labels) = cx.update(|cx| run_prep::scan_labels(planned, cx)).await;
+            planned = scanned;
+            if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
+                return;
+            }
             if !labels.is_empty() {
                 let memory = this
                     .update(cx, |m, cx| m.workspace.read(cx).prompt_memory(&root, cx))
@@ -361,37 +361,21 @@ impl SendModel {
             }) {
                 planned.context = context;
             }
-            // Captured before the plan moves into the run. A lookup that fails here, such as an
-            // OAuth 2.0 send with no token yet, is repeated once the run is done.
-            let source = planned
-                .plan
-                .requests()
-                .next()
-                .map(|file| (file.clone(), planned.context.clone()));
-            let secrets = source
-                .as_ref()
-                .map(|(file, ctx)| secret_values(file, ctx))
-                .unwrap_or_default();
-            let snapshot = source
-                .as_ref()
-                .filter(|_| draft)
-                .map(|(file, _)| file.snapshot());
-            let json_note = source
-                .as_ref()
-                .and_then(|(file, _)| body_section::sent_json_note(&file.body()));
+            // Read before the plan moves into the run.
+            let file = planned.plan.requests().next();
+            let method = file.map(|f| f.method().to_owned()).unwrap_or_default();
+            let snapshot = file.filter(|_| draft).map(RequestFile::snapshot);
+            let json_note = file.and_then(|f| body_section::sent_json_note(&f.body()));
             // Only an HTTP request is checked against the description. A description that
             // cannot be loaded leaves a note and never holds the send back.
-            let http = source
-                .as_ref()
-                .is_some_and(|(file, _)| file.kind() == RequestKind::Http);
+            let http = file.is_some_and(|f| f.kind() == RequestKind::Http);
             let workspace = this.read_with(cx, |m, _| m.workspace.clone()).ok();
             let (contract, contract_note) = match workspace {
                 Some(workspace) if http => resolve_contract(&workspace, &root, false, cx).await,
                 _ => (None, None),
             };
             let _ = this.update(cx, |m, _| {
-                m.secrets = secrets;
-                m.secrets_of = source;
+                m.method = method;
                 m.snapshot = snapshot;
                 m.pending_json_note = json_note;
                 m.pending_contract_note = contract_note;
@@ -899,28 +883,19 @@ impl SendModel {
         {
             self.snapshot = None;
             let item = self.kept_item(&root, item, cx);
-            let mut secrets = std::mem::take(&mut self.secrets);
-            let mut method = String::new();
-            if let Some((file, ctx)) = self.secrets_of.take() {
-                extend_unique(&mut secrets, secret_values(&file, &ctx));
-                method = file.method().to_owned();
-            }
+            let method = std::mem::take(&mut self.method);
             let failed = Arc::clone(&result);
-            last_response::record_failure(root, item, failed, method, secrets, None, cx);
+            // The store masks the URL by the credentials the result itself carries.
+            last_response::record_failure(root, item, failed, method, Vec::new(), None, cx);
         }
         if let Some((root, item)) = self.keep_as.take()
             && result.response.is_some()
         {
             let item = self.kept_item(&root, item, cx);
-            // The context's clones share the token cache, so this lookup sees a token the run
-            // fetched or refreshed; the union keeps whatever the earlier lookup found.
-            let mut secrets = std::mem::take(&mut self.secrets);
-            if let Some((file, ctx)) = self.secrets_of.take() {
-                extend_unique(&mut secrets, secret_values(&file, &ctx));
-            }
-            // A draft's snapshot hides every value a live view masks, such as a password typed
+            // The result carries its send's credentials, a token the run fetched included. A
+            // draft's snapshot hides every value a live view masks, such as a password typed
             // into the url or a value a script tainted.
-            let hidden = last_response::kept_secrets(&secrets, &result);
+            let hidden = last_response::kept_secrets(&[], &result);
             let request = self.snapshot.take().map(|mut snap| {
                 scrub::scrub_snapshot(&mut snap, &hidden);
                 snap.to_json()
@@ -932,7 +907,7 @@ impl SendModel {
             // A comparison masks the live side as the store masks the kept one.
             self.shown_secrets = hidden;
             if let Some(answer) =
-                last_response::record(root, item, Arc::clone(&result), secrets, extra, cx)
+                last_response::record(root, item, Arc::clone(&result), Vec::new(), extra, cx)
             {
                 let sent = Arc::downgrade(&result);
                 // A send that lands before this answer drops it; that send is then compared
