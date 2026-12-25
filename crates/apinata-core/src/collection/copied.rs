@@ -11,12 +11,14 @@ use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
 use crate::yaml::emit::to_bruno_yaml;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(any(windows, test))]
+use std::time::Duration;
 
 /// What a cut copied from its original, handed out by [`PasteSource::for_cut`].
 /// [`Collection::remove_copied`] removes nothing that is not in it.
@@ -245,7 +247,7 @@ enum State {
 }
 
 /// Look at the file at `path` itself, never through a link, which counts as a change.
-fn state(path: &Path, copied: &Copied) -> std::io::Result<State> {
+fn state(path: &Path, copied: &Copied) -> io::Result<State> {
     let read = fs::symlink_metadata(path).and_then(|meta| {
         if meta.is_file() {
             read_regular(path).map(Some)
@@ -293,7 +295,7 @@ fn reads_as_copied(path: &Path, bytes: Vec<u8>, copied: &Copied) -> bool {
 /// Whether every folder from `full` down to `dir` is still a real one. A link in their place
 /// counts as a change, since what lies beyond it is not the original. Outer folders are asked
 /// first, as an inner one is looked up through them. `AsCopied` when `dir` is above `full`.
-fn folders_state(full: &Path, dir: &Path) -> std::io::Result<State> {
+fn folders_state(full: &Path, dir: &Path) -> io::Result<State> {
     let within: Vec<&Path> = dir
         .ancestors()
         .take_while(|dir| dir.starts_with(full))
@@ -325,11 +327,95 @@ fn remove(full: &Path, item: &ItemPath, found: &Found) -> Result<(), TreeError> 
         };
         removal.take(path, now, || fs::remove_file(path))?;
     }
+    let files = found.files.iter().map(|(path, _)| path);
+    let gone: BTreeSet<&Path> = files.chain(&found.dirs).map(PathBuf::as_path).collect();
     for path in &found.dirs {
         let now = folders_state(full, path);
-        removal.take(path, now, || fs::remove_dir(path))?;
+        removal.take(path, now, || remove_folder(full, path, &gone))?;
     }
     Ok(())
+}
+
+/// Remove the directory `dir` of the item at `full`, whose entries in `gone` were removed.
+#[cfg(not(windows))]
+fn remove_folder(_full: &Path, dir: &Path, _gone: &BTreeSet<&Path>) -> io::Result<()> {
+    fs::remove_dir(dir)
+}
+
+/// Remove the directory `dir` of the item at `full`, whose entries in `gone` were removed. Waits
+/// up to 250 ms for those that linger or for a program that holds `dir`.
+#[cfg(windows)]
+fn remove_folder(full: &Path, dir: &Path, gone: &BTreeSet<&Path>) -> io::Result<()> {
+    remove_emptied(full, dir, gone, std::thread::sleep)
+}
+
+/// Remove `dir`, trying again after each `sleep` while it is not empty or held, for as long as it
+/// lists nothing but paths of `gone` and no folder from `full` down to it became a link.
+#[cfg(any(windows, test))]
+fn remove_emptied(
+    full: &Path,
+    dir: &Path,
+    gone: &BTreeSet<&Path>,
+    sleep: impl FnMut(Duration),
+) -> io::Result<()> {
+    let may_pass = |error: &io::Error| {
+        #[cfg(windows)]
+        if crate::file_replace::is_held_error(error) {
+            return true;
+        }
+        error.kind() == ErrorKind::DirectoryNotEmpty
+    };
+    let only_gone = || match fs::read_dir(dir) {
+        Ok(mut entries) => {
+            entries.all(|entry| entry.is_ok_and(|entry| gone.contains(entry.path().as_path())))
+        }
+        Err(e) => e.kind() == ErrorKind::NotFound,
+    };
+    // The folders are asked last, right before the next attempt. A `dir` that is gone by now is
+    // left to that attempt to report.
+    let unchanged =
+        || only_gone() && matches!(folders_state(full, dir), Ok(State::AsCopied | State::Gone));
+    crate::file_replace::retry(|| remove_dir(full, dir), may_pass, unchanged, sleep)
+}
+
+#[cfg(all(test, not(windows)))]
+fn remove_dir(_full: &Path, dir: &Path) -> io::Result<()> {
+    fs::remove_dir(dir)
+}
+
+/// Remove the empty directory `dir`, also when it is read-only, which Windows refuses. It is
+/// read-only again if it stays. A flag is never changed through a link in the item at `full`.
+#[cfg(windows)]
+fn remove_dir(full: &Path, dir: &Path) -> io::Result<()> {
+    let denied = match fs::remove_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => e,
+        done => return done,
+    };
+    let in_place = || matches!(folders_state(full, dir), Ok(State::AsCopied));
+    let Ok(flags) = fs::symlink_metadata(dir).map(|meta| meta.permissions()) else {
+        return Err(denied);
+    };
+    if !flags.readonly() || !in_place() {
+        return Err(denied);
+    }
+    let mut writable = flags.clone();
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "on Windows this only clears the read-only flag"
+    )]
+    writable.set_readonly(false);
+    if fs::set_permissions(dir, writable).is_err() {
+        return Err(denied);
+    }
+    let removed = if in_place() {
+        fs::remove_dir(dir)
+    } else {
+        Err(denied)
+    };
+    if removed.is_err() && in_place() {
+        let _ = fs::set_permissions(dir, flags);
+    }
+    removed
 }
 
 /// A removal under way, and whether anything `went` yet.
@@ -345,8 +431,8 @@ impl Removing<'_> {
     fn take(
         &mut self,
         path: &Path,
-        now: std::io::Result<State>,
-        remove: impl FnOnce() -> std::io::Result<()>,
+        now: io::Result<State>,
+        remove: impl FnOnce() -> io::Result<()>,
     ) -> Result<(), TreeError> {
         let removed = match now {
             Ok(State::AsCopied) => remove(),
@@ -376,7 +462,7 @@ impl Removing<'_> {
 fn partly(full: &Path, path: &Path, kind: ErrorKind, why: &dyn std::fmt::Display) -> TreeError {
     TreeError::PartlyDeleted {
         path: full.to_path_buf(),
-        source: std::io::Error::new(kind, format!("{}: {why}", path.display())),
+        source: io::Error::new(kind, format!("{}: {why}", path.display())),
     }
 }
 

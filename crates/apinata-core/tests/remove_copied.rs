@@ -3,6 +3,7 @@
 
 use crate::tree_support;
 
+use apinata_core::watch::{Change, CollectionWatcher};
 use apinata_core::{Collection, CopyReceipt, ItemPath, TreeError};
 use std::fs;
 use tempfile::TempDir;
@@ -615,4 +616,38 @@ mod permissions {
         );
         assert!(exists(&target, "f/x.yml") && exists(&target, "f/folder.yml"));
     }
+}
+
+// The app watches every folder of an open collection. On Windows that keeps a handle on each,
+// which may let a removed folder linger in the one above it.
+#[test]
+fn a_watched_folder_goes_with_the_folders_in_it() {
+    for _ in 0..5 {
+        let (dir, mut c) = tree();
+        let (_target, receipt) = copied(&c, "f");
+        let (tx, placed) = std::sync::mpsc::channel();
+        let (root, dirs) = (dir.path().to_path_buf(), c.watch_dirs());
+        let _watcher = CollectionWatcher::start(root, dirs.into_iter().collect(), move |change| {
+            let _ = tx.send(change);
+        })
+        .expect("watches");
+        // The first report comes once the watches are placed, and names what was there before.
+        let first = placed.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(matches!(first, Ok(Change::Paths(_))), "{first:?}");
+        c.remove_copied(&ip("f"), &receipt).expect("removes");
+        assert!(!exists(&dir, "f"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_folder_goes() {
+    let (dir, mut c) = tree();
+    let (_target, receipt) = copied(&c, "f");
+    let folder = dir.path().join("f/g");
+    let mut flags = fs::metadata(&folder).expect("stat").permissions();
+    flags.set_readonly(true);
+    fs::set_permissions(&folder, flags).expect("sets the flag");
+    c.remove_copied(&ip("f"), &receipt).expect("removes");
+    assert!(!exists(&dir, "f"));
 }

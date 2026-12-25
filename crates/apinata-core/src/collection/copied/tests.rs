@@ -2,6 +2,7 @@
 //! stage from outside.
 
 use super::*;
+use std::thread::sleep;
 use tempfile::TempDir;
 
 const ROOT: &str = "opencollection: 1.0.0\ninfo:\n  name: C\n";
@@ -126,4 +127,84 @@ fn a_file_that_goes_after_the_check_is_no_failure_and_a_new_one_stays() {
     assert!(matches!(err, TreeError::PartlyDeleted { .. }), "{err:?}");
     let late = fs::read_to_string(dir.path().join("f/late.txt")).expect("there");
     assert_eq!(late, "keep me");
+}
+
+/// `x.yml` in a folder of its own, as an entry that was removed but is still listed.
+fn still_listed() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("tempdir");
+    let file = dir.path().join("f/x.yml");
+    fs::create_dir(dir.path().join("f")).expect("mkdir");
+    fs::write(&file, X).expect("write");
+    (dir, file)
+}
+
+#[test]
+fn a_directory_whose_removed_entries_linger_is_waited_for() {
+    let (dir, file) = still_listed();
+    let f = dir.path().join("f");
+    let lingering = file.clone();
+    let closes = std::thread::spawn(move || {
+        sleep(Duration::from_millis(40));
+        fs::remove_file(lingering).expect("rm");
+    });
+    remove_emptied(&f, &f, &BTreeSet::from([file.as_path()]), sleep).expect("removes once empty");
+    closes.join().expect("joins");
+    assert!(!f.exists());
+}
+
+#[test]
+fn a_directory_that_stays_full_is_given_up_with_everything_in_it() {
+    let (dir, file) = still_listed();
+    let f = dir.path().join("f");
+    let gone = BTreeSet::from([file.as_path()]);
+    let err = remove_emptied(&f, &f, &gone, sleep).expect_err("never empties");
+    assert_eq!(err.kind(), ErrorKind::DirectoryNotEmpty);
+    assert!(file.exists(), "waiting removes nothing");
+
+    // With a new file in it, there is nothing to wait for, even if the old one goes meanwhile.
+    fs::write(f.join("new.txt"), "keep me").expect("write");
+    let mut pauses = 0;
+    let err = remove_emptied(&f, &f, &gone, |_| {
+        pauses += 1;
+        let _ = fs::remove_file(&file);
+    })
+    .expect_err("holds a new file");
+    assert_eq!(err.kind(), ErrorKind::DirectoryNotEmpty);
+    assert!(f.join("new.txt").exists());
+    assert!(pauses <= 1, "gives up at the first look");
+}
+
+// Beyond the link the directory is empty by the next attempt, so only the check keeps it.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_during_the_wait_keeps_what_it_leads_to() {
+    let dir = TempDir::new().expect("tempdir");
+    let (f, moved) = (dir.path().join("f"), dir.path().join("moved"));
+    let (inner, file) = (f.join("g/h"), f.join("g/h/x.yml"));
+    fs::create_dir_all(&inner).expect("mkdir");
+    fs::write(&file, X).expect("write");
+    let mut swapped = false;
+    let result = remove_emptied(&f, &inner, &BTreeSet::from([file.as_path()]), |_| {
+        if !std::mem::replace(&mut swapped, true) {
+            fs::rename(f.join("g"), &moved).expect("moves");
+            std::os::unix::fs::symlink("../moved", f.join("g")).expect("link");
+            fs::remove_file(moved.join("h/x.yml")).expect("rm");
+        }
+    });
+    assert!(swapped, "waits for the listed file");
+    result.expect_err("stops at the link");
+    assert!(moved.join("h").is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_directory_that_stays_full_is_read_only_again() {
+    let (dir, file) = still_listed();
+    let f = dir.path().join("f");
+    let mut flags = fs::metadata(&f).expect("stat").permissions();
+    flags.set_readonly(true);
+    fs::set_permissions(&f, flags).expect("sets the flag");
+    remove_emptied(&f, &f, &BTreeSet::from([file.as_path()]), sleep).expect_err("never empties");
+    assert!(fs::metadata(&f).expect("stat").permissions().readonly());
+    assert!(file.exists());
 }
