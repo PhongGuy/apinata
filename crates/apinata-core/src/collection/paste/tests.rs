@@ -17,6 +17,8 @@ struct Probe {
     dirs: Mutex<Vec<PathBuf>>,
     /// The number of the file whose sync fails, from 1, and how.
     bad_file: Option<(usize, ErrorKind)>,
+    /// The number of the file whose sync panics, from 1.
+    dies_at: Option<usize>,
     bad_dirs: Option<ErrorKind>,
 }
 
@@ -25,8 +27,12 @@ impl Disk for Probe {
         assert!(file.metadata()?.len() > 0, "synced once it is written");
         let mut files = self.files.lock().expect("lock");
         *files += 1;
+        let file = *files;
+        // Let go first, so that only this writer dies and not each one that asks for the lock.
+        drop(files);
+        assert_ne!(self.dies_at, Some(file), "dies as the test asked");
         match self.bad_file {
-            Some((at, kind)) if at == *files => Err(kind.into()),
+            Some((at, kind)) if at == file => Err(kind.into()),
             _ => Ok(()),
         }
     }
@@ -120,6 +126,24 @@ fn a_failed_sync_fails_the_paste_and_leaves_no_copy() {
         let left = fs::read_dir(to.path()).expect("lists").count();
         assert_eq!(left, 1, "only opencollection.yml");
         assert!(target.folder(&ip("f")).is_none() && target.request(&ip("1.yml")).is_none());
+    }
+}
+
+#[test]
+fn a_writer_that_dies_fails_the_paste_and_leaves_no_copy() {
+    let (_from, c) = full_folder();
+    for at in [1, 9, 14] {
+        let (to, mut target) = collection(&[]);
+        let (source, _) = c.paste_source(&ip("f")).expect("source").for_cut();
+        let disk = Probe {
+            dies_at: Some(at),
+            ..Probe::default()
+        };
+        let err = (target.paste_onto(&disk, &ItemPath::root(), &source)).expect_err("fails");
+        assert!(matches!(err, TreeError::Io { .. }), "{err:?}");
+        let left = fs::read_dir(to.path()).expect("lists").count();
+        assert_eq!(left, 1, "only opencollection.yml");
+        assert!(target.folder(&ip("f")).is_none());
     }
 }
 
