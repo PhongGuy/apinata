@@ -2531,7 +2531,8 @@ struct TempBody {
 #[derive(Default)]
 struct Handover {
     cancelled: AtomicBool,
-    /// Whether the file left its temporary name, which another body may have taken since.
+    /// Whether a cancel has nothing left to remove: the file left its temporary name, which
+    /// another body may have taken since, or the task failed and did what it could to remove it.
     /// Locked while the file is renamed or removed: on Windows a removal that overlaps the
     /// rename could delete the file at the target.
     settled: Mutex<bool>,
@@ -2546,7 +2547,7 @@ impl Handover {
             return Err(std::io::Error::other("cancelled before the body was saved"));
         }
         let wanted = || !self.cancelled.load(Ordering::SeqCst);
-        let renamed = file_replace::rename_while(temp, target, ours, wanted);
+        let renamed = file_replace::rename_while(temp, target, None, ours, wanted);
         *settled = true;
         renamed
     }

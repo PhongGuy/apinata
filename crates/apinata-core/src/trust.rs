@@ -608,7 +608,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), TrustError> 
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    // The NamedTempFile deletes itself if the write or the rename fails.
+    // Removed again if the write or the rename fails.
     let mut temp = tempfile::Builder::new()
         .prefix(&format!(".{name}."))
         .suffix(".apinata-tmp")

@@ -1,7 +1,7 @@
 //! An order-preserving YAML document backing a typed file view.
 
 use crate::error::{FileError, SaveError};
-use crate::file_replace::{Fingerprint, remove_temp, rename_over};
+use crate::file_replace::{Fingerprint, install_temp, remove_temp};
 use crate::order;
 use crate::request::RequestKind;
 use crate::yaml::emit::to_bruno_yaml;
@@ -512,20 +512,21 @@ impl Document {
         let temp = temp_path(&target);
         // A fresh file, so whatever sits at the temp name, a pipe included, is never opened.
         let _ = std::fs::remove_file(&temp);
-        let written = std::fs::OpenOptions::new()
+        // A name that is taken again belongs to another save, so nothing is removed then.
+        let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
-            .and_then(|()| match permissions {
-                Some(permissions) => std::fs::set_permissions(&temp, permissions),
-                None => Ok(()),
-            })
-            .and_then(|()| rename_over(&temp, &target, seen));
+            .map_err(io_err)?;
+        let written = std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| {
+            permissions.map_or(Ok(()), |permissions| file.set_permissions(permissions))
+        });
+        drop(file);
         if let Err(source) = written {
             remove_temp(&temp);
             return Err(io_err(source));
         }
+        install_temp(&temp, &target, seen).map_err(io_err)?;
         self.loaded_hash = Some(hash_bytes(text.as_bytes()));
         self.conflict_hash = None;
         self.disk = DiskState::Present;

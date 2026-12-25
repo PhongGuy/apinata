@@ -39,25 +39,21 @@ pub(crate) fn persist_over(temp: NamedTempFile, to: &Path) -> io::Result<()> {
     // `fs::rename` can. Keeping the file also clears its temporary attribute.
     let (file, from) = temp.keep().map_err(|e| e.error)?;
     drop(file);
-    let renamed = rename_over(&from, to, None);
-    if renamed.is_err() {
-        remove_temp(&from);
-    }
-    renamed
+    install_temp(&from, to, None)
 }
 
 /// Removes a temporary file after a failed save, as well as it can. On Windows it waits up to
 /// 250 ms for a program that holds the file.
-#[cfg(not(windows))]
-pub(crate) fn remove_temp(path: &Path) {
-    let _ = fs::remove_file(path);
-}
-
-/// Removes a temporary file after a failed save, as well as it can. On Windows it waits up to
-/// 250 ms for a program that holds the file.
-#[cfg(windows)]
 pub(crate) fn remove_temp(path: &Path) {
     remove_temp_while(path, || true);
+}
+
+/// `remove_temp`, giving up once the file at `path` is no longer `ours`.
+#[cfg(not(windows))]
+fn remove_temp_while(path: &Path, ours: impl Fn() -> bool) {
+    if ours() {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// `remove_temp`, giving up once the file at `path` is no longer `ours`.
@@ -102,6 +98,10 @@ impl Fingerprint {
     pub(crate) fn of(_path: &Path) -> Fingerprint {
         Fingerprint {}
     }
+
+    fn still_matches(&self, _path: &Path) -> bool {
+        true
+    }
 }
 
 #[cfg(windows)]
@@ -136,20 +136,58 @@ impl Fingerprint {
     }
 }
 
-/// Renames `from` over `to`. On Windows it waits up to 250 ms for a program that holds either,
-/// and gives up with the rename's error once `from` changes, or `to` differs from `seen`, which
-/// is by default how it was before the first attempt.
+/// Renames the finished file `temp` over `to` in the same folder, and removes it if that fails.
+/// On Windows it waits up to 250 ms for a program that holds either, and gives up with the
+/// rename's error once `temp` changes, or `to` differs from `seen`, which is by default how it
+/// was before the first attempt. Another save's file at the name `temp` is left there.
+pub(crate) fn install_temp(temp: &Path, to: &Path, seen: Option<Fingerprint>) -> io::Result<()> {
+    rename_while(temp, to, seen, &Fingerprint::of(temp), || true)
+}
+
+/// `install_temp` for a file whose owner may cancel, which `ours` describes: makes no further
+/// attempt once it is not `wanted`.
+pub(crate) fn rename_while(
+    temp: &Path,
+    to: &Path,
+    seen: Option<Fingerprint>,
+    ours: &Fingerprint,
+    wanted: impl Fn() -> bool,
+) -> io::Result<()> {
+    let renamed = if wanted() {
+        rename_over(temp, to, seen, ours, wanted)
+    } else {
+        Err(cancelled())
+    };
+    // Without fingerprints only the error tells: not found means that `temp` is gone, so a file
+    // that turns up there now is another save's.
+    if let Err(error) = &renamed
+        && (cfg!(windows) || error.kind() != io::ErrorKind::NotFound)
+    {
+        remove_temp_while(temp, || ours.still_matches(temp));
+    }
+    renamed
+}
+
 #[cfg(not(windows))]
-pub(crate) fn rename_over(from: &Path, to: &Path, _seen: Option<Fingerprint>) -> io::Result<()> {
+fn rename_over(
+    from: &Path,
+    to: &Path,
+    _seen: Option<Fingerprint>,
+    _ours: &Fingerprint,
+    _wanted: impl Fn() -> bool,
+) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Renames `from` over `to`. On Windows it waits up to 250 ms for a program that holds either,
-/// and gives up with the rename's error once `from` changes, or `to` differs from `seen`, which
-/// is by default how it was before the first attempt.
 #[cfg(windows)]
-pub(crate) fn rename_over(from: &Path, to: &Path, seen: Option<Fingerprint>) -> io::Result<()> {
-    rename_with(from, to, seen, || true, |time| pause_rename(to, time))
+fn rename_over(
+    from: &Path,
+    to: &Path,
+    seen: Option<Fingerprint>,
+    ours: &Fingerprint,
+    wanted: impl Fn() -> bool,
+) -> io::Result<()> {
+    rename_with(from, to, seen, ours, wanted, |time| pause_rename(to, time))
 }
 
 /// Waits before the next attempt to rename a file over `to`.
@@ -160,69 +198,27 @@ fn pause_rename(_to: &Path, time: Duration) {
     std::thread::sleep(time);
 }
 
-/// `rename_over` for a temporary file whose owner may cancel: makes no further attempt once it is
-/// not `wanted`, and removes `temp` if it was not renamed. On Windows the removal waits like
-/// `remove_temp`, and spares a file that differs from `ours`, which describes `temp`.
-#[cfg(not(windows))]
-pub(crate) fn rename_while(
-    temp: &Path,
-    to: &Path,
-    _ours: &Fingerprint,
-    wanted: impl Fn() -> bool,
-) -> io::Result<()> {
-    let renamed = if wanted() {
-        rename_over(temp, to, None)
-    } else {
-        Err(cancelled())
-    };
-    if renamed.is_err() {
-        remove_temp(temp);
-    }
-    renamed
-}
-
-/// `rename_over` for a temporary file whose owner may cancel: makes no further attempt once it is
-/// not `wanted`, and removes `temp` if it was not renamed. On Windows the removal waits like
-/// `remove_temp`, and spares a file that differs from `ours`, which describes `temp`.
-#[cfg(windows)]
-pub(crate) fn rename_while(
-    temp: &Path,
-    to: &Path,
-    ours: &Fingerprint,
-    wanted: impl Fn() -> bool,
-) -> io::Result<()> {
-    let renamed = if wanted() {
-        rename_with(temp, to, None, wanted, |time| pause_rename(to, time))
-    } else {
-        Err(cancelled())
-    };
-    if renamed.is_err() {
-        remove_temp_while(temp, || ours.still_matches(temp));
-    }
-    renamed
-}
-
 fn cancelled() -> io::Error {
     io::Error::other("cancelled before the file was replaced")
 }
 
-/// `rename_over` with its pause passed in, which also gives up once it is not `wanted`.
+/// `rename_over` with its pause passed in.
 #[cfg(windows)]
 fn rename_with(
     from: &Path,
     to: &Path,
     seen: Option<Fingerprint>,
+    ours: &Fingerprint,
     wanted: impl Fn() -> bool,
     sleep: impl FnMut(Duration),
 ) -> io::Result<()> {
     let target = seen.unwrap_or_else(|| Fingerprint::of(to));
-    let temp = Fingerprint::of(from);
     retry(
         || fs::rename(from, to),
         |error| may_pass(error, to),
         // The program waited for may have been saving `to`, and another save may have reused
         // the name `from`: a retry would lose the one or install the other half-written.
-        || wanted() && target.still_matches(to) && temp.still_matches(from),
+        || wanted() && target.still_matches(to) && ours.still_matches(from),
         sleep,
     )
 }
@@ -455,7 +451,7 @@ mod tests {
         let (from, to) = (dir.path().join("new"), dir.path().join("t.json"));
         fs::write(&from, "new").unwrap();
         fs::write(&to, "old").unwrap();
-        rename_while(&from, &to, &Fingerprint::of(&from), || true).unwrap();
+        rename_while(&from, &to, None, &Fingerprint::of(&from), || true).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "new");
         assert_eq!(names(dir.path()), ["t.json"]);
     }
@@ -466,7 +462,7 @@ mod tests {
         let (from, to) = (dir.path().join("new"), dir.path().join("t.json"));
         fs::write(&from, "new").unwrap();
         fs::write(&to, "old").unwrap();
-        rename_while(&from, &to, &Fingerprint::of(&from), || false).unwrap_err();
+        rename_while(&from, &to, None, &Fingerprint::of(&from), || false).unwrap_err();
         assert_eq!(fs::read_to_string(&to).unwrap(), "old");
         assert_eq!(names(dir.path()), ["t.json"]);
     }
@@ -480,7 +476,7 @@ mod tests {
         fs::write(&to, "old").unwrap();
         let seen = Fingerprint::of(&from);
         fs::write(&from, "unfinished").unwrap();
-        rename_while(&from, &to, &seen, || false).unwrap_err();
+        rename_while(&from, &to, None, &seen, || false).unwrap_err();
         assert_eq!(fs::read_to_string(&from).unwrap(), "unfinished");
         assert_eq!(fs::read_to_string(&to).unwrap(), "old");
     }
@@ -550,6 +546,7 @@ mod tests {
             &from,
             &to,
             None,
+            &Fingerprint::of(&from),
             || true,
             |_| {
                 pauses += 1;
@@ -677,6 +674,7 @@ mod tests {
             &from,
             &to,
             seen,
+            &Fingerprint::of(&from),
             || true,
             |_| {
                 pauses += 1;
@@ -726,6 +724,62 @@ mod tests {
         let (error, temp, target) = rename_during(dir.path(), None, "t.json", swap);
         assert_held(&error);
         assert_eq!((temp.as_str(), target.as_str()), ("half-written", "old"));
+    }
+
+    #[test]
+    fn a_temporary_file_that_cannot_be_installed_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("folder"));
+        fs::write(&from, "new").unwrap();
+        fs::create_dir(&to).unwrap();
+        install_temp(&from, &to, None).unwrap_err();
+        assert_eq!(names(dir.path()), ["folder"]);
+    }
+
+    // The holder of the target is another save, which takes the temporary name before it lets go.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_install_spares_another_saves_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("t.json"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        let temp = from.clone();
+        holders::hold_then(&to, move || fs::write(temp, "half-written").unwrap());
+        assert_held(&install_temp(&from, &to, None).unwrap_err());
+        assert_eq!(fs::read_to_string(&from).unwrap(), "half-written");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "old");
+    }
+
+    // A held file can be neither removed nor created anew. A save that waits for it would release
+    // the holder, and then could remove it.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_that_cannot_create_its_temporary_file_leaves_the_one_there() {
+        let (dir, _, mut collection) = with_dotenv();
+        let file = dir.path().join("r.yml");
+        let text =
+            "info:\n  name: r\n  type: http\nhttp:\n  method: GET\n  url: https://x.test/a\n";
+        fs::write(&file, text).unwrap();
+        let mut request = crate::RequestFile::load(&file).unwrap();
+        request.set_url("https://x.test/b");
+        let theirs = [".r.yml.apinata-tmp", "..env.apinata-tmp"].map(|n| dir.path().join(n));
+        for temp in &theirs {
+            fs::write(temp, "theirs").unwrap();
+            holders::hold(temp);
+        }
+        request.save().unwrap_err();
+        collection.set_dotenv("K", "new").unwrap_err();
+        for temp in &theirs {
+            assert!(holders::is_held(temp), "waited to remove {temp:?}");
+            assert_eq!(fs::read_to_string(temp).unwrap(), "theirs");
+            holders::let_go(temp);
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".env")).unwrap(),
+            "K=old\n"
+        );
     }
 
     // The holder does not share deletion, so the first removal fails.

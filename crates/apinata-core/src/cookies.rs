@@ -870,7 +870,8 @@ impl CookieJar {
 
     /// Blocking: writes the unexpired cookies to `path` as plain JSON, atomically through a
     /// sibling temporary file, creating parent directories. The file is mode 0600 on Unix. A symlink at `path` is replaced
-    /// by a regular file, not followed. Concurrent writers to one path are last-writer-wins.
+    /// by a regular file, not followed. The last of several writers to one path wins, but on
+    /// Windows one that had to wait for a program holding the file fails if it changed meanwhile.
     pub fn write_file(&self, path: &std::path::Path) -> Result<(), String> {
         use std::io::Write;
         let failed =

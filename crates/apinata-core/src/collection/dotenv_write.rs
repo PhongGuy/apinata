@@ -3,7 +3,7 @@
 use super::Collection;
 use crate::document::{hash_bytes, is_special_file, read_regular, temp_path};
 use crate::dotenv::parse_dotenv;
-use crate::file_replace::{Fingerprint, remove_temp, rename_over};
+use crate::file_replace::{Fingerprint, install_temp, remove_temp};
 use crate::git::{DotenvGit, GitOptions, ignore_dotenv};
 use crate::post_response::variable_name_problem;
 use crate::trust::symlink_target;
@@ -368,16 +368,16 @@ fn write_replacing(
             NewFile::Shared => 0o666,
         });
     }
-    let written = options
-        .open(&temp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| match existing {
-            Some(permissions) => fs::set_permissions(&temp, permissions),
-            None => Ok(()),
-        })
-        .and_then(|()| rename_over(&temp, path, Some(seen)));
+    // A name that is taken again belongs to another save, so nothing is removed then.
+    let mut file = options.open(&temp)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| existing.map_or(Ok(()), |permissions| file.set_permissions(permissions)));
+    drop(file);
     if written.is_err() {
         remove_temp(&temp);
+        return written;
     }
-    written
+    install_temp(&temp, path, Some(seen))
 }
