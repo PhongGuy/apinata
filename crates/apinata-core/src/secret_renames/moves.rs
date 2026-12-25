@@ -2,14 +2,16 @@
 
 use super::SecretName;
 use crate::collection::Collection;
+use crate::env_ops::refuse_used_by_unsaved;
 use crate::error::{EnvError, RenameRefusal};
 use crate::secrets::{SecretError, SecretKey, SecretStore};
 
 impl Collection {
     /// Move the value stored under `from` to `to`, then remove `from`. Refused, with nothing
     /// changed, unless `from` is orphaned now, `to` is declared secret, a value is stored under
-    /// `from`, and `to` is free or holds the same value. [`EnvError::RenameNotMoved`] when a
-    /// store call fails or the written value does not read back; the old key is then kept.
+    /// `from`, and `to` is free or holds the same value; [`EnvError::UsedByUnsaved`] while an
+    /// unsaved secret uses the value of `from`. [`EnvError::RenameNotMoved`] when a store call
+    /// fails or the written value does not read back; the old key is then kept.
     pub fn move_renamed_secret(
         &self,
         from: &SecretName,
@@ -58,7 +60,8 @@ impl Collection {
 
     /// Remove the orphaned key `from` once a value has been typed in under `to`. `Ok(false)`,
     /// with nothing removed, while `to` holds nothing. Refused unless `from` is orphaned now and
-    /// `to` is declared secret, so a value still in use is never removed.
+    /// `to` is declared secret, and with [`EnvError::UsedByUnsaved`] while an unsaved secret uses
+    /// the value of `from`, so a value still in use is never removed.
     pub fn finish_reentered(
         &self,
         from: &SecretName,
@@ -105,7 +108,8 @@ impl<'a> Move<'a> {
     }
 
     /// Re-derive from the files and store now that `from` is orphaned and `to` is declared
-    /// secret, whatever the scan that offered the move saw.
+    /// secret, whatever the scan that offered the move saw, and that no unsaved secret uses the
+    /// value of `from`.
     fn check(&self) -> Result<(), EnvError> {
         let report = match self.collection.all_orphaned_secrets(self.store) {
             Ok(report) => report,
@@ -123,7 +127,13 @@ impl<'a> Move<'a> {
         if !declared.contains(&self.to.variable) {
             return Err(self.refused(RenameRefusal::NotDeclared));
         }
-        Ok(())
+        let from = std::slice::from_ref(&self.from.variable);
+        refuse_used_by_unsaved(self.collection, &self.from.environment, from, self.store).map_err(
+            |e| match e {
+                EnvError::SecretList { error, .. } => self.not_moved(error),
+                e => e,
+            },
+        )
     }
 
     fn get(&self, key: &SecretKey) -> Result<Option<String>, EnvError> {

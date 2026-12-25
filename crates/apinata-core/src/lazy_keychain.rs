@@ -50,6 +50,10 @@ impl SecretStore for LazyKeychain {
     fn list_roots(&self) -> Result<Vec<PathBuf>, SecretError> {
         self.store()?.list_roots()
     }
+
+    fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+        self.store()?.entry_of(key)
+    }
 }
 
 /// Runs each call of `inner` on its own thread; past `limit` it answers
@@ -165,6 +169,11 @@ impl SecretStore for TimeoutStore {
     fn list_roots(&self) -> Result<Vec<PathBuf>, SecretError> {
         self.bounded(|store| store.list_roots())
     }
+
+    fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+        let key = key.clone();
+        self.bounded(move |store| store.entry_of(&key))
+    }
 }
 
 /// Why the platform keychain is not used for this run.
@@ -217,6 +226,7 @@ fn checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keychain::stacked::Stacked;
     use crate::secrets::MemoryStore;
     use std::time::Instant;
 
@@ -267,6 +277,9 @@ mod tests {
             self.hang()
         }
         fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
+            self.hang()
+        }
+        fn entry_of(&self, _: &SecretKey) -> Result<SecretKey, SecretError> {
             self.hang()
         }
     }
@@ -491,5 +504,42 @@ mod tests {
             .err()
             .expect("falls back");
         assert_eq!(why.reason, "it did not answer");
+    }
+
+    /// A keychain that ignores case, holding `key()` under `prod`.
+    fn caseless() -> KeychainStore {
+        let keychain = KeychainStore::ignoring_case(Stacked::new(true).store());
+        keychain.set(&key(), "v").expect("set");
+        keychain
+    }
+
+    fn capitals() -> SecretKey {
+        SecretKey::new("/srv/shop", "PROD", "token")
+    }
+
+    #[test]
+    fn the_lazy_keychain_asks_the_keychain_which_entry_a_key_has() {
+        let lazy = LazyKeychain::default();
+        assert!(lazy.store.set(Ok(caseless())).is_ok());
+        assert_eq!(lazy.entry_of(&capitals()), Ok(key()));
+
+        let closed = LazyKeychain::default();
+        let why = unavailable("closed");
+        assert!(closed.store.set(Err(why.clone())).is_ok());
+        assert_eq!(closed.entry_of(&capitals()), Err(why));
+    }
+
+    #[test]
+    fn the_timeout_store_passes_entry_of_through() {
+        let store = TimeoutStore::new(Arc::new(caseless()), Duration::from_secs(5));
+        assert_eq!(store.entry_of(&capitals()), Ok(key()));
+    }
+
+    #[test]
+    fn the_timeout_store_bounds_entry_of() {
+        let hung = Arc::new(Hung::default());
+        let store = TimeoutStore::new(hung, Duration::from_millis(50));
+        let late = store.entry_of(&key()).expect_err("no answer in time");
+        assert!(late.to_string().contains("no answer within"), "{late}");
     }
 }

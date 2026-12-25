@@ -1,13 +1,15 @@
 //! The actor finds pulled secret renames, moves them in order, and finishes re-entered values.
 
 use crate::git_support::Sandbox;
+use crate::support::caseless_store::CaselessStore;
 use crate::support::*;
-use apinata_app::command::Command;
+use apinata_app::command::{Command, Edit, EnvOp, Target};
+use apinata_app::model::CollectionModel;
 use apinata_core::{
-    Collection, MemoryStore, PullRange, SecretError, SecretKey, SecretName, SecretRenames,
-    SecretStore,
+    Collection, EnvVariable, MemoryStore, PullRange, SecretError, SecretKey, SecretName,
+    SecretRenames, SecretStore,
 };
-use gpui_kit::TestAppContext;
+use gpui_kit::{Entity, TestAppContext};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -161,4 +163,98 @@ fn the_actor_finishes_a_reentered_value(cx: &mut TestAppContext) {
     );
     assert_eq!(recv(cx, &rx), Ok(true));
     assert_eq!(store.get(&c.secret_key("dev", "a")).unwrap(), None);
+}
+
+const FRESH: &str = "name: dev\nvariables:\n  - name: fresh\n    secret: true\n";
+
+/// A pull renamed `dev`'s secret `old` to `fresh`. A draft adds the secret `Old`, whose value is
+/// stored in the entry of `old`, and saving the file fails.
+fn old_in_use(
+    cx: &mut TestAppContext,
+    store: &Arc<CaselessStore>,
+) -> (tempfile::TempDir, Entity<CollectionModel>) {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", FRESH),
+    ]);
+    let c = Collection::open(dir.path()).unwrap();
+    store.set(&c.secret_key("dev", "old"), "left over").unwrap();
+    let model = open_with(cx, &dir, store.clone());
+    let drafted = ["fresh", "Old"].map(EnvVariable::secret).to_vec();
+    let target = Target::Environment("dev".into());
+    let edit = Edit::Variables(drafted);
+    send(
+        cx,
+        &model,
+        Command::Edit {
+            target: target.clone(),
+            edit,
+        },
+    );
+    let typed = EnvOp::SetSecretValue {
+        env: "dev".into(),
+        var: "Old".into(),
+        value: "typed".into(),
+    };
+    send(cx, &model, Command::Env(typed));
+    // A disk change the actor has not reloaded makes the save a conflict.
+    let changed = format!("{FRESH}color: \"#ff0000\"\n");
+    std::fs::write(dir.path().join("environments/dev.yml"), changed).unwrap();
+    send(cx, &model, Command::Save(target));
+    cx.run_until_parked();
+    (dir, model)
+}
+
+const OLD_IN_USE: &str = "an unsaved secret uses the value stored for `old` in environment `dev`; \
+                          save or discard that change first";
+
+#[gpui_kit::test]
+fn finishing_a_reentered_value_waits_while_an_unsaved_secret_uses_the_old_one(
+    cx: &mut TestAppContext,
+) {
+    let store = Arc::new(CaselessStore::new());
+    let (dir, model) = old_in_use(cx, &store);
+    let c = Collection::open(dir.path()).unwrap();
+    store.set(&c.secret_key("dev", "fresh"), "again").unwrap();
+    let finish = |cx: &mut TestAppContext| {
+        let (reply, rx) = async_channel::bounded(1);
+        let (from, to) = (n("dev", "old"), n("dev", "fresh"));
+        send(cx, &model, Command::FinishReentered { from, to, reply });
+        recv(cx, &rx)
+    };
+    assert_eq!(finish(cx), Err(OLD_IN_USE.to_owned()));
+    let old = c.secret_key("dev", "old");
+    assert_eq!(store.get(&old).unwrap().as_deref(), Some("typed"));
+
+    let discard = Command::Revert(Target::Environment("dev".into()));
+    send(cx, &model, discard);
+    assert_eq!(finish(cx), Ok(true));
+    assert_eq!(store.get(&old).unwrap(), None);
+}
+
+#[gpui_kit::test]
+fn a_move_waits_while_an_unsaved_secret_uses_the_old_value(cx: &mut TestAppContext) {
+    let store = Arc::new(CaselessStore::new());
+    let (dir, model) = old_in_use(cx, &store);
+    let c = Collection::open(dir.path()).unwrap();
+    let read = |var: &str| store.get(&c.secret_key("dev", var)).unwrap();
+    let go = |cx: &mut TestAppContext| {
+        let (reply, rx) = async_channel::bounded(1);
+        let moves = vec![(n("dev", "old"), n("dev", "fresh"))];
+        send(cx, &model, Command::MoveSecretRenames { moves, reply });
+        recv(cx, &rx)
+    };
+    assert_eq!(go(cx), [Err(OLD_IN_USE.to_owned())]);
+    assert_eq!(
+        (read("Old").as_deref(), read("fresh")),
+        (Some("typed"), None)
+    );
+
+    let discard = Command::Revert(Target::Environment("dev".into()));
+    send(cx, &model, discard);
+    assert_eq!(go(cx), [Ok(())]);
+    assert_eq!(
+        (read("Old"), read("fresh").as_deref()),
+        (None, Some("typed"))
+    );
 }

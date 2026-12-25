@@ -192,8 +192,9 @@ jobs:
 
   # The git stop, script file access, the script engine's stack switch, file locks, replacing open
   # files, MCP child processes (job object, env allowlist), the Recycle Bin, the link check before a
-  # delete and the end of a cut (read-only and lingering folders) rest on Windows path, handle,
-  # fiber, lock, process and shell rules, which only a real Windows machine can prove.
+  # delete, the end of a cut (read-only and lingering folders) and secret names in the Credential
+  # Manager rest on Windows path, handle, fiber, lock, process, shell and credential rules, which
+  # only a real Windows machine can prove.
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -230,3 +231,5 @@ jobs:
       - run: "cargo test -p apinata-core --locked --lib collection::copied::"
       - run: "cargo test -p apinata-core --locked --lib collection::paste::"
       - run: "cargo test -p apinata-core --locked --test integration remove_copied::"
+      # Writes to the real Credential Manager, so an ordinary run ignores it.
+      - run: "cargo test -p apinata-core --locked --lib keychain::tests::a_case_only_rename_keeps_the_secret_in_the_credential_manager -- --ignored"

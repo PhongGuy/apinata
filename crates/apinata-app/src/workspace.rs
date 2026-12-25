@@ -1529,9 +1529,13 @@ impl Workspace {
             Command::Revert(target) => Some(target.clone()),
             _ => None,
         };
+        // A discard counts too: the draft it drops may be all that kept an old value in use.
         let env_written = matches!(
             command,
-            Command::Env(_) | Command::Save(Target::Environment(_))
+            Command::Env(_)
+                | Command::Save(Target::Environment(_))
+                | Command::Overwrite(Target::Environment(_))
+                | Command::Revert(Target::Environment(_))
         );
         let ticket_op = match &command {
             Command::Tree(TreeOp::Restore { ticket }) => Some((true, *ticket)),
