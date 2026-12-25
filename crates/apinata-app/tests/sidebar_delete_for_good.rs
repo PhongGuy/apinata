@@ -48,7 +48,7 @@ pub(crate) fn prompt(cx: &mut TestAppContext) -> (String, String) {
     (text(cx, "confirm-dialog"), text(cx, "confirm-detail"))
 }
 
-fn logged(cx: &mut TestAppContext, part: &str) -> bool {
+pub(crate) fn logged(cx: &mut TestAppContext, part: &str) -> bool {
     cx.update(|cx| {
         let log = apinata_app::notice_log::log(cx);
         log.read(cx).records().any(|r| r.text.contains(part))

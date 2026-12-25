@@ -698,3 +698,21 @@ fn the_question_for_one_item_names_lost_edits_and_undo_only_where_there_is_one()
         Some("Unsaved edits are lost. This is permanent.")
     );
 }
+
+#[test]
+fn sources_kept_later_join_the_unsaved_notice_once_each() {
+    let mut b = batch(Verb::Paste);
+    b.note_unsaved(vec![5], true);
+    b.note_unsaved(vec![6], true);
+    b.note_unsaved(vec![6], true);
+    for (id, p) in [(5, "a.yml"), (6, "b.yml"), (7, "f/c.yml")] {
+        b.record(&root(), 0, &notice(id, NoticeKind::Created(ip(p))));
+    }
+    assert_eq!(
+        b.unsaved_notice().as_deref(),
+        Some(
+            "Pasted the saved version of 2 items; unsaved edits were not copied and the \
+             original was left in place."
+        )
+    );
+}

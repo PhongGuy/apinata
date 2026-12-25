@@ -57,7 +57,7 @@ pub struct Batch {
     // The trash tickets of tracked commands that moved their item to the trash.
     tickets: Vec<u64>,
     // Pasted commands whose source had unsaved edits the copy left out.
-    unsaved: Vec<u64>,
+    unsaved: BTreeSet<u64>,
     // Whether the paste was a cut, which leaves an unsaved source in place.
     cut: bool,
     // Whether the commands move their items to the trash.
@@ -85,7 +85,7 @@ impl Batch {
             unsent: Vec::new(),
             warnings: Vec::new(),
             tickets: Vec::new(),
-            unsaved: Vec::new(),
+            unsaved: BTreeSet::new(),
             cut: false,
             to_trash: false,
             for_good: false,
@@ -94,11 +94,11 @@ impl Batch {
         }
     }
 
-    /// Notes the commands of `ids` as pastes of a source with unsaved edits; `cut` says the
-    /// sources stay in place.
+    /// Adds the commands of `ids` to the pastes of a source with unsaved edits, each counted
+    /// once; `cut` says the sources stay in place, and holds for the batch once said.
     pub fn note_unsaved(&mut self, ids: Vec<u64>, cut: bool) {
-        self.unsaved = ids;
-        self.cut = cut;
+        self.unsaved.extend(ids);
+        self.cut |= cut;
     }
 
     /// The notice for the pastes of unsaved sources that succeeded, or None when none did.
