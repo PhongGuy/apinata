@@ -1157,7 +1157,8 @@ impl RunnerModel {
                 }
                 _ => None,
             };
-            // Every request's secrets are known before the first one goes out.
+            // The secrets are gathered before the first request goes out. One that does not resolve
+            // yet, for want of a data row or a token, adds none; its own result carries them later.
             let (planned, secrets) = cx.update(|cx| run_prep::scan_secrets(planned, cx)).await;
             if !this.read_with(cx, |m, _| m.is_planning()).unwrap_or(false) {
                 return;
