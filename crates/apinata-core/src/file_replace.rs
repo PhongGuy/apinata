@@ -35,60 +35,164 @@ pub(crate) fn persist_over(temp: NamedTempFile, to: &Path) -> io::Result<()> {
     // `fs::rename` can. Keeping the file also clears its temporary attribute.
     let (file, from) = temp.keep().map_err(|e| e.error)?;
     drop(file);
-    let renamed = rename_over(&from, to);
+    let renamed = rename_over(&from, to, None);
     if renamed.is_err() {
-        // Best effort: the rename's error is the one worth reporting.
-        let _ = fs::remove_file(&from);
+        remove_temp(&from);
     }
     renamed
 }
 
-/// Renames `from` over `to`. On Windows it waits up to 250 ms for a program that holds `to`.
+/// Removes a temporary file after a failed save, as well as it can. On Windows it waits up to
+/// 250 ms for a program that holds the file.
 #[cfg(not(windows))]
-pub(crate) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn remove_temp(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+/// Removes a temporary file after a failed save, as well as it can. On Windows it waits up to
+/// 250 ms for a program that holds the file.
+#[cfg(windows)]
+pub(crate) fn remove_temp(path: &Path) {
+    // Not `may_pass`: a read-only temporary file can be removed once nothing holds it.
+    let _ = retry(
+        || fs::remove_file(path),
+        is_held_error,
+        || true,
+        |time| {
+            #[cfg(test)]
+            holders::let_go(path);
+            std::thread::sleep(time);
+        },
+    );
+}
+
+/// What a path held at one moment, to notice a change made while a rename onto it waits. Only
+/// Windows waits, so elsewhere it is empty and reads nothing.
+pub(crate) struct Fingerprint {
+    #[cfg(windows)]
+    state: State,
+}
+
+#[cfg(windows)]
+enum State {
+    Missing,
+    Present {
+        length: u64,
+        written: u64,
+    },
+    /// The path could not be read, so nothing can be said to equal it.
+    Unknown,
+}
+
+#[cfg(not(windows))]
+impl Fingerprint {
+    pub(crate) fn of(_path: &Path) -> Fingerprint {
+        Fingerprint {}
+    }
+}
+
+#[cfg(windows)]
+impl Fingerprint {
+    pub(crate) fn of(path: &Path) -> Fingerprint {
+        use std::os::windows::fs::MetadataExt as _;
+        // No creation time: Windows gives a file recreated under the same name the old one.
+        let state = match fs::symlink_metadata(path) {
+            Ok(meta) => State::Present {
+                length: meta.file_size(),
+                written: meta.last_write_time(),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => State::Missing,
+            Err(_) => State::Unknown,
+        };
+        Fingerprint { state }
+    }
+
+    /// Whether `path` is still as it was; false when that cannot be told.
+    fn still_matches(&self, path: &Path) -> bool {
+        match (&self.state, Fingerprint::of(path).state) {
+            (State::Missing, State::Missing) => true,
+            (
+                State::Present { length, written },
+                State::Present {
+                    length: length_now,
+                    written: written_now,
+                },
+            ) => *length == length_now && *written == written_now,
+            _ => false,
+        }
+    }
+}
+
+/// Renames `from` over `to`. On Windows it waits up to 250 ms for a program that holds either,
+/// and gives up with the rename's error once `from` changes, or `to` differs from `seen`, which
+/// is by default how it was before the first attempt.
+#[cfg(not(windows))]
+pub(crate) fn rename_over(from: &Path, to: &Path, _seen: Option<Fingerprint>) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Renames `from` over `to`. On Windows it waits up to 250 ms for a program that holds `to`.
+/// Renames `from` over `to`. On Windows it waits up to 250 ms for a program that holds either,
+/// and gives up with the rename's error once `from` changes, or `to` differs from `seen`, which
+/// is by default how it was before the first attempt.
 #[cfg(windows)]
-pub(crate) fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
-    rename_with(from, to, |pause| {
+pub(crate) fn rename_over(from: &Path, to: &Path, seen: Option<Fingerprint>) -> io::Result<()> {
+    rename_with(from, to, seen, |time| {
         #[cfg(test)]
         holders::let_go(to);
-        std::thread::sleep(pause);
+        std::thread::sleep(time);
     })
 }
 
 /// `rename_over` with its pause passed in.
 #[cfg(windows)]
-fn rename_with(from: &Path, to: &Path, sleep: impl FnMut(Duration)) -> io::Result<()> {
-    retry(|| fs::rename(from, to), |error| may_pass(error, to), sleep)
+fn rename_with(
+    from: &Path,
+    to: &Path,
+    seen: Option<Fingerprint>,
+    sleep: impl FnMut(Duration),
+) -> io::Result<()> {
+    let target = seen.unwrap_or_else(|| Fingerprint::of(to));
+    let temp = Fingerprint::of(from);
+    retry(
+        || fs::rename(from, to),
+        |error| may_pass(error, to),
+        // The program waited for may have been saving `to`, and another save may have reused
+        // the name `from`: a retry would lose the one or install the other half-written.
+        || target.still_matches(to) && temp.still_matches(from),
+        sleep,
+    )
+}
+
+/// Whether `error` says that another program holds a file, or that access is denied.
+#[cfg(windows)]
+fn is_held_error(error: &io::Error) -> bool {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    matches!(
+        error.raw_os_error(),
+        Some(ACCESS_DENIED | SHARING_VIOLATION)
+    )
 }
 
 /// Whether `error` may go away by itself: another program holds `to`, which is neither
 /// read-only nor a folder.
 #[cfg(windows)]
 fn may_pass(error: &io::Error, to: &Path) -> bool {
-    const ACCESS_DENIED: i32 = 5;
-    const SHARING_VIOLATION: i32 = 32;
-    if !matches!(
-        error.raw_os_error(),
-        Some(ACCESS_DENIED | SHARING_VIOLATION)
-    ) {
-        return false;
-    }
     // The link itself, as a rename replaces a link and not what it points at.
-    fs::symlink_metadata(to).map_or(true, |meta| {
-        !meta.is_dir() && !meta.permissions().readonly()
-    })
+    is_held_error(error)
+        && fs::symlink_metadata(to).map_or(true, |meta| {
+            !meta.is_dir() && !meta.permissions().readonly()
+        })
 }
 
-/// Runs `op` until it succeeds, fails with an error that cannot pass, or the pauses, each twice
-/// as long as the one before, reach 250 ms. The last failure is returned.
+/// Runs `op` until it succeeds, fails with an error that cannot pass, something is no longer
+/// `unchanged` after a pause, or the pauses, each twice as long as the one before, reach 250 ms.
+/// The last failure is returned.
 #[cfg(any(windows, test))]
 fn retry(
     mut op: impl FnMut() -> io::Result<()>,
     may_pass: impl Fn(&io::Error) -> bool,
+    mut unchanged: impl FnMut() -> bool,
     mut sleep: impl FnMut(Duration),
 ) -> io::Result<()> {
     let mut left = Duration::from_millis(250);
@@ -99,6 +203,9 @@ fn retry(
                 // The last pause is cut to what is left, and one more attempt follows it.
                 let now = pause.min(left);
                 sleep(now);
+                if !unchanged() {
+                    return Err(error);
+                }
                 left -= now;
                 pause *= 2;
             }
@@ -116,9 +223,15 @@ pub(crate) mod holders {
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
+    struct Holder {
+        path: PathBuf,
+        file: File,
+        before_release: Box<dyn FnOnce() + Send>,
+    }
 
-    fn held() -> MutexGuard<'static, Vec<(PathBuf, File)>> {
+    static HELD: Mutex<Vec<Holder>> = Mutex::new(Vec::new());
+
+    fn held() -> MutexGuard<'static, Vec<Holder>> {
         HELD.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -133,18 +246,32 @@ pub(crate) mod holders {
     }
 
     pub(crate) fn hold(path: &Path) {
-        let entry = (fs::canonicalize(path).unwrap(), open(path));
-        held().push(entry);
+        hold_then(path, || {});
+    }
+
+    /// `hold`, running `before_release` while the file is still held. Others may write it then.
+    pub(crate) fn hold_then(path: &Path, before_release: impl FnOnce() + Send + 'static) {
+        let holder = Holder {
+            path: fs::canonicalize(path).unwrap(),
+            file: open(path),
+            before_release: Box::new(before_release),
+        };
+        held().push(holder);
     }
 
     pub(crate) fn is_held(path: &Path) -> bool {
         let path = fs::canonicalize(path).unwrap();
-        held().iter().any(|(p, _)| *p == path)
+        held().iter().any(|h| h.path == path)
     }
 
     pub(super) fn let_go(path: &Path) {
-        if let Ok(path) = fs::canonicalize(path) {
-            held().retain(|(p, _)| *p != path);
+        let Ok(path) = fs::canonicalize(path) else {
+            return;
+        };
+        let released: Vec<Holder> = held().extract_if(.., |h| h.path == path).collect();
+        for holder in released {
+            (holder.before_release)();
+            drop(holder.file);
         }
     }
 }
@@ -173,6 +300,7 @@ mod tests {
                 }
             },
             |_| may_pass,
+            || true,
             |d| pauses.borrow_mut().push(d.as_millis()),
         );
         (done, attempts, pauses.into_inner())
@@ -213,6 +341,24 @@ mod tests {
         let (done, attempts, pauses) = run(usize::MAX, false);
         assert_eq!(done.unwrap_err().to_string(), "held");
         assert_eq!((attempts, pauses), (1, vec![]));
+    }
+
+    #[test]
+    fn a_change_during_a_pause_ends_the_retry_with_the_last_error() {
+        let mut attempts = 0;
+        let mut unchanged = [true, false].into_iter();
+        let mut pauses = Vec::new();
+        let done = retry(
+            || {
+                attempts += 1;
+                Err(io::Error::other(format!("held {attempts}")))
+            },
+            |_| true,
+            || unchanged.next().unwrap(),
+            |d| pauses.push(d.as_millis()),
+        );
+        assert_eq!(done.unwrap_err().to_string(), "held 2");
+        assert_eq!((attempts, pauses), (2, vec![1, 2]));
     }
 
     #[test]
@@ -300,7 +446,7 @@ mod tests {
         fs::write(&to, "old").unwrap();
         let mut held = Some(holders::open(&to));
         let mut pauses = 0;
-        rename_with(&from, &to, |_| {
+        rename_with(&from, &to, None, |_| {
             pauses += 1;
             held = None;
         })
@@ -308,5 +454,157 @@ mod tests {
         assert_eq!(pauses, 1);
         assert_eq!(fs::read_to_string(&to).unwrap(), "new");
         assert_eq!(names(dir.path()), ["t.json"]);
+    }
+
+    #[cfg(windows)]
+    fn assert_held(error: &io::Error) {
+        assert!(is_held_error(error), "{error:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_request_save_keeps_an_edit_made_while_it_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("r.yml");
+        let text =
+            "info:\n  name: r\n  type: http\nhttp:\n  method: GET\n  url: https://x.test/a\n";
+        fs::write(&file, text).unwrap();
+        let mut request = crate::RequestFile::load(&file).unwrap();
+        request.set_url("https://x.test/b");
+        let edited = format!("{text}# theirs\n");
+        let (path, theirs) = (file.clone(), edited.clone());
+        holders::hold_then(&file, move || fs::write(path, theirs).unwrap());
+        match request.save().unwrap_err() {
+            crate::SaveError::Io { source, .. } => assert_held(&source),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+        assert_eq!(names(dir.path()), ["r.yml"]);
+    }
+
+    /// A collection whose `.env` holds `K=old`.
+    #[cfg(windows)]
+    fn with_dotenv() -> (tempfile::TempDir, std::path::PathBuf, crate::Collection) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        fs::write(dir.path().join("opencollection.yml"), root).unwrap();
+        let file = dir.path().join(".env");
+        fs::write(&file, "K=old\n").unwrap();
+        let collection = crate::Collection::open(dir.path()).unwrap();
+        (dir, file, collection)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dotenv_write_keeps_an_edit_made_while_it_waits() {
+        let (dir, file, mut collection) = with_dotenv();
+        let path = file.clone();
+        holders::hold_then(&file, move || fs::write(path, "K=theirs\n").unwrap());
+        assert_held(&collection.set_dotenv("K", "new").unwrap_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "K=theirs\n");
+        let mut left = names(dir.path());
+        left.sort();
+        assert_eq!(left, [".env", "opencollection.yml"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_undo_keeps_a_gitignore_written_while_dotenv_waits() {
+        let (dir, file, mut collection) = with_dotenv();
+        let ignore = dir.path().join(".gitignore");
+        let backup = collection.backup_dotenv().unwrap();
+        collection.set_dotenv("K", "new").unwrap();
+        let written = collection.backup_dotenv().unwrap();
+        let path = ignore.clone();
+        holders::hold_then(&file, move || fs::write(path, "theirs\n").unwrap());
+        assert!(!collection.undo_dotenv(&backup, &written).unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "K=old\n");
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "theirs\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn persisting_keeps_an_edit_made_while_it_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.json");
+        fs::write(&file, "old").unwrap();
+        let path = file.clone();
+        holders::hold_then(&file, move || fs::write(path, "edited").unwrap());
+        assert_held(&replace_file(&file, b"new").unwrap_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "edited");
+        assert_eq!(names(dir.path()), ["t.json"]);
+    }
+
+    /// Renames `new` over `t.json`, holding `held` until the first pause, which runs `change`
+    /// first. Returns the error, and what both files hold afterwards.
+    #[cfg(windows)]
+    fn rename_during(
+        dir: &Path,
+        seen: Option<Fingerprint>,
+        held: &str,
+        change: impl Fn(),
+    ) -> (io::Error, String, String) {
+        let (from, to) = (dir.join("new"), dir.join("t.json"));
+        let mut holder = Some(holders::open(&dir.join(held)));
+        let mut pauses = 0;
+        let error = rename_with(&from, &to, seen, |_| {
+            pauses += 1;
+            change();
+            holder = None;
+        })
+        .unwrap_err();
+        assert_eq!(pauses, 1);
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+        (error, read(&from), read(&to))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_edit_before_the_first_attempt_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("t.json");
+        fs::write(dir.path().join("new"), "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        let seen = Fingerprint::of(&to);
+        fs::write(&to, "edited").unwrap();
+        let (error, _, target) = rename_during(dir.path(), Some(seen), "t.json", || {});
+        assert_held(&error);
+        assert_eq!(target, "edited");
+    }
+
+    // The temporary file is the one held, as nothing can hold a target that is missing.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_appears_at_a_missing_target_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("new"), "new").unwrap();
+        let appear = || fs::write(dir.path().join("t.json"), "theirs").unwrap();
+        let (error, _, target) = rename_during(dir.path(), None, "new", appear);
+        assert_held(&error);
+        assert_eq!(target, "theirs");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_temporary_file_swapped_while_waiting_is_never_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("new"), "new").unwrap();
+        fs::write(dir.path().join("t.json"), "old").unwrap();
+        let swap = || fs::write(dir.path().join("new"), "half-written").unwrap();
+        let (error, temp, target) = rename_during(dir.path(), None, "t.json", swap);
+        assert_held(&error);
+        assert_eq!((temp.as_str(), target.as_str()), ("half-written", "old"));
+    }
+
+    // The holder does not share deletion, so the first removal fails.
+    #[cfg(windows)]
+    #[test]
+    fn a_briefly_held_temporary_file_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("temp");
+        fs::write(&temp, "new").unwrap();
+        holders::hold(&temp);
+        remove_temp(&temp);
+        assert!(names(dir.path()).is_empty());
     }
 }

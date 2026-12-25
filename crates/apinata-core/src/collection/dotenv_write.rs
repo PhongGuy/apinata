@@ -3,7 +3,7 @@
 use super::Collection;
 use crate::document::{hash_bytes, is_special_file, read_regular, temp_path};
 use crate::dotenv::parse_dotenv;
-use crate::file_replace::rename_over;
+use crate::file_replace::{Fingerprint, remove_temp, rename_over};
 use crate::git::{DotenvGit, GitOptions, ignore_dotenv};
 use crate::post_response::variable_name_problem;
 use std::collections::BTreeSet;
@@ -44,24 +44,38 @@ impl Collection {
     /// not exist then, and remember `.env`'s hash so a reload reports no change.
     pub fn restore_dotenv(&mut self, backup: &DotenvBackup) -> std::io::Result<()> {
         let dotenv = self.root().join(".env");
-        restore(&dotenv, backup.dotenv.as_deref())?;
-        restore(&self.root().join(".gitignore"), backup.gitignore.as_deref())?;
+        let gitignore = self.root().join(".gitignore");
+        let seen = Fingerprint::of(&dotenv);
+        restore(&dotenv, backup.dotenv.as_deref(), seen)?;
+        let seen = Fingerprint::of(&gitignore);
+        restore(&gitignore, backup.gitignore.as_deref(), seen)?;
         self.dotenv_hash = backup.dotenv.as_deref().map(hash_bytes);
         Ok(())
     }
 
     /// Undo a write: restore `backup` only while both files are still exactly as `written`
     /// recorded them after the write. Ok(false) means something else changed them since, and
-    /// they are left alone.
+    /// they are left alone; if only `.gitignore` changed, while `.env` was being put back, `.env`
+    /// is restored and `.gitignore` left alone.
     pub fn undo_dotenv(
         &mut self,
         backup: &DotenvBackup,
         written: &DotenvBackup,
     ) -> std::io::Result<bool> {
+        let dotenv = self.root().join(".env");
+        let gitignore = self.root().join(".gitignore");
+        let seen = Fingerprint::of(&dotenv);
         if self.backup_dotenv()? != *written {
             return Ok(false);
         }
-        self.restore_dotenv(backup)?;
+        restore(&dotenv, backup.dotenv.as_deref(), seen)?;
+        self.dotenv_hash = backup.dotenv.as_deref().map(hash_bytes);
+        // Putting `.env` back may have waited for another program, so look again.
+        let seen = Fingerprint::of(&gitignore);
+        if read_bytes(&gitignore)? != written.gitignore {
+            return Ok(false);
+        }
+        restore(&gitignore, backup.gitignore.as_deref(), seen)?;
         Ok(true)
     }
 
@@ -85,6 +99,7 @@ impl Collection {
         let line = format!("{name}={}", quote(value)?);
         let path = self.root().join(".env");
         refuse_special(&path)?;
+        let seen = Fingerprint::of(&path);
         let text = read_optional(&path)?;
 
         // Rewrite the last line the reader takes the key from, keeping its terminator;
@@ -108,7 +123,7 @@ impl Collection {
                 out.push_str(ending);
             }
         }
-        write_replacing(&path, out.as_bytes())?;
+        write_replacing(&path, out.as_bytes(), seen)?;
         self.dotenv_hash = Some(hash_bytes(out.as_bytes()));
         Ok(())
     }
@@ -171,10 +186,10 @@ fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Write `bytes` to `path` keeping its mode, or remove it when there were none.
-fn restore(path: &Path, bytes: Option<&[u8]>) -> std::io::Result<()> {
+/// Write `bytes` to `path` as [`write_replacing`] does, or remove it when there were none.
+fn restore(path: &Path, bytes: Option<&[u8]>, seen: Fingerprint) -> std::io::Result<()> {
     match bytes {
-        Some(bytes) => write_replacing(path, bytes),
+        Some(bytes) => write_replacing(path, bytes, seen),
         None => match fs::remove_file(path) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -256,8 +271,9 @@ fn defines(line: &str, key: &str) -> bool {
 }
 
 /// Replace `path` through a temporary file and a rename, keeping an existing file's mode;
-/// a new file is private to its owner on Unix.
-fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// a new file is private to its owner on Unix. A rename that has to wait fails once `path` no
+/// longer matches `seen`.
+fn write_replacing(path: &Path, bytes: &[u8], seen: Fingerprint) -> std::io::Result<()> {
     let existing = match fs::metadata(path) {
         Ok(meta) => Some(meta.permissions()),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -279,9 +295,9 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             Some(permissions) => fs::set_permissions(&temp, permissions),
             None => Ok(()),
         })
-        .and_then(|()| rename_over(&temp, path));
+        .and_then(|()| rename_over(&temp, path, Some(seen)));
     if written.is_err() {
-        let _ = fs::remove_file(&temp);
+        remove_temp(&temp);
     }
     written
 }

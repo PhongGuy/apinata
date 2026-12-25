@@ -226,3 +226,20 @@ fn an_undo_keeps_files_changed_since_the_write() {
     assert!(c.undo_dotenv(&backup, &written).expect("undone"));
     assert_eq!(dotenv(&dir), "A=1\n");
 }
+
+// A `.gitignore` that links to `.env` changes the moment `.env` is put back.
+#[cfg(unix)]
+#[test]
+fn an_undo_keeps_a_gitignore_that_changes_while_dotenv_goes_back() {
+    let (dir, mut c) = opened(Some("A=1\n"));
+    let ignore = dir.path().join(".gitignore");
+    std::os::unix::fs::symlink(".env", &ignore).expect("linked");
+    let backup = c.backup_dotenv().expect("backed up");
+    c.set_dotenv("K", "v").expect("written");
+    let written = c.backup_dotenv().expect("backed up");
+    assert!(!c.undo_dotenv(&backup, &written).expect("checked"));
+    assert_eq!(dotenv(&dir), "A=1\n");
+    assert!(c.reload_path(&dir.path().join(".env")).is_empty());
+    let kept = fs::symlink_metadata(&ignore).expect(".gitignore");
+    assert!(kept.is_symlink(), "the changed .gitignore was replaced");
+}
