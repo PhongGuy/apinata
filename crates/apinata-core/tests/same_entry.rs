@@ -346,3 +346,57 @@ fn a_list_with_nothing_left_over_asks_for_no_entry() {
     assert!(c.orphaned_secrets("dev", &store).unwrap().is_empty());
     assert_eq!(store.asks.load(Ordering::SeqCst), 0);
 }
+
+/// `dev` marking `token` and `Token` secret, one of them stored.
+fn two_names(store: &dyn SecretStore) -> (TempDir, Collection) {
+    let dir = tree("dev.yml", &env("dev", &["token", "Token"]));
+    let c = Collection::open(dir.path()).unwrap();
+    put(store, &c, "dev", "token");
+    (dir, c)
+}
+
+#[test]
+fn a_removed_variable_leaves_the_value_that_another_case_still_uses() {
+    let store = CaselessStore::new();
+    let (_dir, mut c) = two_names(&store);
+    let warnings = c.remove_variable("dev", "token", true, &store).unwrap();
+    assert_eq!(warnings, []);
+    assert!(get(&store, &c, "dev", "Token").is_some());
+    // Nothing declares it any more, so now it goes.
+    c.remove_variable("dev", "Token", true, &store).unwrap();
+    assert_eq!(get(&store, &c, "dev", "Token"), None);
+
+    let exact = MemoryStore::new();
+    let (_dir, mut c) = two_names(&exact);
+    put(&exact, &c, "dev", "Token");
+    c.remove_variable("dev", "token", true, &exact).unwrap();
+    assert_eq!(get(&exact, &c, "dev", "token"), None);
+    assert!(get(&exact, &c, "dev", "Token").is_some());
+}
+
+#[test]
+fn a_variable_made_plain_leaves_the_value_that_another_case_still_uses() {
+    let store = CaselessStore::new();
+    let (_dir, mut c) = two_names(&store);
+    let warnings = c
+        .set_variable_secret("dev", "token", false, &store)
+        .unwrap();
+    assert_eq!(warnings, []);
+    assert!(get(&store, &c, "dev", "Token").is_some());
+    c.set_variable_secret("dev", "Token", false, &store)
+        .unwrap();
+    assert_eq!(get(&store, &c, "dev", "Token"), None);
+}
+
+#[test]
+fn a_removal_that_cannot_ask_warns_and_deletes_nothing() {
+    let store = CaselessStore::new();
+    let (_dir, mut c) = two_names(&store);
+    store.refuse_names.store(true, Ordering::SeqCst);
+    let warnings = c.remove_variable("dev", "token", true, &store).unwrap();
+    assert!(
+        matches!(&warnings[..], [EnvWarning::Secret { variable, .. }] if variable == "token"),
+        "{warnings:?}"
+    );
+    assert!(get(&store, &c, "dev", "Token").is_some());
+}

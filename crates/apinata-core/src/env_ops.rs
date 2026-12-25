@@ -76,7 +76,8 @@ impl Collection {
     }
 
     /// Delete the named orphans of `env`. Refused, deleting nothing, unless every name is an
-    /// orphan at the time of the call. A failed delete is a warning and the rest still go.
+    /// orphan at the time of the call and no unsaved secret has its value
+    /// ([`EnvError::UsedByUnsaved`]). A failed delete is a warning and the rest still go.
     pub fn remove_orphaned_secrets(
         &self,
         env: &str,
@@ -106,8 +107,9 @@ impl Collection {
     }
 
     /// Delete the named secrets of the raw name `env`. Refused, deleting nothing, unless every
-    /// name is stored now ([`EnvError::NotOrphaned`]) and `env` has no file
-    /// ([`EnvError::HasFile`]). A failed delete is a warning and the rest still go.
+    /// name is stored now ([`EnvError::NotOrphaned`]), `env` has no file
+    /// ([`EnvError::HasFile`]) and no unsaved secret has the value
+    /// ([`EnvError::UsedByUnsaved`]). A failed delete is a warning and the rest still go.
     pub fn remove_fileless_secrets(
         &self,
         env: &str,
@@ -115,6 +117,19 @@ impl Collection {
         store: &dyn SecretStore,
     ) -> Result<Vec<EnvWarning>, EnvError> {
         remove_fileless_secrets(self, env, names, store)
+    }
+
+    /// Delete the stored value of `var`, which `env`'s file no longer marks secret. It stays where
+    /// one of `declared`, the names the file still marks, has the same entry in `store`; when the
+    /// store does not say, that is the error and nothing is deleted.
+    pub fn delete_undeclared_secret(
+        &self,
+        env: &str,
+        var: &str,
+        declared: &[String],
+        store: &dyn SecretStore,
+    ) -> Result<(), SecretError> {
+        delete_undeclared_secret(self, env, var, declared, store)
     }
 
     /// Rename environment `from` to `to`: save it with the new `name`, rename its file, move
@@ -270,7 +285,6 @@ pub(crate) fn remove_variable<H: EnvHost + ?Sized>(
     with_secret: bool,
     store: &dyn SecretStore,
 ) -> Result<Vec<EnvWarning>, EnvError> {
-    let key = host.env_secret_key(env, var);
     let Some(environment) = host.env_mut(env) else {
         return Err(not_found(host, env));
     };
@@ -296,8 +310,9 @@ pub(crate) fn remove_variable<H: EnvHost + ?Sized>(
         environment.set_variables(before);
         return Err(e.into());
     }
+    let declared = secret_names(environment);
     let mut warnings = Vec::new();
-    if was_secret && let Err(error) = store.delete(&key) {
+    if was_secret && let Err(error) = delete_undeclared_secret(host, env, var, &declared, store) {
         warnings.push(EnvWarning::Secret {
             environment: env.to_owned(),
             variable: var.to_owned(),
@@ -305,6 +320,26 @@ pub(crate) fn remove_variable<H: EnvHost + ?Sized>(
         });
     }
     Ok(warnings)
+}
+
+/// The body of [`Collection::delete_undeclared_secret`] for any [`EnvHost`].
+fn delete_undeclared_secret<H: EnvHost + ?Sized>(
+    host: &H,
+    env: &str,
+    var: &str,
+    declared: &[String],
+    store: &dyn SecretStore,
+) -> Result<(), SecretError> {
+    let key = host.env_secret_key(env, var);
+    if !declared.is_empty() {
+        let entry = store.entry_of(&key)?;
+        for name in declared {
+            if entry_of(store, &key.collection, env, name)? == entry {
+                return Ok(());
+            }
+        }
+    }
+    store.delete(&key)
 }
 
 pub(crate) fn set_secret_value<H: EnvHost + ?Sized>(
@@ -852,8 +887,9 @@ pub(crate) fn set_variable_secret<H: EnvHost + ?Sized>(
         environment.set_variables(before);
         return Err(e.into());
     }
+    let declared = secret_names(environment);
     let mut warnings = Vec::new();
-    if let Err(error) = store.delete(&key) {
+    if let Err(error) = delete_undeclared_secret(host, env, var, &declared, store) {
         warnings.push(EnvWarning::Secret {
             environment: env.to_owned(),
             variable: var.to_owned(),
@@ -998,7 +1034,8 @@ pub(crate) fn remove_orphaned_secrets<H: EnvHost + ?Sized>(
     delete_allowed(host, env, names, &orphans, store)
 }
 
-/// Delete `names` of `env` if `allowed` holds every one, else refuse and delete nothing.
+/// Delete `names` of `env` if `allowed` holds every one and no unsaved secret has the value of
+/// any, else refuse and delete nothing.
 fn delete_allowed<H: SecretHome + ?Sized>(
     home: &H,
     env: &str,
@@ -1017,6 +1054,7 @@ fn delete_allowed<H: SecretHome + ?Sized>(
             variables: refused,
         });
     }
+    refuse_used_by_unsaved(home, env, names, store)?;
     let failed = names.iter().filter_map(|name| {
         let error = store.delete(&home.key(env, name)).err()?;
         Some(EnvWarning::Secret {
@@ -1026,6 +1064,45 @@ fn delete_allowed<H: SecretHome + ?Sized>(
         })
     });
     Ok(failed.collect())
+}
+
+/// Refuse with [`EnvError::UsedByUnsaved`] when a secret of a loaded environment with unsaved
+/// changes has the entry of one of `names` of `env`. A store that does not say is
+/// [`EnvError::SecretList`].
+fn refuse_used_by_unsaved<H: SecretHome + ?Sized>(
+    home: &H,
+    env: &str,
+    names: &[String],
+    store: &dyn SecretStore,
+) -> Result<(), EnvError> {
+    let unsaved = home.unsaved();
+    if unsaved.is_empty() {
+        return Ok(());
+    }
+    let root = home.key(env, "").collection;
+    let ask = |environment: &str, variable: &str| {
+        entry_of(store, &root, environment, variable).map_err(|error| EnvError::SecretList {
+            environment: env.to_owned(),
+            error,
+        })
+    };
+    let mut in_use = HashSet::new();
+    for (environment, variable) in &unsaved {
+        in_use.insert(ask(environment, variable)?);
+    }
+    let mut used = Vec::new();
+    for name in names {
+        if in_use.contains(&ask(env, name)?) {
+            used.push(name.clone());
+        }
+    }
+    if used.is_empty() {
+        return Ok(());
+    }
+    Err(EnvError::UsedByUnsaved {
+        environment: env.to_owned(),
+        variables: used,
+    })
 }
 
 /// A stored secret a person may want gone: an orphan, or one whose environment has no file.
@@ -1134,6 +1211,8 @@ pub(crate) trait SecretHome {
     fn file_stems(&self) -> Result<Vec<String>, EnvError>;
     /// The names `env`'s file marks secret, for a name in [`SecretHome::file_stems`].
     fn declared(&self, env: &str) -> Result<Vec<String>, EnvError>;
+    /// The secrets, as (environment, variable), of loaded environments with unsaved changes.
+    fn unsaved(&self) -> Vec<(String, String)>;
 }
 
 impl<H: EnvHost + ?Sized> SecretHome for H {
@@ -1151,6 +1230,16 @@ impl<H: EnvHost + ?Sized> SecretHome for H {
 
     fn declared(&self, env: &str) -> Result<Vec<String>, EnvError> {
         declared_secrets(self, env)
+    }
+
+    fn unsaved(&self) -> Vec<(String, String)> {
+        let drafts = self.envs().iter().filter(|e| e.is_dirty());
+        drafts
+            .flat_map(|e| {
+                let names = secret_names(e).into_iter();
+                names.map(|name| (e.name().to_owned(), name))
+            })
+            .collect()
     }
 }
 
@@ -1170,6 +1259,10 @@ impl SecretHome for MovedRoot {
             environment: env.to_owned(),
             message: "its collection is gone".to_owned(),
         })
+    }
+
+    fn unsaved(&self) -> Vec<(String, String)> {
+        Vec::new()
     }
 }
 

@@ -2732,9 +2732,9 @@ impl Actor {
     }
 
     /// After a successful save, delete the stored values of names that were secret on disk
-    /// before it and are not after it, as Bruno's save does; a save that wrote nothing, or a
-    /// file that cannot be read back, deletes nothing. Failed deletes are one `Warnings`
-    /// notice; the save stands.
+    /// before it and are not after it, as Bruno's save does; a value that a name still secret
+    /// shares stays. A save that wrote nothing, or a file that cannot be read back, deletes
+    /// nothing. Failed deletes are one `Warnings` notice; the save stands.
     fn drop_orphaned_secrets(&mut self, id: u64, target: &Target, before: &[String]) {
         let Target::Environment(env) = target else {
             return;
@@ -2744,8 +2744,9 @@ impl Actor {
         };
         let mut warnings = Vec::new();
         for var in before.iter().filter(|v| !after.contains(v)) {
-            let key = self.collection.secret_key(env, var);
-            if let Err(error) = self.store.delete(&key) {
+            let deleted =
+                (self.collection).delete_undeclared_secret(env, var, &after, &*self.store);
+            if let Err(error) = deleted {
                 let warning = EnvWarning::Secret {
                     environment: env.clone(),
                     variable: var.clone(),
