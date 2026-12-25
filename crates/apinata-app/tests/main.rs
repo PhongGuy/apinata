@@ -740,6 +740,7 @@ mod select_rows;
 mod select_space;
 mod send_anywhere;
 mod send_model;
+mod send_secret_replaced;
 mod send_stream;
 mod sensitive_runtime_values;
 mod sent_json_note;

@@ -81,6 +81,9 @@ pub struct SendModel {
     keep_as: Option<(PathBuf, ItemPath)>,
     // The method of the send's request, for the failure list.
     method: String,
+    // The secrets the send's context held once its prompts were answered. A later wait can
+    // outlast one, and the result knows only those of the exchange itself.
+    secrets: Vec<String>,
     // The scrub set of the send on screen, for comparing it with a kept one; empty when the
     // shown result was kept (already scrubbed).
     shown_secrets: Vec<String>,
@@ -141,6 +144,7 @@ impl SendModel {
             since: None,
             keep_as: None,
             method: String::new(),
+            secrets: Vec::new(),
             shown_secrets: Vec::new(),
             snapshot: None,
             pending_json_note: None,
@@ -306,6 +310,7 @@ impl SendModel {
         let draft = key.as_ref().is_some_and(|(_, k)| k.is_draft());
         self.keep_as = key;
         self.method = String::new();
+        self.secrets = Vec::new();
         self.snapshot = None;
         self.pending_json_note = None;
         self.pending_contract_note = None;
@@ -361,6 +366,8 @@ impl SendModel {
             }) {
                 planned.context = context;
             }
+            // Another tab can replace a secret while the description loads or a question is open.
+            let secrets = context_secrets(&planned.context);
             // Read before the plan moves into the run.
             let file = planned.plan.requests().next();
             let method = file.map(|f| f.method().to_owned()).unwrap_or_default();
@@ -376,6 +383,7 @@ impl SendModel {
             };
             let _ = this.update(cx, |m, _| {
                 m.method = method;
+                m.secrets = secrets;
                 m.snapshot = snapshot;
                 m.pending_json_note = json_note;
                 m.pending_contract_note = contract_note;
@@ -886,17 +894,19 @@ impl SendModel {
             let item = self.kept_item(&root, item, cx);
             let method = std::mem::take(&mut self.method);
             let failed = Arc::clone(&result);
-            // The store masks the URL by the credentials the result itself carries.
-            last_response::record_failure(root, item, failed, method, Vec::new(), None, cx);
+            let secrets = std::mem::take(&mut self.secrets);
+            // The store also masks the URL by the credentials the result itself carries.
+            last_response::record_failure(root, item, failed, method, secrets, None, cx);
         }
         if let Some((root, item)) = self.keep_as.take()
             && result.response.is_some()
         {
             let item = self.kept_item(&root, item, cx);
+            let secrets = std::mem::take(&mut self.secrets);
             // The result carries its send's credentials, a token the run fetched included. A
             // draft's snapshot hides every value a live view masks, such as a password typed
             // into the url or a value a script tainted.
-            let hidden = last_response::kept_secrets(&[], &result);
+            let hidden = last_response::kept_secrets(&secrets, &result);
             let request = self.snapshot.take().map(|mut snap| {
                 scrub::scrub_snapshot(&mut snap, &hidden);
                 snap.to_json()
@@ -908,7 +918,7 @@ impl SendModel {
             // A comparison masks the live side as the store masks the kept one.
             self.shown_secrets = hidden;
             if let Some(answer) =
-                last_response::record(root, item, Arc::clone(&result), Vec::new(), extra, cx)
+                last_response::record(root, item, Arc::clone(&result), secrets, extra, cx)
             {
                 let sent = Arc::downgrade(&result);
                 // A send that lands before this answer drops it; that send is then compared
