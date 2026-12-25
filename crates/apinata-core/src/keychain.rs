@@ -560,6 +560,9 @@ mod tests {
         keychain.set(&key, "app").unwrap();
         // Listed first: the mock store keeps an empty entry for each name it is asked about.
         assert!(listed(&own, "/home/u/c").is_empty());
+        own.set(&SecretKey::new("/home/u/own", "dev", "a"), "own")
+            .unwrap();
+        assert_eq!(own.list_roots().unwrap(), [PathBuf::from("/home/u/own")]);
         assert_eq!(own.get(&key).unwrap(), None);
         own.set(&key, "own").unwrap();
         own.delete(&key).unwrap();
