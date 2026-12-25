@@ -1852,7 +1852,7 @@ impl Sidebar {
             MenuEntry::CloneItem => {
                 // Duplicate copies what the user sees, so once the copy exists say so when that
                 // differed from disk.
-                let dirty = self.dirty_within(&root, std::iter::once(&path));
+                let dirty = self.duplicates_edits(&root, &path, cx);
                 let notice = dirty.then_some(DUPLICATE_UNSAVED);
                 let name = clone_name(&node.name);
                 let op = TreeOp::Clone { item: path, name };
@@ -2361,6 +2361,15 @@ impl Sidebar {
             }
         })
         .detach();
+    }
+
+    // Whether a copy of `item` holds edits its files don't, whatever the filter shows. Never saved
+    // requests and edits held back from a changed file are left out of a copy.
+    fn duplicates_edits(&self, root: &Path, item: &ItemPath, cx: &App) -> bool {
+        (self.workspace.read(cx).snapshot(root, cx)).is_some_and(|snapshot| {
+            let mut rows = snapshot.content.rows.iter();
+            rows.any(|r| r.dirty && crate::stale::is_within(&r.path, item))
+        })
     }
 
     // Whether a request with unsaved edits sits at or under any of `paths` of `root`.
