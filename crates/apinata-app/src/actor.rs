@@ -1838,6 +1838,8 @@ impl Actor {
     fn holds_shown_edits(&self) -> bool {
         let c = &self.collection;
         self.stale.keys().any(|target| match target {
+            // An update leaves a never saved request alone, edits held for it included.
+            Target::Request(path) if path.is_draft() => false,
             Target::Request(path) => c.request(path).is_some_and(|r| unopenable(r).is_none()),
             Target::Folder(path) => c.folder(path).is_some(),
             Target::Collection | Target::Environment(_) => false,
@@ -1869,7 +1871,7 @@ impl Actor {
             let planned =
                 plan_update(&self.collection, bundle, &options).map_err(|e| e.to_string())?;
             self.need_trash(&planned)?;
-            // An update never writes auth, so only a removal loses a typed secret.
+            // An update never writes an auth secret, so only a removal loses a typed secret.
             let unsaved = self.secrets_unsaved();
             if (planned.pruned.iter()).any(|p| unsaved.contains(&Target::Request(p.clone()))) {
                 return Err(UNSAVED_UPDATE.to_owned());
@@ -1941,14 +1943,34 @@ impl Actor {
     }
 
     // The targets whose next save would store a held secret. A `.env` one counts only while the
-    // draft refers to it, as in `write_held`; a save ends every environment one.
+    // draft refers to it, as in `write_held`, and an environment one as in `keep_held_env`.
     fn secrets_unsaved(&self) -> HashSet<Target> {
         let for_dotenv = self.held_by_target().into_iter().filter(|(target, held)| {
             !network_secrets::referenced_names(&self.collection, target).is_disjoint(held)
         });
+        let for_env = (self.held_env.keys()).filter(|(target, name)| self.may_keep(target, name));
         (for_dotenv.map(|(target, _)| target))
-            .chain(self.held_env.keys().map(|(target, _)| target.clone()))
+            .chain(for_env.map(|(target, _)| target.clone()))
             .collect()
+    }
+
+    // Whether a save of `target` may keep its held environment secret `name`. An unsaved draft
+    // always counts; a clean one is its file, and a file that can't be read counts too.
+    fn may_keep(&self, target: &Target, name: &str) -> bool {
+        let c = &self.collection;
+        let dirty = match target {
+            Target::Request(path) => c.request(path).is_some_and(|r| r.is_dirty()),
+            Target::Folder(path) => {
+                (c.folder(path).and_then(|f| f.file())).is_some_and(|f| f.is_dirty())
+            }
+            Target::Collection => c.file().is_dirty(),
+            Target::Environment(_) => false,
+        };
+        dirty || (self.saved_text(target)).is_none_or(|text| refers_to(&text, name))
+    }
+
+    fn saved_text(&self, target: &Target) -> Option<String> {
+        std::fs::read_to_string(self.file_path(target).ok()?).ok()
     }
 
     /// The next snapshot, carrying every notice since the last one.
@@ -2200,12 +2222,10 @@ impl Actor {
         }
         self.held_env.retain(|(t, _), _| t != target);
         self.context.invalidate();
-        let text = (self.file_path(target).ok())
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .unwrap_or_default();
+        let text = self.saved_text(target).unwrap_or_default();
         let mut warnings = Vec::new();
         for (name, held) in mine {
-            if !text.contains(&format!("{{{{{name}}}}}")) {
+            if !refers_to(&text, &name) {
                 continue;
             }
             let mut request = ImportedRequest::new("GET", "");
@@ -2910,6 +2930,11 @@ impl Actor {
         };
         path.ok_or_else(|| NoticeKind::NotFound(target.clone()))
     }
+}
+
+// Whether `text` holds `{{name}}`.
+fn refers_to(text: &str, name: &str) -> bool {
+    text.contains(&format!("{{{{{name}}}}}"))
 }
 
 /// A secret held for an environment until its draft is saved.

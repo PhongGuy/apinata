@@ -2733,7 +2733,8 @@ would lose, such as a YAML tag, an anchor or a number written like `1.10`. If a 
 not read back correctly, the paste fails and the original stays. A folder that holds
 anything that was not copied, such as a file that fails to load, your notes or a `.env`,
 stays too, and so does an item that changed after it was copied or has unsaved edits. A
-notice says which originals stayed and names what was not copied.
+notice says that originals stayed, names those that stayed for a reason other than
+unsaved edits, and names what was not copied.
 
 A request's sidebar menu has Copy path, which copies the file's full path, and
 Copy relative path, which copies its path from the collection folder. The

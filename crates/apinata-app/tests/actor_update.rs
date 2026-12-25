@@ -554,3 +554,21 @@ fn a_secret_of_a_never_saved_request_does_not_block(cx: &mut TestAppContext) {
     apply(cx, &model, V2, true).expect("applied");
     assert!(snap(cx, &model).secrets_unsaved.contains(&draft), "kept");
 }
+
+// Its folder went from disk before the edit, so the edit is held; an update leaves drafts alone.
+#[gpui_kit::test]
+fn an_edit_held_for_a_never_saved_request_does_not_block(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let (model, root) = open_v1(cx, parent.path(), Arc::new(FakeTrash::new()));
+    let draft = crate::actor_drafts::create(cx, &model, ip("legacy"));
+    fs::remove_dir_all(root.join("legacy")).unwrap();
+    send(cx, &model, Command::Reload(vec![root.join("legacy")]));
+    send(cx, &model, edit_url(draft.as_str(), "http://mine/"));
+    cx.run_until_parked();
+    let held = Target::Request(draft.clone());
+    let s = snap(cx, &model);
+    assert!(s.stale.contains_key(&held), "held back");
+    assert!(s.content.requests.contains_key(&draft), "still listed");
+    apply(cx, &model, V2, true).expect("applied");
+    assert!(snap(cx, &model).stale.contains_key(&held), "still held");
+}
