@@ -8,53 +8,63 @@ use url::Url;
 use crate::host_guard::{HostPolicy, judge};
 use crate::oauth2::config::TokenConfig;
 use crate::resolve::effective_oauth2;
-use crate::{GlobalProxy, NetworkSettings, RequestProxy, RunPlan, VarContext, resolve};
+use crate::{
+    GlobalProxy, NetworkSettings, RequestFile, RequestProxy, RunPlan, VarContext, resolve,
+};
 
-/// The sorted, distinct non-local hosts `plan` reaches under `network`: each resolvable
-/// request's URL and custom proxy, each OAuth2 token and refresh URL, and the PAC file's host
-/// when a PAC file is in use. A Unix socket is listed as `unix:<path>`. Hosts are normalised
-/// and never redacted; a request that cannot resolve yet lists only its token URLs.
-pub fn load_hosts(plan: &RunPlan, ctx: &VarContext, network: &NetworkSettings) -> Vec<String> {
-    // Judging against a policy that trusts nothing leaves exactly the non-local host as `Err`; a
-    // capture listener's port is refused whatever the policy says, so it is no host to trust.
-    let deny_all: HostPolicy = Arc::new(|_: &str| false);
-    let mut hosts = BTreeSet::new();
-    let mut note = |url: &Url| {
-        if let Err(refusal) = judge(url, &deny_all)
-            && !refusal.host.is_empty()
-            && refusal.listener.is_none()
-        {
-            hosts.insert(refusal.host);
-        }
-    };
-    // Every send may fetch the PAC file, so its host is listed whichever requests inherit it; a
-    // file source has no host and is skipped.
+/// The non-local host every send may reach under `network`: the PAC file's, when one is in use.
+pub fn network_hosts(network: &NetworkSettings) -> BTreeSet<String> {
+    // A file source has no host and is skipped.
     if let (false, GlobalProxy::Pac { source }) = (network.force_no_proxy, &network.proxy)
         && let Ok(url) = Url::parse(source.as_str())
         && url.scheme() != "file"
     {
-        note(&url);
+        return non_local_host(&url).into_iter().collect();
     }
+    BTreeSet::new()
+}
+
+/// The non-local hosts one request reaches: its URL and custom proxy when it resolves, and its
+/// OAuth2 token and refresh URLs. A Unix socket is listed as `unix:<path>`. Hosts are normalised
+/// and never redacted.
+pub fn request_hosts(request: &RequestFile, ctx: &VarContext) -> BTreeSet<String> {
+    let mut hosts = BTreeSet::new();
+    if let Ok(resolved) = resolve(request, ctx) {
+        if let Ok(url) = Url::parse(resolved.url()) {
+            hosts.extend(non_local_host(&url));
+        }
+        if let RequestProxy::Custom { proxy, .. } = resolved.network().proxy() {
+            hosts.extend(non_local_host(&proxy.address()));
+        }
+    }
+    let config =
+        effective_oauth2(request, ctx).and_then(|spec| TokenConfig::new(&spec, request, ctx).ok());
+    if let Some(config) = config {
+        for url in [&config.token_url, &config.refresh_url] {
+            if let Ok(url) = Url::parse(url) {
+                hosts.extend(non_local_host(&url));
+            }
+        }
+    }
+    hosts
+}
+
+/// The sorted, distinct non-local hosts `plan` reaches under `network`: the union of
+/// [`network_hosts`] and every request's [`request_hosts`].
+pub fn load_hosts(plan: &RunPlan, ctx: &VarContext, network: &NetworkSettings) -> Vec<String> {
+    let mut hosts = network_hosts(network);
     for request in plan.requests() {
-        if let Ok(resolved) = resolve(request, ctx) {
-            if let Ok(url) = Url::parse(resolved.url()) {
-                note(&url);
-            }
-            if let RequestProxy::Custom { proxy, .. } = resolved.network().proxy() {
-                note(&proxy.address());
-            }
-        }
-        let config = effective_oauth2(request, ctx)
-            .and_then(|spec| TokenConfig::new(&spec, request, ctx).ok());
-        if let Some(config) = config {
-            for url in [&config.token_url, &config.refresh_url] {
-                if let Ok(url) = Url::parse(url) {
-                    note(&url);
-                }
-            }
-        }
+        hosts.extend(request_hosts(request, ctx));
     }
     hosts.into_iter().collect()
+}
+
+// Judging against a policy that trusts nothing leaves exactly the non-local host as `Err`; a
+// capture listener's port is refused whatever the policy says, so it is no host to trust.
+fn non_local_host(url: &Url) -> Option<String> {
+    let deny_all: HostPolicy = Arc::new(|_: &str| false);
+    let refusal = judge(url, &deny_all).err()?;
+    (!refusal.host.is_empty() && refusal.listener.is_none()).then_some(refusal.host)
 }
 
 #[cfg(test)]
@@ -143,5 +153,53 @@ mod tests {
         ]);
         let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
         assert!(load_hosts(&plan, &ctx, &NetworkSettings::new()).is_empty());
+    }
+
+    #[test]
+    fn the_plans_hosts_are_the_networks_and_each_requests_own() {
+        let root = root_with(&custom_proxy("Proxy.Corp.example", "3128"));
+        let dir = write_tree(&[
+            ("opencollection.yml", &root),
+            ("a.yml", &req("a", 1, "http://API.example.com:8080/x", "")),
+            ("b.yml", &req("b", 2, "http://{{missing}}/z", "")),
+            ("c.yml", &req("c", 3, "http://zeta.test/", OAUTH)),
+        ]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        let source = crate::PacSource::parse("http://pac.example/p.pac", None).unwrap();
+        let network = NetworkSettings::new().proxy(GlobalProxy::Pac { source });
+
+        let own: Vec<Vec<String>> = (plan.requests())
+            .map(|request| request_hosts(request, &ctx).into_iter().collect())
+            .collect();
+        assert_eq!(
+            own,
+            [
+                vec!["api.example.com", "proxy.corp.example"],
+                // It cannot resolve, so nothing it reaches is known.
+                vec![],
+                // No token yet, so only its token hosts are known.
+                vec!["auth.test", "refresh.test"],
+            ]
+        );
+        let shared: Vec<String> = network_hosts(&network).into_iter().collect();
+        assert_eq!(shared, ["pac.example"]);
+
+        let mut union: Vec<String> = own.into_iter().flatten().chain(shared).collect();
+        union.sort();
+        assert_eq!(load_hosts(&plan, &ctx, &network), union);
+    }
+
+    #[test]
+    fn a_host_two_requests_share_is_listed_once() {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &req("a", 1, "http://api.example.com/x", "")),
+            ("b.yml", &req("b", 2, "http://api.example.com/y", "")),
+        ]);
+        let (plan, ctx) = open_plan(dir.path(), ContextOptions::new());
+        assert_eq!(
+            load_hosts(&plan, &ctx, &NetworkSettings::new()),
+            ["api.example.com"]
+        );
     }
 }
