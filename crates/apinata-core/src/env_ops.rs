@@ -119,22 +119,24 @@ impl Collection {
         remove_fileless_secrets(self, env, names, store)
     }
 
-    /// Delete the stored value of `var`, which `env`'s file no longer marks secret. It stays where
-    /// one of `declared`, the names the file still marks, has the same entry in `store`; when the
-    /// store does not say, that is the error and nothing is deleted.
-    pub fn delete_undeclared_secret(
+    /// Delete the stored values of `vars`, which `env`'s file no longer marks secret. A value stays,
+    /// without a warning, where one of `declared`, the names the file still marks, or a secret of
+    /// another loaded environment, unsaved changes included, has the same entry in `store`. When
+    /// the store does not say, nothing is deleted; that, like a failed delete, is a warning.
+    pub fn delete_undeclared_secrets(
         &self,
         env: &str,
-        var: &str,
+        vars: &[String],
         declared: &[String],
         store: &dyn SecretStore,
-    ) -> Result<(), SecretError> {
-        delete_undeclared_secret(self, env, var, declared, store)
+    ) -> Vec<EnvWarning> {
+        delete_undeclared_secrets(self, (env, env), vars, declared, store)
     }
 
     /// Rename environment `from` to `to`: save it with the new `name`, rename its file, move
     /// its secret values to the new keys, then point every environment that extends `from` at
-    /// `to`. Failed secret moves and sibling saves are warnings; the rename stands.
+    /// `to`. Failed secret moves and sibling saves are warnings; the rename stands. An old value
+    /// that another loaded environment's secret shares is copied and stays.
     pub fn rename_environment(
         &mut self,
         from: &str,
@@ -177,8 +179,9 @@ impl Collection {
         extended_by(self, name)
     }
 
-    /// Delete environment `name`'s file, then its secret values. Refused with
-    /// [`EnvError::ExtendedBy`] while another environment extends it.
+    /// Delete environment `name`'s file, then its secret values, except those that another loaded
+    /// environment's secret shares. Refused with [`EnvError::ExtendedBy`] while another environment
+    /// extends it.
     pub fn delete_environment(
         &mut self,
         name: &str,
@@ -310,36 +313,57 @@ pub(crate) fn remove_variable<H: EnvHost + ?Sized>(
         environment.set_variables(before);
         return Err(e.into());
     }
-    let declared = secret_names(environment);
-    let mut warnings = Vec::new();
-    if was_secret && let Err(error) = delete_undeclared_secret(host, env, var, &declared, store) {
-        warnings.push(EnvWarning::Secret {
-            environment: env.to_owned(),
-            variable: var.to_owned(),
-            error,
-        });
+    if !was_secret {
+        return Ok(Vec::new());
     }
-    Ok(warnings)
+    let declared = secret_names(environment);
+    let vars = [var.to_owned()];
+    Ok(delete_undeclared_secrets(
+        host,
+        (env, env),
+        &vars,
+        &declared,
+        store,
+    ))
 }
 
-/// The body of [`Collection::delete_undeclared_secret`] for any [`EnvHost`].
-fn delete_undeclared_secret<H: EnvHost + ?Sized>(
+/// The body of [`Collection::delete_undeclared_secrets`] for any [`EnvHost`]. `env` is the name the
+/// values are stored under; `now`, which differs after a rename, is what the environment is called.
+/// Neither counts as another environment, and warnings name `now`.
+fn delete_undeclared_secrets<H: EnvHost + ?Sized>(
     host: &H,
-    env: &str,
-    var: &str,
+    (env, now): (&str, &str),
+    vars: &[String],
     declared: &[String],
     store: &dyn SecretStore,
-) -> Result<(), SecretError> {
-    let key = host.env_secret_key(env, var);
-    if !declared.is_empty() {
-        let entry = store.entry_of(&key)?;
-        for name in declared {
-            if entry_of(store, &key.collection, env, name)? == entry {
-                return Ok(());
-            }
-        }
+) -> Vec<EnvWarning> {
+    if vars.is_empty() {
+        return Vec::new();
     }
-    store.delete(&key)
+    let root = host.env_secret_key(env, "").collection;
+    let own = declared.iter().map(|name| (env, name.clone()));
+    let others = (host.envs().iter())
+        .filter(|e| ![env, now].contains(&e.name()))
+        .flat_map(|e| secret_names(e).into_iter().map(|name| (e.name(), name)));
+    // Asked once for all of `vars`; one name without an answer could share any of them.
+    let in_use: Result<HashSet<SecretKey>, SecretError> = (own.chain(others))
+        .map(|(environment, name)| entry_of(store, &root, environment, &name))
+        .collect();
+    let delete = |var: &str| {
+        let in_use = in_use.as_ref().map_err(Clone::clone)?;
+        if !in_use.is_empty() && in_use.contains(&entry_of(store, &root, env, var)?) {
+            return Ok(());
+        }
+        store.delete(&SecretKey::new(&root, env, var))
+    };
+    let failed = vars.iter().filter_map(|var| {
+        Some(EnvWarning::Secret {
+            environment: now.to_owned(),
+            variable: var.clone(),
+            error: delete(var).err()?,
+        })
+    });
+    failed.collect()
 }
 
 pub(crate) fn set_secret_value<H: EnvHost + ?Sized>(
@@ -668,8 +692,8 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
 }
 
 /// Move the stored value of each of `variables` from environment `from` to `to`, unless both names
-/// are one entry. A failed move is a warning, and the old entry goes only once the new one is
-/// written.
+/// are one entry. A failed move is a warning. The old entries go only once the new ones are written,
+/// and not where another environment uses them.
 fn move_secrets<H: EnvHost + ?Sized>(
     host: &H,
     from: &str,
@@ -678,29 +702,38 @@ fn move_secrets<H: EnvHost + ?Sized>(
     store: &dyn SecretStore,
 ) -> Vec<EnvWarning> {
     let mut warnings = Vec::new();
+    let mut left = Vec::new();
     for variable in variables {
         let old = host.env_secret_key(from, &variable);
         let new = host.env_secret_key(to, &variable);
         let moved = store.get(&old).and_then(|value| {
             let Some(value) = value else {
-                return Ok(());
+                return Ok(false);
             };
             // Where both names are one entry the value is in place already, and deleting the old
             // name would remove it.
             if store.entry_of(&old)? == store.entry_of(&new)? {
-                return Ok(());
+                return Ok(false);
             }
-            store.set(&new, &value)?;
-            store.delete(&old)
+            store.set(&new, &value).map(|()| true)
         });
-        if let Err(error) = moved {
-            warnings.push(EnvWarning::Secret {
+        match moved {
+            Ok(true) => left.push(variable),
+            Ok(false) => {}
+            Err(error) => warnings.push(EnvWarning::Secret {
                 environment: to.to_owned(),
                 variable,
                 error,
-            });
+            }),
         }
     }
+    warnings.extend(delete_undeclared_secrets(
+        host,
+        (from, to),
+        &left,
+        &[],
+        store,
+    ));
     warnings
 }
 
@@ -784,17 +817,13 @@ pub(crate) fn delete_environment<H: EnvHost + ?Sized>(
     let secrets = secret_names(env);
     fs::remove_file(&path).map_err(|source| io(&path, source))?;
     host.envs_mut().retain(|e| e.name() != name);
-    let mut warnings = Vec::new();
-    for variable in secrets {
-        if let Err(error) = store.delete(&host.env_secret_key(name, &variable)) {
-            warnings.push(EnvWarning::Secret {
-                environment: name.to_owned(),
-                variable,
-                error,
-            });
-        }
-    }
-    Ok(warnings)
+    Ok(delete_undeclared_secrets(
+        host,
+        (name, name),
+        &secrets,
+        &[],
+        store,
+    ))
 }
 
 /// Write the old name back after the file move failed; reports the move error, or
@@ -888,15 +917,14 @@ pub(crate) fn set_variable_secret<H: EnvHost + ?Sized>(
         return Err(e.into());
     }
     let declared = secret_names(environment);
-    let mut warnings = Vec::new();
-    if let Err(error) = delete_undeclared_secret(host, env, var, &declared, store) {
-        warnings.push(EnvWarning::Secret {
-            environment: env.to_owned(),
-            variable: var.to_owned(),
-            error,
-        });
-    }
-    Ok(warnings)
+    let vars = [var.to_owned()];
+    Ok(delete_undeclared_secrets(
+        host,
+        (env, env),
+        &vars,
+        &declared,
+        store,
+    ))
 }
 
 /// Port of `generateUniqueName` (bruno-electron `utils/filesystem.js`).

@@ -400,3 +400,95 @@ fn a_removal_that_cannot_ask_warns_and_deletes_nothing() {
     );
     assert!(get(&store, &c, "dev", "Token").is_some());
 }
+
+// Two files whose names differ only in case, which only some file systems can hold.
+#[cfg(target_os = "linux")]
+mod twins {
+    use super::*;
+
+    /// `dev` and `Dev`, each marking `token` secret.
+    fn twins() -> (TempDir, Collection) {
+        let dir = tree("dev.yml", &env("dev", &["token"]));
+        let twin = dir.path().join("environments/Dev.yml");
+        fs::write(twin, env("Dev", &["token"])).unwrap();
+        let c = Collection::open(dir.path()).unwrap();
+        (dir, c)
+    }
+
+    /// Runs `change`, after which `Dev` no longer holds `token`. It must leave `dev` its value where
+    /// both are one entry, and still delete the value of `Dev` where they are two.
+    fn spares_dev(change: impl Fn(&mut Collection, &dyn SecretStore) -> Vec<EnvWarning>) {
+        let store = CaselessStore::new();
+        let (_dir, mut c) = twins();
+        put(&store, &c, "dev", "token");
+        assert_eq!(change(&mut c, &store), []);
+        assert!(get(&store, &c, "dev", "token").is_some());
+        // Nothing else uses it any more, so now it goes.
+        assert_eq!(c.delete_environment("dev", &store).unwrap(), []);
+        assert_eq!(get(&store, &c, "dev", "token"), None);
+
+        let exact = MemoryStore::new();
+        let (_dir, mut c) = twins();
+        put(&exact, &c, "dev", "token");
+        put(&exact, &c, "Dev", "token");
+        assert_eq!(change(&mut c, &exact), []);
+        assert_eq!(get(&exact, &c, "Dev", "token"), None);
+        assert!(get(&exact, &c, "dev", "token").is_some());
+    }
+
+    #[test]
+    fn deleting_an_environment_leaves_the_value_that_another_still_uses() {
+        spares_dev(|c, store| c.delete_environment("Dev", store).unwrap());
+    }
+
+    #[test]
+    fn renaming_an_environment_leaves_the_value_that_another_still_uses() {
+        spares_dev(|c, store| {
+            let warnings = c.rename_environment("Dev", "Stage", store).unwrap();
+            let moved = get(store, c, "Stage", "token");
+            assert_eq!(moved.as_deref(), Some("s3cret"));
+            warnings
+        });
+    }
+
+    #[test]
+    fn removing_a_variable_leaves_the_value_that_another_environment_still_uses() {
+        spares_dev(|c, store| c.remove_variable("Dev", "token", true, store).unwrap());
+    }
+
+    #[test]
+    fn making_a_variable_plain_leaves_the_value_that_another_environment_still_uses() {
+        spares_dev(|c, store| c.set_variable_secret("Dev", "token", false, store).unwrap());
+    }
+
+    #[test]
+    fn deleting_an_environment_that_cannot_ask_warns_and_deletes_nothing() {
+        let store = CaselessStore::new();
+        let (_dir, mut c) = twins();
+        put(&store, &c, "dev", "token");
+        store.refuse_names.store(true, Ordering::SeqCst);
+        let warnings = c.delete_environment("Dev", &store).unwrap();
+        assert!(
+            matches!(&warnings[..], [EnvWarning::Secret { environment, variable, .. }]
+                if environment == "Dev" && variable == "token"),
+            "{warnings:?}"
+        );
+        assert!(get(&store, &c, "dev", "token").is_some());
+    }
+
+    #[test]
+    fn deleting_a_global_environment_leaves_the_value_that_another_still_uses() {
+        let dir = write_tree(&[
+            ("dev.yml", env("dev", &["token"]).as_str()),
+            ("Dev.yml", env("Dev", &["token"]).as_str()),
+        ]);
+        let mut globals = GlobalEnvironments::open(dir.path()).unwrap();
+        let store = CaselessStore::new();
+        let key = globals.secret_key("dev", "token");
+        store.set(&key, "s3cret").unwrap();
+        assert_eq!(globals.delete_environment("Dev", &store).unwrap(), []);
+        assert!(store.get(&key).unwrap().is_some());
+        assert_eq!(globals.delete_environment("dev", &store).unwrap(), []);
+        assert_eq!(store.get(&key).unwrap(), None);
+    }
+}

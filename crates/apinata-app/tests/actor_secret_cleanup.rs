@@ -365,3 +365,72 @@ fn a_secret_of_a_deleted_file_stays_while_its_draft_is_open(cx: &mut TestAppCont
     assert_eq!(remove(cx, &model, "token", command), Ok(vec![]));
     assert_eq!(stored(&dir, &*store, "dev"), None);
 }
+
+// Two files whose names differ only in case, which only some file systems can hold.
+#[cfg(target_os = "linux")]
+mod twins {
+    use super::*;
+
+    /// Opens `dev` and `Dev`, each marking `token` secret, and saves `Dev` without it.
+    fn save_dev_without_its_twin(cx: &mut TestAppContext, store: Arc<dyn SecretStore>) -> TempDir {
+        let dir = tree();
+        let twin = dir.path().join("environments/Dev.yml");
+        std::fs::write(twin, DEV.replace("dev", "Dev")).unwrap();
+        let model = open_with(cx, &dir, store);
+        set_token(cx, &model, "Dev");
+        set_token(cx, &model, "dev");
+        drop_secrets(cx, &model, "Dev");
+        save(cx, &model, "Dev");
+        let text = std::fs::read_to_string(dir.path().join("environments/Dev.yml")).unwrap();
+        assert!(!text.contains("token"), "{text}");
+        assert!(notices(cx, &model).is_empty());
+        dir
+    }
+
+    #[gpui_kit::test]
+    fn a_save_leaves_the_value_that_another_environment_still_uses(cx: &mut TestAppContext) {
+        let store = Arc::new(CaselessStore::new());
+        let dir = save_dev_without_its_twin(cx, store.clone());
+        assert_eq!(stored(&dir, &*store, "dev").as_deref(), Some("v"));
+    }
+
+    #[gpui_kit::test]
+    fn a_save_still_deletes_the_value_where_case_makes_two_entries(cx: &mut TestAppContext) {
+        let store = Arc::new(MemoryStore::new());
+        let dir = save_dev_without_its_twin(cx, store.clone());
+        assert_eq!(stored(&dir, &*store, "Dev"), None);
+        assert_eq!(stored(&dir, &*store, "dev").as_deref(), Some("v"));
+    }
+
+    // The draft of `Dev` stays loaded beside `dev` when its file is renamed outside the app.
+    #[gpui_kit::test]
+    fn a_save_leaves_the_value_that_an_unsaved_draft_uses(cx: &mut TestAppContext) {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("environments/Dev.yml", &DEV.replace("dev", "Dev")),
+        ]);
+        let store = Arc::new(CaselessStore::new());
+        let model = open_with(cx, &dir, store.clone());
+        set_token(cx, &model, "Dev");
+        let edit = Command::Edit {
+            target: Target::Environment("Dev".into()),
+            edit: Edit::Color(Some("#ff0000".into())),
+        };
+        send(cx, &model, edit);
+        let file = |name: &str| dir.path().join("environments").join(name);
+        std::fs::rename(file("Dev.yml"), file("dev.yml")).unwrap();
+        send(cx, &model, Command::ReloadAll);
+        cx.run_until_parked();
+        let loaded = snap(cx, &model);
+        let names = loaded.content.environments.iter().map(|e| e.name.as_str());
+        let mut names: Vec<_> = names.collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Dev", "dev"]);
+
+        drop_secrets(cx, &model, "dev");
+        save(cx, &model, "dev");
+        let text = std::fs::read_to_string(file("dev.yml")).unwrap();
+        assert!(!text.contains("token"), "{text}");
+        assert_eq!(stored(&dir, &*store, "Dev").as_deref(), Some("v"));
+    }
+}

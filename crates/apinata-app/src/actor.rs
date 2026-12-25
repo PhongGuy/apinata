@@ -19,9 +19,9 @@ use apinata_core::import::{
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
     AuthSpec, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, EnvError,
-    EnvOverlay, EnvWarning, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions,
-    PlanOptions, RuntimeVars, SaveError, SecretError, SecretKey, SecretName, SecretStore,
-    TokenCache, Trash, Trashed, TreeError, VarContext, VariableSet,
+    EnvOverlay, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions, PlanOptions,
+    RuntimeVars, SaveError, SecretError, SecretKey, SecretName, SecretStore, TokenCache, Trash,
+    Trashed, TreeError, VarContext, VariableSet,
 };
 use async_channel::{Receiver, Sender};
 
@@ -2742,21 +2742,13 @@ impl Actor {
         let Some(after) = self.collection.try_saved_secret_names(env) else {
             return;
         };
-        let mut warnings = Vec::new();
-        for var in before.iter().filter(|v| !after.contains(v)) {
-            let deleted =
-                (self.collection).delete_undeclared_secret(env, var, &after, &*self.store);
-            if let Err(error) = deleted {
-                let warning = EnvWarning::Secret {
-                    environment: env.clone(),
-                    variable: var.clone(),
-                    error,
-                };
-                warnings.push(warning.to_string());
-            }
-        }
+        let gone: Vec<String> = (before.iter().filter(|v| !after.contains(v)))
+            .cloned()
+            .collect();
+        let warnings =
+            (self.collection).delete_undeclared_secrets(env, &gone, &after, &*self.store);
         if !warnings.is_empty() {
-            let kind = NoticeKind::Warnings(warnings);
+            let kind = NoticeKind::Warnings(display(&warnings));
             self.notices.push(Notice { command: id, kind });
         }
     }
