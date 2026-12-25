@@ -1171,6 +1171,14 @@ pub enum TreeError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// A folder's delete stopped after some of its files were gone.
+    #[error("only part of it was deleted: {source}")]
+    PartlyDeleted {
+        /// The folder.
+        path: PathBuf,
+        /// Why the delete stopped.
+        source: std::io::Error,
+    },
     /// A move succeeded, but a sibling's sequence number could not be rewritten afterwards.
     #[error("moved, but could not renumber the siblings: {source}")]
     Renumber {
@@ -1184,6 +1192,15 @@ pub enum TreeError {
     Trash {
         /// Why, for display.
         message: String,
+    },
+    /// The trash can never hold the item, which is still where it was.
+    #[error(
+        "could not move it to the trash: {why}, so nothing was deleted; \
+         to delete it for good, use your file manager"
+    )]
+    TrashCannotHold {
+        /// Why, for display.
+        why: String,
     },
     /// The item to restore is no longer in the bin, so nothing was restored.
     #[error("it is no longer in the trash")]

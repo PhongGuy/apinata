@@ -1,7 +1,7 @@
 //! The Recycle Bin on a real Windows machine: a local item goes there and comes back, and one on
 //! a network share, which has no bin, stays where it is.
 
-use apinata_core::{SystemTrash, Trash, TrashError, TrashHandle};
+use apinata_core::{Collection, ItemPath, SystemTrash, Trash, TrashError, TrashHandle, TreeError};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -102,9 +102,31 @@ fn a_file_on_a_network_share_stays_and_the_refusal_says_why() {
     assert!(local.exists(), "the file is gone: {got:?}");
     assert_eq!(fs::read_to_string(&local).unwrap(), "x");
     match got {
-        Err(TrashError::Refused(why)) => {
+        Err(TrashError::CannotHold(why)) => {
             assert_eq!(why, "there is no Recycle Bin for this location");
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+#[test]
+fn a_request_on_a_network_share_is_refused_then_deleted_for_good() {
+    let _bin = the_bin();
+    let dir = TempDir::new().unwrap();
+    let root = "opencollection: \"1.0.0\"\ninfo:\n  name: c\n";
+    let request =
+        "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: https://x.test/a\n";
+    fs::write(dir.path().join("opencollection.yml"), root).unwrap();
+    fs::write(dir.path().join("a.yml"), request).unwrap();
+    let local = dir.path().join("a.yml");
+    let shared = over_the_share(dir.path());
+    bounded("the delete", move || {
+        let item = ItemPath::new("a.yml").unwrap();
+        let mut c = Collection::open(&shared).unwrap();
+        let err = c.trash(&item, &SystemTrash::new()).unwrap_err();
+        assert!(matches!(err, TreeError::TrashCannotHold { .. }), "{err:?}");
+        assert_eq!(fs::read_to_string(shared.join("a.yml")).unwrap(), request);
+        c.delete_for_good(&item, false).unwrap();
+    });
+    assert!(!local.exists());
 }

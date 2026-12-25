@@ -401,7 +401,7 @@ async fn delete_item_leaves_an_item_the_trash_refuses_and_says_why() {
     assert_eq!(
         server.err("delete_item", json!({"path": "a.yml"})).await,
         "could not move it to the trash: there is no Recycle Bin for this location, so nothing \
-         was deleted; to delete it for good, use your file manager"
+         was deleted; only the user can delete it for good, in the Apinata app"
     );
     assert_eq!(files_under(server.root()), before);
 }

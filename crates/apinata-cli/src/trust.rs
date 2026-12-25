@@ -78,6 +78,11 @@ fn apply(args: &TrustArgs) -> anyhow::Result<Vec<String>> {
                 .chain(unreadable.iter().cloned())
                 .map(|h| format!("denied {h}"));
             let lines = trusted.chain(denied).collect();
+            if !crate::query_notice::quiet() {
+                let key = json_key(&store.stored_key(&root))?;
+                let path = shown(&store.path().display().to_string());
+                eprintln!("stored under {key} in {path}");
+            }
             for raw in &unreadable {
                 let warning = format!(
                     "warning: the denied entry \"{raw}\" names no host, so trusted hosts are \
@@ -228,6 +233,22 @@ pub(crate) fn shown(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// `key` as a JSON string, quotes included, that reads back as the same text. Each character
+/// that [`shown`] escapes or drops is written as JSON's own `\uXXXX`, so the key can be pasted.
+fn json_key(key: &str) -> anyhow::Result<String> {
+    let mut json = String::new();
+    for c in serde_json::to_string(key)?.chars() {
+        if is_hidden_char(c) || is_variation_selector(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                json.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            json.push(c);
+        }
+    }
+    Ok(json)
 }
 
 /// One line of script text as [`shown`] writes it, but with tabs kept for indentation.

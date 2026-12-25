@@ -16,6 +16,8 @@ pub struct FakeTrash {
     usable: bool,
     restores: bool,
     refuses: Option<&'static str>,
+    /// The file names this trash can never hold, and why.
+    cannot_hold: Mutex<(&'static [&'static str], &'static str)>,
 }
 
 impl FakeTrash {
@@ -26,7 +28,21 @@ impl FakeTrash {
             usable: true,
             restores: true,
             refuses: None,
+            cannot_hold: Mutex::new((&[], "")),
         }
+    }
+
+    /// A trash that takes every item except those named in `names`, which it can never hold
+    /// because of `why`, as the Recycle Bin on a network share.
+    pub fn cannot_hold(names: &'static [&'static str], why: &'static str) -> FakeTrash {
+        let bin = FakeTrash::new();
+        bin.set_cannot_hold(names, why);
+        bin
+    }
+
+    /// From now on, refuses items with these file names as ones it can never hold.
+    pub fn set_cannot_hold(&self, names: &'static [&'static str], why: &'static str) {
+        *self.cannot_hold.lock().unwrap() = (names, why);
     }
 
     /// A trash that looks usable but refuses every item with `why`.
@@ -75,6 +91,13 @@ impl Trash for FakeTrash {
         }
         if let Some(why) = self.refuses {
             return Err(TrashError::Refused(why.into()));
+        }
+        let (names, why) = *self.cannot_hold.lock().unwrap();
+        if path
+            .file_name()
+            .is_some_and(|n| names.iter().any(|name| n == *name))
+        {
+            return Err(TrashError::CannotHold(why.into()));
         }
         let mut count = self.count.lock().expect("lock");
         *count += 1;

@@ -1059,13 +1059,16 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --test integration script_fs_rules::",
             "cargo test -p apinata-core --locked --test integration script_trust::",
             "cargo test -p apinata-core --locked --test integration trust_lock::",
+            "cargo test -p apinata-core --locked --lib folder_key::",
+            "cargo test -p apinata-core --locked --test integration trust_keys::",
             "cargo test -p apinata-core --locked --lib mcp::",
             "cargo test -p apinata-core --locked --test integration mcp_consent::",
             "cargo test -p apinata-core --locked --test integration mcp_stdio::",
             "cargo test -p apinata-core --locked --test integration mcp_child::",
             "cargo test -p apinata-core --locked --lib system_trash::",
             "cargo test -p apinata-core --locked --test integration system_trash_windows::",
-            "cargo test -p apinata-core --locked --test integration delete_link_check::"
+            "cargo test -p apinata-core --locked --test integration delete_link_check::",
+            "cargo test -p apinata-core --locked --test integration delete_for_good::"
         ]
     );
 }

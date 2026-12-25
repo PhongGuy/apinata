@@ -1,6 +1,7 @@
 use apinata_app::command::{Notice, NoticeKind, Target};
 use apinata_app::sidebar::batch::{
-    Batch, Verb, bulk_delete_ask, items_label, permanent_delete_ask,
+    Batch, Refusal, UndoClaim, Verb, bulk_delete_ask, claim_undo, delete_for_good_ask, items_label,
+    permanent_delete_ask,
 };
 use apinata_app::sidebar::multi::Tally;
 use apinata_app::ui::ToastKind;
@@ -371,4 +372,215 @@ fn an_unanswered_restore_is_no_longer_in_the_trash() {
         text(&b).as_deref(),
         Some("Restored 1 of 2. Could not restore: a.yml (it is no longer in the trash)")
     );
+}
+
+const NO_BIN: &str = "there is no Recycle Bin for this location";
+
+fn refusal(item: &str, folder: bool, why: &str) -> Refusal {
+    Refusal {
+        item: ip(item),
+        folder,
+        why: why.into(),
+    }
+}
+
+fn cannot_trash(command: u64, item: &str) -> Notice {
+    let kind = NoticeKind::CannotTrash {
+        item: ip(item),
+        folder: false,
+        why: NO_BIN.into(),
+    };
+    notice(command, kind)
+}
+
+fn detail(refused: &[Refusal], dirty: bool) -> String {
+    let ask = delete_for_good_ask(refused, dirty);
+    ask.detail.expect("a detail").to_string()
+}
+
+#[test]
+fn offered_items_leave_the_summary_and_other_failures_stay() {
+    let mut b = batch(Verb::Delete);
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    b.record(&root(), 0, &cannot_trash(6, "b.yml"));
+    b.record(&root(), 0, &failed(7, "f/c.yml", "access is denied"));
+    assert!(b.is_finished());
+    assert_eq!(b.take_refused(), [refusal("b.yml", false, NO_BIN)]);
+    assert!(b.is_finished());
+    assert_eq!(
+        text(&b).as_deref(),
+        Some("Deleted 1 of 2. Could not delete: c.yml (access is denied)")
+    );
+    assert!(b.take_refused().is_empty(), "each item is offered once");
+}
+
+#[test]
+fn a_batch_of_offered_items_only_says_nothing() {
+    let mut b = Batch::new(Verb::Delete, root(), 0, vec![(5, ip("a.yml"))]);
+    b.record(&root(), 0, &cannot_trash(5, "a.yml"));
+    assert_eq!(b.take_refused().len(), 1);
+    assert_eq!(b.summary(), None);
+}
+
+#[test]
+fn items_not_offered_are_reported_as_before() {
+    let mut b = Batch::new(Verb::Delete, root(), 0, vec![(5, ip("a.yml"))]);
+    b.record(&root(), 0, &cannot_trash(5, "a.yml"));
+    assert_eq!(kind(&b), Some(ToastKind::Error));
+    assert_eq!(
+        text(&b).as_deref(),
+        Some(
+            "Deleted 0 of 1. Could not delete: a.yml (could not move it to the trash: there is \
+             no Recycle Bin for this location, so nothing was deleted; to delete it for good, \
+             use your file manager)"
+        )
+    );
+}
+
+#[test]
+fn the_question_defaults_to_cancel_and_the_other_button_is_dangerous() {
+    let ask = delete_for_good_ask(&[refusal("users/get.yml", false, NO_BIN)], false);
+    assert_eq!(&*ask.title, "Delete \"users/get.yml\" for good?");
+    assert_eq!((ask.default, ask.cancel), (0, 0));
+    let choices: Vec<(&str, &str, bool)> = (ask.choices.iter())
+        .map(|c| (c.id, &*c.label, c.danger))
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            ("confirm-cancel", "Cancel", false),
+            ("confirm-delete-for-good", "Delete for good", true),
+        ]
+    );
+}
+
+#[test]
+fn the_detail_for_one_item_says_only_what_is_true() {
+    let file = [refusal("a.yml", false, NO_BIN)];
+    assert_eq!(
+        detail(&file, false),
+        "There is no Recycle Bin for this location. This is permanent."
+    );
+    let large = [refusal("f", true, "it is too large for the Recycle Bin")];
+    assert_eq!(
+        detail(&large, true),
+        "It is too large for the Recycle Bin. Everything inside it is deleted too. Unsaved \
+         edits are lost. This is permanent."
+    );
+}
+
+#[test]
+fn several_items_are_listed_up_to_five() {
+    let names = ["a.yml", "b.yml", "c.yml", "d.yml", "e.yml", "f", "g.yml"];
+    let all: Vec<Refusal> = (names.iter())
+        .map(|n| refusal(n, *n == "f", NO_BIN))
+        .collect();
+    let ask = delete_for_good_ask(&all, false);
+    assert_eq!(&*ask.title, "Delete 7 items for good?");
+    assert_eq!(
+        detail(&all, true),
+        "There is no Recycle Bin for this location. Items: \"a.yml\", \"b.yml\", \"c.yml\", \
+         \"d.yml\", \"e.yml\" and 2 more. Folders are deleted with everything inside them. \
+         Unsaved edits are lost. This is permanent."
+    );
+    assert_eq!(
+        detail(&all[..2], false),
+        "There is no Recycle Bin for this location. Items: \"a.yml\", \"b.yml\". This is \
+         permanent."
+    );
+}
+
+#[test]
+fn mixed_or_singular_reasons_become_one_that_fits_all() {
+    let large = "it is too large for the Recycle Bin";
+    let long = "its path is too long for the Recycle Bin";
+    for (first, second) in [(large, NO_BIN), (large, large), (long, long)] {
+        let two = [
+            refusal("a.yml", false, first),
+            refusal("b.yml", false, second),
+        ];
+        assert_eq!(
+            detail(&two, false),
+            "The Recycle Bin can't take them. Items: \"a.yml\", \"b.yml\". This is permanent."
+        );
+    }
+}
+
+fn sent(first: u64, items: &[&str]) -> Batch {
+    let sent = (first..).zip(items.iter().map(|i| ip(i))).collect();
+    Batch::new(Verb::Delete, root(), 0, sent)
+}
+
+#[test]
+fn only_what_a_delete_for_good_removed_counts_as_deleted() {
+    let mut b = sent(5, &["a.yml", "f"]).for_good();
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    b.record(
+        &root(),
+        0,
+        &failed(6, "f", "only part of it was deleted: busy"),
+    );
+    assert_eq!(b.deleted(), [(5, ip("a.yml"))]);
+
+    let mut b = sent(5, &["a.yml"]);
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    assert!(b.deleted().is_empty(), "another delete is not for good");
+}
+
+#[test]
+fn ctrl_z_waits_for_a_delete_for_good() {
+    let trash = |id| sent(id, &["a.yml"]).into_trash();
+    let good = |id| sent(id, &["b.yml"]).for_good();
+    assert_eq!(claim_undo(&mut []), UndoClaim::Newest);
+    assert_eq!(claim_undo(&mut [sent(1, &["a.yml"])]), UndoClaim::Newest);
+    let mut older_trash = [trash(1), good(2)];
+    assert_eq!(claim_undo(&mut older_trash), UndoClaim::Wait);
+    assert!(
+        !older_trash[0].undo_owed(),
+        "the older delete is not undone instead"
+    );
+    let mut newer_trash = [good(1), trash(2)];
+    assert_eq!(claim_undo(&mut newer_trash), UndoClaim::Owed);
+    assert!(newer_trash[1].undo_owed());
+    assert_eq!(
+        claim_undo(&mut newer_trash),
+        UndoClaim::Wait,
+        "a second press waits"
+    );
+}
+
+// A rename still in flight when the delete is sent moves the item, and the answer says where to.
+#[test]
+fn a_deleted_item_is_named_where_the_collection_found_it() {
+    let mut b = sent(5, &["a.yml"]).for_good();
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("Z.yml"))));
+    assert_eq!(b.deleted(), [(5, ip("Z.yml"))]);
+}
+
+// The undo returns it to where it was when the trash took it, not to where the delete looked.
+#[test]
+fn a_trashed_item_is_named_where_the_collection_found_it() {
+    let mut b = sent(5, &["a.yml"]).into_trash();
+    let kind = NoticeKind::Trashed {
+        item: ip("f/Z.yml"),
+        ticket: 5,
+    };
+    b.record(&root(), 0, &notice(5, kind));
+    assert_eq!(b.trashed(), [(5, ip("f/Z.yml"))]);
+    assert_eq!(b.trashed_message(), "Deleted \"Z\"");
+}
+
+#[test]
+fn items_never_sent_are_failures_of_the_batch() {
+    let unsent = vec![(ip("b.yml"), "a pull is running".to_owned())];
+    let mut b = sent(5, &["a.yml"]).for_good().with_unsent(unsent.clone());
+    assert!(!b.is_finished());
+    b.record(&root(), 0, &notice(5, NoticeKind::Deleted(ip("a.yml"))));
+    assert!(b.is_finished());
+    let why = "Could not delete: b.yml (a pull is running)";
+    assert_eq!(text(&b), Some(format!("Deleted 1 of 2. {why}")));
+    assert_eq!(kind(&b), Some(ToastKind::Warning));
+    let none = sent(5, &[]).for_good().with_unsent(unsent);
+    assert_eq!(text(&none), Some(format!("Deleted 0 of 1. {why}")));
+    assert_eq!(kind(&none), Some(ToastKind::Error));
 }

@@ -143,3 +143,32 @@ fn an_item_the_trash_refuses_stays_and_the_error_says_how_to_delete_it() {
     assert!(exists(&dir, "a.yml") && c.request(&ip("a.yml")).is_some());
     assert_eq!(disk_seq(&dir, "b.yml"), Some(2), "no sibling is renumbered");
 }
+
+/// A trash that refuses for a reason a permanent delete would not be offered for.
+#[derive(Debug)]
+struct InUse;
+
+impl Trash for InUse {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, _: &Path) -> Result<TrashHandle, TrashError> {
+        Err(TrashError::Refused("another program is using it".into()))
+    }
+    fn restore(&self, _: &TrashHandle) -> Result<(), TrashError> {
+        Err(TrashError::Missing)
+    }
+}
+
+#[test]
+fn only_a_trash_that_cannot_hold_the_item_gives_the_typed_refusal() {
+    let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("a.yml", &request("a", 1))]);
+    let err = c.trash(&ip("a.yml"), &NoBinHere).expect_err("refused");
+    let TreeError::TrashCannotHold { why } = err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(why, "there is no Recycle Bin for this location");
+    let err = c.trash(&ip("a.yml"), &InUse).expect_err("refused");
+    assert!(matches!(err, TreeError::Trash { .. }), "{err:?}");
+    assert!(exists(&dir, "a.yml"));
+}

@@ -42,6 +42,15 @@ fn shell_with_trash_files(
     cx: &mut TestAppContext,
     files: Vec<(&'static str, String)>,
 ) -> (SidebarHarness, Arc<FakeTrash>) {
+    let bin = Arc::new(FakeTrash::new());
+    (shell_with_bin(cx, files, bin.clone()), bin)
+}
+
+pub(crate) fn shell_with_bin(
+    cx: &mut TestAppContext,
+    files: Vec<(&'static str, String)>,
+    bin: Arc<FakeTrash>,
+) -> SidebarHarness {
     support::init(cx);
     cx.update(apinata_app::keymap::init);
     let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
@@ -50,8 +59,7 @@ fn shell_with_trash_files(
     let state = tempfile::tempdir().unwrap();
     let session = session_at(cx, &state, apinata_app::session::Session::default());
     let ws = workspace(cx, &session);
-    let bin = Arc::new(FakeTrash::new());
-    ws.update(cx, |w, _| w.set_trash(bin.clone()));
+    ws.update(cx, |w, _| w.set_trash(bin));
     ws.update(cx, |w, cx| w.open(root.clone(), cx));
     cx.run_until_parked();
     let shared = ws.clone();
@@ -65,15 +73,14 @@ fn shell_with_trash_files(
         .unwrap();
     frame(cx, win);
     let view = shell.read_with(cx, |s, _| s.sidebar().clone());
-    let h = SidebarHarness {
+    SidebarHarness {
         col,
         state,
         root,
         win,
         ws,
         view,
-    };
-    (h, bin)
+    }
 }
 
 pub(crate) fn select_and_delete(cx: &mut TestAppContext, h: &SidebarHarness, rel: &str) {
@@ -479,6 +486,20 @@ fn a_file_the_trash_refuses_stays_and_the_notice_says_why(cx: &mut TestAppContex
     );
 }
 
+// Whether by a question or by a toast, the user always hears of an item the trash cannot hold.
+#[gpui_kit::test]
+fn an_item_the_trash_can_never_hold_stays_and_is_never_passed_over(cx: &mut TestAppContext) {
+    let (h, bin) = shell_with_trash(cx);
+    bin.set_cannot_hold(&["a.yml"], "there is no Recycle Bin for this location");
+    delete_a_and_c(cx, &h);
+    assert!(h.root.join("a.yml").exists() && !h.root.join("c.yml").exists());
+    let told = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        (log.read(cx).records()).any(|r| r.text.contains("a.yml (could not move it to the trash"))
+    });
+    assert!(told || confirm_open(cx), "the refusal went unreported");
+}
+
 #[allow(dead_code)]
 fn _action_exists(_: DeleteSelected) {}
 
@@ -851,7 +872,12 @@ fn ctrl_z_keeps_undoing_after_the_first_restore(cx: &mut TestAppContext) {
 
 // Selects `rel`, then presses Delete and `undos` Ctrl+Z in one go, so every key lands before
 // the collection can report the trash.
-fn delete_then_ctrl_z_at_once(cx: &mut TestAppContext, h: &SidebarHarness, rel: &str, undos: u32) {
+pub(crate) fn delete_then_ctrl_z_at_once(
+    cx: &mut TestAppContext,
+    h: &SidebarHarness,
+    rel: &str,
+    undos: u32,
+) {
     cx.update_window(h.win, |_, w, cx| w.click(row(rel), cx))
         .unwrap();
     focus_tree(cx, h);

@@ -140,8 +140,8 @@ mod imp {
     }
 
     /// Trashes `original` with `delete`, then asks the bin through `list` what became of it. An
-    /// item still in place was `Refused`; one gone without an entry gets an empty id, which
-    /// `restore` reports as unsupported.
+    /// item still in place was `Refused`, or `CannotHold` when Windows says the bin never can; one
+    /// gone without an entry gets an empty id, which `restore` reports as unsupported.
     fn take(
         original: &Path,
         delete: impl FnOnce() -> Result<(), trash::Error>,
@@ -150,10 +150,13 @@ mod imp {
         let known: HashSet<OsString> = list()?.into_iter().map(|i| i.id).collect();
         delete().map_err(|e| match &e {
             trash::Error::Os { code, description } => {
-                let why = refusal(*code, description);
-                match in_place(original) {
-                    true => TrashError::Refused(why),
-                    false => TrashError::Failed(why),
+                let never = cannot_hold(*code);
+                if !in_place(original) {
+                    return TrashError::Failed(never.unwrap_or(description).to_owned());
+                }
+                match never {
+                    Some(why) => TrashError::CannotHold(why.to_owned()),
+                    None => TrashError::Refused(description.clone()),
                 }
             }
             e => TrashError::Unavailable(describe(e)),
@@ -184,16 +187,15 @@ mod imp {
         matches!(error.raw_os_error(), Some(2 | 3))
     }
 
-    /// Why Windows would not recycle an item, for the shell's error `code`: plain words for the
-    /// Recycle Bin's own codes and the crate's `description` for the rest.
-    fn refusal(code: i32, description: &str) -> String {
+    /// Why the Recycle Bin can never hold an item, for the shell's error `code`; `None` for any
+    /// other failure. A permanent delete is offered on these codes, so no other may join them.
+    fn cannot_hold(code: i32) -> Option<&'static str> {
         match code.cast_unsigned() {
-            0x8027_0036 | 0x8027_003A => "there is no Recycle Bin for this location",
-            0x8027_0037 => "it is too large for the Recycle Bin",
-            0x8027_0038 => "its path is too long for the Recycle Bin",
-            _ => description,
+            0x8027_0036 | 0x8027_003A => Some("there is no Recycle Bin for this location"),
+            0x8027_0037 => Some("it is too large for the Recycle Bin"),
+            0x8027_0038 => Some("its path is too long for the Recycle Bin"),
+            _ => None,
         }
-        .to_owned()
     }
 
     pub fn restore(handle: &TrashHandle) -> Result<(), TrashError> {
@@ -349,16 +351,57 @@ mod imp {
         }
 
         #[test]
-        fn a_windows_failure_is_a_refusal_only_while_the_item_is_there() {
-            let (_dir, path) = victim();
-            let none = || lists(Vec::new(), Ok(Vec::new()));
-            assert_eq!(
-                refused(take(&path, || Err(os(0x8027_003A)), none())),
-                "there is no Recycle Bin for this location"
-            );
-            fs::remove_file(&path).expect("rm");
-            let got = take(&path, || Err(os(0x8007_0002)), none());
-            assert!(matches!(got, Err(TrashError::Failed(_))), "{got:?}");
+        fn only_the_four_recycle_bin_codes_say_the_bin_cannot_hold_an_item() {
+            let no_bin = "there is no Recycle Bin for this location";
+            for (code, want) in [
+                (0x8027_0036_u32, no_bin),
+                (0x8027_003A, no_bin),
+                (0x8027_0037, "it is too large for the Recycle Bin"),
+                (0x8027_0038, "its path is too long for the Recycle Bin"),
+            ] {
+                let (_dir, path) = victim();
+                let got = take(&path, || Err(os(code)), lists(Vec::new(), Ok(Vec::new())));
+                assert!(
+                    matches!(&got, Err(TrashError::CannotHold(why)) if why == want),
+                    "{code:#x}: {got:?}"
+                );
+                assert!(path.exists());
+            }
+        }
+
+        #[test]
+        fn any_other_windows_failure_is_a_plain_refusal_in_the_crates_words() {
+            // Neighbouring shell codes, access denied, a file in use, an invalid name, and unspecified.
+            for code in [
+                0x8027_0035_u32,
+                0x8027_0039,
+                0x8027_003B,
+                0x8007_0005,
+                0x8007_0020,
+                0x8007_007B,
+                0x8000_4005,
+            ] {
+                let (_dir, path) = victim();
+                let got = take(&path, || Err(os(code)), lists(Vec::new(), Ok(Vec::new())));
+                assert_eq!(
+                    refused(got),
+                    "windows error: as the crate says",
+                    "{code:#x}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_windows_failure_is_no_refusal_once_the_item_is_gone() {
+            for code in [0x8027_003A_u32, 0x8007_0002] {
+                let (_dir, path) = victim();
+                fs::remove_file(&path).expect("rm");
+                let got = take(&path, || Err(os(code)), lists(Vec::new(), Ok(Vec::new())));
+                assert!(
+                    matches!(got, Err(TrashError::Failed(_))),
+                    "{code:#x}: {got:?}"
+                );
+            }
         }
 
         #[test]
@@ -374,21 +417,6 @@ mod imp {
                 matches!(&got, Err(TrashError::Unavailable(why)) if why == "no home"),
                 "{got:?}"
             );
-        }
-
-        #[test]
-        fn each_recycle_bin_code_has_plain_words_and_the_rest_keep_the_crates() {
-            let no_bin = "there is no Recycle Bin for this location";
-            for (code, want) in [
-                (0x8027_003A_u32, no_bin),
-                (0x8027_0036, no_bin),
-                (0x8027_0037, "it is too large for the Recycle Bin"),
-                (0x8027_0038, "its path is too long for the Recycle Bin"),
-                (0x8027_0035, "as given"),
-                (0x8007_0005, "as given"),
-            ] {
-                assert_eq!(refusal(code.cast_signed(), "as given"), want, "{code:#x}");
-            }
         }
     }
 }

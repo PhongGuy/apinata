@@ -12,7 +12,9 @@ use super::batch::{Batch, Verb};
 use super::{Sidebar, UNDO_DELETE_CAP, UndoEntry, ui};
 use crate::command::{Command, Notice, NoticeKind, TreeOp};
 use crate::snapshot::DiskState;
+use crate::stale::{is_within, rebase};
 use crate::ui::ToastKind;
+use crate::workspace::Workspace;
 
 actions!(
     sidebar,
@@ -101,6 +103,13 @@ impl Gesture {
 /// The commands whose records put `items` back.
 pub(super) fn commands(items: &[Placed]) -> Vec<u64> {
     items.iter().map(|p| p.command).collect()
+}
+
+// Whether a step of this collection instance can still be undone or redone: it is open, and no
+// panic stopped it.
+fn can_apply(ws: &Workspace, (root, generation): (&Path, u64), cx: &App) -> bool {
+    (ws.collections().iter())
+        .any(|c| c.root() == root && c.generation() == generation && !c.stopped(cx))
 }
 
 fn bare(item: &ItemPath) -> &str {
@@ -247,14 +256,8 @@ impl Sidebar {
                 }
                 TreeStep::Retrash { .. } => continue,
             };
-            if self.generation(&old.root, cx) == Some(old.generation) {
-                self.workspace.update(cx, |w, cx| {
-                    for (ticket, _) in &old.trashed {
-                        let op = TreeOp::ForgetTrash { ticket: *ticket };
-                        w.send(&old.root, Command::Tree(op), cx);
-                    }
-                });
-            }
+            let tickets = old.trashed.iter().map(|(ticket, _)| *ticket).collect();
+            self.forget_tickets(&old.root, old.generation, tickets, cx);
         }
     }
 
@@ -289,14 +292,116 @@ impl Sidebar {
             .update(cx, |w, cx| w.send(root, Command::Tree(op), cx));
     }
 
-    // Drops the steps of collection instances no longer open.
+    /// Drops the undo steps of the instance `generation` of `root` that can no longer work now
+    /// that `deleted` (command and item) are gone for good.
+    pub(super) fn drop_gone_steps(
+        &mut self,
+        root: &Path,
+        generation: u64,
+        deleted: Vec<(u64, ItemPath)>,
+        cx: &mut Context<Self>,
+    ) {
+        // Each step names paths as they were when it ran, so the walk goes from the newest step
+        // back and carries the gone paths with it. `is_within` also holds for the path itself.
+        let below = |path: &ItemPath, dir: &ItemPath| path != dir && is_within(path, dir);
+        let mut gone = deleted;
+        let (mut tickets, mut commands) = (Vec::new(), Vec::new());
+        for step in self.history.iter_mut().rev() {
+            if step.instance() != (root, generation) {
+                continue;
+            }
+            match step {
+                TreeStep::Delete(d) => {
+                    let mut freed = Vec::new();
+                    d.trashed.retain(|(ticket, item)| {
+                        // The restore needs its folder; its own path being free again is fine.
+                        let lost = gone.iter().any(|(_, g)| below(item, g));
+                        if lost {
+                            tickets.push(*ticket);
+                        } else {
+                            freed.push(item.clone());
+                        }
+                        !lost
+                    });
+                    // What was deleted at a path this step emptied came later, so older steps mean
+                    // another item by it.
+                    gone.retain(|(_, g)| !freed.iter().any(|f| is_within(g, f)));
+                }
+                TreeStep::Placed { items, .. } => {
+                    let mut kept = Vec::new();
+                    for p in std::mem::take(items).into_iter().rev() {
+                        // A move sent after the delete is about what is there now.
+                        let before = |by: &u64| p.command < *by;
+                        let lost = (gone.iter()).any(|(by, g)| {
+                            before(by) && (is_within(&p.now, g) || below(&p.then, g))
+                        });
+                        gone.retain_mut(|(by, g)| {
+                            if !before(by) {
+                                return true;
+                            }
+                            if let Some(earlier) = rebase(g, &p.now, &p.then) {
+                                *g = earlier;
+                                return true;
+                            }
+                            !is_within(g, &p.then)
+                        });
+                        if lost {
+                            // Older steps know the item by where it was before this move.
+                            gone.push((p.command, p.then));
+                            commands.push(p.command);
+                        } else {
+                            kept.push(p);
+                        }
+                    }
+                    kept.reverse();
+                    *items = kept;
+                }
+                TreeStep::Retrash { .. } => {}
+            }
+        }
+        self.history.retain(|s| match s {
+            TreeStep::Delete(d) => !d.trashed.is_empty(),
+            TreeStep::Placed { items, .. } => !items.is_empty(),
+            TreeStep::Retrash { .. } => true,
+        });
+        self.forget_records(root, generation, commands, cx);
+        self.forget_tickets(root, generation, tickets, cx);
+    }
+
+    // Lets the instance `generation` of `root` forget trashed items no step restores any more.
+    fn forget_tickets(
+        &mut self,
+        root: &Path,
+        generation: u64,
+        tickets: Vec<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generation(root, cx) != Some(generation) {
+            return;
+        }
+        self.workspace.update(cx, |w, cx| {
+            for ticket in tickets {
+                w.send(root, Command::Tree(TreeOp::ForgetTrash { ticket }), cx);
+            }
+        });
+    }
+
+    // Drops the steps of collection instances that closed or stopped.
     pub(super) fn retain_open_steps(&mut self, cx: &App) {
         let ws = self.workspace.read(cx);
-        let open = |(root, generation): (&Path, u64)| {
-            (ws.collections().iter()).any(|c| c.root() == root && c.generation() == generation)
-        };
-        self.history.retain(|s| open(s.instance()));
-        self.redo.retain(|s| open(s.instance()));
+        self.history.retain(|s| can_apply(ws, s.instance(), cx));
+        self.redo.retain(|s| can_apply(ws, s.instance(), cx));
+    }
+
+    // Also drops the batches and gestures of instances that closed or stopped. They are never
+    // answered, so they would hold Ctrl+Z in every collection.
+    pub(super) fn drop_lost(&mut self, cx: &App) {
+        self.retain_open_steps(cx);
+        let ws = self.workspace.read(cx);
+        self.batches
+            .retain(|b| can_apply(ws, (b.root(), b.generation()), cx));
+        self.gestures
+            .retain(|g| can_apply(ws, (&g.root, g.generation), cx));
     }
 
     /// A finished restore came from an undo, so a redo deletes its items again.
@@ -314,10 +419,10 @@ impl Sidebar {
     /// Ctrl+Shift+Z in the tree: redoes the newest step Ctrl+Z took back; with none it does
     /// nothing.
     pub fn redo_in_tree(&mut self, _: &RedoInTree, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_lost(cx);
         if !self.gestures.is_empty() {
             return;
         }
-        self.retain_open_steps(cx);
         match self.redo.pop() {
             Some(TreeStep::Placed {
                 root,
@@ -389,22 +494,17 @@ impl Sidebar {
     }
 
     /// Whether the tree has a step to undo: a delete still landing, or a finished step of a
-    /// collection instance still open.
+    /// collection instance that can still undo it.
     pub fn can_undo_in_tree(&self, cx: &App) -> bool {
         let ws = self.workspace.read(cx);
-        let open = |(root, generation): (&Path, u64)| {
-            (ws.collections().iter()).any(|c| c.root() == root && c.generation() == generation)
-        };
-        self.batches.iter().any(|b| b.awaits_undo())
-            || self.history.iter().any(|s| open(s.instance()))
+        (self.batches.iter())
+            .any(|b| b.awaits_undo() && can_apply(ws, (b.root(), b.generation()), cx))
+            || self.history.iter().any(|s| can_apply(ws, s.instance(), cx))
     }
 
     /// Whether the tree has a step Ctrl+Z took back that a redo can apply again.
     pub fn can_redo_in_tree(&self, cx: &App) -> bool {
         let ws = self.workspace.read(cx);
-        let open = |(root, generation): (&Path, u64)| {
-            (ws.collections().iter()).any(|c| c.root() == root && c.generation() == generation)
-        };
-        self.redo.iter().any(|s| open(s.instance()))
+        self.redo.iter().any(|s| can_apply(ws, s.instance(), cx))
     }
 }

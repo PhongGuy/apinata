@@ -5,7 +5,7 @@ use crate::support;
 use apinata_app::actor::Faults;
 use apinata_app::command::{Command, NoticeKind, Target, TreeOp};
 use apinata_app::model::CollectionModel;
-use apinata_core::MemoryStore;
+use apinata_core::{ItemPath, MemoryStore};
 use gpui_kit::{Entity, TestAppContext};
 use std::sync::Arc;
 use support::fake_trash::FakeTrash;
@@ -207,4 +207,207 @@ fn undoing_deletes_oldest_first_keeps_the_numbers_dense(cx: &mut TestAppContext)
         seqs(cx, &model, &dir, ["a.yml", "b.yml", "c.yml"]),
         [1, 2, 3]
     );
+}
+
+const NO_BIN: &str = "there is no Recycle Bin for this location";
+
+#[gpui_kit::test]
+fn an_item_the_trash_cannot_hold_is_reported_with_its_kind_and_stays(cx: &mut TestAppContext) {
+    let dir = tree();
+    let bin = Arc::new(FakeTrash::cannot_hold(&["a.yml", "users"], NO_BIN));
+    let model = open_with_trash(cx, &dir, bin.clone());
+    for (rel, folder) in [("a.yml", false), ("users", true)] {
+        trash_item(cx, &model, rel);
+        let want = NoticeKind::CannotTrash {
+            item: ip(rel),
+            folder,
+            why: NO_BIN.into(),
+        };
+        assert_eq!(notices(cx, &model), [want]);
+        assert!(dir.path().join(rel).exists());
+    }
+    assert_eq!(bin.len(), 0);
+}
+
+#[gpui_kit::test]
+fn any_other_refusal_is_a_plain_failure(cx: &mut TestAppContext) {
+    let dir = tree();
+    let model = open_with_trash(cx, &dir, Arc::new(FakeTrash::refusing("access is denied")));
+    trash_item(cx, &model, "a.yml");
+    let got = notices(cx, &model);
+    assert!(
+        matches!(got.as_slice(), [NoticeKind::Failed { .. }]),
+        "{got:?}"
+    );
+    assert!(dir.path().join("a.yml").exists());
+}
+
+fn delete_for_good(
+    cx: &mut TestAppContext,
+    model: &Entity<CollectionModel>,
+    rel: &str,
+    folder: bool,
+) -> Vec<NoticeKind> {
+    let op = TreeOp::DeleteForGood {
+        item: ip(rel),
+        folder,
+    };
+    send(cx, model, Command::Tree(op));
+    cx.run_until_parked();
+    notices(cx, model)
+}
+
+#[gpui_kit::test]
+fn a_delete_for_good_removes_the_item_and_gives_no_ticket(cx: &mut TestAppContext) {
+    let dir = tree();
+    let bin = Arc::new(FakeTrash::new());
+    let model = open_with_trash(cx, &dir, bin.clone());
+    let got = delete_for_good(cx, &model, "users", true);
+    assert_eq!(got, [NoticeKind::Deleted(ip("users"))]);
+    assert!(!dir.path().join("users").exists());
+    assert_eq!(bin.len(), 0, "the trash is not involved");
+    assert!(
+        !snap(cx, &model)
+            .content
+            .requests
+            .contains_key(&ip("users/u.yml"))
+    );
+}
+
+#[gpui_kit::test]
+fn a_delete_for_good_of_another_kind_fails_and_deletes_nothing(cx: &mut TestAppContext) {
+    let dir = tree();
+    let model = open_with_trash(cx, &dir, Arc::new(FakeTrash::new()));
+    let got = delete_for_good(cx, &model, "users", false);
+    let [NoticeKind::Failed { message, .. }] = got.as_slice() else {
+        panic!("{got:?}")
+    };
+    assert_eq!(message, "it changed on disk, so nothing was deleted");
+    assert!(dir.path().join("users/u.yml").exists());
+}
+
+#[test]
+fn a_refusal_nobody_offers_on_still_reads_as_an_error() {
+    let kind = NoticeKind::CannotTrash {
+        item: ip("a.yml"),
+        folder: false,
+        why: NO_BIN.into(),
+    };
+    assert_eq!(
+        apinata_app::shell::notice_message(&kind).as_deref(),
+        Some(
+            "could not move it to the trash: there is no Recycle Bin for this location, so \
+             nothing was deleted; to delete it for good, use your file manager"
+        )
+    );
+}
+
+// The rename is not in a snapshot yet, and a new item already sits at the old path.
+#[gpui_kit::test]
+fn a_delete_for_good_follows_a_rename_in_flight(cx: &mut TestAppContext) {
+    let dir = tree();
+    let model = open_with_trash(cx, &dir, Arc::new(FakeTrash::new()));
+    let ops = [
+        TreeOp::Rename {
+            item: ip("a.yml"),
+            name: "b".into(),
+            rename_file: true,
+        },
+        TreeOp::CreateRequest {
+            parent: ItemPath::root(),
+            name: "a".into(),
+        },
+        TreeOp::DeleteForGood {
+            item: ip("a.yml"),
+            folder: false,
+        },
+    ];
+    for op in ops {
+        send(cx, &model, Command::Tree(op));
+    }
+    cx.run_until_parked();
+    let want = [
+        NoticeKind::Moved {
+            from: ip("a.yml"),
+            to: ip("b.yml"),
+        },
+        NoticeKind::Created(ip("a.yml")),
+        NoticeKind::Deleted(ip("b.yml")),
+    ];
+    assert_eq!(notices(cx, &model), want);
+    assert!(!dir.path().join("b.yml").exists());
+    assert!(dir.path().join("a.yml").exists(), "the new item is kept");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_delete_for_good_counts_when_the_siblings_cannot_be_renumbered(cx: &mut TestAppContext) {
+    let locked = request("x", "http://x/0").replace("seq: 1", "seq: 2");
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("RO/folder.yml", &folder("RO").replace("seq: 1", "seq: 2")),
+        ("RO/x.yml", &locked),
+    ]);
+    let model = open_with_trash(cx, &dir, Arc::new(FakeTrash::new()));
+    // An edit held back by a change on disk is what the delete has to forget.
+    let file = dir.path().join("a.yml");
+    std::fs::write(&file, request("a", "http://x/disk")).unwrap();
+    send(cx, &model, Command::Reload(vec![file.clone()]));
+    send(cx, &model, edit_url("a.yml", "http://x/mine"));
+    cx.run_until_parked();
+    let a = Target::Request(ip("a.yml"));
+    assert!(snap(cx, &model).stale.contains_key(&a));
+    notices(cx, &model);
+
+    let _guard = ReadOnly::new(dir.path().join("RO"));
+    // Root writes through the mode, so the failure cannot be staged.
+    if std::fs::write(dir.path().join("RO/probe"), "").is_ok() {
+        return;
+    }
+    let got = delete_for_good(cx, &model, "RO/x.yml", false);
+    let [NoticeKind::Failed { message, .. }] = got.as_slice() else {
+        panic!("{got:?}")
+    };
+    assert!(message.starts_with("RO/x.yml: "), "{message}");
+
+    let got = delete_for_good(cx, &model, "a.yml", false);
+    let [NoticeKind::Warnings(texts), NoticeKind::Deleted(item)] = got.as_slice() else {
+        panic!("{got:?}")
+    };
+    let [text] = texts.as_slice() else {
+        panic!("{texts:?}")
+    };
+    assert!(
+        text.starts_with("Deleted, but could not renumber the siblings: RO/folder.yml"),
+        "{text}"
+    );
+    assert_eq!(item, &ip("a.yml"));
+    assert!(!file.exists());
+    assert!(!snap(cx, &model).stale.contains_key(&a), "forgotten");
+}
+
+/// A read-only folder, writable again on drop so its temporary parent can be removed.
+#[cfg(unix)]
+struct ReadOnly(std::path::PathBuf);
+
+#[cfg(unix)]
+impl ReadOnly {
+    fn new(dir: std::path::PathBuf) -> ReadOnly {
+        let guard = ReadOnly(dir);
+        guard.set(0o555);
+        guard
+    }
+
+    fn set(&self, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        self.set(0o755);
+    }
 }

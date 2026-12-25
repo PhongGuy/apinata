@@ -24,7 +24,7 @@ use crate::trash::{Trash, TrashError, TrashHandle};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use yaml_serde::{Mapping, Value};
 
 mod place;
@@ -392,6 +392,34 @@ fn check_in_place(root: &Path, item: &ItemPath, folder: bool) -> Result<(), Tree
 /// would take its neighbour `x`.
 fn windows_reads_another_name(item: &ItemPath) -> bool {
     item.segments().any(|s| s.ends_with(['.', ' ']))
+}
+
+/// Adds the path of every entry that can be seen under `dir` to `found`, never looking through
+/// a link.
+fn list_under(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        found.push(entry.path());
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            list_under(&entry.path(), found);
+        }
+    }
+}
+
+/// Words a failed delete of the folder `full`, which held `before`: `PartlyDeleted` when an
+/// entry is known to be gone from a folder still there, else `Io`.
+fn stopped_delete(full: &Path, before: &[PathBuf], source: std::io::Error) -> TreeError {
+    // Only "not found" proves a loss, and only inside a folder that can still be seen: on Windows
+    // everything on a lost share or drive reads as "not found" too.
+    let gone =
+        |p: &PathBuf| fs::symlink_metadata(p).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    if before.iter().any(gone) && fs::symlink_metadata(full).is_ok() {
+        TreeError::PartlyDeleted {
+            path: full.to_path_buf(),
+            source,
+        }
+    } else {
+        io_error(full, source)
+    }
 }
 
 /// `InvalidName` for a name the file system refuses as too long, else `Io`.
@@ -835,6 +863,28 @@ impl Collection {
         removal.renumber
     }
 
+    /// Delete the item at `item` without a trash, once the user said yes to it. `folder` is the
+    /// kind they were shown; another kind, or a link, fails with `ChangedOnDisk`.
+    ///
+    /// Fails with `PartlyDeleted` when a folder stops after some of its contents are gone, and
+    /// otherwise as [`Collection::delete`] does.
+    pub fn delete_for_good(&mut self, item: &ItemPath, folder: bool) -> Result<(), TreeError> {
+        let removal = self.remove_with(item, |full, is_folder| {
+            // The shared check lets a linked file go; the user was shown a file, not a link.
+            let linked = fs::symlink_metadata(full).is_ok_and(|m| m.is_symlink());
+            if is_folder != folder || linked {
+                return Err(TreeError::ChangedOnDisk { item: item.clone() });
+            }
+            if !folder {
+                return fs::remove_file(full).map_err(|e| io_error(full, e));
+            }
+            let mut before = Vec::new();
+            list_under(full, &mut before);
+            fs::remove_dir_all(full).map_err(|e| stopped_delete(full, &before, e))
+        })?;
+        removal.renumber
+    }
+
     /// Delete the folder at `item` only while it holds nothing but its `folder.yml`, then
     /// renumber its siblings as [`Collection::delete`] does. A folder already gone from disk
     /// counts as deleted.
@@ -894,18 +944,22 @@ impl Collection {
     /// Like [`Collection::delete`], but the item goes into `bin` and the returned [`Trashed`]
     /// brings it back through [`Collection::restore_trashed`].
     ///
-    /// Fails with `Trash` when the bin refuses (the item stays where it was) and otherwise as
-    /// `delete` does, `ChangedOnDisk` included. A sibling that could not be renumbered is
+    /// Fails with `TrashCannotHold` when the bin can never hold the item and with `Trash` when it
+    /// refuses for another reason; the item stays where it was. Otherwise fails as `delete` does,
+    /// `ChangedOnDisk` included. A sibling that could not be renumbered is
     /// reported by [`Trashed::renumber_failure`]: the item is in the bin all the same.
     pub fn trash(&mut self, item: &ItemPath, bin: &dyn Trash) -> Result<Trashed, TreeError> {
         let removal = self.remove_with(item, |full, _| {
-            bin.trash(full).map_err(|e| TreeError::Trash {
-                message: match e {
-                    TrashError::Refused(why) => format!(
+            bin.trash(full).map_err(|e| match e {
+                TrashError::CannotHold(why) => TreeError::TrashCannotHold { why },
+                TrashError::Refused(why) => TreeError::Trash {
+                    message: format!(
                         "{why}, so nothing was deleted; to delete it for good, use your file \
                          manager"
                     ),
-                    e => e.to_string(),
+                },
+                e => TreeError::Trash {
+                    message: e.to_string(),
                 },
             })
         })?;
@@ -1042,11 +1096,11 @@ impl Collection {
         self.write_seqs(changes)
     }
 
-    /// The shared body of `delete`, `delete_empty_folder` and `trash`: check the renumbering and
-    /// that the item is still in place, let `remove` take it off the disk (given its path and
-    /// whether it is a folder), then renumber the siblings. `remove` runs after every check and
-    /// before any write. The result's tail is every numbered sibling after the item, whether or
-    /// not its number changed.
+    /// The shared body of `delete`, `delete_for_good`, `delete_empty_folder` and `trash`: check
+    /// the renumbering and that the item is still in place, let `remove` take it off the disk
+    /// (given its path and whether it is a folder), then renumber the siblings. `remove` runs
+    /// after every check and before any write. The result's tail is every numbered sibling after
+    /// the item, whether or not its number changed.
     fn remove_with<T>(
         &mut self,
         item: &ItemPath,
@@ -1548,6 +1602,23 @@ mod tests {
             let item = ItemPath::new(path).expect("valid");
             assert_eq!(windows_reads_another_name(&item), other, "{path}");
         }
+    }
+
+    #[test]
+    fn only_a_folder_still_there_counts_as_partly_deleted() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let full = dir.path().join("f");
+        let before = [full.join("x.yml")];
+        let stopped = || stopped_delete(&full, &before, ErrorKind::PermissionDenied.into());
+        // A lost share makes the folder and its entries all read as "not found".
+        let err = stopped();
+        assert!(matches!(err, TreeError::Io { .. }), "{err:?}");
+        fs::create_dir(&full).expect("mkdir");
+        let err = stopped();
+        assert!(matches!(err, TreeError::PartlyDeleted { .. }), "{err:?}");
+        fs::write(&before[0], "").expect("write");
+        let err = stopped();
+        assert!(matches!(err, TreeError::Io { .. }), "{err:?}");
     }
 
     #[test]
