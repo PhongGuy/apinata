@@ -543,12 +543,16 @@ impl SecretStore for ListOnce<'_> {
     fn list_roots(&self) -> Result<Vec<PathBuf>, SecretError> {
         self.inner.list_roots()
     }
+
+    fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+        self.inner.entry_of(key)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::ListOnce;
-    use apinata_core::{MemoryStore, SecretKey, SecretStore};
+    use apinata_core::{MemoryStore, SecretError, SecretKey, SecretStore};
     use std::path::PathBuf;
 
     #[test]
@@ -559,5 +563,31 @@ mod tests {
             .unwrap();
         let store = ListOnce::new(&inner);
         assert_eq!(store.list_roots().unwrap(), [PathBuf::from("/old/c")]);
+    }
+
+    /// Lists every entry under a lower-case environment.
+    struct LowerCase;
+
+    impl SecretStore for LowerCase {
+        fn get(&self, _: &SecretKey) -> Result<Option<String>, SecretError> {
+            Ok(None)
+        }
+        fn set(&self, _: &SecretKey, _: &str) -> Result<(), SecretError> {
+            Ok(())
+        }
+        fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
+            Ok(())
+        }
+        fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+            let environment = key.environment.to_lowercase();
+            Ok(SecretKey::new(&key.collection, environment, &key.variable))
+        }
+    }
+
+    #[test]
+    fn entry_of_is_passed_through() {
+        let store = ListOnce::new(&LowerCase);
+        let asked = SecretKey::new("/c", "Dev", "t");
+        assert_eq!(store.entry_of(&asked), Ok(SecretKey::new("/c", "dev", "t")));
     }
 }

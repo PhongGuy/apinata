@@ -19,9 +19,9 @@ use apinata_core::import::{
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
     AuthSpec, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, EnvError,
-    EnvOverlay, EnvWarning, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions,
-    PlanOptions, RuntimeVars, SaveError, SecretError, SecretKey, SecretName, SecretStore,
-    TokenCache, Trash, Trashed, TreeError, VarContext, VariableSet,
+    EnvOverlay, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions, PlanOptions,
+    RuntimeVars, SaveError, SecretError, SecretKey, SecretName, SecretStore, TokenCache, Trash,
+    Trashed, TreeError, VarContext, VariableSet,
 };
 use async_channel::{Receiver, Sender};
 
@@ -2732,9 +2732,9 @@ impl Actor {
     }
 
     /// After a successful save, delete the stored values of names that were secret on disk
-    /// before it and are not after it, as Bruno's save does; a save that wrote nothing, or a
-    /// file that cannot be read back, deletes nothing. Failed deletes are one `Warnings`
-    /// notice; the save stands.
+    /// before it and are not after it; a value that a name still secret shares stays. A save that
+    /// wrote nothing, or a file that cannot be read back, deletes nothing. Failed deletes are one
+    /// `Warnings` notice; the save stands.
     fn drop_orphaned_secrets(&mut self, id: u64, target: &Target, before: &[String]) {
         let Target::Environment(env) = target else {
             return;
@@ -2742,20 +2742,13 @@ impl Actor {
         let Some(after) = self.collection.try_saved_secret_names(env) else {
             return;
         };
-        let mut warnings = Vec::new();
-        for var in before.iter().filter(|v| !after.contains(v)) {
-            let key = self.collection.secret_key(env, var);
-            if let Err(error) = self.store.delete(&key) {
-                let warning = EnvWarning::Secret {
-                    environment: env.clone(),
-                    variable: var.clone(),
-                    error,
-                };
-                warnings.push(warning.to_string());
-            }
-        }
+        let gone: Vec<String> = (before.iter().filter(|v| !after.contains(v)))
+            .cloned()
+            .collect();
+        let warnings =
+            (self.collection).delete_undeclared_secrets(env, &gone, &after, &*self.store);
         if !warnings.is_empty() {
-            let kind = NoticeKind::Warnings(warnings);
+            let kind = NoticeKind::Warnings(display(&warnings));
             self.notices.push(Notice { command: id, kind });
         }
     }

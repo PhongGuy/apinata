@@ -1284,6 +1284,11 @@ impl SecretStore for ReportOnUse {
         self.report();
         self.inner.list_roots()
     }
+
+    fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+        self.report();
+        self.inner.entry_of(key)
+    }
 }
 
 pub(crate) fn default_keychain() -> Arc<dyn SecretStore> {
@@ -1506,5 +1511,37 @@ mod tests {
             inner: Arc::new(inner),
         };
         assert_eq!(store.list(Path::new("/a")).unwrap().len(), 1);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_reporting_wrapper_passes_entry_of_through() {
+        use super::{Arc, ReportOnUse, SecretError, SecretKey, SecretStore};
+
+        /// Lists every entry under a lower-case environment.
+        struct LowerCase;
+
+        impl SecretStore for LowerCase {
+            fn get(&self, _: &SecretKey) -> Result<Option<String>, SecretError> {
+                Ok(None)
+            }
+            fn set(&self, _: &SecretKey, _: &str) -> Result<(), SecretError> {
+                Ok(())
+            }
+            fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
+                Ok(())
+            }
+            fn entry_of(&self, key: &SecretKey) -> Result<SecretKey, SecretError> {
+                let environment = key.environment.to_lowercase();
+                Ok(SecretKey::new(&key.collection, environment, &key.variable))
+            }
+        }
+
+        let store = ReportOnUse {
+            name: "lower case",
+            inner: Arc::new(LowerCase),
+        };
+        let asked = SecretKey::new("/c", "Dev", "t");
+        assert_eq!(store.entry_of(&asked), Ok(SecretKey::new("/c", "dev", "t")));
     }
 }

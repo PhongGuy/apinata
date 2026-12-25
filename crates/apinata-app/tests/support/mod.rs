@@ -1,6 +1,8 @@
 //! Fixtures shared by the app's integration tests.
 #![allow(dead_code)]
 
+#[path = "../../../apinata-core/tests/common/caseless_store.rs"]
+pub mod caseless_store;
 pub mod fake_trash;
 
 use apinata_core::ItemPath;

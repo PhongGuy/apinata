@@ -1041,6 +1041,18 @@ pub enum EnvError {
         /// The names that are not orphans, in the order asked for.
         variables: Vec<String>,
     },
+    /// A removal named a stored value that a secret not saved yet has too.
+    #[error(
+        "an unsaved secret uses the value stored for {} in environment `{environment}`; save or \
+         discard that change first",
+        variables.iter().map(|v| format!("`{v}`")).collect::<Vec<_>>().join(", ")
+    )]
+    UsedByUnsaved {
+        /// The environment the value is stored under.
+        environment: String,
+        /// The names whose value is in use, in the order asked for.
+        variables: Vec<String>,
+    },
     /// A call for secrets with no file named an environment that has one.
     #[error("environment `{environment}` has a file, so its stored secrets may be in use")]
     HasFile {
