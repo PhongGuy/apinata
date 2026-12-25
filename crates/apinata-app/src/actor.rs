@@ -2732,9 +2732,9 @@ impl Actor {
     }
 
     /// After a successful save, delete the stored values of names that were secret on disk
-    /// before it and are not after it, as Bruno's save does; a value that a name still secret
-    /// shares stays. A save that wrote nothing, or a file that cannot be read back, deletes
-    /// nothing. Failed deletes are one `Warnings` notice; the save stands.
+    /// before it and are not after it; a value that a name still secret shares stays. A save that
+    /// wrote nothing, or a file that cannot be read back, deletes nothing. Failed deletes are one
+    /// `Warnings` notice; the save stands.
     fn drop_orphaned_secrets(&mut self, id: u64, target: &Target, before: &[String]) {
         let Target::Environment(env) = target else {
             return;

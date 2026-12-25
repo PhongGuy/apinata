@@ -1,6 +1,7 @@
 //! A credential store that ignores case as the Windows Credential Manager was measured to: a write
-//! under a second case hides the first entry, and each delete takes off the visible one. Of a third
-//! case only its write is measured: it is not seen. Where that entry goes is this store's guess.
+//! under a second case hides the first entry, and each delete takes off the visible one. A write
+//! under a third case was measured not to be seen, and repeated deletes to clear all three; where
+//! that entry is kept is this store's guess.
 
 use keyring_core::api::{CredentialApi, CredentialStoreApi};
 use keyring_core::{Credential, CredentialStore, Entry, Error, Result};
@@ -11,9 +12,10 @@ use std::sync::{Arc, Mutex};
 /// Where a write under a third case puts its entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Third {
-    /// Right below the visible entry, which stays visible as it was measured to.
+    /// Right below the visible entry. That one was measured to stay visible; the place is a guess.
     Below,
-    /// Above the visible entry. Not what Windows does: it shows that nothing depends on the place.
+    /// Above the visible entry, so the write is seen. Not what Windows does: it shows that nothing
+    /// depends on the place.
     OnTop,
 }
 

@@ -21,7 +21,8 @@ pub struct KeychainStore {
     /// The service every entry is kept under: `SERVICE` outside tests.
     service: &'static str,
     /// Whether names that differ only in case reach one entry, as in the Credential Manager. A
-    /// write under another case hides that entry instead of replacing it.
+    /// write under a second spelling hides the first entry instead of replacing it; one under a
+    /// third is reported as done and is not seen.
     ignores_case: bool,
 }
 
@@ -660,7 +661,9 @@ mod tests {
         [Some(value.to_owned()), Some(value.to_owned())]
     }
 
-    // Each step is what the Credential Manager was measured to do, on every system.
+    // What the Credential Manager was measured to do, on every system. Only the deletes after the
+    // write under the hidden name were not measured by themselves: there, `KeychainStore` was seen
+    // to clear everything.
     #[test]
     fn the_stacked_store_behaves_as_the_credential_manager() {
         for (old, new) in [("dev", "Dev"), ("caf\u{e9}", "CAF\u{c9}")] {
@@ -721,7 +724,8 @@ mod tests {
         }
     }
 
-    // Only the first of the two was measured. The other must differ, or running both shows nothing.
+    // That the write is not seen, as in the first of the two, was measured; where it is kept was not.
+    // The other must differ, or running both shows nothing.
     #[test]
     fn a_third_spelling_goes_where_the_stacked_store_is_told() {
         for (third, seen) in [(Third::Below, "2"), (Third::OnTop, "3")] {
@@ -975,8 +979,8 @@ mod tests {
         assert!(store.list(&old.collection).unwrap().is_empty());
     }
 
-    /// Some names of one entry, written as earlier versions can have left them. The label goes into
-    /// every message, since each scenario rests on something else that the store must do.
+    /// Some names of one entry, written as earlier versions can have left them. The label tells in
+    /// the messages of its checks which scenario they belong to.
     struct Pile<'a> {
         store: &'a KeychainStore,
         label: &'a str,
