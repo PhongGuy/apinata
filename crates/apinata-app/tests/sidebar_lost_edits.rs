@@ -2,11 +2,12 @@
 //! filter shows and wherever the edits are kept.
 
 use crate::sidebar_delete_for_good::prompt;
-use crate::sidebar_trash::{press, select_and_delete, shell_with_bin};
+use crate::sidebar_trash::{ctrl_z, press, select_and_delete, shell_with_bin};
 use crate::support::fake_trash::FakeTrash;
 use crate::support::*;
 
 use apinata_app::command::{Command, Edit, MOVE_SLOT, Target};
+use apinata_app::sidebar::UndoDelete;
 use apinata_core::{AuthSpec, OAuth2Flow, OAuth2Spec};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
@@ -317,4 +318,195 @@ fn a_token_saved_to_an_environment_is_not_asked_about(cx: &mut TestAppContext) {
     select_and_delete(cx, &h, "f");
     assert!(!confirm_open(cx));
     assert_eq!(bin.len(), 1);
+}
+
+// Deletes `rel` and takes it back, which leaves the delete to redo.
+fn deleted_and_undone(cx: &mut TestAppContext, h: &SidebarHarness, rel: &str) {
+    select_and_delete(cx, h, rel);
+    assert!(!h.root.join(rel).exists());
+    focus_tree(cx, h);
+    ctrl_z(cx, h);
+    assert!(h.root.join(rel).exists());
+}
+
+fn redo(cx: &mut TestAppContext, h: &SidebarHarness) {
+    focus_tree(cx, h);
+    press(cx, h, &secondary("shift-z"));
+    frame(cx, h.win);
+}
+
+fn can_redo(cx: &mut TestAppContext, h: &SidebarHarness) -> bool {
+    h.view.read_with(cx, |s, cx| s.can_redo_in_tree(cx))
+}
+
+#[gpui_kit::test]
+fn redoing_a_delete_asks_before_edits_made_since_are_lost(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, multi_files());
+    deleted_and_undone(cx, &h, "a.yml");
+    edit(cx, &h, "a.yml");
+    redo(cx, &h);
+    assert_eq!(asked(cx), ("Delete \"A\"?".to_owned(), LOST.to_owned()));
+    answer_confirm(cx, "confirm-cancel");
+    frame(cx, h.win);
+    assert!(h.root.join("a.yml").exists());
+    assert_eq!(view_of(cx, &h.ws, &h.root, "a.yml").url, "http://x/edited");
+    assert!(can_redo(cx, &h), "a Cancel keeps the step");
+    redo(cx, &h);
+    assert!(confirm_open(cx), "and it asks again");
+    answer_confirm(cx, "confirm-delete");
+    frame(cx, h.win);
+    assert!(!h.root.join("a.yml").exists());
+    assert_eq!(bin.len(), 1);
+    assert!(!can_redo(cx, &h));
+}
+
+#[gpui_kit::test]
+fn redoing_a_delete_of_several_asks_once(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, multi_files());
+    cx.update_window(h.win, |_, w, cx| w.click(row("a.yml"), cx))
+        .unwrap();
+    secondary_click(cx, h.win, row("c.yml"));
+    focus_tree(cx, &h);
+    press(cx, &h, "delete");
+    frame(cx, h.win);
+    focus_tree(cx, &h);
+    ctrl_z(cx, &h);
+    assert_eq!(bin.len(), 0);
+    hold_back(cx, &h, "c.yml");
+    redo(cx, &h);
+    assert_eq!(
+        asked(cx),
+        ("Delete 2 requests?".to_owned(), LOST.to_owned())
+    );
+    answer_confirm(cx, "confirm-delete");
+    frame(cx, h.win);
+    assert!(!h.root.join("a.yml").exists() && !h.root.join("c.yml").exists());
+    assert_eq!(bin.len(), 2);
+}
+
+#[gpui_kit::test]
+fn redoing_a_delete_that_loses_nothing_asks_nothing(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, multi_files());
+    deleted_and_undone(cx, &h, "a.yml");
+    edit(cx, &h, "b.yml");
+    redo(cx, &h);
+    assert!(!confirm_open(cx));
+    assert!(!h.root.join("a.yml").exists());
+    assert_eq!(bin.len(), 1);
+}
+
+// An older toast's Undo adds a newer step while the question is open, so the yes is about a
+// step that is no longer next.
+#[gpui_kit::test]
+fn a_yes_after_another_undo_deletes_nothing(cx: &mut TestAppContext) {
+    let (h, bin) = shell(cx, multi_files());
+    select_and_delete(cx, &h, "c.yml");
+    deleted_and_undone(cx, &h, "a.yml");
+    edit(cx, &h, "a.yml");
+    redo(cx, &h);
+    assert!(confirm_open(cx), "a question comes first");
+    cx.update_window(h.win, |_, w, cx| {
+        h.view.update(cx, |s, cx| s.undo_delete(&UndoDelete, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    answer_confirm(cx, "confirm-delete");
+    frame(cx, h.win);
+    assert!(h.root.join("a.yml").exists() && h.root.join("c.yml").exists());
+    assert_eq!(bin.len(), 0);
+    assert!(can_redo(cx, &h));
+}
+
+fn yes_after_close(cx: &mut TestAppContext, reopen: bool) {
+    let (h, bin) = shell(cx, multi_files());
+    deleted_and_undone(cx, &h, "a.yml");
+    edit(cx, &h, "a.yml");
+    redo(cx, &h);
+    assert!(confirm_open(cx), "a question comes first");
+    h.ws.update(cx, |w, cx| w.close(&h.root, cx));
+    cx.run_until_parked();
+    if reopen {
+        h.ws.update(cx, |w, cx| w.open(h.root.clone(), cx));
+        cx.run_until_parked();
+    }
+    answer_confirm(cx, "confirm-delete");
+    frame(cx, h.win);
+    assert!(h.root.join("a.yml").exists());
+    assert_eq!(bin.len(), 0);
+    assert!(!can_redo(cx, &h), "the step closed with its collection");
+}
+
+#[gpui_kit::test]
+fn a_yes_for_a_closed_collections_redo_deletes_nothing(cx: &mut TestAppContext) {
+    yes_after_close(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_yes_for_a_reopened_collections_redo_deletes_nothing(cx: &mut TestAppContext) {
+    yes_after_close(cx, true);
+}
+
+// Holds back an edit of each of `rels`, then removes their files, which leaves no row for them.
+fn hold_back_and_remove(cx: &mut TestAppContext, h: &SidebarHarness, rels: &[&str]) {
+    for rel in rels {
+        hold_back(cx, h, rel);
+        let file = h.root.join(rel);
+        fs::remove_file(&file).unwrap();
+        h.ws.update(cx, |w, cx| w.send(&h.root, Command::Reload(vec![file]), cx));
+        cx.run_until_parked();
+        let snap = ws_snap(cx, &h.ws, &h.root);
+        assert!(snap.stale.contains_key(&Target::Request(ip(rel))), "held");
+        assert!(
+            snap.content.rows.iter().all(|r| r.path != ip(rel)),
+            "no row"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn redoing_a_delete_of_a_request_without_a_row_names_its_file(cx: &mut TestAppContext) {
+    let (h, _bin) = shell(cx, multi_files());
+    deleted_and_undone(cx, &h, "a.yml");
+    hold_back_and_remove(cx, &h, &["a.yml"]);
+    redo(cx, &h);
+    assert_eq!(asked(cx), ("Delete \"a.yml\"?".to_owned(), LOST.to_owned()));
+    answer_confirm(cx, "confirm-cancel");
+    assert!(can_redo(cx, &h));
+}
+
+// Deletes `a.yml` and `c.yml` together and takes it back, removes the files of `gone`, then
+// expects the redo to name both.
+fn redo_of_two_names_files(cx: &mut TestAppContext, gone: &[&str]) {
+    let (h, _bin) = shell(cx, multi_files());
+    cx.update_window(h.win, |_, w, cx| w.click(row("a.yml"), cx))
+        .unwrap();
+    secondary_click(cx, h.win, row("c.yml"));
+    focus_tree(cx, &h);
+    press(cx, &h, "delete");
+    frame(cx, h.win);
+    focus_tree(cx, &h);
+    ctrl_z(cx, &h);
+    hold_back_and_remove(cx, &h, gone);
+    redo(cx, &h);
+    let (title, detail) = asked(cx);
+    assert_eq!(title, "Delete 2 items?");
+    let names = ["\"a.yml\", \"c.yml\"", "\"c.yml\", \"a.yml\""];
+    assert!(
+        names
+            .map(|n| format!("Items: {n}. {LOST}"))
+            .contains(&detail),
+        "{detail}"
+    );
+    answer_confirm(cx, "confirm-cancel");
+    assert!(can_redo(cx, &h));
+}
+
+#[gpui_kit::test]
+fn redoing_a_delete_of_several_without_rows_names_their_files(cx: &mut TestAppContext) {
+    redo_of_two_names_files(cx, &["a.yml", "c.yml"]);
+}
+
+#[gpui_kit::test]
+fn redoing_a_delete_of_several_with_one_row_gone_counts_both(cx: &mut TestAppContext) {
+    redo_of_two_names_files(cx, &["a.yml"]);
 }

@@ -8,7 +8,8 @@ use apinata_core::{ItemPath, TreeError};
 
 use crate::command::{Notice, NoticeKind};
 use crate::confirm::{Ask, Choice, delete_ask};
-use crate::sidebar::multi::Tally;
+use crate::sidebar::multi::{Tally, tally_rows};
+use crate::snapshot::{Row, RowKind};
 use crate::ui::ToastKind;
 
 /// What a batch does to each of its items.
@@ -507,6 +508,28 @@ pub fn bulk_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
     ask
 }
 
+/// The question for deleting `items` into the trash again when unsaved edits go with them. An
+/// item can have lost its row in `rows` since its file went; then file names say what is meant.
+pub(super) fn redo_delete_ask(items: &[ItemPath], rows: &[Row]) -> Ask {
+    let found: Vec<&Row> = rows.iter().filter(|r| items.contains(&r.path)).collect();
+    if let [item] = items {
+        return match found.first() {
+            Some(row) => single_delete_ask(&row.name, row.kind == RowKind::Folder, false, true),
+            None => single_delete_ask(item.file_name(), false, false, true),
+        };
+    }
+    let all_found = found.len() == items.len();
+    let tally = tally_rows(found);
+    if all_found {
+        return bulk_delete_ask(tally, Tally::default(), true);
+    }
+    let mut parts = vec![listed_items(items.iter().map(ItemPath::file_name))];
+    parts.extend(bulk_detail(tally, Tally::default(), true, false));
+    let mut ask = delete_ask(format!("Delete {}?", items_label(items.len())), None);
+    ask.detail = Some(parts.join(" ").into());
+    ask
+}
+
 /// The question for deleting `refused`, which is not empty, for good. Cancel is the default.
 pub fn delete_for_good_ask(refused: &[Refusal], dirty: bool) -> Ask {
     let title = match refused {
@@ -515,7 +538,7 @@ pub fn delete_for_good_ask(refused: &[Refusal], dirty: bool) -> Ask {
     };
     let mut parts = vec![refusal_reason(refused)];
     if refused.len() > 1 {
-        parts.push(listed_items(refused));
+        parts.push(listed_items(refused.iter().map(|r| r.item.as_str())));
     }
     if refused.iter().any(|r| r.folder) {
         let inside = match refused {
@@ -553,13 +576,12 @@ fn refusal_reason(refused: &[Refusal]) -> String {
     }
 }
 
-/// The items by path, the first five of them named and the rest counted.
-fn listed_items(refused: &[Refusal]) -> String {
+/// The items by name, the first five of them named and the rest counted.
+fn listed_items<'n>(items: impl ExactSizeIterator<Item = &'n str>) -> String {
     const NAMED: usize = 5;
-    let names: Vec<String> = (refused.iter().take(NAMED))
-        .map(|r| format!("\"{}\"", r.item))
-        .collect();
-    let more = match refused.len().saturating_sub(NAMED) {
+    let more = items.len().saturating_sub(NAMED);
+    let names: Vec<String> = items.take(NAMED).map(|n| format!("\"{n}\"")).collect();
+    let more = match more {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
