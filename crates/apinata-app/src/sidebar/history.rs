@@ -405,7 +405,7 @@ impl Sidebar {
     }
 
     /// A finished restore came from an undo, so a redo deletes its items again. An undo restores
-    /// the last deleted first; the redo keeps the order of the delete, which is the tree's.
+    /// the last deleted first; the redo keeps the order of the delete.
     pub(super) fn note_restored(&mut self, batch: &Batch) {
         let mut items = batch.restored();
         items.reverse();

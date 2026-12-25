@@ -477,34 +477,69 @@ fn type_secret(
     cx.run_until_parked();
 }
 
-// The reference to `.env` keeps its name, so the request reads as saved while only the app holds
-// the new value.
+// Replaces the saved client secret of `rel`. The reference to `.env` keeps its name, so the
+// request reads as saved while only the app holds the new value.
+fn replace_secret(cx: &mut TestAppContext, model: &Entity<CollectionModel>, rel: &str) -> Target {
+    let target = Target::Request(ip(rel));
+    type_secret(cx, model, &target, "old-secret");
+    send(cx, model, Command::Save(target.clone()));
+    type_secret(cx, model, &target, "new-secret");
+    let s = snap(cx, model);
+    assert!(s.secrets_unsaved.contains(&target), "only held");
+    assert!(!s.content.requests[&ip(rel)].dirty, "reads as saved");
+    target
+}
+
 #[gpui_kit::test]
-fn a_replaced_secret_blocks_apply_until_it_is_saved(cx: &mut TestAppContext) {
+fn a_replaced_secret_blocks_a_prune_of_its_request_until_saved(cx: &mut TestAppContext) {
     let parent = tempfile::tempdir().unwrap();
     let bin = Arc::new(FakeTrash::new());
     let (model, root) = open_v1(cx, parent.path(), bin.clone());
     let rel = "legacy/removeLegacy.yml";
-    let target = Target::Request(ip(rel));
-    type_secret(cx, &model, &target, "old-secret");
-    send(cx, &model, Command::Save(target.clone()));
-    type_secret(cx, &model, &target, "new-secret");
-    let s = snap(cx, &model);
-    assert!(s.secrets_unsaved.contains(&target), "only held");
-    assert!(!s.content.requests[&ip(rel)].dirty, "reads as saved");
-    for prune in [true, false] {
-        let message = apply(cx, &model, V2, prune).expect_err("blocked");
-        assert!(message.contains("unsaved edits"), "{message}");
-        assert!(root.join(rel).exists());
-        assert_eq!(bin.len(), 0);
-        assert!(snap(cx, &model).secrets_unsaved.contains(&target));
-    }
+    let target = replace_secret(cx, &model, rel);
+    let user = fs::read_to_string(root.join("people/getUser.yml")).unwrap();
+    let message = apply(cx, &model, V2, true).expect_err("blocked");
+    assert_eq!(
+        message,
+        "Save or discard your unsaved edits in this collection first"
+    );
+    assert!(root.join(rel).exists());
+    assert_eq!(bin.len(), 0);
+    let now = fs::read_to_string(root.join("people/getUser.yml")).unwrap();
+    assert_eq!(now, user, "nothing was written");
+    assert!(snap(cx, &model).secrets_unsaved.contains(&target));
     send(cx, &model, Command::Save(target));
     cx.run_until_parked();
     let env = fs::read_to_string(root.join(".env")).unwrap();
     assert!(env.contains("new-secret"), "{env}");
     let done = apply(cx, &model, V2, true).expect("applied once saved");
     assert_eq!(done.pruned, [ip(rel)]);
+}
+
+#[gpui_kit::test]
+fn a_replaced_secret_does_not_block_an_update_without_prune(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let (model, _) = open_v1(cx, parent.path(), Arc::new(FakeTrash::new()));
+    let target = replace_secret(cx, &model, "legacy/removeLegacy.yml");
+    apply(cx, &model, V2, false).expect("applied");
+    assert!(snap(cx, &model).secrets_unsaved.contains(&target), "kept");
+}
+
+// The update rewrites this request, but never its auth.
+#[gpui_kit::test]
+fn a_secret_of_a_request_the_spec_keeps_does_not_block_a_prune(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let (model, root) = open_v1(cx, parent.path(), Arc::new(FakeTrash::new()));
+    let target = replace_secret(cx, &model, "people/getUser.yml");
+    let done = apply(cx, &model, V2, true).expect("applied");
+    assert_eq!(done.pruned, [ip("legacy/removeLegacy.yml")]);
+    let changed: Vec<&str> = done.changed.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(changed, ["people/getUser.yml"]);
+    assert!(snap(cx, &model).secrets_unsaved.contains(&target), "kept");
+    send(cx, &model, Command::Save(target));
+    cx.run_until_parked();
+    let env = fs::read_to_string(root.join(".env")).unwrap();
+    assert!(env.contains("new-secret"), "{env}");
 }
 
 // An update never touches a request that was never saved, so its secret is not at risk.

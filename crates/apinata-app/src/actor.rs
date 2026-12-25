@@ -1833,20 +1833,15 @@ impl Actor {
         Err(TRASH_UNAVAILABLE.to_owned())
     }
 
-    // Whether edits held back from a changed file, or a typed secret, wait for a request or
-    // folder that can still be saved or discarded. Any other would block updates for good.
-    fn holds_unsaved(&self) -> bool {
+    // Whether edits held back from a changed file wait for a request or folder the app can still
+    // show. Nobody could discard any other, so it would block updates for good.
+    fn holds_shown_edits(&self) -> bool {
         let c = &self.collection;
-        (self.stale.keys())
-            .chain(&self.secrets_unsaved())
-            .any(|target| match target {
-                // An update leaves a draft alone.
-                Target::Request(path) => {
-                    !path.is_draft() && c.request(path).is_some_and(|r| unopenable(r).is_none())
-                }
-                Target::Folder(path) => c.folder(path).is_some(),
-                Target::Collection | Target::Environment(_) => false,
-            })
+        self.stale.keys().any(|target| match target {
+            Target::Request(path) => c.request(path).is_some_and(|r| unopenable(r).is_none()),
+            Target::Folder(path) => c.folder(path).is_some(),
+            Target::Collection | Target::Environment(_) => false,
+        })
     }
 
     /// Update from a spec. The actor holds the unsaved edits,
@@ -1865,7 +1860,7 @@ impl Actor {
         }
         if self.collection.file().is_dirty()
             || folder_unsaved(self.collection.tree())
-            || self.holds_unsaved()
+            || self.holds_shown_edits()
         {
             return Err(UNSAVED_UPDATE.to_owned());
         }
@@ -1874,6 +1869,11 @@ impl Actor {
             let planned =
                 plan_update(&self.collection, bundle, &options).map_err(|e| e.to_string())?;
             self.need_trash(&planned)?;
+            // An update never writes auth, so only a removal loses a typed secret.
+            let unsaved = self.secrets_unsaved();
+            if (planned.pruned.iter()).any(|p| unsaved.contains(&Target::Request(p.clone()))) {
+                return Err(UNSAVED_UPDATE.to_owned());
+            }
         }
         let summary = apply_update(&mut self.collection, bundle, &options, Some(&*self.trash))
             .map_err(|e| e.to_string());
