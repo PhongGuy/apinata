@@ -1179,6 +1179,35 @@ pub enum TreeError {
         /// Why the delete stopped.
         source: std::io::Error,
     },
+    /// The original of a cut holds something its copy lacks, so nothing was deleted.
+    #[error("{} not copied", in_it(left, "was", "were"))]
+    NotCopied {
+        /// The original.
+        item: ItemPath,
+        /// What was not copied, sorted, each by its path from the item.
+        left: Vec<String>,
+    },
+    /// The original of a cut is a link, or holds one where something was copied, so nothing was
+    /// deleted.
+    #[error("{}", linked_text(links))]
+    Linked {
+        /// The original.
+        item: ItemPath,
+        /// The links in it, sorted, each by its path from the item; empty when it is one itself.
+        links: Vec<String>,
+    },
+    /// The original of a cut is no longer what was copied, so nothing was deleted.
+    #[error("it changed after it was copied")]
+    CopyChanged {
+        /// The original.
+        item: ItemPath,
+    },
+    /// The original of a cut has edits or drafts that were not saved, so nothing was deleted.
+    #[error("it has unsaved edits")]
+    UnsavedEdits {
+        /// The original.
+        item: ItemPath,
+    },
     /// A move succeeded, but a sibling's sequence number could not be rewritten afterwards.
     #[error("moved, but could not renumber the siblings: {source}")]
     Renumber {
@@ -1248,6 +1277,30 @@ impl From<SaveError> for TreeError {
             SaveError::Io { path, source } => TreeError::Io { path, source },
             SaveError::Refused { path, field, kind } => TreeError::Refused { path, field, kind },
         }
+    }
+}
+
+/// `"a", "b" and "c" in it were`: the first three of `names` and how many more there are.
+fn in_it(names: &[String], one: &str, many: &str) -> String {
+    let mut shown: Vec<String> = names.iter().take(3).map(|n| format!("\"{n}\"")).collect();
+    if names.len() > shown.len() {
+        shown.push(format!("{} more", names.len() - shown.len()));
+    }
+    let last = shown.pop().unwrap_or_default();
+    let verb = if names.len() == 1 { one } else { many };
+    if shown.is_empty() {
+        format!("{last} in it {verb}")
+    } else {
+        format!("{} and {last} in it {verb}", shown.join(", "))
+    }
+}
+
+/// The refusal to delete an original over the links in it, or because it is one.
+fn linked_text(links: &[String]) -> String {
+    if links.is_empty() {
+        "it is a link".to_owned()
+    } else {
+        in_it(links, "is a link", "are links")
     }
 }
 

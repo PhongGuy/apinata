@@ -18,6 +18,8 @@ mod adopt;
 pub use adopt::AdoptError;
 mod conflict;
 pub use conflict::FileTexts;
+mod copied;
+pub use copied::CopyReceipt;
 mod create;
 mod default_env;
 pub use default_env::EnvironmentChoice;

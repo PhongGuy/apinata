@@ -4,7 +4,7 @@
 use super::tree::{
     Class, INFO_ORDER, create_error, folder_stem, io_error, mapping, new_seq, numbered,
 };
-use super::{Collection, FOLDER_FILE, Folder, sort_lists, walk};
+use super::{Collection, CopyReceipt, FOLDER_FILE, Folder, sort_lists, walk};
 use crate::document::{Document, set_value};
 use crate::error::TreeError;
 use crate::item_path::ItemPath;
@@ -13,6 +13,7 @@ use crate::naming::{create_unique, create_unique_numbered, suffixed};
 use crate::opaque::OpaqueItem;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use yaml_serde::{Mapping, Value};
 
 /// What was copied from the source: the saved content of one request or folder subtree.
@@ -23,20 +24,38 @@ pub struct PasteSource {
     item: ItemPath,
     name: String,
     unsaved: bool,
-    entry: Entry,
+    entry: Arc<Entry>,
 }
 
 #[derive(Debug)]
-enum Entry {
+pub(super) enum Entry {
     File {
         file_name: String,
-        content: Mapping,
+        copied: Copied,
     },
     Dir {
         dir_name: String,
-        folder_file: Option<Mapping>,
+        folder_file: Option<Copied>,
         children: Vec<Entry>,
     },
+}
+
+impl Entry {
+    /// The name of the file or directory that was copied.
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Entry::File { file_name, .. } => file_name,
+            Entry::Dir { dir_name, .. } => dir_name,
+        }
+    }
+}
+
+/// The content taken from one file.
+#[derive(Debug, Clone)]
+pub(super) struct Copied {
+    pub(super) content: Mapping,
+    /// Hash of the bytes the saved content was read from; `None` for a file not on disk.
+    pub(super) hash: Option<u64>,
 }
 
 impl PasteSource {
@@ -47,13 +66,20 @@ impl PasteSource {
 
     /// Whether the copied item is a folder.
     pub fn is_folder(&self) -> bool {
-        matches!(self.entry, Entry::Dir { .. })
+        matches!(*self.entry, Entry::Dir { .. })
     }
 
     /// Whether the source item, or anything under it, had edits that were not saved. The copy
     /// holds the saved content only.
     pub fn has_unsaved_edits(&self) -> bool {
         self.unsaved
+    }
+
+    /// Mark the source as cut: the receipt lets [`Collection::remove_copied`] remove the original
+    /// once the returned source has been pasted.
+    pub fn for_cut(self) -> (PasteSource, CopyReceipt) {
+        let receipt = CopyReceipt::new(Arc::clone(&self.entry));
+        (self, receipt)
     }
 }
 
@@ -66,10 +92,14 @@ enum Content {
 }
 
 impl Content {
-    fn of(self, doc: &Document) -> &Mapping {
-        match self {
+    fn of(self, doc: &Document) -> Copied {
+        let content = match self {
             Content::Saved => doc.saved(),
             Content::Current => doc.mapping(),
+        };
+        Copied {
+            content: content.clone(),
+            hash: doc.loaded_hash(),
         }
     }
 }
@@ -103,7 +133,7 @@ fn snapshot_dir(folder: &Folder, drafts_below: bool, content: Content) -> (Entry
         .filter(|f| {
             f.document().loaded_hash().is_some() || (content == Content::Current && f.is_dirty())
         })
-        .map(|f| content.of(f.document()).clone());
+        .map(|f| content.of(f.document()));
     let entry = Entry::Dir {
         dir_name: folder.dir_name.clone(),
         folder_file,
@@ -112,17 +142,17 @@ fn snapshot_dir(folder: &Folder, drafts_below: bool, content: Content) -> (Entry
     (entry, unsaved)
 }
 
-fn file_entry(file_name: &str, content: &Mapping) -> Entry {
+fn file_entry(file_name: &str, copied: Copied) -> Entry {
     Entry::File {
         file_name: file_name.to_owned(),
-        content: content.clone(),
+        copied,
     }
 }
 
 /// The top `folder.yml` of a written copy: the source's, or a bare folder file when it had
 /// none, with the copy's `name` and `seq`.
-fn top_folder_root(folder_file: Option<&Mapping>, name: &str, seq: u64) -> Mapping {
-    let mut root = folder_file.cloned().unwrap_or_else(|| {
+pub(super) fn top_folder_root(folder_file: Option<&Copied>, name: &str, seq: u64) -> Mapping {
+    let mut root = folder_file.map(|f| f.content.clone()).unwrap_or_else(|| {
         mapping(vec![
             (
                 "info",
@@ -171,10 +201,10 @@ impl Collection {
             let (entry, unsaved) = snapshot_dir(folder, drafts, Content::Saved);
             (entry, folder.name().to_owned(), unsaved)
         } else if let Some(r) = self.request(item) {
-            let entry = file_entry(r.file_name(), r.document().saved());
+            let entry = file_entry(r.file_name(), Content::Saved.of(r.document()));
             (entry, r.name().to_owned(), r.is_dirty())
         } else if let Some(o) = self.opaque_item(item) {
-            let entry = file_entry(o.file_name(), o.document().saved());
+            let entry = file_entry(o.file_name(), Content::Saved.of(o.document()));
             (entry, o.name().to_owned(), o.is_dirty())
         } else {
             return Err(not_found());
@@ -184,7 +214,7 @@ impl Collection {
             item: item.clone(),
             name,
             unsaved,
-            entry,
+            entry: Arc::new(entry),
         })
     }
 
@@ -216,8 +246,8 @@ impl Collection {
         let dir_path = dir.path.clone();
         let siblings = numbered(target, dir);
         let seq = new_seq(target, dir);
-        match &source.entry {
-            Entry::File { file_name, content } => {
+        match &*source.entry {
+            Entry::File { file_name, copied } => {
                 let stem = file_name.strip_suffix(".yml").unwrap_or(file_name);
                 let names: Vec<&str> = siblings
                     .iter()
@@ -234,7 +264,7 @@ impl Collection {
                     })
                     .expect("an unbounded range has a free name");
                 let name = copy_name(&source.name, n);
-                let mut root = content.clone();
+                let mut root = copied.content.clone();
                 set_value(
                     &mut root,
                     &["info", "name"],
@@ -395,9 +425,9 @@ fn write_dir(dir: &Path, folder_root: &Mapping, children: &[Entry]) -> Result<()
 fn write_children(dir: &Path, children: &[Entry]) -> Result<(), TreeError> {
     for child in children {
         match child {
-            Entry::File { file_name, content } => {
+            Entry::File { file_name, copied } => {
                 let path = dir.join(file_name);
-                Document::create(&path, content.clone()).map_err(|e| io_error(&path, e))?;
+                Document::create(&path, copied.content.clone()).map_err(|e| io_error(&path, e))?;
             }
             Entry::Dir {
                 dir_name,
@@ -408,7 +438,8 @@ fn write_children(dir: &Path, children: &[Entry]) -> Result<(), TreeError> {
                 fs::create_dir(&path).map_err(|e| io_error(&path, e))?;
                 if let Some(root) = folder_file {
                     let file = path.join(FOLDER_FILE);
-                    Document::create(&file, root.clone()).map_err(|e| io_error(&file, e))?;
+                    Document::create(&file, root.content.clone())
+                        .map_err(|e| io_error(&file, e))?;
                 }
                 write_children(&path, children)?;
             }
