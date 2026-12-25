@@ -120,6 +120,7 @@ fn request_window_close(workspace: &Entity<Workspace>, window: &mut Window, cx: 
     if unsaved_in(workspace, &CloseScope::Window, window, cx).is_empty() {
         if runs_in_flight(window, cx).is_empty() {
             if !workspace.read(cx).has_teams() {
+                release_unsent(window, cx);
                 return true;
             }
             remove_window(workspace, window, cx);
@@ -233,6 +234,7 @@ fn release_queued(window: &mut Window, cx: &mut App) {
 // Every window removal: once each team collection has pushed what it holds, or at once
 // without one.
 fn remove_window(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    release_unsent(window, cx);
     if !workspace.read(cx).has_teams() {
         window.remove_window();
         return;
@@ -628,6 +630,14 @@ fn runs_in_flight(window: &Window, cx: &App) -> Vec<InFlight> {
     let runs = area.running_runs(cx).into_iter().map(InFlight::Run);
     runs.chain(area.running_loads(cx).into_iter().map(InFlight::Load))
         .collect()
+}
+
+// The window outlives its close, until the platform removes it or a team's push ends, so its
+// unsent work is ended once the close is decided.
+fn release_unsent(window: &Window, cx: &mut App) {
+    if let Some(area) = tab_area(window, cx) {
+        area.update(cx, |a, cx| a.release_unsent(cx));
+    }
 }
 
 fn tab_area(window: &Window, cx: &App) -> Option<Entity<TabArea>> {

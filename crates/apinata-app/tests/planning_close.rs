@@ -14,7 +14,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, WeakEntity};
 use support::*;
 use wiremock::{MockServer, ResponseTemplate};
 
-fn suite(uri: &str) -> tempfile::TempDir {
+pub(crate) fn suite(uri: &str) -> tempfile::TempDir {
     let files: Vec<(String, String)> = ["a", "b", "c"]
         .iter()
         .map(|name| {
@@ -30,12 +30,12 @@ fn suite(uri: &str) -> tempfile::TempDir {
 }
 
 #[derive(Clone, Copy)]
-enum Close {
+pub(crate) enum Close {
     Tab,
     Collection,
 }
 
-fn close(cx: &mut TestAppContext, s: &Started, how: Close) {
+pub(crate) fn close(cx: &mut TestAppContext, s: &Started, how: Close) {
     match how {
         Close::Tab => {
             let area = s.shell.read_with(cx, |v, _| v.tab_area().clone());
@@ -94,7 +94,10 @@ fn reopen(cx: &mut TestAppContext, s: &Started, root: &Path) {
     }
 }
 
-fn start_send(cx: &mut TestAppContext, s: &Started) -> Entity<apinata_app::send_model::SendModel> {
+pub(crate) fn start_send(
+    cx: &mut TestAppContext,
+    s: &Started,
+) -> Entity<apinata_app::send_model::SendModel> {
     let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
     frame(cx, s.win);
     let model = s.shell.read_with(cx, |v, cx| {
@@ -109,7 +112,7 @@ fn sending(m: &apinata_app::send_model::SendModel) -> bool {
     matches!(m.state(), SendState::Sending) && m.elapsed().is_none()
 }
 
-fn start_run(
+pub(crate) fn start_run(
     cx: &mut TestAppContext,
     s: &Started,
 ) -> Entity<apinata_app::runner_model::RunnerModel> {
@@ -160,4 +163,156 @@ fn closing_the_tab_of_a_planning_load_test_sends_nothing(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn closing_the_collection_of_a_planning_load_test_sends_nothing(cx: &mut TestAppContext) {
     close_at_every_step(cx, Close::Collection, start_load, loading);
+}
+
+/// Runs every queued step with a pause after each, as a busy machine would between two steps.
+pub(crate) fn settle_slowly(cx: &mut TestAppContext) {
+    while cx.executor().tick() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Closes with `how` after each number of steps while planning. `held` keeps the model until
+/// every step ran, as a drawn frame's listeners do until the next draw; it must stop planning
+/// in the close itself. Returns the rounds in which the server was reached.
+fn slow_close_leaks<M: 'static>(
+    cx: &mut TestAppContext,
+    how: Close,
+    held: bool,
+    start: impl Fn(&mut TestAppContext, &Started) -> Entity<M>,
+    planning: impl Fn(&M) -> bool,
+) -> Vec<usize> {
+    http_ready(cx);
+    let server: MockServer = mock_server(cx, ResponseTemplate::new(200));
+    let col = suite(&server.uri());
+    let s = started(cx, &col);
+    let (mut rounds, mut seen, mut leaks) = (0, 0, Vec::new());
+    loop {
+        reopen(cx, &s, &s.root);
+        let model = start(cx, &s);
+        for _ in 0..rounds {
+            cx.executor().tick();
+        }
+        if !model.read_with(cx, |m, _| planning(m)) {
+            break;
+        }
+        close(cx, &s, how);
+        let kept = held.then(|| model.clone());
+        drop(model);
+        if let Some(model) = &kept {
+            let still = model.read_with(cx, |m, _| planning(m));
+            assert!(!still, "round {rounds} still plans after the close");
+        }
+        settle_slowly(cx);
+        drop(kept);
+        frame(cx, s.win);
+        settle_slowly(cx);
+        let now = served(cx, &server).len();
+        if now > seen {
+            leaks.push(rounds);
+        }
+        seen = now;
+        rounds += 1;
+    }
+    assert!(rounds > 1, "only {rounds} round");
+    leaks
+}
+
+fn start_download(
+    cx: &mut TestAppContext,
+    s: &Started,
+) -> Entity<apinata_app::download_model::DownloadModel> {
+    let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    let pane = editor_of(cx, s, tab).read_with(cx, |e, _| e.response().clone());
+    let model = pane.read_with(cx, |p, _| p.download().clone());
+    let path = s.files.path().join("saved.bin");
+    assert!(model.update(cx, |m, cx| m.start(&s.root, ip("a.yml"), path, cx)));
+    model
+}
+
+#[gpui_kit::test]
+fn released_slow_close_of_the_tab_of_a_planning_send_sends_nothing(cx: &mut TestAppContext) {
+    let leaks = slow_close_leaks(cx, Close::Tab, false, start_send, sending);
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+#[gpui_kit::test]
+fn released_slow_close_of_the_collection_of_a_planning_send_sends_nothing(cx: &mut TestAppContext) {
+    let leaks = slow_close_leaks(cx, Close::Collection, false, start_send, sending);
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+#[gpui_kit::test]
+fn held_slow_close_of_the_tab_of_a_planning_send_sends_nothing(cx: &mut TestAppContext) {
+    let leaks = slow_close_leaks(cx, Close::Tab, true, start_send, sending);
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+#[gpui_kit::test]
+fn held_slow_close_of_the_collection_of_a_planning_send_sends_nothing(cx: &mut TestAppContext) {
+    let leaks = slow_close_leaks(cx, Close::Collection, true, start_send, sending);
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+#[gpui_kit::test]
+fn held_slow_close_of_the_tab_of_a_planning_run_sends_nothing(cx: &mut TestAppContext) {
+    let leaks = slow_close_leaks(cx, Close::Tab, true, start_run, running);
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+#[gpui_kit::test]
+fn held_slow_close_of_the_collection_of_a_planning_run_sends_nothing(cx: &mut TestAppContext) {
+    let leaks = slow_close_leaks(cx, Close::Collection, true, start_run, running);
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+#[gpui_kit::test]
+fn held_slow_close_of_the_tab_of_a_planning_load_test_sends_nothing(cx: &mut TestAppContext) {
+    let leaks = slow_close_leaks(cx, Close::Tab, true, start_load, loading);
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+#[gpui_kit::test]
+fn held_slow_close_of_the_collection_of_a_planning_load_test_sends_nothing(
+    cx: &mut TestAppContext,
+) {
+    let leaks = slow_close_leaks(cx, Close::Collection, true, start_load, loading);
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+#[gpui_kit::test]
+fn held_slow_close_of_the_tab_of_a_planning_download_sends_nothing(cx: &mut TestAppContext) {
+    let leaks = slow_close_leaks(cx, Close::Tab, true, start_download, |m| m.is_planning());
+    assert_eq!(leaks, Vec::<usize>::new());
+}
+
+/// No tab closes here, so only the send's own check at the hand-over can stop it.
+#[gpui_kit::test]
+fn a_planning_send_whose_model_is_dropped_sends_nothing(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server: MockServer = mock_server(cx, ResponseTemplate::new(200));
+    let col = suite(&server.uri());
+    let s = started(cx, &col);
+    let (mut rounds, mut seen, mut leaks) = (0, 0, Vec::new());
+    loop {
+        let model = sender(cx, &s.ws);
+        assert!(model.update(cx, |m, cx| m.send(&s.root, ip("a.yml"), cx)));
+        for _ in 0..rounds {
+            cx.executor().tick();
+        }
+        if !model.read_with(cx, |m, _| sending(m)) {
+            break;
+        }
+        drop(model);
+        settle_slowly(cx);
+        let now = served(cx, &server).len();
+        if now > seen {
+            leaks.push(rounds);
+        }
+        seen = now;
+        rounds += 1;
+    }
+    assert!(rounds > 1, "only {rounds} round");
+    assert_eq!(leaks, Vec::<usize>::new());
 }

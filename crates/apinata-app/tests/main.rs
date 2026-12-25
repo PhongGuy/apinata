@@ -196,6 +196,8 @@ mod closing;
 mod closing_drafts;
 mod closing_load;
 mod closing_run;
+mod closing_sessions;
+mod closing_unsent;
 mod collection_label;
 mod collection_overview;
 mod collection_switcher;
