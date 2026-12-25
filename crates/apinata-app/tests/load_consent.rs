@@ -147,6 +147,36 @@ fn cancelling_consent_sends_nothing(cx: &mut TestAppContext) {
     assert!(served(cx, &server).is_empty());
 }
 
+// The dialog outlives the load test it asked for, so its answer must reach nothing.
+#[gpui_kit::test]
+fn a_yes_after_the_load_test_was_cancelled_sends_nothing(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let server = mock_server(cx, ResponseTemplate::new(200));
+    let col = collection_for(&server.uri(), "");
+    let s = started(cx, &col);
+    let m = model(cx, &s, "api.example.com");
+    let idle = |cx: &mut TestAppContext| {
+        m.read_with(cx, |m, _| matches!(m.state(), LoadState::Idle))
+            && cx.update(|cx| LoadModel::slot_free(cx))
+    };
+    wait_real(cx, confirm_open);
+    m.update(cx, |m, cx| m.cancel(cx));
+    assert!(idle(cx));
+    answer_confirm(cx, "load-confirm-start");
+    // A request already handed to the network would reach the local server within this.
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(served(cx, &server).is_empty());
+    assert!(idle(cx));
+
+    assert!(m.update(cx, |m, cx| m.start(TagFilter::default(), false, cx)));
+    wait_real(cx, confirm_open);
+    assert!(m.read_with(cx, |m, _| matches!(m.state(), LoadState::Confirming)));
+    assert!(served(cx, &server).is_empty());
+    answer_confirm(cx, "load-confirm-cancel");
+    assert!(idle(cx));
+}
+
 #[gpui_kit::test]
 fn cancelling_consent_records_no_script_trust(cx: &mut TestAppContext) {
     http_ready(cx);
