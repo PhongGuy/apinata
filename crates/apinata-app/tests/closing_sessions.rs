@@ -12,9 +12,10 @@ use std::sync::atomic::Ordering;
 use apinata_app::grpc_call_model::GrpcCallPhase;
 use apinata_app::grpc_model::SchemaInputs;
 use apinata_app::mcp_launch::CANCEL;
-use apinata_app::mcp_model::{McpModel, McpPhase};
+use apinata_app::mcp_model::{McpCallOutcome, McpListing, McpModel, McpPhase};
 use apinata_app::request_editor::RequestEditor;
 use apinata_app::ws_model::WsPhase;
+use apinata_core::McpEventKind;
 use gpui_kit::{Entity, TestAppContext};
 
 fn opened(cx: &mut TestAppContext, s: &Started, rel: &str) -> Entity<RequestEditor> {
@@ -142,6 +143,40 @@ fn closing_an_mcp_tab_drops_a_call_that_is_not_sent_yet(cx: &mut TestAppContext)
     assert!(!model.read_with(cx, |m, _| m.is_calling()));
     settle_real(cx);
     assert_eq!(server.seen.waiting.load(Ordering::SeqCst), 0);
+    assert_eq!(mcp_phase(cx, &model), McpPhase::Open);
+}
+
+/// The call before it was sent, which must not make the prompt count as sent too.
+#[gpui_kit::test]
+fn closing_an_mcp_tab_drops_an_unsent_prompt_after_a_finished_call(cx: &mut TestAppContext) {
+    let (_server, _col, s, model) = mcp_tab(cx);
+    assert!(model.update(cx, |m, cx| m.connect(&s.root, ip("tools.yml"), cx)));
+    wait_real(cx, |cx| {
+        model.read_with(cx, |m, _| {
+            !m.tools().is_empty() && matches!(m.prompts(), McpListing::Listed(_))
+        })
+    });
+    model.update(cx, |m, cx| {
+        m.select_tool("whoami", cx);
+        assert!(m.call(&s.root, ip("tools.yml"), cx));
+    });
+    wait_real(cx, |cx| model.read_with(cx, |m, _| !m.is_calling()));
+    let last = model.read_with(cx, |m, _| m.last_call().cloned());
+    assert!(
+        matches!(last, Some(McpCallOutcome::Done { .. })),
+        "{last:?}"
+    );
+    model.update(cx, |m, cx| {
+        m.set_prompt_arg("summarise", "topic", "rust".into(), cx);
+        assert!(m.get_prompt(&s.root, ip("tools.yml"), cx));
+    });
+    close(cx, &s, Close::Tab);
+    assert!(!model.read_with(cx, |m, _| m.is_calling()));
+    settle_real(cx);
+    let get = McpEventKind::Sent {
+        method: Some("prompts/get".into()),
+    };
+    assert!(!model.read_with(cx, |m, _| m.log().events().any(|e| e.kind == get)));
     assert_eq!(mcp_phase(cx, &model), McpPhase::Open);
 }
 
