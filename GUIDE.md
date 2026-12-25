@@ -65,6 +65,9 @@ A collection is a directory of OpenCollection YAML: one file per request, a
 `folder.yml` per folder, `environments/*.yml`, and `opencollection.yml` at the
 root. It is meant to live in git next to your code.
 
+Saving a file can shorten the numbers in it: `1.10` becomes `1.1`, the same
+value in fewer digits.
+
 ### Creating a collection
 
 `apinata init [DIR] [--name NAME] [--git]` creates an empty collection in
