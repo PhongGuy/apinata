@@ -1,4 +1,4 @@
-use apinata_app::persist::{Loaded, Paths, load_json, save_json};
+use apinata_app::persist::{Loaded, Paths, load_json, save_bytes, save_json};
 use apinata_app::session::{
     CollectionSession, RECENT_LIMIT, SavedBounds, SavedExample, SavedExampleTab, Session,
 };
@@ -85,6 +85,27 @@ fn saving_replaces_the_file_and_leaves_no_temporary_files() {
         .collect();
     assert_eq!(names, ["session.json"]);
     assert_eq!(load_json::<Session>(&path).value, s);
+}
+
+#[cfg(unix)]
+#[test]
+fn saved_files_are_private_even_over_a_wider_one() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    let widen = || {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    std::fs::write(&path, "old").unwrap();
+    widen();
+    save_json(&path, &[1]).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[\n  1\n]\n");
+    assert_eq!(mode(), 0o600);
+    widen();
+    save_bytes(&path, b"raw").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"raw");
+    assert_eq!(mode(), 0o600);
 }
 
 #[test]

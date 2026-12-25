@@ -3,7 +3,8 @@
 
 use crate::command::{Edit, NetworkSlot};
 use apinata_core::{
-    Collection, CollectionNetwork, CollectionProxy, DotenvMoves as Moves, dotenv_quotable,
+    Collection, CollectionNetwork, CollectionProxy, DotenvBackup, DotenvMoves as Moves,
+    dotenv_quotable,
 };
 use std::collections::BTreeSet;
 
@@ -127,11 +128,14 @@ pub(crate) fn check(c: &Collection, planned: &[(String, String)]) -> Result<(), 
     Ok(())
 }
 
-/// Writes `planned` to `.env` after `check`, keeping `.env` out of git; Ok holds warnings.
-/// Nothing planned writes nothing; only an I/O failure partway may leave earlier writes.
+/// Writes `planned` to `.env` after `check`, all or none, keeping `.env` out of git; Ok holds
+/// warnings. Nothing planned writes nothing. `backup` and `written` start as the files before
+/// the write and, on Ok and on Err, end as what `undo_dotenv` needs to undo just this write.
 pub(crate) fn write(
     c: &mut Collection,
     planned: &[(String, String)],
+    backup: &mut DotenvBackup,
+    written: &mut DotenvBackup,
 ) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
     if planned.is_empty() {
@@ -143,11 +147,14 @@ pub(crate) fn write(
         .map_err(|e| format!("Could not update .gitignore: {e}"))?;
     if ignored {
         warnings.push(IGNORED.to_owned());
+        *written = c
+            .backup_dotenv()
+            .map_err(|e| format!("Could not read .env: {e}"))?;
     }
-    for (name, value) in planned {
-        c.set_dotenv(name, value)
-            .map_err(|e| format!("Could not write {name} to .env: {e}"))?;
-    }
+    c.set_dotenv_all(planned, backup, written).map_err(|e| {
+        let names: Vec<&str> = planned.iter().map(|(name, _)| name.as_str()).collect();
+        format!("Could not write {} to .env: {e}", names.join(", "))
+    })?;
     Ok(warnings)
 }
 
@@ -191,4 +198,40 @@ pub(crate) fn referenced_names(
         .filter_map(|v| env_name(v))
         .map(str::to_owned)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    // The edit lands between the backup and a write that fails, which the undo must not lose.
+    #[test]
+    fn undoing_a_failed_write_keeps_an_outside_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = "opencollection: \"1.0.0\"\ninfo:\n  name: t\n";
+        fs::write(dir.path().join("opencollection.yml"), root).unwrap();
+        let env = dir.path().join(".env");
+        fs::write(&env, "A=1\n").unwrap();
+        // A folder at the temporary file's name makes every write of `.env` fail.
+        fs::create_dir(dir.path().join("..env.apinata-tmp")).unwrap();
+        let mut c = Collection::open(dir.path()).unwrap();
+        let mut backup = c.backup_dotenv().unwrap();
+        let mut written = backup.clone();
+        fs::write(&env, "A=1\nB=elsewhere\n").unwrap();
+
+        let planned = [
+            ("K".to_owned(), "v".to_owned()),
+            ("L".to_owned(), "w".to_owned()),
+        ];
+        let error = write(&mut c, &planned, &mut backup, &mut written).unwrap_err();
+        assert!(
+            error.starts_with("Could not write K, L to .env: "),
+            "{error}"
+        );
+        assert!(dir.path().join(".gitignore").exists());
+        assert!(c.undo_dotenv(&backup, &written).unwrap());
+        assert_eq!(fs::read_to_string(&env).unwrap(), "A=1\nB=elsewhere\n");
+        assert!(!dir.path().join(".gitignore").exists());
+    }
 }

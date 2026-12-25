@@ -5,7 +5,7 @@
 //! from the decoded text and hold no secret. The files are a cache: anything unreadable counts
 //! as missing.
 
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -578,10 +578,7 @@ impl ResponseStore {
         // left at this seq by an earlier crash is removed so it cannot pair with this send.
         let body_path = self.body_path(&id, seq);
         if has_body_file {
-            let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
-            file.write_all(response.body())?;
-            file.as_file().sync_all()?;
-            file.persist(&body_path).map_err(|e| e.error)?;
+            apinata_core::replace_file(&body_path, response.body())?;
         } else {
             remove_if_present(&body_path)?;
         }

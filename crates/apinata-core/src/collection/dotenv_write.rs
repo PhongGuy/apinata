@@ -3,8 +3,10 @@
 use super::Collection;
 use crate::document::{hash_bytes, is_special_file, read_regular, temp_path};
 use crate::dotenv::parse_dotenv;
+use crate::file_replace::{Fingerprint, install_temp, remove_temp};
 use crate::git::{DotenvGit, GitOptions, ignore_dotenv};
 use crate::post_response::variable_name_problem;
+use crate::trust::symlink_target;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Error, ErrorKind, Write};
@@ -43,24 +45,52 @@ impl Collection {
     /// not exist then, and remember `.env`'s hash so a reload reports no change.
     pub fn restore_dotenv(&mut self, backup: &DotenvBackup) -> std::io::Result<()> {
         let dotenv = self.root().join(".env");
-        restore(&dotenv, backup.dotenv.as_deref())?;
-        restore(&self.root().join(".gitignore"), backup.gitignore.as_deref())?;
+        let gitignore = self.root().join(".gitignore");
+        let seen = Fingerprint::of(&dotenv);
+        restore(&dotenv, backup.dotenv.as_deref(), seen)?;
+        let seen = Fingerprint::of(&gitignore);
+        restore(&gitignore, backup.gitignore.as_deref(), seen)?;
         self.dotenv_hash = backup.dotenv.as_deref().map(hash_bytes);
         Ok(())
     }
 
-    /// Undo a write: restore `backup` only while both files are still exactly as `written`
-    /// recorded them after the write. Ok(false) means something else changed them since, and
-    /// they are left alone.
+    /// Undo a write: restore `backup` only while the files are still exactly as `written`
+    /// recorded them after the write. A file both record alike was not written, and is neither
+    /// compared nor touched. Ok(false) means something else changed a written file since, and
+    /// both are left alone. When `.gitignore` changes only while `.env` goes back, it is kept
+    /// and the error says so.
     pub fn undo_dotenv(
         &mut self,
         backup: &DotenvBackup,
         written: &DotenvBackup,
     ) -> std::io::Result<bool> {
-        if self.backup_dotenv()? != *written {
+        let dotenv = self.root().join(".env");
+        let gitignore = self.root().join(".gitignore");
+        let wrote_dotenv = backup.dotenv != written.dotenv;
+        let wrote_gitignore = backup.gitignore != written.gitignore;
+        let seen = Fingerprint::of(&dotenv);
+        if (wrote_dotenv && read_bytes(&dotenv)? != written.dotenv)
+            || (wrote_gitignore && read_bytes(&gitignore)? != written.gitignore)
+        {
             return Ok(false);
         }
-        self.restore_dotenv(backup)?;
+        if wrote_dotenv {
+            restore(&dotenv, backup.dotenv.as_deref(), seen)?;
+            self.dotenv_hash = backup.dotenv.as_deref().map(hash_bytes);
+        }
+        if wrote_gitignore {
+            // Putting `.env` back may have waited for another program, so look again.
+            let seen = Fingerprint::of(&gitignore);
+            if read_bytes(&gitignore)? != written.gitignore {
+                if !wrote_dotenv {
+                    return Ok(false);
+                }
+                return Err(Error::other(
+                    ".gitignore changed meanwhile, so it was kept; .env itself is back as it was",
+                ));
+            }
+            restore(&gitignore, backup.gitignore.as_deref(), seen)?;
+        }
         Ok(true)
     }
 
@@ -75,40 +105,52 @@ impl Collection {
     /// other line byte for byte, and remember the new hash so a reload reports no change.
     /// A pipe, socket or device at `.env` is `InvalidInput` and stays as it is.
     pub fn set_dotenv(&mut self, name: &str, value: &str) -> std::io::Result<()> {
-        // One name rule for every variable writer; only the wording is local.
-        if variable_name_problem(name).is_some() {
-            return Err(invalid(
-                "the variable name may hold only letters, digits, _, . and -",
-            ));
-        }
-        let line = format!("{name}={}", quote(value)?);
-        let path = self.root().join(".env");
-        refuse_special(&path)?;
-        let text = read_optional(&path)?;
+        let mut unused = DotenvBackup {
+            dotenv: None,
+            gitignore: None,
+        };
+        let entry = [(name.to_owned(), value.to_owned())];
+        self.set_dotenv_all(&entry, &mut unused.clone(), &mut unused)
+    }
 
-        // Rewrite the last line the reader takes the key from, keeping its terminator;
-        // with no such line, append one in the file's own line-ending style.
-        let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-        let mut out = String::with_capacity(text.len() + line.len() + 2);
-        match lines.iter().rposition(|l| defines(l, name)) {
-            Some(at) => {
-                let ending = &lines[at][lines[at].trim_end_matches(['\r', '\n']).len()..];
-                let replaced = format!("{line}{ending}");
-                lines[at] = &replaced;
-                out.extend(lines);
+    /// Set every `(name, value)` as [`set_dotenv`](Self::set_dotenv) does, in one write: on an
+    /// error `.env` holds none of them. For [`undo_dotenv`](Self::undo_dotenv), `backup` takes
+    /// the `.env` bytes this write started from and `written` the ones it left, which are the
+    /// same after an error. Neither one's `.gitignore` changes.
+    pub fn set_dotenv_all(
+        &mut self,
+        entries: &[(String, String)],
+        backup: &mut DotenvBackup,
+        written: &mut DotenvBackup,
+    ) -> std::io::Result<()> {
+        written.dotenv.clone_from(&backup.dotenv);
+        let mut lines = Vec::with_capacity(entries.len());
+        for (name, value) in entries {
+            // One name rule for every variable writer; only the wording is local.
+            if variable_name_problem(name).is_some() {
+                return Err(invalid(
+                    "the variable name may hold only letters, digits, _, . and -",
+                ));
             }
-            None => {
-                let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
-                out.push_str(&text);
-                if !text.is_empty() && !text.ends_with('\n') {
-                    out.push_str(ending);
-                }
-                out.push_str(&line);
-                out.push_str(ending);
-            }
+            lines.push((name, format!("{name}={}", quote(value)?)));
         }
-        write_replacing(&path, out.as_bytes())?;
-        self.dotenv_hash = Some(hash_bytes(out.as_bytes()));
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let path = self.root().join(".env");
+        let seen = Fingerprint::of(&path);
+        // The bytes this write builds on, not older ones, so an undo keeps an edit made since.
+        let old = read_bytes(&path)?;
+        backup.dotenv.clone_from(&old);
+        written.dotenv.clone_from(&old);
+        let mut text = String::from_utf8(old.unwrap_or_default())
+            .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+        for (name, line) in lines {
+            text = with_line(&text, name, &line);
+        }
+        write_replacing(&path, text.as_bytes(), seen, NewFile::Private)?;
+        self.dotenv_hash = Some(hash_bytes(text.as_bytes()));
+        written.dotenv = Some(text.into_bytes());
         Ok(())
     }
 
@@ -135,6 +177,31 @@ impl Collection {
     }
 }
 
+/// `text` with `line` as the definition of `name`: it replaces the last line the reader takes
+/// the key from, keeping its terminator, or is appended in the text's own line-ending style.
+fn with_line(text: &str, name: &str, line: &str) -> String {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(text.len() + line.len() + 2);
+    match lines.iter().rposition(|l| defines(l, name)) {
+        Some(at) => {
+            let ending = &lines[at][lines[at].trim_end_matches(['\r', '\n']).len()..];
+            let replaced = format!("{line}{ending}");
+            lines[at] = &replaced;
+            out.extend(lines);
+        }
+        None => {
+            let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(text);
+            if !text.is_empty() && !text.ends_with('\n') {
+                out.push_str(ending);
+            }
+            out.push_str(line);
+            out.push_str(ending);
+        }
+    }
+    out
+}
+
 /// Make the ignore file at `path` name `.env`, unless a line already does; true when a line
 /// was appended. A pipe, socket or device there is `InvalidInput`.
 pub(crate) fn add_dotenv_rule(path: &Path) -> std::io::Result<bool> {
@@ -147,33 +214,44 @@ pub(crate) fn add_dotenv_rule(path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Append a `.env` line to the ignore file at `path`, in the file's own line-ending style.
+/// Append a `.env` line to the ignore file at `path`, in the file's own line-ending style. The
+/// file is replaced whole or not at all, and a link to it stays a link.
 pub(crate) fn append_dotenv_rule(path: &Path) -> std::io::Result<()> {
     refuse_special(path)?;
+    let path = &symlink_target(path);
+    let seen = Fingerprint::of(path);
     let mut text = read_optional(path)?;
+    // A rename asks nothing of the file it replaces, so one the user may not write is refused
+    // here. Windows refuses to rename over a read-only file itself.
+    #[cfg(unix)]
+    if let Err(e) = fs::OpenOptions::new().append(true).open(path)
+        && e.kind() != ErrorKind::NotFound
+    {
+        return Err(e);
+    }
     let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
     if !text.is_empty() && !text.ends_with('\n') {
         text.push_str(ending);
     }
     text.push_str(".env");
     text.push_str(ending);
-    fs::write(path, text)
+    write_replacing(path, text.as_bytes(), seen, NewFile::Shared)
 }
 
 /// The file's bytes, or None when it does not exist.
 fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     refuse_special(path)?;
-    match fs::read(path) {
+    match read_regular(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-/// Write `bytes` to `path` keeping its mode, or remove it when there were none.
-fn restore(path: &Path, bytes: Option<&[u8]>) -> std::io::Result<()> {
+/// Write `bytes` to `path` as [`write_replacing`] does, or remove it when there were none.
+fn restore(path: &Path, bytes: Option<&[u8]>, seen: Fingerprint) -> std::io::Result<()> {
     match bytes {
-        Some(bytes) => write_replacing(path, bytes),
+        Some(bytes) => write_replacing(path, bytes, seen, NewFile::Private),
         None => match fs::remove_file(path) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -254,9 +332,25 @@ fn defines(line: &str, key: &str) -> bool {
     })
 }
 
+/// Who may read a file that [`write_replacing`] creates, on Unix.
+#[derive(Clone, Copy)]
+enum NewFile {
+    /// Its owner only, as `.env` holds secrets.
+    Private,
+    /// Whoever the umask lets, as for any other new file.
+    Shared,
+}
+
 /// Replace `path` through a temporary file and a rename, keeping an existing file's mode;
-/// a new file is private to its owner on Unix.
-fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// `new_file` decides the mode of a new one. A rename that has to wait fails once `path` no
+/// longer matches `seen`.
+fn write_replacing(
+    path: &Path,
+    bytes: &[u8],
+    seen: Fingerprint,
+    #[cfg_attr(not(unix), expect(unused_variables, reason = "modes are Unix only"))]
+    new_file: NewFile,
+) -> std::io::Result<()> {
     let existing = match fs::metadata(path) {
         Ok(meta) => Some(meta.permissions()),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -269,18 +363,21 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(match new_file {
+            NewFile::Private => 0o600,
+            NewFile::Shared => 0o666,
+        });
     }
-    let written = options
-        .open(&temp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| match existing {
-            Some(permissions) => fs::set_permissions(&temp, permissions),
-            None => Ok(()),
-        })
-        .and_then(|()| fs::rename(&temp, path));
+    // A name that is taken again belongs to another save, so nothing is removed then.
+    let mut file = options.open(&temp)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| existing.map_or(Ok(()), |permissions| file.set_permissions(permissions)));
+    drop(file);
     if written.is_err() {
-        let _ = fs::remove_file(&temp);
+        remove_temp(&temp);
+        return written;
     }
-    written
+    install_temp(&temp, path, Some(seen))
 }

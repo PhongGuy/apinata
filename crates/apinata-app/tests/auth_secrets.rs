@@ -622,6 +622,33 @@ fn a_conflicted_save_leaves_dotenv_as_it_was_until_overwrite(cx: &mut TestAppCon
     assert!(read(&dir, "r.yml").contains("{{process.env.APINATA_OAUTH2_CLIENT_SECRET}}"));
 }
 
+// A folder at the temporary file's name makes every write of `.env` fail.
+#[gpui_kit::test]
+fn a_save_that_cannot_write_dotenv_takes_its_gitignore_rule_back(cx: &mut TestAppContext) {
+    let file = cc_request("");
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("r.yml", &file),
+        (".env", "X=1\n"),
+        ("..env.apinata-tmp/keep", ""),
+    ]);
+    let model = open(cx, &dir);
+    // Opening the collection may add the rule itself; only the save's own is looked at here.
+    let _ = std::fs::remove_file(dir.path().join(".gitignore"));
+    let _ = notices(cx, &model);
+    type_secret(cx, &model, "r.yml", "CL1ENTs3cret");
+    save(cx, &model, Target::Request(ip("r.yml")));
+    let after = notices(cx, &model);
+    let [NoticeKind::Failed { message, .. }] = after.as_slice() else {
+        panic!("{after:?}");
+    };
+    let expected = "Could not write APINATA_OAUTH2_CLIENT_SECRET to .env: ";
+    assert!(message.starts_with(expected), "{message}");
+    assert_eq!(read(&dir, ".env"), "X=1\n");
+    assert!(!dir.path().join(".gitignore").exists());
+    assert_eq!(read(&dir, "r.yml"), file);
+}
+
 #[gpui_kit::test]
 fn a_conflicted_save_then_revert_leaves_nothing_behind(cx: &mut TestAppContext) {
     let dir = write_tree(&[

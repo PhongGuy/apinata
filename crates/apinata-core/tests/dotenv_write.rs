@@ -143,6 +143,90 @@ fn gitignore_gains_one_dotenv_line() {
     }
 }
 
+// A folder at the temporary name stands in for a disk that fails before the rule is written.
+#[test]
+fn a_rule_that_cannot_be_written_keeps_the_old_gitignore() {
+    let (dir, c) = opened(None);
+    let ignore = dir.path().join(".gitignore");
+    fs::write(&ignore, "node_modules\n").unwrap();
+    fs::create_dir(dir.path().join("..gitignore.apinata-tmp")).unwrap();
+    c.ensure_dotenv_ignored().expect_err("no temporary file");
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "node_modules\n");
+}
+
+// The hard link still names the old file, so it shows whether that one was written in place.
+#[cfg(unix)]
+#[test]
+fn a_rule_goes_into_a_new_file_and_leaves_no_temporary_one() {
+    let (dir, c) = opened(None);
+    let ignore = dir.path().join(".gitignore");
+    let old = dir.path().join("old");
+    fs::write(&ignore, "node_modules\n").unwrap();
+    fs::hard_link(&ignore, &old).unwrap();
+    assert!(c.ensure_dotenv_ignored().expect("written"));
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "node_modules\n.env\n");
+    assert_eq!(fs::read_to_string(&old).unwrap(), "node_modules\n");
+    assert!(!dir.path().join("..gitignore.apinata-tmp").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_gitignore_gains_the_rule_and_stays_a_link() {
+    let (dir, c) = opened(None);
+    fs::create_dir(dir.path().join("shared")).unwrap();
+    let target = dir.path().join("shared/ignore");
+    let ignore = dir.path().join(".gitignore");
+    std::os::unix::fs::symlink("shared/ignore", &ignore).unwrap();
+    // First through a link whose file does not exist yet, then over one that does.
+    for (before, after) in [(None, ".env\n"), (Some("x\n"), "x\n.env\n")] {
+        if let Some(text) = before {
+            fs::write(&target, text).unwrap();
+        }
+        assert!(c.ensure_dotenv_ignored().expect("written"));
+        assert!(fs::symlink_metadata(&ignore).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), after);
+    }
+}
+
+// Git and other users read a .gitignore, so it never becomes private like `.env`.
+#[cfg(unix)]
+#[test]
+fn a_gitignore_keeps_its_mode_and_a_new_one_gets_the_usual_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, c) = opened(None);
+    let ignore = dir.path().join(".gitignore");
+    let mode = |name: &str| {
+        let meta = fs::metadata(dir.path().join(name)).unwrap();
+        meta.permissions().mode() & 0o777
+    };
+    fs::write(dir.path().join("plain"), "").unwrap();
+    assert!(c.ensure_dotenv_ignored().expect("written"));
+    assert_eq!(mode(".gitignore"), mode("plain"));
+
+    fs::write(&ignore, "x\n").unwrap();
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o664)).unwrap();
+    assert!(c.ensure_dotenv_ignored().expect("written"));
+    assert_eq!(mode(".gitignore"), 0o664);
+}
+
+// A rename needs no permission on the file itself, so the write must ask for it.
+#[cfg(unix)]
+#[test]
+fn a_read_only_gitignore_is_refused_and_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, c) = opened(None);
+    let ignore = dir.path().join(".gitignore");
+    fs::write(&ignore, "x\n").unwrap();
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o444)).unwrap();
+    // Root may write it anyway.
+    if fs::OpenOptions::new().append(true).open(&ignore).is_ok() {
+        return;
+    }
+    let err = c.ensure_dotenv_ignored().expect_err("read-only");
+    assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "x\n");
+}
+
 #[test]
 fn quotable_agrees_with_set_dotenv() {
     for value in [
@@ -225,4 +309,79 @@ fn an_undo_keeps_files_changed_since_the_write() {
     let written = c.backup_dotenv().expect("backed up");
     assert!(c.undo_dotenv(&backup, &written).expect("undone"));
     assert_eq!(dotenv(&dir), "A=1\n");
+}
+
+// A `.gitignore` that links to `.env` changes the moment `.env` is put back.
+#[cfg(unix)]
+#[test]
+fn an_undo_keeps_a_gitignore_that_changes_while_dotenv_goes_back() {
+    let (dir, mut c) = opened(Some("A=1\n"));
+    let ignore = dir.path().join(".gitignore");
+    std::os::unix::fs::symlink(".env", &ignore).expect("linked");
+    let backup = c.backup_dotenv().expect("backed up");
+    c.set_dotenv("K", "v").expect("written");
+    let written = c.backup_dotenv().expect("backed up");
+    let err = c.undo_dotenv(&backup, &written).expect_err("half undone");
+    assert_eq!(
+        err.to_string(),
+        ".gitignore changed meanwhile, so it was kept; .env itself is back as it was"
+    );
+    assert_eq!(dotenv(&dir), "A=1\n");
+    assert!(c.reload_path(&dir.path().join(".env")).is_empty());
+    let kept = fs::symlink_metadata(&ignore).expect(".gitignore");
+    assert!(kept.is_symlink(), "the changed .gitignore was replaced");
+}
+
+#[test]
+fn an_undo_leaves_a_file_the_write_never_changed() {
+    let (dir, mut c) = opened(Some("A=1\n"));
+    let backup = c.backup_dotenv().expect("backed up");
+    assert!(c.ensure_dotenv_ignored().expect("ignored"));
+    let written = c.backup_dotenv().expect("backed up");
+    fs::write(dir.path().join(".env"), "A=1\nB=elsewhere\n").expect("changed");
+    assert!(c.undo_dotenv(&backup, &written).expect("undone"));
+    assert_eq!(dotenv(&dir), "A=1\nB=elsewhere\n");
+    assert!(!dir.path().join(".gitignore").exists());
+    // The outside edit still counts as one when the file is reloaded.
+    assert!(!c.reload_path(&dir.path().join(".env")).is_empty());
+}
+
+fn pairs(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(k, v): &(&str, &str)| ((*k).to_owned(), (*v).to_owned());
+    entries.iter().map(owned).collect()
+}
+
+#[test]
+fn several_values_are_written_or_none() {
+    let (dir, mut c) = opened(Some("A=1\r\nK=2"));
+    let mut backup = c.backup_dotenv().expect("backed up");
+    let mut written = backup.clone();
+    let bad = pairs(&[("K", "v"), ("BAD NAME", "w")]);
+    c.set_dotenv_all(&bad, &mut backup, &mut written)
+        .expect_err("a bad name");
+    assert_eq!(dotenv(&dir), "A=1\r\nK=2");
+    assert_eq!(backup, written);
+
+    let good = pairs(&[("K", "v"), ("L", "w")]);
+    c.set_dotenv_all(&good, &mut backup, &mut written)
+        .expect("written");
+    assert_eq!(dotenv(&dir), "A=1\r\nK='v'\r\nL='w'\r\n");
+    assert_eq!(c.backup_dotenv().expect("backed up"), written);
+    assert!(c.reload_path(&dir.path().join(".env")).is_empty());
+    assert!(c.undo_dotenv(&backup, &written).expect("undone"));
+    assert_eq!(dotenv(&dir), "A=1\r\nK=2");
+}
+
+#[test]
+fn an_undo_keeps_an_edit_made_between_the_backup_and_the_write() {
+    let (dir, mut c) = opened(Some("A=1\n"));
+    let mut backup = c.backup_dotenv().expect("backed up");
+    let env = dir.path().join(".env");
+    fs::write(&env, "A=1\nB=elsewhere\n").expect("changed");
+    let mut written = c.backup_dotenv().expect("backed up");
+    c.set_dotenv_all(&pairs(&[("K", "v")]), &mut backup, &mut written)
+        .expect("written");
+    assert_eq!(dotenv(&dir), "A=1\nB=elsewhere\nK='v'\n");
+    assert!(c.undo_dotenv(&backup, &written).expect("undone"));
+    assert_eq!(dotenv(&dir), "A=1\nB=elsewhere\n");
 }
