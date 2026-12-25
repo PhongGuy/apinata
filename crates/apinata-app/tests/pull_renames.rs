@@ -7,9 +7,11 @@ use crate::support::*;
 use std::path::Path;
 use std::sync::Arc;
 
+use apinata_app::command::{Command, Edit, EnvOp, Target};
 use apinata_app::renames_dialog::{self, CheckSecretRenames};
+use apinata_app::snapshot::DiskState;
 use apinata_app::watch::set::notify_factory;
-use apinata_core::{Collection, MemoryStore, SecretStore};
+use apinata_core::{Collection, EnvVariable, MemoryStore, SecretName, SecretStore};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
@@ -204,4 +206,130 @@ fn the_check_command_says_so_when_nothing_was_renamed(cx: &mut TestAppContext) {
         !cx.update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
             .unwrap()
     );
+}
+
+fn run(cx: &mut TestAppContext, s: &Started, command: Command) {
+    s.ws.update(cx, |w, cx| w.send(&s.root, command, cx));
+    cx.run_until_parked();
+}
+
+fn dev() -> Target {
+    Target::Environment("dev".into())
+}
+
+// `token` was renamed to `api_token`, and its value is being typed again while a draft adds a new
+// `token`. The old entry is the draft's until the draft lets go of it; meanwhile nothing is said.
+fn typed_again_while_a_draft_uses_the_old_name(
+    cx: &mut TestAppContext,
+    sb: &Sandbox,
+    col: &tempfile::TempDir,
+) -> (Started, Arc<MemoryStore>) {
+    let (s, store) = app(cx, sb, col, true);
+    rename_outside(sb, col.path());
+    wait_for(cx, "the rename row", |cx| open_rows(cx, &s) == 1);
+    wait_for(cx, "the renamed file", |cx| {
+        let env = Collection::open(col.path()).unwrap();
+        let shown = s.ws.read_with(cx, |w, cx| w.snapshot(&s.root, cx)).unwrap();
+        let dev = shown.content.environments.iter().find(|e| e.name == "dev");
+        env.environment("dev").unwrap().variables() == *dev.unwrap().variables
+    });
+    let from = SecretName::new("dev", "token");
+    s.ws.update(cx, |w, cx| {
+        w.reenter_secret(
+            &s.root,
+            from.clone(),
+            SecretName::new("dev", "api_token"),
+            cx,
+        )
+    });
+    let told = toasts(cx, &s);
+    let both = ["api_token", "token"].map(EnvVariable::secret).to_vec();
+    run(
+        cx,
+        &s,
+        Command::Edit {
+            target: dev(),
+            edit: Edit::Variables(both),
+        },
+    );
+    for (var, value) in [("token", "mine"), ("api_token", "again")] {
+        let (env, var, value) = ("dev".into(), var.into(), value.into());
+        run(
+            cx,
+            &s,
+            Command::Env(EnvOp::SetSecretValue { env, var, value }),
+        );
+    }
+    // Each ask tries to finish the row again.
+    for _ in 0..3 {
+        s.ws.update(cx, |w, cx| w.ask_secret_renames(&s.root, cx));
+        let (reply, rx) = async_channel::bounded(1);
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        run(cx, &s, Command::FilelessSecrets { reply });
+        wait_for(cx, "the actor", |_| !rx.is_empty());
+    }
+    let old = key(col.path(), "token");
+    assert_eq!(store.get(&old).unwrap().as_deref(), Some("mine"));
+    let rows = s.ws.read_with(cx, |w, _| w.secret_renames(&s.root));
+    let waiting = rows.expect("the row waits");
+    assert_eq!(waiting.reentering().len(), 1);
+    assert_eq!((waiting.error(&from), toasts(cx, &s)), (None, told));
+    (s, store)
+}
+
+// The row finishes: the old entry goes and the value typed again stays.
+fn wait_finished(cx: &mut TestAppContext, s: &Started, store: &MemoryStore, col: &Path) {
+    let (old, new) = (key(col, "token"), key(col, "api_token"));
+    wait_for(cx, "the old entry to go", |_| {
+        store.get(&old).unwrap().is_none()
+    });
+    wait_for(cx, "the row to finish", |cx| {
+        (s.ws.read_with(cx, |w, _| w.secret_renames(&s.root)))
+            .is_none_or(|r| r.reentering().is_empty())
+    });
+    assert_eq!(store.get(&new).unwrap().as_deref(), Some("again"));
+}
+
+#[gpui_kit::test]
+fn a_value_typed_again_is_finished_once_the_draft_that_uses_the_old_name_is_discarded(
+    cx: &mut TestAppContext,
+) {
+    let sb = Sandbox::new();
+    let col = repo(&sb);
+    let (s, store) = typed_again_while_a_draft_uses_the_old_name(cx, &sb, &col);
+    run(cx, &s, Command::Revert(dev()));
+    wait_finished(cx, &s, &store, col.path());
+}
+
+// The draft gives up the old name while its file changes on disk, so only an overwrite saves it.
+#[gpui_kit::test]
+fn a_value_typed_again_is_finished_once_a_draft_without_the_old_name_overwrites_the_file(
+    cx: &mut TestAppContext,
+) {
+    let sb = Sandbox::new();
+    let col = repo(&sb);
+    let (s, store) = typed_again_while_a_draft_uses_the_old_name(cx, &sb, &col);
+    let changed = format!("{DEV_RENAMED}color: \"#ff0000\"\n");
+    write(col.path(), "environments/dev.yml", &changed);
+    wait_for(cx, "the change on disk", |cx| {
+        let shown = s.ws.read_with(cx, |w, cx| w.snapshot(&s.root, cx)).unwrap();
+        let mut envs = shown.content.environments.iter();
+        envs.any(|e| e.name == "dev" && e.disk == DiskState::Changed)
+    });
+    let without = ["api_token", "other"].map(EnvVariable::secret).to_vec();
+    run(
+        cx,
+        &s,
+        Command::Edit {
+            target: dev(),
+            edit: Edit::Variables(without),
+        },
+    );
+    let old = key(col.path(), "token");
+    assert_eq!(store.get(&old).unwrap().as_deref(), Some("mine"));
+    run(cx, &s, Command::Overwrite(dev()));
+    wait_finished(cx, &s, &store, col.path());
 }

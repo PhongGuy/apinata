@@ -1069,7 +1069,7 @@ fn delete_allowed<H: SecretHome + ?Sized>(
 /// Refuse with [`EnvError::UsedByUnsaved`] when a secret of a loaded environment with unsaved
 /// changes has the entry of one of `names` of `env`. A store that does not say is
 /// [`EnvError::SecretList`].
-fn refuse_used_by_unsaved<H: SecretHome + ?Sized>(
+pub(crate) fn refuse_used_by_unsaved<H: SecretHome + ?Sized>(
     home: &H,
     env: &str,
     names: &[String],
