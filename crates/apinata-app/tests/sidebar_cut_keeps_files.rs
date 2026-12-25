@@ -3,8 +3,11 @@
 
 use crate::support;
 
+use apinata_app::actor::Faults;
 use apinata_app::command::{Command, TreeOp};
 use apinata_app::sidebar::Sidebar;
+use apinata_app::sidebar::model::node_id;
+use apinata_app::sidebar::paste::ClipMode;
 use apinata_core::ItemPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -26,11 +29,16 @@ fn other(cx: &mut TestAppContext, s: &Started, root: &Path) {
 
 /// Cut the rows `paths` of the first collection together.
 fn cut(cx: &mut TestAppContext, s: &Started, paths: &[&str]) {
+    cut_from(cx, s, 0, paths);
+}
+
+/// Cut the rows `paths` of the collection listed at `at` together.
+fn cut_from(cx: &mut TestAppContext, s: &Started, at: usize, paths: &[&str]) {
     let (first, rest) = paths.split_first().unwrap();
-    cx.update_window(s.win, |_, w, cx| w.click(row(first), cx))
+    cx.update_window(s.win, |_, w, cx| w.click(node_id(at, &ip(first)), cx))
         .unwrap();
     for path in rest {
-        secondary_click(cx, s.win, row(path));
+        secondary_click(cx, s.win, node_id(at, &ip(path)));
     }
     frame(cx, s.win);
     let sb = sidebar(cx, s);
@@ -42,6 +50,13 @@ fn cut(cx: &mut TestAppContext, s: &Started, paths: &[&str]) {
 
 /// Paste into the root of the collection at `root`, `times` in one go.
 fn paste(cx: &mut TestAppContext, s: &Started, root: &Path, times: usize) {
+    start_paste(cx, s, root, times);
+    cx.run_until_parked();
+    frame(cx, s.win);
+}
+
+/// `paste`, returning before any of it has run.
+fn start_paste(cx: &mut TestAppContext, s: &Started, root: &Path, times: usize) {
     let sb = sidebar(cx, s);
     cx.update_window(s.win, |_, w, cx| {
         for _ in 0..times {
@@ -49,8 +64,22 @@ fn paste(cx: &mut TestAppContext, s: &Started, root: &Path, times: usize) {
         }
     })
     .unwrap();
-    cx.run_until_parked();
-    frame(cx, s.win);
+}
+
+/// `start_paste`, run until the copy is asked of the target, which has not begun to write it.
+fn paste_until_sent(cx: &mut TestAppContext, s: &Started, root: &Path) {
+    start_paste(cx, s, root, 1);
+    let sb = sidebar(cx, s);
+    while sb.read_with(cx, |sb, _| sb.batch_roots().is_empty()) {
+        assert!(cx.executor().tick(), "the paste is sent");
+    }
+}
+
+/// The notices about a paste raised so far.
+fn paste_notices(cx: &mut TestAppContext) -> Vec<String> {
+    let mut told = notices(cx);
+    told.retain(|t| t.contains("Pasted"));
+    told
 }
 
 fn clipboard_len(cx: &mut TestAppContext, s: &Started) -> usize {
@@ -392,4 +421,225 @@ fn a_removal_that_stops_halfway_says_the_copy_is_complete(cx: &mut TestAppContex
     };
     let start = "Pasted a complete copy, but only part of the original was deleted: f (p/f: ";
     assert!(told.starts_with(start), "{told}");
+}
+
+fn one_folder() -> tempfile::TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", &folder("F")),
+        ("f/x.yml", &request("X", "http://x/x")),
+    ])
+}
+
+#[gpui_kit::test]
+fn an_original_held_by_a_switch_stays_and_says_so(cx: &mut TestAppContext) {
+    let col = one_folder();
+    let before = tree_of(col.path());
+    let s = started(cx, &col);
+    let to = target();
+    other(cx, &s, to.path());
+    cut(cx, &s, &["f"]);
+    let root = s.root.clone();
+    let _held = when_it_lands(cx, &s, to.path().join("f/x.yml"), move |ws, cx| {
+        ws.begin_switch(&root, cx)
+    });
+    paste(cx, &s, to.path(), 1);
+    assert_eq!(tree_of(col.path()), before);
+    assert_eq!(
+        notices(cx),
+        ["Pasted a copy, but the original was left in place: f \
+          (a branch switch or pull is running)"]
+    );
+    assert_eq!(toast_marks(cx, &s), (false, true, 1), "one warning");
+    assert_eq!(clipboard_len(cx, &s), 0);
+}
+
+#[gpui_kit::test]
+fn an_original_in_a_read_only_collection_stays_and_says_so_once(cx: &mut TestAppContext) {
+    use crate::support::team::{shared_origin, start_team_as, team_started};
+    let sb = crate::git_support::Sandbox::new();
+    let col = one_folder();
+    shared_origin(&sb, col.path());
+    http_ready(cx);
+    let s = team_started(cx, &sb, &col, |_, _| {}).0;
+    let to = target();
+    other(cx, &s, to.path());
+    let debounce = std::time::Duration::from_millis(50);
+    start_team_as(cx, &sb, &s, apinata_core::team::Role::Read, debounce);
+    cut(cx, &s, &["f"]);
+    let before = notices(cx).len();
+    paste(cx, &s, to.path(), 1);
+    assert!(col.path().join("f/x.yml").exists());
+    assert_eq!(
+        notices(cx)[before..],
+        ["Pasted a copy, but the original was left in place: f \
+          (you can only read this collection)"]
+    );
+}
+
+// Whether the source's next snapshot panics. Each test has its own thread, and the test
+// executor runs the actor on it.
+thread_local!(static PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+// The source answers with its copies and stops right after, before the target writes them.
+#[gpui_kit::test]
+fn an_original_in_a_stopped_collection_stays_and_says_so(cx: &mut TestAppContext) {
+    let to = target();
+    let s = started(cx, &to);
+    let col = one_folder();
+    let before = tree_of(col.path());
+    let faults = Faults {
+        publish: Some(|_| assert!(!PANIC.get(), "publish exploded")),
+        ..Faults::default()
+    };
+    s.ws.update(cx, |w, _| w.set_open_faults(faults));
+    other(cx, &s, col.path());
+    cut_from(cx, &s, 1, &["f"]);
+    start_paste(cx, &s, to.path(), 1);
+    PANIC.set(true);
+    s.ws.update(cx, |w, cx| w.send(col.path(), Command::ReloadAll, cx));
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(to.path().join("f/x.yml").exists(), "the copy is written");
+    assert_eq!(tree_of(col.path()), before);
+    assert_eq!(
+        paste_notices(cx),
+        ["Pasted a copy, but the original was left in place: f \
+          (the collection stopped after an internal error)"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_held_original_does_not_keep_one_from_another_collection(cx: &mut TestAppContext) {
+    let (held, free) = (
+        one_folder(),
+        write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("b.yml", &request("B", "http://x/b")),
+        ]),
+    );
+    let s = started(cx, &held);
+    let to = target();
+    other(cx, &s, free.path());
+    other(cx, &s, to.path());
+    let root = s.root.clone();
+    let _held = when_it_lands(cx, &s, to.path().join("f/x.yml"), move |ws, cx| {
+        ws.begin_switch(&root, cx)
+    });
+    cut(cx, &s, &["f"]);
+    paste_until_sent(cx, &s, to.path());
+    let sb = sidebar(cx, &s);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click(node_id(1, &ip("b.yml")), cx);
+        sb.update(cx, |sb, cx| sb.cut_selection(w, cx));
+    })
+    .unwrap();
+    paste(cx, &s, to.path(), 1);
+    assert!(held.path().join("f/x.yml").exists());
+    assert_eq!(tree_of(free.path()), ["opencollection.yml"]);
+    assert!(to.path().join("b.yml").exists());
+    assert_eq!(
+        notices(cx),
+        ["Pasted a copy, but the original was left in place: f \
+          (a branch switch or pull is running)"]
+    );
+}
+
+/// Cut `item` of `col` into an empty collection, and send `ops` to the source once the copy is
+/// under way. The target and the source then answer in an order that depends on the seed.
+fn cut_then(cx: &mut TestAppContext, col: &tempfile::TempDir, item: &str, ops: Vec<TreeOp>) {
+    let s = started(cx, col);
+    let to = target();
+    other(cx, &s, to.path());
+    if let Some(folder) = ip(item).parent().filter(|p| !p.is_root()) {
+        // A click opens the folder, so the row inside it can be cut.
+        cx.update_window(s.win, |_, w, cx| w.click(row(folder.as_str()), cx))
+            .unwrap();
+        frame(cx, s.win);
+    }
+    cut(cx, &s, &[item]);
+    paste_until_sent(cx, &s, to.path());
+    for op in ops {
+        s.ws.update(cx, |w, cx| w.send(&s.root, Command::Tree(op), cx));
+    }
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(
+        to.path().join(ip(item).file_name()).exists(),
+        "it is copied"
+    );
+    assert_eq!(notices(cx), Vec::<String>::new());
+    assert_eq!(clipboard_len(cx, &s), 0, "the cut is spent");
+}
+
+fn into(item: &str, folder: &str) -> TreeOp {
+    TreeOp::Move {
+        item: ip(item),
+        to: apinata_core::DropTarget::Inside(ip(folder)),
+    }
+}
+
+#[gpui_kit::test(iterations = 12)]
+fn a_source_moved_before_the_copy_is_answered_goes_from_its_new_place(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", &folder("F")),
+        ("f/x.yml", &request("X", "http://x/x")),
+        ("t/folder.yml", &folder("T")),
+    ]);
+    cut_then(cx, &col, "f", vec![into("f", "t")]);
+    assert_eq!(tree_of(col.path()), ["opencollection.yml", "t/folder.yml"]);
+}
+
+#[gpui_kit::test(iterations = 12)]
+fn a_source_whose_folder_moved_before_the_answer_goes_from_its_new_place(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("p/folder.yml", &folder("P")),
+        ("p/f/folder.yml", &folder("F")),
+        ("p/f/x.yml", &request("X", "http://x/x")),
+        ("t/folder.yml", &folder("T")),
+    ]);
+    cut_then(cx, &col, "p/f", vec![into("p", "t")]);
+    assert_eq!(
+        tree_of(col.path()),
+        ["opencollection.yml", "t/folder.yml", "t/p/folder.yml"]
+    );
+}
+
+#[gpui_kit::test(iterations = 12)]
+fn a_new_item_where_a_moved_source_was_stays(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("A", "http://x/a")),
+        ("t/folder.yml", &folder("T")),
+    ]);
+    let new = TreeOp::CreateRequest {
+        parent: ItemPath::root(),
+        name: "a".into(),
+    };
+    cut_then(cx, &col, "a.yml", vec![into("a.yml", "t"), new]);
+    assert_eq!(
+        tree_of(col.path()),
+        ["a.yml", "opencollection.yml", "t/folder.yml"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_copy_taken_while_a_cut_lands_stays_in_the_clipboard(cx: &mut TestAppContext) {
+    let col = one_folder();
+    let s = started(cx, &col);
+    let to = target();
+    other(cx, &s, to.path());
+    cut(cx, &s, &["f"]);
+    paste_until_sent(cx, &s, to.path());
+    let sb = sidebar(cx, &s);
+    cx.update_window(s.win, |_, w, cx| {
+        sb.update(cx, |sb, cx| sb.copy_selection(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(tree_of(col.path()), ["opencollection.yml"]);
+    let clip = sb.read_with(cx, |sb, _| (sb.clipboard_len(), sb.clipboard_mode()));
+    assert_eq!(clip, (1, Some(ClipMode::Copy)));
 }

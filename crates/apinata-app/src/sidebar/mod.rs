@@ -2066,7 +2066,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.finish_cuts(root, generation, notices, cx);
+        self.finish_cuts(root, generation, notices, window, cx);
         self.record_outside_trash(root, generation, notices, window, cx);
         if self.batches.is_empty() {
             return;

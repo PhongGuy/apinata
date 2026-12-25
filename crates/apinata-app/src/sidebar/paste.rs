@@ -8,10 +8,12 @@ use apinata_core::{CopyReceipt, DropTarget, ItemPath, PasteSource, TreeError};
 use gpui_kit::{ClipboardItem, Context, Window};
 
 use super::batch::{Batch, Verb};
+use super::for_good::{is_stopped, why_unsent};
 use super::model::{Node, NodeKind};
 use super::multi::row_keys;
 use super::{CopySelected, CutSelected, PasteSelected, Sidebar, ui};
 use crate::command::{Command, Notice, NoticeKind, TreeOp};
+use crate::stale::rebase;
 use crate::ui::ToastKind;
 
 /// Whether a clipboard holds copies or items to move on paste.
@@ -41,7 +43,9 @@ pub(super) struct Cut {
     // The collection the item is in, and the open generation the copy was taken from.
     root: PathBuf,
     generation: u64,
+    // Where the item is now, and where the clipboard says it is.
     item: ItemPath,
+    listed: ItemPath,
     // What the copy holds; nothing else of the original may go.
     receipt: CopyReceipt,
 }
@@ -349,6 +353,7 @@ impl Sidebar {
                         root: from.clone(),
                         generation: *taken,
                         item: item.clone(),
+                        listed: item.clone(),
                         receipt,
                     };
                     (source, Some(cut))
@@ -397,12 +402,14 @@ impl Sidebar {
 
     // A cut pasted into another collection: once a copy is written its source is removed if the
     // copy holds all of it, and the item leaves the clipboard either way. A failed copy leaves
-    // both alone. A cut moved inside its collection leaves it once the move is confirmed.
+    // both alone. A cut moved inside its collection leaves it once the move is confirmed. One
+    // notice tells which sources stayed, also when their collection takes no change now.
     pub(super) fn finish_cuts(
         &mut self,
         root: &Path,
         generation: u64,
         notices: &[Notice],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.cuts.is_empty() && self.moves.is_empty() {
@@ -418,6 +425,20 @@ impl Sidebar {
                 && clip.root == root
             {
                 clip.items.retain(|i| *i != item);
+            }
+        }
+        // A removal is sent as having seen these moves, so nothing else redirects it past them.
+        for notice in notices {
+            let NoticeKind::Moved { from, to } = &notice.kind else {
+                continue;
+            };
+            for cut in self.cuts.values_mut() {
+                if cut.root == root
+                    && cut.generation == generation
+                    && let Some(now) = rebase(&cut.item, from, to)
+                {
+                    cut.item = now;
+                }
             }
         }
         let mut copied: Vec<Cut> = Vec::new();
@@ -440,31 +461,45 @@ impl Sidebar {
         }
         for cut in &copied {
             if let Some(clip) = &mut self.clipboard
+                && clip.mode == ClipMode::Cut
                 && clip.root == cut.root
             {
-                clip.items.retain(|i| *i != cut.item);
+                clip.items.retain(|i| *i != cut.listed);
             }
         }
         if self.clipboard.as_ref().is_some_and(|c| c.items.is_empty()) {
             self.clipboard = None;
         }
         let mut roots: Vec<PathBuf> = copied.iter().map(|c| c.root.clone()).collect();
+        roots.sort();
         roots.dedup();
         for from in roots {
-            let sent: Vec<(u64, ItemPath)> = self.workspace.update(cx, |w, cx| {
-                copied
-                    .iter()
-                    .filter(|c| c.root == from)
-                    .filter_map(|c| {
-                        let op = TreeOp::RemoveCopied {
-                            item: c.item.clone(),
-                            receipt: c.receipt.clone(),
-                        };
-                        Some((w.send(&from, Command::Tree(op), cx)?, c.item.clone()))
-                    })
-                    .collect()
+            let Some(generation) = self.generation(&from, cx) else {
+                continue;
+            };
+            let (sent, unsent) = self.workspace.update(cx, |w, cx| {
+                let (mut sent, mut unsent) = (Vec::new(), Vec::new());
+                // A stopped collection never answers, and a read-only one would raise a second
+                // notice, so neither is asked.
+                let asked = !is_stopped(w, &from, cx) && !w.is_team_read_only(&from);
+                for cut in copied.iter().filter(|c| c.root == from) {
+                    let item = cut.item.clone();
+                    let op = TreeOp::RemoveCopied {
+                        item: item.clone(),
+                        receipt: cut.receipt.clone(),
+                    };
+                    let id = asked.then(|| w.send(&from, Command::Tree(op), cx));
+                    match id.flatten() {
+                        Some(id) => sent.push((id, item)),
+                        None => unsent.push((item, why_unsent(w, &from, cx).to_owned())),
+                    }
+                }
+                let ids: Vec<u64> = sent.iter().map(|(id, _)| *id).collect();
+                w.track_batch(&from, &ids);
+                (sent, unsent)
             });
-            self.track(Verb::RemoveOriginal, &from, sent, cx);
+            let batch = Batch::new(Verb::RemoveOriginal, from, generation, sent);
+            self.track_or_tell(batch.with_unsent(unsent), window, cx);
         }
     }
 }
