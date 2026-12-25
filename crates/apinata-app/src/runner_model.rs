@@ -802,8 +802,8 @@ impl RunnerModel {
         Some(report.with_skipped_files(self.skipped_file_rows.clone()))
     }
 
-    // Whether a run is under way and has sent nothing yet.
-    fn is_planning(&self) -> bool {
+    /// Whether a run is under way and has sent nothing yet.
+    pub(crate) fn is_planning(&self) -> bool {
         matches!(self.state, RunState::Planning)
     }
 

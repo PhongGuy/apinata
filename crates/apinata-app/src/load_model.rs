@@ -417,6 +417,11 @@ impl LoadModel {
         matches!(self.state, LoadState::Planning)
     }
 
+    /// Whether a run is under way and has sent nothing yet, waiting for consent included.
+    pub(crate) fn is_unsent(&self) -> bool {
+        matches!(self.state, LoadState::Planning | LoadState::Confirming)
+    }
+
     /// Starts a load run of the target narrowed by `filter` and `tests_only`; false while a
     /// run is already going. Every outcome, refusal included, lands in [`Self::state`].
     pub fn start(&mut self, filter: TagFilter, tests_only: bool, cx: &mut Context<Self>) -> bool {
@@ -529,11 +534,16 @@ impl LoadModel {
                 planned: ahead,
             };
             let requests = planned.plan.requests().count();
+            // The last look before the plan is handed over: a run ended meanwhile sends nothing.
             let begin = |m: &mut LoadModel, cx: &mut Context<LoadModel>| {
+                if !m.is_unsent() {
+                    return false;
+                }
                 m.plan_requests = requests;
                 m.set_state(running, cx);
+                true
             };
-            if this.update(cx, begin).is_err() {
+            if !this.update(cx, begin).unwrap_or(false) {
                 return;
             }
             let (on_event, rx) = event_relay();

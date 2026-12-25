@@ -192,6 +192,8 @@ pub struct McpModel {
     prompt_drafts: HashMap<(String, String), String>,
     /// The request in flight and what it is about, so only its own button reads as busy.
     calling: Option<(McpSubject, Task<()>)>,
+    /// Whether the request in `calling` was handed to the session.
+    call_sent: bool,
     /// The grace timer after a request ends, while Stop and Escape do nothing.
     settling: Option<Task<()>>,
     last_call: Option<McpCallOutcome>,
@@ -234,6 +236,7 @@ impl McpModel {
             drafts: HashMap::new(),
             prompt_drafts: HashMap::new(),
             calling: None,
+            call_sent: false,
             settling: None,
             last_call: None,
             last_checks: None,
@@ -382,6 +385,11 @@ impl McpModel {
         self.calling.is_some()
     }
 
+    /// Whether a tool call or prompt get is being prepared and has not gone to the server.
+    pub(crate) fn is_call_unsent(&self) -> bool {
+        self.calling.is_some() && !self.call_sent
+    }
+
     /// What the request in flight is about.
     pub fn in_flight(&self) -> Option<&McpSubject> {
         self.calling.as_ref().map(|(subject, _)| subject)
@@ -487,6 +495,7 @@ impl McpModel {
             let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, checks, cx));
         });
         self.calling = Some((subject, task));
+        self.call_sent = false;
         cx.notify();
         true
     }
@@ -526,6 +535,7 @@ impl McpModel {
             let _ = this.update(cx, |m, cx| m.finish_call(attempt, outcome, None, cx));
         });
         self.calling = Some((busy, task));
+        self.call_sent = true;
         cx.notify();
         true
     }
@@ -588,6 +598,7 @@ impl McpModel {
             });
         });
         self.calling = Some((busy, task));
+        self.call_sent = false;
         cx.notify();
         true
     }
@@ -1262,6 +1273,7 @@ async fn run_call(
         Prepared::Ask(question) => question.ask(cx).await,
     };
     let scripts_ran = scripts.is_enabled();
+    this.update(cx, |m, _| m.call_sent = true).ok()?;
     let work = cx.update(|cx| {
         tokio_bridge::spawn(cx, async move {
             let started = Instant::now();
@@ -1354,6 +1366,7 @@ async fn run_prompt(
     let warnings = crate::response_pane::warning_texts(call.warnings());
     hidden.extend(call.hidden().iter().cloned());
     let secrets = derived_secrets(&hidden);
+    this.update(cx, |m, _| m.call_sent = true).ok()?;
     let work =
         cx.update(|cx| tokio_bridge::spawn(cx, async move { session.get_prompt(&call).await }));
     // Only an answered get shows warnings, so a failed one keeps none.
