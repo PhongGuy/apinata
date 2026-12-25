@@ -1284,6 +1284,11 @@ impl SecretStore for ReportOnUse {
         self.report();
         self.inner.list_roots()
     }
+
+    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
+        // Not reported: a comparison does not use the store.
+        self.inner.same_entry(a, b)
+    }
 }
 
 pub(crate) fn default_keychain() -> Arc<dyn SecretStore> {
@@ -1506,5 +1511,20 @@ mod tests {
             inner: Arc::new(inner),
         };
         assert_eq!(store.list(Path::new("/a")).unwrap().len(), 1);
+    }
+
+    // A long Windows path and its plain form are one keychain entry on every system, and a
+    // comparison opens no keychain.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_reporting_wrapper_passes_same_entry_through() {
+        use apinata_core::{LazyKeychain, SecretKey, SecretStore};
+        let store = super::ReportOnUse {
+            name: "keychain",
+            inner: std::sync::Arc::new(LazyKeychain::default()),
+        };
+        let long = SecretKey::new(r"\\?\C:\work\api", "dev", "t");
+        assert!(store.same_entry(&long, &SecretKey::new(r"C:\work\api", "dev", "t")));
+        assert!(!store.same_entry(&long, &SecretKey::new(r"C:\work\api", "dev", "u")));
     }
 }

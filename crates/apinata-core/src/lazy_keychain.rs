@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use crate::keychain::KeychainStore;
+use crate::keychain::{KeychainStore, same_account};
 use crate::secrets::{SecretError, SecretKey, SecretStore};
 
 /// How long one keychain call may take before it is reported unavailable.
@@ -50,9 +50,14 @@ impl SecretStore for LazyKeychain {
     fn list_roots(&self) -> Result<Vec<PathBuf>, SecretError> {
         self.store()?.list_roots()
     }
+
+    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
+        // Compared by name alone, so asking never opens the keychain.
+        same_account(a, b)
+    }
 }
 
-/// Runs each call of `inner` on its own thread; past `limit` it answers
+/// Runs each call of `inner` but `same_entry` on its own thread; past `limit` it answers
 /// `SecretError::Unavailable { message: "keychain unavailable: no answer within {limit} s" }`.
 /// While a timed-out call is still running, new calls are refused at once ("keychain
 /// unavailable: an earlier call has not returned") without spawning. Two concurrent callers can
@@ -164,6 +169,11 @@ impl SecretStore for TimeoutStore {
 
     fn list_roots(&self) -> Result<Vec<PathBuf>, SecretError> {
         self.bounded(|store| store.list_roots())
+    }
+
+    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
+        // Never blocks, so it needs no limit and is answered even while another call hangs.
+        self.inner.same_entry(a, b)
     }
 }
 
@@ -491,5 +501,51 @@ mod tests {
             .err()
             .expect("falls back");
         assert_eq!(why.reason, "it did not answer");
+    }
+
+    /// One collection as Windows spells it in full and as typed: two keys, one keychain entry
+    /// on every system.
+    fn one_entry() -> (SecretKey, SecretKey) {
+        (
+            SecretKey::new(r"\\?\C:\work\api", "dev", "t"),
+            SecretKey::new(r"C:\work\api", "dev", "t"),
+        )
+    }
+
+    #[test]
+    fn the_lazy_keychain_compares_as_the_keychain_does_without_opening_it() {
+        let lazy = LazyKeychain::default();
+        let (long, plain) = one_entry();
+        assert!(lazy.same_entry(&long, &plain));
+        assert!(!lazy.same_entry(&long, &key()));
+        assert!(lazy.store.get().is_none(), "the keychain was opened");
+    }
+
+    /// Every call hangs but `same_entry`, which compares as the keychain does.
+    struct HungKeychain(Hung);
+
+    impl SecretStore for HungKeychain {
+        fn get(&self, key: &SecretKey) -> Result<Option<String>, SecretError> {
+            self.0.get(key)
+        }
+        fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError> {
+            self.0.set(key, value)
+        }
+        fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
+            self.0.delete(key)
+        }
+        fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
+            LazyKeychain::default().same_entry(a, b)
+        }
+    }
+
+    #[test]
+    fn the_timeout_store_passes_same_entry_through_even_while_a_call_hangs() {
+        let hung = Arc::new(HungKeychain(Hung::default()));
+        let store = TimeoutStore::new(hung, Duration::from_millis(50));
+        store.get(&key()).expect_err("the call times out");
+        let (long, plain) = one_entry();
+        assert!(store.same_entry(&long, &plain));
+        assert!(!store.same_entry(&long, &key()));
     }
 }

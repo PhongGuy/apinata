@@ -15,6 +15,8 @@ const SERVICE: &str = "apinata";
 #[non_exhaustive]
 pub struct KeychainStore {
     store: Arc<CredentialStore>,
+    /// The service every entry is kept under: `SERVICE` outside tests.
+    service: &'static str,
 }
 
 impl KeychainStore {
@@ -22,13 +24,19 @@ impl KeychainStore {
     /// one or when it cannot be reached.
     pub fn new() -> Result<KeychainStore, SecretError> {
         let store = platform_store().map_err(map_error)?;
-        Ok(KeychainStore { store })
+        Ok(KeychainStore {
+            store,
+            service: SERVICE,
+        })
     }
 
     /// A store over an injected credential store, so tests need no real keyring.
     #[cfg(test)]
     fn with_store(store: Arc<CredentialStore>) -> KeychainStore {
-        KeychainStore { store }
+        KeychainStore {
+            store,
+            service: SERVICE,
+        }
     }
 
     fn entry(&self, key: &SecretKey) -> Result<Entry, SecretError> {
@@ -36,7 +44,9 @@ impl KeychainStore {
     }
 
     fn entry_named(&self, account: &str) -> Result<Entry, SecretError> {
-        self.store.build(SERVICE, account, None).map_err(map_error)
+        self.store
+            .build(self.service, account, None)
+            .map_err(map_error)
     }
 
     /// Move a secret found under the legacy account to the current one. The new entry is written
@@ -114,7 +124,7 @@ impl SecretStore for KeychainStore {
     fn list(&self, collection: &Path) -> Result<Vec<SecretKey>, SecretError> {
         let lossy = collection.to_string_lossy();
         let paths = [account_path(&strip_verbatim(&lossy)), account_path(&lossy)];
-        let spec = search_spec();
+        let spec = search_spec(self.service);
         let spec = spec.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut seen = HashSet::new();
         let mut keys = Vec::new();
@@ -124,7 +134,7 @@ impl SecretStore for KeychainStore {
             let Some((service, account)) = entry.get_specifiers() else {
                 continue;
             };
-            if service != SERVICE {
+            if service != self.service {
                 continue;
             }
             let Ok([path, environment, variable]) = serde_json::from_str::<[String; 3]>(&account)
@@ -139,7 +149,7 @@ impl SecretStore for KeychainStore {
     }
 
     fn list_roots(&self) -> Result<Vec<PathBuf>, SecretError> {
-        let spec = search_spec();
+        let spec = search_spec(self.service);
         let spec = spec.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut roots = HashSet::new();
         for entry in self.store.search(&spec).map_err(map_error)? {
@@ -147,7 +157,7 @@ impl SecretStore for KeychainStore {
             let Some((service, account)) = entry.get_specifiers() else {
                 continue;
             };
-            if service != SERVICE {
+            if service != self.service {
                 continue;
             }
             let Ok([path, _, _]) = serde_json::from_str::<[String; 3]>(&account) else {
@@ -158,6 +168,10 @@ impl SecretStore for KeychainStore {
             }
         }
         Ok(roots.into_iter().collect())
+    }
+
+    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
+        same_account(a, b)
     }
 }
 
@@ -173,11 +187,11 @@ fn unprefixed(path: &str) -> String {
 }
 
 /// What the platform's `search` accepts: Windows takes only a regex on the target name.
-fn search_spec() -> HashMap<&'static str, String> {
+fn search_spec(service: &str) -> HashMap<&'static str, String> {
     #[cfg(windows)]
-    return HashMap::from([("pattern", format!(r"\.{SERVICE}$"))]);
+    return HashMap::from([("pattern", format!(r"\.{service}$"))]);
     #[cfg(not(windows))]
-    HashMap::from([("service", SERVICE.to_owned())])
+    HashMap::from([("service", service.to_owned())])
 }
 
 /// The keychain account for `key`: a JSON array of its three parts, the path with forward
@@ -186,6 +200,19 @@ fn search_spec() -> HashMap<&'static str, String> {
 fn account(key: &SecretKey) -> String {
     let lossy = key.collection.to_string_lossy();
     account_for(&strip_verbatim(&lossy), key)
+}
+
+/// Whether two keys name one keychain entry: one account name, ignoring case on Windows, whose
+/// credential names are case-insensitive.
+pub(crate) fn same_account(a: &SecretKey, b: &SecretKey) -> bool {
+    let (a, b) = (account(a), account(b));
+    a == b || (cfg!(windows) && equal_ignoring_case(&a, &b))
+}
+
+/// Equal in lower case or in upper case. Windows does not say how it folds a name, so either is
+/// enough: a wrong "equal" only leaves an entry behind, a wrong "different" could delete a value.
+fn equal_ignoring_case(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase() || a.to_uppercase() == b.to_uppercase()
 }
 
 /// The account name saved before the verbatim prefix was dropped, or `None` when the path has
@@ -479,5 +506,63 @@ mod tests {
         cred.set_error(Error::Invalid("armed".into(), "armed".into()));
         assert_eq!(listed(&keychain, "/home/u/c").len(), 1);
         assert!(entry.get_password().is_err());
+    }
+
+    #[test]
+    fn case_is_ignored_in_every_script_and_nothing_else_is() {
+        for (a, b) in [
+            ("dev", "Dev"),
+            ("caf\u{e9}", "CAF\u{c9}"),
+            ("\u{434}\u{435}\u{432}", "\u{414}\u{415}\u{412}"),
+            // A final sigma and a plain one are equal only in upper case.
+            ("\u{3bf}\u{3c2}", "\u{3bf}\u{3c3}"),
+            // The Kelvin sign and `k` are equal only in lower case.
+            ("\u{212a}", "k"),
+        ] {
+            assert!(equal_ignoring_case(a, b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("dev", "dev2"),
+            ("dev", "d\u{e9}v"),
+            ("a-b", "a_b"),
+            ("dev ", "dev"),
+        ] {
+            assert!(!equal_ignoring_case(a, b), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn two_keys_are_one_entry_by_account_and_by_case_only_on_windows() {
+        let (keychain, _raw) = store();
+        let key = SecretKey::new("/home/u/c", "dev", "token");
+        assert!(keychain.same_entry(&key, &key));
+        for other in [
+            SecretKey::new("/home/u/c", "Dev", "token"),
+            SecretKey::new("/home/u/c", "dev", "Token"),
+            SecretKey::new("/home/u/C", "dev", "token"),
+        ] {
+            assert_eq!(keychain.same_entry(&key, &other), cfg!(windows));
+        }
+        assert!(!keychain.same_entry(&key, &SecretKey::new("/home/u/c", "dev", "t")));
+        // The two spellings of one Windows path share an account on every system.
+        let plain = SecretKey::new(r"C:\work\api", "dev", "t");
+        assert!(keychain.same_entry(&verbatim_key(), &plain));
+    }
+
+    #[test]
+    fn a_store_with_its_own_service_sees_no_entry_of_the_apps() {
+        let (keychain, raw) = store();
+        let own = KeychainStore {
+            store: Arc::clone(&raw),
+            service: "case-test",
+        };
+        let key = SecretKey::new("/home/u/c", "dev", "a");
+        keychain.set(&key, "app").unwrap();
+        // Listed first: the mock store keeps an empty entry for each name it is asked about.
+        assert!(listed(&own, "/home/u/c").is_empty());
+        assert_eq!(own.get(&key).unwrap(), None);
+        own.set(&key, "own").unwrap();
+        own.delete(&key).unwrap();
+        assert_eq!(keychain.get(&key).unwrap().as_deref(), Some("app"));
     }
 }

@@ -543,6 +543,10 @@ impl SecretStore for ListOnce<'_> {
     fn list_roots(&self) -> Result<Vec<PathBuf>, SecretError> {
         self.inner.list_roots()
     }
+
+    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
+        self.inner.same_entry(a, b)
+    }
 }
 
 #[cfg(test)]
@@ -559,5 +563,16 @@ mod tests {
             .unwrap();
         let store = ListOnce::new(&inner);
         assert_eq!(store.list_roots().unwrap(), [PathBuf::from("/old/c")]);
+    }
+
+    // A long Windows path and its plain form are one keychain entry on every system, and a
+    // comparison opens no keychain.
+    #[test]
+    fn same_entry_is_passed_through() {
+        let keychain = apinata_core::LazyKeychain::default();
+        let store = ListOnce::new(&keychain);
+        let long = SecretKey::new(r"\\?\C:\work\api", "dev", "t");
+        assert!(store.same_entry(&long, &SecretKey::new(r"C:\work\api", "dev", "t")));
+        assert!(!store.same_entry(&long, &SecretKey::new(r"C:\work\api", "dev", "u")));
     }
 }

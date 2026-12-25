@@ -62,6 +62,12 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, key: &SecretKey, value: &str) -> Result<(), SecretError>;
     /// Remove the value for `key`; removing a missing value succeeds.
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError>;
+    /// Whether `a` and `b` name one entry in this store. Never asks the store and never blocks.
+    /// In doubt it answers true: that can only leave an entry behind, where a wrong false could
+    /// delete a value still in use.
+    fn same_entry(&self, a: &SecretKey, b: &SecretKey) -> bool {
+        a == b
+    }
     /// The keys stored under `collection`, in every environment, in no fixed order. Never reads
     /// a value. The default is `SecretError::Failed`: a store that cannot list has no orphans
     /// to offer, which is not the same as having none.
