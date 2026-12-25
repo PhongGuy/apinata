@@ -6,13 +6,13 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::collection::Trashed;
+use crate::file_replace::replace_file;
 use crate::item_path::ItemPath;
 use crate::trash::TrashHandle;
 
@@ -240,7 +240,7 @@ impl TrashLog {
             entries,
         };
         let text = serde_json::to_string_pretty(&record).map_err(|e| log_error(&file, e))?;
-        write_atomic(&file, text.as_bytes()).map_err(|e| log_error(&file, e))
+        replace_file(&file, text.as_bytes()).map_err(|e| log_error(&file, e))
     }
 }
 
@@ -303,15 +303,4 @@ fn log_error(file: &Path, e: impl std::fmt::Display) -> LogError {
 /// The root as the record names it: canonical when it can be resolved.
 fn canonical(root: &Path) -> PathBuf {
     root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
-}
-
-/// Write through a temporary file in the same directory, so a reader never sees half a record.
-fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(file).map_err(|e| e.error)?;
-    Ok(())
 }

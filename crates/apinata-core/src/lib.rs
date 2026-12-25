@@ -49,6 +49,7 @@ mod example;
 mod execute;
 pub mod export;
 mod file_access;
+mod file_replace;
 mod folder_key;
 mod git;
 mod global_env;
@@ -222,6 +223,7 @@ pub use edit::{
     TokenSource, VarValue, Variable, collection_relative, parse_auth_json,
 };
 pub use file_access::{FileAccess, FileReadError};
+pub use file_replace::replace_file;
 // The auth JSON parser's two paths, for the test that holds them equal.
 pub use connection::{TlsDetails, TlsVersion, status_description};
 pub use content_type_conflict::{ContentTypeConflict, body_content_type, content_type_conflict};
