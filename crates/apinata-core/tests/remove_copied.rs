@@ -369,7 +369,7 @@ fn a_copy_that_would_not_read_back_fails_the_paste_and_leaves_no_copy() {
 }
 
 #[test]
-fn what_the_writer_cannot_say_keeps_the_source_and_names_the_file() {
+fn what_the_writer_cannot_say_goes_along_as_it_is() {
     for value in [
         "0.12345678901234567890",
         "1.10",
@@ -379,19 +379,17 @@ fn what_the_writer_cannot_say_keeps_the_source_and_names_the_file() {
         "!!binary aGk=",
         "!<tag:example.com,2026:x> x",
         "&a 1\nagain: *a",
+        TWO_KEYS,
         // Read as a line break, which takes the spaces after it along.
         "\"a: x\u{2028}  b\"",
         "\"a\u{85}b\"",
     ] {
         let text = noted(value);
-        for (dir, mut c, cut, file, named) in alone_and_nested(&text) {
-            let (_target, receipt) = copied(&c, cut);
-            let err = c.remove_copied(&ip(cut), &receipt).expect_err(value);
-            assert!(matches!(err, TreeError::PartlyCopied { .. }), "{err:?}");
-            let why = format!("{named} has settings that were not copied");
-            assert_eq!(err.to_string(), why, "{value}");
-            assert_eq!(read(&dir, file), text, "{value}");
-            assert_eq!(exists(&dir, "f/y.yml"), cut == "f");
+        for (dir, mut c, cut, file, _) in alone_and_nested(&text) {
+            let (target, receipt) = copied(&c, cut);
+            assert_eq!(read(&target, file), text, "{value}");
+            c.remove_copied(&ip(cut), &receipt).expect(value);
+            assert!(!exists(&dir, cut), "{value}");
         }
     }
 }
@@ -492,8 +490,9 @@ fn a_file_that_only_looks_unlike_its_copy_goes() {
 #[test]
 fn a_file_the_copy_cannot_hold_is_named_before_a_changed_one() {
     let (dir, mut c) = tree();
-    write(&dir, "f/soap.yml", &noted("1.10"));
-    write(&dir, "f/g/y.yml", &noted("3.0"));
+    for (rel, name) in [("f/soap.yml", "soap"), ("f/g/y.yml", "y")] {
+        write(&dir, rel, &with_auth(name, 1, Some("new"), Some("old")));
+    }
     c.reload();
     let (_target, receipt) = copied(&c, "f");
     write(&dir, "f/x.yml", &changed_url("x", 1));
@@ -825,6 +824,213 @@ mod permissions {
         );
         assert!(exists(&target, "f/x.yml") && exists(&target, "f/folder.yml"));
     }
+}
+
+/// `request(name, seq)` with a comment on a line of its own and one after a value.
+fn told(name: &str, seq: u64) -> String {
+    format!("# ask {name} first\n{}", request(name, seq))
+        .replace("method: GET", "method: GET # not POST")
+}
+
+#[test]
+fn a_cut_takes_the_comments_along() {
+    for (rel, file) in [("x.yml", "x.yml"), ("f", "f/x.yml")] {
+        let (from, mut c) = open(&[("opencollection.yml", ROOT), (file, &told("x", 1))]);
+        let (to, receipt) = copied(&c, rel);
+        let removed = c.remove_copied(&ip(rel), &receipt);
+        removed.expect("removes");
+        assert!(!exists(&from, rel));
+        assert_eq!(read(&to, file), told("x", 1));
+    }
+}
+
+// Removing the first renumbers the second, which drops the comments of its original only.
+#[test]
+fn siblings_cut_together_keep_their_comments() {
+    let (from, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &told("a", 1)),
+        ("b.yml", &told("b", 2)),
+        ("d/folder.yml", &format!("# c\n{}", folder("d", 3))),
+    ]);
+    let (to, mut other) = open(&[("opencollection.yml", ROOT)]);
+    let items = ["a.yml", "b.yml", "d"];
+    let taken = items.map(|rel| c.paste_source(&ip(rel)).expect("source").for_cut());
+    for ((source, receipt), rel) in taken.iter().zip(items) {
+        other.paste(&ItemPath::root(), source).expect("pastes");
+        c.remove_copied(&ip(rel), receipt).expect(rel);
+        assert!(!exists(&from, rel), "{rel}");
+    }
+    assert_eq!(read(&to, "a.yml"), told("a", 1));
+    assert_eq!(read(&to, "b.yml"), told("b", 2));
+    assert_eq!(
+        read(&to, "d/folder.yml"),
+        format!("# c\n{}", folder("d", 3))
+    );
+}
+
+// The removal of the first renumbers the second, whose comments then exist only in its copy.
+#[test]
+fn a_sibling_cut_along_keeps_comments_beside_what_the_writer_cannot_say() {
+    for note in ["note: 1.10 # c\n", "note: &a x # c\nagain: *a\n"] {
+        let b = format!("{}{note}", request("b", 2));
+        let (from, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &request("a", 1)),
+            ("b.yml", &b),
+        ]);
+        let (to, mut other) = open(&[("opencollection.yml", ROOT)]);
+        let items = ["a.yml", "b.yml"];
+        let taken = items.map(|rel| c.paste_source(&ip(rel)).expect("source").for_cut());
+        for ((source, receipt), rel) in taken.iter().zip(items) {
+            other.paste(&ItemPath::root(), source).expect("pastes");
+            c.remove_copied(&ip(rel), receipt).expect(rel);
+            assert!(!exists(&from, rel), "{rel}");
+        }
+        assert_eq!(read(&to, "b.yml"), b);
+    }
+}
+
+// Neither top file has a place for its new position, and one below is changed while it is copied.
+#[test]
+fn an_original_whose_comments_were_not_copied_stays_and_names_the_files() {
+    let nowhere = told("x", 1).replace("seq: 1", "seq:");
+    let (from, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("x.yml", &nowhere),
+        ("f/folder.yml", "# c\ndocs: mine\n"),
+        ("f/g/y.yml", &told("y", 1)),
+        ("f/z.yml", &told("z", 1)),
+    ]);
+    for (rel, files, why) in [
+        (
+            "x.yml",
+            &["x.yml"][..],
+            "it has comments that were not copied",
+        ),
+        (
+            "f",
+            &["f/folder.yml", "f/g/y.yml", "f/z.yml"],
+            "\"folder.yml\" and \"g/y.yml\" in it have comments that were not copied",
+        ),
+    ] {
+        let before: Vec<String> = files.iter().map(|file| read(&from, file)).collect();
+        write(&from, "f/g/y.yml", &request("y", 1));
+        let (to, receipt) = copied(&c, rel);
+        write(&from, "f/g/y.yml", &told("y", 1));
+        let removed = c.remove_copied(&ip(rel), &receipt);
+        let err = removed.expect_err(rel);
+        assert!(
+            matches!(err, TreeError::CommentsNotCopied { .. }),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), why);
+        for (file, before) in files.iter().zip(before) {
+            assert_eq!(read(&from, file), before);
+            assert!(exists(&to, file));
+        }
+    }
+}
+
+// The same files without a comment lose nothing, so they go.
+#[test]
+fn a_file_the_writer_had_to_write_goes_when_it_has_no_comments() {
+    let (from, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", "docs: \"a # b\"\n"),
+    ]);
+    let (_to, receipt) = copied(&c, "f");
+    let removed = c.remove_copied(&ip("f"), &receipt);
+    removed.expect("removes");
+    assert!(!exists(&from, "f"));
+}
+
+#[test]
+fn settings_that_were_not_copied_are_named_before_comments() {
+    let (_from, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", "# c\ndocs: mine\n"),
+        ("f/x.yml", &with_auth("x", 1, Some("new"), Some("old"))),
+    ]);
+    let (_to, receipt) = copied(&c, "f");
+    let removed = c.remove_copied(&ip("f"), &receipt);
+    assert_eq!(
+        removed.expect_err("kept").to_string(),
+        "\"x.yml\" in it has settings that were not copied"
+    );
+}
+
+// The writer makes the copy of a file with both blocks, even of two that read alike.
+#[test]
+fn two_auth_blocks_that_read_alike_keep_an_original_with_more_to_lose() {
+    let long = "1234567890123456789012345678901234567890123";
+    let (current, old) = (format!("{long}456"), format!("{long}999"));
+    let digits = with_auth("x", 1, Some(&current), Some(&old));
+    let comment = format!("# c\n{}", with_auth("x", 1, Some("a"), Some("a")));
+    for (text, why) in [
+        (digits, "has settings that were not copied"),
+        (comment, "has comments that were not copied"),
+    ] {
+        for (dir, mut c, cut, file, named) in alone_and_nested(&text) {
+            let (target, receipt) = copied(&c, cut);
+            let copy = read(&target, file);
+            assert!(!copy.contains(&old) && !copy.contains("runtime"), "{copy}");
+            let err = c.remove_copied(&ip(cut), &receipt).expect_err(why);
+            assert_eq!(err.to_string(), format!("{named} {why}"));
+            assert_eq!(read(&dir, file), text);
+        }
+    }
+}
+
+// Without a paste nothing says that the comments are anywhere else.
+#[test]
+fn a_receipt_that_was_never_pasted_keeps_an_original_with_comments() {
+    let (from, mut c) = open(&[("opencollection.yml", ROOT), ("x.yml", &told("x", 1))]);
+    let (_source, receipt) = c.paste_source(&ip("x.yml")).expect("source").for_cut();
+    c.remove_copied(&ip("x.yml"), &receipt).expect_err("kept");
+    assert_eq!(read(&from, "x.yml"), told("x", 1));
+}
+
+// A name over several lines cannot be replaced in place, so the writer makes a copy that needs
+// another one.
+#[test]
+fn a_new_name_that_cost_the_comments_keeps_the_original() {
+    let text = told("x", 1).replace("name: x", "name: x\n    y");
+    let (from, mut c) = open(&[("opencollection.yml", ROOT), ("x.yml", &text)]);
+    let (to, mut other) = open(&[("opencollection.yml", ROOT)]);
+    let (source, receipt) = c.paste_source(&ip("x.yml")).expect("source").for_cut();
+    other.paste(&ItemPath::root(), &source).expect("pastes");
+    assert_eq!(read(&to, "x.yml"), text);
+    let second = other.paste(&ItemPath::root(), &source).expect("pastes");
+    assert!(!read(&to, second.as_str()).contains('#'));
+    let removed = c.remove_copied(&ip("x.yml"), &receipt);
+    assert_eq!(
+        removed.expect_err("kept").to_string(),
+        "it has comments that were not copied"
+    );
+    assert_eq!(read(&from, "x.yml"), text);
+}
+
+// The renumbering rewrites only the folder's own file, so the one in it still has its comment.
+#[test]
+fn a_folder_cut_after_a_sibling_stays_for_a_comment_in_it_that_was_not_copied() {
+    let text = format!("# c\n{}", with_auth("x", 1, Some("a"), Some("a")));
+    let (from, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("e/folder.yml", &folder("e", 1)),
+        ("f/folder.yml", &folder("f", 2)),
+        ("f/x.yml", &text),
+    ]);
+    let (_e, e) = copied(&c, "e");
+    let (_f, f) = copied(&c, "f");
+    c.remove_copied(&ip("e"), &e).expect("removes");
+    assert_eq!(disk_seq(&from, "f/folder.yml"), Some(1));
+    let removed = c.remove_copied(&ip("f"), &f);
+    assert_eq!(
+        removed.expect_err("kept").to_string(),
+        "\"x.yml\" in it has comments that were not copied"
+    );
+    assert_eq!(read(&from, "f/x.yml"), text);
 }
 
 // The app watches every folder of an open collection. On Windows that keeps a handle on each,

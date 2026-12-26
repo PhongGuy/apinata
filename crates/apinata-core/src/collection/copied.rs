@@ -1,6 +1,6 @@
 //! Removing the original of a cut, only as far as its copy holds it.
 
-use super::paste::{Copied, Entry, top_folder_root};
+use super::paste::{Copied, Entry, Written, has_comments, top_folder_root};
 use super::tree::{INFO_ORDER, io_error};
 use super::{Collection, FOLDER_FILE, Folder};
 use crate::config_file::FolderFile;
@@ -30,6 +30,7 @@ use yaml_serde::{Mapping, Value};
 #[non_exhaustive]
 pub struct CopyReceipt {
     entry: Arc<Entry>,
+    written: Arc<Written>,
 }
 
 /// Prints no content, which may hold secrets.
@@ -40,8 +41,8 @@ impl std::fmt::Debug for CopyReceipt {
 }
 
 impl CopyReceipt {
-    pub(super) fn new(entry: Arc<Entry>) -> CopyReceipt {
-        CopyReceipt { entry }
+    pub(super) fn new(entry: Arc<Entry>, written: Arc<Written>) -> CopyReceipt {
+        CopyReceipt { entry, written }
     }
 }
 
@@ -56,13 +57,13 @@ struct Found<'a> {
 impl Collection {
     /// Remove the original of a cut at `item` once its copy is written, then renumber its
     /// siblings as [`Collection::delete`] does. All of it must be in `receipt` and read as it was
-    /// copied, or differ only by the app's own renumbering, and say nothing but comments that the
-    /// copy does not; what is already gone counts as removed.
+    /// copied, or differ only by the app's own renumbering, and have no settings or comments that
+    /// the copy lacks; what is already gone counts as removed.
     ///
-    /// Fails with `UnsavedEdits`, `NotCopied`, `Linked`, `PartlyCopied` or `CopyChanged` when the
-    /// original holds anything else, `PartlyDeleted` when the removal stops after something is
-    /// gone, and otherwise as `delete` does. Nothing is deleted on any error but `PartlyDeleted`
-    /// and `DeletedRenumber`.
+    /// Fails with `UnsavedEdits`, `NotCopied`, `Linked`, `PartlyCopied` (settings),
+    /// `CommentsNotCopied` or `CopyChanged` when the original holds anything else, `PartlyDeleted`
+    /// when the removal stops after something is gone, and otherwise as `delete` does. Nothing is
+    /// deleted on any error but `PartlyDeleted` and `DeletedRenumber`.
     pub fn remove_copied(
         &mut self,
         item: &ItemPath,
@@ -106,7 +107,7 @@ fn folder_has_edits(folder: &Folder) -> bool {
 
 /// Check that everything at `full` is in `receipt` and reads as it was copied, changing nothing.
 /// Names are gathered before any content is judged, so what was not copied is reported first,
-/// then links, then settings the copy lacks, then a changed file.
+/// then links, then settings the copy lacks, then comments it lacks, then a changed file.
 fn check<'a>(
     full: &Path,
     item: &ItemPath,
@@ -139,11 +140,17 @@ fn check<'a>(
         full.to_path_buf()
     };
     // Every file is judged before any is reported, so that all the copy lacks is named at once.
-    let (mut partial, mut failed) = (Vec::new(), None);
+    let (mut settings, mut comments, mut failed) = (Vec::new(), Vec::new(), None);
     for (path, copied) in &found.files {
-        let mut lacks = copied.left_out;
+        let is_top = *path == top;
+        let kept = if is_top {
+            receipt.written.top_kept()
+        } else {
+            copied.kept.is_some()
+        };
+        let mut beyond = Beyond::Nothing;
         match look(path, copied) {
-            Ok((State::AsCopied, bytes)) => lacks |= !copy_says_all(&bytes, *path == top),
+            Ok((State::AsCopied, bytes)) => beyond = beyond_copy(&bytes, is_top, kept),
             Ok((State::Changed, _)) => {
                 failed.get_or_insert_with(changed);
             }
@@ -152,28 +159,65 @@ fn check<'a>(
                 failed.get_or_insert_with(|| io_error(path, e));
             }
         }
-        if lacks {
-            partial.push(path_in(full, path));
+        if copied.left_out {
+            beyond = Beyond::Settings;
+        }
+        match beyond {
+            Beyond::Settings => settings.push(path_in(full, path)),
+            Beyond::Comments => comments.push(path_in(full, path)),
+            Beyond::Nothing => {}
         }
     }
-    if !partial.is_empty() {
-        partial.sort();
+    let named = |mut files: Vec<String>| {
+        files.sort();
+        if is_folder { files } else { Vec::new() }
+    };
+    if !settings.is_empty() {
         return Err(TreeError::PartlyCopied {
             item: item.clone(),
-            files: if is_folder { partial } else { Vec::new() },
+            files: named(settings),
+        });
+    }
+    if !comments.is_empty() {
+        return Err(TreeError::CommentsNotCopied {
+            item: item.clone(),
+            files: named(comments),
         });
     }
     failed.map_or(Ok(found), Err)
 }
 
-/// Whether a copy says all that its original `bytes` say, comments aside. That the original did
-/// not change is not enough, since reading and writing drop what they have no form for. `is_top`
-/// marks the file whose name and `seq` the paste replaced.
-fn copy_says_all(bytes: &[u8], is_top: bool) -> bool {
+/// What an original says that its copy does not.
+enum Beyond {
+    Settings,
+    Comments,
+    Nothing,
+}
+
+/// What the original `bytes` say beyond their copy. That the original did not change is not
+/// enough, since reading and writing drop what they have no form for. `is_top` marks the file whose
+/// name and `seq` the paste replaced, and `kept` a copy made from the file's own text.
+fn beyond_copy(bytes: &[u8], is_top: bool, kept: bool) -> Beyond {
+    if kept && !is_top {
+        return Beyond::Nothing;
+    }
     let (Ok(text), Ok(root)) = (std::str::from_utf8(bytes), read_mapping(bytes)) else {
-        return false;
+        return Beyond::Settings;
     };
-    (!is_top || replaced_info_is_ordinary(&root)) && same_content(text, &to_bruno_yaml(&root))
+    if is_top && !replaced_info_is_ordinary(&root) {
+        return Beyond::Settings;
+    }
+    if kept {
+        return Beyond::Nothing;
+    }
+    if !same_content(text, &to_bruno_yaml(&root)) {
+        return Beyond::Settings;
+    }
+    if has_comments(text) {
+        Beyond::Comments
+    } else {
+        Beyond::Nothing
+    }
 }
 
 /// Whether what the paste replaced in `info` was a name and a `seq`, or nothing.

@@ -15,6 +15,7 @@ use crate::js::js_trim;
 use crate::naming::{create_unique, create_unique_numbered, suffixed};
 use crate::opaque::OpaqueItem;
 use kept::Kept;
+pub(super) use kept::has_comments;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,8 +41,18 @@ pub struct PasteSource {
 
 /// What the last paste of a source wrote. A paste only borrows the source, so it is told here.
 #[derive(Debug, Default)]
-struct Written {
+pub(super) struct Written {
     comments: AtomicBool,
+    /// Whether the pasted item's own file was written from its own text.
+    top_kept: AtomicBool,
+}
+
+impl Written {
+    /// Whether the last paste wrote the pasted item's own file from its own text, and so with its
+    /// comments. False while nothing was pasted.
+    pub(super) fn top_kept(&self) -> bool {
+        self.top_kept.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Debug)]
@@ -130,7 +141,7 @@ impl PasteSource {
     /// once the returned source has been pasted. That paste waits until the copy is on the disk.
     pub fn for_cut(mut self) -> (PasteSource, CopyReceipt) {
         self.cut = true;
-        let receipt = CopyReceipt::new(Arc::clone(&self.entry));
+        let receipt = CopyReceipt::new(Arc::clone(&self.entry), Arc::clone(&self.written));
         (self, receipt)
     }
 
@@ -139,6 +150,9 @@ impl PasteSource {
     fn wrote(&self, own: bool, top: Option<&Kept>, children: &[Entry]) {
         let comments = !own && (top.is_some_and(Kept::has_comments) || any_comments(children));
         self.written.comments.store(comments, Ordering::Relaxed);
+        self.written
+            .top_kept
+            .store(top.is_some(), Ordering::Relaxed);
     }
 }
 
@@ -327,6 +341,7 @@ impl Collection {
         source: &PasteSource,
     ) -> Result<ItemPath, TreeError> {
         source.written.comments.store(false, Ordering::Relaxed);
+        source.written.top_kept.store(false, Ordering::Relaxed);
         let disk = source.cut.then_some(disk);
         let dir = self.folder(target).ok_or_else(|| TreeError::NotFound {
             item: target.clone(),
