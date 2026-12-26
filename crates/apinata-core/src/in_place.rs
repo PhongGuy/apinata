@@ -1,5 +1,5 @@
 //! Tells an entry on disk from another one that has its name, or that a link leads to, and
-//! removes an entry only while it is the one that was loaded.
+//! removes or renames an entry only while it is the one that was loaded.
 
 use crate::error::{DiskAction, TreeError};
 use crate::item_path::ItemPath;
@@ -24,8 +24,8 @@ impl Kind {
     }
 }
 
-/// An entry as it was loaded, removed only through its own calls. Each asks the disk again right
-/// before, since another program may have put something else there.
+/// An entry as it was loaded, removed and renamed only through its own calls. Each asks the disk
+/// again right before, since another program may have put something else there.
 #[derive(Debug)]
 pub(crate) enum Spot<'a> {
     /// The file or folder of an item in the collection at `root`.
@@ -36,11 +36,13 @@ pub(crate) enum Spot<'a> {
     },
 }
 
-/// Why an entry was left alone, or what its removal failed with.
+/// Why an entry was left alone, or what the call on it failed with.
 #[derive(Debug)]
 pub(crate) enum Refusal {
     /// It, or a folder above it, is no longer what was loaded.
     Changed,
+    /// The folder it was to go to, or one above that, is no longer a real folder.
+    TargetChanged { folder: ItemPath },
     /// Windows reads its path as another one.
     UnsafeName,
     /// A file system call failed at `path`.
@@ -53,6 +55,7 @@ impl Refusal {
         let item = item.clone();
         match self {
             Refusal::Changed => TreeError::ChangedOnDisk { item, action },
+            Refusal::TargetChanged { folder } => TreeError::TargetChangedOnDisk { folder },
             Refusal::UnsafeName => TreeError::UnsafeName { item, action },
             Refusal::Io { path, source } => TreeError::Io { path, source },
         }
@@ -106,6 +109,20 @@ impl Spot<'_> {
         self.checked(|path| fs::remove_dir_all(path))
     }
 
+    /// Renames the entry to `to`, once the folders on the way there are checked too. The caller
+    /// asks [`is_free`] first, since a rename replaces a file that has the name.
+    pub(crate) fn rename(&self, to: &Spot<'_>) -> Result<(), Refusal> {
+        let Spot::Item { root, item, .. } = *self;
+        let path = item.to_path(root);
+        self.check()?;
+        let Spot::Item { root, item, .. } = *to;
+        if cfg!(windows) && windows_reads_another_name(item) {
+            return Err(Refusal::UnsafeName);
+        }
+        check_target(root, &item.parent().unwrap_or_else(ItemPath::root))?;
+        fs::rename(&path, item.to_path(root)).map_err(|source| Refusal::Io { path, source })
+    }
+
     /// Runs `call` on the entry's path right after the check.
     fn checked(&self, call: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), Refusal> {
         let Spot::Item { root, item, .. } = *self;
@@ -113,6 +130,24 @@ impl Spot<'_> {
         self.check()?;
         call(&path).map_err(|source| Refusal::Io { path, source })
     }
+}
+
+/// Refuses unless each folder from the root down to `dir`, itself included, is a real one. A
+/// missing one passes, as in [`Spot::check`].
+pub(crate) fn check_folders(root: &Path, dir: &ItemPath) -> Result<(), Refusal> {
+    let kind = Kind::Folder;
+    let item = dir;
+    Spot::Item { root, item, kind }.check()
+}
+
+/// [`check_folders`] for the folder an entry is to go to, which a refusal then names.
+pub(crate) fn check_target(root: &Path, dir: &ItemPath) -> Result<(), Refusal> {
+    check_folders(root, dir).map_err(|refusal| match refusal {
+        Refusal::Changed => Refusal::TargetChanged {
+            folder: dir.clone(),
+        },
+        refusal => refusal,
+    })
 }
 
 /// Whether a segment ends in a dot or a space. Windows drops that ending, so a delete of `x.`

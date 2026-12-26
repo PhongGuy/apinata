@@ -417,6 +417,7 @@ mod import_update_support;
 mod import_update_take;
 mod import_write;
 mod in_place_names;
+mod in_place_tree;
 mod inherited_headers;
 mod item_folder;
 mod item_ops;

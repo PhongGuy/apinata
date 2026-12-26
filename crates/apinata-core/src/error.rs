@@ -1193,6 +1193,12 @@ pub enum TreeError {
         /// What did not happen to it.
         action: DiskAction,
     },
+    /// The folder an item was to go to, or one above that, is no longer a real folder.
+    #[error("the folder it was to go to changed on disk, so nothing was moved")]
+    TargetChangedOnDisk {
+        /// The folder the item was to go to.
+        folder: ItemPath,
+    },
     /// Windows reads the item's path as another one, so nothing was done to it.
     #[error(
         "a name in its path ends in a dot or a space, which Windows reads as another name, \

@@ -92,6 +92,36 @@ fn a_segment_ending_in_a_dot_or_a_space_is_another_name_on_windows() {
     }
 }
 
+#[test]
+fn a_rename_is_refused_at_either_end_and_moves_nothing() {
+    let (dir, out) = (dir_with(&[]), dir_with(&["x.yml"]));
+    for name in ["f", "t"] {
+        fs::create_dir(dir.path().join(name)).expect("mkdir");
+    }
+    fs::write(dir.path().join("f/x.yml"), "mine").expect("write");
+    let item = |path: &str| ItemPath::new(path).expect("valid");
+    let (from, to) = (item("f/x.yml"), item("t/x 1.yml"));
+    let spot = |item| Spot::Item {
+        root: dir.path(),
+        item,
+        kind: Kind::File,
+    };
+    fs::remove_dir(dir.path().join("t")).expect("rm");
+    link(out.path(), &dir.path().join("t"));
+    let refused = spot(&from).rename(&spot(&to)).expect_err("the target");
+    assert!(
+        matches!(&refused, Refusal::TargetChanged { folder } if *folder == item("t")),
+        "{refused:?}"
+    );
+    assert!(dir.path().join("f/x.yml").exists());
+    fs::remove_dir_all(dir.path().join("f")).expect("rm");
+    link(out.path(), &dir.path().join("f"));
+    let free = item("x.yml");
+    let refused = spot(&from).rename(&spot(&free)).expect_err("the source");
+    assert!(matches!(refused, Refusal::Changed), "{refused:?}");
+    assert_eq!(fs::read_dir(out.path()).expect("outside").count(), 1);
+}
+
 // Everything below rests on rules only Windows has, so only its own CI job proves it.
 
 #[cfg(windows)]
