@@ -377,7 +377,7 @@ fn set_method_and_url(
             Ok(()) => return Ok(()),
             Err(SaveError::Conflict { .. }) if !retried => retried = true,
             Err(e) => {
-                let _ = c.revert(&file);
+                let _ = c.revert_failed_save(&file);
                 let conflict = match &e {
                     SaveError::Conflict { path } => Some(path.clone()),
                     _ => None,
@@ -385,7 +385,7 @@ fn set_method_and_url(
                 return Err((e.to_string(), conflict));
             }
         }
-        let _ = c.revert(&file);
+        let _ = c.revert_failed_save(&file);
     }
 }
 
@@ -1081,7 +1081,7 @@ pub fn update_folder(
     match outcome {
         Ok(changed) => Ok(FolderUpdate { file, changed }),
         Err(e) => {
-            let _ = c.revert(&file);
+            let _ = c.revert_failed_save(&file);
             Err(e)
         }
     }

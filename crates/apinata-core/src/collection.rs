@@ -70,6 +70,8 @@ pub struct Collection {
     drafts: Vec<RequestFile>,
     /// The last `n` handed to a draft name.
     draft_count: u64,
+    /// What reads of the disk that no caller asked for found, until someone takes it.
+    unreported: Vec<Change>,
 }
 
 /// A directory of requests and sub-folders.
@@ -177,6 +179,7 @@ impl Collection {
             ignore,
             drafts: Vec::new(),
             draft_count: 0,
+            unreported: Vec::new(),
         })
     }
 

@@ -72,8 +72,45 @@ impl Collection {
     /// Fold one path the watcher reported, under [`Collection::root`], into the collection. A
     /// path outside the collection or naming no item yields nothing; an ignored one
     /// ([`Collection::is_ignored`]) reads as gone from disk, so it only drops what the tree
-    /// still holds there. Failures to read or parse become load errors.
+    /// still holds there. Failures to read or parse become load errors. Changes kept for
+    /// [`Collection::take_changes`] come first, whatever `path` is.
     pub fn reload_path(&mut self, path: &Path) -> Vec<Change> {
+        self.catch_up_path(path);
+        self.take_changes()
+    }
+
+    /// Rescan everything: each difference once, sorted by path. Changes kept for
+    /// [`Collection::take_changes`] come first.
+    pub fn reload(&mut self) -> Vec<Change> {
+        self.catch_up();
+        self.take_changes()
+    }
+
+    /// The changes found while another call read the disk, such as one that failed half way and
+    /// read the collection again, oldest first. Each is given once, here or by the next reload.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.unreported)
+    }
+
+    /// Rescan everything on core's own account and keep what it finds.
+    pub(crate) fn catch_up(&mut self) {
+        let found = self.rescan();
+        self.keep_changes(found);
+    }
+
+    /// Fold `path` on core's own account and keep what it finds.
+    pub(crate) fn catch_up_path(&mut self, path: &Path) {
+        let found = self.fold_path(path);
+        self.keep_changes(found);
+    }
+
+    /// Keep `changes`, which the caller found but does not hand on.
+    pub(super) fn keep_changes(&mut self, changes: impl IntoIterator<Item = Change>) {
+        self.unreported.extend(changes);
+    }
+
+    #[must_use]
+    pub(super) fn fold_path(&mut self, path: &Path) -> Vec<Change> {
         let Some(rel) = self.item_path(path) else {
             return Vec::new();
         };
@@ -157,12 +194,12 @@ impl Collection {
             }
         }
         for path in paths {
-            self.reload_path(&path);
+            self.catch_up_path(&path);
         }
     }
 
-    /// Rescan everything: each difference once, sorted by path.
-    pub fn reload(&mut self) -> Vec<Change> {
+    #[must_use]
+    fn rescan(&mut self) -> Vec<Change> {
         // Directories first, parents before children, so a folder that appears or goes is
         // reported once and nothing beneath it is visited again.
         let mut dirs = BTreeSet::new();
@@ -174,7 +211,7 @@ impl Collection {
             if reported.iter().any(|r| dir.starts_with(r)) {
                 continue;
             }
-            let found = self.reload_path(&dir);
+            let found = self.fold_path(&dir);
             if !found.is_empty() {
                 reported.push(dir);
             }
@@ -199,7 +236,7 @@ impl Collection {
         );
         for file in files {
             if !reported.iter().any(|r| file.starts_with(r)) {
-                changes.extend(self.reload_path(&file));
+                changes.extend(self.fold_path(&file));
             }
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -258,7 +295,7 @@ impl Collection {
         // Rescan under the new list; the root file's own change is already reported above.
         if let Some(ignore) = ignore.filter(|i| *i != self.ignore) {
             self.ignore = ignore;
-            changes.extend(self.reload().into_iter().filter(|c| c.path != full));
+            changes.extend(self.rescan().into_iter().filter(|c| c.path != full));
         }
         changes
     }
@@ -646,7 +683,7 @@ impl Collection {
             .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() || m.is_file()))
             .collect();
         entries.sort();
-        let inner: Vec<Change> = entries.iter().flat_map(|p| self.reload_path(p)).collect();
+        let inner: Vec<Change> = entries.iter().flat_map(|p| self.fold_path(p)).collect();
         let mut items = BTreeSet::new();
         if let Some(folder) = self.item_path(full).and_then(|rel| self.folder(&rel)) {
             item_files(folder, &mut items);

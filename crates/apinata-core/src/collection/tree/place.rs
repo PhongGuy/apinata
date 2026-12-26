@@ -105,7 +105,7 @@ impl Collection {
         let written = named
             .and_then(|()| (seqs.iter()).try_for_each(|(path, seq)| self.write_stored(path, *seq)));
         if let Err(source) = written {
-            self.reload();
+            self.catch_up();
             return Err(TreeError::Renumber {
                 moved: placed,
                 source: Box::new(source),

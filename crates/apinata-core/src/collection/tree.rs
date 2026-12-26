@@ -996,7 +996,7 @@ impl Collection {
                 message: e.to_string(),
             },
         })?;
-        self.reload_path(&full);
+        self.catch_up_path(&full);
         Ok(())
     }
 
@@ -1098,7 +1098,7 @@ impl Collection {
     /// no longer matches the disk, so it is read again first.
     fn refused(&mut self, refusal: Refusal, item: &ItemPath, action: DiskAction) -> TreeError {
         if !matches!(refusal, Refusal::Io { .. }) {
-            self.reload();
+            self.catch_up();
         }
         refusal.for_item(item, action)
     }
@@ -1180,7 +1180,7 @@ impl Collection {
             Err(error) => {
                 // A removal that fails part-way has already deleted some files: reload to
                 // match disk.
-                self.reload();
+                self.catch_up();
                 return Err(error);
             }
         };
@@ -1389,7 +1389,7 @@ impl Collection {
     fn write_seqs(&mut self, changes: Vec<(ItemPath, u64)>) -> Result<(), TreeError> {
         for (path, seq) in &changes {
             if let Err(error) = self.write_seq(path, *seq) {
-                self.reload();
+                self.catch_up();
                 return Err(error);
             }
         }

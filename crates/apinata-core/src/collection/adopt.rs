@@ -74,10 +74,12 @@ impl Collection {
             .into_document();
 
         // Read the disk first, so its bytes are the snapshot and a later watcher event is quiet.
-        self.reload_path(&full);
+        let found = self.fold_path(&full);
         if self.opaque_item(item).is_some() {
+            self.keep_changes(found);
             return Err(AdoptError::NotARequest);
         }
+        // From here `found` stays silent: the returned change stands for this file.
         match self.request_mut(item) {
             // A request still dirty after the reload holds edits newer than the copy, which was
             // its last save, so they stay and only the unsaved mark is added.

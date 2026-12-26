@@ -426,6 +426,7 @@ mod json_filter;
 mod json_syntax;
 mod jwt;
 mod jwt_auth_edit;
+mod kept_changes;
 mod kind_convert;
 mod leak_helpers;
 mod legacy_convert;
