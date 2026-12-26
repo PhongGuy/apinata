@@ -643,3 +643,84 @@ fn a_copy_taken_while_a_cut_lands_stays_in_the_clipboard(cx: &mut TestAppContext
     let clip = sb.read_with(cx, |sb, _| (sb.clipboard_len(), sb.clipboard_mode()));
     assert_eq!(clip, (1, Some(ClipMode::Copy)));
 }
+
+const COMMENTS_COPIED: &str =
+    "Comments in the files were copied too. The app doesn't show them, so check them for secrets.";
+
+fn commented(name: &str) -> String {
+    format!("# token: abc\n{}", request(name, "http://x/x"))
+}
+
+fn copy_selected(cx: &mut TestAppContext, s: &Started) {
+    let sb = sidebar(cx, s);
+    cx.update_window(s.win, |_, w, cx| {
+        sb.update(cx, |sb, cx| sb.copy_selection(w, cx))
+    })
+    .unwrap();
+}
+
+/// Pastes three items, two with comments, into another collection and checks the one notice.
+fn paste_commented(cx: &mut TestAppContext, is_cut: bool) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &commented("A")),
+        ("f/x.yml", &commented("X")),
+        ("g/x.yml", &request("X", "http://x/x")),
+    ]);
+    let s = started(cx, &col);
+    let to = target();
+    other(cx, &s, to.path());
+    cut(cx, &s, &["a.yml", "f", "g"]);
+    if !is_cut {
+        copy_selected(cx, &s);
+    }
+    paste(cx, &s, to.path(), 1);
+    assert_eq!(notices(cx), [COMMENTS_COPIED]);
+    assert_eq!(toast_marks(cx, &s), (false, true, 1), "one warning");
+    let x = std::fs::read_to_string(to.path().join("f/x.yml")).unwrap();
+    assert_eq!(x, commented("X"));
+    assert_eq!(col.path().join("f/x.yml").exists(), !is_cut);
+}
+
+#[gpui_kit::test]
+fn comments_cut_into_another_collection_are_told_once(cx: &mut TestAppContext) {
+    paste_commented(cx, true);
+}
+
+#[gpui_kit::test]
+fn comments_copied_into_another_collection_are_told_once(cx: &mut TestAppContext) {
+    paste_commented(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_paste_in_the_same_collection_says_nothing_of_comments(cx: &mut TestAppContext) {
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &commented("A"))]);
+    let s = started(cx, &col);
+    cut(cx, &s, &["a.yml"]);
+    copy_selected(cx, &s);
+    paste(cx, &s, col.path(), 1);
+    let copy = std::fs::read_to_string(col.path().join("a (copy).yml")).unwrap();
+    assert!(copy.starts_with("# token: abc\n"), "{copy}");
+    assert_eq!(notices(cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn an_original_whose_comments_were_not_copied_stays_and_says_so(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", "# token: abc\ndocs: mine\n"),
+        ("f/x.yml", &request("X", "http://x/x")),
+    ]);
+    let s = started(cx, &col);
+    let to = target();
+    other(cx, &s, to.path());
+    cut(cx, &s, &["f"]);
+    paste(cx, &s, to.path(), 1);
+    assert_eq!(
+        notices(cx),
+        ["Pasted a copy, but the original was left in place: f \
+          (\"folder.yml\" in it has comments that were not copied)"]
+    );
+    let left = std::fs::read_to_string(col.path().join("f/folder.yml")).unwrap();
+    assert_eq!(left, "# token: abc\ndocs: mine\n");
+}
