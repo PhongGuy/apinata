@@ -81,9 +81,9 @@ pub(super) struct Copied {
 
 /// What to write to one file: its own text where that is kept, else `root` through the writer.
 #[derive(Clone, Copy)]
-struct Body<'a> {
-    root: &'a Mapping,
-    kept: Option<&'a Kept>,
+pub(super) struct Body<'a> {
+    pub(super) root: &'a Mapping,
+    pub(super) kept: Option<&'a Kept>,
 }
 
 impl<'a> From<&'a Copied> for Body<'a> {
@@ -158,16 +158,18 @@ fn any_comments(entries: &[Entry]) -> bool {
 /// Which content of each file a snapshot takes: what was last saved (paste) or what the user
 /// sees now, unsaved edits included (duplicate).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Content {
+pub(super) enum Content {
     Saved,
     Current,
 }
 
 impl Content {
-    fn of(self, doc: &Document) -> Copied {
+    pub(super) fn of(self, doc: &Document) -> Copied {
         let (content, kept) = match self {
             Content::Saved => (doc.saved(), Kept::read(doc)),
-            Content::Current => (doc.mapping(), None),
+            // The file's text does not have an unsaved edit, so the writer makes that copy.
+            Content::Current if doc.is_dirty() => (doc.mapping(), None),
+            Content::Current => (doc.mapping(), Kept::read(doc)),
         };
         Copied {
             content: content.clone(),
@@ -431,7 +433,8 @@ impl Collection {
     /// edits included and drafts left out. Children keep their file names, names and `seq`s;
     /// the copy takes the next `seq` among its siblings, and its directory is named as
     /// [`Collection::create_folder`] names one; a numeric suffix on it goes on the display name
-    /// too. The source is left as it was. Returns the copy's path.
+    /// too. Each file without unsaved edits keeps its own text as in [`Collection::paste`]. The
+    /// source is left as it was. Returns the copy's path.
     ///
     /// Fails with `InvalidMove` for the root, `NotFound` unless `item` is a folder,
     /// `InvalidName` for a name `create_folder` refuses, and `Io` when a write fails (the
@@ -639,7 +642,11 @@ fn write_file(path: &Path, body: Body, disk: Option<&dyn Disk>) -> Result<(), Tr
 
 /// Write `body` to `path`, which must not exist. With a `disk` the original goes next, so the
 /// file is synced before it is closed. A failure leaves no file behind.
-fn create_synced(path: &Path, body: Body, disk: Option<&dyn Disk>) -> std::io::Result<()> {
+pub(super) fn create_synced(
+    path: &Path,
+    body: Body,
+    disk: Option<&dyn Disk>,
+) -> std::io::Result<()> {
     let finish = |file: &fs::File| disk.map_or(Ok(()), |disk| synced(disk.sync_file(file)));
     match body.kept {
         Some(kept) => create_text(path, kept.text(), finish),

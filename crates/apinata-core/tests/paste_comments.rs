@@ -240,3 +240,159 @@ fn a_text_with_a_part_that_loading_would_pass_over_is_not_copied() {
         assert!(tree_support::exists(&to, "f/y.yml"));
     }
 }
+
+// The save wrote the file without its old block, so its text can be copied from then on.
+#[test]
+fn a_comment_added_after_a_save_that_dropped_the_old_block_is_copied() {
+    for old in ["OLD", "new"] {
+        let (from, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("f/x.yml", &two_tokens("new", old)),
+        ]);
+        let x = c.request_mut(&ip("f/x.yml")).expect("there");
+        x.set_url("https://x.test/mine");
+        x.save().expect("saves");
+        let now = format!("# mine\n{}", read(&from, "f/x.yml"));
+        write(&from, "f/x.yml", &now);
+        c.reload();
+        let (to, mut other) = target();
+        let source = c.paste_source(&ip("f")).expect("source");
+        other.paste(&ItemPath::root(), &source).expect("pastes");
+        assert_eq!(read(&to, "f/x.yml"), now);
+        assert!(source.carried_comments());
+    }
+}
+
+// Loading only moves this block, so nothing is left out and the text can stay.
+#[test]
+fn an_old_auth_block_on_its_own_stays_where_it_is() {
+    let old = |seq| {
+        let auth = "runtime:\n  auth: # old\n    type: bearer\n    token: t\n";
+        format!("{}{auth}", request("x", seq))
+    };
+    let (_from, c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("x.yml", &old(1)),
+        ("f/x.yml", &old(1)),
+    ]);
+    let (to, mut other) = target();
+    for (rel, file, seq) in [("x.yml", "x.yml", 2), ("f", "f/x.yml", 1)] {
+        let source = c.paste_source(&ip(rel)).expect("source");
+        other.paste(&ItemPath::root(), &source).expect("pastes");
+        assert_eq!(read(&to, file), old(seq));
+        assert!(source.carried_comments());
+    }
+}
+
+#[test]
+fn a_duplicate_has_no_token_that_loading_left_out() {
+    for (current, old) in TOKENS {
+        let text = two_tokens(current, old);
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("x.yml", &text),
+            ("f/x.yml", &text),
+        ]);
+        c.clone_request(&ip("x.yml"), "x2").expect("duplicates");
+        c.clone_folder(&ip("f"), "f2").expect("duplicates");
+        for rel in ["x2.yml", "f2/x.yml"] {
+            let copy = read(&dir, rel);
+            assert!(copy.contains("token: ") && !copy.contains(old), "{rel}");
+        }
+    }
+}
+
+#[test]
+fn a_duplicate_keeps_the_comments_of_every_file_without_unsaved_edits() {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("x.yml", &told("x", 1)),
+        ("f/folder.yml", &format!("# c\n{}", folder("f", 2))),
+        ("f/y.yml", &told("y", 1)),
+        ("f/z.yml", &told("z", 2)),
+    ]);
+    let z = c.request_mut(&ip("f/z.yml")).expect("there");
+    z.set_url("https://x.test/mine");
+    c.clone_request(&ip("x.yml"), "x2").expect("duplicates");
+    c.clone_folder(&ip("f"), "f2").expect("duplicates");
+    let x2 = told("x", 3).replace("name: x\n", "name: x2\n");
+    assert_eq!(read(&dir, "x2.yml"), x2);
+    let f2 = format!("# c\n{}", folder("f2", 4));
+    assert_eq!(read(&dir, "f2/folder.yml"), f2);
+    assert_eq!(read(&dir, "f2/y.yml"), told("y", 1));
+    let z = read(&dir, "f2/z.yml");
+    assert!(z.contains("x.test/mine") && !z.contains('#'), "{z}");
+}
+
+// The file or directory is taken but the display name is not, so both get a number.
+#[test]
+fn a_duplicate_with_a_numbered_name_keeps_its_comments() {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("x.yml", &told("x", 1)),
+        ("f/folder.yml", &format!("# c\n{}", folder("f", 2))),
+    ]);
+    write(&dir, "x2.yml", "taken");
+    fs::create_dir(dir.path().join("f2")).expect("mkdir");
+    let x = c.clone_request(&ip("x.yml"), "x2").expect("duplicates");
+    let f = c.clone_folder(&ip("f"), "f2").expect("duplicates");
+    let shown = c.request(&x).expect("in the tree").name().to_owned();
+    assert_ne!(shown, "x2");
+    let copy = told("x", 3).replace("name: x\n", &format!("name: {shown}\n"));
+    assert_eq!(read(&dir, x.as_str()), copy);
+    let shown = c.folder(&f).expect("in the tree").name().to_owned();
+    assert_ne!(shown, "f2");
+    let copy = format!("# c\n{}", folder(&shown, 4));
+    assert_eq!(read(&dir, &format!("{f}/folder.yml")), copy);
+    assert_eq!(read(&dir, "x2.yml"), "taken");
+}
+
+#[test]
+fn a_duplicate_of_a_file_changed_or_gone_on_disk_is_what_was_loaded() {
+    for gone in [false, true] {
+        let text = request("x", 1);
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("x.yml", &text),
+            ("f/x.yml", &text),
+        ]);
+        for rel in ["x.yml", "f/x.yml"] {
+            write(&dir, rel, &format!("{text}docs: theirs # later\n"));
+            if gone {
+                fs::remove_file(dir.path().join(rel)).expect("rm");
+            }
+        }
+        c.clone_request(&ip("x.yml"), "x2").expect("duplicates");
+        c.clone_folder(&ip("f"), "f2").expect("duplicates");
+        for rel in ["x2.yml", "f2/x.yml"] {
+            let copy = read(&dir, rel);
+            assert!(copy.contains("x.test") && !copy.contains("theirs"), "{rel}");
+        }
+    }
+}
+
+// An edit taken back leaves the content as it was saved, but the old block is still in the file.
+#[test]
+fn a_duplicate_with_an_edit_made_or_taken_back_has_no_old_token() {
+    for (current, old) in TOKENS {
+        for taken_back in [false, true] {
+            let (dir, mut c) = open(&[
+                ("opencollection.yml", ROOT),
+                ("f/x.yml", &two_tokens(current, old)),
+            ]);
+            let x = c.request_mut(&ip("f/x.yml")).expect("there");
+            let url = x.url().to_owned();
+            x.set_url("https://x.test/mine");
+            if taken_back {
+                x.set_url(&url);
+            }
+            c.clone_request(&ip("f/x.yml"), "x2").expect("duplicates");
+            c.clone_folder(&ip("f"), "f2").expect("duplicates");
+            for rel in ["f/x2.yml", "f2/x.yml"] {
+                let copy = read(&dir, rel);
+                assert!(copy.contains("token: ") && !copy.contains(old), "{rel}");
+                assert_eq!(copy.contains("x.test/mine"), !taken_back, "{rel}");
+            }
+        }
+    }
+}

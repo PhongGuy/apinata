@@ -1,6 +1,7 @@
 //! Tree operations: create, clone, rename, delete and move for requests and folders, written
 //! to disk at once with Bruno's file names, layout and `seq` values.
 
+use super::paste::{Body, Content, Copied, create_synced};
 use super::{
     Collection, ENVIRONMENTS_DIR, FOLDER_FILE, Folder, WORKSPACE_FILE, is_item_file, sort_lists,
     sort_load_errors, walk,
@@ -652,7 +653,9 @@ impl Collection {
 impl Collection {
     /// Copy the request at `item`, unsaved edits included, beside it as `name` (trimmed), with
     /// the next `seq` among its siblings. When the file name is taken, the file and the display
-    /// name get the same numeric suffix. The source is left as it was. Returns the copy's path.
+    /// name get the same numeric suffix. Without unsaved edits the copy keeps the file's own text,
+    /// comments and layout included, as [`Collection::paste`] does. The source is left as it was.
+    /// Returns the copy's path.
     ///
     /// Fails with `NotFound` unless `item` is an `http` request, and otherwise like
     /// [`Collection::create_request`].
@@ -662,28 +665,28 @@ impl Collection {
             return Err(not_found());
         }
         let source = self.request(item).ok_or_else(not_found)?;
-        let root = source.document().mapping().clone();
-        self.clone_file(item, root, name)
+        let copied = Content::Current.of(source.document());
+        self.clone_file(item, &copied, name)
     }
 
     /// Copy the opaque item at `item` beside it as `name` (trimmed), with the next `seq` among
-    /// its siblings and every other field as it is. Its file is named as
-    /// [`Collection::clone_request`] names one. Returns the copy's path.
+    /// its siblings and all else as [`Collection::clone_request`] copies it. Its file is named the
+    /// same way too. Returns the copy's path.
     ///
     /// Fails with `NotFound` unless `item` is an opaque item, and otherwise like
     /// [`Collection::clone_request`].
     pub fn clone_opaque(&mut self, item: &ItemPath, name: &str) -> Result<ItemPath, TreeError> {
         let not_found = || TreeError::NotFound { item: item.clone() };
         let source = self.opaque_item(item).ok_or_else(not_found)?;
-        let root = source.document().mapping().clone();
-        self.clone_file(item, root, name)
+        let copied = Content::Current.of(source.document());
+        self.clone_file(item, &copied, name)
     }
 
-    /// Write `root`, renamed to `name` and given the next `seq`, as a new file beside `item`.
+    /// Write `copied`, renamed to `name` and given the next `seq`, as a new file beside `item`.
     fn clone_file(
         &mut self,
         item: &ItemPath,
-        mut root: Mapping,
+        copied: &Copied,
         name: &str,
     ) -> Result<ItemPath, TreeError> {
         let not_found = || TreeError::NotFound { item: item.clone() };
@@ -694,6 +697,7 @@ impl Collection {
         let seq = new_seq(&parent, dir);
         let dir_path = dir.path.clone();
         self.refuse_hidden(&dir_path.join(format!("{stem}.yml")), name)?;
+        let mut root = copied.content.clone();
         set_value(
             &mut root,
             &["info", "seq"],
@@ -705,8 +709,13 @@ impl Collection {
         let (path, _) = create_unique_numbered(&dir_path, &stem, Some("yml"), |p, n| {
             let mut root = root.clone();
             let shown = suffixed(name, None, n);
+            let kept = copied.kept.as_ref().and_then(|k| k.with_info(&shown, seq));
             set_value(&mut root, &["info", "name"], Value::from(shown), INFO_ORDER);
-            Document::create(p, root)
+            let body = Body {
+                root: &root,
+                kept: kept.as_ref(),
+            };
+            create_synced(p, body, None)
         })
         .map_err(|e| create_error(name, &dir_path, e))?;
         self.insert_file(&parent, &path)
