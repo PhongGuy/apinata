@@ -233,6 +233,7 @@ fn list<'a>(full: &Path, item: &ItemPath, top: &'a Entry) -> Result<Found<'a>, T
                             content: top_folder_root(None, dir_name, 1),
                             hash: None,
                             left_out: false,
+                            kept: None,
                         };
                         match state(&path, &bare).map_err(|e| io_error(&path, e))? {
                             State::Changed => left.push(shown),

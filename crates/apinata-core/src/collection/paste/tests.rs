@@ -162,3 +162,50 @@ fn a_disk_that_cannot_sync_still_takes_the_copy() {
         assert!(target.request(&ip("f/g/y.yml")).is_some());
     }
 }
+
+#[test]
+fn a_file_that_is_there_already_is_never_written_over() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("x.yml");
+    fs::write(&path, "mine").expect("write");
+    let (_from, c) = collection(&["x.yml"]);
+    let source = c.paste_source(&ip("x.yml")).expect("source");
+    let Entry::File { copied, .. } = &*source.entry else {
+        panic!("a file")
+    };
+    assert!(copied.kept.is_some());
+    let err = create_synced(&path, Body::from(copied), None).expect_err("taken");
+    assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_to_string(&path).expect("read"), "mine");
+}
+
+#[test]
+fn a_numbered_directory_numbers_the_name_in_a_kept_text() {
+    let (dir, _) = collection(&["f/x.yml"]);
+    let text = "# team\ninfo:\n  name: f # mine\n  type: folder\n  seq: 1\n";
+    fs::write(dir.path().join("f/folder.yml"), text).expect("write");
+    let c = Collection::open(dir.path()).expect("opens");
+    let source = c.paste_source(&ip("f")).expect("source");
+    let Entry::Dir {
+        folder_file,
+        children,
+        ..
+    } = &*source.entry
+    else {
+        panic!("a folder")
+    };
+    let copy = FolderCopy {
+        stem: "f",
+        name: "f",
+        seq: 2,
+        folder_file: folder_file.as_ref(),
+        children,
+    };
+    let (path, kept) = (c.write_copy(&ItemPath::root(), &copy, None)).expect("writes");
+    let written = fs::read_to_string(path.join(FOLDER_FILE)).expect("read");
+    let expected = text
+        .replace("name: f", "name: f 1")
+        .replace("seq: 1", "seq: 2");
+    assert_eq!(written, expected);
+    assert_eq!(kept.expect("kept").text(), expected);
+}

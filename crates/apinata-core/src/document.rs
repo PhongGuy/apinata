@@ -219,19 +219,8 @@ impl Document {
         root: Mapping,
         finish: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
     ) -> std::io::Result<Document> {
-        use std::io::Write;
         let text = to_checked_yaml(&root)?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        let written = file.write_all(text.as_bytes()).and_then(|()| finish(&file));
-        // Closed first: Windows may refuse to remove an open file.
-        drop(file);
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(path);
-            return Err(e);
-        }
+        create_text(path, &text, finish)?;
         Ok(Document {
             path: path.to_path_buf(),
             saved: root.clone(),
@@ -801,6 +790,27 @@ fn same_value(a: &Value, b: &Value) -> bool {
         }
         _ => a == b,
     }
+}
+
+/// Write `text` to the new file `path`, which must not exist, and run `finish` on it before it is
+/// closed. A failed write or `finish` leaves no file behind.
+pub(crate) fn create_text(
+    path: &Path,
+    text: &str,
+    finish: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file.write_all(text.as_bytes()).and_then(|()| finish(&file));
+    // Closed first: Windows may refuse to remove an open file.
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 /// `.<file>.apinata-tmp` beside `path`; never ends in `.yml`, so a directory walk skips it.

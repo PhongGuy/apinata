@@ -41,6 +41,7 @@ mod oauth2_support;
 mod openapi_support;
 mod parity;
 mod paste;
+mod paste_comments;
 mod percent_text;
 mod resolve_hint;
 mod response_view;

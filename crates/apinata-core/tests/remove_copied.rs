@@ -203,14 +203,14 @@ fn every_rewrite_of_a_copied_file_but_a_renumbering_keeps_the_folder() {
     }
 }
 
-// Key order, line endings and flow style the source always had are no change, even though the copy
-// was written without them.
+// Key order, line endings and flow style the source always had are no change, and the copy has
+// them.
 #[test]
 fn an_untouched_source_goes_however_it_was_written() {
     let text = "http:\r\n  url: https://x.test/x\r\n  method: GET\r\nnote: {a: 1}\r\ninfo:\r\n  type: http\r\n  name: x\r\n";
     let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("f/x.yml", text)]);
     let (target, receipt) = copied(&c, "f");
-    assert_ne!(read(&target, "f/x.yml"), text);
+    assert_eq!(read(&target, "f/x.yml"), text);
     c.remove_copied(&ip("f"), &receipt).expect("removes");
     assert!(!exists(&dir, "f"));
 }
@@ -337,10 +337,14 @@ fn text_that_needs_its_escapes_or_quotes_moves_with_a_cut() {
 }
 
 // `1` and `1.0` are two keys that are both written `1`.
+const TWO_KEYS: &str = "{1: a, 1.0: b}";
+
+// The file changed on the disk since it was loaded, so the writer has to make the copy.
 #[test]
 fn a_copy_that_would_not_read_back_fails_the_paste_and_leaves_no_copy() {
-    let text = noted("{1: a, 1.0: b}");
-    for (dir, c, cut, file, _) in alone_and_nested(&text) {
+    for (dir, c, cut, file, _) in alone_and_nested(&noted(TWO_KEYS)) {
+        let now = noted("changed");
+        write(&dir, file, &now);
         let (to, mut target) = open(&[("opencollection.yml", ROOT)]);
         for for_cut in [true, false] {
             let mut source = c.paste_source(&ip(cut)).expect("source");
@@ -360,7 +364,7 @@ fn a_copy_that_would_not_read_back_fails_the_paste_and_leaves_no_copy() {
             assert_eq!(left, 1, "only opencollection.yml");
             assert!(target.folder(&ip("f")).is_none() && target.request(&ip("x.yml")).is_none());
         }
-        assert_eq!(read(&dir, file), text);
+        assert_eq!(read(&dir, file), now);
     }
 }
 
