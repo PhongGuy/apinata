@@ -1033,6 +1033,90 @@ fn a_folder_cut_after_a_sibling_stays_for_a_comment_in_it_that_was_not_copied() 
     assert_eq!(read(&from, "f/x.yml"), text);
 }
 
+/// Cut `rel`, whose own file is `file`, together with a sibling before it whose original goes
+/// first. The file has `at_copy` in it while it is copied, and `text` before and after. Returns
+/// how the removal of `rel` ends, after checking that the sibling's removal rewrote the file.
+fn cut_after_a_sibling(
+    (rel, file): (&str, &str),
+    text: &str,
+    at_copy: &str,
+) -> (TempDir, Collection, Result<(), TreeError>) {
+    // The one that stays keeps the first position, so a file without a `seq` gets a new one too.
+    let (first, siblings) = if rel == file {
+        let [a, b] = ["a", "b"].map(|name| request(name, 1));
+        ("a.yml", [("a.yml", a), ("b.yml", b)])
+    } else {
+        let [a, b] = ["a", "b"].map(|name| folder(name, 1));
+        ("a", [("a/folder.yml", a), ("b/folder.yml", b)])
+    };
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        (siblings[0].0, &siblings[0].1),
+        (siblings[1].0, &siblings[1].1),
+        (file, text),
+    ]);
+    let (_first, first_receipt) = copied(&c, first);
+    write(&dir, file, at_copy);
+    let (_target, receipt) = copied(&c, rel);
+    write(&dir, file, text);
+    c.remove_copied(&ip(first), &first_receipt)
+        .expect("removes");
+    let rewritten = read(&dir, file);
+    assert!(rewritten != text && !rewritten.contains('#'), "{rewritten}");
+    let result = c.remove_copied(&ip(rel), &receipt);
+    if result.is_err() {
+        assert_eq!(read(&dir, file), rewritten);
+    }
+    (dir, c, result)
+}
+
+/// Asserts that the original stayed since its file is no longer the one that was copied.
+#[track_caller]
+fn changed_since(result: Result<(), TreeError>) {
+    let err = result.expect_err("kept");
+    assert!(matches!(err, TreeError::CopyChanged { .. }), "{err:?}");
+}
+
+// The writer made the copy of the changed file, and by the time of the check the comments are gone
+// from the original too, so only the hash tells that there was more.
+#[test]
+fn an_original_restored_after_the_copy_and_then_renumbered_stays() {
+    let f = format!("# c\n{}", folder("f", 3));
+    for (rel, file, text, at_copy) in [
+        ("x.yml", "x.yml", told("x", 3), changed_url("x", 3)),
+        ("f", "f/folder.yml", f, folder("other", 3)),
+    ] {
+        let (_dir, _c, result) = cut_after_a_sibling((rel, file), &text, &at_copy);
+        changed_since(result);
+    }
+}
+
+// The new `seq` has no place in such a text, so the writer made the copy.
+#[test]
+fn a_renumbered_original_without_a_place_for_its_seq_stays_only_if_it_had_comments() {
+    let plain = request("x", 3).replace("seq: 3", "seq:");
+    let (dir, _c, result) = cut_after_a_sibling(("x.yml", "x.yml"), &plain, &plain);
+    result.expect("removes");
+    assert!(!exists(&dir, "x.yml"));
+    let text = format!("# c\n{plain}");
+    let (_dir, _c, result) = cut_after_a_sibling(("x.yml", "x.yml"), &text, &text);
+    changed_since(result);
+}
+
+// No text of such a file is kept, so nothing shows what it had. The rewrite dropped the old block,
+// and with that the next copy has everything.
+#[test]
+fn renumbered_auth_blocks_that_read_alike_stay_until_they_are_cut_again() {
+    let plain = with_auth("x", 3, Some("a"), Some("a"));
+    for text in [format!("# c\n{plain}"), plain] {
+        let (dir, mut c, result) = cut_after_a_sibling(("x.yml", "x.yml"), &text, &text);
+        changed_since(result);
+        let (_target, receipt) = copied(&c, "x.yml");
+        c.remove_copied(&ip("x.yml"), &receipt).expect("removes");
+        assert!(!exists(&dir, "x.yml"));
+    }
+}
+
 // The app watches every folder of an open collection. On Windows that keeps a handle on each,
 // which may let a removed folder linger in the one above it.
 #[test]

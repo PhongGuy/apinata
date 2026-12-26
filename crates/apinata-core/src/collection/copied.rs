@@ -58,7 +58,9 @@ impl Collection {
     /// Remove the original of a cut at `item` once its copy is written, then renumber its
     /// siblings as [`Collection::delete`] does. All of it must be in `receipt` and read as it was
     /// copied, or differ only by the app's own renumbering, and have no settings or comments that
-    /// the copy lacks; what is already gone counts as removed.
+    /// the copy lacks; what is already gone counts as removed. A renumbered file must also be known
+    /// to have had nothing more before that, or it counts as changed; a `folder.yml` that the
+    /// renumbering itself made is exempt.
     ///
     /// Fails with `UnsavedEdits`, `NotCopied`, `Linked`, `PartlyCopied` (settings),
     /// `CommentsNotCopied` or `CopyChanged` when the original holds anything else, `PartlyDeleted`
@@ -150,7 +152,21 @@ fn check<'a>(
         };
         let mut beyond = Beyond::Nothing;
         match look(path, copied) {
-            Ok((State::AsCopied, bytes)) => beyond = beyond_copy(&bytes, is_top, kept),
+            Ok((State::AsCopied, bytes)) => {
+                beyond = beyond_copy(&bytes, is_top, kept);
+                // A rewrite since the copy may have stripped what the copy lacks, so only the text
+                // from before it can show that nothing was lost.
+                let rewritten = copied.hash.is_some_and(|hash| hash != hash_bytes(&bytes));
+                let had_no_more = || {
+                    copied.kept.as_ref().is_some_and(|own| {
+                        let own = own.text().as_bytes();
+                        matches!(beyond_copy(own, is_top, kept), Beyond::Nothing)
+                    })
+                };
+                if rewritten && !had_no_more() {
+                    failed.get_or_insert_with(changed);
+                }
+            }
             Ok((State::Changed, _)) => {
                 failed.get_or_insert_with(changed);
             }
