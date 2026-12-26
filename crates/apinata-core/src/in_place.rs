@@ -1,12 +1,154 @@
-//! Tells an entry on disk from another one that has its name, or that a link leads to.
+//! Tells an entry on disk from another one that has its name, or that a link leads to, and
+//! removes an entry only while it is the one that was loaded.
 
+use crate::error::{DiskAction, TreeError};
+use crate::item_path::ItemPath;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 mod tests;
+
+/// What an entry was when it was loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    Folder,
+}
+
+impl Kind {
+    pub(crate) fn of(is_folder: bool) -> Kind {
+        if is_folder { Kind::Folder } else { Kind::File }
+    }
+}
+
+/// An entry as it was loaded, removed only through its own calls. Each asks the disk again right
+/// before, since another program may have put something else there.
+#[derive(Debug)]
+pub(crate) enum Spot<'a> {
+    /// The file or folder of an item in the collection at `root`.
+    Item {
+        root: &'a Path,
+        item: &'a ItemPath,
+        kind: Kind,
+    },
+}
+
+/// Why an entry was left alone, or what its removal failed with.
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    /// It, or a folder above it, is no longer what was loaded.
+    Changed,
+    /// Windows reads its path as another one.
+    UnsafeName,
+    /// A file system call failed at `path`.
+    Io { path: PathBuf, source: io::Error },
+}
+
+impl Refusal {
+    /// The error for `item`, to which `action` did not happen.
+    pub(crate) fn for_item(self, item: &ItemPath, action: DiskAction) -> TreeError {
+        let item = item.clone();
+        match self {
+            Refusal::Changed => TreeError::ChangedOnDisk { item, action },
+            Refusal::UnsafeName => TreeError::UnsafeName { item, action },
+            Refusal::Io { path, source } => TreeError::Io { path, source },
+        }
+    }
+}
+
+impl Spot<'_> {
+    /// Refuses what would leave the collection: a way through a linked folder, or on Windows a
+    /// name it reads as another. A linked file passes, since only the link is acted on, and so
+    /// does what is missing, which the caller judges.
+    pub(crate) fn check(&self) -> Result<(), Refusal> {
+        let Spot::Item { root, item, kind } = *self;
+        if cfg!(windows) && windows_reads_another_name(item) {
+            return Err(Refusal::UnsafeName);
+        }
+        let mut at = Some(item.clone());
+        while let Some(path) = at.filter(|p| !p.is_root()) {
+            let full = path.to_path(root);
+            let in_place = match fs::symlink_metadata(&full) {
+                // A link whose target is gone or out of reach was a loaded file too.
+                Ok(meta) if kind == Kind::File && path == *item => {
+                    meta.is_file()
+                        || (meta.is_symlink() && !fs::metadata(&full).is_ok_and(|m| m.is_dir()))
+                }
+                Ok(meta) => meta.is_dir(),
+                // A folder above a missing entry may still be a link, so the walk goes on.
+                Err(e) if e.kind() == ErrorKind::NotFound => true,
+                Err(e) if e.kind() == ErrorKind::NotADirectory => false,
+                Err(source) => return Err(Refusal::Io { path: full, source }),
+            };
+            if !in_place {
+                return Err(Refusal::Changed);
+            }
+            at = path.parent();
+        }
+        Ok(())
+    }
+
+    /// Removes the file, or the link that stands for it.
+    pub(crate) fn remove_file(&self) -> Result<(), Refusal> {
+        self.checked(|path| fs::remove_file(path))
+    }
+
+    /// Removes the folder, which must be empty.
+    pub(crate) fn remove_dir(&self) -> Result<(), Refusal> {
+        self.checked(|path| fs::remove_dir(path))
+    }
+
+    /// Removes the folder with everything in it, never following a link there.
+    pub(crate) fn remove_dir_all(&self) -> Result<(), Refusal> {
+        self.checked(|path| fs::remove_dir_all(path))
+    }
+
+    /// Runs `call` on the entry's path right after the check.
+    fn checked(&self, call: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), Refusal> {
+        let Spot::Item { root, item, .. } = *self;
+        let path = item.to_path(root);
+        self.check()?;
+        call(&path).map_err(|source| Refusal::Io { path, source })
+    }
+}
+
+/// Whether a segment ends in a dot or a space. Windows drops that ending, so a delete of `x.`
+/// would take its neighbour `x`.
+fn windows_reads_another_name(item: &ItemPath) -> bool {
+    item.segments().any(|s| s.ends_with(['.', ' ']))
+}
+
+/// How the folders on the way to an entry are found on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Walk {
+    /// Each is a real folder.
+    Real,
+    /// A link or a file is in the place of one.
+    Swapped,
+    /// One is missing.
+    Gone,
+}
+
+/// Looks at every folder from `full` down to `dir`. Outer folders are asked first, as an inner one
+/// is looked up through them. `Real` when `dir` is above `full`.
+pub(crate) fn walk_folders(full: &Path, dir: &Path) -> io::Result<Walk> {
+    let within: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|dir| dir.starts_with(full))
+        .collect();
+    for dir in within.into_iter().rev() {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(Walk::Swapped),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Walk::Gone),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Walk::Real)
+}
 
 /// Whether `to` is free for `from`: nothing is there, or it is the same entry under another
 /// spelling, as in a case-only rename. A link at `to` takes it, whatever it leads to.

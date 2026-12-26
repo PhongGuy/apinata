@@ -7,7 +7,8 @@ use super::{
 };
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
-use crate::error::TreeError;
+use crate::error::{DiskAction, TreeError};
+use crate::in_place::{Kind, Refusal, Spot};
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::naming::{
@@ -356,42 +357,6 @@ pub(super) fn io_error(path: &Path, source: std::io::Error) -> TreeError {
         path: path.to_path_buf(),
         source,
     }
-}
-
-/// Refuses a delete that would leave the collection: through a linked folder, or on Windows
-/// through a name it reads as another. A linked file passes, since only the link goes, and so
-/// does what is missing, which the caller judges.
-fn check_in_place(root: &Path, item: &ItemPath, folder: bool) -> Result<(), TreeError> {
-    if cfg!(windows) && windows_reads_another_name(item) {
-        return Err(TreeError::UnsafeName { item: item.clone() });
-    }
-    let mut at = Some(item.clone());
-    while let Some(path) = at.filter(|p| !p.is_root()) {
-        let full = path.to_path(root);
-        let in_place = match fs::symlink_metadata(&full) {
-            // A link whose target is gone or out of reach was a loaded file too.
-            Ok(meta) if !folder && path == *item => {
-                meta.is_file()
-                    || (meta.is_symlink() && !fs::metadata(&full).is_ok_and(|m| m.is_dir()))
-            }
-            Ok(meta) => meta.is_dir(),
-            // A folder above a missing entry may still be a link, so the walk goes on.
-            Err(e) if e.kind() == ErrorKind::NotFound => true,
-            Err(e) if e.kind() == ErrorKind::NotADirectory => false,
-            Err(e) => return Err(io_error(&full, e)),
-        };
-        if !in_place {
-            return Err(TreeError::ChangedOnDisk { item: item.clone() });
-        }
-        at = path.parent();
-    }
-    Ok(())
-}
-
-/// Whether a segment ends in a dot or a space. Windows drops that ending, so a delete of `x.`
-/// would take its neighbour `x`.
-fn windows_reads_another_name(item: &ItemPath) -> bool {
-    item.segments().any(|s| s.ends_with(['.', ' ']))
 }
 
 /// Adds the path of every entry that can be seen under `dir` to `found`, never looking through
@@ -852,13 +817,13 @@ impl Collection {
     /// `DeletedRenumber` (the delete stands), and the collection is reloaded so memory matches
     /// the disk.
     pub fn delete(&mut self, item: &ItemPath) -> Result<(), TreeError> {
-        let removal = self.remove_with(item, |full, is_folder| {
+        let removal = self.remove_with(item, |spot, _, is_folder| {
             let removed = if is_folder {
-                fs::remove_dir_all(full)
+                spot.remove_dir_all()
             } else {
-                fs::remove_file(full)
+                spot.remove_file()
             };
-            removed.map_err(|e| io_error(full, e))
+            removed.map_err(|refusal| refusal.for_item(item, DiskAction::Deleted))
         })?;
         removal.renumber
     }
@@ -869,18 +834,22 @@ impl Collection {
     /// Fails with `PartlyDeleted` when a folder stops after some of its contents are gone, and
     /// otherwise as [`Collection::delete`] does.
     pub fn delete_for_good(&mut self, item: &ItemPath, folder: bool) -> Result<(), TreeError> {
-        let removal = self.remove_with(item, |full, is_folder| {
+        let removal = self.remove_with(item, |spot, full, is_folder| {
             // The shared check lets a linked file go; the user was shown a file, not a link.
             let linked = fs::symlink_metadata(full).is_ok_and(|m| m.is_symlink());
             if is_folder != folder || linked {
-                return Err(TreeError::ChangedOnDisk { item: item.clone() });
+                return Err(Refusal::Changed.for_item(item, DiskAction::Deleted));
             }
             if !folder {
-                return fs::remove_file(full).map_err(|e| io_error(full, e));
+                let removed = spot.remove_file();
+                return removed.map_err(|refusal| refusal.for_item(item, DiskAction::Deleted));
             }
             let mut before = Vec::new();
             list_under(full, &mut before);
-            fs::remove_dir_all(full).map_err(|e| stopped_delete(full, &before, e))
+            spot.remove_dir_all().map_err(|refusal| match refusal {
+                Refusal::Io { source, .. } => stopped_delete(full, &before, source),
+                refusal => refusal.for_item(item, DiskAction::Deleted),
+            })
         })?;
         removal.renumber
     }
@@ -917,7 +886,13 @@ impl Collection {
             return Err(not_empty(&full));
         }
         let gone = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
-        let removal = self.remove_with(item, |full, _| {
+        let removed = |result: Result<(), Refusal>| match result {
+            Err(Refusal::Io { source, .. }) if gone(&source) => Ok(()),
+            result => result.map_err(|refusal| refusal.for_item(item, DiskAction::Deleted)),
+        };
+        let root = self.root.clone();
+        let folder_file = item.join(FOLDER_FILE);
+        let removal = self.remove_with(item, |spot, full, _| {
             let entries = match fs::read_dir(full) {
                 Err(e) if gone(&e) => return Ok(()),
                 entries => entries.map_err(|e| io_error(full, e))?,
@@ -928,15 +903,15 @@ impl Collection {
                     return Err(not_empty(full));
                 }
             }
-            let file = full.join(FOLDER_FILE);
-            match fs::remove_file(&file) {
-                Err(e) if !gone(&e) => return Err(io_error(&file, e)),
-                _ => {}
+            if let Some(file) = &folder_file {
+                let file = Spot::Item {
+                    root: &root,
+                    item: file,
+                    kind: Kind::File,
+                };
+                removed(file.remove_file())?;
             }
-            match fs::remove_dir(full) {
-                Err(e) if !gone(&e) => Err(io_error(full, e)),
-                _ => Ok(()),
-            }
+            removed(spot.remove_dir())
         })?;
         removal.renumber
     }
@@ -949,7 +924,7 @@ impl Collection {
     /// `ChangedOnDisk` included. A sibling that could not be renumbered is
     /// reported by [`Trashed::renumber_failure`]: the item is in the bin all the same.
     pub fn trash(&mut self, item: &ItemPath, bin: &dyn Trash) -> Result<Trashed, TreeError> {
-        let removal = self.remove_with(item, |full, _| {
+        let removal = self.remove_with(item, |_, full, _| {
             bin.trash(full).map_err(|e| match e {
                 TrashError::CannotHold(why) => TreeError::TrashCannotHold { why },
                 TrashError::Refused(why) => TreeError::Trash {
@@ -1096,15 +1071,24 @@ impl Collection {
         self.write_seqs(changes)
     }
 
+    /// Where `item` was loaded from, as a `kind`.
+    pub(crate) fn spot<'a>(&'a self, item: &'a ItemPath, kind: Kind) -> Spot<'a> {
+        Spot::Item {
+            root: &self.root,
+            item,
+            kind,
+        }
+    }
+
     /// The shared body of `delete`, `delete_for_good`, `delete_empty_folder`, `trash` and
     /// `remove_copied`: check the renumbering and that the item is still in place, let `remove`
-    /// take it off the disk (given its path and whether it is a folder), then renumber the
-    /// siblings. `remove` runs after every check and before any write. The result's tail is every
-    /// numbered sibling after the item, whether or not its number changed.
+    /// take it off the disk (given its spot, its path and whether it is a folder), then renumber
+    /// the siblings. `remove` runs after every check and before any write. The result's tail is
+    /// every numbered sibling after the item, whether or not its number changed.
     pub(super) fn remove_with<T>(
         &mut self,
         item: &ItemPath,
-        remove: impl FnOnce(&Path, bool) -> Result<T, TreeError>,
+        remove: impl FnOnce(&Spot<'_>, &Path, bool) -> Result<T, TreeError>,
     ) -> Result<Removal<T>, TreeError> {
         let parent = item
             .parent()
@@ -1140,8 +1124,9 @@ impl Collection {
         let renumbered = tail_of(&list, item, &changes);
         let ahead = ahead_of(&list, &renumbered, &changes);
         let full = item.to_path(&self.root);
-        let checked = check_in_place(&self.root, item, is_folder);
-        let value = match checked.and_then(|()| remove(&full, is_folder)) {
+        let spot = self.spot(item, Kind::of(is_folder));
+        let checked = (spot.check()).map_err(|r| r.for_item(item, DiskAction::Deleted));
+        let value = match checked.and_then(|()| remove(&spot, &full, is_folder)) {
             Ok(value) => value,
             Err(error) => {
                 // A removal that fails part-way has already deleted some files: reload to
@@ -1586,22 +1571,6 @@ mod tests {
         let text = fs::read_to_string(dir.join(rel)).expect("reads");
         let doc: Value = yaml_serde::from_str(&text).expect("yaml");
         doc["info"]["seq"].as_u64()
-    }
-
-    #[test]
-    fn a_segment_ending_in_a_dot_or_a_space_is_another_name_on_windows() {
-        for (path, other) in [
-            ("x.", true),
-            ("x ", true),
-            ("x./a.yml", true),
-            ("f/x /a.yml", true),
-            ("a.yml", false),
-            (".x/a b.yml", false),
-            ("f.g/a.yml", false),
-        ] {
-            let item = ItemPath::new(path).expect("valid");
-            assert_eq!(windows_reads_another_name(&item), other, "{path}");
-        }
     }
 
     #[test]

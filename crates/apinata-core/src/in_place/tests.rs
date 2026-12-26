@@ -61,6 +61,37 @@ fn only_the_case_of_a_name_may_differ() {
     assert!(!same("f/get.yml", "F/Get.yml"), "one parent, spelled once");
 }
 
+#[test]
+fn a_file_behind_a_linked_folder_is_not_removed() {
+    let (dir, out) = (dir_with(&[]), dir_with(&["x.yml"]));
+    link(out.path(), &dir.path().join("f"));
+    let item = ItemPath::new("f/x.yml").expect("valid");
+    let spot = Spot::Item {
+        root: dir.path(),
+        item: &item,
+        kind: Kind::File,
+    };
+    let refused = spot.remove_file().expect_err("not a real folder");
+    assert!(matches!(refused, Refusal::Changed), "{refused:?}");
+    assert!(out.path().join("x.yml").exists());
+}
+
+#[test]
+fn a_segment_ending_in_a_dot_or_a_space_is_another_name_on_windows() {
+    for (path, other) in [
+        ("x.", true),
+        ("x ", true),
+        ("x./a.yml", true),
+        ("f/x /a.yml", true),
+        ("a.yml", false),
+        (".x/a b.yml", false),
+        ("f.g/a.yml", false),
+    ] {
+        let item = ItemPath::new(path).expect("valid");
+        assert_eq!(windows_reads_another_name(&item), other, "{path}");
+    }
+}
+
 // Everything below rests on rules only Windows has, so only its own CI job proves it.
 
 #[cfg(windows)]
@@ -132,4 +163,20 @@ fn a_folder_with_a_held_file_is_not_renamed() {
     drop(held);
     fs::rename(&from, &to).expect("renames");
     assert!(to.join("x.yml").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_behind_a_junction_is_not_removed() {
+    let (dir, out) = (dir_with(&[]), dir_with(&["x.yml"]));
+    junction(out.path(), &dir.path().join("f"));
+    let item = ItemPath::new("f/x.yml").expect("valid");
+    let spot = Spot::Item {
+        root: dir.path(),
+        item: &item,
+        kind: Kind::File,
+    };
+    let refused = spot.remove_file().expect_err("not a real folder");
+    assert!(matches!(refused, Refusal::Changed), "{refused:?}");
+    assert!(out.path().join("x.yml").exists());
 }

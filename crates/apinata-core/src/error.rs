@@ -1118,6 +1118,31 @@ pub enum EnvError {
     Save(#[from] SaveError),
 }
 
+/// What an operation was to do to an item on disk. Displays as the lower-case word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DiskAction {
+    /// Removed, or put in a trash.
+    Deleted,
+    /// Given another name in its folder.
+    Renamed,
+    /// Put in another folder.
+    Moved,
+    /// Brought back from a trash.
+    Restored,
+}
+
+impl std::fmt::Display for DiskAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DiskAction::Deleted => "deleted",
+            DiskAction::Renamed => "renamed",
+            DiskAction::Moved => "moved",
+            DiskAction::Restored => "restored",
+        })
+    }
+}
+
 /// Why a tree operation was refused or failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -1160,20 +1185,24 @@ pub enum TreeError {
         /// The file that changed.
         path: PathBuf,
     },
-    /// The item, or a folder above it, is no longer what it was, so nothing was deleted.
-    #[error("it changed on disk, so nothing was deleted")]
+    /// The item, or a folder above it, is no longer what it was, so nothing was done to it.
+    #[error("it changed on disk, so nothing was {action}")]
     ChangedOnDisk {
-        /// The item that was to be deleted.
+        /// The item that was left alone.
         item: ItemPath,
+        /// What did not happen to it.
+        action: DiskAction,
     },
-    /// Windows reads the item's path as another one, so nothing was deleted.
+    /// Windows reads the item's path as another one, so nothing was done to it.
     #[error(
         "a name in its path ends in a dot or a space, which Windows reads as another name, \
-         so nothing was deleted"
+         so nothing was {action}"
     )]
     UnsafeName {
-        /// The item that was to be deleted.
+        /// The item that was left alone.
         item: ItemPath,
+        /// What did not happen to it.
+        action: DiskAction,
     },
     /// A file system call failed.
     #[error("{}: {source}", path.display())]
