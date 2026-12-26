@@ -2727,14 +2727,39 @@ Cancel is the default there too, and a permanent delete has no Undo. Any other r
 leaves the item in place and the notice says why.
 
 Items cut in one collection and pasted into another are copied first, and an original
-goes only once its copy is written. Comments in the files are not copied, so they are
-lost with the original. An item stays as it is when its files hold anything else the copy
-would lose, such as a YAML tag, an anchor or a number written like `1.10`. If a copy would
-not read back correctly, the paste fails and the original stays. A folder that holds
-anything that was not copied, such as a file that fails to load, your notes or a `.env`,
-stays too, and so does an item that changed after it was copied or has unsaved edits. A
-notice says that originals stayed, names those that stayed for a reason other than
-unsaved edits, and names what was not copied.
+goes only once its copy is written. An item stays as it is when its files hold anything
+the copy lacks, such as old auth settings that differ from the current ones, a name that
+is not text, or a comment that could not be copied. If a copy would not read back
+correctly, the paste fails and the original stays. A folder that holds anything that was
+not copied, such as a file that fails to load, your notes or a `.env`, stays too, and so
+does an item that changed after it was copied or has unsaved edits. A notice says that
+originals stayed, names those that stayed for a reason other than unsaved edits, and
+names what was not copied.
+
+A pasted or duplicated request or folder keeps the text of its files, with their layout
+and comments; only its own name and position change. That holds for Duplicate in the
+sidebar, `apinata item cp` and the MCP clone tools, but Duplicate on a tab makes an
+unsaved request, which has no comments. The app writes a file of the copy afresh, without
+its comments or a `%YAML` line, when the original has unsaved edits and is duplicated,
+changed on disk since the app read it, is a request that holds old auth settings beside
+the current ones, or has a name or position that can't be replaced in its text. A copy or
+a duplicate gives no notice of that, and the original keeps its comments. The app's
+editors don't show comments, so when some reach another collection a notice asks you to
+check them for secrets.
+
+Comments in a request or folder last only until the app next changes its file, since it
+then writes the whole file afresh. Saving an edit and renaming do that, and so does a new
+position. A move, a cut, a delete and Sort by name can give one to other items in the
+folder too, so requests and folders that stay there can lose their comments, without a
+notice.
+
+The same can happen while you paste several items cut from one folder: as each original
+goes, the app can rewrite those still waiting. A rewrite drops comments, old auth
+settings, YAML tags and the exact digits of a number. If the copy lacks any of these, the
+original stays, with a notice, but what was dropped is gone from both. An original can
+also stay though it had nothing to lose. A comment can still be lost without a notice:
+when two requests are cut together, a comment added outside the app while the paste is
+running, or just before it, if the app has not read the change yet, can be gone from both.
 
 A request's sidebar menu has Copy path, which copies the file's full path, and
 Copy relative path, which copies its path from the collection folder. The

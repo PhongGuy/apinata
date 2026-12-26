@@ -5,10 +5,12 @@
 #![deny(missing_docs)]
 
 mod content;
+mod entries;
 mod error;
 mod prepass;
 
 pub use content::same_content;
+pub use entries::{Entries, Entry, entries_of};
 pub use error::{ReadError, ReadErrorKind};
 pub use prepass::{MAX_NESTING, Refusal, prepass};
 

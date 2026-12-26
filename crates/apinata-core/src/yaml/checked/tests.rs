@@ -115,3 +115,17 @@ fn numbers_are_compared_as_floats_when_either_is_one() {
         assert_eq!(differs(a, b), None, "{a} | {b}");
     }
 }
+
+#[test]
+fn a_text_reads_back_as_a_document_only_with_the_same_order_and_content() {
+    let doc = parsed("a: 1\nb: {c: x}\n");
+    for (text, same) in [
+        ("# c\n\"a\": 1 # d\nb:\n  c: 'x'\n", true),
+        ("b: {c: x}\na: 1\n", false),
+        ("a: 1\nb: {c: y}\n", false),
+        ("a: 1\nb: {c: x}\nd: 1\n", false),
+        ("a: 1\nb: {c: x\n", false),
+    ] {
+        assert_eq!(reads_back_as(text, &doc), same, "{text}");
+    }
+}

@@ -3,7 +3,7 @@
 
 use crate::tree_support;
 
-use apinata_core::{DropTarget, MemoryStore, SaveError, TreeError, VarValue};
+use apinata_core::{Collection, DropTarget, MemoryStore, SaveError, TreeError, VarValue};
 use std::fs;
 use std::path::Path;
 use tree_support::{ROOT, exists, folder, ip, open, read, request};
@@ -45,10 +45,16 @@ fn a_save_that_would_not_read_back_keeps_the_file_and_the_edit() {
     assert_eq!(names(dir.path()), ["a.yml", "opencollection.yml"]);
 }
 
+// An unsaved edit makes the writer write the copy, which else is the text of the file.
 #[test]
 fn a_clone_that_would_not_read_back_leaves_nothing() {
+    let edit = |c: &mut Collection, rel| {
+        let request = c.request_mut(&ip(rel)).expect("there");
+        request.set_url("https://x.test/mine");
+    };
     let text = alike("a", 1);
     let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("a.yml", &text)]);
+    edit(&mut c, "a.yml");
     let error = c.clone_request(&ip("a.yml"), "b").expect_err("refused");
     assert!(matches!(error, TreeError::Io { .. }), "{error:?}");
     assert!(error.to_string().ends_with("(note)"), "{error}");
@@ -61,6 +67,7 @@ fn a_clone_that_would_not_read_back_leaves_nothing() {
         ("f/a.yml", &request("a", 1)),
         ("f/g/x.yml", &text),
     ]);
+    edit(&mut c, "f/g/x.yml");
     c.clone_folder(&ip("f"), "h").expect_err("refused");
     assert_eq!(names(dir.path()), ["f", "opencollection.yml"]);
     assert!(c.folder(&ip("h")).is_none());

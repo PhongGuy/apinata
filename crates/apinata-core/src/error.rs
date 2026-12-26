@@ -1262,6 +1262,16 @@ pub enum TreeError {
         /// the item is one itself.
         files: Vec<String>,
     },
+    /// The original of a cut has comments that the writer left out of the copy, so nothing was
+    /// deleted.
+    #[error("{} comments that were not copied", partly_copied_text(files))]
+    CommentsNotCopied {
+        /// The original.
+        item: ItemPath,
+        /// The files that have such comments, sorted, each by its path from the item; empty when
+        /// the item is one itself.
+        files: Vec<String>,
+    },
     /// The original of a cut is no longer what was copied, so nothing was deleted.
     #[error("it changed after it was copied")]
     CopyChanged {
@@ -1370,7 +1380,7 @@ fn linked_text(links: &[String]) -> String {
     }
 }
 
-/// Which files of an original have settings its copy lacks, up to the verb.
+/// Which files of an original have something its copy lacks, up to the verb.
 fn partly_copied_text(files: &[String]) -> String {
     if files.is_empty() {
         "it has".to_owned()
