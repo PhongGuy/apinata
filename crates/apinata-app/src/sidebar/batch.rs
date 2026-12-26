@@ -270,7 +270,9 @@ impl Batch {
             NoticeKind::Created(_) if self.verb == Verb::Paste => Ok(()),
             NoticeKind::Restored(_) if self.verb == Verb::Restore => Ok(()),
             NoticeKind::Failed { message, .. } => Err(message.clone()),
-            NoticeKind::PartlyDeleted { why, .. } => Err(why.clone()),
+            NoticeKind::PartlyDeleted { why, .. } | NoticeKind::NotRestored { why, .. } => {
+                Err(why.clone())
+            }
             NoticeKind::CannotTrash { why, .. } => {
                 Err(TreeError::TrashCannotHold { why: why.clone() }.to_string())
             }

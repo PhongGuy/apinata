@@ -109,7 +109,7 @@ fn undo_onto_a_taken_name_fails_and_never_overwrites(cx: &mut TestAppContext) {
     send(cx, &model, Command::Tree(TreeOp::Restore { ticket }));
     cx.run_until_parked();
     let got = notices(cx, &model);
-    let [NoticeKind::Failed { message, .. }] = got.as_slice() else {
+    let [NoticeKind::NotRestored { why: message, .. }] = got.as_slice() else {
         panic!("{got:?}")
     };
     assert!(
@@ -121,6 +121,65 @@ fn undo_onto_a_taken_name_fails_and_never_overwrites(cx: &mut TestAppContext) {
         newer
     );
     assert_eq!(bin.len(), 1);
+}
+
+fn restore(
+    cx: &mut TestAppContext,
+    model: &Entity<CollectionModel>,
+    ticket: u64,
+) -> Vec<NoticeKind> {
+    send(cx, model, Command::Tree(TreeOp::Restore { ticket }));
+    cx.run_until_parked();
+    notices(cx, model)
+}
+
+#[gpui_kit::test]
+fn a_restore_with_something_in_its_way_keeps_the_ticket(cx: &mut TestAppContext) {
+    let dir = tree();
+    let bin = Arc::new(FakeTrash::new());
+    let model = open_with_trash(cx, &dir, bin.clone());
+    let ticket = trash_item(cx, &model, "users/u.yml");
+    notices(cx, &model);
+    let item = ip("users/u.yml");
+    let path = item.to_path(dir.path());
+    let refused = |why: String| {
+        let item = item.clone();
+        [NoticeKind::NotRestored { item, ticket, why }]
+    };
+    let aside = tempfile::tempdir().unwrap();
+    std::fs::rename(dir.path().join("users"), aside.path().join("users")).unwrap();
+    let gone = "\"users\" is no longer a real folder. Put it back, then undo again";
+    for _ in 0..2 {
+        assert_eq!(restore(cx, &model, ticket), refused(gone.to_owned()));
+    }
+    assert!(!dir.path().join("users").exists(), "it is not made again");
+    std::fs::rename(aside.path().join("users"), dir.path().join("users")).unwrap();
+    std::fs::write(&path, request("newer", "http://x/9")).unwrap();
+    let taken = format!(
+        "{} already exists, so the restored copy was left in the trash",
+        path.display()
+    );
+    assert_eq!(restore(cx, &model, ticket), refused(taken));
+    assert_eq!(bin.len(), 1);
+    std::fs::remove_file(&path).unwrap();
+    let back = [NoticeKind::Restored(item.clone())];
+    assert_eq!(restore(cx, &model, ticket), back);
+    assert_eq!(bin.len(), 0);
+    assert_eq!(restore(cx, &model, ticket), [], "now it is used up");
+}
+
+#[gpui_kit::test]
+fn a_restore_that_fails_for_another_reason_uses_the_ticket_up(cx: &mut TestAppContext) {
+    let dir = tree();
+    let model = open_with_trash(cx, &dir, Arc::new(FakeTrash::no_restore()));
+    let ticket = trash_item(cx, &model, "a.yml");
+    notices(cx, &model);
+    let got = restore(cx, &model, ticket);
+    assert!(
+        matches!(got.as_slice(), [NoticeKind::Failed { .. }]),
+        "{got:?}"
+    );
+    assert_eq!(restore(cx, &model, ticket), []);
 }
 
 #[gpui_kit::test]

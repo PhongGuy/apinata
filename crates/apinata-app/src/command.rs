@@ -1,6 +1,6 @@
 //! The messages a `CollectionModel` sends its actor, and the notices the actor reports back.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use apinata_core::import::{
@@ -10,8 +10,8 @@ use apinata_core::team::ConflictCopies;
 use apinata_core::{
     Assertion, AuthSpec, BodySpec, ClientCertificate, CollectionProxy, DropTarget, EnvVariable,
     GlobalEnvironments, GrpcMethodType, ItemPath, KeyValue, Param, PlanOptions, PostResponseVar,
-    ProtobufConfig, RequestKind, RequestSettings, RunPlan, ScriptPhase, VarContext, Variable,
-    VariableSet,
+    ProtobufConfig, RequestKind, RequestSettings, RunPlan, ScriptPhase, TreeError, VarContext,
+    Variable, VariableSet,
 };
 
 /// The document a command addresses.
@@ -976,6 +976,22 @@ pub struct Notice {
     pub kind: NoticeKind,
 }
 
+/// Why `item` of the collection at `root` can't be restored while `blocker`, as
+/// [`apinata_core::restore_blocker`] found it, is in the way.
+pub fn not_restored_why(root: &Path, item: &ItemPath, blocker: &ItemPath) -> String {
+    if blocker == item {
+        let path = item.to_path(root);
+        return TreeError::RestoreClash { path }.to_string();
+    }
+    // The root's item path is empty, so it is named by where it is on disk.
+    let folder = if blocker.is_root() {
+        root.display().to_string()
+    } else {
+        blocker.to_string()
+    };
+    format!("\"{folder}\" is no longer a real folder. Put it back, then undo again")
+}
+
 /// The outcome a [`Notice`] reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoticeKind {
@@ -1038,6 +1054,16 @@ pub enum NoticeKind {
     },
     /// A trashed request or folder was put back.
     Restored(ItemPath),
+    /// Something is in the way of a trashed item, so it was not put back. The ticket stays good
+    /// for another try.
+    NotRestored {
+        /// Where it was in the collection.
+        item: ItemPath,
+        /// The id to pass to `TreeOp::Restore` again.
+        ticket: u64,
+        /// What is in the way, for display.
+        why: String,
+    },
     /// A request's example was deleted from the app.
     ExampleDeleted {
         /// The request holding it.

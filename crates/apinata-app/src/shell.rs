@@ -4461,6 +4461,7 @@ pub fn notice_message(kind: &NoticeKind) -> Option<String> {
         NoticeKind::PartlyDeleted { item, why } => {
             Some(format!("Only part of {item} was deleted: {why}"))
         }
+        NoticeKind::NotRestored { why, .. } => Some(why.clone()),
         NoticeKind::Warnings(warnings) => Some(warnings.join("\n")),
         NoticeKind::ExampleAdded { item, name } => {
             Some(format!("Saved example \"{name}\" to {item}"))
