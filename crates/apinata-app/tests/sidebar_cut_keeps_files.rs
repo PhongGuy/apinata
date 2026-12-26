@@ -724,3 +724,30 @@ fn an_original_whose_comments_were_not_copied_stays_and_says_so(cx: &mut TestApp
     let left = std::fs::read_to_string(col.path().join("f/folder.yml")).unwrap();
     assert_eq!(left, "# token: abc\ndocs: mine\n");
 }
+
+#[gpui_kit::test]
+fn copied_comments_are_told_beside_an_original_that_stays(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("f/x.yml", &commented("X")),
+        ("f/.env", "TOKEN=abc"),
+    ]);
+    let before = tree_of(col.path());
+    let s = started(cx, &col);
+    let to = target();
+    other(cx, &s, to.path());
+    cut(cx, &s, &["f"]);
+    paste(cx, &s, to.path(), 1);
+    assert_eq!(
+        notices(cx),
+        [
+            COMMENTS_COPIED,
+            "Pasted a copy, but the original was left in place: f (\".env\" in it was not copied)"
+        ]
+    );
+    let toasts = cx.update_window(s.win, |_, w, cx| w.notifications(cx).len());
+    assert_eq!(toasts.unwrap(), 2, "neither replaces the other");
+    assert_eq!(tree_of(col.path()), before, "nothing left the original");
+    let x = std::fs::read_to_string(to.path().join("f/x.yml")).unwrap();
+    assert_eq!(x, commented("X"));
+}
