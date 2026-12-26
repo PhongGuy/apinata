@@ -10,9 +10,7 @@ use apinata_core::{
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
-use tree_support::{
-    ROOT, changed_url, exists, folder, ip, item, one, open, request, summary, swap, write,
-};
+use tree_support::{ROOT, changed_url, folder, ip, item, one, open, request, summary, swap, write};
 
 type Found = Vec<(String, apinata_core::ChangeKind, ItemKind)>;
 
@@ -129,7 +127,10 @@ fn a_put_back_that_cannot_renumber_keeps_what_its_reload_found() {
     }
     let err = c.place(&moved, &ip("a.yml"), &record).expect_err("fails");
     assert!(matches!(err, TreeError::Renumber { .. }), "{err:?}");
-    assert!(exists(&dir, "a.yml"), "the move itself stands");
+    assert!(
+        tree_support::exists(&dir, "a.yml"),
+        "the move itself stands"
+    );
     takes(&dir, &mut c, &b_changed());
 }
 
