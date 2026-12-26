@@ -1,6 +1,8 @@
 //! An environment is deleted or renamed only where it was read, and a rename settles the file
 //! before it writes the name or moves a secret.
 
+#[cfg(windows)]
+use crate::common::caseless_store::CaselessStore;
 use crate::common::write_tree;
 use crate::tree_support;
 
@@ -170,4 +172,126 @@ fn a_folder_replaced_by_a_file_is_refused_and_the_list_is_read_again() {
         let gone = ["other.yml", "staging.yml"].map(|name| (at.join(name), ChangeKind::Removed));
         assert_eq!(found, gone);
     }
+}
+
+/// `staging` with an unsaved colour, its file gone and noticed.
+fn gone_with_edits(text: &str) -> (TempDir, Collection, MemoryStore) {
+    let (dir, mut c, store) = staging();
+    let at = dir.path().join("environments/staging.yml");
+    fs::write(&at, text).expect("write");
+    c.reload();
+    let env = c.environment_mut("staging").expect("loaded");
+    env.set_color(Some("#ff0000".into()));
+    fs::remove_dir_all(dir.path().join("environments")).expect("rm");
+    c.reload();
+    (dir, c, store)
+}
+
+#[test]
+fn renaming_an_environment_whose_file_is_gone_saves_its_draft_there() {
+    // The second one holds the new name already.
+    for text in [STAGING.to_owned(), STAGING.replace("staging", "live")] {
+        for linked in [false, true] {
+            let (dir, mut c, store) = gone_with_edits(&text);
+            let out = TempDir::new().expect("tempdir");
+            if linked {
+                link(out.path(), &dir.path().join("environments"));
+            }
+            let warnings = c.rename_environment("staging", "live", &store);
+            assert_eq!(warnings.expect("renames"), []);
+            let made = fs::read_to_string(dir.path().join("environments/live.yml"));
+            let made = made.expect("the new file");
+            assert!(
+                made.contains("name: live") && made.contains("#ff0000"),
+                "{made}"
+            );
+            assert!(!c.environment("live").expect("listed").is_dirty());
+            assert!(stored(&store, &c, "live", "token"));
+            assert!(!stored(&store, &c, "staging", "token"));
+            // It was made in that folder, so it is in place there.
+            c.delete_environment("live", &store).expect("deletes");
+        }
+    }
+}
+
+#[test]
+fn a_gone_file_that_came_back_is_a_conflict_and_keeps_its_secrets() {
+    let (dir, mut c, store) = gone_with_edits(STAGING);
+    fs::create_dir(dir.path().join("environments")).expect("mkdir");
+    let at = dir.path().join("environments/staging.yml");
+    fs::write(&at, OTHERS).expect("write");
+    let err = c.rename_environment("staging", "live", &store);
+    let err = err.expect_err("a conflict");
+    assert!(
+        matches!(&err, EnvError::Save(SaveError::Conflict { path }) if *path == at),
+        "{err:?}"
+    );
+    assert_eq!(fs::read_to_string(&at).expect("read"), OTHERS);
+    assert!(!dir.path().join("environments/live.yml").exists());
+    assert!(stored(&store, &c, "staging", "token"));
+    assert!(c.environment("staging").expect("listed").is_dirty());
+}
+
+#[test]
+fn a_gone_file_whose_new_name_the_disk_refuses_leaves_the_draft_as_it_was() {
+    let (dir, mut c, store) = gone_with_edits(STAGING);
+    let err = c.rename_environment("staging", &"x".repeat(255), &store);
+    assert!(
+        matches!(err, Err(EnvError::Save(SaveError::Io { .. }))),
+        "{err:?}"
+    );
+    assert!(!dir.path().join("environments").exists(), "no folder stays");
+    let env = c.environment("staging").expect("listed");
+    assert_eq!(env.path(), dir.path().join("environments/staging.yml"));
+    assert!(env.is_dirty() && env.color().as_deref() == Some("#ff0000"));
+    assert!(stored(&store, &c, "staging", "token"));
+}
+
+#[test]
+fn a_rename_the_disk_refuses_leaves_the_file_and_the_unsaved_edits_alone() {
+    let (dir, mut c, store) = staging();
+    let env = c.environment_mut("staging").expect("loaded");
+    env.set_color(Some("#ff0000".into()));
+    // A valid name whose file name is longer than the file system takes.
+    let err = c.rename_environment("staging", &"x".repeat(255), &store);
+    assert!(
+        matches!(err, Err(EnvError::Save(SaveError::Io { .. }))),
+        "{err:?}"
+    );
+    let at = dir.path().join("environments/staging.yml");
+    assert_eq!(fs::read_to_string(&at).expect("read"), STAGING);
+    let env = c.environment("staging").expect("listed");
+    assert!(env.is_dirty(), "the edit is still unsaved");
+    assert!(stored(&store, &c, "staging", "token"));
+}
+
+#[test]
+fn a_rename_onto_a_dangling_link_is_refused() {
+    let (dir, mut c, store) = staging();
+    let at = dir.path().join("environments/live.yml");
+    link(Path::new("nowhere.yml"), &at);
+    let err = c.rename_environment("staging", "live", &store);
+    assert!(matches!(err, Err(EnvError::Exists { .. })), "{err:?}");
+    assert!(fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink()));
+}
+
+// Windows finds `staging.yml` under `Staging.yml` too, and one entry holds both secrets there.
+#[cfg(windows)]
+#[test]
+fn another_case_of_its_own_name_is_no_clash() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/staging.yml", STAGING),
+    ]);
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let store = CaselessStore::new();
+    put(&store, &c, "staging", "token");
+    let warnings = c.rename_environment("staging", "Staging", &store);
+    assert_eq!(warnings.expect("renames"), []);
+    let names: Vec<_> = fs::read_dir(dir.path().join("environments"))
+        .expect("read_dir")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["Staging.yml"]);
+    assert!(stored(&store, &c, "Staging", "token"));
 }

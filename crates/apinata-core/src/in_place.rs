@@ -121,6 +121,8 @@ impl Spot<'_> {
     /// Renames the entry to `to`, once the folders on the way there are checked too. The caller
     /// asks [`is_free`] first, since a rename replaces a file that has the name.
     pub(crate) fn rename(&self, to: &Spot<'_>) -> Result<(), Refusal> {
+        #[cfg(test)]
+        hook::run(self.path())?;
         self.check()?;
         // An environment stays in its folder, which was just checked.
         if let Spot::Item { root, item, .. } = *to {
@@ -143,6 +145,8 @@ impl Spot<'_> {
     /// Runs `call` on the entry's path right after the check.
     fn checked(&self, call: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), Refusal> {
         let path = self.path();
+        #[cfg(test)]
+        hook::run(path.clone())?;
         self.check()?;
         call(&path).map_err(|source| Refusal::Io { path, source })
     }
@@ -292,4 +296,39 @@ fn same_entry(a: &Path, b: &Path) -> bool {
     };
     // Both stay open while they are compared, since a number is only then sure to be unique.
     matches!((handle(a), handle(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Lets a test act in the moment before an entry is checked and then removed or renamed.
+#[cfg(test)]
+pub(crate) mod hook {
+    use super::{Path, PathBuf, Refusal, io};
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(&Path) -> io::Result<()>>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Takes the hook out when dropped.
+    pub(crate) struct Set(());
+
+    impl Drop for Set {
+        fn drop(&mut self) {
+            HOOK.with_borrow_mut(Option::take);
+        }
+    }
+
+    /// Runs `hook` on this thread before each removal or rename is checked, with the entry's path.
+    /// An error fails the call.
+    #[must_use]
+    pub(crate) fn set(hook: impl FnMut(&Path) -> io::Result<()> + 'static) -> Set {
+        HOOK.set(Some(Box::new(hook)));
+        Set(())
+    }
+
+    pub(super) fn run(path: PathBuf) -> Result<(), Refusal> {
+        let ran = HOOK.with_borrow_mut(|hook| hook.as_mut().map_or(Ok(()), |hook| hook(&path)));
+        ran.map_err(|source| Refusal::Io { path, source })
+    }
 }

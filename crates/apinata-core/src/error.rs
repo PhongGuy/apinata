@@ -128,6 +128,18 @@ pub enum SaveError {
     },
 }
 
+impl SaveError {
+    /// The same error for a file that is at `at` now.
+    pub(crate) fn at(mut self, at: PathBuf) -> SaveError {
+        match &mut self {
+            SaveError::Conflict { path }
+            | SaveError::Io { path, .. }
+            | SaveError::Refused { path, .. } => *path = at,
+        }
+        self
+    }
+}
+
 /// A hidden character at the place a parser stopped, named by code point and position only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -997,17 +1009,6 @@ pub enum EnvError {
     ExtendsCycle {
         /// The chain from the environment back to itself.
         path: Vec<String>,
-    },
-    /// The file rename failed and writing the old name back failed too, so the file at `path`
-    /// still names the new environment.
-    #[error("renaming failed ({rename}) and the old name could not be restored in {}: {rollback}", path.display())]
-    RenameNotRestored {
-        /// The file that still holds the new name.
-        path: PathBuf,
-        /// Why the rename failed.
-        rename: SaveError,
-        /// Why the write-back failed.
-        rollback: SaveError,
     },
     /// The environment's file could not be read, so what it declares is unknown.
     #[error("cannot read environment `{environment}`: {message}")]
