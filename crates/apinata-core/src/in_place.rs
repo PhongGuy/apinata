@@ -9,7 +9,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// What an entry was when it was loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +152,8 @@ impl Spot<'_> {
 /// Where that can't be told, only a real folder passes.
 fn check_environment(path: &Path, parent: Option<&Path>) -> Result<(), Refusal> {
     let dir = path.parent().unwrap_or(path);
-    let led_there = parent.is_some_and(|was| fs::canonicalize(dir).is_ok_and(|now| now == was));
+    let led_there =
+        dir.is_dir() && parent.is_some_and(|was| fs::canonicalize(dir).is_ok_and(|now| now == was));
     if !led_there {
         match fs::symlink_metadata(dir) {
             Err(e) if e.kind() == ErrorKind::NotFound => {}

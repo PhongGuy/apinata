@@ -4,7 +4,9 @@
 use crate::common::write_tree;
 use crate::tree_support;
 
-use apinata_core::{Collection, EnvError, GlobalEnvironments, MemoryStore, SaveError, SecretStore};
+use apinata_core::{
+    ChangeKind, Collection, EnvError, GlobalEnvironments, MemoryStore, SaveError, SecretStore,
+};
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
@@ -144,4 +146,28 @@ fn a_folder_that_is_gone_fails_as_before_and_a_dangling_link_is_refused() {
     let err = c.delete_environment("staging", &store);
     assert_eq!(err.expect_err("refused").to_string(), DELETED);
     assert!(stored(&store, &c, "staging", "token"));
+}
+
+#[test]
+fn a_folder_replaced_by_a_file_is_refused_and_the_list_is_read_again() {
+    for rename in [false, true] {
+        let (dir, mut c, store) = staging();
+        c.create_environment("other", &store).expect("creates");
+        let at = dir.path().join("environments");
+        fs::remove_dir_all(&at).expect("rm");
+        fs::write(&at, "a file").expect("write");
+        let (err, text) = match rename {
+            true => (c.rename_environment("staging", "live", &store), RENAMED),
+            false => (c.delete_environment("staging", &store), DELETED),
+        };
+        assert_eq!(err.expect_err("refused").to_string(), text);
+        assert_eq!(fs::read_to_string(&at).expect("read"), "a file");
+        assert!(stored(&store, &c, "staging", "token"), "the secret stays");
+        assert!(c.environments().is_empty(), "nothing is there to show");
+        let found: Vec<_> = (c.take_changes().into_iter())
+            .map(|change| (change.path, change.kind))
+            .collect();
+        let gone = ["other.yml", "staging.yml"].map(|name| (at.join(name), ChangeKind::Removed));
+        assert_eq!(found, gone);
+    }
 }

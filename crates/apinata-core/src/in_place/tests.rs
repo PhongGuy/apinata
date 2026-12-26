@@ -11,7 +11,7 @@ fn dir_with(files: &[&str]) -> TempDir {
     dir
 }
 
-fn link(target: &Path, at: &Path) {
+pub(crate) fn link(target: &Path, at: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, at).expect("symlink");
     #[cfg(windows)]

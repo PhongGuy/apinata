@@ -3,7 +3,7 @@
 //! [`EnvWarning`], never a rollback; only the secret flag touches the store first, where the
 //! file change would otherwise leave the store holding the only copy of a value.
 
-use crate::collection::{Collection, Environment, name_order};
+use crate::collection::{Collection, Environment, name_order, resolved_folder};
 use crate::document::{DiskState, Document};
 use crate::edit::VarValue;
 use crate::env_file::EnvVariable;
@@ -601,6 +601,7 @@ pub(crate) fn create_filled<H: EnvHost + ?Sized>(
     let made_dir =
         fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     fs::create_dir_all(&dir).map_err(|source| io(&dir, source))?;
+    let folder = resolved_folder(&dir);
     let mut root = Mapping::new();
     root.insert(Value::from("name"), Value::from(unique.as_str()));
     let doc = Document::new(dir.join(format!("{unique}.yml")), root);
@@ -613,7 +614,7 @@ pub(crate) fn create_filled<H: EnvHost + ?Sized>(
         }
         return Err(error.into());
     }
-    env.remember_folder();
+    env.remember_folder(folder);
     let envs = host.envs_mut();
     envs.push(env);
     envs.sort_by(|a, b| name_order(a.name(), b.name()));
@@ -1630,6 +1631,30 @@ mod tests {
         ];
         let error = stems_from(names.into_iter(), Path::new("d")).expect_err("fails");
         assert!(matches!(error, EnvError::Save(SaveError::Io { .. })));
+    }
+
+    #[test]
+    fn a_folder_swapped_while_an_environment_is_made_is_not_taken_for_its_own() {
+        let (dir, out) = (
+            tempfile::tempdir().expect("dir"),
+            tempfile::tempdir().expect("dir"),
+        );
+        let root = "opencollection: 1.0.0\ninfo:\n  name: C\n";
+        fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        let mut c = Collection::open(dir.path()).expect("opens");
+        let environments = dir.path().join(ENVIRONMENTS_DIR);
+        // `fill` runs once the folder is there and before the file is written.
+        create_filled(&mut c, "dev", |_| {
+            fs::remove_dir(&environments).expect("rm");
+            crate::in_place::tests::link(out.path(), &environments);
+        })
+        .expect("creates");
+        let err = c.delete_environment("dev", &crate::MemoryStore::new());
+        assert!(
+            matches!(err, Err(EnvError::ChangedOnDisk { .. })),
+            "{err:?}"
+        );
+        assert!(out.path().join("dev.yml").exists());
     }
 
     /// Neither the copy of `from` nor a new environment with an unwritable name leaves a trace.

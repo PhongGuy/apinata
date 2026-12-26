@@ -4,7 +4,7 @@
 
 use super::{
     Collection, ENVIRONMENTS_DIR, Environment, FOLDER_FILE, Folder, Ignore, ROOT_FILE,
-    WORKSPACE_FILE, is_item_file, name_order, sort_lists, walk,
+    WORKSPACE_FILE, is_item_file, name_order, resolved_folder, sort_lists, walk,
 };
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, Refresh, hash_bytes, read_regular};
@@ -305,6 +305,8 @@ impl Collection {
     /// marked removed or broken, and a draft that was never saved survives a missing file. A link
     /// is never read and changes nothing.
     fn reload_environment(&mut self, full: &Path, hidden: bool) -> Vec<Change> {
+        // Asked before the file is read, as when the collection is opened.
+        let folder = full.parent().and_then(resolved_folder);
         let read = match fs::symlink_metadata(full) {
             Ok(meta) if meta.is_symlink() => return Vec::new(),
             Ok(meta) if !meta.is_file() => Err(ErrorKind::NotFound.into()),
@@ -327,7 +329,7 @@ impl Collection {
         {
             if let Some(i) = known {
                 self.environments[i].doc.clear_conflict();
-                self.environments[i].remember_folder();
+                self.environments[i].remember_folder(folder);
             }
             self.replace_errors(full, Vec::new());
             return Vec::new();
@@ -348,12 +350,12 @@ impl Collection {
             (_, Ok(fresh)) => match known {
                 Some(i) => {
                     let env = &mut self.environments[i];
-                    env.remember_folder();
+                    env.remember_folder(folder);
                     restored_kind(was, refreshed_kind(env.doc.refresh(fresh)))
                 }
                 None => {
                     let mut env = Environment::from_parts(name, fresh);
-                    env.remember_folder();
+                    env.remember_folder(folder);
                     self.environments.push(env);
                     Some(ChangeKind::Added)
                 }

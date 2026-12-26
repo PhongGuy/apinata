@@ -547,10 +547,10 @@ impl Environment {
         }
     }
 
-    /// Remember the folder that holds the file now as the one it was read from.
-    pub(crate) fn remember_folder(&mut self) {
-        let dir = self.path().parent();
-        self.folder = dir.and_then(|dir| fs::canonicalize(dir).ok());
+    /// Remember `folder`, from [`resolved_folder`], as the one the file was read from. The caller
+    /// asks before it reads or writes, so a folder swapped in between is refused, not trusted.
+    pub(crate) fn remember_folder(&mut self, folder: Option<PathBuf>) {
+        self.folder = folder;
     }
 
     /// The file, to be removed or renamed only in the folder it was read from.
@@ -566,6 +566,11 @@ impl Environment {
         self.name = name;
         self.doc.set_path(path);
     }
+}
+
+/// Where the folder `dir` leads with every link resolved; `None` when that can't be told.
+pub(crate) fn resolved_folder(dir: &Path) -> Option<PathBuf> {
+    fs::canonicalize(dir).ok()
 }
 
 /// `info.name` from the `opencollection.yml` under `root`, read without opening the collection.
@@ -797,7 +802,7 @@ pub(crate) fn load_environment_dir(
 ) -> std::io::Result<Vec<Environment>> {
     let mut found = Vec::new();
     // Asked before the files are read: a folder swapped in between is refused later, not trusted.
-    let folder = fs::canonicalize(dir).ok();
+    let folder = resolved_folder(dir);
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(found),
