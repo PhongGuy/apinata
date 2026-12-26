@@ -8,7 +8,9 @@ use super::{
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
 use crate::error::{DiskAction, TreeError};
-use crate::in_place::{Kind, Refusal, Spot, check_folders, check_target, restore_blocker};
+use crate::in_place::{
+    Kind, Refusal, Spot, check_folders, check_target, is_listed, restore_blocker,
+};
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::naming::{
@@ -1104,7 +1106,8 @@ impl Collection {
     }
 
     /// Read `item` again, or the outermost folder above it that the tree dropped or keeps as
-    /// removed. What else changed on disk is left for the next reload to report.
+    /// removed. What else changed on disk is left for the next reload to report, and so is the
+    /// item when that folder has its name in another case now.
     fn catch_up_restored(&mut self, item: &ItemPath) {
         let mut top = item.clone();
         while let Some(up) = top
@@ -1113,7 +1116,12 @@ impl Collection {
         {
             top = up;
         }
-        self.catch_up_path(&top.to_path(&self.root));
+        let full = top.to_path(&self.root);
+        // Where names ignore case, a folder renamed from `f` to `F` is still found as `f`. Read
+        // under that name, even for the item alone, it would be in the tree twice.
+        if top == *item || is_listed(&full) {
+            self.catch_up_path(&full);
+        }
     }
 
     /// Where `item` was loaded from, as a `kind`.

@@ -476,6 +476,77 @@ fn a_restore_reads_the_folder_that_is_back_and_leaves_other_changes_to_a_reload(
     }
 }
 
+/// A trash that fails once the item is back.
+#[derive(Debug)]
+struct FailsLate(Bin);
+
+impl Trash for FailsLate {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
+        self.0.trash(path)
+    }
+    fn restore(&self, handle: &TrashHandle) -> Result<(), TrashError> {
+        self.0.restore(handle)?;
+        Err(TrashError::Failed("late".to_owned()))
+    }
+}
+
+#[test]
+fn a_restore_that_fails_late_still_reads_the_folder_that_is_back() {
+    let ((dir, mut c), away) = (tree(), TempDir::new().expect("tempdir"));
+    let (y, bin) = (ip("f/g/y.yml"), FailsLate(Bin::new()));
+    let trashed = c.trash(&y, &bin).expect("trashes");
+    let aside = away.path().join("f");
+    fs::rename(dir.path().join("f"), &aside).expect("set aside");
+    c.reload();
+    fs::rename(&aside, dir.path().join("f")).expect("back");
+    let err = c.restore_trashed(&trashed, &bin).expect_err("fails");
+    assert!(matches!(err, TreeError::Trash { .. }), "{err:?}");
+    assert!(exists(&dir, "f/g/y.yml"));
+    assert!(c.request(&y).is_some(), "loaded");
+}
+
+/// Where names ignore case, `f` still leads to the folder that is named `F` now. Loaded as `f`
+/// too, a delete of that one would take the real folder.
+#[test]
+fn a_restore_never_loads_a_renamed_folder_under_its_old_name() {
+    for unsaved in [false, true] {
+        let ((dir, mut c), bin, away) = (tree(), Bin::new(), TempDir::new().expect("tempdir"));
+        if !exists(&dir, "F") {
+            return; // names keep their case apart here
+        }
+        let x = ip("f/x.yml");
+        if unsaved {
+            // Its edits keep `f` in the tree, as a folder that is gone.
+            c.request_mut(&x).expect("x").set_docs("mine");
+        }
+        let trashed = c.trash(&ip("f/g"), &bin).expect("trashes");
+        let aside = away.path().join("f");
+        fs::rename(dir.path().join("f"), &aside).expect("set aside");
+        c.reload();
+        fs::rename(&aside, dir.path().join("F")).expect("back as F");
+        if !unsaved {
+            c.reload();
+            assert!(c.folder(&ip("F")).is_some());
+        }
+        c.restore_trashed(&trashed, &bin).expect("restores");
+        assert!(exists(&dir, "F/g/y.yml"));
+        assert!(c.folder(&ip("f/g")).is_none(), "unsaved: {unsaved}");
+        if unsaved {
+            let x = c.request(&x).expect("the edits are kept");
+            assert_eq!((x.is_dirty(), x.disk_state()), (true, DiskState::Removed));
+            continue;
+        }
+        assert!(c.folder(&ip("f")).is_none());
+        c.trash(&ip("f"), &bin).expect_err("there is no f");
+        c.reload();
+        assert!(c.folder(&ip("f")).is_none(), "nor after a reload");
+        assert!(c.request(&ip("F/g/y.yml")).is_some());
+    }
+}
+
 // The app takes a clear way as a promise that the restore is not refused for its place.
 #[test]
 fn a_restore_is_refused_for_its_place_exactly_when_something_blocks_it() {

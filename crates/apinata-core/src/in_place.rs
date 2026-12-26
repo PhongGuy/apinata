@@ -272,7 +272,7 @@ pub(crate) fn is_free(from: &Path, to: &Path) -> io::Result<bool> {
 
 /// Whether the folder of `path` lists that exact name; true when it can't be read, so that the
 /// name counts as taken.
-fn is_listed(path: &Path) -> bool {
+pub(crate) fn is_listed(path: &Path) -> bool {
     let name = path.file_name().unwrap_or(OsStr::new(""));
     let Some(entries) = path.parent().and_then(|dir| fs::read_dir(dir).ok()) else {
         return true;
