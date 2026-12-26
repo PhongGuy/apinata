@@ -783,6 +783,8 @@ mod sidebar_filter_terms;
 mod sidebar_follow;
 mod sidebar_git;
 mod sidebar_header;
+#[cfg(unix)]
+mod sidebar_held_steps;
 mod sidebar_keys;
 mod sidebar_lost_edits;
 mod sidebar_menu;

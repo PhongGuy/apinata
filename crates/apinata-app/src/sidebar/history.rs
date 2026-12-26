@@ -77,6 +77,28 @@ impl TreeStep {
     pub(super) fn is_restoring(&self) -> bool {
         matches!(self, TreeStep::Delete(d) if d.state == UndoState::Restoring)
     }
+
+    // Every path the step names, for a move or rename both ends of it.
+    fn paths(&self) -> Vec<ItemPath> {
+        match self {
+            TreeStep::Delete(d) => d.trashed.iter().map(|(_, item)| item.clone()).collect(),
+            TreeStep::Placed { items, .. } => (items.iter())
+                .flat_map(|p| [p.now.clone(), p.then.clone()])
+                .collect(),
+            TreeStep::Retrash { items, .. } => items.clone(),
+        }
+    }
+
+    // What is in the way of a refused delete when that holds for each of its items, else `None`.
+    // It asks the disk, so every press sees the present state.
+    fn blockers(&self) -> Option<Vec<ItemPath>> {
+        match self {
+            TreeStep::Delete(d) if d.state == UndoState::Refused => (d.trashed.iter())
+                .map(|(_, item)| restore_blocker(&d.root, item))
+                .collect(),
+            _ => None,
+        }
+    }
 }
 
 // One sent command of a gesture: its item, and where it ended once answered (`None` inside
@@ -245,24 +267,28 @@ impl Sidebar {
     }
 
     // Keeps a step undoable, letting the oldest go past the cap. An evicted delete's tickets
-    // are forgotten only by the instance that issued them.
+    // are forgotten only by the instance that issued them. A delete whose undo was tried neither
+    // counts nor goes: a refusal says it can be undone later.
     pub(super) fn push_history(&mut self, step: TreeStep, cx: &mut Context<Self>) {
         self.history.push(step);
-        while self.history.len() > UNDO_DELETE_CAP {
-            let old = match self.history.remove(0) {
-                TreeStep::Delete(old) => old,
+        let counts =
+            |s: &TreeStep| !matches!(s, TreeStep::Delete(d) if d.state != UndoState::Ready);
+        while self.history.iter().filter(|s| counts(s)).count() > UNDO_DELETE_CAP {
+            let Some(oldest) = self.history.iter().position(counts) else {
+                return;
+            };
+            match self.history.remove(oldest) {
+                TreeStep::Delete(old) => {
+                    let tickets = old.trashed.iter().map(|(ticket, _)| *ticket).collect();
+                    self.forget_tickets(&old.root, old.generation, tickets, cx);
+                }
                 TreeStep::Placed {
                     root,
                     generation,
                     items,
-                } => {
-                    self.forget_records(&root, generation, commands(&items), cx);
-                    continue;
-                }
-                TreeStep::Retrash { .. } => continue,
-            };
-            let tickets = old.trashed.iter().map(|(ticket, _)| *ticket).collect();
-            self.forget_tickets(&old.root, old.generation, tickets, cx);
+                } => self.forget_records(&root, generation, commands(&items), cx),
+                TreeStep::Retrash { .. } => {}
+            }
         }
     }
 
@@ -421,6 +447,34 @@ impl Sidebar {
                 items,
             });
         }
+    }
+
+    // The step the next undo is about. A refused delete with nothing free yet is passed over, and
+    // so is every older step that names a path it waits for: undone first, such a step would
+    // fail, or leave the delete without its place. With no other step left it is the newest
+    // refused delete, whose undo then says again what is in the way.
+    pub(super) fn next_undo(&self) -> Option<usize> {
+        let mut held: Vec<((&Path, u64), ItemPath)> = Vec::new();
+        let mut waiting = None;
+        for (ix, step) in self.history.iter().enumerate().rev() {
+            // Its answer is still to come, and `undo_newest` waits for it where that matters.
+            if step.is_restoring() {
+                continue;
+            }
+            let instance = step.instance();
+            let mut paths = step.paths();
+            if let Some(blockers) = step.blockers() {
+                waiting = waiting.or(Some(ix));
+                paths.extend(blockers);
+            } else if !(held.iter()).any(|(of, path)| {
+                let meets = |p: &ItemPath| is_within(p, path) || is_within(path, p);
+                *of == instance && paths.iter().any(meets)
+            }) {
+                return Some(ix);
+            }
+            held.extend(paths.into_iter().map(|path| (instance, path)));
+        }
+        waiting
     }
 
     /// Sends one restore per trashed item of the delete at `ix` and tracks them as a batch, so an

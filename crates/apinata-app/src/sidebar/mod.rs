@@ -2245,7 +2245,8 @@ impl Sidebar {
     /// key does nothing, so it never edits the open request behind the tree. A delete still
     /// landing is the newest and has no undo ticket yet, so the key claims that delete, undone
     /// the moment it lands; a move, rename or permanent delete still landing holds the key
-    /// until it is in, and a restore on its way holds it for the steps of its own collection.
+    /// until it is in, and a restore on its way holds it for the steps of its own collection. A
+    /// delete that has to wait for its place is passed over, with the older steps it depends on.
     pub fn undo_delete(&mut self, _: &UndoDelete, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_lost(cx);
         match batch::claim_undo(&mut self.batches) {
@@ -2254,15 +2255,21 @@ impl Sidebar {
         }
     }
 
-    // Undoes the newest step that isn't being restored, closing a delete's toast.
+    // Undoes the step `next_undo` picks, closing a delete's toast.
     fn undo_newest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.history.iter().rposition(|s| !s.is_restoring()) else {
+        let Some(ix) = self.next_undo() else {
             return;
         };
-        // The answer to a restore on its way decides which step of its collection is next.
+        // The answer to a restore on its way decides which step of its collection is next. A
+        // claimed delete still landing is restored first too, as a move or rename undone before
+        // it could take its place away.
         let instance = self.history[ix].instance();
-        let restoring = |b: &Batch| b.undoes().is_some() && (b.root(), b.generation()) == instance;
-        if self.batches.iter().any(restoring) {
+        let placed = matches!(self.history[ix], TreeStep::Placed { .. });
+        let holds = |b: &Batch| {
+            (b.undoes().is_some() || placed && b.undo_owed())
+                && (b.root(), b.generation()) == instance
+        };
+        if self.batches.iter().any(holds) {
             return;
         }
         if let TreeStep::Delete(d) = &self.history[ix] {

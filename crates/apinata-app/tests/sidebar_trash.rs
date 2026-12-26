@@ -38,7 +38,7 @@ pub(crate) fn shell_with_trash(cx: &mut TestAppContext) -> (SidebarHarness, Arc<
     shell_with_trash_files(cx, multi_files())
 }
 
-fn shell_with_trash_files(
+pub(crate) fn shell_with_trash_files(
     cx: &mut TestAppContext,
     files: Vec<(&'static str, String)>,
 ) -> (SidebarHarness, Arc<FakeTrash>) {
