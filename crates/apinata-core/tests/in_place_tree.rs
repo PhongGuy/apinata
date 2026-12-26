@@ -238,6 +238,68 @@ fn loaded(c: &Collection) -> Vec<(PathBuf, Option<u64>)> {
     found
 }
 
+/// Each way to delete an item that renumbers its siblings, with the error as text.
+fn deletes(c: &mut Collection, item: &str, way: &str) -> Result<(), String> {
+    let (bin, logs) = (Bin::new(), TempDir::new().expect("tempdir"));
+    let log = TrashLog::new(logs.path());
+    match way {
+        "delete" => c.delete(&ip(item)).map_err(|e| e.to_string()),
+        "for good" => (c.delete_for_good(&ip(item), false)).map_err(|e| e.to_string()),
+        "trash" => (c.trash(&ip(item), &bin).map(drop)).map_err(|e| e.to_string()),
+        _ => item_ops::trash_item_logged(c, item, &bin, Some(&log))
+            .map(drop)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+const WAYS: [&str; 4] = ["delete", "for good", "trash", "logged"];
+
+/// A folder `f` whose second request takes a new number once the first is gone.
+fn numbered_pair() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("f/a.yml", &request("a", 1)),
+        ("f/b.yml", &request("b", 2)),
+    ])
+}
+
+// Behind the link the sibling to renumber is missing, which must not be what the error is about.
+#[test]
+fn a_delete_below_a_swapped_folder_is_refused_before_its_siblings_are_looked_at() {
+    let mut errors = Vec::new();
+    for way in WAYS {
+        let ((dir, mut c), out) = (numbered_pair(), TempDir::new().expect("tempdir"));
+        fs::write(out.path().join("other.yml"), request("other", 1)).expect("write");
+        swap(&dir, "f", out.path());
+        let before = (listing(dir.path()), listing(out.path()));
+        let err = deletes(&mut c, "f/a.yml", way).expect_err("refused");
+        assert_eq!((listing(dir.path()), listing(out.path())), before, "{way}");
+        let fresh = Collection::open(dir.path()).expect("opens");
+        errors.push((way, err, loaded(&c) == loaded(&fresh)));
+    }
+    let text = "it changed on disk, so nothing was deleted";
+    assert_eq!(errors, WAYS.map(|way| (way, text.to_owned(), true)));
+}
+
+#[test]
+fn a_delete_of_a_file_that_is_gone_still_answers_for_its_siblings_first() {
+    for way in ["delete", "for good", "trash"] {
+        for edited in [true, false] {
+            let (dir, mut c) = numbered_pair();
+            fs::remove_file(dir.path().join("f/a.yml")).expect("rm");
+            if edited {
+                fs::write(dir.path().join("f/b.yml"), request("edited", 2)).expect("write");
+            }
+            let before = listing(dir.path());
+            let err = deletes(&mut c, "f/a.yml", way).expect_err("not there");
+            let conflict = err.ends_with("b.yml changed on disk since it was loaded");
+            assert_eq!(conflict, edited, "{way}: {err}");
+            assert!(!err.contains("nothing was deleted"), "{way}: {err}");
+            assert_eq!(listing(dir.path()), before, "{way}");
+        }
+    }
+}
+
 #[test]
 fn a_prune_with_a_swapped_folder_is_refused_before_anything_is_restored() {
     // The last delete comes back first, so in one order `a.yml` would be back before the refusal.

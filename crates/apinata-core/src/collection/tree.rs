@@ -1143,7 +1143,7 @@ impl Collection {
     }
 
     /// The shared body of `delete`, `delete_for_good`, `delete_empty_folder`, `trash` and
-    /// `remove_copied`: check the renumbering and that the item is still in place, let `remove`
+    /// `remove_copied`: check that the item is still in place and the renumbering, let `remove`
     /// take it off the disk (given its spot, its path and whether it is a folder), then renumber
     /// the siblings. `remove` runs after every check and before any write. The result's tail is
     /// every numbered sibling after the item, whether or not its number changed.
@@ -1165,6 +1165,9 @@ impl Collection {
         {
             return Err(not_found());
         }
+        // Asked before the siblings are, or a swapped folder answers as a conflict on one of them.
+        let checked = self.spot(item, Kind::of(is_folder)).check();
+        checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Deleted))?;
         let dir = self.folder(&parent).ok_or_else(not_found)?;
         // Bruno renumbers folders and request types only; a broken folder.yml is left alone, and
         // a file that failed to load was never a sibling, so removing it renumbers nothing.
@@ -1186,6 +1189,7 @@ impl Collection {
         let renumbered = tail_of(&list, item, &changes);
         let ahead = ahead_of(&list, &renumbered, &changes);
         let full = item.to_path(&self.root);
+        // Asked again right before the removal, since the siblings were read in the meantime.
         let spot = self.spot(item, Kind::of(is_folder));
         let checked = (spot.check()).map_err(|r| r.for_item(item, DiskAction::Deleted));
         let value = match checked.and_then(|()| remove(&spot, &full, is_folder)) {
