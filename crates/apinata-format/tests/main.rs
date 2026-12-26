@@ -12,6 +12,7 @@
 
 mod content;
 mod deps;
+mod entries;
 mod hostile;
 mod prepass;
 mod read;
