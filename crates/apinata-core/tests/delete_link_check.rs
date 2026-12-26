@@ -8,7 +8,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
-use tree_support::{BROKEN, ROOT, disk_seq, exists, folder, ip, item, link, open, request, swap};
+use tree_support::{
+    BROKEN, ROOT, disk_seq, exists, folder, ip, item, link, listing, open, request, swap,
+};
 
 const CHANGED: &str = "it changed on disk, so nothing was deleted";
 
@@ -138,6 +140,47 @@ fn an_empty_folder_swapped_for_a_link_deletes_nothing() {
         for rel in ["folder.yml", "e/folder.yml"] {
             assert!(out.path().join(rel).exists(), "{rel}");
         }
+    }
+}
+
+/// A collection whose only folder, `e`, holds nothing but its folder.yml.
+fn with_empty_folder() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("e/folder.yml", &folder("e", 1)),
+    ])
+}
+
+#[test]
+fn an_empty_folder_whose_folder_file_became_a_folder_stays() {
+    let ((dir, mut c), at) = (with_empty_folder(), "e/folder.yml");
+    fs::remove_file(dir.path().join(at)).expect("rm");
+    fs::create_dir(dir.path().join(at)).expect("mkdir");
+    fs::write(dir.path().join(at).join("keep.txt"), "keep").expect("write");
+    let before = listing(dir.path());
+    assert_changed(c.delete_empty_folder(&ip("e")));
+    assert_eq!(listing(dir.path()), before);
+}
+
+#[test]
+fn an_empty_folder_whose_folder_file_links_to_a_folder_stays() {
+    let ((dir, mut c), out) = (with_empty_folder(), outside());
+    swap(&dir, "e/folder.yml", out.path());
+    let before = (listing(dir.path()), listing(out.path()));
+    assert_changed(c.delete_empty_folder(&ip("e")));
+    assert_eq!((listing(dir.path()), listing(out.path())), before);
+}
+
+#[test]
+fn an_empty_folder_goes_with_its_linked_folder_file_and_the_target_stays() {
+    for target in ["a.yml", "nowhere.yml"] {
+        let ((dir, mut c), out) = (with_empty_folder(), outside());
+        swap(&dir, "e/folder.yml", &out.path().join(target));
+        let before = listing(out.path());
+        c.delete_empty_folder(&ip("e")).expect("deletes");
+        let root = ("opencollection.yml".to_owned(), ROOT.to_owned());
+        assert_eq!(listing(dir.path()), [root], "{target}");
+        assert_eq!(listing(out.path()), before, "{target}");
     }
 }
 

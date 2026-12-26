@@ -861,7 +861,8 @@ impl Collection {
     /// Fails with `InvalidMove` for the root, `NotFound` when `item` is not a folder, and `Io`
     /// (kind `DirectoryNotEmpty`) when the folder holds a draft or any file but its
     /// `folder.yml`, in which case nothing is deleted. Otherwise fails as `delete` does, with
-    /// `ChangedOnDisk` for a folder swapped for a link.
+    /// `ChangedOnDisk` for a folder swapped for a link, or whose `folder.yml` is now a folder or a
+    /// link to one.
     pub fn delete_empty_folder(&mut self, item: &ItemPath) -> Result<(), TreeError> {
         if item.parent().is_none() {
             return Err(TreeError::InvalidMove { item: item.clone() });
