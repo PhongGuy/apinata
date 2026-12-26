@@ -4,7 +4,7 @@ use apinata_core::import::{
     CollectionFormat, CollectionOptions, ImportBundle, ImportError, PlaceError, parse_collections,
     place_bundles,
 };
-use apinata_core::{Collection, ItemPath, MemoryStore};
+use apinata_core::{ChangeKind, Collection, ItemPath, MemoryStore};
 use tempfile::TempDir;
 
 const POSTMAN: &str = r#"{"info":{"name":"Col","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
@@ -87,4 +87,25 @@ fn a_har_capture_lands_as_one_folder_with_the_given_name() {
     assert_eq!(placed.len(), 1);
     assert_eq!(placed[0].folder.as_str(), "captures/Capture");
     assert_eq!(placed[0].requests, 1);
+}
+
+#[test]
+fn a_placement_keeps_what_its_reloads_found_elsewhere() {
+    let (_dir, mut c) = fresh();
+    let mine = c.root().join("Mine.yml");
+    let text = |url: &str| {
+        format!("info:\n  name: Mine\n  type: http\nhttp:\n  method: GET\n  url: {url}\n")
+    };
+    std::fs::write(&mine, text("http://127.0.0.1:1/a")).unwrap();
+    c.reload();
+    std::fs::write(&mine, text("http://127.0.0.1:1/b")).unwrap();
+    let b = bundles(CollectionFormat::Postman, POSTMAN, None);
+    place_bundles(&mut c, &names(&["imports"]), &b, &MemoryStore::new()).unwrap();
+    let found = c.take_changes();
+    // Beside it only what the placement added, which no edit can be waiting for.
+    let (outside, own): (Vec<_>, Vec<_>) = found.iter().partition(|f| f.path == mine);
+    assert_eq!(outside.len(), 1, "{found:?}");
+    assert_eq!(outside[0].kind, ChangeKind::Modified);
+    assert!(own.iter().all(|f| f.kind == ChangeKind::Added), "{own:?}");
+    assert!(c.reload().is_empty());
 }

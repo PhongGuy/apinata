@@ -97,6 +97,7 @@ mod actor_context;
 mod actor_drafts;
 mod actor_env;
 mod actor_examples;
+mod actor_failed_change;
 mod actor_import;
 mod actor_orphans;
 mod actor_plan_items;

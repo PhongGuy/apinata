@@ -3,13 +3,14 @@
 //! [`EnvWarning`], never a rollback; only the secret flag touches the store first, where the
 //! file change would otherwise leave the store holding the only copy of a value.
 
-use crate::collection::{Collection, Environment, name_order};
-use crate::document::Document;
+use crate::collection::{Collection, Environment, name_order, resolved_folder};
+use crate::document::{DiskState, Document};
 use crate::edit::VarValue;
 use crate::env_file::EnvVariable;
 use crate::env_file::TOP as ENV_TOP;
 use crate::environment::{self, ChainEnd, Inheritance};
-use crate::error::{EnvError, SaveError};
+use crate::error::{DiskAction, EnvError, SaveError};
+use crate::in_place::{Refusal, Spot, is_free};
 use crate::js;
 use crate::naming::{sanitize_name, validate_name};
 use crate::secrets::{EnvWarning, SecretError, SecretKey, SecretStore};
@@ -133,10 +134,14 @@ impl Collection {
         delete_undeclared_secrets(self, (env, env), vars, declared, store)
     }
 
-    /// Rename environment `from` to `to`: save it with the new `name`, rename its file, move
+    /// Rename environment `from` to `to`: rename its file, save it there with the new `name`, move
     /// its secret values to the new keys, then point every environment that extends `from` at
-    /// `to`. Failed secret moves and sibling saves are warnings; the rename stands. An old value
-    /// that another loaded environment's secret shares is copied and stays.
+    /// `to`. A failed save puts the file's name back and is the error, and unsaved edits stay
+    /// unsaved; where the name can't go back the rename stands with
+    /// [`EnvWarning::NameNotWritten`]. Failed secret moves and sibling saves are warnings. An old
+    /// value that another loaded environment's secret shares is copied and stays. Refused with
+    /// [`EnvError::ChangedOnDisk`] when the file or its folder is no longer what was loaded; the
+    /// collection is then read again.
     pub fn rename_environment(
         &mut self,
         from: &str,
@@ -181,7 +186,7 @@ impl Collection {
 
     /// Delete environment `name`'s file, then its secret values, except those that another loaded
     /// environment's secret shares. Refused with [`EnvError::ExtendedBy`] while another environment
-    /// extends it.
+    /// extends it, and with [`EnvError::ChangedOnDisk`] as a rename is.
     pub fn delete_environment(
         &mut self,
         name: &str,
@@ -483,6 +488,10 @@ impl EnvHost for Collection {
     fn env_file_label(&self, env: &str) -> String {
         format!("{ENVIRONMENTS_DIR}/{env}.yml")
     }
+
+    fn changed_on_disk(&mut self) {
+        self.catch_up();
+    }
 }
 
 /// The owner of a directory of environment files: a collection's `environments/` or the
@@ -504,6 +513,10 @@ pub(crate) trait EnvHost {
         false
     }
 
+    /// Read the disk again after it turned out not to match. The global environments are opened
+    /// anew by their caller.
+    fn changed_on_disk(&mut self) {}
+
     /// The environment whose file stem is `name`.
     fn env(&self, name: &str) -> Option<&Environment> {
         self.envs().iter().find(|e| e.name() == name)
@@ -524,6 +537,24 @@ pub(crate) fn try_saved_secret_names<H: EnvHost + ?Sized>(
     let path = host.env(env)?.path();
     let doc = Document::load(path).ok()?;
     Some(secret_names(&Environment::from_parts(env.to_owned(), doc)))
+}
+
+/// The error for a `refusal` of `action` on environment `name`. Anything but a failed call means
+/// the list no longer matches the disk, so it is read again first.
+fn refused<H: EnvHost + ?Sized>(
+    host: &mut H,
+    refusal: Refusal,
+    name: &str,
+    action: DiskAction,
+) -> EnvError {
+    if let Refusal::Io { path, source } = refusal {
+        return SaveError::Io { path, source }.into();
+    }
+    host.changed_on_disk();
+    EnvError::ChangedOnDisk {
+        name: name.to_owned(),
+        action,
+    }
 }
 
 /// The unknown-name error, carrying the names `host` does have.
@@ -548,6 +579,38 @@ pub fn check_environment_name(name: &str) -> Result<String, EnvError> {
     }
 }
 
+/// The folder a new environment file is written to.
+struct EnvFolder {
+    dir: PathBuf,
+    /// Whether this call made it.
+    made: bool,
+    /// Where it leads, asked before the file is written.
+    leads_to: Option<PathBuf>,
+}
+
+impl EnvFolder {
+    /// Makes the folder `dir` when it is missing.
+    fn make(dir: PathBuf) -> Result<EnvFolder, SaveError> {
+        let made =
+            fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        fs::create_dir_all(&dir).map_err(|source| io(&dir, source))?;
+        let leads_to = resolved_folder(&dir);
+        Ok(EnvFolder {
+            dir,
+            made,
+            leads_to,
+        })
+    }
+
+    /// Takes a folder this call made away again after a failed write. Only an empty one goes, so a
+    /// file someone put there meanwhile keeps it.
+    fn discard(&self) {
+        if self.made {
+            let _ = fs::remove_dir(&self.dir);
+        }
+    }
+}
+
 /// The body of [`Collection::create_environment`] for any [`EnvHost`].
 pub(crate) fn create_environment<H: EnvHost + ?Sized>(
     host: &mut H,
@@ -569,21 +632,17 @@ pub(crate) fn create_filled<H: EnvHost + ?Sized>(
     let dir = host.env_dir();
     let taken = stems_on_disk(&dir)?;
     let unique = unique_name(&base, |n| taken.iter().any(|t| t == n));
-    let made_dir =
-        fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    fs::create_dir_all(&dir).map_err(|source| io(&dir, source))?;
+    let folder = EnvFolder::make(dir.clone())?;
     let mut root = Mapping::new();
     root.insert(Value::from("name"), Value::from(unique.as_str()));
     let doc = Document::new(dir.join(format!("{unique}.yml")), root);
     let mut env = Environment::from_parts(unique.clone(), doc);
     fill(&mut env);
     if let Err(error) = env.save() {
-        // Only an empty directory goes, so a file someone put there meanwhile keeps it.
-        if made_dir {
-            let _ = fs::remove_dir(&dir);
-        }
+        folder.discard();
         return Err(error.into());
     }
+    env.remember_folder(folder.leads_to);
     let envs = host.envs_mut();
     envs.push(env);
     envs.sort_by(|a, b| name_order(a.name(), b.name()));
@@ -631,11 +690,7 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
     to: &str,
     store: &dyn SecretStore,
 ) -> Result<Vec<EnvWarning>, EnvError> {
-    let old_path = host
-        .env(from)
-        .ok_or_else(|| not_found(host, from))?
-        .path()
-        .to_path_buf();
+    let env = host.env(from).ok_or_else(|| not_found(host, from))?;
     if !validate_name(to) {
         return Err(EnvError::InvalidName {
             name: to.to_owned(),
@@ -644,50 +699,17 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
     if from == to {
         return Ok(Vec::new());
     }
-    // A file of that name taken by a broken environment counts too; the same file under
-    // another spelling, as on a case-insensitive file system, does not.
+    let removed = env.document().disk_state() == DiskState::Removed;
     let new_path = host.env_dir().join(format!("{to}.yml"));
-    if host.env(to).is_some()
-        || (fs::symlink_metadata(&new_path).is_ok() && !same_file(&old_path, &new_path))
-    {
-        return Err(EnvError::Exists {
-            name: to.to_owned(),
-        });
-    }
-
-    // Saving at the old path first lets a conflict stop the rename before anything moves;
-    // a failed save puts the draft's name back, so a later save cannot write `to` there.
-    // `from` was found at the top and nothing since has removed it.
-    #[allow(clippy::expect_used)]
-    let env = host
-        .env_mut(from)
-        .expect("the source environment was found above");
-    let draft_name = env.document().get(&["name"]).cloned();
-    env.document_mut()
-        .set(&["name"], Value::from(to), &[ENV_TOP]);
-    if let Err(error) = env.save() {
-        match draft_name {
-            Some(name) => env.document_mut().set(&["name"], name, &[ENV_TOP]),
-            None => {
-                env.document_mut().remove(&["name"]);
-            }
-        }
-        return Err(error.into());
-    }
-    // A failed move would leave the file naming an environment that does not exist, so
-    // the old name is written back before the error is returned.
-    if let Err(source) = fs::rename(&old_path, &new_path) {
-        let rename = io(&old_path, source);
-        return Err(restore_name_after_failed_rename(
-            env, from, old_path, rename,
-        ));
-    }
-    env.renamed(to.to_owned(), new_path);
-    let secrets = secret_names(env);
+    // No secret moves before the file has its place, so a failure up to here loses none.
+    let (secrets, mut warnings) = match removed {
+        true => (save_at_new_path(host, from, to, new_path)?, Vec::new()),
+        false => rename_file(host, from, to, new_path)?,
+    };
     host.envs_mut()
         .sort_by(|a, b| name_order(a.name(), b.name()));
 
-    let mut warnings = move_secrets(host, from, to, secrets, store);
+    warnings.extend(move_secrets(host, from, to, secrets, store));
     // Bruno also rewrites each such file's `name` to its file stem.
     for env in host.envs_mut() {
         if env.extends().as_deref() != Some(from) {
@@ -705,6 +727,117 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
         }
     }
     Ok(warnings)
+}
+
+/// Rename the file of `from` to `new_path`, then save the draft there under the name `to`. When
+/// that fails the file goes back, or stays with its old content and a warning if it can't. Returns
+/// the names marked secret, whose values may move now that the file has its place.
+fn rename_file<H: EnvHost + ?Sized>(
+    host: &mut H,
+    from: &str,
+    to: &str,
+    new_path: PathBuf,
+) -> Result<(Vec<String>, Vec<EnvWarning>), EnvError> {
+    let renamed = DiskAction::Renamed;
+    let env = host.env(from).ok_or_else(|| not_found(host, from))?;
+    let old_path = env.path().to_path_buf();
+    // Asked before anything else reads the disk, or a swapped folder answers as a conflict.
+    if let Err(refusal) = env.spot().check() {
+        return Err(refused(host, refusal, from, renamed));
+    }
+    check_name_is_free(host, to, &old_path, &new_path)?;
+    let env = host.env(from).ok_or_else(|| not_found(host, from))?;
+    env.document().check_writable()?;
+    let target = Spot::Environment {
+        path: &new_path,
+        parent: None,
+    };
+    if let Err(refusal) = env.spot().rename(&target) {
+        return Err(refused(host, refusal, from, renamed));
+    }
+    let Some(env) = host.env_mut(from) else {
+        return Err(not_found(host, from));
+    };
+    let before = env.document().clone();
+    env.renamed(to.to_owned(), new_path.clone());
+    env.document_mut()
+        .set(&["name"], Value::from(to), &[ENV_TOP]);
+    let mut secrets = secret_names(env);
+    let Err(error) = env.save() else {
+        return Ok((secrets, Vec::new()));
+    };
+    let old = Spot::Environment {
+        path: &old_path,
+        parent: None,
+    };
+    if is_free(&new_path, &old_path).unwrap_or(false) && env.spot().rename(&old).is_ok() {
+        env.renamed(from.to_owned(), old_path.clone());
+        *env.document_mut() = before;
+        return Err(error.at(old_path).into());
+    }
+    // The file still holds the old content, which may mark other names secret than the draft.
+    for name in try_saved_secret_names(host, to).unwrap_or_default() {
+        if !secrets.contains(&name) {
+            secrets.push(name);
+        }
+    }
+    let warning = EnvWarning::NameNotWritten {
+        environment: to.to_owned(),
+        message: error.to_string(),
+    };
+    Ok((secrets, vec![warning]))
+}
+
+/// Save the draft of `from`, whose file is gone, at `new_path` under the name `to`. A file that
+/// came back at the old path is a conflict. A failure leaves the draft as it was. Returns the
+/// names marked secret.
+fn save_at_new_path<H: EnvHost + ?Sized>(
+    host: &mut H,
+    from: &str,
+    to: &str,
+    new_path: PathBuf,
+) -> Result<Vec<String>, EnvError> {
+    let env = host.env(from).ok_or_else(|| not_found(host, from))?;
+    let old_path = env.path().to_path_buf();
+    check_name_is_free(host, to, &old_path, &new_path)?;
+    if fs::symlink_metadata(&old_path).is_ok() {
+        return Err(SaveError::Conflict { path: old_path }.into());
+    }
+    let folder = EnvFolder::make(host.env_dir())?;
+    let Some(env) = host.env_mut(from) else {
+        return Err(not_found(host, from));
+    };
+    let before = env.document().clone();
+    env.renamed(to.to_owned(), new_path);
+    let doc = env.document_mut();
+    doc.set(&["name"], Value::from(to), &[ENV_TOP]);
+    // The draft may hold just what the lost file did, and it has to be written all the same.
+    doc.mark_unsaved();
+    if let Err(error) = env.save() {
+        env.renamed(from.to_owned(), old_path);
+        *env.document_mut() = before;
+        folder.discard();
+        return Err(error.into());
+    }
+    env.remember_folder(folder.leads_to);
+    Ok(secret_names(env))
+}
+
+/// [`EnvError::Exists`] unless the environment at `old_path` may be called `to`. A file of that
+/// name counts even when it did not load; the same file under another case of its name does not,
+/// where a rename can change that case.
+fn check_name_is_free<H: EnvHost + ?Sized>(
+    host: &H,
+    to: &str,
+    old_path: &Path,
+    new_path: &Path,
+) -> Result<(), EnvError> {
+    if host.env(to).is_some() || !is_free(old_path, new_path).map_err(|e| io(new_path, e))? {
+        return Err(EnvError::Exists {
+            name: to.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Move the stored value of each of `variables` from environment `from` to `to`, unless both names
@@ -829,9 +962,10 @@ pub(crate) fn delete_environment<H: EnvHost + ?Sized>(
             global: host.is_global(),
         });
     }
-    let path = env.path().to_path_buf();
     let secrets = secret_names(env);
-    fs::remove_file(&path).map_err(|source| io(&path, source))?;
+    if let Err(refusal) = env.spot().remove_file() {
+        return Err(refused(host, refusal, name, DiskAction::Deleted));
+    }
     host.envs_mut().retain(|e| e.name() != name);
     Ok(delete_undeclared_secrets(
         host,
@@ -840,26 +974,6 @@ pub(crate) fn delete_environment<H: EnvHost + ?Sized>(
         &[],
         store,
     ))
-}
-
-/// Write the old name back after the file move failed; reports the move error, or
-/// `RenameNotRestored` when that write fails too.
-pub(crate) fn restore_name_after_failed_rename(
-    env: &mut Environment,
-    from: &str,
-    path: PathBuf,
-    rename: SaveError,
-) -> EnvError {
-    env.document_mut()
-        .set(&["name"], Value::from(from), &[ENV_TOP]);
-    match env.save() {
-        Ok(()) => rename.into(),
-        Err(rollback) => EnvError::RenameNotRestored {
-            path,
-            rename,
-            rollback,
-        },
-    }
 }
 
 /// The body of [`Collection::set_variable_secret`] for any [`EnvHost`].
@@ -1525,11 +1639,6 @@ pub(crate) fn secret_names(env: &Environment) -> Vec<String> {
         .collect()
 }
 
-/// Whether two paths name one file, as on a case-insensitive file system.
-fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
-}
-
 fn io(path: &Path, source: std::io::Error) -> SaveError {
     SaveError::Io {
         path: PathBuf::from(path),
@@ -1542,42 +1651,6 @@ mod tests {
     use super::*;
     use crate::global_env::GlobalEnvironments;
     use std::ffi::OsString;
-
-    #[test]
-    fn a_failed_write_back_reports_rename_not_restored() {
-        let dir = tempfile::tempdir().expect("dir");
-        let path = dir.path().join("dev.yml");
-        fs::write(&path, "name: dev\n").expect("write");
-        let mut env = Environment::from_parts("dev".into(), Document::load(&path).expect("load"));
-        env.document_mut()
-            .set(&["name"], Value::from("new"), &[ENV_TOP]);
-        // Another edit keeps the draft dirty after the name is restored.
-        env.set_color(Some("#ff0000".into()));
-        fs::write(&path, "name: someone else\n").expect("clobber");
-        let rename = io(&path, std::io::Error::other("busy"));
-        let error = restore_name_after_failed_rename(&mut env, "dev", path.clone(), rename);
-        assert!(matches!(
-            error,
-            EnvError::RenameNotRestored {
-                path: p,
-                rename: SaveError::Io { .. },
-                rollback: SaveError::Conflict { .. },
-            } if p == path
-        ));
-    }
-
-    #[test]
-    fn a_successful_write_back_reports_the_rename_error() {
-        let dir = tempfile::tempdir().expect("dir");
-        let path = dir.path().join("dev.yml");
-        fs::write(&path, "name: dev\n").expect("write");
-        let mut env = Environment::from_parts("dev".into(), Document::load(&path).expect("load"));
-        env.document_mut()
-            .set(&["name"], Value::from("new"), &[ENV_TOP]);
-        let rename = io(&path, std::io::Error::other("busy"));
-        let error = restore_name_after_failed_rename(&mut env, "dev", path, rename);
-        assert!(matches!(error, EnvError::Save(SaveError::Io { .. })));
-    }
 
     #[test]
     fn stems_keep_yml_names_only() {
@@ -1595,6 +1668,124 @@ mod tests {
         ];
         let error = stems_from(names.into_iter(), Path::new("d")).expect_err("fails");
         assert!(matches!(error, EnvError::Save(SaveError::Io { .. })));
+    }
+
+    #[test]
+    fn a_folder_swapped_while_an_environment_is_made_is_not_taken_for_its_own() {
+        let (dir, out) = (
+            tempfile::tempdir().expect("dir"),
+            tempfile::tempdir().expect("dir"),
+        );
+        let root = "opencollection: 1.0.0\ninfo:\n  name: C\n";
+        fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        let mut c = Collection::open(dir.path()).expect("opens");
+        let environments = dir.path().join(ENVIRONMENTS_DIR);
+        // `fill` runs once the folder is there and before the file is written.
+        create_filled(&mut c, "dev", |_| {
+            fs::remove_dir(&environments).expect("rm");
+            crate::in_place::tests::link(out.path(), &environments);
+        })
+        .expect("creates");
+        let err = c.delete_environment("dev", &crate::MemoryStore::new());
+        assert!(
+            matches!(err, Err(EnvError::ChangedOnDisk { .. })),
+            "{err:?}"
+        );
+        assert!(out.path().join("dev.yml").exists());
+    }
+
+    /// `dev` with a stored secret, and `child` extending it.
+    fn renamable() -> (tempfile::TempDir, Collection, crate::MemoryStore) {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = "opencollection: 1.0.0\ninfo:\n  name: C\n";
+        fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+        let environments = dir.path().join(ENVIRONMENTS_DIR);
+        fs::create_dir(&environments).expect("mkdir");
+        for (name, text) in [
+            (
+                "dev",
+                "name: dev\nvariables:\n  - secret: true\n    name: token\n",
+            ),
+            ("child", "name: child\nextends: dev\n"),
+        ] {
+            fs::write(environments.join(format!("{name}.yml")), text).expect("write");
+        }
+        let c = Collection::open(dir.path()).expect("opens");
+        let store = crate::MemoryStore::new();
+        for name in ["token", "theirs"] {
+            store.set(&c.secret_key("dev", name), name).expect("sets");
+        }
+        (dir, c, store)
+    }
+
+    /// What another program writes over the file between the check and the rename.
+    const THEIRS: &str = "name: theirs\nvariables:\n  - secret: true\n    name: theirs\n";
+
+    fn stored(c: &Collection, store: &crate::MemoryStore, env: &str) -> [bool; 2] {
+        ["token", "theirs"].map(|name| {
+            let value = store.get(&c.secret_key(env, name)).expect("gets");
+            value.is_some()
+        })
+    }
+
+    #[test]
+    fn a_draft_that_cannot_be_saved_puts_the_file_name_back() {
+        let (dir, mut c, store) = renamable();
+        let env = c.environment_mut("dev").expect("loaded");
+        env.set_color(Some("#ff0000".into()));
+        let at = dir.path().join(ENVIRONMENTS_DIR).join("dev.yml");
+        let (file, mut first) = (at.clone(), true);
+        let _hook = crate::in_place::hook::set(move |_| {
+            if std::mem::take(&mut first) {
+                fs::write(&file, THEIRS)?;
+            }
+            Ok(())
+        });
+        let err = c.rename_environment("dev", "live", &store);
+        let err = err.expect_err("a conflict");
+        // The error names the file where it is, not where it was for a moment.
+        assert!(
+            matches!(&err, EnvError::Save(SaveError::Conflict { path }) if *path == at),
+            "{err:?}"
+        );
+        assert_eq!(fs::read_to_string(&at).expect("read"), THEIRS);
+        assert!(c.environment("live").is_none());
+        let env = c.environment("dev").expect("listed");
+        assert!(env.is_dirty(), "the edit is still unsaved");
+        let name = env.document().get(&["name"]).and_then(Value::as_str);
+        assert_eq!(name, Some("dev"));
+        assert_eq!(stored(&c, &store, "dev"), [true, true]);
+        let child = c.environment("child").expect("listed");
+        assert_eq!(child.extends().as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn a_file_name_that_cannot_go_back_keeps_the_rename_with_a_warning() {
+        let (dir, mut c, store) = renamable();
+        let environments = dir.path().join(ENVIRONMENTS_DIR);
+        let (file, mut first) = (environments.join("dev.yml"), true);
+        let _hook = crate::in_place::hook::set(move |_| {
+            if std::mem::take(&mut first) {
+                return fs::write(&file, THEIRS);
+            }
+            Err(std::io::Error::other("busy"))
+        });
+        let warnings = c.rename_environment("dev", "live", &store).expect("stands");
+        let [EnvWarning::NameNotWritten { environment, .. }] = warnings.as_slice() else {
+            panic!("{warnings:?}")
+        };
+        assert_eq!(environment, "live");
+        let text = warnings[0].to_string();
+        let start = "environment `live` still has its old name inside the file: ";
+        assert!(text.starts_with(start), "{text}");
+        let read = fs::read_to_string(environments.join("live.yml"));
+        assert_eq!(read.expect("the file moved"), THEIRS);
+        assert!(!environments.join("dev.yml").exists());
+        // Secrets the draft marks move, and those the file marks now.
+        assert_eq!(stored(&c, &store, "live"), [true, true]);
+        assert_eq!(stored(&c, &store, "dev"), [false, false]);
+        let child = c.environment("child").expect("listed");
+        assert_eq!(child.extends().as_deref(), Some("live"));
     }
 
     /// Neither the copy of `from` nor a new environment with an unwritable name leaves a trace.

@@ -8,7 +8,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
-use tree_support::{BROKEN, ROOT, disk_seq, exists, folder, ip, item, open, request};
+use tree_support::{
+    BROKEN, ROOT, disk_seq, exists, folder, ip, item, link, listing, open, request, swap,
+};
 
 const CHANGED: &str = "it changed on disk, so nothing was deleted";
 
@@ -70,28 +72,6 @@ fn assert_outside_intact(dir: &TempDir) {
         let text = fs::read_to_string(dir.path().join(rel)).expect("the outside file is there");
         assert_eq!(text, request("outside", 9), "{rel}");
     }
-}
-
-fn link(target: &Path, at: &Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, at).expect("symlink");
-    #[cfg(windows)]
-    if target.is_dir() {
-        std::os::windows::fs::symlink_dir(target, at).expect("symlink");
-    } else {
-        std::os::windows::fs::symlink_file(target, at).expect("symlink");
-    }
-}
-
-/// Replaces `rel` in the collection with a link to `target`.
-fn swap(dir: &TempDir, rel: &str, target: &Path) {
-    let at = dir.path().join(rel);
-    if at.is_dir() {
-        fs::remove_dir_all(&at).expect("rm");
-    } else {
-        fs::remove_file(&at).expect("rm");
-    }
-    link(target, &at);
 }
 
 #[track_caller]
@@ -160,6 +140,47 @@ fn an_empty_folder_swapped_for_a_link_deletes_nothing() {
         for rel in ["folder.yml", "e/folder.yml"] {
             assert!(out.path().join(rel).exists(), "{rel}");
         }
+    }
+}
+
+/// A collection whose only folder, `e`, holds nothing but its folder.yml.
+fn with_empty_folder() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("e/folder.yml", &folder("e", 1)),
+    ])
+}
+
+#[test]
+fn an_empty_folder_whose_folder_file_became_a_folder_stays() {
+    let ((dir, mut c), at) = (with_empty_folder(), "e/folder.yml");
+    fs::remove_file(dir.path().join(at)).expect("rm");
+    fs::create_dir(dir.path().join(at)).expect("mkdir");
+    fs::write(dir.path().join(at).join("keep.txt"), "keep").expect("write");
+    let before = listing(dir.path());
+    assert_changed(c.delete_empty_folder(&ip("e")));
+    assert_eq!(listing(dir.path()), before);
+}
+
+#[test]
+fn an_empty_folder_whose_folder_file_links_to_a_folder_stays() {
+    let ((dir, mut c), out) = (with_empty_folder(), outside());
+    swap(&dir, "e/folder.yml", out.path());
+    let before = (listing(dir.path()), listing(out.path()));
+    assert_changed(c.delete_empty_folder(&ip("e")));
+    assert_eq!((listing(dir.path()), listing(out.path())), before);
+}
+
+#[test]
+fn an_empty_folder_goes_with_its_linked_folder_file_and_the_target_stays() {
+    for target in ["a.yml", "nowhere.yml"] {
+        let ((dir, mut c), out) = (with_empty_folder(), outside());
+        swap(&dir, "e/folder.yml", &out.path().join(target));
+        let before = listing(out.path());
+        c.delete_empty_folder(&ip("e")).expect("deletes");
+        let root = ("opencollection.yml".to_owned(), ROOT.to_owned());
+        assert_eq!(listing(dir.path()), [root], "{target}");
+        assert_eq!(listing(out.path()), before, "{target}");
     }
 }
 

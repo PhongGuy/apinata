@@ -467,7 +467,7 @@ fn rollback(c: &mut Collection, path: &ItemPath, key: &str, summary: &mut Update
     let Some(full) = c.request(path).map(|f| f.path().to_path_buf()) else {
         return;
     };
-    if let Err(e) = c.revert(&full) {
+    if let Err(e) = c.revert_failed_save(&full) {
         summary.notes.push(note(
             key,
             format!("could not reload after the failed update: {e}"),

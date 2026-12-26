@@ -6,6 +6,7 @@ use super::{Collection, FOLDER_FILE, Folder};
 use crate::config_file::FolderFile;
 use crate::document::{Document, as_seq, hash_bytes, read_regular, set_value};
 use crate::error::TreeError;
+use crate::in_place::{Walk, walk_folders};
 use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
@@ -72,7 +73,7 @@ impl Collection {
         if !item.is_root() && self.has_edits(item) {
             return Err(TreeError::UnsavedEdits { item: item.clone() });
         }
-        let removal = self.remove_with(item, |full, is_folder| {
+        let removal = self.remove_with(item, |_, full, is_folder| {
             let found = check(full, item, is_folder, receipt)?;
             remove(full, item, &found)
         })?;
@@ -330,22 +331,13 @@ fn reads_as_copied(path: &Path, bytes: &[u8], copied: &Copied) -> bool {
 }
 
 /// Whether every folder from `full` down to `dir` is still a real one. A link in their place
-/// counts as a change, since what lies beyond it is not the original. Outer folders are asked
-/// first, as an inner one is looked up through them. `AsCopied` when `dir` is above `full`.
+/// counts as a change, since what lies beyond it is not the original.
 fn folders_state(full: &Path, dir: &Path) -> io::Result<State> {
-    let within: Vec<&Path> = dir
-        .ancestors()
-        .take_while(|dir| dir.starts_with(full))
-        .collect();
-    for dir in within.into_iter().rev() {
-        match fs::symlink_metadata(dir) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Ok(State::Changed),
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(State::Gone),
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(State::AsCopied)
+    Ok(match walk_folders(full, dir)? {
+        Walk::Real => State::AsCopied,
+        Walk::Swapped => State::Changed,
+        Walk::Gone => State::Gone,
+    })
 }
 
 /// Remove what `check` found, one entry at a time, and stop at the first that cannot go. Each file

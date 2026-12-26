@@ -1,11 +1,11 @@
 //! Exact put-back of a move or rename: the item returns to a given path, and every numbered
 //! sibling in the recorded folders gets the seq it had, so an undo leaves nothing in a diff.
 
-use super::{INFO_ORDER, child, io_error, numbered, write_folder};
+use super::{INFO_ORDER, io_error, numbered, write_folder};
 use crate::collection::{Collection, sort_lists};
-use crate::error::TreeError;
+use crate::error::{DiskAction, TreeError};
+use crate::in_place::{Kind, is_free};
 use crate::item_path::ItemPath;
-use std::fs;
 use yaml_serde::Value;
 
 /// Each numbered item of some folders, with the seq it stores (if any) and its display name,
@@ -51,8 +51,9 @@ impl Collection {
     ///
     /// Fails before any write with `NotFound` for an unknown item or folder, `InvalidMove` for
     /// the root or a path under the item, `Taken` when anything is at `to`, and `Conflict` when
-    /// a file to rewrite changed on disk. `Renumber` means the item moved but a seq could not be
-    /// written.
+    /// a file to rewrite changed on disk. An item going to another path also fails with
+    /// `ChangedOnDisk`, `TargetChangedOnDisk`, `UnsafeName` or `Io` as [`Collection::move_item`]
+    /// does. `Renumber` means the item moved but a seq could not be written.
     pub fn place(
         &mut self,
         item: &ItemPath,
@@ -71,9 +72,13 @@ impl Collection {
         if self.folder(&dir).is_none() {
             return Err(TreeError::NotFound { item: dir });
         }
+        let kind = Kind::of(self.folder(item).is_some());
+        if to != item {
+            self.check_move(item, &dir, kind)?;
+        }
         let new = to.to_path(&self.root);
         let old = item.to_path(&self.root);
-        if to != item && fs::symlink_metadata(&new).is_ok() && !same_file(&old, &new) {
+        if !is_free(&old, &new).map_err(|e| io_error(&new, e))? {
             return Err(TreeError::Taken { path: new });
         }
         // Each recorded item by where it is now: the placed item is still at `item`.
@@ -92,21 +97,15 @@ impl Collection {
         }
         self.check_targets(&checked)?;
         // The rename goes first, so a refused one leaves every file as it was.
-        let placed = if to == item {
-            item.clone()
-        } else {
-            fs::rename(&old, &new).map_err(|e| io_error(&old, e))?;
-            let node = self
-                .detach(item)
-                .ok_or_else(|| TreeError::NotFound { item: item.clone() })?;
-            self.attach(&dir, node, &old, &new);
-            child(&dir, &new)?
-        };
+        if to != item {
+            self.rename_on_disk(item, to, kind, DiskAction::Moved)?;
+        }
+        let placed = to.clone();
         let named = name.map_or(Ok(()), |name| self.write_name(&placed, &name));
         let written = named
             .and_then(|()| (seqs.iter()).try_for_each(|(path, seq)| self.write_stored(path, *seq)));
         if let Err(source) = written {
-            self.reload();
+            self.catch_up();
             return Err(TreeError::Renumber {
                 moved: placed,
                 source: Box::new(source),
@@ -167,17 +166,4 @@ impl Collection {
             None => Ok(()),
         }
     }
-}
-
-// Whether `a` and `b` name one file, as a path differing only in letter case does on a
-// case-insensitive file system.
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if let (Ok(x), Ok(y)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
-            return x.dev() == y.dev() && x.ino() == y.ino();
-        }
-    }
-    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }

@@ -572,3 +572,65 @@ fn an_edit_held_for_a_never_saved_request_does_not_block(cx: &mut TestAppContext
     apply(cx, &model, V2, true).expect("applied");
     assert!(snap(cx, &model).stale.contains_key(&held), "still held");
 }
+
+/// Sends an update from `V2`, then an edit of each of `rels`, all before the actor runs.
+fn update_then_edit(
+    cx: &mut TestAppContext,
+    model: &Entity<CollectionModel>,
+    prune: bool,
+    rels: &[&str],
+) -> UpdateSummary {
+    let (reply, answer) = async_channel::bounded(1);
+    let update = Command::ApplyUpdate {
+        folder: None,
+        bundle: bundle(V2),
+        prune,
+        take: Vec::new(),
+        reply,
+    };
+    send(cx, model, update);
+    for rel in rels {
+        send(cx, model, edit_url(rel, "http://mine/"));
+    }
+    cx.run_until_parked();
+    answer.try_recv().expect("replied").expect("applied")
+}
+
+#[gpui_kit::test]
+fn a_removal_holds_edits_of_what_changed_outside_and_of_nothing_else(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let (model, root) = open_v1(cx, parent.path(), Arc::new(FakeTrash::new()));
+    // Behind the removed request, so its removal gives each a new number.
+    let (outside, renumbered) = ("legacy/own.yml", "legacy/other.yml");
+    let own = |seq: u64, url: &str| request("own", url).replace("seq: 1", &format!("seq: {seq}"));
+    fs::write(root.join(outside), own(7, "http://x/0")).unwrap();
+    fs::write(root.join(renumbered), own(8, "http://x/0")).unwrap();
+    send(cx, &model, Command::ReloadAll);
+    cx.run_until_parked();
+    let before = fs::read_to_string(root.join(renumbered)).unwrap();
+    fs::write(root.join(outside), own(7, "http://x/disk")).unwrap();
+    let updated = "people/getUser.yml";
+    let s = update_then_edit(cx, &model, true, &[outside, renumbered, updated]);
+    assert_eq!(s.pruned.len(), 1, "{s:?}");
+    assert!(s.changed.iter().any(|c| c.path == ip(updated)), "{s:?}");
+    assert_ne!(fs::read_to_string(root.join(renumbered)).unwrap(), before);
+    let now = snap(cx, &model);
+    let held: Vec<&Target> = now.stale.keys().collect();
+    assert_eq!(held, [&Target::Request(ip(outside))]);
+    assert_eq!(url(&now, outside), "http://x/disk");
+    assert_eq!(url(&now, renumbered), "http://mine/");
+    assert_eq!(url(&now, updated), "http://mine/");
+}
+
+#[gpui_kit::test]
+fn an_edit_of_a_request_the_update_could_not_write_is_held(cx: &mut TestAppContext) {
+    let parent = tempfile::tempdir().unwrap();
+    let (model, root) = open_v1(cx, parent.path(), Arc::new(FakeTrash::new()));
+    let rel = "people/getUser.yml";
+    change_timeout(&root, rel);
+    let s = update_then_edit(cx, &model, false, &[rel]);
+    assert!(s.changed.iter().all(|c| c.path != ip(rel)), "{s:?}");
+    let now = snap(cx, &model);
+    assert!(now.stale.contains_key(&Target::Request(ip(rel))));
+    assert_ne!(url(&now, rel), "http://mine/");
+}

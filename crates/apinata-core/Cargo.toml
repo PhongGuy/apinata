@@ -128,6 +128,8 @@ apple-native-keyring-store = { workspace = true, optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { workspace = true, optional = true }
 self-replace = { workspace = true, optional = true }
+# Tells whether two open handles are one file or folder.
+same-file = "1"
 # The gentle git stop: a thread injected into git and the processes it started.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

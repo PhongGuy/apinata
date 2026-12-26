@@ -476,25 +476,49 @@ impl Document {
         }
     }
 
-    /// Write `tree` to the file after the conflict check, which `force` skips, recording the
-    /// new bytes' hash. The caller decides which tree becomes the saved snapshot. An in-memory
-    /// draft is never written.
-    fn write_tree(&mut self, tree: &Mapping, force: bool) -> Result<(), SaveError> {
+    /// The refusals a save would give for the file as it is: `Io` when it is gone or can't be read,
+    /// `Conflict` when it changed, `Refused` for a refused edit. Nothing is written.
+    pub(crate) fn check_writable(&self) -> Result<(), SaveError> {
+        self.check_allowed()?;
+        // A save resolves the path first, so a missing file is `Io` and not a conflict.
+        if self.loaded_hash.is_some() {
+            std::fs::canonicalize(&self.path).map_err(|source| SaveError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+        }
+        self.check_unchanged()
+    }
+
+    /// Refuses a write of a refused edit or of an in-memory draft, whatever the disk holds.
+    fn check_allowed(&self) -> Result<(), SaveError> {
+        let path = || self.path.clone();
         if let Some((field, kind)) = self.refused {
             return Err(SaveError::Refused {
-                path: self.path.clone(),
+                path: path(),
                 field,
                 kind,
             });
         }
+        if self.in_memory {
+            let source = std::io::Error::new(std::io::ErrorKind::NotFound, "a draft has no file");
+            return Err(SaveError::Io {
+                path: path(),
+                source,
+            });
+        }
+        Ok(())
+    }
+
+    /// Write `tree` to the file after the conflict check, which `force` skips, recording the
+    /// new bytes' hash. The caller decides which tree becomes the saved snapshot. An in-memory
+    /// draft is never written.
+    fn write_tree(&mut self, tree: &Mapping, force: bool) -> Result<(), SaveError> {
+        self.check_allowed()?;
         let io_err = |source| SaveError::Io {
             path: self.path.clone(),
             source,
         };
-        if self.in_memory {
-            let source = std::io::Error::new(std::io::ErrorKind::NotFound, "a draft has no file");
-            return Err(io_err(source));
-        }
         // Checked before anything on the disk is looked at, so a refused save changes nothing.
         let text = to_checked_yaml(tree).map_err(io_err)?;
         // A removed file may have taken its directories with it.

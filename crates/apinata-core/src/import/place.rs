@@ -58,7 +58,7 @@ pub fn place_bundles(
 ) -> Result<Vec<Placed>, PlaceError> {
     let outcome = place_each(collection, into, bundles, secrets);
     // Even a failed import may have left files behind that the tree should show or drop.
-    collection.reload();
+    collection.catch_up();
     outcome
 }
 
@@ -191,7 +191,7 @@ pub fn place_items(
         });
     }
     // The copied files are not in the tree yet.
-    collection.reload();
+    collection.catch_up();
     match write_root(collection, folder, &root) {
         Ok(file) => {
             let notes = placed(&root.notes, file);
@@ -288,7 +288,7 @@ impl Undo {
         for name in &self.environments {
             let _ = collection.delete_environment(name, secrets);
         }
-        collection.reload();
+        collection.catch_up();
     }
 }
 
