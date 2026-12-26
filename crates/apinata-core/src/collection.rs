@@ -4,6 +4,7 @@ use crate::config_file::{CollectionFile, FolderFile};
 use crate::document::{DiskState, Document, hash_bytes, is_special_file, read_regular, rebase};
 use crate::error::{FileError, OpenError};
 use crate::file_access::{FileAccess, FileReadError, FileScope};
+use crate::in_place::Spot;
 use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
@@ -70,6 +71,8 @@ pub struct Collection {
     drafts: Vec<RequestFile>,
     /// The last `n` handed to a draft name.
     draft_count: u64,
+    /// What reads of the disk that no caller asked for found, until someone takes it.
+    unreported: Vec<Change>,
 }
 
 /// A directory of requests and sub-folders.
@@ -108,6 +111,9 @@ pub enum Sibling<'a> {
 pub struct Environment {
     name: String,
     doc: Document,
+    /// The folder the file was read from, with every link resolved. `None` when that could not
+    /// be told, or for an environment that no file was read for.
+    folder: Option<PathBuf>,
 }
 
 impl Collection {
@@ -177,6 +183,7 @@ impl Collection {
             ignore,
             drafts: Vec::new(),
             draft_count: 0,
+            unreported: Vec::new(),
         })
     }
 
@@ -533,7 +540,25 @@ impl Environment {
     }
 
     pub(crate) fn from_parts(name: String, doc: Document) -> Environment {
-        Environment { name, doc }
+        Environment {
+            name,
+            doc,
+            folder: None,
+        }
+    }
+
+    /// Remember `folder`, from [`resolved_folder`], as the one the file was read from. The caller
+    /// asks before it reads or writes, so a folder swapped in between is refused, not trusted.
+    pub(crate) fn remember_folder(&mut self, folder: Option<PathBuf>) {
+        self.folder = folder;
+    }
+
+    /// The file, to be removed or renamed only in the folder it was read from.
+    pub(crate) fn spot(&self) -> Spot<'_> {
+        Spot::Environment {
+            path: self.path(),
+            parent: self.folder.as_deref(),
+        }
     }
 
     /// Take the new stem and path after the file was renamed on disk.
@@ -541,6 +566,11 @@ impl Environment {
         self.name = name;
         self.doc.set_path(path);
     }
+}
+
+/// Where the folder `dir` leads with every link resolved; `None` when that can't be told.
+pub(crate) fn resolved_folder(dir: &Path) -> Option<PathBuf> {
+    fs::canonicalize(dir).ok()
 }
 
 /// `info.name` from the `opencollection.yml` under `root`, read without opening the collection.
@@ -771,6 +801,8 @@ pub(crate) fn load_environment_dir(
     errors: &mut Vec<FileError>,
 ) -> std::io::Result<Vec<Environment>> {
     let mut found = Vec::new();
+    // Asked before the files are read: a folder swapped in between is refused later, not trusted.
+    let folder = resolved_folder(dir);
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(found),
@@ -793,7 +825,11 @@ pub(crate) fn load_environment_dir(
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         match Document::load(&path) {
-            Ok(doc) => found.push(Environment { name, doc }),
+            Ok(doc) => found.push(Environment {
+                name,
+                doc,
+                folder: folder.clone(),
+            }),
             Err(e) => errors.push(e),
         }
     }

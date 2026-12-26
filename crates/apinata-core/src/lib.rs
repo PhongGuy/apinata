@@ -70,6 +70,7 @@ mod hidden_place;
 mod host_guard;
 mod http_version;
 pub mod import;
+mod in_place;
 mod interpolate;
 pub mod item_ops;
 mod item_path;
@@ -238,8 +239,8 @@ pub use env_ops::{
 pub use env_overlay::{EnvOverlay, OverlayLayer, OverlayVar};
 pub use environment::{Inheritance, InheritedState, InheritedVariable};
 pub use error::{
-    ContextError, CreateError, EditError, EnvError, FileError, HiddenAt, HintShell, OpenError,
-    RenameRefusal, ResolveError, SaveError, TreeError, UndefinedHint,
+    ContextError, CreateError, DiskAction, EditError, EnvError, FileError, HiddenAt, HintShell,
+    OpenError, RenameRefusal, ResolveError, SaveError, TreeError, UndefinedHint,
 };
 pub use example::{
     AuthoredError, Example, ExampleBody, ExampleBodyKind, ExampleRequest, ExampleResponse,

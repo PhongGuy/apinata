@@ -2,14 +2,15 @@
 //! gives them. Each parses its paths, applies the checks that must run before a file changes,
 //! and makes one tree call, so every shell creates, moves and removes items the same way.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::collection::{Collection, DropTarget, Trashed};
 use crate::config_file::{CollectionFile, FolderFile};
 use crate::edit::{AuthSpec, KeyValue, Variable};
-use crate::error::{EditError, FileError, SaveError, TreeError};
+use crate::error::{DiskAction, EditError, FileError, SaveError, TreeError};
+use crate::in_place::{Refusal, check_folders};
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::method::{InvalidMethod, normalize_method};
@@ -188,7 +189,8 @@ pub enum ItemError {
         /// How many examples have it.
         count: usize,
     },
-    /// The trash refused to give the item back; the record is kept.
+    /// The trash refused to give the item back, or its folder is no longer a real one; the record
+    /// is kept.
     #[error("could not restore {item} from the trash: {message}")]
     RestoreFailed {
         /// The collection-relative path.
@@ -377,7 +379,7 @@ fn set_method_and_url(
             Ok(()) => return Ok(()),
             Err(SaveError::Conflict { .. }) if !retried => retried = true,
             Err(e) => {
-                let _ = c.revert(&file);
+                let _ = c.revert_failed_save(&file);
                 let conflict = match &e {
                     SaveError::Conflict { path } => Some(path.clone()),
                     _ => None,
@@ -385,7 +387,7 @@ fn set_method_and_url(
                 return Err((e.to_string(), conflict));
             }
         }
-        let _ = c.revert(&file);
+        let _ = c.revert_failed_save(&file);
     }
 }
 
@@ -596,9 +598,9 @@ impl Restored {
 /// folder 1..n, the item placed by its record's tail. Only the handle in the record reaches
 /// `bin`, and only when it names a path inside the collection; the trash itself is never searched.
 ///
-/// A clash or a missing folder refuses and keeps the record; an item gone from the bin or an
-/// invalid record drops it. A sibling that cannot be renumbered once the item is back is a
-/// warning.
+/// A clash, a missing folder or one that is no longer real refuses and keeps the record, as does
+/// any other failure to bring the item back; an item gone from the bin or an invalid record drops
+/// it. A sibling that cannot be renumbered once the item is back is a warning.
 pub fn restore_last_trashed(
     c: &mut Collection,
     bin: &dyn Trash,
@@ -631,7 +633,7 @@ pub fn restore_last_trashed(
     // Number what is on disk, not what a long-lived collection last saw.
     c.refresh_folder(&parent);
     let mut warnings = Vec::new();
-    match c.restore_trashed(&trashed, bin) {
+    match c.restore_file(&trashed, bin) {
         Ok(()) => {}
         Err(TreeError::RestoreClash { .. }) => return Err(ItemError::RestoreClash { item }),
         Err(TreeError::NotInTrash) => {
@@ -642,11 +644,10 @@ pub fn restore_last_trashed(
             drop_newest(entries);
             return Err(ItemError::RestoreUnsupported { item });
         }
-        Err(TreeError::Trash { message }) => {
-            return Err(ItemError::RestoreFailed { item, message });
-        }
-        // Every other failure comes from renumbering, after the item is back.
-        Err(e) => warnings.push(restored_renumber_warning(c, &e)),
+        Err(e) => return Err(restore_failed(c, item, e)),
+    }
+    if let Err(e) = c.number_restored(&trashed) {
+        warnings.push(restored_renumber_warning(c, &e));
     }
     entries.pop();
     if let Err(e) = record.store(entries) {
@@ -753,7 +754,8 @@ struct BatchCheck {
 }
 
 /// Parse the entries of `batch`, refresh their folders from disk and collect everything that
-/// stands in the way of restoring them, changing nothing on disk.
+/// stands in the way of restoring them, changing nothing on disk. A folder that is no longer a real
+/// one is never read through; the collection is read again instead.
 fn check_batch(c: &mut Collection, entries: &[Entry], batch: &str) -> BatchCheck {
     let root = c.root().to_path_buf();
     let mut items: Vec<BatchItem> = Vec::new();
@@ -775,7 +777,26 @@ fn check_batch(c: &mut Collection, entries: &[Entry], batch: &str) -> BatchCheck
         });
     }
     let parents: BTreeSet<&ItemPath> = items.iter().map(|i| &i.parent).collect();
-    for parent in parents {
+    let mut refused: BTreeMap<&ItemPath, String> = BTreeMap::new();
+    let mut stale = false;
+    for &parent in &parents {
+        let Err(refusal) = check_folders(&root, parent) else {
+            continue;
+        };
+        stale |= !matches!(refusal, Refusal::Io { .. });
+        let reason = match refusal {
+            Refusal::Changed => format!(
+                "its folder {parent}, or one above it, is no longer a real folder; put the folder \
+                 back, then restore again"
+            ),
+            refusal => in_collection(c, &refusal.for_item(parent, DiskAction::Restored)),
+        };
+        refused.insert(parent, reason);
+    }
+    if stale {
+        c.catch_up();
+    }
+    for parent in parents.iter().filter(|p| !refused.contains_key(*p)) {
         c.refresh_folder(parent);
     }
     for (n, item) in items.iter().enumerate() {
@@ -785,6 +806,8 @@ fn check_batch(c: &mut Collection, entries: &[Entry], batch: &str) -> BatchCheck
             continue;
         } else if items[n + 1..].iter().any(same_path) {
             "two entries of this prune name this path".to_owned()
+        } else if let Some(reason) = refused.get(&item.parent) {
+            reason.clone()
         } else if !item.parent.to_path(&root).is_dir() {
             format!(
                 "its folder {} no longer exists; create the folder, then restore again",
@@ -869,14 +892,7 @@ fn restore_batch(
                 break;
             }
             Err(e) => {
-                let message = match e {
-                    TreeError::Trash { message } => message,
-                    e => e.to_string(),
-                };
-                stopped = Some(ItemError::RestoreFailed {
-                    item: text,
-                    message,
-                });
+                stopped = Some(restore_failed(c, text, e));
                 break;
             }
         }
@@ -929,11 +945,20 @@ fn belongs(root: &Path, trashed: &crate::collection::Trashed) -> bool {
             .is_ok_and(|canon| original == item.to_path(&canon))
 }
 
+/// The error for an `item` that could not be brought back and stays in the trash.
+fn restore_failed(c: &Collection, item: String, source: TreeError) -> ItemError {
+    let message = match source {
+        TreeError::Trash { message } => message,
+        e => in_collection(c, &e),
+    };
+    ItemError::RestoreFailed { item, message }
+}
+
 /// A failed renumber after a restore, with paths relative to the collection.
 fn restored_renumber_warning(c: &Collection, source: &TreeError) -> String {
     format!(
         "restored, but could not renumber the siblings: {}",
-        source.to_string().replace(&root_prefix(c), "")
+        in_collection(c, source)
     )
 }
 
@@ -941,8 +966,13 @@ fn restored_renumber_warning(c: &Collection, source: &TreeError) -> String {
 fn renumber_warning(c: &Collection, source: &TreeError) -> String {
     format!(
         "deleted, but could not renumber the siblings: {}",
-        source.to_string().replace(&root_prefix(c), "")
+        in_collection(c, source)
     )
+}
+
+/// The text of `source` with paths relative to the collection.
+fn in_collection(c: &Collection, source: &TreeError) -> String {
+    source.to_string().replace(&root_prefix(c), "")
 }
 
 fn root_prefix(c: &Collection) -> String {
@@ -1081,7 +1111,7 @@ pub fn update_folder(
     match outcome {
         Ok(changed) => Ok(FolderUpdate { file, changed }),
         Err(e) => {
-            let _ = c.revert(&file);
+            let _ = c.revert_failed_save(&file);
             Err(e)
         }
     }

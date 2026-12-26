@@ -1,7 +1,7 @@
 //! Settling a draft against its file once they disagree: drop the draft and take the disk, or
 //! write the draft over whatever the disk holds.
 
-use super::{Collection, ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE};
+use super::{Change, Collection, ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE};
 use crate::document::{Document, read_regular};
 use crate::error::{FileError, SaveError};
 use crate::item_path::ItemPath;
@@ -23,11 +23,27 @@ impl Collection {
     /// Drop the draft at `path` and re-read its file: take the disk's content, leave the
     /// collection when the file is gone or broken, or (opencollection.yml) stay marked broken.
     /// A folder kept only for drafts goes with its last one. A new-request draft is reset to
-    /// its template in memory.
+    /// its template in memory. Changes this finds in other files, as a new ignore list brings,
+    /// are kept for [`Collection::take_changes`].
     pub fn revert(&mut self, path: &Path) -> Result<(), FileError> {
+        // The caller asked for this file's text and settles it, so its own change stays silent.
+        let found = self.drop_draft(path)?;
+        self.keep_changes(found.into_iter().filter(|c| c.path != path));
+        Ok(())
+    }
+
+    /// [`Collection::revert`] for core's own use after a save failed: no user asked for the
+    /// disk's text, so what it brings is kept as well.
+    pub(crate) fn revert_failed_save(&mut self, path: &Path) -> Result<(), FileError> {
+        let found = self.drop_draft(path)?;
+        self.keep_changes(found);
+        Ok(())
+    }
+
+    fn drop_draft(&mut self, path: &Path) -> Result<Vec<Change>, FileError> {
         if let Some(draft) = self.drafts.iter_mut().find(|d| d.path() == path) {
             draft.document_mut().discard_draft();
-            return Ok(());
+            return Ok(Vec::new());
         }
         let Some(doc) = self.document_at_mut(path) else {
             return Err(FileError::new(path, "no open document at this path"));
@@ -35,11 +51,11 @@ impl Collection {
         // A clean document is exactly what the reload handlers already settle against the disk.
         doc.discard_draft();
         doc.clear_unsaved();
-        self.reload_path(path);
+        let found = self.fold_path(path);
         if let Some(dir) = self.item_path(path).and_then(|rel| rel.parent()) {
             self.prune_removed(dir);
         }
-        Ok(())
+        Ok(found)
     }
 
     /// Write the draft at `path` whatever the disk holds, recreating missing directories.

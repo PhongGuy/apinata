@@ -498,19 +498,17 @@ impl Actor {
                 Ok(())
             }
             Command::Reload(paths) => {
-                let names = self.environment_names();
                 for path in paths {
                     self.contracts.touched(&path);
                     let changes = self.collection.reload_path(&path);
-                    self.absorb(&changes, &names);
+                    self.absorb(&changes);
                 }
                 Ok(())
             }
             Command::ReloadAll => {
                 self.contracts.forget();
-                let names = self.environment_names();
                 let changes = self.collection.reload();
-                self.absorb(&changes, &names);
+                self.absorb(&changes);
                 Ok(())
             }
             Command::Tree(op) => self.tree(id, op).map(|done| {
@@ -758,6 +756,12 @@ impl Actor {
         if let Err(kind) = outcome {
             self.notices.push(Notice { command: id, kind });
         }
+        // What core found while it carried the command out. Taken last, when moves and deletes
+        // have settled the paths, so it holds the edits queued behind this command.
+        let found = self.collection.take_changes();
+        if !found.is_empty() {
+            self.absorb(&found);
+        }
         // A source any other command left in the setting (a reload, a discarded edit) came
         // from a file, whoever wrote it.
         if !typing {
@@ -778,11 +782,10 @@ impl Actor {
         let Ok(bytes) = copies.read(&rel) else {
             return false;
         };
-        let names = self.environment_names();
         let Ok(change) = self.collection.adopt_conflict_copy(&item, &bytes) else {
             return false;
         };
-        self.absorb(&[change], &names);
+        self.absorb(&[change]);
         self.copies.insert(Target::Request(item), (copies, rel));
         true
     }
@@ -2822,24 +2825,16 @@ impl Actor {
         }
     }
 
-    /// Each environment file's name, read before a reload so a removed file still maps.
-    fn environment_names(&self) -> HashMap<PathBuf, String> {
-        let envs = self.collection.environments();
-        envs.iter()
-            .map(|e| (e.path().to_path_buf(), e.name().to_owned()))
-            .collect()
-    }
-
     /// Record what a reload replaced, stamped with the first snapshot that will show it, and
     /// update the changed-on-disk marks.
-    fn absorb(&mut self, changes: &[Change], names: &HashMap<PathBuf, String>) {
+    fn absorb(&mut self, changes: &[Change]) {
         let at = self.seq + 1;
         for change in changes {
             if change.item == ItemKind::DotEnv {
                 self.dotenv_seq += 1;
                 self.dotenv_stored_stale = true;
             }
-            let Some(what) = self.reloaded(change, names) else {
+            let Some(what) = self.reloaded(change) else {
                 continue;
             };
             // Conflicts and restores are drafts under a banner, which owns their typing.
@@ -2881,7 +2876,7 @@ impl Actor {
     }
 
     /// The staleness key of a change; `None` for `.env` and paths outside the tree.
-    fn reloaded(&self, change: &Change, names: &HashMap<PathBuf, String>) -> Option<Reloaded> {
+    fn reloaded(&self, change: &Change) -> Option<Reloaded> {
         let path = &change.path;
         let item = || self.collection.item_path(path);
         let what = match change.item {
@@ -2891,10 +2886,7 @@ impl Actor {
             }
             ItemKind::Folder => Reloaded::Subtree(item()?),
             ItemKind::Collection => Reloaded::Item(Target::Collection),
-            ItemKind::Environment => {
-                let name = names.get(path).cloned().or_else(|| file_stem(path))?;
-                Reloaded::Item(Target::Environment(name))
-            }
+            ItemKind::Environment => Reloaded::Item(Target::Environment(file_stem(path)?)),
             _ => return None,
         };
         Some(what)
@@ -3082,8 +3074,9 @@ fn display(warnings: &[impl std::fmt::Display]) -> Vec<String> {
     warnings.iter().map(ToString::to_string).collect()
 }
 
+/// The name of the environment in the file at `path`, as core makes it.
 fn file_stem(path: &Path) -> Option<String> {
-    path.file_stem()?.to_str().map(str::to_owned)
+    Some(path.file_stem()?.to_string_lossy().into_owned())
 }
 
 /// Why a delete failed: a core tree error, kept typed so a renumber failure can be told apart,

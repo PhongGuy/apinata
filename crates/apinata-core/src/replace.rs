@@ -480,12 +480,10 @@ impl Collection {
                 report.scripts_changed |= !touched.scripts.is_empty();
             }
             Err(reason) => {
-                // Drop the half-edited model by reading the file back.
-                let reason = match RequestFile::load(request.path()) {
-                    Ok(fresh) => {
-                        *request = fresh;
-                        reason
-                    }
+                // Drop the half-edited model by settling the file against the disk again.
+                let file = request.path().to_owned();
+                let reason = match self.revert_failed_save(&file) {
+                    Ok(()) => reason,
                     Err(e) => format!(
                         "{reason}; reloading it also failed ({e}), so memory may still hold the edit"
                     ),
@@ -530,7 +528,7 @@ impl Collection {
             }
             Err(e) => {
                 // Drop the unsaved edit by settling the file against the disk again.
-                let reason = match self.revert(&file_path) {
+                let reason = match self.revert_failed_save(&file_path) {
                     Ok(()) => e.to_string(),
                     Err(err) => format!(
                         "{e}; reloading it also failed ({err}), so memory may still hold the edit"

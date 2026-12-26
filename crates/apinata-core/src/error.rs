@@ -128,6 +128,18 @@ pub enum SaveError {
     },
 }
 
+impl SaveError {
+    /// The same error for a file that is at `at` now.
+    pub(crate) fn at(mut self, at: PathBuf) -> SaveError {
+        match &mut self {
+            SaveError::Conflict { path }
+            | SaveError::Io { path, .. }
+            | SaveError::Refused { path, .. } => *path = at,
+        }
+        self
+    }
+}
+
 /// A hidden character at the place a parser stopped, named by code point and position only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -998,17 +1010,6 @@ pub enum EnvError {
         /// The chain from the environment back to itself.
         path: Vec<String>,
     },
-    /// The file rename failed and writing the old name back failed too, so the file at `path`
-    /// still names the new environment.
-    #[error("renaming failed ({rename}) and the old name could not be restored in {}: {rollback}", path.display())]
-    RenameNotRestored {
-        /// The file that still holds the new name.
-        path: PathBuf,
-        /// Why the rename failed.
-        rename: SaveError,
-        /// Why the write-back failed.
-        rollback: SaveError,
-    },
     /// The environment's file could not be read, so what it declares is unknown.
     #[error("cannot read environment `{environment}`: {message}")]
     Unreadable {
@@ -1113,9 +1114,42 @@ pub enum EnvError {
         /// What the store reported, boxed to keep every `EnvError` small.
         error: Box<SecretError>,
     },
+    /// The file, or the folder it is in, is no longer what was loaded, so nothing was done to it.
+    #[error("environment `{name}` changed on disk, so nothing was {action}")]
+    ChangedOnDisk {
+        /// The environment that was left alone.
+        name: String,
+        /// What did not happen to it.
+        action: DiskAction,
+    },
     /// Writing, renaming or removing a file failed.
     #[error(transparent)]
     Save(#[from] SaveError),
+}
+
+/// What an operation was to do to something on disk. Displays as the lower-case word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DiskAction {
+    /// Removed, or put in a trash.
+    Deleted,
+    /// Given another name in its folder.
+    Renamed,
+    /// Put in another folder.
+    Moved,
+    /// Brought back from a trash.
+    Restored,
+}
+
+impl std::fmt::Display for DiskAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DiskAction::Deleted => "deleted",
+            DiskAction::Renamed => "renamed",
+            DiskAction::Moved => "moved",
+            DiskAction::Restored => "restored",
+        })
+    }
 }
 
 /// Why a tree operation was refused or failed.
@@ -1160,20 +1194,30 @@ pub enum TreeError {
         /// The file that changed.
         path: PathBuf,
     },
-    /// The item, or a folder above it, is no longer what it was, so nothing was deleted.
-    #[error("it changed on disk, so nothing was deleted")]
+    /// The item, or a folder above it, is no longer what it was, so nothing was done to it.
+    #[error("it changed on disk, so nothing was {action}")]
     ChangedOnDisk {
-        /// The item that was to be deleted.
+        /// The item that was left alone.
         item: ItemPath,
+        /// What did not happen to it.
+        action: DiskAction,
     },
-    /// Windows reads the item's path as another one, so nothing was deleted.
+    /// The folder an item was to go to, or one above that, is no longer a real folder.
+    #[error("the folder it was to go to changed on disk, so nothing was moved")]
+    TargetChangedOnDisk {
+        /// The folder the item was to go to.
+        folder: ItemPath,
+    },
+    /// Windows reads the item's path as another one, so nothing was done to it.
     #[error(
         "a name in its path ends in a dot or a space, which Windows reads as another name, \
-         so nothing was deleted"
+         so nothing was {action}"
     )]
     UnsafeName {
-        /// The item that was to be deleted.
+        /// The item that was left alone.
         item: ItemPath,
+        /// What did not happen to it.
+        action: DiskAction,
     },
     /// A file system call failed.
     #[error("{}: {source}", path.display())]

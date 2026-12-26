@@ -594,7 +594,8 @@ pub(crate) fn default_to(collection: &mut Collection, env: &str) {
         let file = collection.file_mut();
         file.set_default_environment(env);
         if file.save().is_err() {
-            let _ = collection.revert(&collection.root().join(crate::collection::ROOT_FILE));
+            let _ = collection
+                .revert_failed_save(&collection.root().join(crate::collection::ROOT_FILE));
         }
     }
 }

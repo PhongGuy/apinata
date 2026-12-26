@@ -117,3 +117,49 @@ pub fn tree_parity(id: &str) -> String {
         .join(format!("{id}.yml"));
     fs::read_to_string(path).expect("tree parity case")
 }
+
+/// Makes a link to `target`, a file, a folder or nothing at all, at `at`.
+pub fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).expect("symlink");
+    #[cfg(windows)]
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, at).expect("symlink");
+    } else {
+        std::os::windows::fs::symlink_file(target, at).expect("symlink");
+    }
+}
+
+/// Replaces what is at `rel` in the collection with a link to `target`.
+pub fn swap(dir: &TempDir, rel: &str, target: &Path) {
+    let at = dir.path().join(rel);
+    if fs::symlink_metadata(&at).expect("there").is_dir() {
+        fs::remove_dir_all(&at).expect("rm");
+    } else {
+        fs::remove_file(&at).expect("rm");
+    }
+    link(target, &at);
+}
+
+/// Every file and link under `dir` with its text (a link's target), to see that nothing changed.
+pub fn listing(dir: &Path) -> Vec<(String, String)> {
+    let (mut found, mut open) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(at) = open.pop() {
+        for entry in fs::read_dir(&at).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            let meta = fs::symlink_metadata(&path).expect("meta");
+            let text = if meta.is_dir() {
+                open.push(path.clone());
+                "folder".to_owned()
+            } else if meta.is_symlink() {
+                format!("-> {}", fs::read_link(&path).expect("link").display())
+            } else {
+                fs::read_to_string(&path).expect("text")
+            };
+            let rel = path.strip_prefix(dir).expect("under it");
+            found.push((rel.to_string_lossy().replace('\\', "/"), text));
+        }
+    }
+    found.sort();
+    found
+}

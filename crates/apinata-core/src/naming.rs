@@ -1,6 +1,7 @@
 //! Ports of Bruno's `sanitizeName` and `validateName` (bruno-common `utils/naming.ts`), which
 //! turn display names into file names and check them.
 
+use crate::in_place::is_free;
 use crate::js::is_js_whitespace;
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -131,18 +132,10 @@ pub(crate) fn create_unique_numbered<T>(
 }
 
 /// Bruno's `getUniqueRenamePath`: `desired`, else the first free suffixed sibling. The source
-/// itself counts as free, so renaming to the same name is not a collision.
+/// itself counts as free, so renaming to the same name is not a collision. Any other
+/// entry takes its name, also a link that leads to the source or nowhere.
 pub(crate) fn unique_rename_target(source: &Path, desired: &Path) -> io::Result<PathBuf> {
-    let free = |candidate: &Path| -> io::Result<bool> {
-        if !candidate.try_exists()? {
-            return Ok(true);
-        }
-        Ok(matches!(
-            (candidate.canonicalize(), source.canonicalize()),
-            (Ok(a), Ok(b)) if a == b
-        ))
-    };
-    if free(desired)? {
+    if is_free(source, desired)? {
         return Ok(desired.to_owned());
     }
     let dir = desired.parent().unwrap_or_else(|| Path::new(""));
@@ -160,7 +153,7 @@ pub(crate) fn unique_rename_target(source: &Path, desired: &Path) -> io::Result<
     let base = truncate_for_suffix(&stem.unwrap_or_default().to_string_lossy(), ext);
     for n in 1..=199 {
         let candidate = dir.join(suffixed(&base, ext, n));
-        if free(&candidate)? {
+        if is_free(source, &candidate)? {
             return Ok(candidate);
         }
     }

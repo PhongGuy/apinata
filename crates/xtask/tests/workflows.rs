@@ -1077,6 +1077,11 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --lib collection::copied::",
             "cargo test -p apinata-core --locked --lib collection::paste::",
             "cargo test -p apinata-core --locked --test integration remove_copied::",
+            "cargo test -p apinata-core --locked --lib in_place::",
+            "cargo test -p apinata-core --locked --test integration in_place_names::",
+            "cargo test -p apinata-core --locked --test integration in_place_tree::",
+            "cargo test -p apinata-core --locked --test integration in_place_env::",
+            "cargo test -p apinata-core --locked --lib env_ops::",
             "cargo test -p apinata-core --locked --lib keychain::tests::a_case_only_rename_keeps_the_secret_in_the_credential_manager -- --ignored"
         ]
     );

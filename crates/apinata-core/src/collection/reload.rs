@@ -4,11 +4,12 @@
 
 use super::{
     Collection, ENVIRONMENTS_DIR, Environment, FOLDER_FILE, Folder, Ignore, ROOT_FILE,
-    WORKSPACE_FILE, is_item_file, name_order, sort_lists, walk,
+    WORKSPACE_FILE, is_item_file, name_order, resolved_folder, sort_lists, walk,
 };
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, Refresh, hash_bytes, read_regular};
 use crate::error::FileError;
+use crate::in_place::check_folders;
 use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
@@ -72,8 +73,45 @@ impl Collection {
     /// Fold one path the watcher reported, under [`Collection::root`], into the collection. A
     /// path outside the collection or naming no item yields nothing; an ignored one
     /// ([`Collection::is_ignored`]) reads as gone from disk, so it only drops what the tree
-    /// still holds there. Failures to read or parse become load errors.
+    /// still holds there. Failures to read or parse become load errors. Changes kept for
+    /// [`Collection::take_changes`] come first, whatever `path` is.
     pub fn reload_path(&mut self, path: &Path) -> Vec<Change> {
+        self.catch_up_path(path);
+        self.take_changes()
+    }
+
+    /// Rescan everything: each difference once, sorted by path. Changes kept for
+    /// [`Collection::take_changes`] come first.
+    pub fn reload(&mut self) -> Vec<Change> {
+        self.catch_up();
+        self.take_changes()
+    }
+
+    /// The changes found while another call read the disk, such as one that failed half way and
+    /// read the collection again, oldest first. Each is given once, here or by the next reload.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.unreported)
+    }
+
+    /// Rescan everything on core's own account and keep what it finds.
+    pub(crate) fn catch_up(&mut self) {
+        let found = self.rescan();
+        self.keep_changes(found);
+    }
+
+    /// Fold `path` on core's own account and keep what it finds.
+    pub(crate) fn catch_up_path(&mut self, path: &Path) {
+        let found = self.fold_path(path);
+        self.keep_changes(found);
+    }
+
+    /// Keep `changes`, which the caller found but does not hand on.
+    pub(super) fn keep_changes(&mut self, changes: impl IntoIterator<Item = Change>) {
+        self.unreported.extend(changes);
+    }
+
+    #[must_use]
+    pub(super) fn fold_path(&mut self, path: &Path) -> Vec<Change> {
         let Some(rel) = self.item_path(path) else {
             return Vec::new();
         };
@@ -97,10 +135,22 @@ impl Collection {
         if self.folder(&parent).is_none() {
             return Vec::new();
         }
-        // A directory on disk or in the tree is a folder appearing or going, never a file.
-        let on_disk_dir = !hidden && fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir());
+        // A directory on disk or in the tree is a folder appearing or going. A file item of its
+        // name gives way to it or takes its place, so the kind that goes is reported first.
+        let meta = fs::symlink_metadata(&full).ok().filter(|_| !hidden);
+        let on_disk_dir = meta.as_ref().is_some_and(|m| m.is_dir());
         if on_disk_dir || self.folder(&rel).is_some() {
-            return self.reload_dir(&parent, &full, on_disk_dir);
+            let is_file = is_item_file(rel.file_name()) && meta.is_some_and(|m| m.is_file());
+            let known = self.request(&rel).is_some() || self.opaque_item(&rel).is_some();
+            let mut changes = Vec::new();
+            if known && !is_file {
+                changes = self.reload_item(&parent, &full, true);
+            }
+            changes.extend(self.reload_dir(&parent, &full, on_disk_dir));
+            if is_file {
+                changes.extend(self.reload_item(&parent, &full, false));
+            }
+            return changes;
         }
         let name = rel.file_name();
         if name == FOLDER_FILE {
@@ -114,8 +164,12 @@ impl Collection {
 
     /// Re-read the direct entries of `folder` (its items, sub-folders and their `folder.yml`)
     /// from disk, so a delete renumbers the siblings that are there now, not the ones this
-    /// collection last saw. A folder not in the tree is left alone.
+    /// collection last saw. A folder not in the tree is left alone, and so is one that is no longer
+    /// real, or below such a one: what comes next refuses it.
     pub(crate) fn refresh_folder(&mut self, folder: &ItemPath) {
+        if check_folders(&self.root, folder).is_err() {
+            return;
+        }
         let Some(known) = self.folder(folder) else {
             return;
         };
@@ -145,12 +199,12 @@ impl Collection {
             }
         }
         for path in paths {
-            self.reload_path(&path);
+            self.catch_up_path(&path);
         }
     }
 
-    /// Rescan everything: each difference once, sorted by path.
-    pub fn reload(&mut self) -> Vec<Change> {
+    #[must_use]
+    fn rescan(&mut self) -> Vec<Change> {
         // Directories first, parents before children, so a folder that appears or goes is
         // reported once and nothing beneath it is visited again.
         let mut dirs = BTreeSet::new();
@@ -162,7 +216,7 @@ impl Collection {
             if reported.iter().any(|r| dir.starts_with(r)) {
                 continue;
             }
-            let found = self.reload_path(&dir);
+            let found = self.fold_path(&dir);
             if !found.is_empty() {
                 reported.push(dir);
             }
@@ -187,7 +241,7 @@ impl Collection {
         );
         for file in files {
             if !reported.iter().any(|r| file.starts_with(r)) {
-                changes.extend(self.reload_path(&file));
+                changes.extend(self.fold_path(&file));
             }
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -246,19 +300,23 @@ impl Collection {
         // Rescan under the new list; the root file's own change is already reported above.
         if let Some(ignore) = ignore.filter(|i| *i != self.ignore) {
             self.ignore = ignore;
-            changes.extend(self.reload().into_iter().filter(|c| c.path != full));
+            changes.extend(self.rescan().into_iter().filter(|c| c.path != full));
         }
         changes
     }
 
-    /// `environments/<name>.yml`. A file that is gone or no longer parses (a load error) takes
-    /// a clean environment with it; a dirty one is kept and marked removed or broken, and a
-    /// draft that was never saved survives a missing file.
+    /// `environments/<name>.yml`. A file that is gone, a folder in its place included, or no
+    /// longer parses (a load error) takes a clean environment with it; a dirty one is kept and
+    /// marked removed or broken, and a draft that was never saved survives a missing file. A link
+    /// is never read and changes nothing.
     fn reload_environment(&mut self, full: &Path, hidden: bool) -> Vec<Change> {
-        let read = read_unless_hidden(full, hidden);
-        if fs::symlink_metadata(full).is_ok_and(|m| !m.is_file()) {
-            return Vec::new();
-        }
+        // Asked before the file is read, as when the collection is opened.
+        let folder = full.parent().and_then(resolved_folder);
+        let read = match fs::symlink_metadata(full) {
+            Ok(meta) if meta.is_symlink() => return Vec::new(),
+            Ok(meta) if !meta.is_file() => Err(ErrorKind::NotFound.into()),
+            _ => read_unless_hidden(full, hidden),
+        };
         let name = full
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
@@ -276,6 +334,7 @@ impl Collection {
         {
             if let Some(i) = known {
                 self.environments[i].doc.clear_conflict();
+                self.environments[i].remember_folder(folder);
             }
             self.replace_errors(full, Vec::new());
             return Vec::new();
@@ -295,10 +354,14 @@ impl Collection {
             },
             (_, Ok(fresh)) => match known {
                 Some(i) => {
-                    restored_kind(was, refreshed_kind(self.environments[i].doc.refresh(fresh)))
+                    let env = &mut self.environments[i];
+                    env.remember_folder(folder);
+                    restored_kind(was, refreshed_kind(env.doc.refresh(fresh)))
                 }
                 None => {
-                    self.environments.push(Environment::from_parts(name, fresh));
+                    let mut env = Environment::from_parts(name, fresh);
+                    env.remember_folder(folder);
+                    self.environments.push(env);
                     Some(ChangeKind::Added)
                 }
             },
@@ -634,7 +697,7 @@ impl Collection {
             .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() || m.is_file()))
             .collect();
         entries.sort();
-        let inner: Vec<Change> = entries.iter().flat_map(|p| self.reload_path(p)).collect();
+        let inner: Vec<Change> = entries.iter().flat_map(|p| self.fold_path(p)).collect();
         let mut items = BTreeSet::new();
         if let Some(folder) = self.item_path(full).and_then(|rel| self.folder(&rel)) {
             item_files(folder, &mut items);
@@ -751,12 +814,16 @@ fn hidden(ignore: &Ignore, path: &Path) -> bool {
     ignore.rel(path).is_some_and(|rel| ignore.hides(&rel))
 }
 
-/// The file's bytes, or `NotFound` for a hidden one, which reloads as if gone from disk.
+/// The file's bytes, or `NotFound` for a hidden one, which reloads as if gone from disk, and for
+/// one whose folder is a file now.
 fn read_unless_hidden(full: &Path, hidden: bool) -> std::io::Result<Vec<u8>> {
-    match hidden {
-        true => Err(ErrorKind::NotFound.into()),
-        false => read_regular(full),
+    if hidden {
+        return Err(ErrorKind::NotFound.into());
     }
+    read_regular(full).map_err(|e| match e.kind() {
+        ErrorKind::NotADirectory => ErrorKind::NotFound.into(),
+        _ => e,
+    })
 }
 
 /// Whether a file of this name in `environments/` is an environment, as `open` decides.

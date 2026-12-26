@@ -4,7 +4,7 @@ use crate::tree_support;
 
 use apinata_core::{ChangeKind::*, ItemKind};
 use std::fs;
-use tree_support::{ROOT, one, open, reload, write};
+use tree_support::{BROKEN, ROOT, errors_for, one, open, reload, summary, write};
 
 const ENV: &str = "name: dev\nvariables:\n  - name: host\n    value: a\n";
 
@@ -53,6 +53,61 @@ fn environments_are_added_modified_and_removed() {
     fs::create_dir(dir.path().join("environments/deep")).expect("mkdir");
     write(&dir, "environments/deep/x.yml", ENV);
     assert!(reload(&dir, &mut c, "environments/deep/x.yml").is_empty());
+}
+
+/// As a fresh open sees it, which skips a folder without a load error.
+#[test]
+fn an_environment_gives_way_to_a_folder_of_its_name() {
+    for text in [ENV, BROKEN] {
+        for whole in [true, false] {
+            let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("environments/dev.yml", ENV)]);
+            write(&dir, "environments/dev.yml", text);
+            let broken = text == BROKEN;
+            assert_eq!(c.reload().len(), usize::from(broken));
+            let path = dir.path().join("environments/dev.yml");
+            let again = |c: &mut apinata_core::Collection| match whole {
+                true => summary(&dir, &c.reload()),
+                false => reload(&dir, c, "environments/dev.yml"),
+            };
+            let env = |kind| one("environments/dev.yml", kind, ItemKind::Environment);
+
+            fs::remove_file(&path).expect("rm");
+            fs::create_dir(&path).expect("mkdir");
+            let gone = if broken { Vec::new() } else { env(Removed) };
+            assert_eq!(again(&mut c), gone);
+            assert!(c.environments().is_empty());
+            assert_eq!(errors_for(&dir, &c, "environments/dev.yml"), 0);
+            assert!(again(&mut c).is_empty(), "reported once");
+
+            fs::remove_dir(&path).expect("rmdir");
+            write(&dir, "environments/dev.yml", ENV);
+            assert_eq!(again(&mut c), env(Added));
+        }
+    }
+}
+
+#[test]
+fn unsaved_edits_of_an_environment_outlive_a_folder_of_its_name() {
+    let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("environments/dev.yml", ENV)]);
+    let env = |kind| one("environments/dev.yml", kind, ItemKind::Environment);
+    let path = dir.path().join("environments/dev.yml");
+    let dev = c.environment_mut("dev").expect("dev");
+    dev.set_color(Some("red".into()));
+    fs::remove_file(&path).expect("rm");
+    fs::create_dir(&path).expect("mkdir");
+    assert_eq!(summary(&dir, &c.reload()), env(Conflict));
+    assert!(c.reload().is_empty(), "reported once");
+    let dev = c.environment_mut("dev").expect("draft kept");
+    assert_eq!(dev.color().as_deref(), Some("red"));
+    dev.save().expect_err("never over the folder");
+    assert!(path.is_dir());
+
+    fs::remove_dir(&path).expect("rmdir");
+    write(&dir, "environments/dev.yml", ENV);
+    assert_eq!(summary(&dir, &c.reload()), env(Restored));
+    let dev = c.environment_mut("dev").expect("dev");
+    assert_eq!(dev.color().as_deref(), Some("red"));
+    dev.save().expect("saves over the restored file");
 }
 
 #[test]

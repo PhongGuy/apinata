@@ -169,6 +169,14 @@ pub enum EnvWarning {
         /// Why the save failed.
         message: String,
     },
+    /// A renamed environment's file has its new name, but still the content it had before, with
+    /// the old name in it. The new content stays unsaved.
+    NameNotWritten {
+        /// The environment, by its new name.
+        environment: String,
+        /// Why the save failed.
+        message: String,
+    },
 }
 
 impl fmt::Display for EnvWarning {
@@ -188,6 +196,13 @@ impl fmt::Display for EnvWarning {
             } => write!(
                 f,
                 "environment `{environment}` keeps its old `extends`: {message}"
+            ),
+            EnvWarning::NameNotWritten {
+                environment,
+                message,
+            } => write!(
+                f,
+                "environment `{environment}` still has its old name inside the file: {message}"
             ),
         }
     }
