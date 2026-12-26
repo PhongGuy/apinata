@@ -300,14 +300,16 @@ impl Collection {
         changes
     }
 
-    /// `environments/<name>.yml`. A file that is gone or no longer parses (a load error) takes
-    /// a clean environment with it; a dirty one is kept and marked removed or broken, and a
-    /// draft that was never saved survives a missing file.
+    /// `environments/<name>.yml`. A file that is gone, a folder in its place included, or no
+    /// longer parses (a load error) takes a clean environment with it; a dirty one is kept and
+    /// marked removed or broken, and a draft that was never saved survives a missing file. A link
+    /// is never read and changes nothing.
     fn reload_environment(&mut self, full: &Path, hidden: bool) -> Vec<Change> {
-        let read = read_unless_hidden(full, hidden);
-        if fs::symlink_metadata(full).is_ok_and(|m| !m.is_file()) {
-            return Vec::new();
-        }
+        let read = match fs::symlink_metadata(full) {
+            Ok(meta) if meta.is_symlink() => return Vec::new(),
+            Ok(meta) if !meta.is_file() => Err(ErrorKind::NotFound.into()),
+            _ => read_unless_hidden(full, hidden),
+        };
         let name = full
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
