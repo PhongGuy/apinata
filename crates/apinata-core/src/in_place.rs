@@ -6,6 +6,7 @@ use crate::item_path::ItemPath;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::iter;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -228,6 +229,30 @@ pub(crate) fn walk_folders(full: &Path, dir: &Path) -> io::Result<Walk> {
         }
     }
     Ok(Walk::Real)
+}
+
+/// What keeps a trashed `item` from going back into the collection at `root`: the outermost
+/// folder above it that is missing or not a real one, else the item itself when its name is
+/// taken. What can't be read counts as in the way. `None` says it can go back.
+pub fn restore_blocker(root: &Path, item: &ItemPath) -> Option<ItemPath> {
+    // Only the root may be a link, as a collection can be opened through one.
+    if !fs::metadata(root).is_ok_and(|meta| meta.is_dir()) {
+        return Some(ItemPath::root());
+    }
+    let mut above: Vec<ItemPath> = iter::successors(item.parent(), ItemPath::parent)
+        .filter(|dir| !dir.is_root())
+        .collect();
+    // Outer folders first, as an inner one is looked up through them.
+    above.reverse();
+    let is_real =
+        |dir: &ItemPath| fs::symlink_metadata(dir.to_path(root)).is_ok_and(|meta| meta.is_dir());
+    if let Some(dir) = above.into_iter().find(|dir| !is_real(dir)) {
+        return Some(dir);
+    }
+    match fs::symlink_metadata(item.to_path(root)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        _ => Some(item.clone()),
+    }
 }
 
 /// Whether `to` is free for `from`: nothing is there, or it is the same entry under a spelling

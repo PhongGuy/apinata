@@ -5,6 +5,7 @@ use crate::support;
 use apinata_app::actor::Faults;
 use apinata_app::command::{Command, NoticeKind, Target, TreeOp};
 use apinata_app::model::CollectionModel;
+use apinata_app::snapshot::DiskState;
 use apinata_core::{ItemPath, MemoryStore};
 use gpui_kit::{Entity, TestAppContext};
 use std::sync::Arc;
@@ -410,4 +411,71 @@ impl Drop for ReadOnly {
     fn drop(&mut self) {
         self.set(0o755);
     }
+}
+
+/// `users/u.yml` is in the trash, and `users` went away and came back; the app has read only
+/// that it went.
+fn trashed_in_a_folder_just_back(
+    cx: &mut TestAppContext,
+    dir: &tempfile::TempDir,
+) -> (Entity<CollectionModel>, u64) {
+    std::fs::write(dir.path().join("users/v.yml"), request("v", "http://x/0")).unwrap();
+    let model = open_with_trash(cx, dir, Arc::new(FakeTrash::new()));
+    for rel in ["a.yml", "users/v.yml"] {
+        send(cx, &model, edit_url(rel, "http://x/draft"));
+    }
+    let ticket = trash_item(cx, &model, "users/u.yml");
+    let away = tempfile::tempdir().unwrap();
+    std::fs::rename(dir.path().join("users"), away.path().join("users")).unwrap();
+    send(cx, &model, Command::ReloadAll);
+    cx.run_until_parked();
+    std::fs::rename(away.path().join("users"), dir.path().join("users")).unwrap();
+    notices(cx, &model);
+    (model, ticket)
+}
+
+fn change_outside(dir: &tempfile::TempDir, rel: &str) -> Command {
+    std::fs::write(dir.path().join(rel), request("disk", "http://x/disk")).unwrap();
+    Command::Reload(vec![dir.path().join(rel)])
+}
+
+#[gpui_kit::test]
+fn a_restore_leaves_a_change_elsewhere_for_the_app_to_see(cx: &mut TestAppContext) {
+    let dir = tree();
+    std::fs::write(dir.path().join("b.yml"), request("b", "http://x/0")).unwrap();
+    let (model, ticket) = trashed_in_a_folder_just_back(cx, &dir);
+    let watcher = [change_outside(&dir, "a.yml"), change_outside(&dir, "b.yml")];
+    send(cx, &model, Command::Tree(TreeOp::Restore { ticket }));
+    for reload in watcher {
+        send(cx, &model, reload);
+    }
+    // Typed before any of this was shown.
+    send(cx, &model, edit_url("b.yml", "http://x/mine"));
+    cx.run_until_parked();
+    let s = snap(cx, &model);
+    assert!(s.content.requests.contains_key(&ip("users/u.yml")));
+    let b = Target::Request(ip("b.yml"));
+    assert!(s.stale.contains_key(&b), "the edit is held");
+    assert_eq!(url(&s, "b.yml"), "http://x/disk");
+    let a = &s.content.requests[&ip("a.yml")];
+    assert_eq!(a.disk, DiskState::Changed, "the unsaved one is marked");
+}
+
+#[gpui_kit::test]
+fn a_restore_tells_what_changed_in_the_folder_it_read(cx: &mut TestAppContext) {
+    let dir = tree();
+    let (model, ticket) = trashed_in_a_folder_just_back(cx, &dir);
+    let watcher = change_outside(&dir, "users/v.yml");
+    send(cx, &model, Command::Tree(TreeOp::Restore { ticket }));
+    send(cx, &model, watcher);
+    cx.run_until_parked();
+    let s = snap(cx, &model);
+    assert!(s.content.requests.contains_key(&ip("users/u.yml")));
+    let v = &s.content.requests[&ip("users/v.yml")];
+    assert_eq!(
+        (v.disk, v.url.as_str()),
+        (DiskState::Changed, "http://x/draft")
+    );
+    let users = s.content.rows.iter().find(|r| r.path == ip("users"));
+    assert_eq!(users.unwrap().disk, DiskState::Present);
 }

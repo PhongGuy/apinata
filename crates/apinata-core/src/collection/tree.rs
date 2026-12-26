@@ -8,7 +8,7 @@ use super::{
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
 use crate::error::{DiskAction, TreeError};
-use crate::in_place::{Kind, Refusal, Spot, check_folders, check_target};
+use crate::in_place::{Kind, Refusal, Spot, check_folders, check_target, restore_blocker};
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::naming::{
@@ -966,8 +966,8 @@ impl Collection {
     ///
     /// Fails with `RestoreClash` when something is at the original path now, leaving the item
     /// in the bin: a restore never overwrites. Fails with `ChangedOnDisk`, which leaves it there
-    /// too, when a folder above that path is no longer a real one. Fails with `Trash` when the
-    /// bin cannot restore.
+    /// too, when a folder above that path is missing or no longer a real one. Fails with `Trash`
+    /// when the bin cannot restore.
     pub fn restore_trashed(&mut self, trashed: &Trashed, bin: &dyn Trash) -> Result<(), TreeError> {
         self.restore_file(trashed, bin)?;
         self.number_restored(trashed)
@@ -994,16 +994,21 @@ impl Collection {
         bin: &dyn Trash,
     ) -> Result<(), TreeError> {
         let item = &trashed.item;
-        let full = item.to_path(&self.root);
-        // Asked before the look for a clash, or a file behind a swapped folder reads as one.
+        // Asked first, as it tells an unreadable folder and an unsafe name from a changed one.
         check_folders(&self.root, &item.parent().unwrap_or_else(ItemPath::root))
             .map_err(|refusal| self.refused(refusal, item, DiskAction::Restored))?;
-        if fs::symlink_metadata(&full).is_ok() {
-            return Err(TreeError::RestoreClash { path: full });
+        // A missing folder is refused too: some bins would make it again, without its settings.
+        match restore_blocker(&self.root, item) {
+            Some(blocker) if blocker == *item => {
+                let path = item.to_path(&self.root);
+                return Err(TreeError::RestoreClash { path });
+            }
+            Some(_) => return Err(self.refused(Refusal::Changed, item, DiskAction::Restored)),
+            None => {}
         }
         let restored = bin.restore(&trashed.handle);
         // Also after a failure, which may come once the item is back.
-        self.catch_up_path(&full);
+        self.catch_up_restored(item);
         restored.map_err(|e| match e {
             TrashError::Missing => TreeError::NotInTrash,
             TrashError::RestoreUnsupported => TreeError::RestoreUnsupported,
@@ -1096,6 +1101,19 @@ impl Collection {
             .collect();
         self.check_targets(&changes)?;
         self.write_seqs(changes)
+    }
+
+    /// Read `item` again, or the outermost folder above it that the tree dropped or keeps as
+    /// removed. What else changed on disk is left for the next reload to report.
+    fn catch_up_restored(&mut self, item: &ItemPath) {
+        let mut top = item.clone();
+        while let Some(up) = top
+            .parent()
+            .filter(|up| self.folder(up).is_none_or(|f| f.removed))
+        {
+            top = up;
+        }
+        self.catch_up_path(&top.to_path(&self.root));
     }
 
     /// Where `item` was loaded from, as a `kind`.

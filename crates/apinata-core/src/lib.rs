@@ -299,6 +299,7 @@ pub use hidden_char::{
 };
 pub use hidden_place::{HiddenFinding, HiddenPlace};
 pub use http_version::{HttpVersion, HttpVersionPolicy};
+pub use in_place::restore_blocker;
 pub use interpolate::{placeholders, unclosed_placeholder};
 pub use item_ops::{
     FolderPatch, FolderSections, FolderUpdate, ItemError, NewRequest, Restored, RestoredAll,
