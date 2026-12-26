@@ -8,7 +8,7 @@ use super::{
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
 use crate::error::{DiskAction, TreeError};
-use crate::in_place::{Kind, Refusal, Spot, check_target};
+use crate::in_place::{Kind, Refusal, Spot, check_folders, check_target};
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::naming::{
@@ -965,9 +965,17 @@ impl Collection {
     /// 1..n, with the item placed by its tail.
     ///
     /// Fails with `RestoreClash` when something is at the original path now, leaving the item
-    /// in the bin: a restore never overwrites. Fails with `Trash` when the bin cannot restore.
+    /// in the bin: a restore never overwrites. Fails with `ChangedOnDisk`, which leaves it there
+    /// too, when a folder above that path is no longer a real one. Fails with `Trash` when the
+    /// bin cannot restore.
     pub fn restore_trashed(&mut self, trashed: &Trashed, bin: &dyn Trash) -> Result<(), TreeError> {
         self.restore_file(trashed, bin)?;
+        self.number_restored(trashed)
+    }
+
+    /// The renumbering half of [`Collection::restore_trashed`], for an item that is back on disk
+    /// and loaded. Fails as [`Collection::renumber_restored`] does.
+    pub(crate) fn number_restored(&mut self, trashed: &Trashed) -> Result<(), TreeError> {
         // A file that still fails to load takes no number, so its siblings keep theirs.
         if self.is_broken_item(&trashed.item) {
             return Ok(());
@@ -985,7 +993,11 @@ impl Collection {
         trashed: &Trashed,
         bin: &dyn Trash,
     ) -> Result<(), TreeError> {
-        let full = trashed.item.to_path(&self.root);
+        let item = &trashed.item;
+        let full = item.to_path(&self.root);
+        // Asked before the look for a clash, or a file behind a swapped folder reads as one.
+        check_folders(&self.root, &item.parent().unwrap_or_else(ItemPath::root))
+            .map_err(|refusal| self.refused(refusal, item, DiskAction::Restored))?;
         if fs::symlink_metadata(&full).is_ok() {
             return Err(TreeError::RestoreClash { path: full });
         }

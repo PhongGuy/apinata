@@ -188,7 +188,8 @@ pub enum ItemError {
         /// How many examples have it.
         count: usize,
     },
-    /// The trash refused to give the item back; the record is kept.
+    /// The trash refused to give the item back, or its folder is no longer a real one; the record
+    /// is kept.
     #[error("could not restore {item} from the trash: {message}")]
     RestoreFailed {
         /// The collection-relative path.
@@ -596,7 +597,8 @@ impl Restored {
 /// folder 1..n, the item placed by its record's tail. Only the handle in the record reaches
 /// `bin`, and only when it names a path inside the collection; the trash itself is never searched.
 ///
-/// A clash or a missing folder refuses and keeps the record; an item gone from the bin or an
+/// A clash, a missing folder or one that is no longer real refuses and keeps the record, as does
+/// any other failure to bring the item back; an item gone from the bin or an
 /// invalid record drops it. A sibling that cannot be renumbered once the item is back is a
 /// warning.
 pub fn restore_last_trashed(
@@ -631,7 +633,7 @@ pub fn restore_last_trashed(
     // Number what is on disk, not what a long-lived collection last saw.
     c.refresh_folder(&parent);
     let mut warnings = Vec::new();
-    match c.restore_trashed(&trashed, bin) {
+    match c.restore_file(&trashed, bin) {
         Ok(()) => {}
         Err(TreeError::RestoreClash { .. }) => return Err(ItemError::RestoreClash { item }),
         Err(TreeError::NotInTrash) => {
@@ -642,11 +644,10 @@ pub fn restore_last_trashed(
             drop_newest(entries);
             return Err(ItemError::RestoreUnsupported { item });
         }
-        Err(TreeError::Trash { message }) => {
-            return Err(ItemError::RestoreFailed { item, message });
-        }
-        // Every other failure comes from renumbering, after the item is back.
-        Err(e) => warnings.push(restored_renumber_warning(c, &e)),
+        Err(e) => return Err(restore_failed(item, e)),
+    }
+    if let Err(e) = c.number_restored(&trashed) {
+        warnings.push(restored_renumber_warning(c, &e));
     }
     entries.pop();
     if let Err(e) = record.store(entries) {
@@ -869,14 +870,7 @@ fn restore_batch(
                 break;
             }
             Err(e) => {
-                let message = match e {
-                    TreeError::Trash { message } => message,
-                    e => e.to_string(),
-                };
-                stopped = Some(ItemError::RestoreFailed {
-                    item: text,
-                    message,
-                });
+                stopped = Some(restore_failed(text, e));
                 break;
             }
         }
@@ -927,6 +921,15 @@ fn belongs(root: &Path, trashed: &crate::collection::Trashed) -> bool {
         || root
             .canonicalize()
             .is_ok_and(|canon| original == item.to_path(&canon))
+}
+
+/// The error for an `item` that could not be brought back and stays in the trash.
+fn restore_failed(item: String, source: TreeError) -> ItemError {
+    let message = match source {
+        TreeError::Trash { message } => message,
+        e => e.to_string(),
+    };
+    ItemError::RestoreFailed { item, message }
 }
 
 /// A failed renumber after a restore, with paths relative to the collection.

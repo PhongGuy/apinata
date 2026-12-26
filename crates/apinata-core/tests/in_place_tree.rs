@@ -1,12 +1,44 @@
-//! Renames and moves stay inside the collection when a folder is swapped for a link.
+//! Renames, moves and restores stay inside the collection when a folder is swapped for a link.
 //! The errors are compared as text, since that is what each shell shows.
 
 use crate::tree_support;
 
-use apinata_core::{Collection, DropTarget, ItemPath, TreeError};
+use apinata_core::{
+    Collection, DropTarget, ItemPath, Trash, TrashError, TrashHandle, TrashLog, TreeError, item_ops,
+};
+use std::ffi::OsString;
 use std::fs;
+use std::path::Path;
 use tempfile::TempDir;
 use tree_support::{BROKEN, ROOT, exists, folder, ip, link, listing, open, request, swap};
+
+/// A trash that moves what it is given into its own directory and back.
+#[derive(Debug)]
+struct Bin(TempDir);
+
+impl Bin {
+    fn new() -> Bin {
+        Bin(TempDir::new().expect("tempdir"))
+    }
+    fn len(&self) -> usize {
+        fs::read_dir(self.0.path()).expect("read_dir").count()
+    }
+}
+
+impl Trash for Bin {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
+        let id = OsString::from(format!("item{}", self.len()));
+        fs::rename(path, self.0.path().join(&id)).map_err(|e| TrashError::Failed(e.to_string()))?;
+        Ok(TrashHandle::new(path.to_path_buf(), id))
+    }
+    fn restore(&self, handle: &TrashHandle) -> Result<(), TrashError> {
+        fs::rename(self.0.path().join(handle.id()), handle.original())
+            .map_err(|e| TrashError::Failed(e.to_string()))
+    }
+}
 
 fn files() -> Vec<(&'static str, String)> {
     vec![
@@ -111,6 +143,60 @@ fn a_move_into_a_swapped_folder_is_refused() {
         };
         refused("f", act, text);
     }
+}
+
+#[test]
+fn a_restore_into_a_swapped_folder_is_refused_and_can_be_repeated() {
+    // Behind the link the name is free for the first item and taken for the second.
+    for (item, taken) in [("f/g", false), ("f/x.yml", true)] {
+        let ((dir, mut c), out, bin) = (tree(), outside(), Bin::new());
+        if !taken {
+            fs::remove_dir_all(out.path().join("g")).expect("rm");
+        }
+        let trashed = c.trash(&ip(item), &bin).expect("trashes");
+        fs::rename(dir.path().join("f"), dir.path().join("kept")).expect("set aside");
+        link(out.path(), &dir.path().join("f"));
+        let before = listing(out.path());
+        let err = c.restore_trashed(&trashed, &bin).expect_err("refused");
+        assert_eq!(
+            err.to_string(),
+            "it changed on disk, so nothing was restored"
+        );
+        assert_eq!(listing(out.path()), before);
+        assert_eq!(bin.len(), 1, "it is still in the trash");
+        fs::remove_file(dir.path().join("f"))
+            .or_else(|_| fs::remove_dir(dir.path().join("f")))
+            .expect("rm the link");
+        fs::rename(dir.path().join("kept"), dir.path().join("f")).expect("back");
+        c.reload();
+        c.restore_trashed(&trashed, &bin).expect("restores");
+        assert!(exists(&dir, item));
+    }
+}
+
+// The record is all that leads back to the item, so a refusal must not drop it.
+#[test]
+fn a_refused_restore_keeps_the_record_of_the_delete() {
+    let ((dir, mut c), out, bin) = (tree(), outside(), Bin::new());
+    let logs = TempDir::new().expect("tempdir");
+    let log = TrashLog::new(logs.path());
+    fs::remove_file(out.path().join("x.yml")).expect("rm");
+    item_ops::trash_item_logged(&mut c, "f/x.yml", &bin, Some(&log)).expect("trashes");
+    fs::rename(dir.path().join("f"), dir.path().join("kept")).expect("set aside");
+    link(out.path(), &dir.path().join("f"));
+    let err = item_ops::restore_last_trashed(&mut c, &bin, &log).expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "could not restore f/x.yml from the trash: it changed on disk, so nothing was restored"
+    );
+    fs::remove_file(dir.path().join("f"))
+        .or_else(|_| fs::remove_dir(dir.path().join("f")))
+        .expect("rm the link");
+    fs::rename(dir.path().join("kept"), dir.path().join("f")).expect("back");
+    c.reload();
+    let back = item_ops::restore_last_trashed(&mut c, &bin, &log).expect("restores");
+    assert_eq!(back.item(), &ip("f/x.yml"));
+    assert!(exists(&dir, "f/x.yml"));
 }
 
 #[test]
