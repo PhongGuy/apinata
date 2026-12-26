@@ -1001,15 +1001,16 @@ impl Collection {
         if fs::symlink_metadata(&full).is_ok() {
             return Err(TreeError::RestoreClash { path: full });
         }
-        bin.restore(&trashed.handle).map_err(|e| match e {
+        let restored = bin.restore(&trashed.handle);
+        // Also after a failure, which may come once the item is back.
+        self.catch_up_path(&full);
+        restored.map_err(|e| match e {
             TrashError::Missing => TreeError::NotInTrash,
             TrashError::RestoreUnsupported => TreeError::RestoreUnsupported,
             e => TreeError::Trash {
                 message: e.to_string(),
             },
-        })?;
-        self.catch_up_path(&full);
-        Ok(())
+        })
     }
 
     /// Number `folder` 1..n with `items`, which are back on disk, in the places their tails

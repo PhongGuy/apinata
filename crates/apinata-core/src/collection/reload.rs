@@ -9,6 +9,7 @@ use super::{
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, Refresh, hash_bytes, read_regular};
 use crate::error::FileError;
+use crate::in_place::check_folders;
 use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
@@ -163,8 +164,12 @@ impl Collection {
 
     /// Re-read the direct entries of `folder` (its items, sub-folders and their `folder.yml`)
     /// from disk, so a delete renumbers the siblings that are there now, not the ones this
-    /// collection last saw. A folder not in the tree is left alone.
+    /// collection last saw. A folder not in the tree is left alone, and so is one that is no longer
+    /// real, or below such a one: what comes next refuses it.
     pub(crate) fn refresh_folder(&mut self, folder: &ItemPath) {
+        if check_folders(&self.root, folder).is_err() {
+            return;
+        }
         let Some(known) = self.folder(folder) else {
             return;
         };

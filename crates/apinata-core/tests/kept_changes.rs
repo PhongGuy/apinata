@@ -5,7 +5,7 @@ use crate::tree_support;
 
 use apinata_core::{
     ChangeKind::*, Collection, IgnorePolicy, ItemKind, ItemKind::*, MemoryStore, OpenOptions,
-    ReplaceScope, Trash, TrashError, TrashHandle, TreeError, item_ops,
+    ReplaceScope, Trash, TrashError, TrashHandle, TrashLog, TreeError, item_ops,
 };
 use std::fs;
 use std::path::Path;
@@ -175,6 +175,64 @@ fn a_delete_that_reads_its_folder_first_keeps_what_it_found() {
     change_b(&dir);
     item_ops::trash_item_logged(&mut c, "a.yml", &Bin(true), None).expect("trashes");
     takes(&dir, &mut c, &b_changed());
+}
+
+/// A folder swapped for a link to one that holds only `other.yml`.
+fn swap_t(dir: &TempDir) -> TempDir {
+    let out = TempDir::new().expect("tempdir");
+    fs::write(out.path().join("other.yml"), request("other", 1)).expect("write");
+    swap(dir, "t", out.path());
+    out
+}
+
+#[test]
+fn a_logged_delete_never_reads_through_a_swapped_folder() {
+    let (dir, mut c) = tree();
+    let _out = swap_t(&dir);
+    let err = item_ops::trash_item_logged(&mut c, "t/x.yml", &Bin(true), None);
+    let err = err.expect_err("refused").to_string();
+    assert!(err.contains("changed on disk"), "{err}");
+    takes(&dir, &mut c, &one("t", Removed, Folder));
+}
+
+#[test]
+fn a_logged_restore_never_reads_through_a_swapped_folder() {
+    let (dir, mut c) = tree();
+    let logs = TempDir::new().expect("tempdir");
+    let log = TrashLog::new(logs.path());
+    item_ops::trash_item_logged(&mut c, "t/x.yml", &Bin(true), Some(&log)).expect("trashes");
+    let _out = swap_t(&dir);
+    let err = item_ops::restore_last_trashed(&mut c, &Bin(true), &log);
+    let err = err.expect_err("refused").to_string();
+    assert!(err.contains("changed on disk"), "{err}");
+    takes(&dir, &mut c, &one("t", Removed, Folder));
+}
+
+/// A trash that puts the item back and then fails.
+#[derive(Debug)]
+struct FailsLate;
+
+impl Trash for FailsLate {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
+        Bin(true).trash(path)
+    }
+    fn restore(&self, handle: &TrashHandle) -> Result<(), TrashError> {
+        Bin(true).restore(handle)?;
+        Err(TrashError::Failed("late".into()))
+    }
+}
+
+#[test]
+fn a_restore_that_fails_after_the_item_is_back_keeps_it_as_a_change() {
+    let (dir, mut c) = tree();
+    let trashed = c.trash(&ip("a.yml"), &FailsLate).expect("trashes");
+    let err = c.restore_trashed(&trashed, &FailsLate).expect_err("fails");
+    assert!(matches!(err, TreeError::Trash { .. }), "{err:?}");
+    assert!(c.request(&ip("a.yml")).is_some(), "in the tree");
+    takes(&dir, &mut c, &one("a.yml", Added, Request));
 }
 
 #[test]
