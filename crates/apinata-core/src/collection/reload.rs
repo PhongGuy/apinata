@@ -97,10 +97,22 @@ impl Collection {
         if self.folder(&parent).is_none() {
             return Vec::new();
         }
-        // A directory on disk or in the tree is a folder appearing or going, never a file.
-        let on_disk_dir = !hidden && fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir());
+        // A directory on disk or in the tree is a folder appearing or going. A file item of its
+        // name gives way to it or takes its place, so the kind that goes is reported first.
+        let meta = fs::symlink_metadata(&full).ok().filter(|_| !hidden);
+        let on_disk_dir = meta.as_ref().is_some_and(|m| m.is_dir());
         if on_disk_dir || self.folder(&rel).is_some() {
-            return self.reload_dir(&parent, &full, on_disk_dir);
+            let is_file = is_item_file(rel.file_name()) && meta.is_some_and(|m| m.is_file());
+            let known = self.request(&rel).is_some() || self.opaque_item(&rel).is_some();
+            let mut changes = Vec::new();
+            if known && !is_file {
+                changes = self.reload_item(&parent, &full, true);
+            }
+            changes.extend(self.reload_dir(&parent, &full, on_disk_dir));
+            if is_file {
+                changes.extend(self.reload_item(&parent, &full, false));
+            }
+            return changes;
         }
         let name = rel.file_name();
         if name == FOLDER_FILE {
@@ -751,12 +763,16 @@ fn hidden(ignore: &Ignore, path: &Path) -> bool {
     ignore.rel(path).is_some_and(|rel| ignore.hides(&rel))
 }
 
-/// The file's bytes, or `NotFound` for a hidden one, which reloads as if gone from disk.
+/// The file's bytes, or `NotFound` for a hidden one, which reloads as if gone from disk, and for
+/// one whose folder is a file now.
 fn read_unless_hidden(full: &Path, hidden: bool) -> std::io::Result<Vec<u8>> {
-    match hidden {
-        true => Err(ErrorKind::NotFound.into()),
-        false => read_regular(full),
+    if hidden {
+        return Err(ErrorKind::NotFound.into());
     }
+    read_regular(full).map_err(|e| match e.kind() {
+        ErrorKind::NotADirectory => ErrorKind::NotFound.into(),
+        _ => e,
+    })
 }
 
 /// Whether a file of this name in `environments/` is an environment, as `open` decides.
