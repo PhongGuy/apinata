@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
-use tree_support::{BROKEN, ROOT, disk_seq, exists, folder, ip, item, open, request};
+use tree_support::{BROKEN, ROOT, disk_seq, exists, folder, ip, item, link, open, request, swap};
 
 const CHANGED: &str = "it changed on disk, so nothing was deleted";
 
@@ -70,28 +70,6 @@ fn assert_outside_intact(dir: &TempDir) {
         let text = fs::read_to_string(dir.path().join(rel)).expect("the outside file is there");
         assert_eq!(text, request("outside", 9), "{rel}");
     }
-}
-
-fn link(target: &Path, at: &Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, at).expect("symlink");
-    #[cfg(windows)]
-    if target.is_dir() {
-        std::os::windows::fs::symlink_dir(target, at).expect("symlink");
-    } else {
-        std::os::windows::fs::symlink_file(target, at).expect("symlink");
-    }
-}
-
-/// Replaces `rel` in the collection with a link to `target`.
-fn swap(dir: &TempDir, rel: &str, target: &Path) {
-    let at = dir.path().join(rel);
-    if at.is_dir() {
-        fs::remove_dir_all(&at).expect("rm");
-    } else {
-        fs::remove_file(&at).expect("rm");
-    }
-    link(target, &at);
 }
 
 #[track_caller]
