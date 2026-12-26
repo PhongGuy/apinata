@@ -328,18 +328,58 @@ fn an_odd_text_is_edited_rightly_or_not_at_all() {
 }
 
 #[test]
-fn a_seq_after_a_name_over_several_lines_loses_no_comment() {
-    for text in [
-        "info:\n  name: |-\n    x\n  # c\n",
-        "info:\n  name: |-\n    x\n# c\nhttp: {} # d\n",
-        "info:\n  name: |-\n    x\nhttp: # c\n  url: u # d\n",
-        "info:\n  name: |- # b\n    x\n",
-        "info:\n  name: >-\r\n    x\r\n\r\n  # c\r\n  # d\r\n",
-        "info:\n  name: |-\n    x",
+fn a_seq_after_a_value_over_several_lines_follows_its_last_line() {
+    for (text, expected) in [
+        (
+            "info:\n  name: |-\n    x\n  # c\n",
+            "info:\n  name: |-\n    x\n  seq: 7\n  # c\n",
+        ),
+        (
+            "info:\n  name: |-\n    x\n# c\nhttp: {} # d\n",
+            "info:\n  name: |-\n    x\n  seq: 7\n# c\nhttp: {} # d\n",
+        ),
+        (
+            "info:\n  name: |-\n    x\nhttp: # c\n  url: u # d\n",
+            "info:\n  name: |-\n    x\n  seq: 7\nhttp: # c\n  url: u # d\n",
+        ),
+        (
+            "info:\n  name: |- # b\n    x\n",
+            "info:\n  name: |- # b\n    x\n  seq: 7\n",
+        ),
+        (
+            "info:\r\n  name: >-\r\n    x\r\n\r\n  # c\r\n  # d\r\n",
+            "info:\r\n  name: >-\r\n    x\r\n  seq: 7\r\n\r\n  # c\r\n  # d\r\n",
+        ),
+        (
+            "info:\n  name: >-\r\n    x\r\n\r\n  # c\r\n  # d\r\n",
+            "info:\n  name: >-\r\n    x\n  seq: 7\r\n\r\n  # c\r\n  # d\r\n",
+        ),
+        (
+            "info:\n  name: |-\n    x",
+            "info:\n  name: |-\n    x\n  seq: 7",
+        ),
+        // The comment of the next section stays in one piece.
+        (
+            "info:\n  name: |-\n    x\n\n# about http\n# more\nhttp: {}\n",
+            "info:\n  name: |-\n    x\n  seq: 7\n\n# about http\n# more\nhttp: {}\n",
+        ),
+        (
+            "info:\n  name: x\n  type: |-\n    http\n\n# about http\n# more\nhttp: {}\n",
+            "info:\n  name: x\n  type: |-\n    http\n  seq: 7\n\n# about http\n# more\nhttp: {}\n",
+        ),
     ] {
-        if let Some(new) = renamed(text, "x", 7) {
-            assert!(only_adds(text, &new), "{text:?} gives {new:?}");
-        }
+        assert_eq!(renamed(text, "x", 7).as_deref(), Some(expected), "{text:?}");
+        assert!(only_adds(text, expected), "{text:?}");
+    }
+}
+
+// These spaces belong to the name, unlike the line end the writer adds.
+#[test]
+fn a_name_that_ends_in_a_space_of_another_kind_keeps_it() {
+    for name in ["y\u{a0}", "y\u{3000}"] {
+        let expected = format!("info:\n  name: {name} # c\n  seq: 1\n");
+        let text = "info:\n  name: x # c\n  seq: 1\n";
+        assert_eq!(renamed(text, name, 1), Some(expected), "{name:?}");
     }
 }
 

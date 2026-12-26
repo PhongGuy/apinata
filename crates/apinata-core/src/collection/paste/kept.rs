@@ -115,7 +115,9 @@ fn edit(
         (Some(next), false) => (next.start, format!("{key}: {new}{eol}{indent}")),
         (None, true) => (beside.value.clone()?.end, format!(", {key}: {new}")),
         (None, false) => {
-            let rest = &text[beside.value.clone()?.end..];
+            // The range of a value over several lines ends in the line after it.
+            let value = beside.value.clone()?;
+            let rest = &text[value.start + text[value].trim_end().len()..];
             let left = rest.find('\n').map_or("", |end| &rest[end..]);
             let end = text.len() - left.len();
             // A line ending of two characters stays whole.
@@ -132,7 +134,9 @@ fn scalar(key: &str, value: &Value, flow: bool) -> Option<String> {
         return serde_json::to_string(value).ok();
     }
     let written = to_bruno_yaml(&Mapping::from_iter([(key.into(), value.clone())]));
-    let new = written.strip_prefix(key)?.strip_prefix(": ")?.trim_end();
+    let new = written.strip_prefix(key)?.strip_prefix(": ")?;
+    // Only the line end goes: a name can end in a space of another kind.
+    let new = new.trim_end_matches('\n');
     (!new.contains('\n')).then(|| new.to_owned())
 }
 
