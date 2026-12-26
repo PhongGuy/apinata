@@ -803,6 +803,8 @@ mod sidebar_narrow;
 mod sidebar_paste;
 mod sidebar_paste_ui;
 mod sidebar_pending;
+#[cfg(unix)]
+mod sidebar_refused_restore;
 mod sidebar_rename;
 mod sidebar_row_style;
 mod sidebar_rows;

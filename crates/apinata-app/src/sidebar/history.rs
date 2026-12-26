@@ -2,15 +2,15 @@
 //! or rename is put back exactly, file names and seqs alike, so an undo leaves no diff.
 
 use crate::ui::PushToast as _;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use apinata_core::ItemPath;
+use apinata_core::{ItemPath, restore_blocker};
 use gpui_kit::{App, Context, Window, actions};
 
 use super::batch::{Batch, Verb, redo_delete_ask};
-use super::{Sidebar, UNDO_DELETE_CAP, UndoEntry, ui};
-use crate::command::{Command, Notice, NoticeKind, TreeOp};
+use super::{Sidebar, UNDO_DELETE_CAP, UndoEntry, UndoState, ui};
+use crate::command::{Command, Notice, NoticeKind, TreeOp, not_restored_why};
 use crate::snapshot::DiskState;
 use crate::stale::{is_within, rebase};
 use crate::ui::ToastKind;
@@ -61,7 +61,7 @@ pub(super) enum TreeStep {
 }
 
 impl TreeStep {
-    fn instance(&self) -> (&Path, u64) {
+    pub(super) fn instance(&self) -> (&Path, u64) {
         match self {
             TreeStep::Delete(d) => (&d.root, d.generation),
             TreeStep::Placed {
@@ -71,6 +71,11 @@ impl TreeStep {
                 root, generation, ..
             } => (root, *generation),
         }
+    }
+
+    /// Whether it is a delete whose restores are on their way, so it can't be undone again now.
+    pub(super) fn is_restoring(&self) -> bool {
+        matches!(self, TreeStep::Delete(d) if d.state == UndoState::Restoring)
     }
 }
 
@@ -418,6 +423,76 @@ impl Sidebar {
         }
     }
 
+    /// Sends one restore per trashed item of the delete at `ix` and tracks them as a batch, so an
+    /// undo is reported by one toast. The step keeps its place until `settle_undo`. A refused one
+    /// sends only what can go back by now.
+    pub(super) fn restore_step(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(TreeStep::Delete(d)) = self.history.get(ix) else {
+            return;
+        };
+        // Tickets belong to the instance that trashed them, so a reopened collection gets nothing.
+        if d.state == UndoState::Restoring || self.generation(&d.root, cx) != Some(d.generation) {
+            return;
+        }
+        let (entry, root, generation) = (d.id, d.root.clone(), d.generation);
+        let refused = d.state == UndoState::Refused;
+        let (mut free, mut blocked) = (Vec::new(), Vec::new());
+        // Last deleted goes first, so each restore finds its siblings numbered as that delete
+        // left them.
+        for (ticket, item) in d.trashed.iter().rev().cloned() {
+            let blocker = refused.then(|| restore_blocker(&root, &item)).flatten();
+            match blocker {
+                Some(blocker) => {
+                    let why = not_restored_why(&root, &item, &blocker);
+                    blocked.push((item, why));
+                }
+                None => free.push((ticket, item)),
+            }
+        }
+        let mut tickets = BTreeSet::new();
+        let sent: Vec<(u64, ItemPath)> = self.workspace.update(cx, |w, cx| {
+            (free.into_iter())
+                .filter_map(|(ticket, item)| {
+                    let op = TreeOp::Restore { ticket };
+                    let command = w.send(&root, Command::Tree(op), cx)?;
+                    tickets.insert(ticket);
+                    Some((command, item))
+                })
+                .collect()
+        });
+        let ids: Vec<u64> = sent.iter().map(|(id, _)| *id).collect();
+        let batch = Batch::new(Verb::Restore, root.clone(), generation, sent)
+            .with_unsent(blocked)
+            .undoing(entry, tickets);
+        if ids.is_empty() {
+            if let Some((kind, text)) = batch.summary() {
+                window.push_toast(ui::kind_toast(kind, text), cx);
+            }
+            return;
+        }
+        if let Some(TreeStep::Delete(d)) = self.history.get_mut(ix) {
+            d.state = UndoState::Restoring;
+        }
+        self.workspace.update(cx, |w, _| w.track_batch(&root, &ids));
+        self.batches.push(batch);
+    }
+
+    /// Ends the undo a finished restore was for. What had something in its way stays undoable,
+    /// at its old place among the steps.
+    pub(super) fn settle_undo(&mut self, batch: &Batch) {
+        let Some((id, used)) = batch.undoes() else {
+            return;
+        };
+        self.history.retain_mut(|step| match step {
+            TreeStep::Delete(d) if d.id == id => {
+                d.trashed.retain(|(ticket, _)| !used.contains(ticket));
+                d.state = UndoState::Refused;
+                !d.trashed.is_empty()
+            }
+            _ => true,
+        });
+    }
+
     /// Ctrl+Shift+Z in the tree: redoes the newest step Ctrl+Z took back; with none it does
     /// nothing. A delete that would lose unsaved edits asks first.
     pub fn redo_in_tree(&mut self, _: &RedoInTree, window: &mut Window, cx: &mut Context<Self>) {
@@ -544,7 +619,7 @@ impl Sidebar {
         let ws = self.workspace.read(cx);
         (self.batches.iter())
             .any(|b| b.awaits_undo() && can_apply(ws, (b.root(), b.generation()), cx))
-            || self.history.iter().any(|s| can_apply(ws, s.instance(), cx))
+            || (self.history.iter()).any(|s| !s.is_restoring() && can_apply(ws, s.instance(), cx))
     }
 
     /// Whether the tree has a step Ctrl+Z took back that a redo can apply again.

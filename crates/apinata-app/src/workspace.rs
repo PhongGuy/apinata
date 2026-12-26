@@ -4804,13 +4804,17 @@ impl Workspace {
     }
 
     // Puts back, in their old order, the tabs of each ticket a Restored notice answers, and
-    // activates the one that was active when the delete closed it.
+    // activates the one that was active when the delete closed it. A refused restore keeps them
+    // for the next try.
     fn reopen_restored(&mut self, root: &Path, notices: &[Notice], content: &Content) {
         let root = absolute(root);
         for notice in notices {
             let Some(ticket) = self.restores.remove(&(root.clone(), notice.command)) else {
                 continue;
             };
+            if matches!(notice.kind, NoticeKind::NotRestored { .. }) {
+                continue;
+            }
             let tabs = self.trashed_tabs.remove(&(root.clone(), ticket));
             if !matches!(notice.kind, NoticeKind::Restored(_)) {
                 continue;

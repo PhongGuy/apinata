@@ -342,6 +342,18 @@ struct UndoEntry {
     root: PathBuf,
     generation: u64,
     trashed: Vec<(u64, ItemPath)>,
+    state: UndoState,
+}
+
+/// How far the undo of a delete has come. Its entry keeps its place in the history throughout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UndoState {
+    /// Not tried yet.
+    Ready,
+    /// Its restores are on their way.
+    Restoring,
+    /// Tried, and what is left had something in its way.
+    Refused,
 }
 
 /// An inline rename in progress; dropping it drops the input's subscription.
@@ -2092,6 +2104,9 @@ impl Sidebar {
             .into_iter()
             .partition(Batch::is_finished);
         self.batches = open;
+        for batch in &done {
+            self.settle_undo(batch);
+        }
         // First, so an item the question is about is not reported as a failure too.
         for batch in &mut done {
             self.offer_for_good(batch, window, cx);
@@ -2118,7 +2133,10 @@ impl Sidebar {
         for batch in done.iter().filter(|b| !b.tickets().is_empty()) {
             let (root, generation) = (batch.root().to_path_buf(), batch.generation());
             if batch.undo_owed() {
-                self.send_restores(&root, generation, batch.trashed(), cx);
+                // Undone at once, so it takes no older step's place under the cap.
+                let entry = self.new_entry(root, generation, batch.trashed());
+                self.history.push(TreeStep::Delete(entry));
+                self.restore_step(self.history.len() - 1, window, cx);
                 continue;
             }
             let entry = self.push_delete(root.clone(), generation, batch.trashed(), cx);
@@ -2160,8 +2178,8 @@ impl Sidebar {
         }
     }
 
-    // The Undo of the history entry `entry`, offered while the history holds it and the
-    // instance `generation` of `root` is open.
+    // The Undo of the history entry `entry`, offered while the history holds it, no restore of it
+    // is on its way and the instance `generation` of `root` is open.
     fn undo_action(
         &self,
         entry: u64,
@@ -2170,14 +2188,18 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> crate::notice_log::NoticeAction {
         let (sidebar, held) = (cx.weak_entity(), cx.weak_entity());
-        crate::undo_toast::undo_action(move |_, cx, _| {
-            sidebar.update(cx, |s, cx| s.undo_entry(entry, cx)).ok();
+        crate::undo_toast::undo_action(move |window, cx, _| {
+            sidebar
+                .update(cx, |s, cx| s.undo_entry(entry, window, cx))
+                .ok();
         })
         .for_collection(&self.workspace, root, Some(generation), cx)
         .applies_while(move |cx| {
             let ours = |s: &TreeStep| matches!(s, TreeStep::Delete(d) if d.id == entry);
-            held.upgrade()
-                .is_some_and(|s| s.read(cx).history.iter().any(ours))
+            held.upgrade().is_some_and(|s| {
+                let mut steps = s.read(cx).history.iter();
+                steps.any(|s| ours(s) && !s.is_restoring())
+            })
         })
     }
 
@@ -2189,25 +2211,33 @@ impl Sidebar {
         trashed: Vec<(u64, ItemPath)>,
         cx: &mut Context<Self>,
     ) -> u64 {
-        self.next_delete += 1;
-        let id = self.next_delete;
-        let entry = UndoEntry {
-            id,
-            root,
-            generation,
-            trashed,
-        };
+        let entry = self.new_entry(root, generation, trashed);
+        let id = entry.id;
         self.push_history(TreeStep::Delete(entry), cx);
         id
     }
 
-    // The toast's Undo: restores its own entry once; one already undone or evicted is gone.
-    fn undo_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+    fn new_entry(
+        &mut self,
+        root: PathBuf,
+        generation: u64,
+        trashed: Vec<(u64, ItemPath)>,
+    ) -> UndoEntry {
+        self.next_delete += 1;
+        UndoEntry {
+            id: self.next_delete,
+            root,
+            generation,
+            trashed,
+            state: UndoState::Ready,
+        }
+    }
+
+    // The toast's Undo: restores its own entry; one already undone or evicted is gone.
+    fn undo_entry(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let ours = |s: &TreeStep| matches!(s, TreeStep::Delete(d) if d.id == id);
-        if let Some(ix) = self.history.iter().position(ours)
-            && let TreeStep::Delete(d) = self.history.remove(ix)
-        {
-            self.send_restores(&d.root, d.generation, d.trashed, cx);
+        if let Some(ix) = self.history.iter().position(ours) {
+            self.restore_step(ix, window, cx);
         }
     }
 
@@ -2215,7 +2245,7 @@ impl Sidebar {
     /// key does nothing, so it never edits the open request behind the tree. A delete still
     /// landing is the newest and has no undo ticket yet, so the key claims that delete, undone
     /// the moment it lands; a move, rename or permanent delete still landing holds the key
-    /// until it is in.
+    /// until it is in, and a restore on its way holds it for the steps of its own collection.
     pub fn undo_delete(&mut self, _: &UndoDelete, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_lost(cx);
         match batch::claim_undo(&mut self.batches) {
@@ -2224,62 +2254,33 @@ impl Sidebar {
         }
     }
 
-    // Undoes the newest step of a still open instance, closing a delete's toast.
+    // Undoes the newest step that isn't being restored, closing a delete's toast.
     fn undo_newest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.history.pop() {
-            Some(TreeStep::Delete(d)) => {
-                window.remove_notification1::<crate::undo_toast::UndoToast>(
-                    crate::undo_toast::toast_key(d.id),
-                    cx,
-                );
-                self.send_restores(&d.root, d.generation, d.trashed, cx);
-            }
-            Some(TreeStep::Placed {
-                root,
-                generation,
-                items,
-            }) => {
-                let done = history::commands(&items);
-                self.put_back(&root, generation, items, Step::Undo, window, cx);
-                self.forget_records(&root, generation, done, cx);
-            }
-            Some(TreeStep::Retrash { .. }) | None => {}
-        }
-    }
-
-    // Sends one restore per trashed item and tracks them as a batch, so an undo is reported
-    // by one toast. Last deleted goes first, so each restore finds its siblings numbered as
-    // that delete left them. Tickets belong to the instance `generation` that trashed them,
-    // so a reopened collection gets nothing.
-    fn send_restores(
-        &mut self,
-        root: &Path,
-        generation: u64,
-        trashed: Vec<(u64, ItemPath)>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.generation(root, cx) != Some(generation) {
+        let Some(ix) = self.history.iter().rposition(|s| !s.is_restoring()) else {
+            return;
+        };
+        // The answer to a restore on its way decides which step of its collection is next.
+        let instance = self.history[ix].instance();
+        let restoring = |b: &Batch| b.undoes().is_some() && (b.root(), b.generation()) == instance;
+        if self.batches.iter().any(restoring) {
             return;
         }
-        let sent: Vec<(u64, ItemPath)> = self.workspace.update(cx, |w, cx| {
-            (trashed.into_iter().rev())
-                .filter_map(|(ticket, item)| {
-                    let op = TreeOp::Restore { ticket };
-                    Some((w.send(root, Command::Tree(op), cx)?, item))
-                })
-                .collect()
-        });
-        if sent.is_empty() {
-            return;
-        }
-        let ids: Vec<u64> = sent.iter().map(|(id, _)| *id).collect();
-        self.workspace.update(cx, |w, _| w.track_batch(root, &ids));
-        (self.batches).push(Batch::new(
-            Verb::Restore,
-            root.to_path_buf(),
+        if let TreeStep::Delete(d) = &self.history[ix] {
+            window.remove_notification1::<crate::undo_toast::UndoToast>(
+                crate::undo_toast::toast_key(d.id),
+                cx,
+            );
+            self.restore_step(ix, window, cx);
+        } else if let TreeStep::Placed {
+            root,
             generation,
-            sent,
-        ));
+            items,
+        } = self.history.remove(ix)
+        {
+            let done = history::commands(&items);
+            self.put_back(&root, generation, items, Step::Undo, window, cx);
+            self.forget_records(&root, generation, done, cx);
+        }
     }
 
     // The top-level members of an active set, in sidebar order, for the rows' drag payloads.
