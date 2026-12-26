@@ -158,7 +158,7 @@ fn deleting_a_disguised_request_asks_with_the_marked_name_and_deletes_its_file(
         ],
     );
     // The question is built from the real name, and marked only where it is drawn.
-    let built = single_delete_ask("in\u{202e}voice", false, true);
+    let built = single_delete_ask("in\u{202e}voice", false, true, false);
     assert_eq!(built.title.as_ref(), "Delete \"in\u{202e}voice\"?");
     crate::sidebar_trash::select_and_delete(cx, &h, "a.yml");
     let win = confirm_window(cx).expect("no trash keeps the prompt");

@@ -436,3 +436,21 @@ fn every_palette_entry_has_a_readable_key_context() {
         );
     }
 }
+
+// "Delete selected" keeps off text fields, which its palette row must not turn into no key.
+#[gpui_kit::test]
+fn a_key_assigned_to_delete_selected_shows_in_its_row(cx: &mut TestAppContext) {
+    use apinata_app::palette::hint_context;
+    support::init(cx);
+    cx.update(apinata_app::keymap::init);
+    let keys = support::overrides(&[("request.delete", &["f9"])]);
+    cx.update(|cx| apinata_app::keymap::apply(&keys, cx));
+    let entry = (palette_items().into_iter())
+        .find(|e| e.id == "request.delete")
+        .expect("listed");
+    let context = hint_context(entry.context).expect("a readable context");
+    let key = cx.add_empty_window().update(|window, _| {
+        window.highest_precedence_binding_for_action_in_context(entry.action.as_ref(), context)
+    });
+    assert!(key.is_some(), "no key in {}", entry.context);
+}

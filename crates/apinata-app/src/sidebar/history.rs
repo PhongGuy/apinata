@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use apinata_core::ItemPath;
 use gpui_kit::{App, Context, Window, actions};
 
-use super::batch::{Batch, Verb};
+use super::batch::{Batch, Verb, redo_delete_ask};
 use super::{Sidebar, UNDO_DELETE_CAP, UndoEntry, ui};
 use crate::command::{Command, Notice, NoticeKind, TreeOp};
 use crate::snapshot::DiskState;
@@ -404,9 +404,11 @@ impl Sidebar {
             .retain(|g| can_apply(ws, (&g.root, g.generation), cx));
     }
 
-    /// A finished restore came from an undo, so a redo deletes its items again.
+    /// A finished restore came from an undo, so a redo deletes its items again. An undo restores
+    /// the last deleted first; the redo keeps the order of the delete.
     pub(super) fn note_restored(&mut self, batch: &Batch) {
-        let items = batch.restored();
+        let mut items = batch.restored();
+        items.reverse();
         if !items.is_empty() {
             self.redo.push(TreeStep::Retrash {
                 root: batch.root().to_path_buf(),
@@ -417,10 +419,13 @@ impl Sidebar {
     }
 
     /// Ctrl+Shift+Z in the tree: redoes the newest step Ctrl+Z took back; with none it does
-    /// nothing.
+    /// nothing. A delete that would lose unsaved edits asks first.
     pub fn redo_in_tree(&mut self, _: &RedoInTree, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_lost(cx);
         if !self.gestures.is_empty() {
+            return;
+        }
+        if self.ask_before_retrash(window, cx) {
             return;
         }
         match self.redo.pop() {
@@ -438,6 +443,46 @@ impl Sidebar {
             }
             Some(TreeStep::Delete(_)) | None => {}
         }
+    }
+
+    // Asks when the newest redo step is a delete that would lose unsaved edits, and says whether
+    // it did. The step stays until a yes, which counts only while that step is still the newest.
+    fn ask_before_retrash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(TreeStep::Retrash {
+            root,
+            generation,
+            items,
+        }) = self.redo.last()
+        else {
+            return false;
+        };
+        if !self.loses_edits(root, items, cx) {
+            return false;
+        }
+        let Some(snapshot) = self.workspace.read(cx).snapshot(root, cx) else {
+            return false;
+        };
+        let (root, generation, items) = (root.clone(), *generation, items.clone());
+        let ask = redo_delete_ask(&items, &snapshot.content.rows);
+        let answer = crate::confirm::ask(ask, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.recv().await == Ok(1) {
+                this.update_in(cx, |s, window, cx| {
+                    s.drop_lost(cx);
+                    let newest = s.redo.last().is_some_and(|step| {
+                        matches!(step, TreeStep::Retrash { items: i, .. } if *i == items)
+                            && step.instance() == (root.as_path(), generation)
+                    });
+                    if newest {
+                        s.redo.pop();
+                        s.send_deletes(&root, items, true, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+        true
     }
 
     // Puts each item back where it was, last sent first, so each command's record of names and

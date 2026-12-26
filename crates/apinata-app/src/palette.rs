@@ -25,12 +25,12 @@ use gpui_kit::{
 use crate::body_node::{
     AssertCaretJsonValue, CopyCaretJsonPath, CopyCaretJsonValue, SetCaretJsonVariable,
 };
-use crate::commands::registry;
+use crate::commands::{binds_in_shell, registry};
 use crate::dialog_focus::ReturnTo;
 use crate::export::ShowLastExportReport;
 use crate::keymap::{
-    DiscardChanges, OpenCollectionSettings, RedoActive, RunCollection, RunFolder, SaveActive,
-    ToggleOrientation, UndoActive,
+    DiscardChanges, OpenCollectionSettings, RedoActive, RunCollection, RunFolder, SHELL_CONTEXT,
+    SaveActive, ToggleOrientation, UndoActive,
 };
 use crate::mock_server::MockState;
 use crate::path_display;
@@ -647,7 +647,11 @@ pub fn palette_items_for(available: Availability) -> Vec<PaletteEntry> {
                 label: c.label,
                 keywords: c.keywords,
                 action: target.action,
-                context: target.context,
+                // A narrowed shell reads as the shell, since a key hint needs one plain context.
+                context: match binds_in_shell(target.context) {
+                    true => SHELL_CONTEXT,
+                    false => target.context,
+                },
                 area: crate::shortcuts::scope_label(c.scope),
             }
         })

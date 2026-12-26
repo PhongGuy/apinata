@@ -8,7 +8,8 @@ use apinata_core::{ItemPath, TreeError};
 
 use crate::command::{Notice, NoticeKind};
 use crate::confirm::{Ask, Choice, delete_ask};
-use crate::sidebar::multi::Tally;
+use crate::sidebar::multi::{Tally, tally_rows};
+use crate::snapshot::{Row, RowKind};
 use crate::ui::ToastKind;
 
 /// What a batch does to each of its items.
@@ -56,7 +57,7 @@ pub struct Batch {
     // The trash tickets of tracked commands that moved their item to the trash.
     tickets: Vec<u64>,
     // Pasted commands whose source had unsaved edits the copy left out.
-    unsaved: Vec<u64>,
+    unsaved: BTreeSet<u64>,
     // Whether the paste was a cut, which leaves an unsaved source in place.
     cut: bool,
     // Whether the commands move their items to the trash.
@@ -84,7 +85,7 @@ impl Batch {
             unsent: Vec::new(),
             warnings: Vec::new(),
             tickets: Vec::new(),
-            unsaved: Vec::new(),
+            unsaved: BTreeSet::new(),
             cut: false,
             to_trash: false,
             for_good: false,
@@ -93,11 +94,11 @@ impl Batch {
         }
     }
 
-    /// Notes the commands of `ids` as pastes of a source with unsaved edits; `cut` says the
-    /// sources stay in place.
+    /// Adds the commands of `ids` to the pastes of a source with unsaved edits, each counted
+    /// once; `cut` says the sources stay in place, and holds for the batch once said.
     pub fn note_unsaved(&mut self, ids: Vec<u64>, cut: bool) {
-        self.unsaved = ids;
-        self.cut = cut;
+        self.unsaved.extend(ids);
+        self.cut |= cut;
     }
 
     /// The notice for the pastes of unsaved sources that succeeded, or None when none did.
@@ -422,7 +423,7 @@ pub fn items_label(n: usize) -> String {
 
 /// The detail line shared by the bulk prompts, before any permanence note: the `unpicked` rows
 /// a selected folder takes along (or that folders go whole when there are none) and lost edits.
-fn bulk_detail(items: Tally, unpicked: Tally, dirty: bool) -> Option<String> {
+fn bulk_detail(items: Tally, unpicked: Tally, dirty: bool, permanent: bool) -> Option<String> {
     let count = |n: usize, noun: &str| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
     let along: Vec<String> = [
         (unpicked.requests, "request"),
@@ -452,21 +453,36 @@ fn bulk_detail(items: Tally, unpicked: Tally, dirty: bool) -> Option<String> {
     };
     let parts: Vec<String> = folder
         .into_iter()
-        .chain(dirty.then(|| "Unsaved edits are lost.".to_owned()))
+        .chain(dirty.then(|| lost_edits(permanent).to_owned()))
         .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// The prompt for deleting one row. `permanent` says the delete cannot be undone, as it is
-/// when there is no trash, and makes Cancel the default so a stray Enter keeps the files.
-pub fn single_delete_ask(name: &str, folder: bool, permanent: bool) -> Ask {
-    let inside = folder.then_some("Everything inside it is deleted too.");
-    let mut ask = delete_ask(format!("Delete \"{name}\"?"), inside);
+/// The sentence about edits a delete drops: Undo brings the items back without them, and a
+/// `permanent` delete has no Undo to speak of.
+fn lost_edits(permanent: bool) -> &'static str {
     if permanent {
-        ask.detail = Some(match inside {
-            Some(text) => format!("{text} This is permanent.").into(),
-            None => "This is permanent.".into(),
-        });
+        "Unsaved edits are lost."
+    } else {
+        "Unsaved edits are lost, and Undo doesn't bring them back."
+    }
+}
+
+/// The prompt for deleting one row; `dirty` says unsaved edits go with it. `permanent` says the
+/// delete cannot be undone, as it is when there is no trash, and makes Cancel the default so a
+/// stray Enter keeps the files.
+pub fn single_delete_ask(name: &str, folder: bool, permanent: bool, dirty: bool) -> Ask {
+    let parts: Vec<&str> = [
+        folder.then_some("Everything inside it is deleted too."),
+        dirty.then(|| lost_edits(permanent)),
+        permanent.then_some("This is permanent."),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut ask = delete_ask(format!("Delete \"{name}\"?"), None);
+    ask.detail = (!parts.is_empty()).then(|| parts.join(" ").into());
+    if permanent {
         ask.default = ask.cancel;
     }
     ask
@@ -476,7 +492,7 @@ pub fn single_delete_ask(name: &str, folder: bool, permanent: bool) -> Ask {
 /// and Cancel is the default.
 pub fn permanent_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
     let mut ask = bulk_delete_ask(items, unpicked, dirty);
-    ask.detail = Some(match bulk_detail(items, unpicked, dirty) {
+    ask.detail = Some(match bulk_detail(items, unpicked, dirty, true) {
         Some(text) => format!("{text} This is permanent.").into(),
         None => "This is permanent.".into(),
     });
@@ -488,7 +504,29 @@ pub fn permanent_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
 /// selected folders that were not selected themselves.
 pub fn bulk_delete_ask(items: Tally, unpicked: Tally, dirty: bool) -> Ask {
     let mut ask = delete_ask(format!("Delete {}?", items.describe()), None);
-    ask.detail = bulk_detail(items, unpicked, dirty).map(Into::into);
+    ask.detail = bulk_detail(items, unpicked, dirty, false).map(Into::into);
+    ask
+}
+
+/// The question for deleting `items` into the trash again when unsaved edits go with them. An
+/// item can have lost its row in `rows` since its file went; then file names say what is meant.
+pub(super) fn redo_delete_ask(items: &[ItemPath], rows: &[Row]) -> Ask {
+    let found: Vec<&Row> = rows.iter().filter(|r| items.contains(&r.path)).collect();
+    if let [item] = items {
+        return match found.first() {
+            Some(row) => single_delete_ask(&row.name, row.kind == RowKind::Folder, false, true),
+            None => single_delete_ask(item.file_name(), false, false, true),
+        };
+    }
+    let all_found = found.len() == items.len();
+    let tally = tally_rows(found);
+    if all_found {
+        return bulk_delete_ask(tally, Tally::default(), true);
+    }
+    let mut parts = vec![listed_items(items.iter().map(ItemPath::file_name))];
+    parts.extend(bulk_detail(tally, Tally::default(), true, false));
+    let mut ask = delete_ask(format!("Delete {}?", items_label(items.len())), None);
+    ask.detail = Some(parts.join(" ").into());
     ask
 }
 
@@ -500,7 +538,7 @@ pub fn delete_for_good_ask(refused: &[Refusal], dirty: bool) -> Ask {
     };
     let mut parts = vec![refusal_reason(refused)];
     if refused.len() > 1 {
-        parts.push(listed_items(refused));
+        parts.push(listed_items(refused.iter().map(|r| r.item.as_str())));
     }
     if refused.iter().any(|r| r.folder) {
         let inside = match refused {
@@ -538,13 +576,12 @@ fn refusal_reason(refused: &[Refusal]) -> String {
     }
 }
 
-/// The items by path, the first five of them named and the rest counted.
-fn listed_items(refused: &[Refusal]) -> String {
+/// The items by name, the first five of them named and the rest counted.
+fn listed_items<'n>(items: impl ExactSizeIterator<Item = &'n str>) -> String {
     const NAMED: usize = 5;
-    let names: Vec<String> = (refused.iter().take(NAMED))
-        .map(|r| format!("\"{}\"", r.item))
-        .collect();
-    let more = match refused.len().saturating_sub(NAMED) {
+    let more = items.len().saturating_sub(NAMED);
+    let names: Vec<String> = items.take(NAMED).map(|n| format!("\"{n}\"")).collect();
+    let more = match more {
         0 => String::new(),
         n => format!(" and {n} more"),
     };

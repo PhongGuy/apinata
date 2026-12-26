@@ -34,7 +34,7 @@ fn shell(
     (shell_with_bin(cx, multi_files(), bin.clone()), bin)
 }
 
-fn prompt(cx: &mut TestAppContext) -> (String, String) {
+pub(crate) fn prompt(cx: &mut TestAppContext) -> (String, String) {
     let win = confirm_window(cx).expect("a confirm dialog is open");
     let text = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(win, |_, w, cx| {
@@ -48,7 +48,7 @@ fn prompt(cx: &mut TestAppContext) -> (String, String) {
     (text(cx, "confirm-dialog"), text(cx, "confirm-detail"))
 }
 
-fn logged(cx: &mut TestAppContext, part: &str) -> bool {
+pub(crate) fn logged(cx: &mut TestAppContext, part: &str) -> bool {
     cx.update(|cx| {
         let log = apinata_app::notice_log::log(cx);
         log.read(cx).records().any(|r| r.text.contains(part))
@@ -298,6 +298,18 @@ fn a_changed_kind_while_asking_deletes_nothing(cx: &mut TestAppContext) {
     assert_eq!(fs::read_to_string(at.join("keep.txt")).unwrap(), "keep");
 }
 
+// The ordinary question about "f" names the edits too, before the trash is tried.
+fn agree_to_lose_edits(cx: &mut TestAppContext) {
+    let (title, detail) = prompt(cx);
+    assert_eq!(title, "Delete \"F\"?");
+    assert_eq!(
+        detail,
+        "Everything inside it is deleted too. Unsaved edits are lost, and Undo doesn't bring them \
+         back."
+    );
+    answer_confirm(cx, "confirm-delete");
+}
+
 // Edits `edited`, filters it out of the tree and expects the question about "f" to name it.
 fn hidden_edits_are_named(cx: &mut TestAppContext, h: &SidebarHarness, edited: &str) {
     h.ws.update(cx, |w, cx| {
@@ -314,6 +326,7 @@ fn hidden_edits_are_named(cx: &mut TestAppContext, h: &SidebarHarness, edited: &
     let hidden = h.view.read_with(cx, |s, _| s.row_expanded(&row(edited)));
     assert_eq!(hidden, None, "the filter hides the edited request");
     select_and_delete(cx, h, "f");
+    agree_to_lose_edits(cx);
     let (title, detail) = prompt(cx);
     assert_eq!(title, "Delete \"f\" for good?");
     assert!(detail.contains("Unsaved edits are lost."), "{detail}");
@@ -350,6 +363,7 @@ fn edits_held_back_in_a_refused_folder_are_named(cx: &mut TestAppContext) {
     );
     answer_confirm(cx, "confirm-cancel");
     select_and_delete(cx, &h, "f");
+    agree_to_lose_edits(cx);
     let (_, detail) = prompt(cx);
     assert!(detail.contains("Unsaved edits are lost."), "{detail}");
     answer_confirm(cx, "confirm-cancel");

@@ -301,3 +301,55 @@ fn duplicating_a_folder_selects_the_copy_and_opens_nothing(cx: &mut TestAppConte
         (None, Some("Users copy".to_owned()))
     );
 }
+
+#[gpui_kit::test]
+fn duplicating_a_folder_with_an_unsaved_request_the_filter_hides_says_so(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("users/folder.yml", &folder("Users")),
+        ("users/get.yml", &request("Get", "http://x/get")),
+        ("users/list.yml", &request("List", "http://x/list")),
+    ]);
+    let s = started(cx, &col);
+    edit(cx, &s, "users/list.yml", "http://x/changed");
+    let sidebar = s.shell.read_with(cx, |sh, _| sh.sidebar().clone());
+    let input = sidebar.read_with(cx, |v, _| v.filter().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        input.update(cx, |i, cx| i.focus(w, cx));
+        w.input("Get", cx);
+    })
+    .unwrap();
+    frame(cx, s.win);
+    let hidden = sidebar.read_with(cx, |v, _| v.row_expanded(&row("users/list.yml")));
+    assert_eq!(hidden, None, "the filter hides the edited request");
+    let before = toasts(cx, &s);
+    duplicate(cx, s.win, "users", NodeKind::Folder);
+    assert_eq!(toasts(cx, &s), before + 1, "one notice for the dirty child");
+    let text = std::fs::read_to_string(col.path().join("Users copy/list.yml")).unwrap();
+    assert!(text.contains("http://x/changed"), "{text}");
+}
+
+// Neither a request never saved nor edits held back from a changed file go into the copy.
+#[gpui_kit::test]
+fn duplicating_a_folder_claims_no_edits_the_copy_leaves_out(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("users/folder.yml", &folder("Users")),
+        ("users/list.yml", &request("List", "http://x/list")),
+    ]);
+    let s = started(cx, &col);
+    let (draft, _) = new_draft_at(cx, &s, ip("users"));
+    edit(cx, &s, &draft, "http://x/draft");
+    let file = col.path().join("users/list.yml");
+    std::fs::write(&file, request("List", "http://x/disk")).unwrap();
+    s.ws.update(cx, |w, cx| {
+        w.send(&s.root, Command::Reload(vec![file]), cx);
+        w.send(&s.root, edit_url("users/list.yml", "http://x/held"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ws_snap(cx, &s.ws, &s.root).stale.len(), 1, "held back");
+    let before = toasts(cx, &s);
+    duplicate(cx, s.win, "users", NodeKind::Folder);
+    assert!(col.path().join("Users copy/list.yml").exists());
+    assert_eq!(toasts(cx, &s), before, "the copy has none of the edits");
+}

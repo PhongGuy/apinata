@@ -995,3 +995,80 @@ fn a_paste_in_the_update_that_reopened_the_cuts_source_moves_nothing(cx: &mut Te
     assert!(col.path().join("a.yml").exists());
     assert_eq!(names(&col.path().join("t")), ["folder.yml"]);
 }
+
+// Edits the source lost sight of are told in the same notice as the ones it knew: `a` has
+// unsaved edits, `b` has edits held back from a file changed on disk, and `c` has none.
+#[gpui_kit::test]
+fn a_cut_keeps_a_source_with_held_back_edits_and_says_so_once(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("A", "http://x/a")),
+        ("b.yml", &request("B", "http://x/b")),
+        ("c.yml", &request("C", "http://x/c")),
+    ]);
+    let s = started(cx, &col);
+    let other = second(cx, &s, &[("opencollection.yml", ROOT)]);
+    let file = s.root.join("b.yml");
+    std::fs::write(&file, request("B", "http://x/disk")).unwrap();
+    s.ws.update(cx, |w, cx| {
+        w.send(&s.root, Command::Reload(vec![file]), cx);
+        for rel in ["a.yml", "b.yml"] {
+            w.send(&s.root, edit_url(rel, "http://x/changed"), cx);
+        }
+    });
+    cx.run_until_parked();
+    let held = apinata_app::command::Target::Request(ip("b.yml"));
+    assert!(ws_snap(cx, &s.ws, &s.root).stale.contains_key(&held));
+    plain(cx, &s, "a.yml");
+    secondary_click(cx, s.win, row("b.yml"));
+    secondary_click(cx, s.win, row("c.yml"));
+    cut(cx, &s);
+    paste(cx, &s, other.path(), &root_item());
+    assert_eq!(
+        names(other.path()),
+        ["a.yml", "b.yml", "c.yml", "opencollection.yml"]
+    );
+    assert_eq!(names(col.path()), ["a.yml", "b.yml", "opencollection.yml"]);
+    assert!(ws_snap(cx, &s.ws, &s.root).stale.contains_key(&held));
+    let told = "Pasted the saved version of 2 items; unsaved edits were not copied and the \
+                original was left in place.";
+    assert!(crate::sidebar_delete_for_good::logged(cx, told));
+    assert_eq!(clip(cx, &s), (2, Some(ClipMode::Cut)), "both stay cut");
+}
+
+// The edit arrives once the copy is written and before the sidebar hears of it, so only a check
+// made when the removal would be sent can see it.
+#[gpui_kit::test]
+fn an_edit_made_while_a_cut_lands_keeps_the_source(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let other = second(cx, &s, &[("opencollection.yml", ROOT)]);
+    plain(cx, &s, "a.yml");
+    cut(cx, &s);
+    let (root, landed) = (s.root.clone(), other.path().join("a.yml"));
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = done.clone();
+    let _edit = cx.update(|cx| {
+        cx.observe(&s.ws, move |ws, cx| {
+            if flag.get() || !landed.exists() {
+                return;
+            }
+            flag.set(true);
+            ws.update(cx, |ws, cx| {
+                ws.send(&root, edit_url("a.yml", "http://x/late"), cx)
+            });
+        })
+    });
+    paste(cx, &s, other.path(), &root_item());
+    cx.run_until_parked();
+    frame(cx, s.win);
+    assert!(done.get(), "the edit was made mid-cut");
+    assert!(other.path().join("a.yml").exists(), "the copy is written");
+    assert!(col.path().join("a.yml").exists(), "the source stays");
+    assert_eq!(view_of(cx, &s.ws, &s.root, "a.yml").url, "http://x/late");
+    let told = "Pasted the saved version of 1 item; unsaved edits were not copied and the \
+                original was left in place.";
+    assert!(crate::sidebar_delete_for_good::logged(cx, told));
+    let twice = "Pasted a copy, but the original";
+    assert!(!crate::sidebar_delete_for_good::logged(cx, twice));
+}
