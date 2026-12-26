@@ -230,8 +230,9 @@ pub(crate) fn walk_folders(full: &Path, dir: &Path) -> io::Result<Walk> {
     Ok(Walk::Real)
 }
 
-/// Whether `to` is free for `from`: nothing is there, or it is the same entry under another
-/// spelling, as in a case-only rename. A link at `to` takes it, whatever it leads to.
+/// Whether `to` is free for `from`: nothing is there, or it is the same entry under a spelling
+/// that a rename gives it, as in a case-only rename on Windows or a Mac. Where such a rename does
+/// nothing the name is taken. A link at `to` takes it, whatever it leads to.
 pub(crate) fn is_free(from: &Path, to: &Path) -> io::Result<bool> {
     if from == to {
         return Ok(true);
@@ -256,18 +257,46 @@ fn is_listed(path: &Path) -> bool {
         .any(|entry| entry.map_or(true, |entry| entry.file_name() == name))
 }
 
-/// Whether both paths reach one file or folder, asked of the entries themselves and never of
-/// what a link leads to; false when that can't be told.
+/// What the disk says about two names.
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, Copy)]
+struct Names {
+    one_entry: bool,
+    is_folder: bool,
+    links: u64,
+    differ_in_case: bool,
+}
+
+#[cfg(any(unix, test))]
+impl Names {
+    /// Whether renaming one to the other changes how the entry is spelled. `respells` says that
+    /// the system does so at all; even then it leaves two hard links of one file as they are.
+    fn can_swap(self, respells: bool) -> bool {
+        let one_link = self.is_folder || self.links == 1;
+        respells && self.one_entry && (one_link || self.differ_in_case)
+    }
+}
+
+/// Whether both paths are spellings of one file or folder that a rename can swap, asked of the
+/// entries themselves and never of what a link leads to; false when that can't be told. Always
+/// false on Linux, where a rename between two names of one entry succeeds and does nothing.
 #[cfg(unix)]
 fn same_entry(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
-    let id = |path| fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()));
-    matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+    let (Ok(x), Ok(y)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
+        return false;
+    };
+    let names = Names {
+        one_entry: (x.dev(), x.ino()) == (y.dev(), y.ino()),
+        is_folder: x.is_dir(),
+        links: x.nlink(),
+        differ_in_case: differ_in_case(a, b),
+    };
+    names.can_swap(!cfg!(target_os = "linux"))
 }
 
 /// Whether both paths are one name in one folder but for its case, the only two spellings of an
 /// entry that Windows has.
-#[cfg(any(windows, test))]
 fn differ_in_case(a: &Path, b: &Path) -> bool {
     let lower = |path: &Path| Some(path.file_name()?.to_str()?.to_lowercase());
     a.parent() == b.parent() && lower(a).is_some_and(|a| lower(b) == Some(a))

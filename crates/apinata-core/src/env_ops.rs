@@ -824,7 +824,8 @@ fn save_at_new_path<H: EnvHost + ?Sized>(
 }
 
 /// [`EnvError::Exists`] unless the environment at `old_path` may be called `to`. A file of that
-/// name counts even when it did not load; the same file under another case of its name does not.
+/// name counts even when it did not load; the same file under another case of its name does not,
+/// where a rename can change that case.
 fn check_name_is_free<H: EnvHost + ?Sized>(
     host: &H,
     to: &str,

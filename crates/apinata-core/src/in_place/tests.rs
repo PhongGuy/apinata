@@ -61,6 +61,63 @@ fn only_the_case_of_a_name_may_differ() {
     assert!(!same("f/get.yml", "F/Get.yml"), "one parent, spelled once");
 }
 
+/// One file with one link, whose names differ only in their case.
+const RESPELLED: Names = Names {
+    one_entry: true,
+    is_folder: false,
+    links: 1,
+    differ_in_case: true,
+};
+
+#[test]
+fn no_name_is_free_where_a_rename_never_respells_an_entry() {
+    for is_folder in [false, true] {
+        let names = Names {
+            is_folder,
+            ..RESPELLED
+        };
+        assert!(!names.can_swap(false), "{names:?}");
+    }
+}
+
+#[test]
+fn a_hard_link_is_no_other_spelling_of_the_name() {
+    let hard = Names {
+        links: 2,
+        differ_in_case: false,
+        ..RESPELLED
+    };
+    assert!(!hard.can_swap(true), "the rename would do nothing");
+    // One of its names in another case is respelled, the other stays.
+    let cased = Names {
+        links: 2,
+        ..RESPELLED
+    };
+    assert!(cased.can_swap(true));
+}
+
+#[test]
+fn an_entry_can_be_respelled_where_a_rename_does_it() {
+    assert!(RESPELLED.can_swap(true));
+    // The spellings of an accent differ in more than case, and only a file can have hard links.
+    let accent = Names {
+        differ_in_case: false,
+        ..RESPELLED
+    };
+    assert!(accent.can_swap(true));
+    let folder = Names {
+        is_folder: true,
+        links: 3,
+        ..accent
+    };
+    assert!(folder.can_swap(true));
+    let other = Names {
+        one_entry: false,
+        ..RESPELLED
+    };
+    assert!(!other.can_swap(true));
+}
+
 #[test]
 fn a_file_behind_a_linked_folder_is_not_removed() {
     let (dir, out) = (dir_with(&[]), dir_with(&["x.yml"]));
