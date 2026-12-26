@@ -77,3 +77,61 @@ fn no_mapping_under_the_key_is_none() {
         assert_eq!(entries_of(text, "info"), None, "{text:?}");
     }
 }
+
+/// The text of the first value under `info`.
+#[track_caller]
+fn first_value(text: &str) -> &str {
+    let entries = entries_of(text, "info").unwrap_or_else(|| panic!("found in {text:?}"));
+    let value = entries.list.first().and_then(|entry| entry.value.clone());
+    &text[value.unwrap_or_else(|| panic!("a value in {text:?}"))]
+}
+
+#[test]
+fn a_quoted_value_ends_at_its_closing_quote() {
+    for value in [
+        "'x'",
+        "\"x\"",
+        "''",
+        "\"\"",
+        "'it''s # é'",
+        "''''",
+        r#""a \" # b""#,
+        r#""a \\""#,
+    ] {
+        // What follows can hold quotes of its own, which must not be taken for the closing one.
+        for after in ["", "  ", " # mine", "\t# it's \"mine\""] {
+            for end in ["", "\n", "\r\n", "\n  seq: '1'\n"] {
+                let text = format!("info:\n  name: {value}{after}{end}");
+                assert_eq!(first_value(&text), value, "{text:?}");
+            }
+        }
+        for after in ["", " ", " # it's \"mine\"\n  "] {
+            for end in ["}", ", seq: '1'}\n"] {
+                let text = format!("info: {{name: {value}{after}{end}");
+                assert_eq!(first_value(&text), value, "{text:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_anchor_or_a_tag_is_no_part_of_a_value() {
+    for before in ["", "&a ", "!!str ", "&a !!str  ", "!!str &a # it's\n    "] {
+        for value in ["x", "\u{a0}x", "'x'", "\"x\""] {
+            let text = format!("info:\n  name: {before}{value} # mine\n");
+            assert_eq!(first_value(&text), value, "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn an_anchor_or_a_tag_before_a_mapping_does_not_hide_its_braces() {
+    for before in ["&a ", "!!map ", "&a !!map ", "&a # {\n  "] {
+        let flow = format!("info: {before}{{name: x}}\n");
+        assert!(info(&flow).0, "{flow:?}");
+    }
+    for before in ["&a", "!!map", "&a # {"] {
+        let block = format!("info: {before}\n  name: x\n");
+        assert!(!info(&block).0, "{block:?}");
+    }
+}

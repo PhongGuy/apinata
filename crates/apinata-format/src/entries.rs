@@ -20,9 +20,11 @@ pub struct Entries {
 pub struct Entry {
     /// The key as it reads, without quotes.
     pub key: String,
-    /// Where the key starts, at its quote if it has one.
+    /// Where the key starts: at its quote, or at an anchor or a tag before it.
     pub start: usize,
-    /// The scalar value with its quotes; `None` for an empty one, an alias, a list or a mapping.
+    /// The scalar value with its quotes, without an anchor or a tag before it; `None` for an empty
+    /// one, an alias, a list or a mapping. For a block scalar (`|` or `>`) the end is not exact: it
+    /// can take in the indentation of the next line.
     pub value: Option<Range<usize>>,
 }
 
@@ -38,7 +40,7 @@ pub fn entries_of(text: &str, key: &str) -> Option<Entries> {
 
     let mut events = Parser::new_from_str(&spaced).map_while(Result::ok);
     let start = byte(find_mapping(&mut events, key)?.start.index());
-    let flow = text.get(start..)?.starts_with('{');
+    let flow = text.get(content_start(text, start)?..)?.starts_with('{');
     let mut list = Vec::new();
     loop {
         let (key, start) = match events.next()? {
@@ -52,7 +54,17 @@ pub fn entries_of(text: &str, key: &str) -> Option<Entries> {
             Event::Scalar(value, style, ..) if value.is_empty() && style == ScalarStyle::Plain => {
                 None
             }
-            Event::Scalar(..) => Some(byte(span.start.index())..byte(span.end.index())),
+            Event::Scalar(_, style, ..) => {
+                let start = content_start(text, byte(span.start.index()))?;
+                // The parser ends a quoted scalar after the blanks and the comment behind it.
+                let end = match style {
+                    ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => {
+                        quoted_end(text, start)?
+                    }
+                    _ => byte(span.end.index()),
+                };
+                Some(start..end)
+            }
             other => {
                 skip_rest(&other, &mut events)?;
                 None
@@ -60,6 +72,42 @@ pub fn entries_of(text: &str, key: &str) -> Option<Entries> {
         };
         list.push(Entry { key, start, value });
     }
+}
+
+/// Where the content of the node at `start` begins, past its anchor, its tag and any blanks and
+/// comments after them. The parser counts those as part of the node.
+fn content_start(text: &str, start: usize) -> Option<usize> {
+    // Other white space, such as a no-break space, belongs to a plain scalar.
+    let blank = [' ', '\t', '\r', '\n'];
+    let mut rest = text.get(start..)?;
+    loop {
+        rest = rest.trim_start_matches(blank);
+        let skipped = match rest.chars().next()? {
+            '&' | '!' => rest.find(blank)?,
+            '#' => rest.find('\n')?,
+            _ => return Some(text.len() - rest.len()),
+        };
+        rest = &rest[skipped..];
+    }
+}
+
+/// Where the quoted scalar at `start` ends, just past its closing quote. Read forwards, since a
+/// comment behind it can hold quotes too.
+fn quoted_end(text: &str, start: usize) -> Option<usize> {
+    let mut bytes = text.bytes().enumerate().skip(start);
+    let (_, quote) = bytes.next().filter(|(_, b)| matches!(b, b'\'' | b'"'))?;
+    while let Some((at, byte)) = bytes.next() {
+        if byte == b'\\' && quote == b'"' {
+            bytes.next();
+        } else if byte == quote {
+            // A doubled single quote stands for one inside the scalar.
+            if quote == b'"' || text.as_bytes().get(at + 1) != Some(&quote) {
+                return Some(at + 1);
+            }
+            bytes.next();
+        }
+    }
+    None
 }
 
 /// Read up to and including the start of the mapping under `key` at the root.
