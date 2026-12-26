@@ -761,7 +761,8 @@ impl Collection {
     }
 
     /// Whether `item` is a request file in a known folder that failed to load: a load error
-    /// at that path, and neither a request, an opaque item nor a draft.
+    /// at that path, and neither a request, an opaque item nor a draft. A folder that has such
+    /// a name and can't be read counts too.
     pub fn is_broken_item(&self, item: &ItemPath) -> bool {
         let Some(parent) = item.parent() else {
             return false;
@@ -802,15 +803,17 @@ impl Collection {
         let target_name = format!("{}.yml", request_stem(js_trim(name))?);
         let old = item.to_path(&self.root);
         self.refuse_hidden(&old.with_file_name(&target_name), name)?;
+        // A folder that can't be read, named as a request file is, counts as broken too.
+        let kind = Kind::of(self.folder(item).is_some());
         if target_name != item.file_name() {
-            let checked = self.spot(item, Kind::File).check();
+            let checked = self.spot(item, kind).check();
             checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Renamed))?;
         }
         let target = unique_rename_target(&old, &old.with_file_name(target_name))
             .map_err(|e| io_error(&old, e))?;
         let renamed = child(&parent, &target)?;
         if renamed != *item {
-            self.rename_on_disk(item, &renamed, Kind::File, DiskAction::Renamed)?;
+            self.rename_on_disk(item, &renamed, kind, DiskAction::Renamed)?;
         }
         Ok(renamed)
     }

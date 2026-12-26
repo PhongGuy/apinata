@@ -127,3 +127,37 @@ fn a_collection_opened_through_a_link_still_renames_and_moves() {
     assert_eq!(moved, ip("t/new.yml"));
     assert!(exists(&dir, "t/new.yml"));
 }
+
+/// The folder's read error sits on its own path, which ends in `.yml` as a request file's does.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_named_as_a_file_is_renamed_with_its_node() {
+    use apinata_core::{ChangeKind::Added, ItemKind::Request};
+    use std::os::unix::fs::PermissionsExt;
+    use tree_support::{one, summary};
+    let (dir, _) = open(&[
+        ("opencollection.yml", ROOT),
+        ("n.yml/x.yml", &request("x", 1)),
+    ]);
+    let old = dir.path().join("n.yml");
+    let _g = crate::common::ModeGuard::set(&old, 0o000);
+    if fs::read_dir(&old).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let mut c = Collection::open(dir.path()).expect("opens");
+    assert!(c.is_broken_item(&ip("n.yml")) && c.folder(&ip("n.yml")).is_some());
+    let renamed = c.rename_broken_item(&ip("n.yml"), "m");
+    // Its rights come back before anything can fail, or the folder could not be removed.
+    let new = dir.path().join("m.yml");
+    let at = if new.is_dir() { &new } else { &old };
+    fs::set_permissions(at, fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_eq!(renamed.expect("renames"), ip("m.yml"));
+    assert!(new.is_dir() && !old.exists());
+    assert!(c.folder(&ip("m.yml")).is_some() && c.folder(&ip("n.yml")).is_none());
+    let changes = summary(&dir, &c.reload());
+    assert_eq!(
+        changes,
+        one("m.yml/x.yml", Added, Request),
+        "only the rights"
+    );
+}
