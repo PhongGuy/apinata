@@ -65,7 +65,7 @@ fn an_environment_gives_way_to_a_folder_of_its_name() {
             let broken = text == BROKEN;
             assert_eq!(c.reload().len(), usize::from(broken));
             let path = dir.path().join("environments/dev.yml");
-            let mut again = |c: &mut apinata_core::Collection| match whole {
+            let again = |c: &mut apinata_core::Collection| match whole {
                 true => summary(&dir, &c.reload()),
                 false => reload(&dir, c, "environments/dev.yml"),
             };
