@@ -4,13 +4,16 @@
 use crate::tree_support;
 
 use apinata_core::{
-    Collection, DropTarget, ItemPath, Trash, TrashError, TrashHandle, TrashLog, TreeError, item_ops,
+    ChangeKind, Collection, DropTarget, ItemKind, ItemPath, Trash, TrashError, TrashHandle,
+    TrashLog, TreeError, item_ops,
 };
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use tree_support::{BROKEN, ROOT, exists, folder, ip, link, listing, open, request, swap};
+use tree_support::{
+    BROKEN, ROOT, exists, folder, ip, link, listing, one, open, request, summary, swap,
+};
 
 /// A trash that moves what it is given into its own directory and back.
 #[derive(Debug)]
@@ -199,6 +202,128 @@ fn a_refused_restore_keeps_the_record_of_the_delete() {
     assert!(exists(&dir, "f/x.yml"));
 }
 
+/// Trashes `items` in this order, recorded as one prune named `run`.
+fn pruned(c: &mut Collection, bin: &Bin, log: &TrashLog, items: &[&str]) {
+    for item in items {
+        item_ops::trash_item_logged(c, item, bin, Some(log)).expect("trashes");
+    }
+    let file = log.file_for(c.root());
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).expect("record")).expect("json");
+    for entry in doc["entries"].as_array_mut().expect("entries") {
+        entry["batch"] = "run".into();
+    }
+    fs::write(&file, doc.to_string()).expect("write");
+}
+
+/// Every folder and request in memory with its number, and every file that failed to load.
+fn loaded(c: &Collection) -> Vec<(PathBuf, Option<u64>)> {
+    let mut found: Vec<_> = c
+        .load_errors()
+        .iter()
+        .map(|e| (e.path().into(), None))
+        .collect();
+    let mut open = vec![c.tree()];
+    while let Some(folder) = open.pop() {
+        found.push((folder.path().to_path_buf(), folder.seq()));
+        found.extend(
+            folder
+                .requests()
+                .iter()
+                .map(|r| (r.path().to_path_buf(), r.seq())),
+        );
+        open.extend(folder.folders());
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_prune_with_a_swapped_folder_is_refused_before_anything_is_restored() {
+    // The last delete comes back first, so in one order `a.yml` would be back before the refusal.
+    let orders = |item| [["a.yml", item], [item, "a.yml"]];
+    let cases = [("f/x.yml", "f"), ("f/g/y.yml", "f/g")];
+    for (item, parent) in cases {
+        for (order, taken) in orders(item)
+            .into_iter()
+            .flat_map(|o| [(o, true), (o, false)])
+        {
+            let ((dir, mut c), out, bin) = (tree(), outside(), Bin::new());
+            let logs = TempDir::new().expect("tempdir");
+            let log = TrashLog::new(logs.path());
+            fs::write(out.path().join("only.yml"), request("only", 7)).expect("write");
+            if !taken {
+                let behind = item.strip_prefix("f/").expect("below f");
+                fs::remove_file(out.path().join(behind)).expect("rm");
+            }
+            pruned(&mut c, &bin, &log, &order);
+            c.reload();
+            fs::rename(dir.path().join("f"), logs.path().join("kept")).expect("set aside");
+            link(out.path(), &dir.path().join("f"));
+            fs::write(dir.path().join("new.yml"), request("new", 9)).expect("write");
+            let record = fs::read(log.file_for(c.root())).expect("record");
+            let before = (listing(dir.path()), listing(out.path()));
+
+            let err = item_ops::restore_prune(&mut c, &bin, &log, "run").expect_err("refused");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "cannot restore this prune; nothing in the collection was changed:\n\
+                     {item}: its folder {parent}, or one above it, is no longer a real folder; \
+                     put the folder back, then restore again"
+                )
+            );
+            assert_eq!((listing(dir.path()), listing(out.path())), before);
+            assert_eq!(bin.len(), 2, "both are still in the trash");
+            assert_eq!(fs::read(log.file_for(c.root())).expect("record"), record);
+            let found = summary(&dir, &c.take_changes());
+            let expected = [
+                one("f", ChangeKind::Removed, ItemKind::Folder),
+                one("new.yml", ChangeKind::Added, ItemKind::Request),
+            ];
+            assert_eq!(found, expected.concat(), "kept for the shell");
+            assert_eq!(
+                loaded(&c),
+                loaded(&Collection::open(dir.path()).expect("opens"))
+            );
+
+            fs::remove_file(dir.path().join("f"))
+                .or_else(|_| fs::remove_dir(dir.path().join("f")))
+                .expect("rm the link");
+            fs::rename(logs.path().join("kept"), dir.path().join("f")).expect("back");
+            c.reload();
+            let all = item_ops::restore_prune(&mut c, &bin, &log, "run").expect("restores");
+            assert_eq!(all.items(), [ip(order[1]), ip(order[0])]);
+            assert_eq!(all.warnings(), [""; 0]);
+            assert!(exists(&dir, item) && exists(&dir, "a.yml"));
+            assert_eq!(bin.len(), 0);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prune_whose_folder_cannot_be_looked_at_is_refused_with_a_path_in_the_collection() {
+    let ((dir, mut c), bin) = (tree(), Bin::new());
+    let logs = TempDir::new().expect("tempdir");
+    let log = TrashLog::new(logs.path());
+    pruned(&mut c, &bin, &log, &["f/g/y.yml"]);
+    let guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o000);
+    if fs::read_dir(dir.path().join("f")).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let err = item_ops::restore_prune(&mut c, &bin, &log, "run").expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "cannot restore this prune; nothing in the collection was changed:\n\
+         f/g/y.yml: f/g: Permission denied (os error 13)"
+    );
+    guard.restore();
+    c.reload();
+    item_ops::restore_prune(&mut c, &bin, &log, "run").expect("restores");
+    assert!(exists(&dir, "f/g/y.yml"));
+}
+
 #[test]
 fn a_collection_opened_through_a_link_still_renames_and_moves() {
     let (dir, _) = tree();
@@ -220,7 +345,6 @@ fn a_collection_opened_through_a_link_still_renames_and_moves() {
 fn an_unreadable_folder_named_as_a_file_is_renamed_with_its_node() {
     use apinata_core::{ChangeKind::Added, ItemKind::Request};
     use std::os::unix::fs::PermissionsExt;
-    use tree_support::{one, summary};
     let (dir, _) = open(&[
         ("opencollection.yml", ROOT),
         ("n.yml/x.yml", &request("x", 1)),
