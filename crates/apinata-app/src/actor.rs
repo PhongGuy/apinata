@@ -43,6 +43,10 @@ use crate::stale::{Reloaded, StaleLedger, is_within, moved};
 /// The notice for an import sent before a reload of its request.
 const RELOADED_MESSAGE: &str = "the request was reloaded from disk; import it again";
 
+/// The warning after a paste that took comments into another collection.
+const COMMENTS_COPIED: &str =
+    "Comments in the files were copied too. The app doesn't show them, so check them for secrets.";
+
 /// What the actor tells its model.
 pub enum Update {
     /// A new published state.
@@ -1259,7 +1263,17 @@ impl Actor {
                 .rename_collection(&name)
                 .map(|()| None)
                 .map_err(|e| failed(&Target::Collection, e)),
-            TreeOp::Paste { target, source } => created(c.paste(&target, &source)),
+            TreeOp::Paste { target, source } => {
+                let pasted = created(c.paste(&target, &source))?;
+                // The editors show no comments, so a secret in one would travel unseen.
+                if source.carried_comments() {
+                    self.notices.push(Notice {
+                        command: id,
+                        kind: NoticeKind::Warnings(vec![COMMENTS_COPIED.to_owned()]),
+                    });
+                }
+                Ok(pasted)
+            }
             TreeOp::Move { item, to } => {
                 let from = self.item_target(&item);
                 let to = self.collection.move_item(&item, to);

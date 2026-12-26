@@ -239,7 +239,7 @@ fn a_copy_says_all_that_the_fixtures_say_but_for_these() {
     let vendored = files.iter().filter(|(name, _)| name.starts_with("bruno/"));
     assert_eq!(vendored.count(), 27);
     let kept: Vec<&str> = (files.iter())
-        .filter(|(_, bytes)| !copy_says_all(bytes, true))
+        .filter(|(_, bytes)| matches!(beyond_copy(bytes, true, false), Beyond::Settings))
         .map(|(name, _)| name.as_str())
         .collect();
     let cases = "reference/2026-10-09-writer-parity/expected/cases";

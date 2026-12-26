@@ -308,19 +308,16 @@ async fn cp_of_a_folder_matches_clone_folder() {
     .await;
     assert_eq!(result, json!({"path": "users 2"}));
     assert_eq!(out, "copied users to users 2\n");
-    // The copy goes through the writer, which puts a blank line between sections; the content
-    // is the source's.
     for child in ["users 2/get.yml", "users 2/list.yml"] {
         let source = child.replacen("users 2/", "users/", 1);
-        let copy = tree[child].replace("\n\n", "\n");
-        assert_eq!(copy, tree[&source], "{child}");
+        assert_eq!(tree[child], tree[&source], "{child}");
     }
     insta::assert_snapshot!("item_cp_folder", render(&tree));
 }
 
 #[tokio::test]
 async fn cp_of_an_opaque_item_matches_clone_request() {
-    let app = "info:\n  name: app\n  type: app\n  seq: 3\napp:\n  url: x\n";
+    let app = "info:\n  name: app\n  type: app\n  seq: 3\napp:\n  url: x # c\n";
     let (out, result, tree) = parity_with(
         &[("app.yml", app)],
         &["cp", "app.yml", "app 2"],
@@ -330,9 +327,8 @@ async fn cp_of_an_opaque_item_matches_clone_request() {
     .await;
     assert_eq!(result, json!({"path": "app 2.yml"}));
     assert_eq!(out, "copied app.yml to app 2.yml\n");
-    // The copy goes through the writer, which puts a blank line between sections.
     assert_eq!(
-        tree["app 2.yml"].replace("\n\n", "\n"),
+        tree["app 2.yml"],
         app.replace("name: app\n", "name: app 2\n")
             .replace("seq: 3", "seq: 4")
     );

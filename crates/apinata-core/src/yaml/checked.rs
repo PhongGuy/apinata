@@ -32,6 +32,12 @@ pub(crate) fn to_checked_yaml(doc: &Mapping) -> io::Result<String> {
     ))
 }
 
+/// Whether reading `text` as a collection file gives `doc`, order included.
+pub(crate) fn reads_back_as(text: &str, doc: &Mapping) -> bool {
+    apinata_format::read_mapping(text.as_bytes())
+        .is_ok_and(|read| map_difference(doc, &read).is_none())
+}
+
 /// Where in a document something is. It starts at the value itself, and each caller adds its own
 /// step on the way out, so nothing is built while all is well.
 #[derive(Default)]
