@@ -100,6 +100,9 @@ fn a_name_in_another_case_is_free_for_the_entry_that_has_it() {
     link(&at("get.yml"), &at("link.yml"));
     assert!(!is_free(&at("link.yml"), &at("GET.yml")).expect("answers"));
     assert!(is_free(&at("link.yml"), &at("Link.yml")).expect("answers"));
+    // Nothing is there to follow, so this passes only when the link itself is opened.
+    link(&at("nowhere"), &at("lost.yml"));
+    assert!(is_free(&at("lost.yml"), &at("Lost.yml")).expect("answers"));
 }
 
 #[cfg(windows)]
