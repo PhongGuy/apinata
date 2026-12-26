@@ -327,6 +327,7 @@ impl Collection {
         {
             if let Some(i) = known {
                 self.environments[i].doc.clear_conflict();
+                self.environments[i].remember_folder();
             }
             self.replace_errors(full, Vec::new());
             return Vec::new();
@@ -346,10 +347,14 @@ impl Collection {
             },
             (_, Ok(fresh)) => match known {
                 Some(i) => {
-                    restored_kind(was, refreshed_kind(self.environments[i].doc.refresh(fresh)))
+                    let env = &mut self.environments[i];
+                    env.remember_folder();
+                    restored_kind(was, refreshed_kind(env.doc.refresh(fresh)))
                 }
                 None => {
-                    self.environments.push(Environment::from_parts(name, fresh));
+                    let mut env = Environment::from_parts(name, fresh);
+                    env.remember_folder();
+                    self.environments.push(env);
                     Some(ChangeKind::Added)
                 }
             },

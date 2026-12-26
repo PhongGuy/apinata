@@ -4,12 +4,13 @@
 //! file change would otherwise leave the store holding the only copy of a value.
 
 use crate::collection::{Collection, Environment, name_order};
-use crate::document::Document;
+use crate::document::{DiskState, Document};
 use crate::edit::VarValue;
 use crate::env_file::EnvVariable;
 use crate::env_file::TOP as ENV_TOP;
 use crate::environment::{self, ChainEnd, Inheritance};
-use crate::error::{EnvError, SaveError};
+use crate::error::{DiskAction, EnvError, SaveError};
+use crate::in_place::Refusal;
 use crate::js;
 use crate::naming::{sanitize_name, validate_name};
 use crate::secrets::{EnvWarning, SecretError, SecretKey, SecretStore};
@@ -136,7 +137,9 @@ impl Collection {
     /// Rename environment `from` to `to`: save it with the new `name`, rename its file, move
     /// its secret values to the new keys, then point every environment that extends `from` at
     /// `to`. Failed secret moves and sibling saves are warnings; the rename stands. An old value
-    /// that another loaded environment's secret shares is copied and stays.
+    /// that another loaded environment's secret shares is copied and stays. Refused with
+    /// [`EnvError::ChangedOnDisk`] when the file or its folder is no longer what was loaded; the
+    /// collection is then read again.
     pub fn rename_environment(
         &mut self,
         from: &str,
@@ -181,7 +184,7 @@ impl Collection {
 
     /// Delete environment `name`'s file, then its secret values, except those that another loaded
     /// environment's secret shares. Refused with [`EnvError::ExtendedBy`] while another environment
-    /// extends it.
+    /// extends it, and with [`EnvError::ChangedOnDisk`] as a rename is.
     pub fn delete_environment(
         &mut self,
         name: &str,
@@ -483,6 +486,10 @@ impl EnvHost for Collection {
     fn env_file_label(&self, env: &str) -> String {
         format!("{ENVIRONMENTS_DIR}/{env}.yml")
     }
+
+    fn changed_on_disk(&mut self) {
+        self.catch_up();
+    }
 }
 
 /// The owner of a directory of environment files: a collection's `environments/` or the
@@ -504,6 +511,10 @@ pub(crate) trait EnvHost {
         false
     }
 
+    /// Read the disk again after it turned out not to match. The global environments are opened
+    /// anew by their caller.
+    fn changed_on_disk(&mut self) {}
+
     /// The environment whose file stem is `name`.
     fn env(&self, name: &str) -> Option<&Environment> {
         self.envs().iter().find(|e| e.name() == name)
@@ -524,6 +535,24 @@ pub(crate) fn try_saved_secret_names<H: EnvHost + ?Sized>(
     let path = host.env(env)?.path();
     let doc = Document::load(path).ok()?;
     Some(secret_names(&Environment::from_parts(env.to_owned(), doc)))
+}
+
+/// The error for a `refusal` of `action` on environment `name`. Anything but a failed call means
+/// the list no longer matches the disk, so it is read again first.
+fn refused<H: EnvHost + ?Sized>(
+    host: &mut H,
+    refusal: Refusal,
+    name: &str,
+    action: DiskAction,
+) -> EnvError {
+    if let Refusal::Io { path, source } = refusal {
+        return SaveError::Io { path, source }.into();
+    }
+    host.changed_on_disk();
+    EnvError::ChangedOnDisk {
+        name: name.to_owned(),
+        action,
+    }
 }
 
 /// The unknown-name error, carrying the names `host` does have.
@@ -584,6 +613,7 @@ pub(crate) fn create_filled<H: EnvHost + ?Sized>(
         }
         return Err(error.into());
     }
+    env.remember_folder();
     let envs = host.envs_mut();
     envs.push(env);
     envs.sort_by(|a, b| name_order(a.name(), b.name()));
@@ -631,11 +661,8 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
     to: &str,
     store: &dyn SecretStore,
 ) -> Result<Vec<EnvWarning>, EnvError> {
-    let old_path = host
-        .env(from)
-        .ok_or_else(|| not_found(host, from))?
-        .path()
-        .to_path_buf();
+    let env = host.env(from).ok_or_else(|| not_found(host, from))?;
+    let old_path = env.path().to_path_buf();
     if !validate_name(to) {
         return Err(EnvError::InvalidName {
             name: to.to_owned(),
@@ -643,6 +670,13 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
     }
     if from == to {
         return Ok(Vec::new());
+    }
+    // Asked before anything else reads the disk, or a swapped folder answers as a conflict. The
+    // save below makes a file that is known to be gone again.
+    if env.document().disk_state() != DiskState::Removed
+        && let Err(refusal) = env.spot().check()
+    {
+        return Err(refused(host, refusal, from, DiskAction::Renamed));
     }
     // A file of that name taken by a broken environment counts too; the same file under
     // another spelling, as on a case-insensitive file system, does not.
@@ -829,9 +863,10 @@ pub(crate) fn delete_environment<H: EnvHost + ?Sized>(
             global: host.is_global(),
         });
     }
-    let path = env.path().to_path_buf();
     let secrets = secret_names(env);
-    fs::remove_file(&path).map_err(|source| io(&path, source))?;
+    if let Err(refusal) = env.spot().remove_file() {
+        return Err(refused(host, refusal, name, DiskAction::Deleted));
+    }
     host.envs_mut().retain(|e| e.name() != name);
     Ok(delete_undeclared_secrets(
         host,

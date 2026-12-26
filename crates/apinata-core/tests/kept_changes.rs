@@ -4,8 +4,8 @@
 use crate::tree_support;
 
 use apinata_core::{
-    ChangeKind::*, Collection, IgnorePolicy, ItemKind, ItemKind::*, OpenOptions, ReplaceScope,
-    Trash, TrashError, TrashHandle, TreeError, item_ops,
+    ChangeKind::*, Collection, IgnorePolicy, ItemKind, ItemKind::*, MemoryStore, OpenOptions,
+    ReplaceScope, Trash, TrashError, TrashHandle, TreeError, item_ops,
 };
 use std::fs;
 use std::path::Path;
@@ -144,6 +144,29 @@ fn a_refused_rename_keeps_what_its_reload_found() {
     assert!(matches!(err, TreeError::ChangedOnDisk { .. }), "{err:?}");
     let expected = [b_changed(), one("t", Removed, Folder)].concat();
     takes(&dir, &mut c, &expected);
+}
+
+#[test]
+fn a_refused_environment_delete_or_rename_keeps_what_its_reload_found() {
+    let dev = "name: dev\n";
+    for rename in [false, true] {
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("b.yml", &request("b", 1)),
+            ("environments/dev.yml", dev),
+        ]);
+        let out = crate::common::write_tree(&[("dev.yml", dev)]);
+        change_b(&dir);
+        swap(&dir, "environments", out.path());
+        let store = MemoryStore::new();
+        let done = match rename {
+            true => c.rename_environment("dev", "live", &store),
+            false => c.delete_environment("dev", &store),
+        };
+        let error = done.expect_err("refused").to_string();
+        assert!(error.contains("changed on disk, so nothing"), "{error}");
+        takes(&dir, &mut c, &b_changed());
+    }
 }
 
 #[test]

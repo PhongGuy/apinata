@@ -234,5 +234,6 @@ jobs:
       - run: "cargo test -p apinata-core --locked --lib in_place::"
       - run: "cargo test -p apinata-core --locked --test integration in_place_names::"
       - run: "cargo test -p apinata-core --locked --test integration in_place_tree::"
+      - run: "cargo test -p apinata-core --locked --test integration in_place_env::"
       # Writes to the real Credential Manager, so an ordinary run ignores it.
       - run: "cargo test -p apinata-core --locked --lib keychain::tests::a_case_only_rename_keeps_the_secret_in_the_credential_manager -- --ignored"

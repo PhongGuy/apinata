@@ -34,6 +34,12 @@ pub(crate) enum Spot<'a> {
         item: &'a ItemPath,
         kind: Kind,
     },
+    /// The file of an environment, and the folder it was read from with every link resolved;
+    /// `None` when that could not be told.
+    Environment {
+        path: &'a Path,
+        parent: Option<&'a Path>,
+    },
 }
 
 /// Why an entry was left alone, or what the call on it failed with.
@@ -67,7 +73,10 @@ impl Spot<'_> {
     /// name it reads as another. A linked file passes, since only the link is acted on, and so
     /// does what is missing, which the caller judges.
     pub(crate) fn check(&self) -> Result<(), Refusal> {
-        let Spot::Item { root, item, kind } = *self;
+        let (root, item, kind) = match *self {
+            Spot::Item { root, item, kind } => (root, item, kind),
+            Spot::Environment { path, parent } => return check_environment(path, parent),
+        };
         if cfg!(windows) && windows_reads_another_name(item) {
             return Err(Refusal::UnsafeName);
         }
@@ -112,23 +121,54 @@ impl Spot<'_> {
     /// Renames the entry to `to`, once the folders on the way there are checked too. The caller
     /// asks [`is_free`] first, since a rename replaces a file that has the name.
     pub(crate) fn rename(&self, to: &Spot<'_>) -> Result<(), Refusal> {
-        let Spot::Item { root, item, .. } = *self;
-        let path = item.to_path(root);
         self.check()?;
-        let Spot::Item { root, item, .. } = *to;
-        if cfg!(windows) && windows_reads_another_name(item) {
-            return Err(Refusal::UnsafeName);
+        // An environment stays in its folder, which was just checked.
+        if let Spot::Item { root, item, .. } = *to {
+            if cfg!(windows) && windows_reads_another_name(item) {
+                return Err(Refusal::UnsafeName);
+            }
+            check_target(root, &item.parent().unwrap_or_else(ItemPath::root))?;
         }
-        check_target(root, &item.parent().unwrap_or_else(ItemPath::root))?;
-        fs::rename(&path, item.to_path(root)).map_err(|source| Refusal::Io { path, source })
+        let path = self.path();
+        fs::rename(&path, to.path()).map_err(|source| Refusal::Io { path, source })
+    }
+
+    fn path(&self) -> PathBuf {
+        match *self {
+            Spot::Item { root, item, .. } => item.to_path(root),
+            Spot::Environment { path, .. } => path.to_path_buf(),
+        }
     }
 
     /// Runs `call` on the entry's path right after the check.
     fn checked(&self, call: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), Refusal> {
-        let Spot::Item { root, item, .. } = *self;
-        let path = item.to_path(root);
+        let path = self.path();
         self.check()?;
         call(&path).map_err(|source| Refusal::Io { path, source })
+    }
+}
+
+/// The folder may be a link the user set up, so it has to lead where it led, not be a real one.
+/// Where that can't be told, only a real folder passes.
+fn check_environment(path: &Path, parent: Option<&Path>) -> Result<(), Refusal> {
+    let dir = path.parent().unwrap_or(path);
+    let led_there = parent.is_some_and(|was| fs::canonicalize(dir).is_ok_and(|now| now == was));
+    if !led_there {
+        match fs::symlink_metadata(dir) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Ok(meta) if parent.is_none() && meta.is_dir() => {}
+            _ => return Err(Refusal::Changed),
+        }
+    }
+    // A linked environment file is never loaded, so one here was swapped in.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(Refusal::Changed),
+        Err(source) => Err(Refusal::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
 }
 
