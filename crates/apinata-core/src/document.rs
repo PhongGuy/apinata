@@ -100,8 +100,8 @@ pub(crate) struct Document {
     /// Hash of the bytes last read from or written to disk, for conflict detection; `None` for
     /// a file not yet on disk.
     loaded_hash: Option<u64>,
-    /// Whether the bytes behind `loaded_hash` hold an old auth block that loading left out.
-    left_out: bool,
+    /// The old auth block in the bytes behind `loaded_hash` that loading left out.
+    old_auth: OldAuth,
     /// Hash of the foreign content last reported as a conflict, so a repeat event stays quiet.
     conflict_hash: Option<u64>,
     disk: DiskState,
@@ -123,6 +123,15 @@ pub enum DiskState {
     Removed,
     /// The file no longer loads; a save conflicts until it is overwritten.
     Broken,
+}
+
+/// An old auth block that loading dropped because the file has a current one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum OldAuth {
+    None,
+    /// It reads as the current one, though numbers can differ in digits that reading loses.
+    Same,
+    Differs,
 }
 
 /// Shows the path and dirty state only, so a wrapper type never prints request content.
@@ -154,7 +163,7 @@ impl Document {
             saved: root.clone(),
             root,
             loaded_hash: Some(loaded_hash),
-            left_out: false,
+            old_auth: OldAuth::None,
             conflict_hash: None,
             disk: DiskState::Present,
             in_memory: false,
@@ -170,7 +179,7 @@ impl Document {
             root,
             saved: Mapping::new(),
             loaded_hash: None,
-            left_out: false,
+            old_auth: OldAuth::None,
             conflict_hash: None,
             disk: DiskState::Present,
             in_memory: false,
@@ -187,7 +196,7 @@ impl Document {
             saved: root.clone(),
             root,
             loaded_hash: None,
-            left_out: false,
+            old_auth: OldAuth::None,
             conflict_hash: None,
             disk: DiskState::Present,
             in_memory: true,
@@ -228,7 +237,7 @@ impl Document {
             saved: root.clone(),
             root,
             loaded_hash: Some(hash_bytes(text.as_bytes())),
-            left_out: false,
+            old_auth: OldAuth::None,
             conflict_hash: None,
             disk: DiskState::Present,
             in_memory: false,
@@ -306,8 +315,8 @@ impl Document {
 
     /// Move an early-preview `runtime.auth` under `root_key`, in the snapshot and the draft alike
     /// so the document stays clean. An `auth` already under the root wins; the legacy key is
-    /// dropped either way, so the next save writes only the current place. Dropping one that
-    /// differs is remembered for [`Document::left_out`].
+    /// dropped either way, so the next save writes only the current place. Dropping one
+    /// beside a current one is remembered for [`Document::old_auth`].
     pub(crate) fn migrate_runtime_auth(&mut self, root_key: &str) {
         for tree in [&mut self.root, &mut self.saved] {
             let Some(Value::Mapping(runtime)) = tree.get_mut("runtime") else {
@@ -327,7 +336,13 @@ impl Document {
                 .and_then(|r| r.get("auth"))
                 .filter(|a| !a.is_null());
             if let Some(current) = current {
-                self.left_out |= *current != legacy;
+                let dropped = if *current == legacy {
+                    OldAuth::Same
+                } else {
+                    OldAuth::Differs
+                };
+                // Either tree can hold one, and the worse answer stands.
+                self.old_auth = self.old_auth.max(dropped);
             } else {
                 let orders: &[&[&str]] = &[order::TOP, order::children_of(root_key)];
                 set_in(tree, &[root_key, "auth"], legacy, orders, 0);
@@ -393,7 +408,7 @@ impl Document {
     pub(crate) fn mark_removed(&mut self) {
         self.disk = DiskState::Removed;
         self.loaded_hash = None;
-        self.left_out = false;
+        self.old_auth = OldAuth::None;
     }
 
     /// The file no longer loads. The hash is kept, so a plain save conflicts.
@@ -556,7 +571,7 @@ impl Document {
         }
         install_temp(&temp, &target, seen).map_err(io_err)?;
         self.loaded_hash = Some(hash_bytes(text.as_bytes()));
-        self.left_out = false;
+        self.old_auth = OldAuth::None;
         self.conflict_hash = None;
         self.disk = DiskState::Present;
         Ok(())
@@ -566,7 +581,7 @@ impl Document {
     pub(crate) fn adopt_saved(&mut self, written: Document) {
         self.saved = written.saved;
         self.loaded_hash = written.loaded_hash;
-        self.left_out = written.left_out;
+        self.old_auth = written.old_auth;
         self.disk = written.disk;
     }
 
@@ -598,7 +613,12 @@ impl Document {
     /// Whether the file, as last read, has settings this document does not: an old auth block
     /// that differs from the current one.
     pub(crate) fn left_out(&self) -> bool {
-        self.left_out
+        self.old_auth == OldAuth::Differs
+    }
+
+    /// The old auth block in the file, as last read, that this document does not have.
+    pub(crate) fn old_auth(&self) -> OldAuth {
+        self.old_auth
     }
 
     /// Take what a fresh load of the same file means for this one. The checks run from the
@@ -615,7 +635,7 @@ impl Document {
         if same_tree(&self.saved, &fresh.saved) {
             self.conflict_hash = None;
             self.loaded_hash = fresh.loaded_hash;
-            self.left_out = fresh.left_out;
+            self.old_auth = fresh.old_auth;
             return Refresh::Unchanged;
         }
         // Seq is sidebar order the app writes itself, so a seq-only change merges silently by design.
@@ -644,7 +664,7 @@ impl Document {
             }
             self.conflict_hash = None;
             self.loaded_hash = fresh.loaded_hash;
-            self.left_out = fresh.left_out;
+            self.old_auth = fresh.old_auth;
             return Refresh::SeqOnly;
         }
         if self.is_dirty() {

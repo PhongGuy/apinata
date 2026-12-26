@@ -1,6 +1,10 @@
 //! Pasting a request or a folder subtree, copied from the saved files of a source collection,
 //! and duplicating a folder beside itself.
 
+// Only its tests call it so far.
+#[allow(dead_code)]
+mod kept;
+
 use super::durable::{Disk, SystemDisk, synced};
 use super::tree::{
     Class, INFO_ORDER, create_error, folder_stem, io_error, mapping, new_seq, numbered,
