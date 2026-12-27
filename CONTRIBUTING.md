@@ -101,10 +101,13 @@ How a release is cut, signed and checked is in [RELEASING.md](RELEASING.md).
 - `crates/apinata-cli`: the `apinata` binary, including `apinata mcp`.
 - `crates/apinata-mcp`: the MCP server the CLI serves.
 - `crates/apinata-app`: the GPUI desktop app, `apinata-app`.
+- `crates/apinata-jsheap`: a memory-capped heap for the JavaScript engine.
 - `crates/apinata-rules`: the push rules for team workspaces on a Potluck
   server.
 - `crates/xtask`: repository automation (`cargo xtask`): the Windows
   cross-check, icon exports and packaging config.
+- `vendor/regress`: our copy of the regex engine, with limits on how long a
+  search may run.
 - `tools/apinata-pilot`: the gpui-pilot driver for QA, outside the workspace.
 - `tools/script-bundles`: rebuilds the JavaScript libraries bundled for
   request scripts from pinned npm versions.
@@ -158,11 +161,13 @@ request:
 
 - **gate**, on Ubuntu: `make check icons-check windows-check workflows-lint`,
   the same targets you can run locally;
+- **oldest-rust**: `cargo check` with the oldest Rust the project supports;
+- **container**: builds the command-line container image and smoke-tests it;
 - **zizmor**: audits the workflows for injection, credential and pinning
-  mistakes.
-
+  mistakes;
 - **macos-clippy**: clippy on macOS, for the macOS-only code;
-- **windows**: the core git stop and script file tests on Windows.
+- **windows**: the core tests that depend on Windows, such as the Recycle Bin,
+  the Credential Manager, file locks, links and stopping git.
 
 A separate `advisories` workflow runs `cargo deny check advisories`, and asks
 OSV about the vendored `regress`, when a manifest or lockfile changes, daily and
@@ -221,7 +226,7 @@ screenshots. Install the server at the tag the pilot crate builds against
 (`gpui-pilot-host` in `tools/apinata-pilot/Cargo.toml`):
 
 ```sh
-cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.6.0 gpui-pilot
+cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.17.0 gpui-pilot
 ```
 
 `.mcp.json` registers it as `gpui-pilot mcp`, and `gpui-pilot.toml` says how
