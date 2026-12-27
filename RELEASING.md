@@ -8,7 +8,7 @@ A release is a `v<version>` tag. Pushing it runs `.github/workflows/release.yml`
 
 There is no Apple Developer account and no notarisation. The `.app` inside the `.dmg` and the CLI binary are ad-hoc signed.
 
-On first open, Gatekeeper blocks the app. Right-click the app and choose Open, or run:
+On first open, Gatekeeper blocks the app. Click Done, open System Settings, choose Privacy & Security, scroll down to Security and click "Open Anyway" next to the message about Apinata, then click "Open Anyway" again and enter your password. Or run:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Apinata.app
@@ -85,7 +85,7 @@ To rotate, generate a new pair, append its public key to `keys.txt`, ship a rele
 The release job drafts the notes with `scripts/release.sh notes`, in this order:
 
 1. A one-line intro counting the changes, such as "This release adds 3 features and fixes 5 bugs." For the first release it reads "The first release of Apinata." Reword it in the draft before publishing.
-2. `## What's Changed`: the `feat` and `fix` subjects since the previous `v*` tag, without the type prefix; test, CI, release, build and dependency commits are left out. A `**Full Changelog**` compare link follows, except on the first release.
+2. `## What's Changed`: the pull requests merged since the previous `v*` tag, as GitHub generates them. `.github/release.yml` groups them by label and leaves out the labels it excludes, such as `chore`, `ci` and `dependencies`. A `**Full Changelog**` compare link follows, except on the first release.
 3. `## Downloads`: the versioned file names per platform, and how to check them against `SHA256SUMS` and with `gh attestation verify`.
 4. `## Before you install`: SmartScreen on Windows, Gatekeeper and the `xattr` commands on macOS, nothing extra on Linux.
 5. `## Updates`: in-place signed updates, and that macOS may ask for keychain access on first launch after one, since the update replaces the app bundle.
@@ -142,4 +142,4 @@ Each job is billed in whole minutes; Windows bills 2x and macOS 10x.
 - ASSUMED: a full release is about 500: Linux about 50, Windows 25 x 2, macOS 2 x 20 x 10.
 - ASSUMED: a `linux,windows` rehearsal is about 100.
 
-Every job's `timeout-minutes` caps what a hung run can cost (`guard` 5, `gate` 45, `build` 90, `changes` 10, `assemble` 45, `sign` 15, `draft` 15), per Decision 11 of plan 4e.
+Every job's `timeout-minutes` caps what a hung run can cost, in minutes: `guard` 5, `build` 90, `cli-static` 45, `image` 30, `changes` 10, `assemble` 45, `sign` 15, `draft` 15, `image-publish` 20.

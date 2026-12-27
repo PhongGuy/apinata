@@ -65,8 +65,13 @@ A collection is a directory of OpenCollection YAML: one file per request, a
 `folder.yml` per folder, `environments/*.yml`, and `opencollection.yml` at the
 root. It is meant to live in git next to your code.
 
-Saving a file can shorten the numbers in it: `1.10` becomes `1.1`, the same
-value in fewer digits.
+Saving a file can change how a number in it is written: `1.10` becomes `1.1`,
+and a decimal with more than about 17 digits loses the last ones.
+
+Before a save replaces a file, Apinata reads the new text back and compares it
+with what you have open. If they differ, nothing is written and the message names
+the place: `not saved: the file would not read back correctly
+(variables[3].value)`. In the app your edit stays open and unsaved.
 
 ### Creating a collection
 
@@ -2370,8 +2375,9 @@ a collection you used before. A recent entry's remove button, or Shift+Delete in
 the picker, takes it off the list, and Clear recent collections empties the list;
 the collections themselves stay on disk, and open ones stay recent. In the picker
 and the empty window's list, an entry whose folder is gone shows "Folder not
-found". Secret values you enter are kept in the system keychain, never in the collection files. Check for
-updates looks for a newer release.
+found". The values of secret variables are kept in the system keychain, never in the
+YAML files; a collection's proxy password or certificate passphrase goes to its
+git-ignored `.env`. Check for updates looks for a newer release.
 
 Ctrl+Enter sends the open request from anywhere in its tab, and cancels it while
 it runs. Enter in the URL field sends it too, but leaves a running request alone;
@@ -3455,7 +3461,7 @@ collection's saved examples with `mock_start`, read what it was asked with
 `mock_hits`, and stop it with `mock_stop`. The mock always listens on
 `127.0.0.1`, only one runs per session, and it stops when the session ends.
 Starting it needs no approval because nothing leaves your machine.
-`mock_start` takes the same choices as `apinata mock`: `delay_ms`, a
+`mock_start` takes `env`, `port`, `delay_ms`, a
 [fault scenario](#fault-scenarios) as `scenario` and a `seed` for its random
 draws. Its result lists the usable scenario names, and an unknown or invalid
 name is an error that lists them. A request can still pick another scenario
@@ -3606,7 +3612,9 @@ loaded it says so and still offers the update. `--check --format json` prints
 download page) and `notes_error`.
 In the app, use Check for updates, in the command palette or the app menu's Help
 submenu; View notes in the update notice shows the
-same lists, and installing stays a separate step. The updater replaces a standalone CLI binary, an
+same lists, and installing stays a separate step. The app also checks by itself
+when it starts, at most once a day; turn that off with Check automatically under
+Updates in Preferences. The updater replaces a standalone CLI binary, an
 AppImage, a macOS `.app` or the Windows installer's install. It leaves a `.deb`
 install to the package manager and the CLI that ships with the app to the
 app's own update, and says why. A build without an update source never checks;
