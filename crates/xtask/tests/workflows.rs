@@ -323,6 +323,37 @@ fn ci_installs_build_dependencies_from_cached_debs_saved_only_by_master() {
 }
 
 #[test]
+fn only_master_saves_the_rust_caches() {
+    // No other pull request can read what one saves, yet it counts towards the space of the
+    // repository and pushes master's caches out.
+    let ci = load("ci.yml");
+    let mut jobs = Vec::new();
+    for (job, _) in ci["jobs"].as_mapping().unwrap() {
+        let job = str_of(job);
+        for step in steps(&ci, job) {
+            if str_of(&step["uses"]).starts_with("Swatinem/rust-cache@") {
+                assert_eq!(
+                    str_of(&step["with"]["save-if"]),
+                    "${{ github.ref == 'refs/heads/master' }}",
+                    "{job}"
+                );
+                jobs.push(job.to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        jobs,
+        [
+            "gate",
+            "oldest-rust",
+            "container",
+            "macos-clippy",
+            "windows"
+        ]
+    );
+}
+
+#[test]
 fn linux_builds_free_runner_disk_and_skip_debug_info() {
     // A GPUI debug build overflows the hosted runner's free disk, so Linux jobs that build
     // clear preinstalled toolchains first and CI compiles without debug info.

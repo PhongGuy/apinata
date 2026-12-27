@@ -40,7 +40,11 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
           targets: x86_64-pc-windows-gnu
+      # Only master saves: no other pull request can read what one saves, and it would push
+      # master's caches out of the space GitHub keeps for the repository.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       # The mirror can serve debs at dial-up speed, so they are cached under a hash of apt's
       # install plan: a new package or version misses, and a near miss restores the rest.
       - name: Plan build dependencies
@@ -121,6 +125,8 @@ jobs:
         with:
           toolchain: ${{ steps.oldest.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install build dependencies
         timeout-minutes: 15
         run: |
@@ -144,6 +150,8 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Install musl tools and podman
         timeout-minutes: 10
         run: |
@@ -188,6 +196,8 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo clippy --workspace --all-targets --locked -- -Dwarnings
 
   # The git stop, script file access, the script engine's stack switch, file locks, replacing open
@@ -206,6 +216,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: "cargo test -p apinata-core --locked --lib git::run::"
       - run: "cargo test -p apinata-core --locked --test integration git_commit::windows_stop::"
       - run: "cargo test -p apinata-core --locked --lib script::fs_scope::"
