@@ -805,3 +805,23 @@ fn files_with_a_fixed_name_stay_loaded_in_any_case() {
     assert_eq!(c.folder(&ip("f")).expect("f").name(), "shown");
     assert!(c.environment("dev").is_some());
 }
+
+// A listing that fails says nothing about the names in the folder, so none of them is gone.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_keeps_everything_loaded() {
+    for whole in [true, false] {
+        let (dir, mut c) = every_kind();
+        let before = loaded(&c);
+        // Its files can still be read by name. Dropped before `dir`, also when an assertion fails.
+        let guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o300);
+        if fs::read_dir(dir.path().join("f")).is_ok() {
+            return; // running as root: permissions do not block reads
+        }
+        let changes = read_again(&dir, &mut c, "f/x.yml", whole);
+        assert_eq!(summary(&dir, &changes), [], "whole: {whole}");
+        assert_eq!(loaded(&c), before, "whole: {whole}");
+        guard.restore();
+        assert_eq!(c.reload(), [], "whole: {whole}");
+    }
+}
