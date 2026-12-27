@@ -1136,3 +1136,85 @@ fn nothing_is_deleted_from_a_folder_that_cannot_be_listed() {
     guard.restore();
     c.delete(&ip("f/x.yml")).expect("deletes");
 }
+
+/// Runs `act`, a move that leaves the item at its own path: it is refused and `out` is untouched.
+#[track_caller]
+fn stays(
+    out: &Path,
+    c: &mut Collection,
+    act: impl FnOnce(&mut Collection) -> Result<ItemPath, TreeError>,
+) {
+    let before = listing(out);
+    let result = act(c);
+    assert_eq!(listing(out), before, "{result:?}");
+    let err = result.expect_err("refused").to_string();
+    assert_eq!(err, "it changed on disk, so nothing was moved");
+}
+
+// Undoing a rename that kept the file name puts the item back at the path it already has.
+#[test]
+fn a_title_is_not_put_back_through_a_name_that_changed_its_case() {
+    let (dir, mut c) = every_kind();
+    if !ignores_case(&dir) {
+        return;
+    }
+    let a = ip("a.yml");
+    let record = c.seq_record(&[ItemPath::root()]);
+    c.rename(&a, "new", false).expect("renames");
+    respell(&dir, "a.yml", "A.yml");
+    stays(dir.path(), &mut c, |c| c.place(&a, &a, &record));
+    assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
+}
+
+#[test]
+fn a_title_is_not_put_back_through_a_folder_kept_for_its_edits() {
+    let (dir, mut c) = every_kind();
+    if !ignores_case(&dir) {
+        return;
+    }
+    let t = ip("t");
+    let record = c.seq_record(&[ItemPath::root()]);
+    c.rename(&t, "new", false).expect("renames");
+    edit(&mut c, "t/folder.yml");
+    respell(&dir, "t", "T");
+    fs::remove_file(dir.path().join("T/folder.yml")).expect("rm");
+    c.reload();
+    stays(dir.path(), &mut c, |c| c.place(&t, &t, &record));
+    assert!(is_edited(&dir, &c, "t/folder.yml"), "the edits are kept");
+}
+
+/// A folder `p` without a `folder.yml`, which a new number would make.
+fn plain_folder() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("p/x.yml", &request("x", 1)),
+    ])
+}
+
+#[test]
+fn a_folder_is_not_reordered_through_a_name_that_changed_its_case() {
+    let (dir, mut c) = plain_folder();
+    if !ignores_case(&dir) {
+        return;
+    }
+    respell(&dir, "p", "P");
+    stays(dir.path(), &mut c, |c| {
+        c.move_item(&ip("p"), DropTarget::Before(ip("a.yml")))
+    });
+    assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reorder_of_a_folder_swapped_for_a_link_writes_nothing_outside() {
+    let ((dir, mut c), out) = (plain_folder(), TempDir::new().expect("tempdir"));
+    fs::write(out.path().join("x.yml"), request("x", 1)).expect("write");
+    swap(&dir, "p", out.path());
+    let before = listing(dir.path());
+    stays(out.path(), &mut c, |c| {
+        c.move_item(&ip("p"), DropTarget::Before(ip("a.yml")))
+    });
+    assert_eq!(listing(dir.path()), before);
+    assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
+}

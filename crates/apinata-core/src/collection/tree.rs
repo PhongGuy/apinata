@@ -833,9 +833,9 @@ impl Collection {
     /// item or a folder above it is no longer of the kind that was loaded, such as a folder
     /// swapped for a link, or has its name in another case now (nothing is deleted), `UnsafeName`
     /// when Windows reads the path as another one (nothing is deleted), and `Io` when a file
-    /// system call fails before anything is deleted. Once the item is gone, a sibling that cannot be renumbered fails with
-    /// `DeletedRenumber` (the delete stands), and the collection is reloaded so memory matches
-    /// the disk.
+    /// system call fails before anything is deleted. Once the item is gone, a sibling that cannot
+    /// be renumbered fails with `DeletedRenumber` (the delete stands), and the collection is
+    /// reloaded so memory matches the disk.
     pub fn delete(&mut self, item: &ItemPath) -> Result<(), TreeError> {
         let removal = self.remove_with(item, |spot, _, is_folder| {
             let removed = if is_folder {
@@ -1263,9 +1263,9 @@ impl Collection {
     /// Fails with `NotFound` for an unknown item or target, `InvalidMove` for the root, a drop
     /// on the item or under it, `Inside` a non-folder or beside the root, or into a path the
     /// ignore rule hides, and `Conflict`, `ChangedOnDisk`, `UnsafeName` or `Io` like
-    /// [`Collection::delete`]. `TargetChangedOnDisk` means the folder it was to go to is no longer
-    /// a real one, and nothing moved. `Renumber` means the item moved but a sibling's seq could
-    /// not be written.
+    /// [`Collection::delete`], also for a drop in the item's own folder. `TargetChangedOnDisk`
+    /// means the folder it was to go to is no longer a real one, and nothing moved. `Renumber`
+    /// means the item moved but a sibling's seq could not be written.
     pub fn move_item(&mut self, item: &ItemPath, to: DropTarget) -> Result<ItemPath, TreeError> {
         let invalid = || TreeError::InvalidMove { item: item.clone() };
         let source_dir = item.parent().ok_or_else(invalid)?;
@@ -1296,6 +1296,9 @@ impl Collection {
             .iter()
             .find(|n| n.path == *item)
             .map(|n| n.item.clone());
+        // Asked for a drop in the item's own folder too, which writes numbers through its path.
+        let kind = Kind::of(self.folder(item).is_some());
+        self.check_move(item, &dir, kind)?;
         if dir == source_dir {
             let (Some(below), Some(dragged)) = (below, dragged) else {
                 return Ok(item.clone());
@@ -1310,9 +1313,6 @@ impl Collection {
             self.write_seqs(changes)?;
             return Ok(item.clone());
         }
-
-        let kind = Kind::of(self.folder(item).is_some());
-        self.check_move(item, &dir, kind)?;
 
         // Another directory: the source closes the gap; a drop beside a target lists the item
         // last with the target's seq, as Bruno does, but compares against its stored seq.
