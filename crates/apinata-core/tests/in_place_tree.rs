@@ -444,6 +444,24 @@ fn a_restore_does_not_make_a_missing_folder_again() {
     assert!(c.request(&ip("f/g/y.yml")).is_some(), "and loaded");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_restore_below_a_folder_that_cannot_be_looked_into_is_refused_as_changed() {
+    let ((dir, mut c), bin) = (tree(), Bin::new());
+    let trashed = c.trash(&ip("f/g/y.yml"), &bin).expect("trashes");
+    let guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o000);
+    if fs::read_dir(dir.path().join("f")).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let err = c.restore_trashed(&trashed, &bin).expect_err("refused");
+    assert!(matches!(err, TreeError::ChangedOnDisk { .. }), "{err:?}");
+    assert_eq!(bin.len(), 1, "it is still in the trash");
+    guard.restore();
+    c.restore_trashed(&trashed, &bin).expect("restores");
+    assert!(exists(&dir, "f/g/y.yml"));
+    assert!(c.request(&ip("f/g/y.yml")).is_some(), "and loaded");
+}
+
 #[test]
 fn a_restore_reads_the_folder_that_is_back_and_leaves_other_changes_to_a_reload() {
     for unsaved in [false, true] {

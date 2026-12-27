@@ -977,8 +977,8 @@ impl Collection {
     ///
     /// Fails with `RestoreClash` when something is at the original path now, leaving the item
     /// in the bin: a restore never overwrites. Fails with `ChangedOnDisk`, which leaves it there
-    /// too, when a folder above that path is missing or no longer a real one. Fails with `Trash`
-    /// when the bin cannot restore.
+    /// too, when a folder above that path is missing, no longer a real one or can't be looked
+    /// into. Fails with `Trash` when the bin cannot restore.
     pub fn restore_trashed(&mut self, trashed: &Trashed, bin: &dyn Trash) -> Result<(), TreeError> {
         self.restore_file(trashed, bin)?;
         self.number_restored(trashed)
@@ -1005,9 +1005,15 @@ impl Collection {
         bin: &dyn Trash,
     ) -> Result<(), TreeError> {
         let item = &trashed.item;
-        // Asked first, as it tells an unreadable folder and an unsafe name from a changed one.
-        check_folders(&self.root, &item.parent().unwrap_or_else(ItemPath::root))
-            .map_err(|refusal| self.refused(refusal, item, DiskAction::Restored))?;
+        // Asked first, as it tells an unsafe name, which no change on disk helps, from the rest.
+        check_folders(&self.root, &item.parent().unwrap_or_else(ItemPath::root)).map_err(
+            |refusal| match refusal {
+                // A folder that can't be looked into is in the way like any other, and can't be
+                // read again either.
+                Refusal::Io { .. } => Refusal::Changed.for_item(item, DiskAction::Restored),
+                refusal => self.refused(refusal, item, DiskAction::Restored),
+            },
+        )?;
         // A missing folder is refused too: some bins would make it again, without its settings.
         match restore_blocker(&self.root, item) {
             Some(blocker) if blocker == *item => {
