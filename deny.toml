@@ -1,6 +1,13 @@
 # The advisories and bans checks run (see .github/workflows/advisories.yml).
 
-# Several versions of one crate are fine; chrono is unmaintained and stays out of the tree.
+# The keychain, notifications and screen readers need zbus 5, which has no fixed release. All a
+# program of the same user can do is cut Apinata off from the desktop's bus until a restart.
+# Remove this once nothing needs zbus 5 or a fixed one is out.
+[advisories]
+ignore = [{ id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fixed release" }]
+
+# Several versions of one crate are fine; chrono is unmaintained and stays out of the tree. The
+# ignored advisory covers zbus 6 too, so an unfixed one is refused here.
 [bans]
 multiple-versions = "allow"
-deny = [{ crate = "chrono" }]
+deny = [{ crate = "chrono" }, { crate = "zbus:>=6.0.0, <6.9.0" }]
