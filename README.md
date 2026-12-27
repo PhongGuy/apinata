@@ -114,7 +114,7 @@ source under MIT or Apache-2.0.
   once. The app's runner can use the shared cookie jar, an
   empty one or a copy, and can drop the variable values a run sets.
 
-  ![A test run with passed and failed assertions](assets/screenshots/tests.png)
+  ![A test run in which one response doesn't match the OpenAPI description](assets/screenshots/tests.png)
 
 - **Checks against your OpenAPI description.** Check each HTTP response against
   an OpenAPI 3 description, either the one the collection was imported from or
@@ -135,6 +135,8 @@ source under MIT or Apache-2.0.
   active users and the p95 latency as the run goes. On the command line,
   `--max-p95`, `--max-p99`, `--max-avg`, `--max-error-rate` and `--min-rps` set
   limits that fail the run when it misses them, for CI.
+
+  ![A load test with its target and active users and the p95 latency over time](assets/screenshots/load-test.png)
 
 - **Import and export.** Bring in collections from Postman (v2.0 and v2.1, or
   a whole Postman data export at once),
