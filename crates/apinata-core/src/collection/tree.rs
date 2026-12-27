@@ -831,9 +831,9 @@ impl Collection {
     /// Fails with `InvalidMove` for the root, `NotFound` for an unknown item, `Conflict` when a
     /// sibling to renumber changed on disk (before anything is deleted), `ChangedOnDisk` when the
     /// item or a folder above it is no longer of the kind that was loaded, such as a folder
-    /// swapped for a link (nothing is deleted), `UnsafeName` when Windows reads the path as
-    /// another one (nothing is deleted), and `Io` when a file system call fails before anything
-    /// is deleted. Once the item is gone, a sibling that cannot be renumbered fails with
+    /// swapped for a link, or has its name in another case now (nothing is deleted), `UnsafeName`
+    /// when Windows reads the path as another one (nothing is deleted), and `Io` when a file
+    /// system call fails before anything is deleted. Once the item is gone, a sibling that cannot be renumbered fails with
     /// `DeletedRenumber` (the delete stands), and the collection is reloaded so memory matches
     /// the disk.
     pub fn delete(&mut self, item: &ItemPath) -> Result<(), TreeError> {
