@@ -73,6 +73,8 @@ fn an_entry_that_does_not_have_its_line_to_itself_is_not_removed() {
     for text in [
         "info: {name: x, seq: 7}\n",
         "info:\n  name: x\n  seq: 7 # mine\n",
+        // A lone `\r` ends the comment, so both are on what counts as one line.
+        "info:\n  # own\r  seq: 7\n  name: x\n",
         "info:\n  name: x\n  seq: # mine\n    7\n",
         "info:\n  name: x\n  seq:\n    7\n",
         "info:\n  name: x\n  seq:\n",
