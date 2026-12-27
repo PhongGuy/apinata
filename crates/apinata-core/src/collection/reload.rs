@@ -257,9 +257,9 @@ impl Collection {
     /// Re-read the direct entries of `folder` (its items, sub-folders and their `folder.yml`)
     /// from disk, so a delete renumbers the siblings that are there now, not the ones this
     /// collection last saw. A folder not in the tree is left alone, and so is one that is no longer
-    /// real, or below such a one: what comes next refuses it.
+    /// real or changed its spelling, or below such a one: the item's own check decides.
     pub(crate) fn refresh_folder(&mut self, folder: &ItemPath) {
-        if check_folders(&self.root, folder).is_err() {
+        if check_folders(&self.root, folder).is_err() || self.is_alias(folder) {
             return;
         }
         let Some(known) = self.folder(folder) else {
@@ -291,6 +291,11 @@ impl Collection {
             }
         }
         self.catch_up_paths(paths.iter().map(PathBuf::as_path));
+    }
+
+    /// Whether the disk finds `item` only through another spelling; false when that can't be told.
+    fn is_alias(&self, item: &ItemPath) -> bool {
+        matches!(Listings::default().alias(&self.root, item), Ok(Some(_)))
     }
 
     #[must_use]

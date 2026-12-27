@@ -72,38 +72,21 @@ impl Refusal {
 }
 
 impl Spot<'_> {
-    /// Refuses what would leave the collection: a way through a linked folder, or on Windows a
-    /// name it reads as another. A linked file passes, since only the link is acted on, and so
-    /// does what is missing, which the caller judges.
+    /// Refuses what would reach another entry: a way through a linked folder, a name that its
+    /// folder lists in another spelling, or on Windows a name it reads as another. A linked file
+    /// passes, since only the link is acted on, and so does what is missing, which the caller
+    /// judges.
     pub(crate) fn check(&self) -> Result<(), Refusal> {
         let (root, item, kind) = match *self {
             Spot::Item { root, item, kind } => (root, item, kind),
             Spot::Environment { path, parent } => return check_environment(path, parent),
         };
-        if cfg!(windows) && windows_reads_another_name(item) {
-            return Err(Refusal::UnsafeName);
+        check_kinds(root, item, kind)?;
+        // Always a fresh listing, since an old answer could let the wrong entry go.
+        match Listings::default().alias(root, item)? {
+            Some(_) => Err(Refusal::Changed),
+            None => Ok(()),
         }
-        let mut at = Some(item.clone());
-        while let Some(path) = at.filter(|p| !p.is_root()) {
-            let full = path.to_path(root);
-            let in_place = match fs::symlink_metadata(&full) {
-                // A link whose target is gone or out of reach was a loaded file too.
-                Ok(meta) if kind == Kind::File && path == *item => {
-                    meta.is_file()
-                        || (meta.is_symlink() && !fs::metadata(&full).is_ok_and(|m| m.is_dir()))
-                }
-                Ok(meta) => meta.is_dir(),
-                // A folder above a missing entry may still be a link, so the walk goes on.
-                Err(e) if e.kind() == ErrorKind::NotFound => true,
-                Err(e) if e.kind() == ErrorKind::NotADirectory => false,
-                Err(source) => return Err(Refusal::Io { path: full, source }),
-            };
-            if !in_place {
-                return Err(Refusal::Changed);
-            }
-            at = path.parent();
-        }
-        Ok(())
     }
 
     /// Removes the file, or the link that stands for it.
@@ -155,6 +138,35 @@ impl Spot<'_> {
     }
 }
 
+/// Refuses unless `item` is still a `kind` and each folder above it a real one. A missing entry
+/// passes, and so does another spelling of a name.
+fn check_kinds(root: &Path, item: &ItemPath, kind: Kind) -> Result<(), Refusal> {
+    if cfg!(windows) && windows_reads_another_name(item) {
+        return Err(Refusal::UnsafeName);
+    }
+    let mut at = Some(item.clone());
+    while let Some(path) = at.filter(|p| !p.is_root()) {
+        let full = path.to_path(root);
+        let in_place = match fs::symlink_metadata(&full) {
+            // A link whose target is gone or out of reach was a loaded file too.
+            Ok(meta) if kind == Kind::File && path == *item => {
+                meta.is_file()
+                    || (meta.is_symlink() && !fs::metadata(&full).is_ok_and(|m| m.is_dir()))
+            }
+            Ok(meta) => meta.is_dir(),
+            // A folder above a missing entry may still be a link, so the walk goes on.
+            Err(e) if e.kind() == ErrorKind::NotFound => true,
+            Err(e) if e.kind() == ErrorKind::NotADirectory => false,
+            Err(source) => return Err(Refusal::Io { path: full, source }),
+        };
+        if !in_place {
+            return Err(Refusal::Changed);
+        }
+        at = path.parent();
+    }
+    Ok(())
+}
+
 /// The folder may be a link the user set up, so it has to lead where it led, not be a real one.
 /// Where that can't be told, only a real folder passes.
 fn check_environment(path: &Path, parent: Option<&Path>) -> Result<(), Refusal> {
@@ -181,11 +193,10 @@ fn check_environment(path: &Path, parent: Option<&Path>) -> Result<(), Refusal> 
 }
 
 /// Refuses unless each folder from the root down to `dir`, itself included, is a real one. A
-/// missing one passes, as in [`Spot::check`].
+/// missing one passes, as in [`Spot::check`], and so does one under another spelling, since what
+/// goes into it lands in the same folder.
 pub(crate) fn check_folders(root: &Path, dir: &ItemPath) -> Result<(), Refusal> {
-    let kind = Kind::Folder;
-    let item = dir;
-    Spot::Item { root, item, kind }.check()
+    check_kinds(root, dir, Kind::Folder)
 }
 
 /// [`check_folders`] for the folder an entry is to go to, which a refusal then names.

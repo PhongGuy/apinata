@@ -4,8 +4,8 @@
 use crate::tree_support;
 
 use apinata_core::{
-    Change, ChangeKind, Collection, DiskState, DropTarget, ItemKind, ItemPath, Trash, TrashError,
-    TrashHandle, TrashLog, TreeError, item_ops, restore_blocker,
+    Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, ItemKind, ItemPath, Trash,
+    TrashError, TrashHandle, TrashLog, TreeError, item_ops, restore_blocker,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -971,4 +971,168 @@ fn a_batch_of_events_leaves_what_opening_would_load() {
         assert_eq!(c.reload_paths(&[] as &[&Path]), []);
         assert_eq!(c.reload(), [], "backwards: {backwards}");
     }
+}
+
+/// Each way to take `item` from its place, with the error as text.
+fn take(c: &mut Collection, item: &str, way: &str, cut: &CopyReceipt) -> Result<(), String> {
+    let text = |e: TreeError| e.to_string();
+    let at = ip(item);
+    match way {
+        "for good" => {
+            let is_folder = c.folder(&at).is_some();
+            c.delete_for_good(&at, is_folder).map_err(text)
+        }
+        "empty" => c.delete_empty_folder(&at).map_err(text),
+        "rename" => c.rename(&at, "other", true).map(drop).map_err(text),
+        "move" => {
+            let to = DropTarget::Inside(ip("into"));
+            c.move_item(&at, to).map(drop).map_err(text)
+        }
+        "place" => {
+            let to = ip("into").join(at.file_name()).expect("valid");
+            c.place(&at, &to, &c.seq_record(&[]))
+                .map(drop)
+                .map_err(text)
+        }
+        "cut" => c.remove_copied(&at, cut).map_err(text),
+        way => deletes(c, item, way),
+    }
+}
+
+// Where names ignore case, `f` still finds the folder that another program named `F`.
+#[test]
+fn nothing_is_taken_through_a_name_that_changed_its_case() {
+    let ways = [
+        ("delete", "deleted"),
+        ("for good", "deleted"),
+        ("trash", "deleted"),
+        ("logged", "deleted"),
+        ("rename", "renamed"),
+        ("move", "moved"),
+        ("place", "moved"),
+        ("cut", "deleted"),
+        ("empty", "deleted"),
+    ];
+    // The entry that is renamed, the item that is acted on, and a document of it.
+    let cases = [
+        ("f", "F", "f", "f/x.yml"),
+        ("f", "F", "f/g", "f/g/y.yml"),
+        ("f", "F", "f/x.yml", "f/x.yml"),
+        ("a.yml", "A.yml", "a.yml", "a.yml"),
+        ("t", "T", "t", "t/folder.yml"),
+    ];
+    for (from, to, item, document) in cases {
+        for (way, done) in ways {
+            for kept in [false, true] {
+                if way == "empty" && item != "t" {
+                    continue;
+                }
+                let what = format!("{way} {item}, kept: {kept}");
+                let (dir, mut c) = every_kind();
+                if !ignores_case(&dir) {
+                    return;
+                }
+                fs::create_dir(dir.path().join("into")).expect("mkdir");
+                c.reload();
+                let (_, cut) = c.paste_source(&ip(item)).expect("source").for_cut();
+                if kept {
+                    edit(&mut c, document);
+                }
+                respell(&dir, from, to);
+                if kept {
+                    // The edits stay in the tree, as those of an item that is gone.
+                    c.reload();
+                }
+                let before = listing(dir.path());
+                let err = take(&mut c, item, way, &cut).expect_err(&what);
+                assert_eq!(listing(dir.path()), before, "{what}: {err}");
+                if kept {
+                    assert!(is_edited(&dir, &c, document), "{what}");
+                    continue;
+                }
+                // The record is locked and the folder read again before a logged delete.
+                if way != "logged" {
+                    let text = format!("it changed on disk, so nothing was {done}");
+                    assert_eq!(err, text, "{what}");
+                }
+                assert_eq!(loaded(&c), as_opened(&dir), "{what}");
+            }
+        }
+    }
+}
+
+// Writing the name alone would go into the entry as it is called now, or give it a `folder.yml`.
+#[test]
+fn a_rename_that_keeps_the_file_name_is_refused_as_well() {
+    for (item, name) in [("p", "p"), ("p/x.yml", "x")] {
+        for (rename_file, kept) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (dir, mut c) = open(&[
+                ("opencollection.yml", ROOT),
+                ("p/x.yml", &request("other", 1)),
+            ]);
+            if !ignores_case(&dir) {
+                return;
+            }
+            if kept {
+                edit(&mut c, "p/x.yml");
+            }
+            respell(&dir, "p", "P");
+            if kept {
+                c.reload();
+            }
+            let what = format!("{item}, with the file: {rename_file}, kept: {kept}");
+            let before = listing(dir.path());
+            let result = c.rename(&ip(item), name, rename_file);
+            assert_eq!(listing(dir.path()), before, "{what}: {result:?}");
+            let err = result.expect_err(&what).to_string();
+            assert_eq!(err, "it changed on disk, so nothing was renamed", "{what}");
+            assert_eq!(is_edited(&dir, &c, "p/x.yml"), kept, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_broken_file_is_not_taken_through_a_name_that_changed_its_case() {
+    for way in ["delete", "for good", "trash", "rename"] {
+        let (dir, mut c) = every_kind();
+        if !ignores_case(&dir) {
+            return;
+        }
+        respell(&dir, "bad.yml", "Bad.yml");
+        let before = listing(dir.path());
+        let taken = match way {
+            "rename" => {
+                (c.rename_broken_item(&ip("bad.yml"), "ok").map(drop)).map_err(|e| e.to_string())
+            }
+            way => deletes(&mut c, "bad.yml", way),
+        };
+        let err = taken.expect_err(way);
+        assert!(err.starts_with("it changed on disk"), "{way}: {err}");
+        assert_eq!(listing(dir.path()), before, "{way}");
+        assert_eq!(loaded(&c), as_opened(&dir), "{way}");
+    }
+}
+
+// A folder that can't be listed can't say what its entries are called.
+#[cfg(unix)]
+#[test]
+fn nothing_is_deleted_from_a_folder_that_cannot_be_listed() {
+    let (dir, mut c) = every_kind();
+    let guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o300);
+    if fs::read_dir(dir.path().join("f")).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let err = c.delete(&ip("f/x.yml")).expect_err("refused");
+    assert!(
+        matches!(&err, TreeError::Io { path, .. } if *path == dir.path().join("f")),
+        "{err:?}"
+    );
+    assert!(exists(&dir, "f/x.yml"));
+    c.reload();
+    assert!(
+        c.request(&ip("f/x.yml")).is_some(),
+        "it is not taken for gone"
+    );
+    guard.restore();
+    c.delete(&ip("f/x.yml")).expect("deletes");
 }

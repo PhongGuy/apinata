@@ -708,8 +708,8 @@ impl Collection {
     ///
     /// Fails with `InvalidMove` for the root, `NotFound` for an unknown or opaque item,
     /// `InvalidName` for a blank or unusable name (one the ignore rule hides included), and
-    /// `Conflict` or `Io` when a write fails. When the file name is to change, also fails before
-    /// any write with `ChangedOnDisk` or `UnsafeName` as [`Collection::delete`] does.
+    /// `Conflict` or `Io` when a write fails. Also fails before any write with `ChangedOnDisk` or
+    /// `UnsafeName` as [`Collection::delete`] does, whether or not the file name is to change.
     pub fn rename(
         &mut self,
         item: &ItemPath,
@@ -742,15 +742,11 @@ impl Collection {
         if let Some(target_name) = &target_name {
             self.refuse_hidden(&old.with_file_name(target_name), name)?;
         }
-        // Asked before the name is written, which would go through a swapped folder too.
+        // Asked before the name is written, which would go through a swapped folder or an old
+        // spelling too, so also when the file keeps its name.
         let kind = Kind::of(!is_request);
-        if target_name
-            .as_deref()
-            .is_some_and(|name| name != item.file_name())
-        {
-            let checked = self.spot(item, kind).check();
-            checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Renamed))?;
-        }
+        let checked = self.spot(item, kind).check();
+        checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Renamed))?;
         if is_request {
             let request = self.request_mut(item).ok_or_else(not_found)?;
             let doc = request.document_mut();
