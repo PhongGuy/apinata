@@ -503,11 +503,12 @@ impl Actor {
                 Ok(())
             }
             Command::Reload(paths) => {
-                for path in paths {
-                    self.contracts.touched(&path);
-                    let changes = self.collection.reload_path(&path);
-                    self.absorb(&changes);
+                for path in &paths {
+                    self.contracts.touched(path);
                 }
+                // One pass, since opening a collection reports every entry it holds at once.
+                let changes = self.collection.reload_paths(&paths);
+                self.absorb(&changes);
                 Ok(())
             }
             Command::ReloadAll => {

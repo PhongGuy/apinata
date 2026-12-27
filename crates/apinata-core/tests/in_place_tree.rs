@@ -908,3 +908,67 @@ fn overwriting_with_edits_kept_under_the_old_name_leaves_one_row_after_a_reload(
         assert_eq!(c.reload(), [], "{document}");
     }
 }
+
+#[test]
+fn an_event_for_the_new_name_alone_replaces_the_old_one() {
+    replaces_the_old_name(false);
+}
+
+#[test]
+fn an_event_for_the_new_name_alone_keeps_unsaved_edits_until_they_are_reverted() {
+    reverts_to_nothing(false);
+}
+
+#[test]
+fn unsaved_edits_come_back_with_the_old_name() {
+    for entry in EDITED {
+        let Some((dir, mut c)) = kept_edits(entry, true) else {
+            return;
+        };
+        let (old, new, document, _) = entry;
+        respell(&dir, new, old);
+        read_again(&dir, &mut c, old, false);
+        assert_eq!(loaded(&c), as_opened(&dir), "{document}");
+        assert!(is_edited(&dir, &c, document), "{document}");
+        let folder = c.folder(&ip("f")).expect("f");
+        assert_eq!(folder.disk_state(), DiskState::Present, "{document}");
+    }
+}
+
+#[test]
+fn a_batch_of_events_leaves_what_opening_would_load() {
+    for backwards in [false, true] {
+        let (dir, mut c) = every_kind();
+        let mut one_by_one = Collection::open(dir.path()).expect("opens");
+        let at = |rel: &str| dir.path().join(rel);
+        let mut events = Vec::new();
+        if ignores_case(&dir) {
+            for (old, new) in [("a.yml", "A.yml"), ("f/x.yml", "f/X.yml"), ("f", "F")] {
+                respell(&dir, old, new);
+                events.push(at(new));
+            }
+        } else {
+            fs::remove_file(at("a.yml")).expect("rm");
+            fs::remove_dir_all(at("f")).expect("rm");
+            events.extend([at("a.yml"), at("f")]);
+        }
+        fs::write(at("new.yml"), request("new", 7)).expect("write");
+        fs::write(at("bad.yml"), request("mended", 8)).expect("write");
+        events.extend([at("new.yml"), at("bad.yml")]);
+        if backwards {
+            events.reverse();
+        }
+        // What is reported twice or lies elsewhere changes nothing.
+        events.push(events[0].clone());
+        events.push(PathBuf::from("/elsewhere/a.yml"));
+        let changes = c.reload_paths(&events);
+        assert!(!changes.is_empty());
+        assert_eq!(loaded(&c), as_opened(&dir), "backwards: {backwards}");
+        for event in &events {
+            one_by_one.reload_path(event);
+        }
+        assert_eq!(loaded(&one_by_one), loaded(&c), "backwards: {backwards}");
+        assert_eq!(c.reload_paths(&[] as &[&Path]), []);
+        assert_eq!(c.reload(), [], "backwards: {backwards}");
+    }
+}

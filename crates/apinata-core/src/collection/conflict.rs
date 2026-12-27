@@ -85,7 +85,7 @@ impl Collection {
     }
 
     // Read-only twin of `document_at_mut`, resolving the same paths.
-    fn document_at(&self, path: &Path) -> Option<&Document> {
+    pub(super) fn document_at(&self, path: &Path) -> Option<&Document> {
         let rel = self.item_path(path)?;
         let segments: Vec<&str> = rel.segments().collect();
         match segments.as_slice() {

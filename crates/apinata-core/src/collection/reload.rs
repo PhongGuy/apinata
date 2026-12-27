@@ -1,6 +1,6 @@
-//! Folding on-disk changes back into an open collection, one watcher path at a time. Bytes
-//! that match the last read or write are ignored, so Apinata's own writes never come back as
-//! changes; a dirty draft outlives its file.
+//! Folding on-disk changes back into an open collection, one pass over the paths a watcher
+//! reports or over all of them. Bytes that match the last read or write are ignored, so
+//! Apinata's own writes never come back as changes; a dirty draft outlives its file.
 
 use super::{
     Collection, ENVIRONMENTS_DIR, Environment, FOLDER_FILE, Folder, Ignore, ROOT_FILE,
@@ -76,7 +76,20 @@ impl Collection {
     /// still holds there. Failures to read or parse become load errors. Changes kept for
     /// [`Collection::take_changes`] come first, whatever `path` is.
     pub fn reload_path(&mut self, path: &Path) -> Vec<Change> {
-        self.catch_up_path(path);
+        self.reload_paths(&[path])
+    }
+
+    /// [`Collection::reload_path`] for all of `paths` in one pass, which is much faster for many
+    /// paths in one folder. The paths are folded in the order given. Then, in each folder where one
+    /// of them showed something new, so is every known entry that has its name in another case now;
+    /// other folders are left alone. Changes kept for [`Collection::take_changes`] come first and
+    /// are all an empty slice returns; the rest follow as they were found. A path outside the
+    /// collection is skipped, and one given twice changes nothing more. While the disk stays as it
+    /// is, the collection ends up as after one call for each path. It never fails: a file that
+    /// can't be read becomes a load error, and in a folder that can't be listed every name counts
+    /// as it was loaded.
+    pub fn reload_paths(&mut self, paths: &[impl AsRef<Path>]) -> Vec<Change> {
+        self.catch_up_paths(paths.iter().map(AsRef::as_ref));
         self.take_changes()
     }
 
@@ -101,8 +114,64 @@ impl Collection {
 
     /// Fold `path` on core's own account and keep what it finds.
     pub(crate) fn catch_up_path(&mut self, path: &Path) {
-        let found = self.fold_path(path);
-        self.keep_changes(found);
+        self.catch_up_paths([path]);
+    }
+
+    /// Folds `paths` as one pass, so a folder is not listed again for each entry in it, and
+    /// settles the folders where one of them appeared once, at the end.
+    fn catch_up_paths<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>) {
+        let mut names = Listings::default();
+        let mut grown = BTreeSet::new();
+        for path in paths {
+            let Some(rel) = self.item_path(path) else {
+                continue;
+            };
+            let shown = self.is_shown(&rel);
+            let found = self.fold_in_pass(path, &mut names);
+            self.keep_changes(found);
+            if !shown && self.is_shown(&rel) {
+                grown.extend(rel.parent());
+            }
+        }
+        // What appeared may be a known entry under a new name, and the old one gets no event.
+        let known: Vec<PathBuf> = grown.iter().flat_map(|dir| self.known_in(dir)).collect();
+        for path in known {
+            let alias = self
+                .item_path(&path)
+                .and_then(|rel| names.alias(&self.root, &rel).ok().flatten());
+            if alias.is_some() {
+                let found = self.fold_in_pass(&path, &mut names);
+                self.keep_changes(found);
+            }
+        }
+    }
+
+    /// Whether the tree holds `item` as something the disk had when it was last read, a file
+    /// that failed to load included.
+    fn is_shown(&self, item: &ItemPath) -> bool {
+        let full = item.to_path(&self.root);
+        self.folder(item).is_some_and(|f| !f.removed)
+            || self
+                .document_at(&full)
+                .is_some_and(|d| d.disk_state() != DiskState::Removed)
+            || self.opaque_item(item).is_some()
+            || self.load_errors.iter().any(|e| e.path() == full)
+    }
+
+    /// The path of everything the collection holds directly in `dir`, load errors included.
+    fn known_in(&self, dir: &ItemPath) -> BTreeSet<PathBuf> {
+        let full = dir.to_path(&self.root);
+        let environments = self.environments.iter().map(Environment::path);
+        let broken = self.load_errors.iter().map(FileError::path);
+        let mut known: BTreeSet<PathBuf> = environments
+            .chain(broken)
+            .filter(|path| path.parent() == Some(full.as_path()))
+            .map(Path::to_path_buf)
+            .collect();
+        if let Some(folder) = self.folder(dir) {
+            known.extend(folder.siblings().iter().map(|s| s.path().to_path_buf()));
+        }
+        known
     }
 
     /// Keep `changes`, which the caller found but does not hand on.
@@ -221,11 +290,7 @@ impl Collection {
                 paths.insert(path);
             }
         }
-        let mut names = Listings::default();
-        for path in paths {
-            let found = self.fold_in_pass(&path, &mut names);
-            self.keep_changes(found);
-        }
+        self.catch_up_paths(paths.iter().map(PathBuf::as_path));
     }
 
     #[must_use]
