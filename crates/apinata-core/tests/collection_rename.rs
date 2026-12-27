@@ -40,6 +40,15 @@ fn a_rename_changes_only_the_name_line_and_keeps_the_directory() {
 }
 
 #[test]
+fn a_rename_keeps_every_other_byte() {
+    let text = "# team\r\nopencollection: \"1.0.0\" # c\r\ninfo:\r\n  name: Old # c\r\nnote: 1.10";
+    let (dir, mut c) = open_root(text);
+    c.rename_collection("New").expect("renames");
+    assert_eq!(root_text(&dir), text.replace("Old", "New"));
+    assert_eq!(c.name(), "New");
+}
+
+#[test]
 fn a_rename_keeps_unsaved_edits_unsaved() {
     let (dir, mut c) = open_root(ROOT);
     let presets = CollectionPresets::new("", "http://127.0.0.1:1");

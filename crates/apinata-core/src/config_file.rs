@@ -347,9 +347,9 @@ impl CollectionFile {
 
     /// Write `info.name` through to disk, keeping unsaved edits unsaved.
     pub(crate) fn write_name(&mut self, name: &str) -> Result<(), SaveError> {
-        self.inner.doc.write_through(
-            &["info", "name"],
-            Value::from(name),
+        self.inner.doc.write_info(
+            "name",
+            Some(Value::from(name)),
             &[COLLECTION_TOP, COLLECTION_INFO],
         )
     }
