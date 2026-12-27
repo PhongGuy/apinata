@@ -816,6 +816,8 @@ mod sidebar_trash;
 mod sidebar_trash_tabs;
 mod sidebar_tree_details;
 mod sidebar_tree_undo;
+#[cfg(unix)]
+mod sidebar_undo_again;
 mod sidebar_unsupported;
 mod sio_connect;
 mod sio_draft_save;

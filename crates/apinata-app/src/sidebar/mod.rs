@@ -25,7 +25,6 @@ use apinata_core::{DropTarget, ItemPath, RequestKind};
 use gpui_kit::Role;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Cancel, SelectDown, SelectUp};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
@@ -2127,8 +2126,8 @@ impl Sidebar {
                     .map(|(id, item)| (key(id), item)),
             );
         }
-        for (kind, summary) in done.iter().filter_map(Batch::summary) {
-            window.push_toast(ui::kind_toast(kind, summary), cx);
+        for batch in &done {
+            self.show_summary(batch, window, cx);
         }
         for batch in done.iter().filter(|b| !b.tickets().is_empty()) {
             let (root, generation) = (batch.root().to_path_buf(), batch.generation());
@@ -2136,13 +2135,31 @@ impl Sidebar {
                 // Undone at once, so it takes no older step's place under the cap.
                 let entry = self.new_entry(root, generation, batch.trashed());
                 self.history.push(TreeStep::Delete(entry));
-                self.restore_step(self.history.len() - 1, window, cx);
+                self.restore_step(self.history.len() - 1, false, window, cx);
                 continue;
             }
             let entry = self.push_delete(root.clone(), generation, batch.trashed(), cx);
             let undo = self.undo_action(entry, &root, generation, cx);
             crate::undo_toast::show_delete_toast(batch.trashed_message(), entry, undo, window, cx);
         }
+    }
+
+    // Tells what a batch could not do. A restore whose step is still in the history, as something
+    // was in its way, offers a new Undo of that step: the button of its delete may be spent.
+    fn show_summary(&self, batch: &Batch, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, text)) = batch.summary() else {
+            return;
+        };
+        let kept = batch.undoes().map(|(id, _)| id).filter(|id| {
+            let ours = |s: &TreeStep| matches!(s, TreeStep::Delete(d) if d.id == *id);
+            self.history.iter().any(ours)
+        });
+        let Some(entry) = kept else {
+            window.push_toast(ui::kind_toast(kind, text), cx);
+            return;
+        };
+        let undo = self.undo_action(entry, batch.root(), batch.generation(), cx);
+        crate::undo_toast::show_refused_toast(kind, text, entry, undo, window, cx);
     }
 
     // A removal into the trash the sidebar did not send, such as a spec update's, is undone as
@@ -2237,7 +2254,7 @@ impl Sidebar {
     fn undo_entry(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let ours = |s: &TreeStep| matches!(s, TreeStep::Delete(d) if d.id == id);
         if let Some(ix) = self.history.iter().position(ours) {
-            self.restore_step(ix, window, cx);
+            self.restore_step(ix, true, window, cx);
         }
     }
 
@@ -2255,29 +2272,27 @@ impl Sidebar {
         }
     }
 
-    // Undoes the step `next_undo` picks, closing a delete's toast.
+    // Undoes the step `next_undo` picks.
     fn undo_newest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.next_undo() else {
             return;
         };
         // The answer to a restore on its way decides which step of its collection is next. A
-        // claimed delete still landing is restored first too, as a move or rename undone before
-        // it could take its place away.
-        let instance = self.history[ix].instance();
-        let placed = matches!(self.history[ix], TreeStep::Placed { .. });
+        // claimed delete still landing is restored first too where this step could take its
+        // place: by a move or rename, or by a delete of the same path.
+        let step = &self.history[ix];
+        let (instance, paths) = (step.instance(), step.paths());
+        let placed = matches!(step, TreeStep::Placed { .. });
         let holds = |b: &Batch| {
-            (b.undoes().is_some() || placed && b.undo_owed())
+            let shares = || b.paths().any(|p| paths.iter().any(|q| history::meet(p, q)));
+            (b.undoes().is_some() || b.undo_owed() && (placed || shares()))
                 && (b.root(), b.generation()) == instance
         };
         if self.batches.iter().any(holds) {
             return;
         }
-        if let TreeStep::Delete(d) = &self.history[ix] {
-            window.remove_notification1::<crate::undo_toast::UndoToast>(
-                crate::undo_toast::toast_key(d.id),
-                cx,
-            );
-            self.restore_step(ix, window, cx);
+        if let TreeStep::Delete(_) = &self.history[ix] {
+            self.restore_step(ix, false, window, cx);
         } else if let TreeStep::Placed {
             root,
             generation,

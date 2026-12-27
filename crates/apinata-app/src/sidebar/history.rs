@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use apinata_core::{ItemPath, restore_blocker};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Context, Window, actions};
 
 use super::batch::{Batch, Verb, redo_delete_ask};
@@ -14,6 +15,7 @@ use crate::command::{Command, Notice, NoticeKind, TreeOp, not_restored_why};
 use crate::snapshot::DiskState;
 use crate::stale::{is_within, rebase};
 use crate::ui::ToastKind;
+use crate::undo_toast::{UndoToast, toast_key};
 use crate::workspace::Workspace;
 
 actions!(
@@ -79,7 +81,7 @@ impl TreeStep {
     }
 
     // Every path the step names, for a move or rename both ends of it.
-    fn paths(&self) -> Vec<ItemPath> {
+    pub(super) fn paths(&self) -> Vec<ItemPath> {
         match self {
             TreeStep::Delete(d) => d.trashed.iter().map(|(_, item)| item.clone()).collect(),
             TreeStep::Placed { items, .. } => (items.iter())
@@ -125,6 +127,11 @@ impl Gesture {
     fn finished(&self) -> bool {
         self.sent.values().all(|s| s.outcome.is_some())
     }
+}
+
+/// Whether the two are one path, or one lies inside the other.
+pub(super) fn meet(a: &ItemPath, b: &ItemPath) -> bool {
+    is_within(a, b) || is_within(b, a)
 }
 
 /// The commands whose records put `items` back.
@@ -466,10 +473,9 @@ impl Sidebar {
             if let Some(blockers) = step.blockers() {
                 waiting = waiting.or(Some(ix));
                 paths.extend(blockers);
-            } else if !(held.iter()).any(|(of, path)| {
-                let meets = |p: &ItemPath| is_within(p, path) || is_within(path, p);
-                *of == instance && paths.iter().any(meets)
-            }) {
+            } else if !(held.iter())
+                .any(|(of, path)| *of == instance && paths.iter().any(|p| meet(p, path)))
+            {
                 return Some(ix);
             }
             held.extend(paths.into_iter().map(|path| (instance, path)));
@@ -479,8 +485,15 @@ impl Sidebar {
 
     /// Sends one restore per trashed item of the delete at `ix` and tracks them as a batch, so an
     /// undo is reported by one toast. The step keeps its place until `settle_undo`. A refused one
-    /// sends only what can go back by now.
-    pub(super) fn restore_step(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// sends only what can go back by now; with nothing to send, an undo that was `clicked` spent
+    /// its button and gets a new one, while a key gets only the error.
+    pub(super) fn restore_step(
+        &mut self,
+        ix: usize,
+        clicked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(TreeStep::Delete(d)) = self.history.get(ix) else {
             return;
         };
@@ -519,7 +532,10 @@ impl Sidebar {
             .with_unsent(blocked)
             .undoing(entry, tickets);
         if ids.is_empty() {
-            if let Some((kind, text)) = batch.summary() {
+            // The log keeps few buttons, and a key held down would push all others out.
+            if clicked {
+                self.show_summary(&batch, window, cx);
+            } else if let Some((kind, text)) = batch.summary() {
                 window.push_toast(ui::kind_toast(kind, text), cx);
             }
             return;
@@ -527,6 +543,7 @@ impl Sidebar {
         if let Some(TreeStep::Delete(d)) = self.history.get_mut(ix) {
             d.state = UndoState::Restoring;
         }
+        window.remove_notification1::<UndoToast>(toast_key(entry), cx);
         self.workspace.update(cx, |w, _| w.track_batch(&root, &ids));
         self.batches.push(batch);
     }

@@ -14,9 +14,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-type Harness = (SidebarHarness, Arc<FakeTrash>);
+pub(crate) type Harness = (SidebarHarness, Arc<FakeTrash>);
 
-fn open(cx: &mut TestAppContext, more: Vec<(&'static str, String)>) -> Harness {
+pub(crate) fn open(cx: &mut TestAppContext, more: Vec<(&'static str, String)>) -> Harness {
     let mut files = vec![
         ("opencollection.yml", ROOT.to_string()),
         ("a.yml", request("a", "http://x/a")),
@@ -35,13 +35,13 @@ fn open(cx: &mut TestAppContext, more: Vec<(&'static str, String)>) -> Harness {
     (h, bin)
 }
 
-fn expand(cx: &mut TestAppContext, h: &SidebarHarness, dir: &str) {
+pub(crate) fn expand(cx: &mut TestAppContext, h: &SidebarHarness, dir: &str) {
     cx.update_window(h.win, |_, w, cx| w.click(row(dir), cx))
         .unwrap();
     frame(cx, h.win);
 }
 
-fn rename(cx: &mut TestAppContext, h: &SidebarHarness, path: &str, name: &str) {
+pub(crate) fn rename(cx: &mut TestAppContext, h: &SidebarHarness, path: &str, name: &str) {
     let root = h.root.clone();
     cx.update_window(h.win, |_, w, cx| {
         (h.view).update(cx, |v, cx| v.start_rename(&root, &ip(path), w, cx))
@@ -282,4 +282,58 @@ fn a_key_pressed_after_claiming_a_landing_delete_leaves_the_rename_alone(cx: &mu
     assert_eq!(bin.len(), 0);
     undo(cx, &h);
     assert_eq!(tree(&h.root), start);
+}
+
+// The newer delete is meant by both keys, and it needs the name the older one would take.
+#[gpui_kit::test]
+fn a_claimed_delete_goes_back_before_an_older_one_of_the_same_path(cx: &mut TestAppContext) {
+    let (h, bin) = open(cx, vec![]);
+    let a = h.root.join("a.yml");
+    select_and_delete(cx, &h, "a.yml");
+    fs::write(&a, request("newer", "http://x/9")).unwrap();
+    reload(cx, &h);
+    delete_then_ctrl_z_at_once(cx, &h, "a.yml", 2);
+    let text = |at: &Path| fs::read_to_string(at).unwrap();
+    assert!(text(&a).contains("http://x/9"), "{}", text(&a));
+    assert_eq!(bin.len(), 1);
+    fs::remove_file(&a).unwrap();
+    undo(cx, &h);
+    assert!(text(&a).contains("http://x/a"), "the older one was kept");
+    assert_eq!(bin.len(), 0);
+}
+
+#[gpui_kit::test]
+fn a_refused_delete_holds_no_step_of_another_collection(cx: &mut TestAppContext) {
+    let (h, bin) = open(cx, vec![]);
+    let other = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", &folder("f")),
+        ("f/y.yml", &request("y", "http://x/y")),
+    ]);
+    let root = other.path().to_path_buf();
+    h.ws.update(cx, |w, cx| w.open(root.clone(), cx));
+    cx.run_until_parked();
+    frame(cx, h.win);
+    cx.update_window(h.win, |_, w, cx| {
+        (h.view).update(cx, |v, cx| v.start_rename(&root, &ip("f"), w, cx))
+    })
+    .unwrap();
+    frame(cx, h.win);
+    cx.update_window(h.win, |_, w, cx| {
+        w.input("k", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    frame(cx, h.win);
+    assert!(root.join("k/y.yml").exists());
+    select_and_delete(cx, &h, "f/x.yml");
+    let swapped = swap(h.root.join("f"));
+    undo(cx, &h);
+    assert_eq!(said(cx), F_IS_GONE);
+    undo(cx, &h);
+    assert!(root.join("f/y.yml").exists(), "its own f has its name back");
+    swapped.put_right(cx, &h);
+    undo(cx, &h);
+    assert!(h.root.join("f/x.yml").exists());
+    assert_eq!(bin.len(), 0);
 }

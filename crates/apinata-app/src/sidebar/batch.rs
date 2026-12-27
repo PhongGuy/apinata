@@ -224,6 +224,11 @@ impl Batch {
             .collect()
     }
 
+    /// The item of each tracked command.
+    pub fn paths(&self) -> impl Iterator<Item = &ItemPath> {
+        self.items.values()
+    }
+
     /// The collection the batch was sent to.
     pub fn root(&self) -> &Path {
         &self.root
