@@ -1,7 +1,6 @@
 //! Single `info` entries put into a text and taken out of it.
 
 use super::*;
-use crate::order;
 use std::path::Path;
 
 const ORDER: &[&[&str]] = &[order::TOP, order::INFO];
@@ -194,4 +193,33 @@ fn an_edit_of_a_written_file_gives_what_the_writer_would() {
     refused.dedup();
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(refused[0].ends_with("struct-blockkey-after-blank.yml"));
+}
+
+#[test]
+fn a_renumbered_text_is_told_from_any_other_change() {
+    let text = |seq: &str| format!("# a\ninfo:\n  name: x # b\n  seq: {seq} # c\nnote: 1.10\n");
+    for own in ["1", "0x3", "1.0", "3", "\"3\"", "soon", "~", "&s 1"] {
+        let now = text(own.replace(own.trim_start_matches("&s "), "3").as_str());
+        assert!(same_but_seq(&text(own), &now), "{own}");
+        assert!(!same_but_seq(&text(own), &format!("{now}# d\n")), "{own}");
+        assert!(!same_but_seq(&text(own), &now.replace("1.10", "1.1")));
+        assert!(!same_but_seq(
+            &text(own),
+            &now.replace("name: x", "name: y")
+        ));
+    }
+    // Not how the app writes a number, though it reads as one.
+    assert!(!same_but_seq(&text("1"), &text("0x3")));
+    let none = text("3").replace("  seq: 3 # c\n", "");
+    let put_in = none.replace("# b\n", "# b\n  seq: 3\n");
+    assert!(same_but_seq(&none, &put_in));
+    for now in ["soon", "-1", "1.5", "~", "[3]"] {
+        assert!(!same_but_seq(&text("1"), &text(now)), "{now}");
+    }
+    assert!(!same_but_seq(&text("1"), &none));
+    assert!(!same_but_seq(&text("1"), "info: ["));
+    assert!(!same_but_seq("info: [", &text("3")));
+    // The own `seq` has no place that can be written.
+    assert!(!same_but_seq(&text(""), &text("3")));
+    assert!(!same_but_seq(&text("[1]"), &text("3")));
 }

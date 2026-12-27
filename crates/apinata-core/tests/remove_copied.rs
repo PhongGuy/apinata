@@ -1117,6 +1117,31 @@ fn renumbered_auth_blocks_that_read_alike_stay_until_they_are_cut_again() {
     }
 }
 
+// What a renumbering in the file's own text makes of it, written by hand.
+#[test]
+fn an_original_with_another_seq_goes_and_one_with_more_stays() {
+    let text = format!("# c\n{}note: 1.10\n", request("x", 3));
+    for (seq, goes) in [
+        ("seq: 2", true),
+        ("seq: 2 # new", false),
+        ("seq: 2\n", false),
+        ("seq: \"2\"", false),
+        ("seq: 0x2", false),
+    ] {
+        let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("x.yml", &text)]);
+        let (target, receipt) = copied(&c, "x.yml");
+        write(&dir, "x.yml", &text.replace("seq: 3", seq));
+        let result = c.remove_copied(&ip("x.yml"), &receipt);
+        assert_eq!(exists(&dir, "x.yml"), !goes, "{seq}");
+        if goes {
+            result.expect("removes");
+            assert_eq!(read(&target, "x.yml"), text.replace("seq: 3", "seq: 1"));
+        } else {
+            changed_since(result);
+        }
+    }
+}
+
 // The app watches every folder of an open collection. On Windows that keeps a handle on each,
 // which may let a removed folder linger in the one above it.
 #[test]

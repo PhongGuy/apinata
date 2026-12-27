@@ -1,6 +1,7 @@
 //! Single `info` entries edited in a file's text, with every other byte left alone.
 
-use crate::document::change_value;
+use crate::document::{as_seq, change_value};
+use crate::order;
 use crate::yaml::checked::reads_back_as;
 use crate::yaml::emit::to_bruno_yaml;
 use apinata_format::{Entries, Entry, entries_of, read_mapping};
@@ -24,6 +25,22 @@ pub(crate) fn with_info(
         }
     }
     reads_back_as(&new, &root).then_some(new)
+}
+
+/// Whether `now` is exactly `own` with the `seq` of `now` put in, as a renumbering does it.
+/// `false` when either text doesn't read, `now` has no whole, non-negative `seq`, or `own` can't
+/// be edited.
+pub(crate) fn same_but_seq(own: &str, now: &str) -> bool {
+    let order = &[order::TOP, order::INFO];
+    let renumbered = || {
+        let now = read_mapping(now.as_bytes()).ok()?;
+        let seq = Value::from(as_seq(now.get("info")?.get("seq")?)?);
+        let mut root = read_mapping(own.as_bytes()).ok()?;
+        // Written even over an equal value: `0x3` that became 2 and then 3 again is now `3`.
+        let new = changed(own, &mut root, "seq", Some(&seq), order)?;
+        reads_back_as(&new, &root).then_some(new)
+    };
+    renumbered().is_some_and(|new| new == now)
 }
 
 /// `text` with one entry of its `info` written anew or removed, and `root`, its content, with the
