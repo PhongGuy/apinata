@@ -39,7 +39,9 @@ fn names(dir: &TempDir) -> Vec<String> {
 fn refused(dir: &TempDir, doc: &mut Document) -> SaveError {
     let state = |doc: &Document| {
         let trees = (doc.saved.clone(), doc.root.clone());
-        (trees, doc.loaded_hash, doc.old_auth, doc.disk)
+        let unsaved = (doc.unsaved, doc.is_dirty());
+        let hashes = (doc.loaded_hash, doc.conflict_hash);
+        (trees, unsaved, hashes, doc.old_auth, doc.disk)
     };
     let (before, listed) = (state(doc), names(dir));
     let text = std::fs::read(doc.path()).ok();
@@ -171,6 +173,31 @@ fn a_file_that_changed_is_a_conflict_and_one_that_went_is_not_found() {
     std::fs::create_dir(doc.path()).expect("mkdir");
     let error = refused(&dir, &mut doc);
     assert!(matches!(error, SaveError::Io { .. }), "{error:?}");
+}
+
+// A conflict is reported once for the same content, until a write of ours ends it.
+#[test]
+fn a_write_ends_a_reported_conflict_and_a_refusal_does_not() {
+    for seq_line in ["seq: 1", "seq:"] {
+        let text = TEXT.replace("seq: 1", seq_line);
+        let theirs = text.replace("url: u", "url: theirs");
+        let (dir, mut doc) = load(&text);
+        doc.set(&["http", "url"], Value::from("mine"), ORDER);
+        doc.mark_unsaved();
+        let reload_theirs = |doc: &mut Document| {
+            std::fs::write(doc.path(), &theirs).expect("write");
+            let fresh = Document::load(doc.path()).expect("loads");
+            doc.refresh(fresh)
+        };
+        assert_eq!(reload_theirs(&mut doc), Refresh::Conflict, "{seq_line}");
+        let error = refused(&dir, &mut doc);
+        assert!(matches!(error, SaveError::Conflict { .. }), "{error:?}");
+        assert_eq!(reload_theirs(&mut doc), Refresh::Unchanged, "{seq_line}");
+        std::fs::write(doc.path(), &text).expect("write");
+        doc.write_info("seq", seq(2), ORDER).expect("writes");
+        assert!(doc.is_dirty());
+        assert_eq!(reload_theirs(&mut doc), Refresh::Conflict, "{seq_line}");
+    }
 }
 
 #[test]
