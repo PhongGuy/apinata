@@ -1,6 +1,7 @@
 //! Which texts are kept, and how a new name and `seq` go into one.
 
 use super::*;
+use crate::info_text::tests::fixture_items;
 
 #[test]
 fn comments_are_told_from_other_number_signs() {
@@ -159,30 +160,11 @@ fn a_name_and_seq_that_are_right_already_are_left_alone() {
     }
 }
 
-/// The `.yml` files under `dir` that hold `info`, other than collection roots, with their paths.
-fn items(dir: &std::path::Path, found: &mut Vec<(String, String)>) {
-    for entry in std::fs::read_dir(dir).expect("lists") {
-        let path = entry.expect("entry").path();
-        if path.is_dir() {
-            items(&path, found);
-        } else if path.extension().is_some_and(|e| e == "yml")
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && read_mapping(text.as_bytes())
-                .is_ok_and(|root| root.contains_key("info") && !root.contains_key("opencollection"))
-        {
-            found.push((path.display().to_string(), text));
-        }
-    }
-}
-
 // A comment on each end shows that nothing around the change moved.
 #[test]
 fn every_fixture_item_keeps_its_text_under_a_new_name_and_seq() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let mut found = Vec::new();
-    items(&dir, &mut found);
     let mut lost = Vec::new();
-    for (path, text) in &found {
+    for (path, text) in &fixture_items() {
         let text = format!("# first\n{text}\n# last");
         match renamed(&text, "new # name", 987) {
             Some(new) => {
@@ -195,7 +177,6 @@ fn every_fixture_item_keeps_its_text_under_a_new_name_and_seq() {
             None => lost.push(path.clone()),
         }
     }
-    assert!(found.len() > 500, "{}", found.len());
     // The `info` of this one is no mapping, so it has no place for either.
     let [lost] = lost.as_slice() else {
         panic!("{lost:?}")

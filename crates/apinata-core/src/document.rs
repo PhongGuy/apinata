@@ -891,6 +891,20 @@ pub(crate) fn set_value(map: &mut Mapping, keys: &[&str], value: Value, order: &
     set_in(map, keys, value, order, 0);
 }
 
+/// Set the value at `keys` in a bare tree, or remove it for `None`. Returns whether that changed
+/// anything.
+pub(crate) fn change_value(
+    map: &mut Mapping,
+    keys: &[&str],
+    value: Option<Value>,
+    order: &[&[&str]],
+) -> bool {
+    match value {
+        Some(value) => set_in(map, keys, value, order, 0),
+        None => remove_in(map, keys),
+    }
+}
+
 /// Set `keys` under `map`, returning whether anything changed.
 fn set_in(map: &mut Mapping, keys: &[&str], value: Value, order: &[&[&str]], depth: usize) -> bool {
     let Some((key, rest)) = keys.split_first() else {
