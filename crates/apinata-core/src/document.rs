@@ -406,27 +406,6 @@ impl Document {
         self.disk = DiskState::Broken;
     }
 
-    /// Set `keys` in the saved snapshot and write it; only once that succeeds is the draft set
-    /// too. Unsaved edits stay unsaved. For a document already on disk: a removed one fails
-    /// with `Io` (`NotFound`) rather than recreating its file from the snapshot.
-    pub(crate) fn write_through(
-        &mut self,
-        keys: &[&str],
-        value: Value,
-        order: &[&[&str]],
-    ) -> Result<(), SaveError> {
-        if self.disk == DiskState::Removed {
-            return Err(removed_error(&self.path));
-        }
-        let mut snapshot = self.saved.clone();
-        if set_in(&mut snapshot, keys, value.clone(), order, 0) {
-            self.write_tree(&snapshot, false)?;
-            self.saved = snapshot;
-        }
-        set_in(&mut self.root, keys, value, order, 0);
-        Ok(())
-    }
-
     /// Set `info.<key>`, or remove it for `None`, in the file, the saved snapshot and the draft.
     /// Other unsaved edits stay unsaved. In the file only that value changes; one that has no safe
     /// place for it is written afresh. `order` places a new key as in [`Document::set`].
@@ -501,32 +480,26 @@ impl Document {
         self.disk = DiskState::Present;
     }
 
-    /// `write_through` for a list; an empty list removes the key from snapshot and draft alike.
+    /// Set the list at `keys`, or remove the key when it is empty, in the saved snapshot and write
+    /// that; only once it is written is the draft changed too. Other unsaved edits stay unsaved.
+    /// A removed document fails with `Io` (`NotFound`) rather than coming back from the snapshot.
     pub(crate) fn write_through_list(
         &mut self,
         keys: &[&str],
         items: Vec<Value>,
         order: &[&[&str]],
     ) -> Result<(), SaveError> {
-        if !items.is_empty() {
-            return self.write_through(keys, Value::Sequence(items), order);
-        }
         if self.disk == DiskState::Removed {
             return Err(removed_error(&self.path));
         }
+        let value = (!items.is_empty()).then_some(Value::Sequence(items));
         let mut snapshot = self.saved.clone();
-        if remove_in(&mut snapshot, keys) {
+        if change_value(&mut snapshot, keys, value.clone(), order) {
             self.write_tree(&snapshot, false)?;
             self.saved = snapshot;
         }
-        remove_in(&mut self.root, keys);
+        change_value(&mut self.root, keys, value, order);
         Ok(())
-    }
-
-    /// Remove `keys` from the saved snapshot and write it, then from the draft, as
-    /// `write_through` sets them.
-    pub(crate) fn remove_through(&mut self, keys: &[&str]) -> Result<(), SaveError> {
-        self.write_through_list(keys, Vec::new(), &[])
     }
 
     /// `Conflict` when the file no longer holds the bytes last read or written; for a document

@@ -754,7 +754,7 @@ impl Collection {
         if is_request {
             let request = self.request_mut(item).ok_or_else(not_found)?;
             let doc = request.document_mut();
-            doc.write_through(&["info", "name"], Value::from(name), INFO_ORDER)?;
+            doc.write_info("name", Some(Value::from(name)), INFO_ORDER)?;
         } else {
             let folder = self.folder_mut(item).ok_or_else(not_found)?;
             write_folder(folder, Some(name), None)?;
