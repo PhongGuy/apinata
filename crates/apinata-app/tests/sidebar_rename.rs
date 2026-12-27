@@ -538,10 +538,10 @@ fn f2_on_the_collection_row_renames_only_its_display_name(cx: &mut TestAppContex
     ));
     type_and(cx, &h, "Renamed collection", "enter");
     frame(cx, h.win);
-    // The writer's own layout, with only the name changed.
+    // Only the name changes, and the file keeps its layout.
     assert_eq!(
         root_text(&h),
-        "opencollection: 1.0.0\n\ninfo:\n  name: Renamed collection\n"
+        "opencollection: 1.0.0\ninfo:\n  name: Renamed collection\n"
     );
     assert!(h.root.join("health.yml").exists(), "the directory stays");
     assert_eq!(renaming(cx, &h), None);

@@ -2763,19 +2763,22 @@ a duplicate gives no notice of that, and the original keeps its comments. The ap
 editors don't show comments, so when some reach another collection a notice asks you to
 check them for secrets.
 
-Comments in a request or folder last only until the app next changes its file, since it
-then writes the whole file afresh. Saving an edit and renaming do that, and so does a new
-position. A move, a cut, a delete and Sort by name can give one to other items in the
-folder too, so requests and folders that stay there can lose their comments, without a
-notice.
+Saving an edit writes the whole file of a request or folder afresh, without its comments.
+A new name or position doesn't: the app replaces that one value in the file, and all else
+in it stays as it was. So a rename, a move, a cut, a delete and Sort by name keep the
+comments, also in the other items of the folder that get a new position, and so does
+undoing a rename, a move or a delete. Only where the value can't be replaced in the text,
+such as an empty `seq:` or a name over several lines, does the app write the file afresh,
+without a notice. A name or position set with `apinata item request`, with MCP's
+`update_request` or by a replace counts as an edit, so it does drop the comments.
 
-The same can happen while you paste several items cut from one folder: as each original
-goes, the app can rewrite those still waiting. A rewrite drops comments, old auth
-settings, YAML tags and the exact digits of a number. If the copy lacks any of these, the
-original stays, with a notice, but what was dropped is gone from both. An original can
-also stay though it had nothing to lose. A comment can still be lost without a notice:
-when two requests are cut together, a comment added outside the app while the paste is
-running, or just before it, if the app has not read the change yet, can be gone from both.
+When you paste several items cut from one folder, each original that goes can give those
+still waiting a new position. Where the app has to write such a file afresh, that drops
+comments, old auth settings, YAML tags and the exact digits of a number. If the copy lacks
+any of these, the original stays, with a notice, but what was dropped is gone from both. A
+comment added to such a file outside the app while the paste is running, or just before
+it, can then be gone from both without a notice. An original can also stay though it had
+nothing to lose.
 
 A request's sidebar menu has Copy path, which copies the file's full path, and
 Copy relative path, which copies its path from the collection folder. The

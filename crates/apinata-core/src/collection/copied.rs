@@ -7,6 +7,7 @@ use crate::config_file::FolderFile;
 use crate::document::{Document, as_seq, hash_bytes, read_regular, set_value};
 use crate::error::TreeError;
 use crate::in_place::{Walk, walk_folders};
+use crate::info_text::same_but_seq;
 use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
@@ -367,9 +368,9 @@ fn look(path: &Path, copied: &Copied) -> io::Result<(State, Vec<u8>)> {
     }
 }
 
-/// Whether `bytes` are those the copy was read from, or what this app writes for that content
-/// under another `seq`, as it does when a sibling leaves. Any other rewrite counts as a change,
-/// since it may hold a comment the copy lacks.
+/// Whether `bytes` are those the copy was read from, those with another `seq`, or what the writer
+/// makes of that content under another `seq`, as when a sibling leaves. Any other rewrite counts
+/// as a change, since it may hold a comment the copy lacks.
 fn reads_as_copied(path: &Path, bytes: &[u8], copied: &Copied) -> bool {
     if copied.hash == Some(hash_bytes(bytes)) {
         return true;
@@ -377,6 +378,9 @@ fn reads_as_copied(path: &Path, bytes: &[u8], copied: &Copied) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
+    if (copied.kept.as_ref()).is_some_and(|own| same_but_seq(own.text(), text)) {
+        return true;
+    }
     let Ok(now) = Document::parse(path, bytes.to_vec()) else {
         return false;
     };

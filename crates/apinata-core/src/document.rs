@@ -2,6 +2,7 @@
 
 use crate::error::{FileError, SaveError};
 use crate::file_replace::{Fingerprint, install_temp, remove_temp};
+use crate::info_text::with_info;
 use crate::order;
 use crate::request::RequestKind;
 use crate::yaml::checked::to_checked_yaml;
@@ -405,53 +406,100 @@ impl Document {
         self.disk = DiskState::Broken;
     }
 
-    /// Set `keys` in the saved snapshot and write it; only once that succeeds is the draft set
-    /// too. Unsaved edits stay unsaved. For a document already on disk: a removed one fails
-    /// with `Io` (`NotFound`) rather than recreating its file from the snapshot.
-    pub(crate) fn write_through(
+    /// Set `info.<key>`, or remove it for `None`, in the file, the saved snapshot and the draft.
+    /// Other unsaved edits stay unsaved. In the file only that value changes; one that has no safe
+    /// place for it is written afresh. `order` places a new key as in [`Document::set`].
+    ///
+    /// Fails as a save does, and for a removed document with `Io` (`NotFound`). Nothing changes
+    /// then, on the disk or here.
+    pub(crate) fn write_info(
         &mut self,
-        keys: &[&str],
-        value: Value,
+        key: &str,
+        value: Option<Value>,
         order: &[&[&str]],
     ) -> Result<(), SaveError> {
         if self.disk == DiskState::Removed {
             return Err(removed_error(&self.path));
         }
+        let keys = &["info", key];
         let mut snapshot = self.saved.clone();
-        if set_in(&mut snapshot, keys, value.clone(), order, 0) {
-            self.write_tree(&snapshot, false)?;
+        if change_value(&mut snapshot, keys, value.clone(), order) {
+            if !self.edit_info(&[(key, value.clone())], order)? {
+                self.write_tree(&snapshot, false)?;
+            }
             self.saved = snapshot;
         }
-        set_in(&mut self.root, keys, value, order, 0);
+        change_value(&mut self.root, keys, value, order);
         Ok(())
     }
 
-    /// `write_through` for a list; an empty list removes the key from snapshot and draft alike.
+    /// Make `changes` to `info` in the file's own text, after the conflict check. Returns whether
+    /// that was possible; if not, nothing was written.
+    fn edit_info(
+        &mut self,
+        changes: &[(&str, Option<Value>)],
+        order: &[&[&str]],
+    ) -> Result<bool, SaveError> {
+        self.check_allowed()?;
+        let Some(loaded) = self.loaded_hash else {
+            return Ok(false);
+        };
+        let io_err = |source| SaveError::Io {
+            path: self.path.clone(),
+            source,
+        };
+        let conflict = || SaveError::Conflict {
+            path: self.path.clone(),
+        };
+        let target = std::fs::canonicalize(&self.path).map_err(io_err)?;
+        let seen = Fingerprint::of(&target);
+        // Read once: the bytes that are checked are the ones that are edited.
+        let bytes = read_regular(&target).map_err(|source| match source.kind() {
+            std::io::ErrorKind::NotFound => conflict(),
+            _ => io_err(source),
+        })?;
+        if hash_bytes(&bytes) != loaded {
+            return Err(conflict());
+        }
+        let text = String::from_utf8(bytes).ok();
+        let Some(text) = text.and_then(|text| with_info(&text, changes, order)) else {
+            return Ok(false);
+        };
+        let permissions = std::fs::metadata(&target).map_err(io_err)?.permissions();
+        replace_text(&target, &text, Some(permissions), Some(seen)).map_err(io_err)?;
+        // `old_auth` stays: an old auth block is still in the file, and its token must not reach
+        // a copy.
+        self.wrote(&text);
+        Ok(true)
+    }
+
+    /// The file now holds `text`.
+    fn wrote(&mut self, text: &str) {
+        self.loaded_hash = Some(hash_bytes(text.as_bytes()));
+        self.conflict_hash = None;
+        self.disk = DiskState::Present;
+    }
+
+    /// Set the list at `keys`, or remove the key when it is empty, in the saved snapshot and write
+    /// that; only once it is written is the draft changed too. Other unsaved edits stay unsaved.
+    /// A removed document fails with `Io` (`NotFound`) rather than coming back from the snapshot.
     pub(crate) fn write_through_list(
         &mut self,
         keys: &[&str],
         items: Vec<Value>,
         order: &[&[&str]],
     ) -> Result<(), SaveError> {
-        if !items.is_empty() {
-            return self.write_through(keys, Value::Sequence(items), order);
-        }
         if self.disk == DiskState::Removed {
             return Err(removed_error(&self.path));
         }
+        let value = (!items.is_empty()).then_some(Value::Sequence(items));
         let mut snapshot = self.saved.clone();
-        if remove_in(&mut snapshot, keys) {
+        if change_value(&mut snapshot, keys, value.clone(), order) {
             self.write_tree(&snapshot, false)?;
             self.saved = snapshot;
         }
-        remove_in(&mut self.root, keys);
+        change_value(&mut self.root, keys, value, order);
         Ok(())
-    }
-
-    /// Remove `keys` from the saved snapshot and write it, then from the draft, as
-    /// `write_through` sets them.
-    pub(crate) fn remove_through(&mut self, keys: &[&str]) -> Result<(), SaveError> {
-        self.write_through_list(keys, Vec::new(), &[])
     }
 
     /// `Conflict` when the file no longer holds the bytes last read or written; for a document
@@ -565,28 +613,9 @@ impl Document {
                 }
             }
         };
-        let temp = temp_path(&target);
-        // A fresh file, so whatever sits at the temp name, a pipe included, is never opened.
-        let _ = std::fs::remove_file(&temp);
-        // A name that is taken again belongs to another save, so nothing is removed then.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(io_err)?;
-        let written = std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| {
-            permissions.map_or(Ok(()), |permissions| file.set_permissions(permissions))
-        });
-        drop(file);
-        if let Err(source) = written {
-            remove_temp(&temp);
-            return Err(io_err(source));
-        }
-        install_temp(&temp, &target, seen).map_err(io_err)?;
-        self.loaded_hash = Some(hash_bytes(text.as_bytes()));
+        replace_text(&target, &text, permissions, seen).map_err(io_err)?;
+        self.wrote(&text);
         self.old_auth = OldAuth::None;
-        self.conflict_hash = None;
-        self.disk = DiskState::Present;
         Ok(())
     }
 
@@ -837,6 +866,32 @@ pub(crate) fn create_text(
     written
 }
 
+/// Replace `target` with `text` through a temporary file beside it, which gets `permissions` and is
+/// removed if that fails. `seen` is what `target` was when it was checked, as in [`install_temp`].
+fn replace_text(
+    target: &Path,
+    text: &str,
+    permissions: Option<std::fs::Permissions>,
+    seen: Option<Fingerprint>,
+) -> std::io::Result<()> {
+    let temp = temp_path(target);
+    // A fresh file, so whatever sits at the temp name, a pipe included, is never opened.
+    let _ = std::fs::remove_file(&temp);
+    // A name that is taken again belongs to another save, so nothing is removed then.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let written = std::io::Write::write_all(&mut file, text.as_bytes())
+        .and_then(|()| permissions.map_or(Ok(()), |permissions| file.set_permissions(permissions)));
+    drop(file);
+    if let Err(source) = written {
+        remove_temp(&temp);
+        return Err(source);
+    }
+    install_temp(&temp, target, seen)
+}
+
 /// `.<file>.apinata-tmp` beside `path`; never ends in `.yml`, so a directory walk skips it.
 pub(crate) fn temp_path(path: &Path) -> PathBuf {
     let name = path
@@ -889,6 +944,20 @@ fn remove_in(mut map: &mut Mapping, keys: &[&str]) -> bool {
 /// [`Document::set`] for a bare tree, such as a copy about to be written as a new file.
 pub(crate) fn set_value(map: &mut Mapping, keys: &[&str], value: Value, order: &[&[&str]]) {
     set_in(map, keys, value, order, 0);
+}
+
+/// Set the value at `keys` in a bare tree, or remove it for `None`. Returns whether that changed
+/// anything.
+pub(crate) fn change_value(
+    map: &mut Mapping,
+    keys: &[&str],
+    value: Option<Value>,
+    order: &[&[&str]],
+) -> bool {
+    match value {
+        Some(value) => set_in(map, keys, value, order, 0),
+        None => remove_in(map, keys),
+    }
 }
 
 /// Set `keys` under `map`, returning whether anything changed.
@@ -1139,6 +1208,37 @@ mod tests {
             ),
             ["method", "url"]
         );
+    }
+
+    #[test]
+    fn a_list_is_not_written_to_a_file_known_to_be_gone() {
+        let (_dir, mut doc) = load(RUNTIME);
+        std::fs::remove_file(doc.path()).expect("rm");
+        doc.mark_removed();
+        let error = doc
+            .write_through_list(&["examples"], vec![yaml("name: e")], &[order::TOP])
+            .expect_err("gone");
+        let SaveError::Io { source, .. } = &error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        assert!(!doc.path().exists(), "the file is not made again");
+        assert!(doc.get(&["examples"]).is_none());
+    }
+
+    #[test]
+    fn a_list_refused_with_a_conflict_leaves_the_draft_as_it_was() {
+        let (_dir, mut doc) = load(RUNTIME);
+        doc.set(&["http", "url"], Value::from("mine"), &[order::TOP]);
+        let (draft, saved) = (doc.root.clone(), doc.saved.clone());
+        std::fs::write(doc.path(), "theirs").expect("write");
+        let error = doc
+            .write_through_list(&["examples"], vec![yaml("name: e")], &[order::TOP])
+            .expect_err("changed");
+        assert!(matches!(error, SaveError::Conflict { .. }), "{error:?}");
+        assert!(doc.root == draft && doc.saved == saved);
+        let text = std::fs::read_to_string(doc.path()).expect("read");
+        assert_eq!(text, "theirs");
     }
 
     #[test]
@@ -1408,3 +1508,6 @@ mod disk_state_tests {
         doc.save().expect("the reloaded hash lets a save through");
     }
 }
+
+#[cfg(test)]
+mod write_info_tests;
