@@ -206,6 +206,53 @@ fn a_new_text_that_would_not_read_back_is_not_written() {
     assert_io(&refused(&dir, &mut doc), std::io::ErrorKind::InvalidData);
 }
 
+#[test]
+fn a_read_only_file_stays_read_only() {
+    let (dir, mut doc) = load(TEXT);
+    let mut flags = std::fs::metadata(doc.path()).expect("stat").permissions();
+    flags.set_readonly(true);
+    std::fs::set_permissions(doc.path(), flags).expect("chmod");
+    if cfg!(windows) {
+        // Windows does not replace such a file.
+        assert_io(
+            &refused(&dir, &mut doc),
+            std::io::ErrorKind::PermissionDenied,
+        );
+    } else {
+        doc.write_info("seq", seq(2), ORDER).expect("writes");
+        assert_eq!(read(&doc), TEXT.replace("seq: 1", "seq: 2"));
+    }
+    let meta = std::fs::metadata(doc.path()).expect("stat");
+    assert!(meta.permissions().readonly());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_held_for_a_moment_is_waited_for() {
+    use crate::file_replace::holders;
+    let (_dir, mut doc) = load(TEXT);
+    holders::hold(doc.path());
+    doc.write_info("seq", seq(2), ORDER).expect("writes");
+    assert!(!holders::is_held(doc.path()), "written without a retry");
+    assert_eq!(read(&doc), TEXT.replace("seq: 1", "seq: 2"));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_saved_by_its_holder_meanwhile_is_kept() {
+    use crate::file_replace::holders;
+    let (dir, mut doc) = load(TEXT);
+    let path = doc.path().to_path_buf();
+    holders::hold_then(doc.path(), move || {
+        std::fs::write(path, "theirs").expect("write");
+    });
+    let error = (doc.write_info("seq", seq(2), ORDER)).expect_err("held");
+    assert!(matches!(error, SaveError::Io { .. }), "{error:?}");
+    assert_eq!(read(&doc), "theirs");
+    assert_eq!(doc.get_saved(&["info", "seq"]), seq(1).as_ref());
+    assert_eq!(names(&dir), ["r.yml"]);
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
