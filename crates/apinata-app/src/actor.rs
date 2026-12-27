@@ -1646,9 +1646,19 @@ impl Actor {
             }
             EnvOp::Delete { name } => {
                 let target = Target::Environment(name.clone());
-                let warnings = c
-                    .delete_environment(&name, store)
-                    .map_err(fail(Some(target.clone())))?;
+                let kept = (c.environment(&name))
+                    .filter(|e| e.disk_state() == DiskState::Removed)
+                    .map(|e| e.path().to_path_buf());
+                let warnings = match kept {
+                    // Only its edits are left. Core's delete would take the stored secrets too.
+                    Some(path) => {
+                        c.revert(&path).map_err(|e| failed(&target, e))?;
+                        Vec::new()
+                    }
+                    None => c
+                        .delete_environment(&name, store)
+                        .map_err(fail(Some(target.clone())))?,
+                };
                 self.context.forget_environment(&name);
                 if self.selected.as_deref() == Some(name.as_str()) {
                     self.context.select_environment(None);
@@ -2609,6 +2619,7 @@ impl Actor {
         let not_found = || NoticeKind::NotFound(target.clone());
         let before = self.saved_secrets(target);
         let own_network = self.own_network_save(target);
+        let kept = self.is_kept(target);
         let c = &mut self.collection;
         // A draft has no file yet: only the Save dialog's `SaveDraft` can name one.
         if let Target::Request(path) = target
@@ -2643,6 +2654,7 @@ impl Actor {
             self.drop_orphaned_secrets(id, target, &before);
             self.acknowledge_network_save(own_network);
             self.keep_held_env(id, target);
+            self.settle_kept(kept);
         }
         match result {
             Err(SaveError::Conflict { .. }) => {
@@ -2746,6 +2758,7 @@ impl Actor {
         self.refuse_colliding_secrets(target)?;
         let path = self.file_path(target)?;
         let before = self.saved_secrets(target);
+        let kept = self.is_kept(target);
         let written = self.write_held(target)?;
         let result = self.collection.save_overwrite(&path);
         self.settled(target, result.is_ok());
@@ -2754,8 +2767,23 @@ impl Actor {
         if result.is_ok() {
             self.drop_orphaned_secrets(id, target, &before);
             self.keep_held_env(id, target);
+            self.settle_kept(kept);
         }
         result.map_err(|e| failed(target, e))
+    }
+
+    // Whether only the edits of `target` are left, as no file has its name any more.
+    fn is_kept(&self, target: &Target) -> bool {
+        self.disk_state(target) == Some(DiskState::Removed)
+    }
+
+    // Edits kept under an old name may now be in a file listed under another case, so a reload
+    // drops the old row. It comes last, as held secrets are read back through that row.
+    fn settle_kept(&mut self, kept: bool) {
+        if kept {
+            let changes = self.collection.reload();
+            self.absorb(&changes);
+        }
     }
 
     // The first write of the collection file that holds the link the person typed is their say

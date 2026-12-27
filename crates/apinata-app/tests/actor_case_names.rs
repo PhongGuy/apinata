@@ -1,0 +1,264 @@
+//! What the app does with edits kept under a name that is gone, or that another program gave
+//! another case.
+
+use crate::support;
+
+use apinata_app::command::{Command, Edit, EnvOp, MOVE_SLOT, NoticeKind, Target, TreeOp};
+use apinata_app::model::CollectionModel;
+use apinata_app::snapshot::{CollectionSnapshot, DiskState};
+use apinata_core::{AuthSpec, Collection, MemoryStore, SecretStore};
+use gpui_kit::{Entity, TestAppContext};
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use support::{ROOT, edit_url, folder, ip, notices, open_with, request, send, snap, write_tree};
+use tempfile::TempDir;
+
+const DEV: &str = "name: dev\nvariables:\n  - secret: true\n    name: token\n";
+
+fn tree() -> TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", &folder("f")),
+        ("f/x.yml", &request("x", "http://127.0.0.1:9/x")),
+        ("environments/dev.yml", DEV),
+    ])
+}
+
+/// Whether a name leads to the same entry in any case in `dir`. Tests about such names have
+/// nothing to do elsewhere, but on Windows they must run.
+fn ignores_case(dir: &TempDir) -> bool {
+    let found = dir.path().join("OPENCOLLECTION.YML").exists();
+    assert!(found || !cfg!(windows), "names ignore case on Windows");
+    found
+}
+
+/// Renames `from` to `to`, which differ only in case. It goes through a third name, as Linux
+/// leaves the entry as it is otherwise.
+fn respell(dir: &TempDir, from: &str, to: &str) {
+    let (from, to) = (dir.path().join(from), dir.path().join(to));
+    let aside = from.with_file_name("respelled");
+    fs::rename(&from, &aside).expect("set aside");
+    fs::rename(&aside, &to).expect("respelled");
+}
+
+/// Every file below `dir` with its text.
+fn listing(dir: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).expect("lists") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            found.extend(listing(&path));
+        } else {
+            let text = fs::read_to_string(&path).expect("reads");
+            found.push((path.display().to_string(), text));
+        }
+    }
+    found.sort();
+    found
+}
+
+fn run(cx: &mut TestAppContext, model: &Entity<CollectionModel>, command: Command) {
+    send(cx, model, command);
+    cx.run_until_parked();
+}
+
+fn stored(dir: &TempDir, store: &MemoryStore, env: &str, name: &str) -> Option<String> {
+    let key = Collection::open(dir.path())
+        .expect("opens")
+        .secret_key(env, name);
+    store.get(&key).expect("reads")
+}
+
+fn store_token(dir: &TempDir, store: &MemoryStore) {
+    let c = Collection::open(dir.path()).expect("opens");
+    store.set(&c.secret_key("dev", "token"), "v").expect("sets");
+}
+
+fn color_dev(cx: &mut TestAppContext, model: &Entity<CollectionModel>) {
+    let edit = Edit::Color(Some("#ff0000".into()));
+    let target = Target::Environment("dev".into());
+    run(cx, model, Command::Edit { target, edit });
+}
+
+fn requests(s: &CollectionSnapshot) -> Vec<String> {
+    let mut found: Vec<_> = (s.content.requests.keys())
+        .map(ToString::to_string)
+        .collect();
+    found.sort();
+    found
+}
+
+fn environments(s: &CollectionSnapshot) -> Vec<(String, DiskState)> {
+    let all = s.content.environments.iter();
+    all.map(|e| (e.name.clone(), e.disk)).collect()
+}
+
+/// Types a token into `f/x.yml` and moves it to a secret of the selected environment, which holds
+/// it until a save. Returns the auth that refers to it.
+fn hold_typed_token(cx: &mut TestAppContext, model: &Entity<CollectionModel>) -> AuthSpec {
+    let bearer = |token: &str| AuthSpec::Bearer {
+        token: token.into(),
+    };
+    let slotted = Box::new(bearer(MOVE_SLOT));
+    for edit in [
+        Edit::Auth(bearer("typed")),
+        Edit::MoveToSecret {
+            slotted,
+            pinned: None,
+        },
+    ] {
+        let target = Target::Request(ip("f/x.yml"));
+        run(cx, model, Command::Edit { target, edit });
+    }
+    let auth = snap(cx, model).content.requests[&ip("f/x.yml")]
+        .auth
+        .clone();
+    assert_eq!(auth, bearer("{{x_token}}"));
+    auth
+}
+
+// The secret is read back through the saved file, so its row has to outlive the write.
+#[gpui_kit::test]
+fn overwriting_a_request_kept_under_its_old_name_stores_its_held_secret(cx: &mut TestAppContext) {
+    let (dir, store) = (tree(), Arc::new(MemoryStore::new()));
+    if !ignores_case(&dir) {
+        return;
+    }
+    let model = open_with(cx, &dir, store.clone());
+    run(cx, &model, Command::SelectEnvironment(Some("dev".into())));
+    let auth = hold_typed_token(cx, &model);
+    respell(&dir, "f", "F");
+    run(cx, &model, Command::ReloadAll);
+    assert_eq!(requests(&snap(cx, &model)), ["F/x.yml", "f/x.yml"]);
+    notices(cx, &model);
+
+    run(
+        cx,
+        &model,
+        Command::Overwrite(Target::Request(ip("f/x.yml"))),
+    );
+    let kept = stored(&dir, &store, "dev", "x_token");
+    assert_eq!(kept.as_deref(), Some("typed"));
+    let found = notices(cx, &model);
+    assert!(found.is_empty(), "{found:?}");
+    let s = snap(cx, &model);
+    assert_eq!(requests(&s), ["F/x.yml"], "one row is left");
+    assert_eq!(s.content.requests[&ip("F/x.yml")].auth, auth);
+}
+
+// As above for a save, which writes only when the respelled folder has no such file.
+#[gpui_kit::test]
+fn saving_a_request_kept_under_its_old_name_stores_its_held_secret(cx: &mut TestAppContext) {
+    let (dir, store) = (tree(), Arc::new(MemoryStore::new()));
+    if !ignores_case(&dir) {
+        return;
+    }
+    let model = open_with(cx, &dir, store.clone());
+    run(cx, &model, Command::SelectEnvironment(Some("dev".into())));
+    let auth = hold_typed_token(cx, &model);
+    respell(&dir, "f", "F");
+    fs::remove_file(dir.path().join("F/x.yml")).expect("rm");
+    run(cx, &model, Command::ReloadAll);
+    assert_eq!(requests(&snap(cx, &model)), ["f/x.yml"]);
+    notices(cx, &model);
+
+    run(cx, &model, Command::Save(Target::Request(ip("f/x.yml"))));
+    let kept = stored(&dir, &store, "dev", "x_token");
+    assert_eq!(kept.as_deref(), Some("typed"));
+    let found = notices(cx, &model);
+    assert!(found.is_empty(), "{found:?}");
+    let s = snap(cx, &model);
+    assert_eq!(requests(&s), ["F/x.yml"], "one row is left");
+    assert_eq!(s.content.requests[&ip("F/x.yml")].auth, auth);
+}
+
+#[gpui_kit::test]
+fn saving_into_a_respelled_folder_leaves_one_row_or_the_file_as_it_is(cx: &mut TestAppContext) {
+    for missing in [true, false] {
+        let dir = tree();
+        if !ignores_case(&dir) {
+            return;
+        }
+        let model = open_with(cx, &dir, Arc::new(MemoryStore::new()));
+        run(cx, &model, edit_url("f/x.yml", "http://127.0.0.1:9/mine"));
+        respell(&dir, "f", "F");
+        if missing {
+            fs::remove_file(dir.path().join("F/x.yml")).expect("rm");
+        }
+        run(cx, &model, Command::ReloadAll);
+        let before = listing(dir.path());
+        run(cx, &model, Command::Save(Target::Request(ip("f/x.yml"))));
+        let s = snap(cx, &model);
+        if missing {
+            let text = fs::read_to_string(dir.path().join("F/x.yml")).expect("written");
+            assert!(text.contains("/mine"), "{text}");
+            assert_eq!(requests(&s), ["F/x.yml"], "one row is left");
+        } else {
+            assert_eq!(listing(dir.path()), before, "a save never overwrites");
+            assert_eq!(requests(&s), ["F/x.yml", "f/x.yml"], "the edits stay");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn deleting_what_is_kept_under_an_old_name_drops_only_the_edits(cx: &mut TestAppContext) {
+    for what in ["f/x.yml", "f", "dev"] {
+        let (dir, store) = (tree(), Arc::new(MemoryStore::new()));
+        if !ignores_case(&dir) {
+            return;
+        }
+        store_token(&dir, &store);
+        let model = open_with(cx, &dir, store.clone());
+        run(cx, &model, edit_url("f/x.yml", "http://127.0.0.1:9/mine"));
+        color_dev(cx, &model);
+        respell(&dir, "f", "F");
+        respell(&dir, "environments/dev.yml", "environments/Dev.yml");
+        run(cx, &model, Command::ReloadAll);
+        let before = listing(dir.path());
+        notices(cx, &model);
+        let command = match what {
+            "dev" => Command::Env(EnvOp::Delete { name: what.into() }),
+            item => Command::Tree(TreeOp::Trash { item: ip(item) }),
+        };
+        run(cx, &model, command);
+        assert_eq!(listing(dir.path()), before, "{what}");
+        let found = notices(cx, &model);
+        let failed = |kind: &NoticeKind| matches!(kind, NoticeKind::Failed { .. });
+        assert!(!found.iter().any(failed), "{what}: {found:?}");
+        assert_eq!(stored(&dir, &store, "dev", "token").as_deref(), Some("v"));
+        let s = snap(cx, &model);
+        if what == "dev" {
+            assert_eq!(environments(&s), [("Dev".into(), DiskState::Present)]);
+        } else {
+            assert_eq!(requests(&s), ["F/x.yml"], "{what}");
+            assert!(!s.content.folders.contains_key(&ip("f")), "{what}");
+        }
+    }
+}
+
+// Core refuses this delete, as its own would take the stored secrets along.
+#[gpui_kit::test]
+fn deleting_an_environment_whose_file_is_gone_drops_its_edits_and_keeps_its_secrets(
+    cx: &mut TestAppContext,
+) {
+    let (dir, store) = (tree(), Arc::new(MemoryStore::new()));
+    store_token(&dir, &store);
+    let model = open_with(cx, &dir, store.clone());
+    run(cx, &model, Command::SelectEnvironment(Some("dev".into())));
+    color_dev(cx, &model);
+    fs::remove_file(dir.path().join("environments/dev.yml")).expect("rm");
+    run(cx, &model, Command::ReloadAll);
+    let kept = [("dev".into(), DiskState::Removed)];
+    assert_eq!(environments(&snap(cx, &model)), kept);
+    notices(cx, &model);
+
+    let name = "dev".into();
+    run(cx, &model, Command::Env(EnvOp::Delete { name }));
+    let found = notices(cx, &model);
+    assert!(found.is_empty(), "{found:?}");
+    let s = snap(cx, &model);
+    assert_eq!(environments(&s), []);
+    assert_eq!(s.selected_environment, None);
+    assert_eq!(stored(&dir, &store, "dev", "token").as_deref(), Some("v"));
+}
