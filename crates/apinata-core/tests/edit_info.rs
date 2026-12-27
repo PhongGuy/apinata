@@ -130,3 +130,47 @@ fn an_unsaved_edit_stays_unsaved_through_a_renumbering() {
         "{text}"
     );
 }
+
+#[test]
+fn an_item_of_an_unknown_shape_is_renumbered_in_its_own_text() {
+    // An app, and a GraphQL request without its `graphql` part, load as no request.
+    let bare = |seq: &str| rich("folder", "z", seq).replace("type: folder", "type: graphql");
+    let app = |seq: &str| rich("app", "z", seq);
+    let texts: [&dyn Fn(&str) -> String; 2] = [&bare, &app];
+    for text in texts {
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("z.yml", &text("1")),
+            ("a.yml", &request("a", 2)),
+        ]);
+        let z = ip("z.yml");
+        assert!(c.opaque_item(&z).is_some());
+        c.sort_by_name(&ItemPath::root()).expect("sorts");
+        assert_eq!(read(&dir, "z.yml"), text("2"));
+        let before = c.seq_record(&[ItemPath::root()]);
+        c.move_item(&z, DropTarget::Before(ip("a.yml")))
+            .expect("moves");
+        assert_eq!(read(&dir, "z.yml"), text("1"));
+        c.place(&z, &z, &before).expect("puts back");
+        assert_eq!(read(&dir, "z.yml"), text("2"));
+    }
+}
+
+#[test]
+fn a_first_seq_goes_in_before_the_tags_on_a_line_of_its_own() {
+    for (kind, file) in [
+        ("http", "b.yml"),
+        ("app", "b.yml"),
+        ("folder", "b/folder.yml"),
+    ] {
+        let text = rich(kind, "b", "1").replace("  seq: 1 # c", "  tags: [a] # c");
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &request("a", 1)),
+            (file, &text),
+        ]);
+        c.sort_by_name(&ItemPath::root()).expect("sorts");
+        let numbered = text.replace("  tags:", "  seq: 2\r\n  tags:");
+        assert_eq!(read(&dir, file), numbered, "{kind}");
+    }
+}
