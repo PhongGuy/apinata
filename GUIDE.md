@@ -2759,10 +2759,11 @@ check them for secrets.
 
 Saving an edit writes the whole file of a request or folder afresh, without its comments.
 A new name or position doesn't: the app replaces that one value in the file, and all else
-in it stays as it was. So a rename, a move, a cut, a delete, Sort by name and undoing one
-of them keep the comments, also in the other items of the folder that get a new position.
-Only where the value can't be replaced in the text, such as an empty `seq:` or a name over
-several lines, does the app write the file afresh, without a notice.
+in it stays as it was. So a rename, a move, a cut, a delete and Sort by name keep the
+comments, also in the other items of the folder that get a new position, and so does
+undoing a rename, a move or a delete. Only where the value can't be replaced in the text,
+such as an empty `seq:` or a name over several lines, does the app write the file afresh,
+without a notice.
 
 When you paste several items cut from one folder, each original that goes can give those
 still waiting a new position. Where the app has to write such a file afresh, that drops
