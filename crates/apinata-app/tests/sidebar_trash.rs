@@ -38,7 +38,7 @@ pub(crate) fn shell_with_trash(cx: &mut TestAppContext) -> (SidebarHarness, Arc<
     shell_with_trash_files(cx, multi_files())
 }
 
-fn shell_with_trash_files(
+pub(crate) fn shell_with_trash_files(
     cx: &mut TestAppContext,
     files: Vec<(&'static str, String)>,
 ) -> (SidebarHarness, Arc<FakeTrash>) {
@@ -106,13 +106,14 @@ fn delete_a_and_c(cx: &mut TestAppContext, h: &SidebarHarness) {
 }
 
 // Clicks Undo and lets its toast finish closing, then counts the toasts the undo added.
-// Toasts already showing stay and are not counted.
-fn undo_toasts(cx: &mut TestAppContext, h: &SidebarHarness) -> usize {
+// Toasts already showing stay and are not counted. Only the notice of a `refused` undo offers
+// Undo again.
+fn undo_toasts(cx: &mut TestAppContext, h: &SidebarHarness, refused: bool) -> usize {
     let before = toasts(cx, h);
     click_undo(cx, h);
     cx.executor().advance_clock(Duration::from_secs(1));
     frame(cx, h.win);
-    assert!(!has(cx, h, "undo-delete"), "the Undo toast closed");
+    assert_eq!(has(cx, h, "undo-delete"), refused, "the Undo toast closed");
     toasts(cx, h) + 1 - before
 }
 
@@ -364,7 +365,7 @@ fn undo_onto_a_taken_name_leaves_the_new_file_and_says_why(cx: &mut TestAppConte
     select_and_delete(cx, &h, "a.yml");
     let newer = request("newer", "http://x/9");
     std::fs::write(h.root.join("a.yml"), &newer).unwrap();
-    let shown = undo_toasts(cx, &h);
+    let shown = undo_toasts(cx, &h, true);
     assert_eq!(
         std::fs::read_to_string(h.root.join("a.yml")).unwrap(),
         newer
@@ -396,7 +397,7 @@ fn undoing_several_shows_one_restored_toast(cx: &mut TestAppContext) {
     let (h, bin) = shell_with_trash(cx);
     delete_a_and_c(cx, &h);
     assert_eq!(
-        undo_toasts(cx, &h),
+        undo_toasts(cx, &h, false),
         1,
         "one summary, not one toast per file"
     );
@@ -409,7 +410,7 @@ fn undoing_several_shows_one_restored_toast(cx: &mut TestAppContext) {
 fn undoing_one_shows_one_restored_toast(cx: &mut TestAppContext) {
     let (h, _bin) = shell_with_trash(cx);
     select_and_delete(cx, &h, "a.yml");
-    assert_eq!(undo_toasts(cx, &h), 1);
+    assert_eq!(undo_toasts(cx, &h, false), 1);
     assert!(h.root.join("a.yml").exists());
     assert!(!has(cx, &h, "toast-error") && !has(cx, &h, "toast-warning"));
 }
@@ -420,7 +421,7 @@ fn a_partly_failed_undo_is_one_warning(cx: &mut TestAppContext) {
     delete_a_and_c(cx, &h);
     let newer = request("newer", "http://x/9");
     std::fs::write(h.root.join("c.yml"), &newer).unwrap();
-    assert_eq!(undo_toasts(cx, &h), 1);
+    assert_eq!(undo_toasts(cx, &h, true), 1);
     assert!(h.root.join("a.yml").exists());
     assert_eq!(
         std::fs::read_to_string(h.root.join("c.yml")).unwrap(),

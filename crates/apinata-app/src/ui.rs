@@ -2276,11 +2276,20 @@ pub fn error_toast(message: impl Into<SharedString>) -> Notice {
 /// A failure toast of `kind` saying `message`. It holds an empty marker, `toast-warning` or
 /// `toast-error`, since the kit offers no way to read a drawn toast's kind.
 pub fn kind_toast(kind: ToastKind, message: impl Into<SharedString>) -> Notice {
-    let (toast, marker) = match kind {
-        ToastKind::Warning => (warning_toast(message), "toast-warning"),
-        ToastKind::Error => (error_toast(message), "toast-error"),
+    let toast = match kind {
+        ToastKind::Warning => warning_toast(message),
+        ToastKind::Error => error_toast(message),
     };
+    let marker = toast_marker(kind);
     toast.content(move |_, _| div().id(marker).test_support().into_any_element())
+}
+
+/// The id of the empty marker in a failure toast of `kind`.
+pub(crate) fn toast_marker(kind: ToastKind) -> &'static str {
+    match kind {
+        ToastKind::Warning => "toast-warning",
+        ToastKind::Error => "toast-error",
+    }
 }
 
 /// `menu` with its check marks at the right end of their rows, where the kit's selects draw

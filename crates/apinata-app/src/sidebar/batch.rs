@@ -56,6 +56,8 @@ pub struct Batch {
     warnings: Vec<String>,
     // The trash tickets of tracked commands that moved their item to the trash.
     tickets: Vec<u64>,
+    // The undo entry a restore is for, and the tickets it sent that can't be tried again.
+    undoes: Option<(u64, BTreeSet<u64>)>,
     // Pasted commands whose source had unsaved edits the copy left out.
     unsaved: BTreeSet<u64>,
     // Whether the paste was a cut, which leaves an unsaved source in place.
@@ -85,6 +87,7 @@ impl Batch {
             unsent: Vec::new(),
             warnings: Vec::new(),
             tickets: Vec::new(),
+            undoes: None,
             unsaved: BTreeSet::new(),
             cut: false,
             to_trash: false,
@@ -118,6 +121,18 @@ impl Batch {
         Some(format!(
             "Pasted the saved version of {pasted} {noun}; {tail}"
         ))
+    }
+
+    /// Notes that the batch restores `tickets` of the undo entry `id`.
+    pub fn undoing(mut self, id: u64, tickets: BTreeSet<u64>) -> Batch {
+        self.undoes = Some((id, tickets));
+        self
+    }
+
+    /// The undo entry noted by `undoing`, and those of its tickets that are used up once the
+    /// batch is finished: every one sent but not answered with `NotRestored`.
+    pub fn undoes(&self) -> Option<(u64, &BTreeSet<u64>)> {
+        self.undoes.as_ref().map(|(id, used)| (*id, used))
     }
 
     /// Marks the batch as deletes into the trash, which an undo can take back.
@@ -185,7 +200,7 @@ impl Batch {
     /// The toast for a finished restore where every item came back, or None otherwise; a
     /// failure is told by `summary` instead.
     pub fn restored_message(&self) -> Option<String> {
-        let clean = self.outcomes.values().all(Result::is_ok);
+        let clean = self.unsent.is_empty() && self.outcomes.values().all(Result::is_ok);
         if self.verb != Verb::Restore || self.items.is_empty() || !self.is_finished() || !clean {
             return None;
         }
@@ -207,6 +222,11 @@ impl Batch {
             .filter(|(id, _)| matches!(self.outcomes.get(id), Some(Ok(()))))
             .map(|(_, item)| item.clone())
             .collect()
+    }
+
+    /// The item of each tracked command.
+    pub fn paths(&self) -> impl Iterator<Item = &ItemPath> {
+        self.items.values()
     }
 
     /// The collection the batch was sent to.
@@ -260,6 +280,11 @@ impl Batch {
             };
             self.refused.insert(notice.command, refusal);
         }
+        if let NoticeKind::NotRestored { ticket, .. } = &notice.kind
+            && let Some((_, used)) = &mut self.undoes
+        {
+            used.remove(ticket);
+        }
         if let NoticeKind::PartlyDeleted { .. } = &notice.kind {
             self.partly.insert(notice.command);
         }
@@ -270,7 +295,9 @@ impl Batch {
             NoticeKind::Created(_) if self.verb == Verb::Paste => Ok(()),
             NoticeKind::Restored(_) if self.verb == Verb::Restore => Ok(()),
             NoticeKind::Failed { message, .. } => Err(message.clone()),
-            NoticeKind::PartlyDeleted { why, .. } => Err(why.clone()),
+            NoticeKind::PartlyDeleted { why, .. } | NoticeKind::NotRestored { why, .. } => {
+                Err(why.clone())
+            }
             NoticeKind::CannotTrash { why, .. } => {
                 Err(TreeError::TrashCannotHold { why: why.clone() }.to_string())
             }

@@ -344,7 +344,7 @@ fn undo_after_a_later_update_re_added_the_request_never_overwrites_it(cx: &mut T
         restore(cx, &model, ticket);
         let got = notices(cx, &model);
         assert!(
-            matches!(got.as_slice(), [NoticeKind::Failed { .. }]),
+            matches!(got.as_slice(), [NoticeKind::NotRestored { .. }]),
             "the restore is refused: {got:?}"
         );
     }

@@ -4,8 +4,8 @@
 use crate::tree_support;
 
 use apinata_core::{
-    ChangeKind, Collection, DropTarget, ItemKind, ItemPath, Trash, TrashError, TrashHandle,
-    TrashLog, TreeError, item_ops,
+    Change, ChangeKind, Collection, DiskState, DropTarget, ItemKind, ItemPath, Trash, TrashError,
+    TrashHandle, TrashLog, TreeError, item_ops, restore_blocker,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -384,6 +384,217 @@ fn a_prune_whose_folder_cannot_be_looked_at_is_refused_with_a_path_in_the_collec
     c.reload();
     item_ops::restore_prune(&mut c, &bin, &log, "run").expect("restores");
     assert!(exists(&dir, "f/g/y.yml"));
+}
+
+#[test]
+fn what_blocks_a_restore_is_the_outermost_folder_that_is_not_real_or_the_taken_name() {
+    let ((dir, _), out) = (tree(), outside());
+    let root = dir.path();
+    let blocker = |item: &str| restore_blocker(root, &ip(item));
+    assert_eq!(blocker("new.yml"), None);
+    assert_eq!(blocker("f/g/new.yml"), None);
+    assert_eq!(blocker("f/x.yml"), Some(ip("f/x.yml")), "taken by a file");
+    assert_eq!(blocker("f/g"), Some(ip("f/g")), "taken by a folder");
+    link(&root.join("nowhere"), &root.join("f/dangling.yml"));
+    assert_eq!(blocker("f/dangling.yml"), Some(ip("f/dangling.yml")));
+    assert_eq!(blocker("gone/deep/new.yml"), Some(ip("gone")), "missing");
+    assert_eq!(blocker("a.yml/new.yml"), Some(ip("a.yml")), "a file");
+    swap(&dir, "f/g", &out.path().join("g"));
+    assert_eq!(blocker("f/g/new.yml"), Some(ip("f/g")), "a nested link");
+    assert_eq!(blocker("f/new.yml"), None, "beside it");
+    swap(&dir, "f", out.path());
+    assert_eq!(blocker("f/g/new.yml"), Some(ip("f")), "the outer one");
+    assert_eq!(blocker("f/x.yml"), Some(ip("f")), "before the taken name");
+    let elsewhere = TempDir::new().expect("tempdir");
+    let via = elsewhere.path().join("via");
+    link(root, &via);
+    assert_eq!(restore_blocker(&via, &ip("new.yml")), None, "a linked root");
+}
+
+/// A trash that makes the folder an item came from again, as the one on Linux does.
+#[derive(Debug)]
+struct MakesFolders(Bin);
+
+impl Trash for MakesFolders {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
+        self.0.trash(path)
+    }
+    fn restore(&self, handle: &TrashHandle) -> Result<(), TrashError> {
+        fs::create_dir_all(handle.original().parent().expect("parent")).expect("mkdir");
+        self.0.restore(handle)
+    }
+}
+
+#[test]
+fn a_restore_does_not_make_a_missing_folder_again() {
+    let ((dir, mut c), bin) = (tree(), MakesFolders(Bin::new()));
+    let trashed = c.trash(&ip("f/g/y.yml"), &bin).expect("trashes");
+    fs::rename(dir.path().join("f"), dir.path().join("kept")).expect("set aside");
+    let err = c.restore_trashed(&trashed, &bin).expect_err("refused");
+    assert!(matches!(err, TreeError::ChangedOnDisk { .. }), "{err:?}");
+    assert!(!exists(&dir, "f"));
+    assert_eq!(bin.0.len(), 1, "it is still in the trash");
+    fs::rename(dir.path().join("kept"), dir.path().join("f")).expect("back");
+    // Not reloaded: the fix may be a moment old.
+    c.restore_trashed(&trashed, &bin).expect("restores");
+    assert!(exists(&dir, "f/g/y.yml"));
+    assert!(c.request(&ip("f/g/y.yml")).is_some(), "and loaded");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restore_below_a_folder_that_cannot_be_looked_into_is_refused_as_changed() {
+    let ((dir, mut c), bin) = (tree(), Bin::new());
+    let trashed = c.trash(&ip("f/g/y.yml"), &bin).expect("trashes");
+    let guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o000);
+    if fs::read_dir(dir.path().join("f")).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let err = c.restore_trashed(&trashed, &bin).expect_err("refused");
+    assert!(matches!(err, TreeError::ChangedOnDisk { .. }), "{err:?}");
+    assert_eq!(bin.len(), 1, "it is still in the trash");
+    guard.restore();
+    c.restore_trashed(&trashed, &bin).expect("restores");
+    assert!(exists(&dir, "f/g/y.yml"));
+    assert!(c.request(&ip("f/g/y.yml")).is_some(), "and loaded");
+}
+
+#[test]
+fn a_restore_reads_the_folder_that_is_back_and_leaves_other_changes_to_a_reload() {
+    for unsaved in [false, true] {
+        let ((dir, mut c), bin, away) = (tree(), Bin::new(), TempDir::new().expect("tempdir"));
+        let (y, x) = (ip("f/g/y.yml"), ip("f/x.yml"));
+        if unsaved {
+            // A folder that is gone stays in the tree for its unsaved edits.
+            let draft = c.request_mut(&x).expect("x");
+            draft.set_docs("mine");
+        }
+        let trashed = c.trash(&y, &bin).expect("trashes");
+        let aside = away.path().join("f");
+        fs::rename(dir.path().join("f"), &aside).expect("set aside");
+        c.reload();
+        assert_eq!(c.request(&x).is_some(), unsaved);
+        fs::rename(&aside, dir.path().join("f")).expect("back");
+        fs::write(dir.path().join("a.yml"), request("other", 1)).expect("write");
+        c.restore_trashed(&trashed, &bin).expect("restores");
+        assert!(c.request(&y).is_some(), "loaded");
+        let x = c.request(&x).expect("its neighbour too");
+        assert_eq!(
+            (x.is_dirty(), x.disk_state()),
+            (unsaved, DiskState::Present)
+        );
+        let paths = |found: Vec<Change>| -> Vec<_> { found.into_iter().map(|c| c.path).collect() };
+        let found = paths(c.take_changes());
+        assert!(found.contains(&dir.path().join("f")), "{found:?}");
+        assert!(!found.contains(&dir.path().join("a.yml")), "{found:?}");
+        assert_eq!(paths(c.reload()), [dir.path().join("a.yml")]);
+    }
+}
+
+/// A trash that fails once the item is back.
+#[derive(Debug)]
+struct FailsLate(Bin);
+
+impl Trash for FailsLate {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
+        self.0.trash(path)
+    }
+    fn restore(&self, handle: &TrashHandle) -> Result<(), TrashError> {
+        self.0.restore(handle)?;
+        Err(TrashError::Failed("late".to_owned()))
+    }
+}
+
+#[test]
+fn a_restore_that_fails_late_still_reads_the_folder_that_is_back() {
+    let ((dir, mut c), away) = (tree(), TempDir::new().expect("tempdir"));
+    let (y, bin) = (ip("f/g/y.yml"), FailsLate(Bin::new()));
+    let trashed = c.trash(&y, &bin).expect("trashes");
+    let aside = away.path().join("f");
+    fs::rename(dir.path().join("f"), &aside).expect("set aside");
+    c.reload();
+    fs::rename(&aside, dir.path().join("f")).expect("back");
+    let err = c.restore_trashed(&trashed, &bin).expect_err("fails");
+    assert!(matches!(err, TreeError::Trash { .. }), "{err:?}");
+    assert!(exists(&dir, "f/g/y.yml"));
+    assert!(c.request(&y).is_some(), "loaded");
+}
+
+/// Where names ignore case, `f` still leads to the folder that is named `F` now. Loaded as `f`
+/// too, a delete of that one would take the real folder.
+#[test]
+fn a_restore_never_loads_a_renamed_folder_under_its_old_name() {
+    for unsaved in [false, true] {
+        let ((dir, mut c), bin, away) = (tree(), Bin::new(), TempDir::new().expect("tempdir"));
+        if !exists(&dir, "F") {
+            return; // names keep their case apart here
+        }
+        let x = ip("f/x.yml");
+        if unsaved {
+            // Its edits keep `f` in the tree, as a folder that is gone.
+            c.request_mut(&x).expect("x").set_docs("mine");
+        }
+        let trashed = c.trash(&ip("f/g"), &bin).expect("trashes");
+        let aside = away.path().join("f");
+        fs::rename(dir.path().join("f"), &aside).expect("set aside");
+        c.reload();
+        fs::rename(&aside, dir.path().join("F")).expect("back as F");
+        if !unsaved {
+            c.reload();
+            assert!(c.folder(&ip("F")).is_some());
+        }
+        c.restore_trashed(&trashed, &bin).expect("restores");
+        assert!(exists(&dir, "F/g/y.yml"));
+        assert!(c.folder(&ip("f/g")).is_none(), "unsaved: {unsaved}");
+        if unsaved {
+            let x = c.request(&x).expect("the edits are kept");
+            assert_eq!((x.is_dirty(), x.disk_state()), (true, DiskState::Removed));
+            continue;
+        }
+        assert!(c.folder(&ip("f")).is_none());
+        c.trash(&ip("f"), &bin).expect_err("there is no f");
+        c.reload();
+        assert!(c.folder(&ip("f")).is_none(), "nor after a reload");
+        assert!(c.request(&ip("F/g/y.yml")).is_some());
+    }
+}
+
+// The app takes a clear way as a promise that the restore is not refused for its place.
+#[test]
+fn a_restore_is_refused_for_its_place_exactly_when_something_blocks_it() {
+    type Change = fn(&TempDir, &Path);
+    let changes: [(&str, Change); 6] = [
+        ("nothing", |_, _| {}),
+        ("a link", |dir, out| swap(dir, "f/g", out)),
+        ("an outer link", |dir, out| swap(dir, "f", out)),
+        ("a missing folder", |dir, _| {
+            fs::remove_dir_all(dir.path().join("f")).expect("rm")
+        }),
+        ("a taken name", |dir, _| {
+            fs::write(dir.path().join("f/g/y.yml"), "x").expect("write")
+        }),
+        ("an unrelated link", |dir, out| swap(dir, "t", out)),
+    ];
+    for (what, change) in changes {
+        let ((dir, mut c), out, bin) = (tree(), outside(), MakesFolders(Bin::new()));
+        let item = ip("f/g/y.yml");
+        let trashed = c.trash(&item, &bin).expect("trashes");
+        change(&dir, out.path());
+        let blocked = restore_blocker(dir.path(), &item).is_some();
+        let refused = match c.restore_trashed(&trashed, &bin) {
+            Ok(()) => false,
+            Err(TreeError::ChangedOnDisk { .. } | TreeError::RestoreClash { .. }) => true,
+            Err(e) => panic!("{what}: {e:?}"),
+        };
+        assert_eq!(refused, blocked, "{what}");
+        assert_eq!(bin.0.len(), usize::from(blocked), "{what}");
+    }
 }
 
 #[test]

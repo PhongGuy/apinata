@@ -1,14 +1,14 @@
 //! The toast that follows a delete into the trash: an Undo button for as long as it shows.
 
-use crate::ui::PushToast as _;
+use crate::ui::{PushToast as _, ToastKind, toast_marker};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use crate::notice_log::{NoticeAction, Rearm};
@@ -38,14 +38,16 @@ impl Hover {
         }
     }
 
-    // A layer over its parent that only reports the pointer to `hover`; it takes no clicks.
-    fn watch(self: &Rc<Self>, id: &'static str) -> AnyElement {
+    // A layer over its parent that only reports the pointer to `hover`; it takes no clicks. It
+    // holds an empty `marker` if given one.
+    fn watch(self: &Rc<Self>, id: &'static str, marker: Option<&'static str>) -> AnyElement {
         let hover = Rc::clone(self);
         div()
             .id(id)
             .absolute()
             .inset_0()
             .on_hover(move |hovered, _, _| hover.set(*hovered))
+            .children(marker.map(|id| div().id(id).test_support()))
             .test_support()
             .into_any_element()
     }
@@ -88,7 +90,21 @@ pub fn show_delete_toast(
     cx: &mut App,
 ) {
     let undo = undo.key_tip(|cx| crate::ui::KeyTip::new("Undo", &UndoDelete, cx));
-    show(message, toast_key(entry), undo, window, cx);
+    show(None, message, toast_key(entry), undo, window, cx);
+}
+
+/// Shows a failure toast of `kind` saying why the undo entry `entry` was not undone, or only
+/// partly, with `undo`'s button to try it again. The button names no key, since the key may be
+/// about a newer step.
+pub fn show_refused_toast(
+    kind: ToastKind,
+    message: impl Into<SharedString>,
+    entry: u64,
+    undo: NoticeAction,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    show(Some(kind), message, toast_key(entry), undo, window, cx);
 }
 
 /// Shows the Undo toast of a file's discarded changes, numbered `ticket`; no key undoes it, so
@@ -101,10 +117,11 @@ pub fn show_discard_undo_toast(
     cx: &mut App,
 ) {
     let key = ElementId::Name(format!("discard-{ticket}").into());
-    show(message, key, undo, window, cx);
+    show(None, message, key, undo, window, cx);
 }
 
 fn show(
+    kind: Option<ToastKind>,
     message: impl Into<SharedString>,
     key: ElementId,
     undo: NoticeAction,
@@ -113,7 +130,7 @@ fn show(
 ) {
     let hover = Rc::new(Hover::default());
     let watch = Rc::downgrade(&hover);
-    window.push_toast(undo_toast(message, key.clone(), undo, hover), cx);
+    window.push_toast(undo_toast(kind, message, key.clone(), undo, hover), cx);
     // The kit's own timeout is fixed at five seconds, so the toast stays up and this timer
     // closes it. A pointer on the toast holds it open, and one that came by restarts the
     // countdown; the toast only holds `hover`, so once it is gone the timer stops.
@@ -139,17 +156,23 @@ fn show(
 }
 
 fn undo_toast(
+    kind: Option<ToastKind>,
     message: impl Into<SharedString>,
     key: ElementId,
     undo: NoticeAction,
     hover: Rc<Hover>,
 ) -> crate::ui::Notice {
     let over = Rc::clone(&hover);
+    let toast = match kind {
+        Some(kind) => crate::ui::kind_toast(kind, message),
+        None => crate::ui::info_toast(message),
+    };
     // Setting an action turns the kit's timer off, which `show` replaces.
-    crate::ui::info_toast(message)
+    toast
         .id1::<UndoToast>(key)
         // The toast's text and the Undo button each carry a watch layer: the kit's button
-        // spends its own hover listener on its tooltip.
-        .content(move |_, _| hover.watch("undo-toast-hover"))
-        .action_under(undo, move |_, _| over.watch("undo-button-hover"))
+        // spends its own hover listener on its tooltip. This content replaces the marker of
+        // `kind_toast`, so the layer holds it.
+        .content(move |_, _| hover.watch("undo-toast-hover", kind.map(toast_marker)))
+        .action_under(undo, move |_, _| over.watch("undo-button-hover", None))
 }

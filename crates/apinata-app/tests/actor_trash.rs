@@ -5,6 +5,7 @@ use crate::support;
 use apinata_app::actor::Faults;
 use apinata_app::command::{Command, NoticeKind, Target, TreeOp};
 use apinata_app::model::CollectionModel;
+use apinata_app::snapshot::DiskState;
 use apinata_core::{ItemPath, MemoryStore};
 use gpui_kit::{Entity, TestAppContext};
 use std::sync::Arc;
@@ -108,7 +109,7 @@ fn undo_onto_a_taken_name_fails_and_never_overwrites(cx: &mut TestAppContext) {
     send(cx, &model, Command::Tree(TreeOp::Restore { ticket }));
     cx.run_until_parked();
     let got = notices(cx, &model);
-    let [NoticeKind::Failed { message, .. }] = got.as_slice() else {
+    let [NoticeKind::NotRestored { why: message, .. }] = got.as_slice() else {
         panic!("{got:?}")
     };
     assert!(
@@ -120,6 +121,65 @@ fn undo_onto_a_taken_name_fails_and_never_overwrites(cx: &mut TestAppContext) {
         newer
     );
     assert_eq!(bin.len(), 1);
+}
+
+fn restore(
+    cx: &mut TestAppContext,
+    model: &Entity<CollectionModel>,
+    ticket: u64,
+) -> Vec<NoticeKind> {
+    send(cx, model, Command::Tree(TreeOp::Restore { ticket }));
+    cx.run_until_parked();
+    notices(cx, model)
+}
+
+#[gpui_kit::test]
+fn a_restore_with_something_in_its_way_keeps_the_ticket(cx: &mut TestAppContext) {
+    let dir = tree();
+    let bin = Arc::new(FakeTrash::new());
+    let model = open_with_trash(cx, &dir, bin.clone());
+    let ticket = trash_item(cx, &model, "users/u.yml");
+    notices(cx, &model);
+    let item = ip("users/u.yml");
+    let path = item.to_path(dir.path());
+    let refused = |why: String| {
+        let item = item.clone();
+        [NoticeKind::NotRestored { item, ticket, why }]
+    };
+    let aside = tempfile::tempdir().unwrap();
+    std::fs::rename(dir.path().join("users"), aside.path().join("users")).unwrap();
+    let gone = "\"users\" is no longer a real folder. Put it back, then undo again";
+    for _ in 0..2 {
+        assert_eq!(restore(cx, &model, ticket), refused(gone.to_owned()));
+    }
+    assert!(!dir.path().join("users").exists(), "it is not made again");
+    std::fs::rename(aside.path().join("users"), dir.path().join("users")).unwrap();
+    std::fs::write(&path, request("newer", "http://x/9")).unwrap();
+    let taken = format!(
+        "{} already exists, so the restored copy was left in the trash",
+        path.display()
+    );
+    assert_eq!(restore(cx, &model, ticket), refused(taken));
+    assert_eq!(bin.len(), 1);
+    std::fs::remove_file(&path).unwrap();
+    let back = [NoticeKind::Restored(item.clone())];
+    assert_eq!(restore(cx, &model, ticket), back);
+    assert_eq!(bin.len(), 0);
+    assert_eq!(restore(cx, &model, ticket), [], "now it is used up");
+}
+
+#[gpui_kit::test]
+fn a_restore_that_fails_for_another_reason_uses_the_ticket_up(cx: &mut TestAppContext) {
+    let dir = tree();
+    let model = open_with_trash(cx, &dir, Arc::new(FakeTrash::no_restore()));
+    let ticket = trash_item(cx, &model, "a.yml");
+    notices(cx, &model);
+    let got = restore(cx, &model, ticket);
+    assert!(
+        matches!(got.as_slice(), [NoticeKind::Failed { .. }]),
+        "{got:?}"
+    );
+    assert_eq!(restore(cx, &model, ticket), []);
 }
 
 #[gpui_kit::test]
@@ -410,4 +470,71 @@ impl Drop for ReadOnly {
     fn drop(&mut self) {
         self.set(0o755);
     }
+}
+
+/// `users/u.yml` is in the trash, and `users` went away and came back; the app has read only
+/// that it went.
+fn trashed_in_a_folder_just_back(
+    cx: &mut TestAppContext,
+    dir: &tempfile::TempDir,
+) -> (Entity<CollectionModel>, u64) {
+    std::fs::write(dir.path().join("users/v.yml"), request("v", "http://x/0")).unwrap();
+    let model = open_with_trash(cx, dir, Arc::new(FakeTrash::new()));
+    for rel in ["a.yml", "users/v.yml"] {
+        send(cx, &model, edit_url(rel, "http://x/draft"));
+    }
+    let ticket = trash_item(cx, &model, "users/u.yml");
+    let away = tempfile::tempdir().unwrap();
+    std::fs::rename(dir.path().join("users"), away.path().join("users")).unwrap();
+    send(cx, &model, Command::ReloadAll);
+    cx.run_until_parked();
+    std::fs::rename(away.path().join("users"), dir.path().join("users")).unwrap();
+    notices(cx, &model);
+    (model, ticket)
+}
+
+fn change_outside(dir: &tempfile::TempDir, rel: &str) -> Command {
+    std::fs::write(dir.path().join(rel), request("disk", "http://x/disk")).unwrap();
+    Command::Reload(vec![dir.path().join(rel)])
+}
+
+#[gpui_kit::test]
+fn a_restore_leaves_a_change_elsewhere_for_the_app_to_see(cx: &mut TestAppContext) {
+    let dir = tree();
+    std::fs::write(dir.path().join("b.yml"), request("b", "http://x/0")).unwrap();
+    let (model, ticket) = trashed_in_a_folder_just_back(cx, &dir);
+    let watcher = [change_outside(&dir, "a.yml"), change_outside(&dir, "b.yml")];
+    send(cx, &model, Command::Tree(TreeOp::Restore { ticket }));
+    for reload in watcher {
+        send(cx, &model, reload);
+    }
+    // Typed before any of this was shown.
+    send(cx, &model, edit_url("b.yml", "http://x/mine"));
+    cx.run_until_parked();
+    let s = snap(cx, &model);
+    assert!(s.content.requests.contains_key(&ip("users/u.yml")));
+    let b = Target::Request(ip("b.yml"));
+    assert!(s.stale.contains_key(&b), "the edit is held");
+    assert_eq!(url(&s, "b.yml"), "http://x/disk");
+    let a = &s.content.requests[&ip("a.yml")];
+    assert_eq!(a.disk, DiskState::Changed, "the unsaved one is marked");
+}
+
+#[gpui_kit::test]
+fn a_restore_tells_what_changed_in_the_folder_it_read(cx: &mut TestAppContext) {
+    let dir = tree();
+    let (model, ticket) = trashed_in_a_folder_just_back(cx, &dir);
+    let watcher = change_outside(&dir, "users/v.yml");
+    send(cx, &model, Command::Tree(TreeOp::Restore { ticket }));
+    send(cx, &model, watcher);
+    cx.run_until_parked();
+    let s = snap(cx, &model);
+    assert!(s.content.requests.contains_key(&ip("users/u.yml")));
+    let v = &s.content.requests[&ip("users/v.yml")];
+    assert_eq!(
+        (v.disk, v.url.as_str()),
+        (DiskState::Changed, "http://x/draft")
+    );
+    let users = s.content.rows.iter().find(|r| r.path == ip("users"));
+    assert_eq!(users.unwrap().disk, DiskState::Present);
 }

@@ -11,7 +11,7 @@ use gpui_kit::TestAppContext;
 use std::path::{Path, PathBuf};
 
 /// Three requests in one folder, so removing two of them renumbers the one left.
-const THREE: &[u8] = br#"{"openapi":"3.0.3","info":{"title":"Shop","version":"1"},"paths":{
+pub(crate) const THREE: &[u8] = br#"{"openapi":"3.0.3","info":{"title":"Shop","version":"1"},"paths":{
  "/users/{id}":{"get":{"tags":["people"],"operationId":"getUser","responses":{"200":{"description":"ok"}}}},
  "/legacy/a":{"get":{"tags":["legacy"],"operationId":"legacyA","responses":{"200":{"description":"ok"}}}},
  "/legacy/b":{"get":{"tags":["legacy"],"operationId":"legacyB","responses":{"200":{"description":"ok"}}}},
@@ -29,7 +29,7 @@ const LEGACY: [&str; 3] = [
 ];
 
 /// The bytes of each legacy request.
-fn files(root: &Path) -> Vec<Vec<u8>> {
+pub(crate) fn files(root: &Path) -> Vec<Vec<u8>> {
     LEGACY
         .iter()
         .map(|f| std::fs::read(root.join(f)).unwrap())
@@ -58,7 +58,7 @@ fn seqs(cx: &mut TestAppContext, r: &Rig, root: &Path) -> Vec<u64> {
 
 /// Updates the open `THREE` collection to `ONE` with removal on, closes the dialog and returns
 /// the result it showed.
-fn prune_two(cx: &mut TestAppContext, r: &Rig, root: &Path) -> UpdateSummary {
+pub(crate) fn prune_two(cx: &mut TestAppContext, r: &Rig, root: &Path) -> UpdateSummary {
     let server = serve(cx, ONE);
     let d = r.dialog(cx, &format!("{}/spec.json", server.uri()));
     r.click(cx, "import-update-target-0");
@@ -91,7 +91,7 @@ fn opened(cx: &mut TestAppContext) -> (Rig, PathBuf, Vec<Vec<u8>>, Vec<u64>) {
 }
 
 // The sidebar inside the rig's shell, as the delete tests drive it.
-fn harness(cx: &mut TestAppContext, r: &Rig, root: PathBuf) -> SidebarHarness {
+pub(crate) fn harness(cx: &mut TestAppContext, r: &Rig, root: PathBuf) -> SidebarHarness {
     let ws = r.shell.read_with(cx, |s, _| s.workspace().clone());
     let view = r.shell.read_with(cx, |s, _| s.sidebar().clone());
     SidebarHarness {

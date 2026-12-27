@@ -21,7 +21,7 @@ use apinata_core::{
     AuthSpec, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, EnvError,
     EnvOverlay, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions, PlanOptions,
     RuntimeVars, SaveError, SecretError, SecretKey, SecretName, SecretStore, TokenCache, Trash,
-    Trashed, TreeError, VarContext, VariableSet,
+    Trashed, TreeError, VarContext, VariableSet, restore_blocker,
 };
 use async_channel::{Receiver, Sender};
 
@@ -29,6 +29,7 @@ use crate::auth_secrets;
 use crate::command::{
     Command, Edit, EnvOp, Envelope, Field, GrpcPrepared, HeldSecret, MOVE_SLOT, McpPrepared,
     NetworkOp, Notice, NoticeKind, PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
+    not_restored_why,
 };
 use crate::context_cache::ContextCache;
 use crate::contract_cache::ContractCache;
@@ -1761,30 +1762,69 @@ impl Actor {
 
     /// Undo a trash. An unknown ticket is a no-op, since the user can only have lost it by
     /// letting the toast go; a restore never overwrites, so a taken name fails with its reason.
+    /// The ticket is kept only when that or a missing folder is why, as clearing it lets it work.
     fn restore(&mut self, id: u64, ticket: u64) -> Result<Option<NoticeKind>, NoticeKind> {
         if let Some(pruned) = self.pruned.remove(&ticket) {
-            return self.restore_pruned(id, &pruned);
+            let result = self.restore_pruned(id, ticket, &pruned);
+            if matches!(result, Err(NoticeKind::NotRestored { .. })) {
+                self.pruned.insert(ticket, pruned);
+            }
+            return result;
         }
         let Some(trashed) = self.trashed.remove(&ticket) else {
             return Ok(None);
         };
-        let target = self.item_target(trashed.item());
-        self.collection
-            .restore_trashed(&trashed, &*self.trash)
-            .map_err(|e| failed(&target, e))?;
-        Ok(Some(NoticeKind::Restored(trashed.item().clone())))
+        let item = trashed.item().clone();
+        let target = self.item_target(&item);
+        let Err(e) = self.collection.restore_trashed(&trashed, &*self.trash) else {
+            return Ok(Some(NoticeKind::Restored(item)));
+        };
+        let refusal = self.restore_failed(&target, &item, ticket, e);
+        if matches!(refusal, NoticeKind::NotRestored { .. }) {
+            self.trashed.insert(ticket, trashed);
+        }
+        Err(refusal)
+    }
+
+    /// The notice for a failed restore: `NotRestored` when it can work once the way is clear.
+    fn restore_failed(
+        &self,
+        target: &Target,
+        item: &ItemPath,
+        ticket: u64,
+        error: TreeError,
+    ) -> NoticeKind {
+        if !matches!(
+            error,
+            TreeError::ChangedOnDisk { .. } | TreeError::RestoreClash { .. }
+        ) {
+            return failed(target, error);
+        }
+        let root = self.collection.root();
+        // Nothing is found when the way was cleared a moment ago.
+        let why = match restore_blocker(root, item) {
+            Some(blocker) => not_restored_why(root, item, &blocker),
+            None => error.to_string(),
+        };
+        NoticeKind::NotRestored {
+            item: item.clone(),
+            ticket,
+            why,
+        }
     }
 
     /// Undo a spec update's removal of one request, which also records it as generated again.
     fn restore_pruned(
         &mut self,
         id: u64,
+        ticket: u64,
         pruned: &PrunedRequest,
     ) -> Result<Option<NoticeKind>, NoticeKind> {
-        let target = self.item_target(pruned.item());
+        let item = pruned.item();
+        let target = self.item_target(item);
         let warning = pruned
             .restore(&mut self.collection, &*self.trash)
-            .map_err(|e| failed(&target, e))?;
+            .map_err(|e| self.restore_failed(&target, item, ticket, e))?;
         self.cache.touch(&Target::Collection);
         if let Some(text) = warning {
             let kind = NoticeKind::Warnings(vec![text]);

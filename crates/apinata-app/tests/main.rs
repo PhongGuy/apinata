@@ -783,6 +783,8 @@ mod sidebar_filter_terms;
 mod sidebar_follow;
 mod sidebar_git;
 mod sidebar_header;
+#[cfg(unix)]
+mod sidebar_held_steps;
 mod sidebar_keys;
 mod sidebar_lost_edits;
 mod sidebar_menu;
@@ -803,6 +805,8 @@ mod sidebar_narrow;
 mod sidebar_paste;
 mod sidebar_paste_ui;
 mod sidebar_pending;
+#[cfg(unix)]
+mod sidebar_refused_restore;
 mod sidebar_rename;
 mod sidebar_row_style;
 mod sidebar_rows;
@@ -812,6 +816,8 @@ mod sidebar_trash;
 mod sidebar_trash_tabs;
 mod sidebar_tree_details;
 mod sidebar_tree_undo;
+#[cfg(unix)]
+mod sidebar_undo_again;
 mod sidebar_unsupported;
 mod sio_connect;
 mod sio_draft_save;
