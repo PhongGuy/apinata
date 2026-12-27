@@ -825,3 +825,86 @@ fn a_folder_that_cannot_be_listed_keeps_everything_loaded() {
         assert_eq!(c.reload(), [], "whole: {whole}");
     }
 }
+
+/// Whether the document at `rel` is open and holds the text of [`edit`].
+fn is_edited(dir: &TempDir, c: &Collection, rel: &str) -> bool {
+    let texts = c.file_texts(&dir.path().join(rel));
+    texts.is_some_and(|texts| texts.draft.contains("mine"))
+}
+
+/// Each entry with its new name, and a document in it under both.
+const EDITED: [(&str, &str, &str, &str); 6] = [
+    ("a.yml", "A.yml", "a.yml", "A.yml"),
+    ("f/x.yml", "f/X.yml", "f/x.yml", "f/X.yml"),
+    ("f", "F", "f/x.yml", "F/x.yml"),
+    ("f", "F", "f/folder.yml", "F/folder.yml"),
+    ("f", "F", "f/g/y.yml", "F/g/y.yml"),
+    (
+        "environments/dev.yml",
+        "environments/Dev.yml",
+        "environments/dev.yml",
+        "environments/Dev.yml",
+    ),
+];
+
+/// `document` edited, its entry renamed from `old` to `new`, and the disk read. The edits stay
+/// beside the document as it is `now`, however often the disk is read.
+fn kept_edits(entry: (&str, &str, &str, &str), whole: bool) -> Option<(TempDir, Collection)> {
+    let (old, new, document, now) = entry;
+    let (dir, mut c) = every_kind();
+    if !ignores_case(&dir) {
+        return None;
+    }
+    edit(&mut c, document);
+    respell(&dir, old, new);
+    read_again(&dir, &mut c, new, whole);
+    for _ in 0..2 {
+        assert!(is_edited(&dir, &c, document), "{document}");
+        let texts = c.file_texts(&dir.path().join(now));
+        assert!(texts.is_some_and(|t| !t.draft.contains("mine")), "{now}");
+        assert_eq!(c.reload(), [], "{document}");
+    }
+    Some((dir, c))
+}
+
+// Read again through its old name, a reverted draft would turn clean and its row would stay.
+fn reverts_to_nothing(whole: bool) {
+    for entry in EDITED {
+        let Some((dir, mut c)) = kept_edits(entry, whole) else {
+            return;
+        };
+        let before = listing(dir.path());
+        let path = dir.path().join(entry.2);
+        c.revert(&path).expect("reverts");
+        assert_eq!(listing(dir.path()), before, "{}", entry.2);
+        assert_eq!(loaded(&c), as_opened(&dir), "{}", entry.2);
+        assert_eq!(c.reload(), [], "{}", entry.2);
+    }
+}
+
+#[test]
+fn unsaved_edits_outlive_a_new_case_and_go_when_they_are_reverted() {
+    reverts_to_nothing(true);
+}
+
+// The draft goes into the file under its new name, so the old row has nothing left to show. It
+// stays until the disk is read again, as the caller may still need the saved file by that name.
+#[test]
+fn overwriting_with_edits_kept_under_the_old_name_leaves_one_row_after_a_reload() {
+    for entry in EDITED {
+        let Some((dir, mut c)) = kept_edits(entry, true) else {
+            return;
+        };
+        let (_, _, document, now) = entry;
+        let before = listing(dir.path());
+        let path = dir.path().join(document);
+        c.save_overwrite(&path).expect("saves");
+        let text = fs::read_to_string(dir.path().join(now)).expect("read");
+        assert!(text.contains("mine"), "{document}: {text}");
+        assert_eq!(listing(dir.path()).len(), before.len(), "{document}");
+        assert!(c.file_texts(&path).is_some(), "{document}");
+        c.reload();
+        assert_eq!(loaded(&c), as_opened(&dir), "{document}");
+        assert_eq!(c.reload(), [], "{document}");
+    }
+}

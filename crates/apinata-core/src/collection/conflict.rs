@@ -51,15 +51,13 @@ impl Collection {
         // A clean document is exactly what the reload handlers already settle against the disk.
         doc.discard_draft();
         doc.clear_unsaved();
-        let found = self.fold_path(path);
-        if let Some(dir) = self.item_path(path).and_then(|rel| rel.parent()) {
-            self.prune_removed(dir);
-        }
-        Ok(found)
+        Ok(self.fold_path(path))
     }
 
     /// Write the draft at `path` whatever the disk holds, recreating missing directories.
     /// A new-request draft has no file, so it fails with `Io` (`NotFound`) and writes nothing.
+    /// Where the file has its name in another case now, the draft goes into that one, and the
+    /// document stays open under its old name until the next reload.
     pub fn save_overwrite(&mut self, path: &Path) -> Result<(), SaveError> {
         let Some(doc) = self.document_at_mut(path) else {
             return Err(SaveError::Io {
@@ -143,10 +141,14 @@ impl Collection {
 
     /// Walk from `dir` toward the root, dropping each folder kept for drafts that has none
     /// left; stop at the first folder that is present or still holds something.
-    fn prune_removed(&mut self, mut dir: ItemPath) {
+    pub(super) fn prune_removed(&mut self, mut dir: ItemPath) {
         while let Some(parent) = dir.parent() {
             let empty = self.folder(&dir).is_some_and(|f| {
-                f.removed && f.requests.is_empty() && f.file.is_none() && f.folders.is_empty()
+                f.removed
+                    && f.requests.is_empty()
+                    && f.opaque.is_empty()
+                    && f.file.is_none()
+                    && f.folders.is_empty()
             });
             if !empty {
                 return;

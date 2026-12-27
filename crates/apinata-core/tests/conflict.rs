@@ -6,7 +6,7 @@ use apinata_core::{Collection, DiskState, SaveError};
 use std::fs;
 use tempfile::TempDir;
 use tree_support::{
-    BROKEN, ROOT, changed_url, errors_for, folder, ip, open, read, reload, request, write,
+    BROKEN, ROOT, changed_url, errors_for, folder, ip, item, open, read, reload, request, write,
 };
 
 const ENV: &str = "name: dev\nvariables:\n  - name: host\n    value: a\n";
@@ -81,6 +81,21 @@ fn reverting_the_last_draft_under_a_removed_directory_drops_its_folders() {
     assert!(c.folder(&ip("f/g")).is_some(), "b is still a draft");
     c.revert(&dir.path().join("f/g/b.yml")).expect("reverts");
     assert!(c.folder(&ip("f")).is_none());
+}
+
+// A watcher may report a file before the folder that came back with it.
+#[test]
+fn reverting_the_last_draft_keeps_a_folder_that_shows_an_item_again() {
+    let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("f/a.yml", &request("a", 1))]);
+    c.request_mut(&ip("f/a.yml")).expect("a").set_method("POST");
+    fs::remove_dir_all(dir.path().join("f")).expect("rm");
+    reload(&dir, &mut c, "f");
+    fs::create_dir(dir.path().join("f")).expect("mkdir");
+    write(&dir, "f/o.yml", &item("soap", "o", 1));
+    reload(&dir, &mut c, "f/o.yml");
+    c.revert(&dir.path().join("f/a.yml")).expect("reverts");
+    assert!(c.request(&ip("f/a.yml")).is_none());
+    assert!(c.opaque_item(&ip("f/o.yml")).is_some());
 }
 
 #[test]

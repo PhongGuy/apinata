@@ -117,7 +117,7 @@ impl Collection {
 
     /// [`Collection::fold_path`] with the listings of the pass it is part of. A path the disk
     /// finds only under another spelling reads as gone, and so does the folder above it that has
-    /// one.
+    /// one. Folders above it that were kept for edits go once they hold nothing.
     #[must_use]
     fn fold_in_pass(&mut self, path: &Path, names: &mut Listings) -> Vec<Change> {
         let Some(rel) = self.item_path(path) else {
@@ -130,6 +130,9 @@ impl Collection {
             changes = self.fold_entry(above, true, names);
         }
         changes.extend(self.fold_entry(&rel, alias.is_some(), names));
+        if let Some(parent) = rel.parent() {
+            self.prune_removed(parent);
+        }
         changes
     }
 
