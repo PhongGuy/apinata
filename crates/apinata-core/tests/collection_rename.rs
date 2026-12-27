@@ -49,6 +49,17 @@ fn a_rename_keeps_every_other_byte() {
 }
 
 #[test]
+fn a_first_name_goes_in_before_the_version_on_a_line_of_its_own() {
+    let text =
+        "# team\nopencollection: \"1.0.0\" # c\ninfo: # c\n  version: 1.10 # c\nnote: 1.10\n";
+    let (dir, mut c) = open_root(text);
+    c.rename_collection("New").expect("renames");
+    let named = text.replace("  version", "  name: New\n  version");
+    assert_eq!(root_text(&dir), named);
+    assert_eq!(c.name(), "New");
+}
+
+#[test]
 fn a_rename_keeps_unsaved_edits_unsaved() {
     let (dir, mut c) = open_root(ROOT);
     let presets = CollectionPresets::new("", "http://127.0.0.1:1");

@@ -1211,6 +1211,37 @@ mod tests {
     }
 
     #[test]
+    fn a_list_is_not_written_to_a_file_known_to_be_gone() {
+        let (_dir, mut doc) = load(RUNTIME);
+        std::fs::remove_file(doc.path()).expect("rm");
+        doc.mark_removed();
+        let error = doc
+            .write_through_list(&["examples"], vec![yaml("name: e")], &[order::TOP])
+            .expect_err("gone");
+        let SaveError::Io { source, .. } = &error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        assert!(!doc.path().exists(), "the file is not made again");
+        assert!(doc.get(&["examples"]).is_none());
+    }
+
+    #[test]
+    fn a_list_refused_with_a_conflict_leaves_the_draft_as_it_was() {
+        let (_dir, mut doc) = load(RUNTIME);
+        doc.set(&["http", "url"], Value::from("mine"), &[order::TOP]);
+        let (draft, saved) = (doc.root.clone(), doc.saved.clone());
+        std::fs::write(doc.path(), "theirs").expect("write");
+        let error = doc
+            .write_through_list(&["examples"], vec![yaml("name: e")], &[order::TOP])
+            .expect_err("changed");
+        assert!(matches!(error, SaveError::Conflict { .. }), "{error:?}");
+        assert!(doc.root == draft && doc.saved == saved);
+        let text = std::fs::read_to_string(doc.path()).expect("read");
+        assert_eq!(text, "theirs");
+    }
+
+    #[test]
     fn setting_the_same_list_leaves_the_document_clean() {
         let (_dir, mut doc) = load(RUNTIME);
         let same = doc
