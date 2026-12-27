@@ -9,7 +9,7 @@ use super::{
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, Refresh, hash_bytes, read_regular};
 use crate::error::FileError;
-use crate::in_place::check_folders;
+use crate::in_place::{Listings, check_folders};
 use crate::item_path::ItemPath;
 use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
@@ -112,16 +112,36 @@ impl Collection {
 
     #[must_use]
     pub(super) fn fold_path(&mut self, path: &Path) -> Vec<Change> {
+        self.fold_in_pass(path, &mut Listings::default())
+    }
+
+    /// [`Collection::fold_path`] with the listings of the pass it is part of. A path the disk
+    /// finds only under another spelling reads as gone, and so does the folder above it that has
+    /// one.
+    #[must_use]
+    fn fold_in_pass(&mut self, path: &Path, names: &mut Listings) -> Vec<Change> {
         let Some(rel) = self.item_path(path) else {
             return Vec::new();
         };
+        // A folder that can't be listed says nothing about its names, so they count as they are.
+        let alias = names.alias(&self.root, &rel).ok().flatten();
+        let mut changes = Vec::new();
+        if let Some(above) = alias.as_ref().filter(|above| **above != rel) {
+            changes = self.fold_entry(above, true, names);
+        }
+        changes.extend(self.fold_entry(&rel, alias.is_some(), names));
+        changes
+    }
+
+    /// Folds the entry at `rel` alone; an `alias` reads as gone from disk.
+    fn fold_entry(&mut self, rel: &ItemPath, alias: bool, names: &mut Listings) -> Vec<Change> {
         let Some(parent) = rel.parent() else {
             return Vec::new();
         };
         // The files that are not items: `opencollection.yml`, the root `workspace.yml`, `.env`
         // and `environments/*.yml`.
         let full = rel.to_path(&self.root);
-        let hidden = self.is_ignored(&full);
+        let hidden = alias || self.is_ignored(&full);
         let segments: Vec<&str> = rel.segments().collect();
         match segments.as_slice() {
             [ROOT_FILE] => return self.reload_root_file(&full),
@@ -139,14 +159,14 @@ impl Collection {
         // name gives way to it or takes its place, so the kind that goes is reported first.
         let meta = fs::symlink_metadata(&full).ok().filter(|_| !hidden);
         let on_disk_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-        if on_disk_dir || self.folder(&rel).is_some() {
+        if on_disk_dir || self.folder(rel).is_some() {
             let is_file = is_item_file(rel.file_name()) && meta.is_some_and(|m| m.is_file());
-            let known = self.request(&rel).is_some() || self.opaque_item(&rel).is_some();
+            let known = self.request(rel).is_some() || self.opaque_item(rel).is_some();
             let mut changes = Vec::new();
             if known && !is_file {
                 changes = self.reload_item(&parent, &full, true);
             }
-            changes.extend(self.reload_dir(&parent, &full, on_disk_dir));
+            changes.extend(self.reload_dir(&parent, &full, on_disk_dir, names));
             if is_file {
                 changes.extend(self.reload_item(&parent, &full, false));
             }
@@ -198,8 +218,10 @@ impl Collection {
                 paths.insert(path);
             }
         }
+        let mut names = Listings::default();
         for path in paths {
-            self.catch_up_path(&path);
+            let found = self.fold_in_pass(&path, &mut names);
+            self.keep_changes(found);
         }
     }
 
@@ -210,13 +232,14 @@ impl Collection {
         let mut dirs = BTreeSet::new();
         known_folders(&self.tree, &mut dirs);
         disk_dirs(&self.root, &self.ignore, &mut dirs);
+        let mut names = Listings::default();
         let mut changes = Vec::new();
         let mut reported: Vec<PathBuf> = Vec::new();
         for dir in dirs {
             if reported.iter().any(|r| dir.starts_with(r)) {
                 continue;
             }
-            let found = self.fold_path(&dir);
+            let found = self.fold_in_pass(&dir, &mut names);
             if !found.is_empty() {
                 reported.push(dir);
             }
@@ -241,7 +264,7 @@ impl Collection {
         );
         for file in files {
             if !reported.iter().any(|r| file.starts_with(r)) {
-                changes.extend(self.fold_path(&file));
+                changes.extend(self.fold_in_pass(&file, &mut names));
             }
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -308,12 +331,12 @@ impl Collection {
     /// `environments/<name>.yml`. A file that is gone, a folder in its place included, or no
     /// longer parses (a load error) takes a clean environment with it; a dirty one is kept and
     /// marked removed or broken, and a draft that was never saved survives a missing file. A link
-    /// is never read and changes nothing.
+    /// is never read and changes nothing, unless `hidden` says that the name is gone.
     fn reload_environment(&mut self, full: &Path, hidden: bool) -> Vec<Change> {
         // Asked before the file is read, as when the collection is opened.
         let folder = full.parent().and_then(resolved_folder);
         let read = match fs::symlink_metadata(full) {
-            Ok(meta) if meta.is_symlink() => return Vec::new(),
+            Ok(meta) if !hidden && meta.is_symlink() => return Vec::new(),
             Ok(meta) if !meta.is_file() => Err(ErrorKind::NotFound.into()),
             _ => read_unless_hidden(full, hidden),
         };
@@ -627,7 +650,13 @@ impl Collection {
     /// A directory in a folder the tree knows: walked in when new. A vanished one is dropped
     /// with every load error under it, or kept as a removed folder for the dirty drafts under
     /// it; a kept one that reappears is restored entry by entry.
-    fn reload_dir(&mut self, parent: &ItemPath, full: &Path, on_disk: bool) -> Vec<Change> {
+    fn reload_dir(
+        &mut self,
+        parent: &ItemPath,
+        full: &Path,
+        on_disk: bool,
+        names: &mut Listings,
+    ) -> Vec<Change> {
         let mut errors = Vec::new();
         let ignore = self.ignore.clone();
         let Some(folder) = self.folder_mut(parent) else {
@@ -660,7 +689,7 @@ impl Collection {
             }
             (Some(i), true) if folder.folders[i].removed => {
                 folder.folders[i].removed = false;
-                return self.restore_dir(full);
+                return self.restore_dir(full, names);
             }
             // Still there: a read error recorded for the directory itself is stale once it
             // reads again.
@@ -687,7 +716,7 @@ impl Collection {
     /// Bring a kept folder's reappeared directory back: reload each entry on disk in name
     /// order, a kept sub-folder recursing through `reload_dir`, and report the folder as
     /// `Restored` ahead of its entries' own changes.
-    fn restore_dir(&mut self, full: &Path) -> Vec<Change> {
+    fn restore_dir(&mut self, full: &Path, names: &mut Listings) -> Vec<Change> {
         let mut entries: Vec<PathBuf> = fs::read_dir(full)
             .into_iter()
             .flatten()
@@ -697,7 +726,10 @@ impl Collection {
             .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() || m.is_file()))
             .collect();
         entries.sort();
-        let inner: Vec<Change> = entries.iter().flat_map(|p| self.fold_path(p)).collect();
+        let inner: Vec<Change> = entries
+            .iter()
+            .flat_map(|p| self.fold_in_pass(p, names))
+            .collect();
         let mut items = BTreeSet::new();
         if let Some(folder) = self.item_path(full).and_then(|rel| self.folder(&rel)) {
             item_files(folder, &mut items);

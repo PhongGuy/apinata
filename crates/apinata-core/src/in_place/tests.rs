@@ -267,3 +267,44 @@ fn a_file_behind_a_junction_is_not_removed() {
     assert!(matches!(refused, Refusal::Changed), "{refused:?}");
     assert!(out.path().join("x.yml").exists());
 }
+
+#[test]
+fn only_a_fresh_listing_says_that_a_name_is_another_one() {
+    let dir = dir_with(&["a.yml"]);
+    let item = |path: &str| ItemPath::new(path).expect("valid");
+    let mut names = Listings::default();
+    let mut alias = |path: &str| names.alias(dir.path(), &item(path)).expect("answers");
+    assert_eq!(alias("a.yml"), None);
+    fs::create_dir(dir.path().join("new")).expect("mkdir");
+    fs::write(dir.path().join("new/b.yml"), "b").expect("write");
+    assert_eq!(alias("new/b.yml"), None, "made after the folder was listed");
+    assert_eq!(
+        alias("gone/b.yml"),
+        None,
+        "what is missing has no other name"
+    );
+}
+
+#[test]
+fn a_name_that_is_looked_up_when_a_collection_opens_has_no_other_spelling() {
+    let looked_up = |path: &str| found_by_lookup(&ItemPath::new(path).expect("valid"));
+    for path in [
+        "opencollection.yml",
+        "workspace.yml",
+        ".env",
+        "environments",
+        "f/folder.yml",
+        "f/g/folder.yml",
+    ] {
+        assert!(looked_up(path), "{path}");
+    }
+    for path in [
+        "a.yml",
+        "f",
+        "f/environments",
+        "f/workspace.yml",
+        "environments/dev.yml",
+    ] {
+        assert!(!looked_up(path), "{path}");
+    }
+}

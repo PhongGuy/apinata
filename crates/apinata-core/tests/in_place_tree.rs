@@ -12,7 +12,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use tree_support::{
-    BROKEN, ROOT, exists, folder, ip, link, listing, one, open, request, summary, swap,
+    BROKEN, ROOT, exists, folder, ignores_case, ip, item, link, listing, one, open, request,
+    respell, summary, swap,
 };
 
 /// A trash that moves what it is given into its own directory and back.
@@ -216,13 +217,15 @@ fn pruned(c: &mut Collection, bin: &Bin, log: &TrashLog, items: &[&str]) {
     fs::write(&file, doc.to_string()).expect("write");
 }
 
-/// Every folder and request in memory with its number, and every file that failed to load.
+/// Everything in memory with its number, and every file that failed to load.
 fn loaded(c: &Collection) -> Vec<(PathBuf, Option<u64>)> {
     let mut found: Vec<_> = c
         .load_errors()
         .iter()
         .map(|e| (e.path().into(), None))
         .collect();
+    let environments = c.environments().iter();
+    found.extend(environments.map(|e| (e.path().to_path_buf(), None)));
     let mut open = vec![c.tree()];
     while let Some(folder) = open.pop() {
         found.push((folder.path().to_path_buf(), folder.seq()));
@@ -232,6 +235,8 @@ fn loaded(c: &Collection) -> Vec<(PathBuf, Option<u64>)> {
                 .iter()
                 .map(|r| (r.path().to_path_buf(), r.seq())),
         );
+        let others = folder.opaque_items().iter();
+        found.extend(others.map(|o| (o.path().to_path_buf(), o.seq())));
         open.extend(folder.folders());
     }
     found.sort();
@@ -643,4 +648,160 @@ fn an_unreadable_folder_named_as_a_file_is_renamed_with_its_node() {
         one("m.yml/x.yml", Added, Request),
         "only the rights"
     );
+}
+
+/// A collection with an item of every kind, broken ones and environments included.
+fn every_kind() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("o.yml", &item("soap", "o", 2)),
+        ("bad.yml", BROKEN),
+        ("f/folder.yml", &folder("f", 3)),
+        ("f/x.yml", &request("x", 1)),
+        ("f/g/folder.yml", &folder("g", 2)),
+        ("f/g/y.yml", &request("y", 1)),
+        ("t/folder.yml", &folder("t", 4)),
+        ("environments/dev.yml", "name: dev\n"),
+        ("environments/bad.yml", BROKEN),
+    ])
+}
+
+fn as_opened(dir: &TempDir) -> Vec<(PathBuf, Option<u64>)> {
+    loaded(&Collection::open(dir.path()).expect("opens"))
+}
+
+/// Leaves an unsaved edit in the document at `rel`.
+fn edit(c: &mut Collection, rel: &str) {
+    if let Some(name) = rel.strip_prefix("environments/") {
+        let name = name.strip_suffix(".yml").expect("a file");
+        let env = c.environment_mut(name).expect("loaded");
+        env.set_color(Some("mine".into()));
+    } else if let Some(dir) = rel.strip_suffix("/folder.yml") {
+        let file = c.folder_file_mut(&ip(dir)).expect("loaded");
+        file.set_docs("mine");
+    } else {
+        c.request_mut(&ip(rel)).expect("loaded").set_docs("mine");
+    }
+}
+
+/// Reads the disk after an entry got the name `new`: all of it, or only what a watcher reports,
+/// which may be the new name alone.
+fn read_again(dir: &TempDir, c: &mut Collection, new: &str, whole: bool) -> Vec<Change> {
+    match whole {
+        true => c.reload(),
+        false => c.reload_path(&dir.path().join(new)),
+    }
+}
+
+fn replaces_the_old_name(whole: bool) {
+    let cases = [
+        ("a.yml", "A.yml", ItemKind::Request),
+        ("o.yml", "O.yml", ItemKind::Opaque),
+        ("f", "F", ItemKind::Folder),
+        ("f/g", "f/G", ItemKind::Folder),
+        ("f/x.yml", "f/X.yml", ItemKind::Request),
+        (
+            "environments/dev.yml",
+            "environments/Dev.yml",
+            ItemKind::Environment,
+        ),
+    ];
+    for (old, new, kind) in cases {
+        let (dir, mut c) = every_kind();
+        if !ignores_case(&dir) {
+            return;
+        }
+        respell(&dir, old, new);
+        let changes = read_again(&dir, &mut c, new, whole);
+        let added = one(new, ChangeKind::Added, kind);
+        let expected = [added, one(old, ChangeKind::Removed, kind)];
+        assert_eq!(summary(&dir, &changes), expected.concat());
+        assert_eq!(loaded(&c), as_opened(&dir), "{old}");
+        assert_eq!(c.reload(), [], "{old}");
+    }
+    // A file that did not load has no row of its own, only its error.
+    for (old, new) in [
+        ("bad.yml", "Bad.yml"),
+        ("environments/bad.yml", "environments/Bad.yml"),
+    ] {
+        let (dir, mut c) = every_kind();
+        respell(&dir, old, new);
+        read_again(&dir, &mut c, new, whole);
+        assert_eq!(loaded(&c), as_opened(&dir), "{old}");
+    }
+}
+
+// Where names ignore case, `f` still finds the folder that another program named `F`.
+#[test]
+fn a_reload_replaces_a_name_by_its_other_case() {
+    replaces_the_old_name(true);
+}
+
+#[test]
+fn an_event_below_a_folder_in_another_case_drops_the_whole_folder() {
+    let (dir, mut c) = every_kind();
+    if !ignores_case(&dir) {
+        return;
+    }
+    respell(&dir, "f", "F");
+    let changes = c.reload_path(&dir.path().join("f/g/y.yml"));
+    assert_eq!(
+        summary(&dir, &changes),
+        one("f", ChangeKind::Removed, ItemKind::Folder)
+    );
+    assert!(c.folder(&ip("f")).is_none());
+}
+
+#[test]
+fn two_folders_whose_names_differ_in_case_are_two_folders() {
+    let (dir, mut c) = every_kind();
+    if ignores_case(&dir) {
+        return;
+    }
+    fs::create_dir(dir.path().join("F")).expect("mkdir");
+    fs::write(dir.path().join("F/x.yml"), request("other", 1)).expect("write");
+    let changes = c.reload();
+    assert_eq!(
+        summary(&dir, &changes),
+        one("F", ChangeKind::Added, ItemKind::Folder)
+    );
+    edit(&mut c, "f/x.yml");
+    assert_eq!(c.reload(), []);
+    assert_eq!(loaded(&c), as_opened(&dir));
+    c.delete(&ip("f")).expect("deletes");
+    assert!(exists(&dir, "F/x.yml") && !exists(&dir, "f"));
+    assert_eq!(loaded(&c), as_opened(&dir));
+}
+
+// Opening finds these by name, whatever their case, so a reload must not take them for gone.
+#[test]
+fn files_with_a_fixed_name_stay_loaded_in_any_case() {
+    let (dir, _) = open(&[
+        ("opencollection.yml", ROOT),
+        (".env", "A=1\n"),
+        ("f/folder.yml", &folder("shown", 1)),
+        ("f/x.yml", &request("x", 1)),
+        ("environments/dev.yml", "name: dev\n"),
+    ]);
+    if !ignores_case(&dir) {
+        return;
+    }
+    for (from, to) in [
+        ("opencollection.yml", "OpenCollection.yml"),
+        (".env", ".Env"),
+        ("f/folder.yml", "f/Folder.yml"),
+        ("environments", "Environments"),
+    ] {
+        respell(&dir, from, to);
+    }
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let before = loaded(&c);
+    assert_eq!(c.reload(), []);
+    for rel in [".env", "f/folder.yml", "environments/dev.yml"] {
+        assert_eq!(c.reload_path(&dir.path().join(rel)), [], "{rel}");
+    }
+    assert_eq!(loaded(&c), before);
+    assert_eq!(c.folder(&ip("f")).expect("f").name(), "shown");
+    assert!(c.environment("dev").is_some());
 }

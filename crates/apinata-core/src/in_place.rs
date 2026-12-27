@@ -1,9 +1,11 @@
 //! Tells an entry on disk from another one that has its name, or that a link leads to, and
 //! removes or renames an entry only while it is the one that was loaded.
 
+use crate::collection::{ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE, WORKSPACE_FILE};
 use crate::error::{DiskAction, TreeError};
 use crate::item_path::ItemPath;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::iter;
@@ -274,12 +276,74 @@ pub(crate) fn is_free(from: &Path, to: &Path) -> io::Result<bool> {
 /// name counts as taken.
 pub(crate) fn is_listed(path: &Path) -> bool {
     let name = path.file_name().unwrap_or(OsStr::new(""));
-    let Some(entries) = path.parent().and_then(|dir| fs::read_dir(dir).ok()) else {
-        return true;
-    };
-    entries
-        .into_iter()
-        .any(|entry| entry.map_or(true, |entry| entry.file_name() == name))
+    let names = path.parent().map(names_in);
+    names.is_none_or(|names| names.map_or(true, |names| names.contains(name)))
+}
+
+/// The names the folder `dir` lists; an error when any of them can't be read.
+fn names_in(dir: &Path) -> io::Result<HashSet<OsString>> {
+    fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+/// The names folders list, kept for one pass over the disk.
+#[derive(Debug, Default)]
+pub(crate) struct Listings {
+    names: HashMap<PathBuf, HashSet<OsString>>,
+}
+
+impl Listings {
+    /// The outermost part of `item` that the disk finds although its folder doesn't list that
+    /// exact name, as `f` once the folder is called `F` where names ignore case. A folder that
+    /// can't be listed is an error, since it says nothing about its names.
+    pub(crate) fn alias(
+        &mut self,
+        root: &Path,
+        item: &ItemPath,
+    ) -> Result<Option<ItemPath>, Refusal> {
+        let mut parts: Vec<ItemPath> = iter::successors(Some(item.clone()), ItemPath::parent)
+            .filter(|part| !part.is_root() && !found_by_lookup(part))
+            .collect();
+        parts.reverse();
+        for part in parts {
+            let full = part.to_path(root);
+            let (dir, name) = (full.parent().unwrap_or(root), OsStr::new(part.file_name()));
+            let kept = self.names.get(dir);
+            if kept.is_some_and(|names| names.contains(name)) {
+                continue;
+            }
+            match fs::symlink_metadata(&full) {
+                Ok(_) => {}
+                // What is below a missing entry is missing too.
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    return Ok(None);
+                }
+                Err(source) => return Err(Refusal::Io { path: full, source }),
+            }
+            // The entry may be newer than the kept listing, so only a fresh one can deny it.
+            let names = names_in(dir).map_err(|source| Refusal::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+            let listed = names.contains(name);
+            self.names.insert(dir.to_path_buf(), names);
+            if !listed {
+                return Ok(Some(part));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Whether opening a collection asks the disk for this name instead of taking it from a listing.
+/// Such an entry is loaded however it is spelled, so its spelling never makes it another one.
+fn found_by_lookup(item: &ItemPath) -> bool {
+    let segments: Vec<&str> = item.segments().collect();
+    matches!(
+        segments.as_slice(),
+        [ROOT_FILE | WORKSPACE_FILE | ".env" | ENVIRONMENTS_DIR] | [.., FOLDER_FILE]
+    )
 }
 
 /// What the disk says about two names.

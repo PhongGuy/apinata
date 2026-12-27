@@ -163,3 +163,20 @@ pub fn listing(dir: &Path) -> Vec<(String, String)> {
     found.sort();
     found
 }
+
+/// Whether a name leads to the same entry in any case in the collection `dir`. Tests about such
+/// names have nothing to do elsewhere, but on Windows they must run.
+pub fn ignores_case(dir: &TempDir) -> bool {
+    let found = exists(dir, "OPENCOLLECTION.YML");
+    assert!(found || !cfg!(windows), "names ignore case on Windows");
+    found
+}
+
+/// Renames `from` to `to`, which differ only in case. It goes through a third name, as Linux
+/// leaves the entry as it is otherwise.
+pub fn respell(dir: &TempDir, from: &str, to: &str) {
+    let (from, to) = (dir.path().join(from), dir.path().join(to));
+    let aside = from.with_file_name("respelled");
+    fs::rename(&from, &aside).expect("set aside");
+    fs::rename(&aside, &to).expect("respelled");
+}
