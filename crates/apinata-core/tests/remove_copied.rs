@@ -4,7 +4,7 @@
 use crate::tree_support;
 
 use apinata_core::watch::{Change, CollectionWatcher};
-use apinata_core::{Collection, CopyReceipt, ItemPath, TreeError};
+use apinata_core::{Collection, CopyReceipt, DropTarget, ItemPath, TreeError};
 use std::fs;
 use tempfile::TempDir;
 use tree_support::{
@@ -844,7 +844,7 @@ fn a_cut_takes_the_comments_along() {
     }
 }
 
-// Removing the first renumbers the second, which drops the comments of its original only.
+// Removing the first renumbers the second, whose file is then no longer the one that was copied.
 #[test]
 fn siblings_cut_together_keep_their_comments() {
     let (from, mut c) = open(&[
@@ -869,7 +869,7 @@ fn siblings_cut_together_keep_their_comments() {
     );
 }
 
-// The removal of the first renumbers the second, whose comments then exist only in its copy.
+// Both are renumbered in their own text, so nothing is stripped that the copy would have to hold.
 #[test]
 fn a_sibling_cut_along_keeps_comments_beside_what_the_writer_cannot_say() {
     for note in ["note: 1.10 # c\n", "note: &a x # c\nagain: *a\n"] {
@@ -1062,7 +1062,10 @@ fn cut_after_a_sibling(
     c.remove_copied(&ip(first), &first_receipt)
         .expect("removes");
     let rewritten = read(&dir, file);
-    assert!(rewritten != text && !rewritten.contains('#'), "{rewritten}");
+    assert_ne!(rewritten, text);
+    // Only a file without a place for its new `seq` is written afresh, without its comments.
+    let has_place = text.contains("seq: 3");
+    assert_eq!(rewritten.contains('#'), has_place && text.contains('#'));
     let result = c.remove_copied(&ip(rel), &receipt);
     if result.is_err() {
         assert_eq!(read(&dir, file), rewritten);
@@ -1077,8 +1080,7 @@ fn changed_since(result: Result<(), TreeError>) {
     assert!(matches!(err, TreeError::CopyChanged { .. }), "{err:?}");
 }
 
-// The writer made the copy of the changed file, and by the time of the check the comments are gone
-// from the original too, so only the hash tells that there was more.
+// The writer made the copy of the changed file, so the comments are in the original only.
 #[test]
 fn an_original_restored_after_the_copy_and_then_renumbered_stays() {
     let f = format!("# c\n{}", folder("f", 3));
@@ -1103,8 +1105,8 @@ fn a_renumbered_original_without_a_place_for_its_seq_stays_only_if_it_had_commen
     changed_since(result);
 }
 
-// No text of such a file is kept, so nothing shows what it had. The rewrite dropped the old block,
-// and with that the next copy has everything.
+// No text of such a file is kept, so nothing shows what it had before it was renumbered. A second
+// cut sees the file as it is, and then only a comment keeps it.
 #[test]
 fn renumbered_auth_blocks_that_read_alike_stay_until_they_are_cut_again() {
     let plain = with_auth("x", 3, Some("a"), Some("a"));
@@ -1112,8 +1114,87 @@ fn renumbered_auth_blocks_that_read_alike_stay_until_they_are_cut_again() {
         let (dir, mut c, result) = cut_after_a_sibling(("x.yml", "x.yml"), &text, &text);
         changed_since(result);
         let (_target, receipt) = copied(&c, "x.yml");
-        c.remove_copied(&ip("x.yml"), &receipt).expect("removes");
+        let result = c.remove_copied(&ip("x.yml"), &receipt);
+        if text.contains('#') {
+            let err = result.expect_err("kept");
+            assert!(
+                matches!(err, TreeError::CommentsNotCopied { .. }),
+                "{err:?}"
+            );
+            assert_eq!(read(&dir, "x.yml"), text.replace("seq: 3", "seq: 2"));
+        } else {
+            result.expect("removes");
+            assert!(!exists(&dir, "x.yml"));
+        }
+    }
+}
+
+#[test]
+fn a_renumbered_original_goes_whatever_form_its_seq_had() {
+    for seq in ["3", "0x3", "3.0", "&s 3", "3 # c"] {
+        let text = format!("# c\n{}note: 1.10\n", request("x", 3));
+        let text = text.replace("seq: 3", &format!("seq: {seq}"));
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &request("a", 1)),
+            ("b.yml", &request("b", 2)),
+            ("x.yml", &text),
+        ]);
+        let (target, receipt) = copied(&c, "x.yml");
+        c.move_item(&ip("x.yml"), DropTarget::Before(ip("a.yml")))
+            .expect("moves");
+        assert_eq!(disk_seq(&dir, "x.yml"), Some(1));
+        c.move_item(&ip("x.yml"), DropTarget::After(ip("b.yml")))
+            .expect("moves back");
+        let plain = text.replace(seq.trim_start_matches("&s ").trim_end_matches(" # c"), "3");
+        assert_eq!(read(&dir, "x.yml"), plain, "{seq}");
+        c.remove_copied(&ip("x.yml"), &receipt).expect(seq);
         assert!(!exists(&dir, "x.yml"));
+        assert!(read(&target, "x.yml").contains("note: 1.10"));
+    }
+}
+
+// Both the paste and the renumbering put a number in its place, so the word is in neither.
+#[test]
+fn a_seq_that_is_no_number_keeps_a_renumbered_original() {
+    let text = request("x", 3).replace("seq: 3", "seq: soon");
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("b.yml", &request("b", 1)),
+        ("x.yml", &text),
+    ]);
+    let (_first, first) = copied(&c, "a.yml");
+    let (_target, receipt) = copied(&c, "x.yml");
+    c.remove_copied(&ip("a.yml"), &first).expect("removes");
+    assert_ne!(read(&dir, "x.yml"), text);
+    changed_since(c.remove_copied(&ip("x.yml"), &receipt));
+    assert!(exists(&dir, "x.yml"));
+}
+
+// The app reads the comment only after it took the copy.
+#[test]
+fn a_comment_added_during_the_paste_stays_with_the_original() {
+    for with_seq in [2, 5] {
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &request("a", 1)),
+            ("x.yml", &request("x", 2)),
+            ("z.yml", &request("z", 9)),
+        ]);
+        let items = ["a.yml", "x.yml"];
+        let added = format!("# KEEP\n{}", request("x", with_seq));
+        let taken = items.map(|rel| c.paste_source(&ip(rel)).expect("source").for_cut());
+        write(&dir, "x.yml", &added);
+        let (to, mut other) = open(&[("opencollection.yml", ROOT)]);
+        for (source, _) in &taken {
+            other.paste(&ItemPath::root(), source).expect("pastes");
+        }
+        c.reload();
+        c.remove_copied(&ip("a.yml"), &taken[0].1).expect("removes");
+        changed_since(c.remove_copied(&ip("x.yml"), &taken[1].1));
+        assert_eq!(read(&dir, "x.yml"), format!("# KEEP\n{}", request("x", 1)));
+        assert!(!read(&to, "x.yml").contains("KEEP"));
     }
 }
 

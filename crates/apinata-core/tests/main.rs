@@ -136,6 +136,7 @@ mod edit_config_lists;
 mod edit_descriptions;
 mod edit_environment;
 mod edit_folder_tags;
+mod edit_info;
 mod edit_lists;
 mod edit_network;
 mod edit_parity;

@@ -301,11 +301,9 @@ impl FolderFile {
 
     /// Write `info.seq` through to disk, keeping unsaved edits unsaved.
     pub(crate) fn write_seq(&mut self, seq: u64) -> Result<(), SaveError> {
-        self.inner.doc.write_through(
-            &["info", "seq"],
-            Value::from(seq),
-            &[FOLDER_TOP, FOLDER_INFO],
-        )
+        self.inner
+            .doc
+            .write_info("seq", Some(Value::from(seq)), &[FOLDER_TOP, FOLDER_INFO])
     }
 
     pub(crate) fn from_document(doc: Document) -> FolderFile {
