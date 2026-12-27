@@ -2726,6 +2726,16 @@ that is too large, stays where it is, and the app asks whether to delete it for 
 Cancel is the default there too, and a permanent delete has no Undo. Any other refusal
 leaves the item in place and the notice says why.
 
+An item cannot come back while something is in its way: another file has its name, or
+its folder is gone, is a link now or cannot be opened. It then stays in the trash, and
+the notice says what is in the way and offers Undo again. Once the way is clear, that
+Undo puts the item back, whatever you did in between. If only some of the items could
+come back, it is about the rest. Ctrl+Z in the sidebar (Cmd+Z on macOS) tries again
+too, but it undoes your newest step first. If you cleared the way in the sidebar, for
+example by renaming the other file, Ctrl+Z takes that back, so use the notice's Undo
+there. While an item has to wait, Ctrl+Z passes over it to older steps, except those
+that involve the same item or folder.
+
 Items cut in one collection and pasted into another are copied first, and an original
 goes only once its copy is written. An item stays as it is when its files hold anything
 the copy lacks, such as old auth settings that differ from the current ones, a name that
@@ -2992,7 +3002,8 @@ A row keeps the notice's buttons for as long as they work, so you can still undo
 after its notice has closed. The notice and its row share each button: once used, the
 row says "Undo used", and when it can no longer work, such as after its collection
 was closed, "Undo no longer available". Only the ten newest notices with buttons keep
-them. Undoing a discard or a conversion can be tried again if it fails.
+them. Undoing a discard or a conversion can be tried again if it fails. When an item
+cannot come back from the trash yet, the new notice has an Undo of its own.
 
 Up, Down, Home and End move through the list and Page Up and Page Down scroll it.
 Enter presses the selected row's first button, Tab reaches its others, and Escape
