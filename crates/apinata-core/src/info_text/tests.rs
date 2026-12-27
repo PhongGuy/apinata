@@ -202,12 +202,19 @@ fn a_renumbered_text_is_told_from_any_other_change() {
         let now = text(own.replace(own.trim_start_matches("&s "), "3").as_str());
         assert!(same_but_seq(&text(own), &now), "{own}");
         assert!(!same_but_seq(&text(own), &format!("{now}# d\n")), "{own}");
+        // White space at the end counts too.
+        assert!(!same_but_seq(&text(own), &format!("{now}\n")), "{own}");
         assert!(!same_but_seq(&text(own), &now.replace("1.10", "1.1")));
         assert!(!same_but_seq(
             &text(own),
             &now.replace("name: x", "name: y")
         ));
     }
+    // Another place reads the number, so more than the `seq` would change.
+    assert!(!same_but_seq(
+        "info:\n  name: x\n  seq: &s 1\nnote: *s\n",
+        "info:\n  name: x\n  seq: &s 3\nnote: *s\n"
+    ));
     // Not how the app writes a number, though it reads as one.
     assert!(!same_but_seq(&text("1"), &text("0x3")));
     let none = text("3").replace("  seq: 3 # c\n", "");
