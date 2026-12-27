@@ -86,8 +86,9 @@ source under MIT or Apache-2.0.
 
   ![The approval prompt before an AI assistant sends a request to a remote host](assets/screenshots/mcp-approval.png)
 
-- **Environments and secrets.** Switch environments in one click. Secret
-  values stay in the system keychain, never in the collection files.
+- **Environments and secrets.** Switch environments in one click. The values of
+  secret variables stay in the system keychain, and a collection's proxy
+  password or certificate passphrase goes to a `.env` file that git ignores.
 
   ![The environments editor](assets/screenshots/environments.png)
 
@@ -95,8 +96,10 @@ source under MIT or Apache-2.0.
   [Potluck](https://github.com/PhongGuy/potluck) team server, with a password
   or the server's single sign-on, to share collections as team workspaces. Saved changes sync in the background, the
   status bar shows the sync state, and when two people change the same request
-  the app lets you compare both versions and keep one. Nothing leaves your
-  machine unless you join a server.
+  the app lets you compare both versions and keep one. Your collections stay on
+  your machine unless you join a server or push them with git. The app looks
+  for a new version when it starts, at most once a day, which you can turn off
+  in Preferences.
 
 - **Tests, scripts and a CLI runner.** Assertions and JavaScript scripts run
   in the app and from `apinata run`, with JSON, JUnit and HTML reports for CI.
@@ -113,14 +116,25 @@ source under MIT or Apache-2.0.
 
   ![A test run with passed and failed assertions](assets/screenshots/tests.png)
 
+- **Checks against your OpenAPI description.** Check each HTTP response against
+  an OpenAPI 3 description, either the one the collection was imported from or
+  a file or link you name: the status code, the content type, the required
+  headers and the JSON body. Turn it on in the collection settings or with
+  `apinata run --contract`, and a response that doesn't match fails its
+  request. The results show in the Tests tab, the runner and every report, and
+  an AI assistant can ask for them too. Anything that can't be checked is
+  reported as skipped, never as passed. Details are in
+  [Contract checks](GUIDE.md#contract-checks).
+
 - **Load testing.** Run a collection with many virtual users from
   `apinata run --users`, the app's runner or the MCP server's `run_load` tool,
   and read throughput, error rate and latency percentiles. Shape the load as
-  a ramp, a spike, a peak or your own stages, and read a per-stage table of
-  each step's requests, errors and latency. The app charts the target and
-  active users as the run goes. On the command
-  line, `--max-p95`, `--max-p99`, `--max-avg` and `--max-error-rate` set
-  limits that fail the run when it goes over them, for CI.
+  a ramp, a spike or a peak, or list your own stages from the command line or
+  over MCP. A spike, a peak and your own stages also give a table of each
+  stage's requests, errors and latency. The app charts the target users, the
+  active users and the p95 latency as the run goes. On the command line,
+  `--max-p95`, `--max-p99`, `--max-avg`, `--max-error-rate` and `--min-rps` set
+  limits that fail the run when it misses them, for CI.
 
 - **Import and export.** Bring in collections from Postman (v2.0 and v2.1, or
   a whole Postman data export at once),
@@ -148,12 +162,22 @@ source under MIT or Apache-2.0.
   Notices are read out by screen readers, and the layout stays left to right
   under any system language.
 
-- **Mock server and code generation.** `apinata mock` serves your saved
-  examples, with fresh random values such as `{{$guid}}` on every hit, as does
-  the app's Mock button in the status bar, and `apinata gen`
-  prints a request as code: curl, HTTPie, wget, raw HTTP, Python requests,
-  Python http.client, JavaScript fetch, Node axios, Node http, Go, PowerShell,
-  PHP, Ruby, Rust reqwest, Java, Kotlin, C# or Swift.
+- **Hidden characters made visible.** Zero-width and direction-changing
+  characters are shown where you edit, and a send warns when one arrives
+  through a variable, a secret or a script, so a pasted token that looks right
+  but isn't is easy to spot.
+
+- **Mock server.** `apinata mock`, or the app's Mock button in the status bar,
+  serves your saved examples, with fresh random values such as `{{$guid}}` on
+  every hit. Fault scenarios you declare in the collection make it slow,
+  failing, rate limited or prone to dropping the connection, so you can see how
+  your own app copes. Pick one in the app, with `--scenario`, or per request
+  with a header. Details are in [Fault scenarios](GUIDE.md#fault-scenarios).
+
+- **Code generation.** `apinata gen` prints a request as code: curl, HTTPie,
+  wget, raw HTTP, Python requests, Python http.client, JavaScript fetch, Node
+  axios, Node http, Go, PowerShell, PHP, Ruby, Rust reqwest, Java, Kotlin, C# or
+  Swift.
 
 ## Download and install
 
@@ -194,8 +218,10 @@ release workflow built it. Check one with the GitHub CLI:
 gh attestation verify <file> --repo PhongGuy/apinata
 ```
 
-**macOS:** Gatekeeper blocks the first open. Right-click the app and choose
-Open, or clear the quarantine flag:
+**macOS:** Gatekeeper blocks the first open. Click Done, open System Settings,
+choose Privacy & Security, scroll down to Security and click "Open Anyway" next
+to the message about Apinata. Click "Open Anyway" again and enter your password.
+Or clear the quarantine flag in a terminal:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Apinata.app
@@ -237,19 +263,23 @@ apinata run ./my-api --env staging
 TOKEN=abc123 apinata run ./my-api --env staging --env-var TOKEN
 ```
 
-Run one folder or one request, print a response body, or write reports for CI:
+Run one folder or one request, print a response body, write reports for CI,
+check responses against an OpenAPI description, or serve the saved examples
+under a [fault scenario](GUIDE.md#fault-scenarios) the collection declares:
 
 ```sh
 apinata run ./my-api/users --env staging --bail
 apinata run ./my-api/users/get.yml --body | jq .id
 apinata run ./my-api --reporter-junit results.xml --reporter-html results.html
+apinata run ./my-api --contract=openapi.yaml
+apinata mock ./my-api --scenario flaky
 ```
 
 Load test a collection with 20 virtual users for a minute, then read throughput, error rate
-and latency percentiles:
+and latency percentiles. A host that isn't on your machine must be named with `--load-host`:
 
 ```sh
-apinata run ./api --users 20 --duration 1m
+apinata run ./my-api --users 20 --duration 1m --load-host api.example.com
 ```
 
 Start an empty collection, look around one and check it without sending anything:
@@ -303,12 +333,12 @@ clients open as they are, with no import. Collections in the older text
 format [convert to YAML](GUIDE.md#legacy-bru-collections).
 
 Because the files live in git, the app and the CLI show what changed since the
-last commit (`apinata git status`, `apinata git diff`). The CLI also commits,
-pulls and pushes (`apinata git commit`, `apinata git pull`, `apinata git
-push`), an AI assistant can commit through the MCP server, and the app can
-clone a repository, switch its branches, and pull and push. A collection not
-yet in git becomes a repository in one step (`apinata git init`, or Initialise
-git repository in the app), with `.env` already ignored.
+last commit (`apinata git status`, `apinata git diff`). Both can also clone a
+repository, switch branches, commit, pull and push. An AI assistant can commit,
+switch branches, pull and push through the MCP server; pulling from or pushing
+to a host that is neither local nor trusted needs your approval first. A
+collection not yet in git becomes a repository in one step (`apinata git init`,
+or Initialise git repository in the app), with `.env` already ignored.
 
 ### One core, three thin shells
 
@@ -370,9 +400,11 @@ The tools, resources and prompts the server offers are in
   collection, git, search, check, list, environments, items and folders, host
   overrides, replace;
 - [Command line](GUIDE.md#command-line): exit codes, completions, running,
-  variables, reports, CI, sending, code generation, scripts, limits and reading
-  responses;
-- [Mock server](GUIDE.md#mock-server),
+  [load testing](GUIDE.md#load-testing), variables,
+  [contract checks](GUIDE.md#contract-checks), reports, CI, sending, code
+  generation, scripts, limits and reading responses;
+- [Mock server](GUIDE.md#mock-server), with
+  [fault scenarios](GUIDE.md#fault-scenarios),
   [Capturing traffic](GUIDE.md#capturing-traffic),
   [Desktop app](GUIDE.md#desktop-app), with its fonts, line numbers and
   [Logs and diagnostic info](GUIDE.md#logs-and-diagnostic-info),
