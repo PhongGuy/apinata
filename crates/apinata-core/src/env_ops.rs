@@ -140,8 +140,8 @@ impl Collection {
     /// unsaved; where the name can't go back the rename stands with
     /// [`EnvWarning::NameNotWritten`]. Failed secret moves and sibling saves are warnings. An old
     /// value that another loaded environment's secret shares is copied and stays. Refused with
-    /// [`EnvError::ChangedOnDisk`] when the file or its folder is no longer what was loaded; the
-    /// collection is then read again.
+    /// [`EnvError::ChangedOnDisk`] when the file or its folder is no longer what was loaded, or the
+    /// file has its name in another case now; the collection is then read again.
     pub fn rename_environment(
         &mut self,
         from: &str,

@@ -1114,7 +1114,8 @@ pub enum EnvError {
         /// What the store reported, boxed to keep every `EnvError` small.
         error: Box<SecretError>,
     },
-    /// The file, or the folder it is in, is no longer what was loaded, so nothing was done to it.
+    /// The file, or the folder it is in, is no longer what was loaded, or the file has its name in
+    /// another case now, so nothing was done to it.
     #[error("environment `{name}` changed on disk, so nothing was {action}")]
     ChangedOnDisk {
         /// The environment that was left alone.

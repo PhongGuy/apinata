@@ -168,7 +168,8 @@ fn check_kinds(root: &Path, item: &ItemPath, kind: Kind) -> Result<(), Refusal> 
 }
 
 /// The folder may be a link the user set up, so it has to lead where it led, not be a real one.
-/// Where that can't be told, only a real folder passes.
+/// Where that can't be told, only a real folder passes. The file must be listed there by its exact
+/// name; a missing one passes.
 fn check_environment(path: &Path, parent: Option<&Path>) -> Result<(), Refusal> {
     let dir = path.parent().unwrap_or(path);
     let led_there =
@@ -182,13 +183,24 @@ fn check_environment(path: &Path, parent: Option<&Path>) -> Result<(), Refusal> 
     }
     // A linked environment file is never loaded, so one here was swapped in.
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(Refusal::Changed),
-        Err(source) => Err(Refusal::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Ok(meta) if meta.is_file() => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Ok(_) => return Err(Refusal::Changed),
+        Err(source) => {
+            return Err(Refusal::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    // Where names ignore case, the disk finds the file under its old spelling too.
+    let names = names_in(dir).map_err(|source| Refusal::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    match path.file_name().is_some_and(|name| names.contains(name)) {
+        true => Ok(()),
+        false => Err(Refusal::Changed),
     }
 }
 

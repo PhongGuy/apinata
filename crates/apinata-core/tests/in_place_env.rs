@@ -12,7 +12,7 @@ use apinata_core::{
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
-use tree_support::{ROOT, link, listing};
+use tree_support::{ROOT, ignores_case, link, listing, respell};
 
 const STAGING: &str = "name: staging\nvariables:\n  - secret: true\n    name: token\n";
 const OTHERS: &str = "name: staging\nvariables:\n  - name: host\n    value: theirs\n";
@@ -294,4 +294,99 @@ fn another_case_of_its_own_name_is_no_clash() {
         .collect();
     assert_eq!(names, ["Staging.yml"]);
     assert!(stored(&store, &c, "Staging", "token"));
+}
+
+// Where names ignore case, `staging` still finds the file another program named `Staging.yml`.
+#[test]
+fn a_file_whose_name_changed_its_case_is_not_deleted_or_renamed_as_the_old_one() {
+    for kept in [false, true] {
+        for rename in [false, true] {
+            let (dir, mut c, store) = staging();
+            if !ignores_case(&dir) {
+                return;
+            }
+            if kept {
+                let env = c.environment_mut("staging").expect("loaded");
+                env.set_color(Some("#ff0000".into()));
+            }
+            respell(&dir, "environments/staging.yml", "environments/Staging.yml");
+            if kept {
+                c.reload();
+            }
+            let before = listing(dir.path());
+            let (result, text) = match rename {
+                true => (c.rename_environment("staging", "live", &store), RENAMED),
+                false => (c.delete_environment("staging", &store), DELETED),
+            };
+            let err = result.expect_err("refused");
+            assert_eq!(
+                listing(dir.path()),
+                before,
+                "kept: {kept}, rename: {rename}"
+            );
+            assert!(stored(&store, &c, "staging", "token"), "the secret stays");
+            let names: Vec<_> = c.environments().iter().map(|e| e.name()).collect();
+            if !kept {
+                assert_eq!(err.to_string(), text);
+                assert_eq!(names, ["Staging"], "the list was read again");
+                continue;
+            }
+            assert_eq!(names, ["Staging", "staging"], "the edits are kept");
+            assert!(c.environment("staging").expect("listed").is_dirty());
+            let old = dir.path().join("environments/staging.yml");
+            c.revert(&old).expect("reverts");
+            assert!(c.environment("staging").is_none());
+            assert_eq!(listing(dir.path()), before);
+        }
+    }
+}
+
+#[test]
+fn a_global_environment_whose_name_changed_its_case_is_refused_too() {
+    let (home, store) = (
+        write_tree(&[("opencollection.yml", ROOT)]),
+        MemoryStore::new(),
+    );
+    if !ignores_case(&home) {
+        return;
+    }
+    let at = home.path().join("globals");
+    fs::create_dir(&at).expect("mkdir");
+    fs::write(at.join("staging.yml"), STAGING).expect("write");
+    let mut globals = GlobalEnvironments::open(&at).expect("opens");
+    respell(&home, "globals/staging.yml", "globals/Staging.yml");
+    let before = listing(home.path());
+    let err = globals.delete_environment("staging", &store);
+    assert!(
+        matches!(err, Err(EnvError::ChangedOnDisk { .. })),
+        "{err:?}"
+    );
+    let err = globals.rename_environment("staging", "live", &store);
+    assert!(
+        matches!(err, Err(EnvError::ChangedOnDisk { .. })),
+        "{err:?}"
+    );
+    assert_eq!(listing(home.path()), before);
+}
+
+// A folder that can't be listed can't say what its files are called.
+#[cfg(unix)]
+#[test]
+fn nothing_is_deleted_from_an_environment_folder_that_cannot_be_listed() {
+    let (dir, mut c, store) = staging();
+    let at = dir.path().join("environments");
+    let guard = crate::common::ModeGuard::set(&at, 0o300);
+    if fs::read_dir(&at).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let err = c
+        .delete_environment("staging", &store)
+        .expect_err("refused");
+    assert!(
+        matches!(&err, EnvError::Save(SaveError::Io { path, .. }) if *path == at),
+        "{err:?}"
+    );
+    guard.restore();
+    assert!(at.join("staging.yml").exists());
+    c.delete_environment("staging", &store).expect("deletes");
 }
