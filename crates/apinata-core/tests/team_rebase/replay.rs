@@ -498,3 +498,20 @@ fn conflicts_that_appear_during_a_pull_are_left_alone() {
     assert_eq!(open.lines().count(), 3, "{open}");
     assert!(!marked(&sb, &col));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_new_file_that_status_was_told_to_hide_is_kept() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("b.txt", Some(OLD))]);
+    let local = edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+    let theirs = [("b.txt", Some("theirs\n")), ("n.txt", Some("theirs\n"))];
+    teammate(&sb, &theirs);
+    sb.git(&col, &["config", "status.showUntrackedFiles", "no"]);
+    let save = format!("echo saved > '{}'", col.join("n.txt").display());
+    let (opts, _) = wrapped(&sb, "saving", "merge-base", &save, "");
+    let got = pull_with(&sb, &col, &opts);
+    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+    assert_eq!(rev(&sb, &col, "HEAD"), local);
+    assert_eq!(text(&col, "n.txt"), "saved\n");
+}

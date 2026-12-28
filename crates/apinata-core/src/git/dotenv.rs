@@ -22,8 +22,8 @@ pub enum DotenvGit {
 
 /// Make git ignore `<root>/.env`, judged as `git check-ignore` judges it, so a rule anywhere
 /// git reads counts and one undone by a later `!` rule does not. A missing rule is appended to
-/// `<root>/.gitignore`, once a team pull that was cut off is undone. A pipe, socket or device at that `.gitignore` is `Io` of kind
-/// `InvalidInput` before git runs; other git failures are errors.
+/// `<root>/.gitignore`, once a team pull that was cut off is undone. A pipe, socket or device at
+/// that `.gitignore` is `Io` of kind `InvalidInput` before git runs; other git failures are errors.
 pub fn ignore_dotenv(root: &Path, options: &GitOptions) -> Result<DotenvGit, GitError> {
     check_root(root)?;
     let gitignore = root.join(".gitignore");
