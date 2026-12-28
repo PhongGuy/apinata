@@ -163,7 +163,8 @@ actions!(
 );
 
 /// The id of a row's marker element: `"{kind}:{node}"`, for kinds `chevron`, `icon`,
-/// `method`, `dirty`, `rollup`, `removed`, `broken`, `git` and `rename`.
+/// `method`, `dirty`, `rollup`, `removed`, `broken`, `git`, `rename` and, for the guide line of
+/// the ancestor at depth k, `guide-k`.
 pub fn marker_id(kind: &str, node: &str) -> SharedString {
     format!("{kind}:{node}").into()
 }
@@ -3381,9 +3382,9 @@ impl Render for Sidebar {
                         tree(&self.tree, move |_, entry, selected, window, cx| {
                             let id = entry.item().id.clone();
                             // Selection is the kit's active fill plus an overlay on the row's own
-                            // box: a left edge, accent while the tree has focus. Only
-                            // the suffix slot is a direct child of that box, so the overlay takes
-                            // it and the dirty dot moves into the content.
+                            // box: a left edge, accent while the tree has focus. Only the one
+                            // suffix slot is a direct child of that box, so the guides and the
+                            // mark share it and the dirty dot moves into the content.
                             // The row's accessible id is its element id, so agents address it the same way.
                             let item = ListItem::new(id.clone())
                                 .accessibility_id(id.clone())
@@ -3391,25 +3392,24 @@ impl Render for Sidebar {
                                 .py_0()
                                 .pl(style::SPACE_2 + style::SPACE_3 * entry.depth() as f32)
                                 .group(ROW_GROUP)
-                                .selected(selected)
-                                .when(selected, |i| {
-                                    let id = id.clone();
-                                    i.suffix(move |_, cx| selection_overlay(&id, tree_focused, cx))
-                                });
+                                .selected(selected);
                             // The kit overwrites `.selected(..)` after this closure, so a member
                             // that is not the focus row is filled and edged here.
                             let member = members.contains(&id);
-                            let item = item.when(member && !selected, |i| {
-                                let id = id.clone();
-                                i.bg(list_active)
-                                    .suffix(move |_, cx| selection_overlay(&id, false, cx))
-                            });
+                            let item = item.when(member && !selected, |i| i.bg(list_active));
                             // A row already lit as selected or in the set needs no second mark.
-                            let target = menu_target.as_ref() == Some(&id);
-                            let item = item.when(target && !selected && !member, |i| {
-                                let id = id.clone();
-                                i.bg(list_hover)
-                                    .suffix(move |_, cx| menu_target_overlay(&id, cx))
+                            let target = menu_target.as_ref() == Some(&id) && !selected && !member;
+                            let item = item.when(target, |i| i.bg(list_hover)).suffix({
+                                let (id, depth) = (id.clone(), entry.depth());
+                                let edge = (selected || member).then_some(selected && tree_focused);
+                                move |_, cx| {
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .children((0..depth).map(|k| guide_line(&id, k, cx)))
+                                        .children(edge.map(|on| selection_overlay(&id, on, cx)))
+                                        .children(target.then(|| menu_target_overlay(&id, cx)))
+                                }
                             });
                             // Only the set being active gives rows a role, so single selection
                             // leaves the accessibility tree as it was.
@@ -4408,6 +4408,21 @@ fn selection_overlay(id: &SharedString, tree_focused: bool, cx: &App) -> impl In
             d
         })
         .border_color(selection_edge_color(tree_focused, cx))
+}
+
+/// The line in a row for its ancestor at depth `k`, as high as the row and centred under that
+/// ancestor's chevron.
+fn guide_line(id: &SharedString, k: usize, cx: &App) -> impl IntoElement + use<> {
+    let chevron = style::SPACE_2 + style::SPACE_3 * k as f32;
+    div()
+        .id(marker_id(&format!("guide-{k}"), id))
+        .test_support()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(chevron + style::SPACE_4 * 0.5)
+        .w(px(1.))
+        .bg(cx.theme().border)
 }
 
 /// The outline of the row a right-click menu acts on, in the focus accent so it reads apart
