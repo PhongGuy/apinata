@@ -12,7 +12,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Entity, Global, Subscription, TestSupportExt, WeakEntity, Window, div,
+    AnyElement, App, ClickEvent, Entity, Global, SharedString, Subscription, TestSupportExt,
+    WeakEntity, Window, div,
 };
 
 use crate::app::AppState;
@@ -191,14 +192,28 @@ impl SyncView {
         ix: usize,
         clash: Clash,
         read_only: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let answer = |id: &'static str, label: &'static str, answer: ClashAnswer| {
+        // Kept by place, outside the row's own id, so the keyboard goes on to the next row when
+        // this one is settled.
+        let mut focus = |id: &'static str, cx: &mut App| {
+            (window.use_keyed_state((id, ix), cx, |_, cx| cx.focus_handle()))
+                .read(cx)
+                .clone()
+        };
+        let mut answer = |id: &'static str, label: &'static str, answer: ClashAnswer| {
             let rel = clash.rel.clone();
             Button::new((id, ix))
+                .track_focus(&focus(id, cx))
                 .solid_ring(cx)
                 .label(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // The next row moves up under the pointer, so the second half of a double
+                    // click must not settle it too.
+                    if event.click_count() > 1 {
+                        return;
+                    }
                     settle(&this.workspace, &this.root, &rel, answer, window, cx)
                 }))
         };
@@ -215,11 +230,12 @@ impl SyncView {
         let compare = (clash.kind == ClashKind::Copy).then(|| {
             let rel = clash.rel.clone();
             Button::new(("team-compare", ix))
+                .track_focus(&focus("team-compare", cx))
                 .solid_ring(cx)
                 .label("Compare")
                 .on_click(cx.listener(move |this, _, window, cx| this.compare(&rel, window, cx)))
         });
-        h_flex()
+        let row = h_flex()
             .id(("team-clash", ix))
             .test_support()
             .aria_label(clash.rel.clone())
@@ -227,7 +243,16 @@ impl SyncView {
             .child(div().flex_1().child(clash.rel.clone()))
             .children(compare)
             .children(writing)
-            .child(keep)
+            .child(keep);
+        // Named after the clash, so a press begun on one row never ends on the row that took its
+        // place.
+        div()
+            .id(SharedString::from(format!(
+                "team-clash-{:?}-{}",
+                clash.kind, clash.rel
+            )))
+            .w_full()
+            .child(row)
             .into_any_element()
     }
 
@@ -292,7 +317,7 @@ impl Render for SyncView {
             (w.team_clashes(&self.root), w.is_team_read_only(&self.root))
         };
         let clashes: Vec<_> = (clashes.into_iter().enumerate())
-            .map(|(ix, clash)| self.clash_row(ix, clash, read_only, cx))
+            .map(|(ix, clash)| self.clash_row(ix, clash, read_only, window, cx))
             .collect();
         let renames = crate::renames_dialog::rename_rows(&self.workspace, &self.root, cx);
         let failed = crate::renames_dialog::failed_line(&self.workspace, &self.root, cx);
