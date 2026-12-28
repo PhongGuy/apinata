@@ -49,6 +49,7 @@ use crate::command::{Command, NoticeKind, Target};
 use crate::commands;
 use crate::console_dock::{ConsoleDock, DockTab, DockTabChanged, ExpandDock};
 use crate::cookie_jar::open_cookie_jar;
+use crate::dialog_frame;
 use crate::draft_file::MAX_DRAFTS;
 use crate::draft_store::{
     DraftStoreEvent, Drafts, NotKeptReason, reopened_blanked_message, reopened_message,
@@ -4785,7 +4786,7 @@ fn update_notes(offer: &Offer, window: &mut Window, cx: &mut App) -> impl IntoEl
         .aria_label(spoken.clone())
         // Screen readers name a `Label` node by its value.
         .aria_value(spoken)
-        .max_h(window.viewport_size().height / 2.)
+        .max_h(dialog_frame::window_view_height(window) / 2.)
         .when(overflows, |text| text.pr(style::SCROLLBAR_GUTTER))
         .overflow_y_scroll()
         .track_scroll(&scroll)

@@ -354,6 +354,27 @@ fn a_long_list_scrolls_and_leaves_the_window_usable(cx: &mut TestAppContext) {
     assert!(tabs.size.height >= px(100.), "{tabs:?}");
 }
 
+// A window that draws its own frame counts the shadow around it in its size; Linux only.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn long_notes_take_half_of_the_window_inside_its_shadow(cx: &mut TestAppContext) {
+    use gpui_kit::component::window_paddings;
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes(); 100], false)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    let tiling = gpui_kit::Tiling::default();
+    cx.simulate_window_decorations_change(s.win, gpui_kit::Decorations::Client { tiling });
+    VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(1000.), px(700.)));
+    frame(cx, s.win);
+    frame(cx, s.win);
+    let shadow = cx
+        .update_window(s.win, |_, w, _| window_paddings(w))
+        .unwrap();
+    assert!(shadow.top > px(0.) && shadow.bottom > px(0.), "{shadow:?}");
+    let visible = px(700.) - shadow.top - shadow.bottom;
+    let text = bounds_of(cx, s.win, "update-notes-text");
+    assert!(text.size.height <= visible / 2., "{text:?} in {visible:?}");
+}
+
 // Whether 60 steps of Tab ever land on the notes, which stops at them.
 fn tab_finds_notes(cx: &mut TestAppContext, s: &Started) -> bool {
     use gpui_kit::test::TestWindowExt as _;
