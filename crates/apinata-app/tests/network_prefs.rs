@@ -88,6 +88,8 @@ fn ports_are_blank_or_1_to_65535() {
 
 #[gpui_kit::test]
 fn manual_proxy_rows_edit_the_settings(cx: &mut TestAppContext) {
+    // A saved proxy user reads the password on a thread of its own, which then wakes this test.
+    cx.executor().allow_parking();
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
@@ -222,6 +224,8 @@ fn saved_file(cx: &mut TestAppContext, s: &Started) -> String {
 
 #[gpui_kit::test]
 fn typed_proxy_fields_save_on_tab(cx: &mut TestAppContext) {
+    // A saved proxy user reads the password on a thread of its own, which then wakes this test.
+    cx.executor().allow_parking();
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);

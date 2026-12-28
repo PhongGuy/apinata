@@ -423,6 +423,8 @@ fn the_proxy_password_is_never_found(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn what_a_field_holds_is_never_found(cx: &mut TestAppContext) {
+    // A saved proxy user reads the password on a thread of its own, which then wakes this test.
+    cx.executor().allow_parking();
     let col = two_requests();
     let s = started(cx, &col);
     set(cx, |p| p.proxy.mode = ProxyMode::Manual);
