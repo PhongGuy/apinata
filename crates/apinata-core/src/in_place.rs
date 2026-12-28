@@ -267,7 +267,8 @@ pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FileAt::Missing),
             Err(source) => return Err(Refusal::Io { path: full, source }),
         };
-        if !found_by_lookup(&parts[..=ix]) {
+        // Settings count under any spelling, but a folder called `Folder.yml` is none.
+        if !(found_by_lookup(&parts[..=ix]) && has_kind(name, &meta)) {
             let names = names_in(&dir).map_err(|source| Refusal::Io { path: dir, source })?;
             if !names.contains(OsStr::new(name)) {
                 return Ok(FileAt::Renamed);

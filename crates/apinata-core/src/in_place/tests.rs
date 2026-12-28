@@ -368,6 +368,30 @@ fn a_name_in_another_spelling_is_not_the_file() {
     }
 }
 
+// Only a file is read as settings, so for a folder of that name the spelling counts.
+#[test]
+fn a_folder_named_as_settings_is_found_under_its_own_spelling_alone() {
+    let dir = dir_with(&[]);
+    for folder in ["Folder.yml", "f/Folder.yml"] {
+        fs::create_dir_all(dir.path().join(folder)).expect("mkdir");
+        fs::write(dir.path().join(folder).join("x.txt"), "x").expect("write");
+    }
+    let ignores_case = dir.path().join("FOLDER.YML").exists();
+    assert!(ignores_case || !cfg!(windows), "names ignore case there");
+    let other = match ignores_case {
+        true => FileAt::Renamed,
+        false => FileAt::Missing,
+    };
+    let at = |rel: &str| file_at(dir.path(), rel).expect("looked up");
+    for (rel, respelled) in [
+        ("Folder.yml/x.txt", "folder.yml/x.txt"),
+        ("f/Folder.yml/x.txt", "f/folder.yml/x.txt"),
+    ] {
+        assert_eq!(at(rel), FileAt::File, "{rel}");
+        assert_eq!(at(respelled), other, "{respelled}");
+    }
+}
+
 /// Names that `ItemPath` refuses, which a teammate's files may have.
 #[cfg(unix)]
 #[test]

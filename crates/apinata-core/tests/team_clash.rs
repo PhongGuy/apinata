@@ -448,3 +448,33 @@ fn use_mine_keeps_the_mode_and_gives_a_new_file_the_usual_one() {
     assert_eq!(mode("run.sh"), 0o750);
     assert_eq!(mode("new.txt"), mode("plain.txt"));
 }
+
+/// Settles `meant` both ways while the disk has `there`, which differs only in case.
+#[track_caller]
+fn refuses_another_spelling(there: &str, meant: &str) {
+    let c = Clash::new(&[there]).deleted(meant).saved(meant);
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    c.refuses_delete(meant, |e| matches!(e, ClashError::Renamed));
+    c.refuses_mine(meant, |e| matches!(e, ClashError::Renamed));
+}
+
+// A collection reads only a file as settings, never what lies in a folder called so.
+#[test]
+fn a_folder_called_as_settings_is_another_one_in_another_case() {
+    refuses_another_spelling("Folder.yml/x.txt", "folder.yml/x.txt");
+    refuses_another_spelling("f/Folder.yml/x", "f/folder.yml/x");
+}
+
+#[test]
+fn a_folder_with_the_fixed_name_is_not_the_one_in_another_case() {
+    refuses_another_spelling("folder.yml/x.txt", "Folder.yml/x.txt");
+    refuses_another_spelling("f/folder.yml/x", "f/Folder.yml/x");
+}
+
+#[test]
+fn an_environment_called_folder_is_another_one_in_another_case() {
+    refuses_another_spelling("environments/Folder.yml", "environments/folder.yml");
+    refuses_another_spelling("environments/folder.yml", "environments/Folder.yml");
+}
