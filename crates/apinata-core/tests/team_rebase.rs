@@ -2,6 +2,7 @@
 //! keeps local bytes outside the repository before it resets.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
+mod env_guard;
 pub mod half_done;
 mod replay;
 

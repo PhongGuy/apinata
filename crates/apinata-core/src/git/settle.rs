@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
+use super::dotenv::hide_dotenv;
 use super::rebase::clear_folders;
 use super::repo_lock::{FileLock, Polled, REPO_LOCK_WAIT, git_dir, poll_lock};
 use super::run::{self, Place};
@@ -223,6 +224,10 @@ pub(super) fn finish(
         &work,
         new.as_ref().map_or(&none, |(_, written)| written),
     )?;
+    // The rule that kept a `.env` out may have been the target's, and it is gone again now.
+    if rules_change(top, local, target, options)? {
+        hide_dotenv(top, options).map_err(|e| unfinished(&e.what, e.advice))?;
+    }
     if head_id(top, options)? != local {
         return gone_on(new.is_some());
     }
@@ -231,6 +236,31 @@ pub(super) fn finish(
     drop((old, new));
     name_foreign(top, &work.changes);
     Ok(())
+}
+
+/// Whether a `.gitignore` in any folder differs between the ends. Asked apart from the changes,
+/// which leave out what lies outside a sparse checkout.
+fn rules_change(
+    top: &Path,
+    local: &str,
+    target: &str,
+    options: &GitOptions,
+) -> Result<bool, GitError> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        local,
+        target,
+    ];
+    let names = printed(&args, top, options).map_err(|e| cannot(&e))?;
+    let rules = |path: &[u8]| {
+        let name = path.rsplit(|&b| b == b'/').next();
+        name.is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
+    };
+    Ok(names.split(|&b| b == 0).any(rules))
 }
 
 /// Whether HEAD is still at `local`. An error when another git holds a lock that a write here
@@ -336,7 +366,7 @@ fn head_id(top: &Path, options: &GitOptions) -> Result<String, GitError> {
 
 /// The top folder of the user's files. Git runs there, since the undo may remove the folder of
 /// a collection further down.
-fn top_folder(root: &Path, options: &GitOptions) -> Result<PathBuf, GitError> {
+pub(super) fn top_folder(root: &Path, options: &GitOptions) -> Result<PathBuf, GitError> {
     let args = ["rev-parse", "--show-toplevel"];
     let out = run::git(&args, root, options)?;
     if !out.status.success() {
@@ -350,7 +380,7 @@ fn top_folder(root: &Path, options: &GitOptions) -> Result<PathBuf, GitError> {
 }
 
 /// Git's setting `name`, or `default` when nobody has set it.
-fn config_bool(
+pub(super) fn config_bool(
     top: &Path,
     name: &str,
     default: bool,
@@ -952,7 +982,7 @@ fn sync_file(path: &Path) -> io::Result<()> {
 
 /// Sync the names in the folder at `path`. What is no folder is never opened, since a pipe in its
 /// place would block, and a disk without such a call has nothing more to offer.
-fn sync_folder(path: &Path) -> io::Result<()> {
+pub(super) fn sync_folder(path: &Path) -> io::Result<()> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
         Err(e) if !twins::not_there(&e) => return Err(e),

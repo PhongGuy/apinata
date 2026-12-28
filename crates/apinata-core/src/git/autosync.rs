@@ -5,7 +5,9 @@
 use std::path::Path;
 
 use super::branch::{self, Untracked, lines};
+use super::dotenv::{Exposed, hide_dotenv, unstage_dotenv};
 use super::rebase::{PRE_SYNC, head, replay_onto, write_step};
+use super::settle::top_folder;
 use super::stream::CancelFlag;
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
@@ -17,7 +19,9 @@ use super::{
 };
 
 /// Stage every change in the repository (`add -A`, so ignored files stay out) and commit it with
-/// git's own identity and hooks. `None` when nothing was left to commit.
+/// git's own identity and hooks. `None` when nothing was left to commit. A `.env` that HEAD does
+/// not have is never committed: git is made to ignore it, and where that fails nothing is
+/// committed and the error is `Unfinished`.
 pub fn commit_all(
     root: &Path,
     message: &str,
@@ -26,7 +30,10 @@ pub fn commit_all(
     check_root(root)?;
     // `add -A` would take in whatever a cut-off pull left half written.
     settle_move(root, opts)?;
+    let top = &top_folder(root, opts)?;
+    hide_dotenv(top, opts).map_err(uncommitted)?;
     write(&["add", "-A"], root, opts)?;
+    unstage_dotenv(top, opts).map_err(uncommitted)?;
     // Exit 1 from a quiet cached diff is the only sign that something is staged.
     let args = ["diff", "--cached", "--quiet"];
     let out = run::git(&args, root, opts)?;
@@ -35,6 +42,14 @@ pub fn commit_all(
         Some(1) => commit(root, message, opts).map(Some),
         _ => Err(out.failed(&args).into()),
     }
+}
+
+fn uncommitted(e: Exposed) -> GitError {
+    GitError::Unfinished(format!(
+        "Nothing was committed: {}. {}, then try again.",
+        e.what.trim_end().trim_end_matches('.'),
+        e.advice
+    ))
 }
 
 /// Fetch, then fold every unpushed commit into one commit of the branch's current tree and

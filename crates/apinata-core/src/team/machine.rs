@@ -122,7 +122,8 @@ pub enum TeamEvent {
         /// The hook's output.
         output: String,
     },
-    /// The commit could not be tried, because a cut-off pull could not be undone.
+    /// The commit could not be tried: a cut-off pull could not be undone, or a new `.env` could
+    /// not be kept out.
     CommitFailed {
         /// What is in the way and what to do.
         message: String,

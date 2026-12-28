@@ -510,12 +510,13 @@ impl Driver {
     }
 
     /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused, or
-    /// `CommitFailed` when a cut-off pull is in the way.
+    /// `CommitFailed` when a cut-off pull or a new `.env` is in the way.
     fn commit(&self) -> Result<bool, TeamEvent> {
         match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok(made) => Ok(made.is_some()),
             Err(CommitError::Failed { output }) => Err(TeamEvent::CommitRefused { output }),
-            // No hook refused: a pull that was cut off could not be undone, and the text says why.
+            // No hook refused: a cut-off pull could not be undone, or a new `.env` could not be
+            // kept out, and the text says why.
             Err(CommitError::Git(GitError::Unfinished(message))) => {
                 Err(TeamEvent::CommitFailed { message })
             }

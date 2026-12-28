@@ -217,6 +217,23 @@ pub(crate) fn add_dotenv_rule(path: &Path) -> std::io::Result<bool> {
 /// Append a `.env` line to the ignore file at `path`, in the file's own line-ending style. The
 /// file is replaced whole or not at all, and a link to it stays a link.
 pub(crate) fn append_dotenv_rule(path: &Path) -> std::io::Result<()> {
+    append_rule(path, ".env")
+}
+
+/// Append `rule` to the ignore file at `path` as [`append_dotenv_rule`] does, unless it is already
+/// the last line there that names or takes back this rule.
+pub(crate) fn add_last_rule(path: &Path, rule: &str) -> std::io::Result<()> {
+    refuse_special(path)?;
+    let text = read_optional(path)?;
+    let undone = format!("!{rule}");
+    let mut lines = text.lines().map(str::trim);
+    match lines.rfind(|line| *line == rule || *line == undone) {
+        Some(last) if last == rule => Ok(()),
+        _ => append_rule(path, rule),
+    }
+}
+
+fn append_rule(path: &Path, rule: &str) -> std::io::Result<()> {
     refuse_special(path)?;
     let path = &symlink_target(path);
     let seen = Fingerprint::of(path);
@@ -233,7 +250,7 @@ pub(crate) fn append_dotenv_rule(path: &Path) -> std::io::Result<()> {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push_str(ending);
     }
-    text.push_str(".env");
+    text.push_str(rule);
     text.push_str(ending);
     write_replacing(path, text.as_bytes(), seen, NewFile::Shared)
 }

@@ -690,7 +690,6 @@ fn ignore_rules(sb: &Sandbox) -> Half {
         |c| write(c, ".gitignore", "target/\nnode_modules/\ndist/\n"),
     );
     write(&h.col, ".gitignore", "target/\nno");
-    write(&h.col, ".env", "KEY=1\n");
     h
 }
 
@@ -707,9 +706,29 @@ fn the_env_rule_joins_the_whole_ignore_file() {
 }
 
 #[test]
+fn an_undo_with_env_on_disk_leaves_no_rule_to_add() {
+    let sb = Sandbox::new();
+    let h = ignore_rules(&sb);
+    write(&h.col, ".env", "KEY=s3cret-value\n");
+    assert_eq!(
+        ignore_dotenv(&h.col, &sb.options()).unwrap(),
+        DotenvGit::Ignored
+    );
+    assert_eq!(text(&h.col, ".gitignore"), "target/\nnode_modules/\n");
+    assert_eq!(sb.git(&h.col, &["check-ignore", ".env"]), ".env\n");
+    assert!(!marked(&sb, &h.col));
+    write(&h.col, "own.txt", "mine\n");
+    commit_all(&h.col, "m", &sb.options()).unwrap().unwrap();
+    assert_eq!(sb.git(&h.col, &["ls-files", "--", ".env"]), "");
+    let log = sb.git(&h.col, &["log", "--all", "-p", "--format="]);
+    assert!(!log.contains("s3cret-value"), "{log}");
+}
+
+#[test]
 fn an_undo_that_fails_adds_no_env_rule() {
     let sb = Sandbox::new();
     let h = ignore_rules(&sb);
+    write(&h.col, ".env", "KEY=1\n");
     write(&h.col, ".git/index.lock", "");
     let got = ignore_dotenv(&h.col, &sb.options());
     assert!(matches!(got, Err(GitError::Unfinished(_))), "{got:?}");
