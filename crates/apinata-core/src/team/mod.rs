@@ -1,11 +1,12 @@
 //! Team mode: a collection kept in sync with a team server by committing, pushing and pulling
 //! on its own. This module holds the git env that carries the server token, the reading of git's
 //! output as a sync failure, the state machine that decides what the loop runs next, the
-//! driver thread that runs it, the folder that keeps conflict copies, the server's contract
-//! types, the client for its JSON API, the team file with the password and single sign-on flows and sign-out, and
-//! the clone request for a server workspace.
+//! driver thread that runs it, the folder that keeps conflict copies, the settling of a clash,
+//! the server's contract types, the client for its JSON API, the team file with the password and
+//! single sign-on flows and sign-out, and the clone request for a server workspace.
 
 mod auth;
+mod clash;
 mod client;
 mod copies;
 mod driver;
@@ -22,6 +23,7 @@ mod store;
 mod visible;
 
 pub use auth::{Identity, TeamAuth, redact_token, team_options};
+pub use clash::ClashError;
 pub use client::{HttpTeamClient, TOKEN_NAME, TeamApi, TeamFuture};
 pub use copies::ConflictCopies;
 pub use driver::{TeamConfig, TeamStatus, TeamSync};

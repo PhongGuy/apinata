@@ -1,11 +1,12 @@
 //! What the team dialogs say for each failure.
 
 use apinata_app::team_text::{
-    SyncKind, clone_stopped_text, error_text, finding_line, folder_exists_text, problem_lines,
-    problem_toast, read_only_toast, server_warning, sign_in_error_text, sync_status,
+    SyncKind, clash_text, clone_stopped_text, error_text, finding_line, folder_exists_text,
+    problem_lines, problem_toast, read_only_toast, server_warning, sign_in_error_text, sync_status,
     unopenable_text,
 };
-use apinata_core::team::{Block, Finding, ServerUrl, TeamError, TeamState, TeamStatus};
+use apinata_app::workspace::ClashAnswer;
+use apinata_core::team::{Block, ClashError, Finding, ServerUrl, TeamError, TeamState, TeamStatus};
 
 fn all() -> Vec<TeamError> {
     vec![
@@ -494,4 +495,55 @@ fn a_refusal_without_secrets_never_says_secrets_were_found() {
         problem_toast("api", &block),
         "Sync of api stopped: the server refused the push."
     );
+}
+
+#[test]
+fn a_clash_that_was_not_settled_says_what_to_do() {
+    let (mine, delete) = (ClashAnswer::UseMine, ClashAnswer::DeleteAgain);
+    let full = ClashError::TrashCannotHold {
+        why: "it is full".into(),
+    };
+    let failed = ClashError::Trash {
+        message: "it broke".into(),
+    };
+    for (answer, error, want) in [
+        (
+            delete,
+            ClashError::Renamed,
+            "its name or a folder's name is spelled differently on disk now, so nothing was \
+             deleted. Rename it back and try again, or choose Keep theirs.",
+        ),
+        (
+            mine,
+            ClashError::Renamed,
+            "its name or a folder's name is spelled differently on disk now, so nothing was \
+             written and your side is still kept. Rename it back and try again.",
+        ),
+        (
+            delete,
+            full,
+            "it is full, so nothing was deleted. Delete it in your file manager, or choose Keep \
+             theirs.",
+        ),
+        // The file may be gone here, so the text doesn't say that it isn't.
+        (delete, failed, "it broke"),
+        (
+            mine,
+            ClashError::Linked,
+            "it or a folder above it is a link, so nothing was changed.",
+        ),
+    ] {
+        assert_eq!(clash_text(answer, &error), want);
+    }
+}
+
+#[test]
+fn a_clash_on_a_path_windows_reads_as_another_names_every_reason() {
+    for answer in [ClashAnswer::UseMine, ClashAnswer::DeleteAgain] {
+        assert_eq!(
+            clash_text(answer, &ClashError::UnsafeName),
+            "a name in its path has a backslash or a colon in it, or ends in a dot or a space, \
+             which Windows reads as another path, so nothing was changed."
+        );
+    }
 }

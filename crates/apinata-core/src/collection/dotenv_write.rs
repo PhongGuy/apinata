@@ -1,15 +1,15 @@
 //! Writing one key of the collection's `.env`, and keeping `.env` out of git.
 
 use super::Collection;
-use crate::document::{hash_bytes, is_special_file, read_regular, temp_path};
+use crate::document::{hash_bytes, is_special_file, read_regular};
 use crate::dotenv::parse_dotenv;
-use crate::file_replace::{Fingerprint, install_temp, remove_temp};
+use crate::file_replace::{Fingerprint, NewFile, write_replacing};
 use crate::git::{DotenvGit, GitOptions, ignore_dotenv};
 use crate::post_response::variable_name_problem;
 use crate::trust::symlink_target;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Error, ErrorKind, Write};
+use std::io::{Error, ErrorKind};
 use std::path::Path;
 
 /// `<root>/.env` and `<root>/.gitignore` as they were, for [`Collection::restore_dotenv`].
@@ -330,54 +330,4 @@ fn defines(line: &str, key: &str) -> bool {
                     .is_some_and(|t| t.starts_with(char::is_whitespace))
         })
     })
-}
-
-/// Who may read a file that [`write_replacing`] creates, on Unix.
-#[derive(Clone, Copy)]
-enum NewFile {
-    /// Its owner only, as `.env` holds secrets.
-    Private,
-    /// Whoever the umask lets, as for any other new file.
-    Shared,
-}
-
-/// Replace `path` through a temporary file and a rename, keeping an existing file's mode;
-/// `new_file` decides the mode of a new one. A rename that has to wait fails once `path` no
-/// longer matches `seen`.
-fn write_replacing(
-    path: &Path,
-    bytes: &[u8],
-    seen: Fingerprint,
-    #[cfg_attr(not(unix), expect(unused_variables, reason = "modes are Unix only"))]
-    new_file: NewFile,
-) -> std::io::Result<()> {
-    let existing = match fs::metadata(path) {
-        Ok(meta) => Some(meta.permissions()),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    let temp = temp_path(path);
-    let _ = fs::remove_file(&temp);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(match new_file {
-            NewFile::Private => 0o600,
-            NewFile::Shared => 0o666,
-        });
-    }
-    // A name that is taken again belongs to another save, so nothing is removed then.
-    let mut file = options.open(&temp)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| existing.map_or(Ok(()), |permissions| file.set_permissions(permissions)));
-    drop(file);
-    if written.is_err() {
-        remove_temp(&temp);
-        return written;
-    }
-    install_temp(&temp, path, Some(seen))
 }

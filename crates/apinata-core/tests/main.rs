@@ -655,6 +655,7 @@ mod system_trash_windows;
 mod team_adopt;
 mod team_auth;
 mod team_autosync;
+mod team_clash;
 mod team_client;
 mod team_clone;
 mod team_driver;
