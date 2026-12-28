@@ -51,6 +51,23 @@ const TERM_GRACE: Duration = Duration::from_secs(2);
 /// The limit of the lock lookup after a write had to be killed.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Where one call finds its index and writes its files, instead of the repository's own.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Place<'a> {
+    pub(super) index: Option<&'a Path>,
+    pub(super) work_tree: Option<&'a Path>,
+}
+
+impl<'a> Place<'a> {
+    /// The variables that say so to git. Set after everything else, so nothing the caller or
+    /// the process has in its environment can choose the index.
+    pub(super) fn env(&self) -> impl Iterator<Item = (&'static str, &'a Path)> + use<'a> {
+        let index = self.index.map(|path| ("GIT_INDEX_FILE", path));
+        let work_tree = self.work_tree.map(|path| ("GIT_WORK_TREE", path));
+        index.into_iter().chain(work_tree)
+    }
+}
+
 /// What a finished git call produced.
 pub(crate) struct Output {
     pub(crate) status: ExitStatus,
@@ -86,12 +103,7 @@ pub(crate) fn git<S: AsRef<OsStr>>(
     cwd: &Path,
     options: &GitOptions,
 ) -> Result<Output, GitError> {
-    let argv: Vec<OsString> = PREFIX
-        .iter()
-        .map(OsString::from)
-        .chain(args.iter().map(|a| a.as_ref().to_owned()))
-        .collect();
-    spawn(&argv, None, cwd, options).map_err(Halt::into_error)
+    git_at(args, &Place::default(), None, cwd, options)
 }
 
 /// Like [`git`], with `input` written to git's stdin.
@@ -101,12 +113,23 @@ pub(crate) fn git_input<S: AsRef<OsStr>>(
     cwd: &Path,
     options: &GitOptions,
 ) -> Result<Output, GitError> {
+    git_at(args, &Place::default(), Some(input), cwd, options)
+}
+
+/// Like [`git`], with the index and work tree of `place` and `input` written to git's stdin.
+pub(super) fn git_at<S: AsRef<OsStr>>(
+    args: &[S],
+    place: &Place<'_>,
+    input: Option<Vec<u8>>,
+    cwd: &Path,
+    options: &GitOptions,
+) -> Result<Output, GitError> {
     let argv: Vec<OsString> = PREFIX
         .iter()
         .map(OsString::from)
         .chain(args.iter().map(|a| a.as_ref().to_owned()))
         .collect();
-    spawn(&argv, Some(input), cwd, options).map_err(Halt::into_error)
+    spawn(&argv, place, input, cwd, options).map_err(Halt::into_error)
 }
 
 /// Like [`git`] for a call that changes the repository: the argv is `PREFIX`,
@@ -119,7 +142,8 @@ pub(crate) fn git_write<S: AsRef<OsStr>>(
     cwd: &Path,
     options: &GitOptions,
 ) -> Result<Output, GitError> {
-    match spawn(&write_argv(args, config), None, cwd, options) {
+    let argv = write_argv(args, config);
+    match spawn(&argv, &Place::default(), None, cwd, options) {
         Ok(out) => match held_lock(&out, cwd) {
             Some(lock) => Err(GitError::Busy { lock }),
             None => Ok(out),
@@ -345,10 +369,11 @@ fn write_argv<S: AsRef<OsStr>>(args: &[S], config: &[&str]) -> Vec<OsString> {
     argv
 }
 
-/// Spawn git with the already-built `argv` under the fixed environment and the time limit, its
-/// stdin fed `input` or else empty.
+/// Spawn git with the already-built `argv` under the fixed environment and the time limit, at
+/// `place`, its stdin fed `input` or else empty.
 fn spawn(
     argv: &[OsString],
+    place: &Place<'_>,
     input: Option<Vec<u8>>,
     cwd: &Path,
     options: &GitOptions,
@@ -370,6 +395,7 @@ fn spawn(
         cmd.env_remove(name);
     }
     cmd.envs(FIXED);
+    cmd.envs(place.env());
     // Git leads its own group, so a stop reaches its filters and hooks too.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -480,6 +506,39 @@ mod tests {
         let other = "fatal: Unable to create 'out/a.txt': File exists.";
         assert_eq!(refused_lock(other, cwd), None);
         assert_eq!(refused_lock("fatal: could not read", cwd), None);
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::super::testbed::Bed;
+    use super::{Place, git_at};
+    use std::fs;
+
+    #[test]
+    fn a_call_uses_the_index_and_folder_it_was_given_and_no_other() {
+        let bed = Bed::new();
+        let tip = bed.commit(&[("a.txt", Some("a\n"))]);
+        let (index, out) = (bed.dir().join("own-index"), bed.dir().join("out"));
+        fs::create_dir(&out).unwrap();
+        let place = Place {
+            index: Some(&index),
+            work_tree: Some(&out),
+        };
+        let opts = bed
+            .opts
+            .clone()
+            .env("GIT_INDEX_FILE", "nowhere")
+            .env("GIT_WORK_TREE", "nowhere");
+        let read = git_at(&["read-tree", &tip], &place, None, &bed.root, &opts).unwrap();
+        assert!(read.status.success());
+        let args = ["checkout-index", "-q", "-f", "-z", "--stdin"];
+        let input = Some(b"a.txt\0".to_vec());
+        let written = git_at(&args, &place, input, &bed.root, &opts).unwrap();
+        assert!(written.status.success());
+        assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "a\n");
+        assert!(index.is_file());
+        assert_eq!(bed.status(), "", "the repository's own index is untouched");
     }
 }
 

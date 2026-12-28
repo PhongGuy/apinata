@@ -171,7 +171,7 @@ pub(super) fn replay_onto(
         }
         return Err(match run::refused_lock(&done.stderr, root) {
             Some(lock) => SyncError::Busy { lock },
-            None => failed(redact_url(done.stderr.trim())),
+            None => failed(redact_url(&done.text())),
         });
     }
     write_step(&["rebase", "--abort"], root, opts)?;
