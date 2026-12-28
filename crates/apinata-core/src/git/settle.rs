@@ -58,6 +58,9 @@ struct Change {
     kept: bool,
 }
 
+/// Paths of `local` by the entry of the disk each leads to.
+type Entries<'a> = HashMap<twins::Entry, Vec<&'a Path>>;
+
 /// What an undo goes through.
 struct Work {
     changes: Vec<Change>,
@@ -69,6 +72,8 @@ struct Work {
     tracked: HashMap<String, Vec<PathBuf>>,
     /// Whether the disk ignores case.
     folds: bool,
+    /// Whether a path only the target has is not plain ASCII.
+    accented: bool,
 }
 
 /// What is at a path, on an end or on disk. Never read through a link.
@@ -190,19 +195,30 @@ pub(super) fn finish(
         if !stands(top, local, options)? {
             return drop_ref(top, id, options);
         }
-        put_back(top, &work, &old, &new, modes)?;
-        Some(new)
+        let written = put_back(top, &work, &old, &new, modes)?;
+        Some((new, written))
+    };
+    let gone_on = |touched: bool| match touched {
+        false => drop_ref(top, id, options),
+        true => Err(unfinished(
+            "another program switched or committed while its files were put back",
+            "Compare the changed files with the last commit",
+        )),
     };
     if !stands(top, local, options)? {
-        return match new {
-            None => drop_ref(top, id, options),
-            Some(_) => Err(unfinished(
-                "another program switched or committed while its files were put back",
-                "Compare the changed files with the last commit",
-            )),
-        };
+        return gone_on(new.is_some());
     }
     read_tree_reset(top, local, options)?;
+    // Slow, so only now: until the index is reset another program can still get in between.
+    let none = HashSet::new();
+    keep(
+        top,
+        &work,
+        new.as_ref().map_or(&none, |(_, written)| written),
+    )?;
+    if head_id(top, options)? != local {
+        return gone_on(new.is_some());
+    }
     // The ref goes before the folders, which drop here.
     drop_ref(top, id, options)?;
     drop((old, new));
@@ -385,11 +401,17 @@ fn work(
         submodules: Vec::new(),
         tracked: HashMap::new(),
         folds: false,
+        accented: false,
     };
+    // By how many folders deep: whether such a path is not plain ASCII.
+    let mut depths: HashMap<usize, bool> = HashMap::new();
     for (at, change) in work.changes.iter().enumerate() {
         if change.old == Side::Absent {
             let same = work.added.entry(twins::key(&change.path)).or_default();
             same.push(at);
+            let accented = !change.path.is_ascii();
+            work.accented |= accented;
+            *depths.entry(depth(&change.path)).or_default() |= accented;
         }
     }
     if work.added.is_empty() {
@@ -425,7 +447,14 @@ fn work(
         };
         let key = twins::key(path);
         let beside = twins::folder_keys(&key).any(|folder| work.added.contains_key(folder));
-        let near = work.folds && (beside || folders.contains(key.as_str()));
+        // Such a disk may also take two spellings of an accent, or `ß` and `ss`, for one name.
+        // No list here knows them all, so one that is missing counts wherever that is possible.
+        let accent = depths.get(&depth(path));
+        let accent = accent.is_some_and(|theirs| *theirs || !path.is_ascii());
+        let near = work.folds
+            && (beside
+                || folders.contains(key.as_str())
+                || (accent && on_disk(top, &rel)?.is_none()));
         if !known.contains(path) && (near || work.added.contains_key(&key)) {
             kept.push(Change {
                 path: path.to_vec(),
@@ -441,6 +470,16 @@ fn work(
     }
     work.changes.extend(kept);
     Ok(work)
+}
+
+/// How many folders `path` lies in.
+fn depth(path: &[u8]) -> usize {
+    path.iter().filter(|&&b| b == b'/').count()
+}
+
+/// The entry of the disk at `rel`.
+fn on_disk(top: &Path, rel: &Path) -> Result<Option<twins::Entry>, GitError> {
+    twins::entry(&top.join(rel)).map_err(|e| stuck(rel, &e))
 }
 
 /// [`twins::key`] of a path as this system has it.
@@ -464,31 +503,48 @@ impl Work {
 
     /// Whether `rel`, on disk and only in the target, is the same file as a path of `local`. One
     /// that no difference in case explains is an error, as is a name that the disk spells in
-    /// another way: whose file it is can't be told then.
-    fn is_twin(&self, top: &Path, rel: &Path) -> Result<bool, GitError> {
+    /// another way: whose file it is can't be told then. `entries` is filled by the first call.
+    fn is_twin<'a>(
+        &'a self,
+        top: &Path,
+        rel: &Path,
+        entries: &mut Option<Entries<'a>>,
+    ) -> Result<bool, GitError> {
         let key = rel_key(rel);
         for other in self.tracked.get(&key).into_iter().flatten() {
             if self.one_file_there(top, rel, other)? {
                 return Ok(true);
             }
         }
+        let entries = match entries {
+            Some(entries) => entries,
+            None => entries.insert(self.entries(top)?),
+        };
         // Two plain names that differ in more than case are two files on every disk.
-        let plain = key.is_ascii();
-        let accents = |(k, _): &(&String, _)| **k != key && !(plain && k.is_ascii());
-        for other in self
-            .tracked
-            .iter()
-            .filter(accents)
-            .flat_map(|(_, rels)| rels)
-        {
-            if self.one_file_there(top, rel, other)? {
-                return Err(other_name(rel));
-            }
+        let plain = |path: &Path| path.to_string_lossy().is_ascii();
+        let here = on_disk(top, rel)?.and_then(|here| entries.get(&here));
+        let mut others = here.into_iter().flatten();
+        if others.any(|other| rel_key(other) != key && !(plain(rel) && plain(other))) {
+            return Err(other_name(rel));
         }
         match twins::listed(top, rel).map_err(|e| stuck(rel, &e))? {
             true => Ok(false),
             false => Err(other_name(rel)),
         }
+    }
+
+    /// The entries of all paths of `local` that an accent can make the same file as a path only
+    /// the target has.
+    fn entries(&self, top: &Path) -> Result<Entries<'_>, GitError> {
+        let mut entries = Entries::new();
+        for rel in self.tracked.values().flatten() {
+            if (self.accented || !rel.to_string_lossy().is_ascii())
+                && let Some(here) = on_disk(top, rel)?
+            {
+                entries.entry(here).or_default().push(rel);
+            }
+        }
+        Ok(entries)
     }
 
     fn one_file(&self, top: &Path, a: &Path, b: &Path) -> Result<bool, GitError> {
@@ -668,6 +724,7 @@ fn same(now: &Found, end: &Found, modes: bool) -> bool {
 
 /// Whether every changed path already is what `local` holds there. Needs only `local`'s end.
 fn all_at_local(top: &Path, work: &Work, old: &End, modes: bool) -> Result<bool, GitError> {
+    let mut entries = None;
     for change in &work.changes {
         let rel = rel_path(&change.path)?;
         let there = match change.old {
@@ -676,7 +733,7 @@ fn all_at_local(top: &Path, work: &Work, old: &End, modes: bool) -> Result<bool,
                 Found::Absent | Found::Behind(_) | Found::Folder { empty: false } => true,
                 Found::Folder { empty: true } if change.new != Side::Submodule => true,
                 // The path of `local` that is the same file decides, further on.
-                _ => work.is_twin(top, &rel)?,
+                _ => work.is_twin(top, &rel, &mut entries)?,
             },
             side => {
                 let (now, mine) = (look(top, &rel)?, old.found(side, &change.path)?);
@@ -739,7 +796,16 @@ fn judge(now: &Found, rel: &Path, mine: &Found, theirs: &[Found], modes: bool) -
 }
 
 /// Put every changed path back to what `local` holds there, except where the user saved since.
-fn put_back(top: &Path, work: &Work, old: &End, new: &End, modes: bool) -> Result<(), GitError> {
+/// Returns the paths that were written.
+fn put_back(
+    top: &Path,
+    work: &Work,
+    old: &End,
+    new: &End,
+    modes: bool,
+) -> Result<HashSet<PathBuf>, GitError> {
+    let mut entries = None;
+    let mut written = HashSet::new();
     // The target's own paths go first, so the folder or name of a returning file is free.
     for change in work.changes.iter().filter(|c| c.old == Side::Absent) {
         let rel = rel_path(&change.path)?;
@@ -747,11 +813,13 @@ fn put_back(top: &Path, work: &Work, old: &End, new: &End, modes: bool) -> Resul
         // Looked at again right here: a save since the first comparison must stay.
         let now = look_added(top, &rel)?;
         // The same file as one of `local`'s is never removed; it is judged as that one, below.
-        let missing = matches!(
-            now,
-            Found::Absent | Found::Behind(_) | Found::Folder { empty: false }
-        );
-        if !missing && work.is_twin(top, &rel)? {
+        let missing = match now {
+            Found::Absent | Found::Behind(_) | Found::Folder { empty: false } => true,
+            // A folder is what the move makes only for a submodule.
+            Found::Folder { empty: true } => change.new != Side::Submodule,
+            _ => false,
+        };
+        if !missing && work.is_twin(top, &rel, &mut entries)? {
             continue;
         }
         match judge(&now, &rel, &Found::Absent, &theirs, modes) {
@@ -786,13 +854,81 @@ fn put_back(top: &Path, work: &Work, old: &End, new: &End, modes: bool) -> Resul
             theirs.push(new.found(twin.new, &twin.path)?);
         }
         match judge(&now, &rel, &mine, &theirs, modes) {
-            Step::Undo => restore(top, &rel, &mine)?,
+            Step::Undo => {
+                restore(top, &rel, &mine)?;
+                written.insert(rel);
+            }
             Step::Leave if twins.is_empty() => {}
             Step::Leave => respell(top, &rel, twins[0]),
             Step::InTheWay(path) => return Err(in_the_way(&path)),
         }
     }
+    Ok(written)
+}
+
+/// Have the disk keep the files of `local` and the folders of every changed path, so a power cut
+/// after the ref goes can't undo the undo. It runs once after the last write. On Unix each file is
+/// synced, then each folder up to the top, which keeps the names. On Windows only the files are:
+/// no call here forces their names out, those rest on the file system's own log.
+fn keep(top: &Path, work: &Work, written: &HashSet<PathBuf>) -> Result<(), GitError> {
+    let mut folders = HashSet::new();
+    for change in &work.changes {
+        let rel = rel_path(&change.path)?;
+        let synced = match change.old {
+            Side::File => sync_file(&top.join(&rel)),
+            _ => Ok(()),
+        };
+        match synced {
+            // An earlier call may have written it, so all are synced, but this one only answers
+            // for its own.
+            Err(e) if written.contains(&rel) => return Err(unsaved(&rel, &e)),
+            _ => {}
+        }
+        folders.extend(rel.ancestors().skip(1).map(Path::to_path_buf));
+    }
+    if cfg!(unix) {
+        for folder in folders {
+            sync_folder(&top.join(&folder)).map_err(|e| unsaved(&folder, &e))?;
+        }
+    }
     Ok(())
+}
+
+/// Sync the file at `path`; what is no file any more is the user's own doing.
+fn sync_file(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Err(e) if !twins::not_there(&e) => return Err(e),
+        _ => return Ok(()),
+    }
+    // Windows syncs only what is open for writing.
+    File::options()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path)?
+        .sync_all()
+}
+
+/// Sync the names in the folder at `path`. What is no folder is never opened, since a pipe in its
+/// place would block, and a disk without such a call has nothing more to offer.
+fn sync_folder(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        Err(e) if !twins::not_there(&e) => return Err(e),
+        _ => return Ok(()),
+    }
+    match File::open(path).and_then(|folder| folder.sync_all()) {
+        Err(e) if twins::not_there(&e) => Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        synced => synced,
+    }
 }
 
 /// Give the file at `rel` its own name again when the disk has it under its twin's. Best effort:
@@ -850,12 +986,7 @@ fn put(path: &Path, mine: &Found) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     match mine {
-        Found::File { bytes, exec } => {
-            let mut file = create(path, *exec)?;
-            file.write_all(bytes)?;
-            // On disk before the ref goes, or a power cut could leave it empty with no record.
-            file.sync_all()
-        }
+        Found::File { bytes, exec } => create(path, *exec)?.write_all(bytes),
         Found::Link(text) => link(text, path),
         Found::Submodule => fs::create_dir(path),
         // An end holds none of these.
@@ -1025,6 +1156,18 @@ fn stuck(rel: &Path, why: &io::Error) -> GitError {
     unfinished(
         &format!("{} could not be put back: {why}", shown(rel)),
         "Close programs that use it and check the free space",
+    )
+}
+
+/// The disk did not confirm that it keeps `rel`, a file or a folder.
+fn unsaved(rel: &Path, why: &io::Error) -> GitError {
+    let name = match shown(rel) {
+        name if name.is_empty() => "the top folder".to_owned(),
+        name => name,
+    };
+    unfinished(
+        &format!("{name} could not be saved to the disk: {why}"),
+        "Check the disk and its free space",
     )
 }
 
@@ -1621,6 +1764,9 @@ mod tests {
     #[test]
     fn a_name_that_differs_only_in_its_accents_is_refused_until_it_is_moved() {
         let rows = [
+            ("cafe\u{301}.yml", "caf\u{e9}.yml"),
+            ("stra\u{df}e.yml", "strasse.yml"),
+            ("strasse.yml", "stra\u{df}e.yml"),
             ("caf\u{e9}.yml", "cafe\u{301}.yml"),
             ("caf\u{e9}/a.yml", "cafe\u{301}/a.yml"),
         ];
@@ -1643,17 +1789,111 @@ mod tests {
                     );
                     assert!(text.contains("Rename or move that file"), "{text}");
                     assert!(marked(&bed));
-                    fs::rename(bed.root.join(theirs), bed.root.join("moved.yml")).unwrap();
+                    let moved = bed.dir().join("moved.yml");
+                    fs::rename(bed.root.join(theirs), &moved).unwrap();
+                    let kept = if written { "theirs\n" } else { "mine\n" };
+                    assert_eq!(fs::read_to_string(moved).unwrap(), kept);
                 }
                 settle_move(&bed.root, &bed.opts).unwrap();
                 assert!(!marked(&bed));
-                let (kept, text) = match one {
-                    true => ("moved.yml", if written { "theirs\n" } else { "mine\n" }),
-                    false => (mine, "mine\n"),
-                };
-                assert_eq!(bed.read(kept), text, "{mine:?} written: {written}");
+                assert_eq!(bed.read(mine), "mine\n", "{mine:?} written: {written}");
+                assert_eq!(bed.status(), "", "{mine:?} written: {written}");
             }
         }
+    }
+
+    #[test]
+    fn a_file_missing_under_another_accent_comes_back() {
+        let rows = [
+            ("caf\u{e9}.yml", "cafe\u{301}.yml"),
+            ("cafe\u{301}.yml", "caf\u{e9}.yml"),
+            ("stra\u{df}e.yml", "strasse.yml"),
+            ("strasse.yml", "stra\u{df}e.yml"),
+        ];
+        for (mine, theirs) in rows {
+            let bed = Bed::new();
+            bed.git(&["config", "core.quotePath", "false"]);
+            let local = bed.commit(&[(mine, Some("mine\n")), ("z", Some("z\n"))]);
+            let target = bed.beside(&local, &[(theirs, "theirs\n")]);
+            started(&bed, &local, &target);
+            fs::remove_file(bed.root.join(mine)).unwrap();
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert!(!marked(&bed));
+            if bed.ignores_case() {
+                assert_eq!(bed.read(mine), "mine\n");
+                assert_eq!(bed.status(), "", "{mine:?}");
+            } else {
+                // Here git never removes it for the other name, so the user did.
+                assert_eq!(bed.status(), format!(" D {mine}\n"));
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_folder_where_the_target_has_a_file_does_not_stop_the_undo() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("A/x", Some("mine\n")), ("z", Some("z\n"))]);
+        let target = bed.beside(&local, &[("a", "theirs\n")]);
+        started(&bed, &local, &target);
+        fs::remove_file(bed.root.join("A/x")).unwrap();
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(!marked(&bed));
+        if bed.ignores_case() {
+            assert_eq!(bed.read("A/x"), "mine\n");
+            assert_eq!(bed.status(), "");
+        } else {
+            assert_eq!(bed.status(), " D A/x\n");
+        }
+    }
+
+    // The fourth look at HEAD is the one right before the ref goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_head_that_moves_before_the_ref_goes_is_unfinished() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("a.txt", "new te");
+        let count = bed.dir().join("count");
+        let opts = bed.with_git(&format!(
+            "case \"$*\" in *'--verify -q HEAD') echo >> '{0}'\n\
+             [ $(wc -l < '{0}') = 4 ] && \"$real\" update-ref HEAD {target};; esac",
+            count.display()
+        ));
+        let text = unfinished(settle_move(&bed.root, &opts));
+        assert!(
+            text.contains("another program switched or committed"),
+            "{text}"
+        );
+        assert!(marked(&bed));
+    }
+
+    // The file can't be opened any more once git has reset the index.
+    #[cfg(unix)]
+    #[test]
+    fn a_restored_file_that_cannot_be_synced_keeps_the_ref() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("a.txt", "new te");
+        let opts = bed.with_git("case \"$*\" in *'read-tree --reset'*) chmod 000 a.txt;; esac");
+        let text = unfinished(settle_move(&bed.root, &opts));
+        assert!(
+            text.contains("a.txt could not be saved to the disk: "),
+            "{text}"
+        );
+        assert!(marked(&bed));
+        let mode = fs::Permissions::from_mode(0o644);
+        fs::set_permissions(bed.root.join("a.txt"), mode).unwrap();
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(
+            (bed.read("a.txt"), bed.status()),
+            ("old text\n".into(), String::new())
+        );
+        assert!(!marked(&bed));
     }
 
     #[cfg(windows)]
