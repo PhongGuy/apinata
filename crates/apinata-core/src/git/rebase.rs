@@ -230,21 +230,20 @@ fn replay(
         .prefix(REPLAY)
         .tempdir_in(&dir)?
         .keep();
-    let replayed = replay_in(root, &at, local, remote, slow);
+    let replayed = add_replay(root, &at, local, slow).and_then(|()| {
+        // Set here for every call inside: without its `.git` file, the folder would lead git to
+        // the user's repository around it.
+        let inside = slow.clone().env("GIT_CEILING_DIRECTORIES", &dir);
+        replay_in(&at, remote, &inside)
+    });
     if let Some(name) = at.file_name() {
         clear_replays(root, &dir, &name.to_string_lossy(), slow);
     }
     replayed
 }
 
-/// The steps of [`replay`] inside the empty folder `at`, which the caller clears.
-fn replay_in(
-    root: &Path,
-    at: &Path,
-    local: &str,
-    remote: &str,
-    opts: &GitOptions,
-) -> Result<Replayed, SyncError> {
+/// Make the empty folder `at` a worktree at `local` without any file.
+fn add_replay(root: &Path, at: &Path, local: &str, opts: &GitOptions) -> Result<(), SyncError> {
     // With relative paths on, git would rewrite the user's config to say so.
     let mut add: Vec<&OsStr> = NO_HOOKS.iter().map(OsStr::new).collect();
     add.extend(
@@ -260,7 +259,12 @@ fn replay_in(
         .map(OsStr::new),
     );
     add.extend([at.as_os_str(), OsStr::new(local)]);
-    write_step(&add, root, opts)?;
+    write_step(&add, root, opts)
+}
+
+/// The steps of [`replay`] in its worktree `at`. The repository's own folder is no argument, and
+/// `opts` keep git from looking for one above `at`.
+fn replay_in(at: &Path, remote: &str, opts: &GitOptions) -> Result<Replayed, SyncError> {
     only_attributes(at, opts)?;
     let read = [&NO_HOOKS[..], &SPARSE, &["read-tree", "-m", "-u", "HEAD"]].concat();
     write_step(&read, at, opts)?;
@@ -306,7 +310,7 @@ fn replay_in(
 }
 
 /// Limit the temporary worktree at `at` to its `.gitattributes` files. Refused when git names a
-/// sparse file outside the folder of linked worktrees, since that one would be the user's own.
+/// sparse file of any other worktree, since that one would be the user's own.
 fn only_attributes(at: &Path, opts: &GitOptions) -> Result<(), SyncError> {
     let args = [
         "rev-parse",
@@ -334,6 +338,19 @@ fn only_attributes(at: &Path, opts: &GitOptions) -> Result<(), SyncError> {
     if own == linked || !own.starts_with(&linked) {
         return Err(failed(format!(
             "git keeps {} outside its worktrees",
+            sparse.display()
+        )));
+    }
+    // Git records there which worktree the folder belongs to, as the path of its `.git` file.
+    let record = fs::read_to_string(own.join("gitdir"))?;
+    let record = own.join(record.strip_suffix('\n').unwrap_or(&record));
+    let belongs = match record.parent() {
+        Some(folder) => folder.canonicalize()? == at.canonicalize()?,
+        None => false,
+    };
+    if !belongs {
+        return Err(failed(format!(
+            "{} belongs to another worktree",
             sparse.display()
         )));
     }
@@ -724,6 +741,56 @@ mod replay_tests {
         assert!(matches!(got, Replayed::Clean(_)), "{got:?}");
         assert!(bed.left("apinata-replay-").is_empty());
         assert_eq!(worktrees(&bed), 1);
+    }
+
+    // The filter deletes the temporary worktree's `.git`, as another window's clean-up could.
+    // With `core.worktree` set, git would otherwise find the user's own repository above it.
+    #[cfg(unix)]
+    #[test]
+    fn a_replay_that_loses_its_git_file_leaves_the_users_repository() {
+        let bed = Bed::new();
+        let (local, remote) = forked(
+            &bed,
+            &[(".gitattributes", Some(".gitattributes filter=gone\n"))],
+            &[("mine.txt", Some("m\n"))],
+            &[("theirs.txt", Some("t\n"))],
+        );
+        let smudge = "case \"$PWD\" in */apinata-replay-*) rm -f .git;; esac; cat";
+        bed.git(&["config", "filter.gone.smudge", smudge]);
+        bed.git(&["config", "core.worktree", bed.root.to_str().unwrap()]);
+        let state = || {
+            let mut names = bed.left("");
+            names.retain(|name| name != "worktrees");
+            names.sort();
+            (bed.head(), bed.status(), names, bed.git(&["reflog"]))
+        };
+        let before = state();
+        assert_eq!(before.0, local);
+        // The caller's own value must not win.
+        let opts = bed.opts.clone().env("GIT_CEILING_DIRECTORIES", "/");
+        let got = replay(&bed.root, &local, &remote, &opts);
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(state(), before);
+        assert!(!bed.root.join("theirs.txt").exists());
+        assert!(bed.left("apinata-replay-").is_empty());
+    }
+
+    #[test]
+    fn the_sparse_file_of_a_users_worktree_is_refused() {
+        let bed = Bed::new();
+        bed.commit(&[("a.txt", Some("a\n"))]);
+        let own = bed.dir().join("own");
+        bed.git(&["worktree", "add", "-q", "--detach", own.to_str().unwrap()]);
+        // Inside that worktree's git folder and without a `.git`, so git finds the user's.
+        let at = bed.root.join(".git/worktrees/own/apinata-replay-x");
+        fs::create_dir(&at).unwrap();
+        let got = only_attributes(&at, &bed.opts);
+        assert!(got.is_err(), "{got:?}");
+        assert!(
+            !bed.root
+                .join(".git/worktrees/own/info/sparse-checkout")
+                .exists()
+        );
     }
 
     #[cfg(unix)]
