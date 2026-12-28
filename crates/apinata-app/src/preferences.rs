@@ -361,7 +361,7 @@ pub struct PreferencesView {
     shown_sections: Vec<SharedString>,
     // The ids of every page, in the list's order.
     pages: Vec<SharedString>,
-    // The section a list click jumped to and the offset it left; it stays current until the
+    // The section the single column jumped to and the offset it left; it stays current until the
     // rows move, since a short section at the end may not fill the view.
     jumped: Option<(SharedString, Pixels)>,
     // The window's shell, whose open collections the AI agents section links to.
@@ -771,8 +771,8 @@ impl PreferencesView {
         let first = revealed.frames == LANDING_FRAMES;
         revealed.frames -= 1;
         let search = self.search.read(cx).focus_handle(cx);
-        // A dialog on top keeps the keys.
-        let elsewhere = window.focused(cx).is_some_and(|now| {
+        // A dialog on top keeps the keys, and a closing one gives them back itself.
+        let elsewhere = window.focused(cx).is_none_or(|now| {
             now.is_rendered(window)
                 && !self.focus.contains(&now, window)
                 && !now.contains(&search, window)
@@ -783,7 +783,9 @@ impl PreferencesView {
                 if self.drawn == Some(Shown::All) {
                     self.jumped = Some((self.page.clone(), self.scroll.offset().y));
                 }
-                first.then(|| self.row_focus.clone())
+                // A search being typed keeps the keys too.
+                let typing = !self.search.read(cx).value().is_empty();
+                (first && !typing).then(|| self.row_focus.clone())
             }
             None => {
                 self.revealed = None;
@@ -2146,8 +2148,8 @@ impl PreferencesView {
         self.shown_sections.get(ix).cloned()
     }
 
-    /// Puts section `ix`'s top at the top of the rows now, rather than at the next layout, so
-    /// the frame that answers a list click already marks that section.
+    /// Puts section `ix`'s top at the top of the single column now, rather than at the next
+    /// layout, and keeps it the open page until the rows move.
     fn jump_to(&mut self, ix: usize) {
         let (Some(item), Some(id)) = (
             self.scroll.bounds_for_item(ix),
@@ -2183,16 +2185,14 @@ impl Render for PreferencesView {
             }
             match (before, &what) {
                 (_, Shown::All) => self.jump_pending = true,
-                (Shown::All, Shown::Page(_)) => self.scroll_to_top(),
-                _ => {}
+                // Further typing thins out results that are being read, so they stay put.
+                (Shown::Results(_), Shown::Results(_)) => {}
+                _ => self.scroll_to_top(),
             }
         }
         // One pass yields both the rows and the list: what a section has to draw, if it has a
         // part in what is shown, and its entry. The hits are counted from the rows' own texts.
-        let query = match &what {
-            Shown::Results(query) => Some(query.clone()),
-            Shown::Page(_) | Shown::All => None,
-        };
+        let searching = matches!(what, Shown::Results(_));
         let mut entries = Vec::new();
         let mut shown = Vec::new();
         self.shown_sections.clear();
@@ -2209,8 +2209,12 @@ impl Render for PreferencesView {
         });
         for section in self.sections(window, cx) {
             let (id, title) = (section.id().clone(), section.title().clone());
-            let rows = query.as_ref().map(|q| section.matching_rows(q).len());
-            let el = section.landing(landing.clone()).drawn(&what);
+            let section = section.landing(landing.clone()).matched(&what);
+            let rows = searching.then(|| section.hits());
+            if id == "prefs-keyboard" {
+                (self.keyboard).update(cx, |k, cx| k.end_unseen(|row| section.holds(row), cx));
+            }
+            let el = section.drawn();
             self.pages.push(id.clone());
             entries.push(PageEntry {
                 open: matches!(&what, Shown::Page(page) if *page == id),

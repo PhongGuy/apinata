@@ -4,8 +4,9 @@
 use crate::support;
 
 use apinata_app::app::AppState;
+use apinata_app::preferences::PreferencesView;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, ScrollDelta, TestAppContext, point, px, size};
+use gpui_kit::{AppContext as _, Entity, ScrollDelta, TestAppContext, point, px, size};
 use support::*;
 
 fn drawn(cx: &mut TestAppContext, s: &Started) -> Vec<&'static str> {
@@ -124,4 +125,110 @@ fn the_search_takes_a_focus_that_widening_would_strand(cx: &mut TestAppContext) 
     resize(cx, &s, 1280.);
     assert_eq!(drawn(cx, &s), ["prefs-general"]);
     assert!(holds_focus(cx, s.win, "prefs-search"));
+}
+
+#[gpui_kit::test]
+fn widening_opens_the_section_that_fills_the_view(cx: &mut TestAppContext) {
+    const BAND: f32 = 24.;
+    let col = two_requests();
+    let s = started(cx, &col);
+    resize(cx, &s, 700.);
+    open_prefs(cx, &s);
+    prefs_settle(cx, &s);
+    // Two passes: the first lands near the band, the second on it.
+    for _ in 0..2 {
+        let rows = bounds_of(cx, s.win, "preferences-rows");
+        let above = bounds_of(cx, s.win, "prefs-appearance");
+        let by = rows.top() + px(BAND) - above.bottom();
+        cx.update_window(s.win, |_, w, cx| {
+            let delta = ScrollDelta::Pixels(point(px(0.), by));
+            w.scroll("preferences-rows", delta, cx)
+        })
+        .unwrap();
+        prefs_settle(cx, &s);
+    }
+    let rows = bounds_of(cx, s.win, "preferences-rows");
+    let band = bounds_of(cx, s.win, "prefs-appearance").bottom() - rows.top();
+    assert!((band - px(BAND)).abs() <= px(1.), "{band:?} of the section");
+    resize(cx, &s, 1280.);
+    assert_eq!(drawn(cx, &s), ["prefs-editor"]);
+}
+
+/// Asserts that typing reaches the search and that no key was recorded.
+fn assert_no_recording(cx: &mut TestAppContext, s: &Started, view: &Entity<PreferencesView>) {
+    cx.update_window(s.win, |_, w, cx| w.click("prefs-search", cx))
+        .unwrap();
+    cx.simulate_keystrokes(s.win, "t l s");
+    let query = view.read_with(cx, |v, cx| v.search().read(cx).value().to_string());
+    assert_eq!(query, "tls");
+    cx.simulate_keystrokes(s.win, "ctrl-alt-shift-f9");
+    prefs_settle(cx, s);
+    assert!(keymap_overrides(cx).is_empty(), "nothing was recorded");
+}
+
+// Tab does not scroll the column, so General stays the page while a shortcut records.
+fn record_the_first(cx: &mut TestAppContext, s: &Started) {
+    tab_to(cx, s.win, "prefs-keyboard-list");
+    press_key(cx, s.win, "enter");
+    let keys = key_label(cx, s, "collection.open");
+    assert_eq!(
+        keys.as_deref(),
+        Some("Press a shortcut, or Escape to cancel")
+    );
+}
+
+#[gpui_kit::test]
+fn widening_away_from_a_recording_ends_it(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    resize(cx, &s, 700.);
+    let view = open_prefs(cx, &s);
+    record_the_first(cx, &s);
+    resize(cx, &s, 1280.);
+    assert_eq!(drawn(cx, &s), ["prefs-general"]);
+    assert_no_recording(cx, &s, &view);
+}
+
+#[gpui_kit::test]
+fn zooming_out_away_from_a_recording_ends_it(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    set_prefs(cx, |p| p.zoom = 2.0);
+    resize(cx, &s, 1280.);
+    let view = open_prefs(cx, &s);
+    record_the_first(cx, &s);
+    set_prefs(cx, |p| p.zoom = 1.0);
+    prefs_settle(cx, &s);
+    assert_eq!(drawn(cx, &s), ["prefs-general"]);
+    assert_no_recording(cx, &s, &view);
+}
+
+#[gpui_kit::test]
+fn a_reveal_away_from_a_recording_ends_it(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    resize(cx, &s, 1280.);
+    let view = open_prefs(cx, &s);
+    prefs_page(cx, &s, "prefs-keyboard");
+    record_the_first(cx, &s);
+    cx.update_window(s.win, |_, w, cx| {
+        view.update(cx, |v, cx| assert!(v.reveal("pref-theme", w, cx)))
+    })
+    .unwrap();
+    prefs_settle(cx, &s);
+    assert_no_recording(cx, &s, &view);
+}
+
+#[gpui_kit::test]
+fn a_recording_whose_row_stays_drawn_goes_on(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    resize(cx, &s, 1280.);
+    open_prefs(cx, &s);
+    prefs_page(cx, &s, "prefs-keyboard");
+    record_the_first(cx, &s);
+    resize(cx, &s, 700.);
+    cx.simulate_keystrokes(s.win, "ctrl-alt-shift-f9");
+    prefs_settle(cx, &s);
+    assert!(keymap_overrides(cx).contains_key("collection.open"));
 }

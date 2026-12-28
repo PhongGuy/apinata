@@ -348,29 +348,40 @@ impl PrefsSection {
             .all(|word| texts.iter().any(|text| text.contains(word)))
     }
 
-    /// The section as `shown` draws it, or `None` when it has no part in it.
-    pub fn drawn(self, shown: &Shown) -> Option<AnyElement> {
-        match shown {
-            Shown::Page(id) if *id != self.id => None,
-            Shown::Page(_) => self.draw("", true),
-            Shown::All => self.filtered(""),
-            Shown::Results(query) => self.filtered(query),
+    /// Finds what `shown` has of the section, once for its hits, its rows and its drawing.
+    pub fn matched(self, shown: &Shown) -> Matched {
+        let (query, alone) = match shown {
+            Shown::Page(id) if *id != self.id => {
+                return Matched {
+                    found: self.rows.iter().map(|_| None).collect(),
+                    section: self,
+                    alone: false,
+                    draws: false,
+                };
+            }
+            Shown::Page(_) => ("", true),
+            Shown::All => ("", false),
+            Shown::Results(query) => (query.as_str(), false),
+        };
+        let words = words(query);
+        let found = self.found(&words);
+        Matched {
+            draws: found.iter().any(Option::is_some) || self.notes_hold(&words),
+            section: self,
+            found,
+            alone,
         }
     }
 
     /// The section as `v_flex().id(id).test_support()` with heading, matching rows and notes,
     /// or `None` when neither a row nor the notes match.
     pub fn filtered(self, query: &str) -> Option<AnyElement> {
-        self.draw(query, false)
+        self.matched(&Shown::Results(query.to_owned())).drawn()
     }
 
-    // `filtered`, with the line about the page under its title when it shows `alone`.
-    fn draw(self, query: &str, alone: bool) -> Option<AnyElement> {
-        let words = words(query);
-        let found = self.found(&words);
-        if found.iter().all(Option::is_none) && !self.notes_hold(&words) {
-            return None;
-        }
+    // The section with its `found` rows, and the line about the page under its title when it
+    // shows `alone`.
+    fn draw(self, found: Vec<Option<Vec<Cover>>>, alone: bool) -> AnyElement {
         let heading = ui::form_heading(format!("{}-heading", self.id), self.title);
         let about = self.about.filter(|_| alone).map(|text| {
             ui::form_note(SharedString::from(format!("{}-about", self.id)), text).flush()
@@ -410,16 +421,41 @@ impl PrefsSection {
             .notes
             .into_iter()
             .map(|(id, text)| ui::form_note(id, text).flush());
-        Some(
-            v_flex()
-                .id(self.id)
-                .test_support()
-                .gap(SPACE_2)
-                .child(v_flex().gap(SPACE_1).child(heading).children(about))
-                .children(block)
-                .children(rest)
-                .children(notes)
-                .into_any_element(),
-        )
+        v_flex()
+            .id(self.id)
+            .test_support()
+            .gap(SPACE_2)
+            .child(v_flex().gap(SPACE_1).child(heading).children(about))
+            .children(block)
+            .children(rest)
+            .children(notes)
+            .into_any_element()
+    }
+}
+
+/// A section with the rows that a [`Shown`] leaves of it.
+pub struct Matched {
+    section: PrefsSection,
+    // For each row, the covers to name under it, or `None` when it is left out.
+    found: Vec<Option<Vec<Cover>>>,
+    alone: bool,
+    draws: bool,
+}
+
+impl Matched {
+    /// How many rows are left.
+    pub fn hits(&self) -> usize {
+        self.found.iter().flatten().count()
+    }
+
+    /// Whether the row with id `row` is left.
+    pub fn holds(&self, row: &str) -> bool {
+        let mut rows = self.section.rows.iter().zip(&self.found);
+        rows.any(|(r, found)| found.is_some() && r.id == row)
+    }
+
+    /// The section's element, or `None` when neither a row nor a note is left.
+    pub fn drawn(self) -> Option<AnyElement> {
+        (self.draws).then(|| self.section.draw(self.found, self.alone))
     }
 }

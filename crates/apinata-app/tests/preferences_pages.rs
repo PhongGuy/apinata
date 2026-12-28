@@ -256,3 +256,46 @@ fn a_dialog_opened_before_the_next_frame_keeps_the_focus(cx: &mut TestAppContext
         .unwrap();
     top_dialog_has_the_keys(cx, &s, &view);
 }
+
+fn wheel_down(cx: &mut TestAppContext, s: &Started) {
+    cx.update_window(s.win, |_, w, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-900.)));
+        w.scroll("preferences-rows", down, cx)
+    })
+    .unwrap();
+    prefs_settle(cx, s);
+}
+
+fn assert_at_top(cx: &mut TestAppContext, s: &Started, heading: &'static str) {
+    let rows = bounds_of(cx, s.win, "preferences-rows");
+    let at = bounds_of(cx, s.win, heading);
+    assert!(
+        at.top() >= rows.top() && at.top() < rows.top() + px(40.),
+        "{heading}: {at:?} in {rows:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_search_from_a_scrolled_page_starts_at_its_first_result(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    prefs_page(cx, &s, "prefs-keyboard");
+    wheel_down(cx, &s);
+    search(cx, &s, "t");
+    assert_at_top(cx, &s, "prefs-general-heading");
+}
+
+#[gpui_kit::test]
+fn the_end_of_a_scrolled_search_shows_the_page_from_its_top(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    prefs_page(cx, &s, "prefs-keyboard");
+    search(cx, &s, "t");
+    wheel_down(cx, &s);
+    press_key(cx, s.win, "escape");
+    prefs_settle(cx, &s);
+    assert_eq!(drawn(cx, &s), ["prefs-keyboard"]);
+    assert_at_top(cx, &s, "prefs-keyboard-heading");
+}

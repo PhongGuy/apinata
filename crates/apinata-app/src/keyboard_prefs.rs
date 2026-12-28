@@ -182,6 +182,15 @@ impl KeyboardPrefs {
         cx.notify();
     }
 
+    /// Ends a recording whose row id `drawn` does not hold: keys would go on to a command that
+    /// nobody sees, and a click elsewhere could no longer cancel it.
+    pub fn end_unseen(&mut self, drawn: impl Fn(&str) -> bool, cx: &mut Context<Self>) {
+        let recording = self.row.filter(|_| self.intercept.is_some());
+        if recording.is_some_and(|id| !drawn(&format!("key-{id}"))) {
+            self.cancel(cx);
+        }
+    }
+
     // Ends recording and any prompt, leaving the keys as they are.
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.row = None;

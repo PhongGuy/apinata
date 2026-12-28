@@ -345,3 +345,40 @@ fn closing_preferences_gives_the_focus_back_to_the_link(cx: &mut TestAppContext)
     collection_section(cx, &s, ConfigSection::Scripts);
     there_and_back(cx, &s, "script-decision-open-prefs");
 }
+
+#[gpui_kit::test]
+fn a_row_that_lands_during_a_search_leaves_the_keys_there(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let view = cx
+        .update_window(s.win, |_, w, cx| open_at("pref-editor-keymap", w, cx))
+        .unwrap()
+        .expect("AppState is set");
+    frame(cx, s.win);
+    // The text is set by code, so no key ends the tint.
+    let field = view.read_with(cx, |v, _| v.search().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        field.update(cx, |i, cx| i.set_value("e", w, cx))
+    })
+    .unwrap();
+    prefs_settle(cx, &s);
+    assert_shown(cx, &s, "pref-editor-keymap");
+    assert!(holds_focus(cx, s.win, "prefs-search"));
+    cx.simulate_keystrokes(s.win, "d");
+    let query = view.read_with(cx, |v, cx| v.search().read(cx).value().to_string());
+    assert!(query.contains('d'), "{query}");
+}
+
+#[gpui_kit::test]
+fn a_row_that_lands_while_nothing_has_the_focus_takes_none(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    cx.update_window(s.win, |_, w, cx| {
+        open_at("pref-theme", w, cx);
+        w.render_frame(cx);
+        w.blur(cx);
+        w.simulate_next_frame(cx);
+        assert!(w.focused(cx).is_none());
+    })
+    .unwrap();
+}
