@@ -1,0 +1,234 @@
+//! Settling a team clash acts on the file of that exact name or on nothing, and a refusal keeps
+//! the file, the saved side and the mark.
+
+use crate::tree_support::{ROOT, exists, ignores_case, link, listing, respell};
+
+use apinata_core::team::{ClashError, ConflictCopies};
+use apinata_core::{Trash, TrashError, TrashHandle};
+use std::ffi::OsString;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+use tempfile::TempDir;
+
+/// A trash that moves what it is given into its own directory.
+#[derive(Debug)]
+struct Bin(TempDir);
+
+impl Bin {
+    fn new() -> Bin {
+        Bin(TempDir::new().expect("tempdir"))
+    }
+    fn len(&self) -> usize {
+        fs::read_dir(self.0.path()).expect("read_dir").count()
+    }
+}
+
+impl Trash for Bin {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, path: &Path) -> Result<TrashHandle, TrashError> {
+        let id = OsString::from(format!("item{}", self.len()));
+        fs::rename(path, self.0.path().join(&id)).map_err(|e| TrashError::Failed(e.to_string()))?;
+        Ok(TrashHandle::new(path.to_path_buf(), id))
+    }
+    fn restore(&self, _: &TrashHandle) -> Result<(), TrashError> {
+        Err(TrashError::RestoreUnsupported)
+    }
+}
+
+type Reason = fn(String) -> TrashError;
+
+/// A trash that takes nothing and says so with this error.
+#[derive(Debug)]
+struct Refuses(Reason);
+
+impl Trash for Refuses {
+    fn available(&self) -> bool {
+        true
+    }
+    fn trash(&self, _: &Path) -> Result<TrashHandle, TrashError> {
+        Err(self.0("it is full".into()))
+    }
+    fn restore(&self, _: &TrashHandle) -> Result<(), TrashError> {
+        Err(TrashError::RestoreUnsupported)
+    }
+}
+
+/// A collection with `files`, each holding "theirs", and an empty store of saved sides.
+struct Clash {
+    dir: TempDir,
+    kept: TempDir,
+    copies: ConflictCopies,
+}
+
+impl Clash {
+    fn new(files: &[&str]) -> Clash {
+        let (dir, kept) = (
+            TempDir::new().expect("tempdir"),
+            TempDir::new().expect("tempdir"),
+        );
+        put(dir.path(), "opencollection.yml", ROOT);
+        for rel in files {
+            put(dir.path(), rel, "theirs");
+        }
+        let copies = ConflictCopies::new(kept.path().join("b1"));
+        Clash { dir, kept, copies }
+    }
+
+    /// Marks `rel` as deleted here.
+    fn deleted(self, rel: &str) -> Clash {
+        put(&self.copies.marks_dir(), rel, "");
+        self
+    }
+
+    fn delete(&self, rel: &str, bin: Option<&dyn Trash>) -> Result<(), ClashError> {
+        self.copies.delete_again(self.dir.path(), rel, bin)
+    }
+
+    /// Everything in the collection and in the store of saved sides.
+    fn all(&self) -> [Vec<(String, String)>; 2] {
+        [listing(self.dir.path()), listing(self.kept.path())]
+    }
+
+    /// Deletes `rel` into a trash and for good; both are refused as `want` says, and nothing
+    /// changes.
+    #[track_caller]
+    fn refuses_delete(&self, rel: &str, want: fn(&ClashError) -> bool) {
+        let (bin, before) = (Bin::new(), self.all());
+        for bin in [Some(&bin as &dyn Trash), None] {
+            let refused = self.delete(rel, bin).expect_err("refused");
+            assert!(want(&refused), "{rel}: {refused:?}");
+        }
+        assert_eq!(self.all(), before, "{rel}");
+        assert_eq!(bin.len(), 0, "{rel}");
+    }
+}
+
+fn put(dir: &Path, rel: &str, text: &str) {
+    let path = dir.join(rel);
+    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    fs::write(path, text).expect("write");
+}
+
+#[test]
+fn delete_again_takes_the_file_and_the_mark() {
+    let c = Clash::new(&["a.txt", "f/b.txt"])
+        .deleted("a.txt")
+        .deleted("f/b.txt");
+    let bin = Bin::new();
+    c.delete("a.txt", Some(&bin)).expect("trashed");
+    assert!(!exists(&c.dir, "a.txt"));
+    assert_eq!(bin.len(), 1);
+    c.delete("f/b.txt", None).expect("deleted for good");
+    assert!(!exists(&c.dir, "f/b.txt"));
+    assert_eq!(bin.len(), 1, "without a trash nothing goes there");
+    assert!(c.copies.deleted().expect("lists").is_empty());
+}
+
+#[test]
+fn delete_again_of_a_file_that_is_gone_only_forgets_the_mark() {
+    let c = Clash::new(&[]).deleted("a.txt").deleted("f/b.txt");
+    let bin = Bin::new();
+    c.delete("a.txt", Some(&bin)).expect("nothing to delete");
+    c.delete("f/b.txt", None).expect("nothing to delete");
+    assert_eq!(bin.len(), 0);
+    assert!(c.copies.deleted().expect("lists").is_empty());
+}
+
+#[test]
+fn a_trash_that_takes_nothing_never_leads_to_a_delete_for_good() {
+    let c = Clash::new(&["a.txt"]).deleted("a.txt");
+    let before = c.all();
+    let refusals: [(Reason, &str); 3] = [
+        (TrashError::CannotHold, "it is full"),
+        (TrashError::Refused, "it is full"),
+        (
+            TrashError::Unavailable,
+            "the trash is not available: it is full",
+        ),
+    ];
+    for (error, text) in refusals {
+        let refused = c.delete("a.txt", Some(&Refuses(error)));
+        assert!(
+            matches!(&refused, Err(ClashError::TrashCannotHold { why }) if why == text),
+            "{refused:?}"
+        );
+        assert_eq!(c.all(), before);
+    }
+    // This one may have moved the file first, so it is not a refusal.
+    let failed = c.delete("a.txt", Some(&Refuses(TrashError::Failed)));
+    assert!(
+        matches!(&failed, Err(ClashError::Trash { message }) if message == "it is full"),
+        "{failed:?}"
+    );
+    assert_eq!(c.all(), before);
+}
+
+#[test]
+fn delete_again_never_takes_a_file_that_is_spelled_differently_now() {
+    let c = Clash::new(&["notes.txt", "sub/n.txt"])
+        .deleted("notes.txt")
+        .deleted("sub/n.txt");
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    respell(&c.dir, "notes.txt", "Notes.txt");
+    respell(&c.dir, "sub", "Sub");
+    for rel in ["notes.txt", "sub/n.txt"] {
+        c.refuses_delete(rel, |e| matches!(e, ClashError::Renamed));
+    }
+    // Renamed back, the same answer works.
+    respell(&c.dir, "Notes.txt", "notes.txt");
+    c.delete("notes.txt", None).expect("deleted");
+    assert!(!exists(&c.dir, "Notes.txt"));
+}
+
+#[test]
+fn delete_again_never_follows_a_link_or_takes_a_folder() {
+    let out = TempDir::new().expect("tempdir");
+    put(out.path(), "n.txt", "outside");
+    let c = Clash::new(&["folder/x.txt", "file"])
+        .deleted("l.txt")
+        .deleted("l/n.txt");
+    link(&out.path().join("n.txt"), &c.dir.path().join("l.txt"));
+    link(out.path(), &c.dir.path().join("l"));
+    let outside = listing(out.path());
+    for rel in ["l.txt", "l/n.txt"] {
+        c.refuses_delete(rel, |e| matches!(e, ClashError::Linked));
+    }
+    for rel in ["folder", "file/n.txt"] {
+        c.refuses_delete(rel, |e| matches!(e, ClashError::NotAFile));
+    }
+    assert_eq!(listing(out.path()), outside);
+}
+
+#[test]
+fn settings_are_deleted_in_any_spelling_since_a_collection_reads_them_so() {
+    let c = Clash::new(&["f/folder.yml"]).deleted("f/folder.yml");
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    respell(&c.dir, "f/folder.yml", "f/Folder.yml");
+    c.delete("f/folder.yml", None).expect("deleted");
+    assert!(!exists(&c.dir, "f/Folder.yml"));
+}
+
+#[test]
+fn a_path_that_leaves_the_collection_is_refused() {
+    let c = Clash::new(&["a.txt"]);
+    let bad = |e: &ClashError| matches!(e, ClashError::Io { source, .. } if source.kind() == ErrorKind::InvalidInput);
+    for rel in ["../a.txt", "/a.txt", "f/../a.txt", ""] {
+        c.refuses_delete(rel, bad);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_windows_reads_as_another_is_refused() {
+    let c = Clash::new(&["notes"]);
+    for rel in ["notes.", "notes "] {
+        c.refuses_delete(rel, |e| matches!(e, ClashError::UnsafeName));
+    }
+}

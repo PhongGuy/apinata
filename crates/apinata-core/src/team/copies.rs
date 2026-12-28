@@ -105,7 +105,7 @@ impl ConflictCopies {
     }
 
     // A relative path that stays inside the folder: plain names only, so no copy escapes it.
-    fn path_of(&self, rel: &str) -> io::Result<PathBuf> {
+    pub(super) fn path_of(&self, rel: &str) -> io::Result<PathBuf> {
         let rel = Path::new(rel);
         let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
         if !plain || rel.as_os_str().is_empty() {

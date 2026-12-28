@@ -145,7 +145,7 @@ fn a_segment_ending_in_a_dot_or_a_space_is_another_name_on_windows() {
         ("f.g/a.yml", false),
     ] {
         let item = ItemPath::new(path).expect("valid");
-        assert_eq!(windows_reads_another_name(&item), other, "{path}");
+        assert_eq!(windows_reads_another_name(item.segments()), other, "{path}");
     }
 }
 
@@ -287,7 +287,7 @@ fn only_a_fresh_listing_says_that_a_name_is_another_one() {
 
 #[test]
 fn a_name_that_is_looked_up_when_a_collection_opens_has_no_other_spelling() {
-    let looked_up = |path: &str| found_by_lookup(&ItemPath::new(path).expect("valid"));
+    let looked_up = |path: &str| found_by_lookup(&path.split('/').collect::<Vec<_>>());
     for path in [
         "opencollection.yml",
         "workspace.yml",
@@ -306,5 +306,83 @@ fn a_name_that_is_looked_up_when_a_collection_opens_has_no_other_spelling() {
         "environments/dev.yml",
     ] {
         assert!(!looked_up(path), "{path}");
+    }
+}
+
+#[test]
+fn a_file_is_looked_up_name_by_name() {
+    let (dir, out) = (dir_with(&["a.txt"]), dir_with(&["o.txt"]));
+    fs::create_dir(dir.path().join("f")).expect("mkdir");
+    fs::write(dir.path().join("f/b.txt"), "b").expect("write");
+    link(out.path(), &dir.path().join("l"));
+    link(&out.path().join("o.txt"), &dir.path().join("l.txt"));
+    for (rel, want) in [
+        ("a.txt", FileAt::File),
+        ("f/b.txt", FileAt::File),
+        ("gone.txt", FileAt::Missing),
+        ("gone/b.txt", FileAt::Missing),
+        ("f", FileAt::NotAFile),
+        ("a.txt/b.txt", FileAt::NotAFile),
+        ("l.txt", FileAt::Linked),
+        ("l/o.txt", FileAt::Linked),
+        ("l/gone.txt", FileAt::Linked),
+    ] {
+        let found = file_at(dir.path(), rel).expect("looked up");
+        assert_eq!(found, want, "{rel}");
+    }
+}
+
+#[test]
+fn a_name_in_another_spelling_is_not_the_file() {
+    let dir = dir_with(&["Notes.txt", "Folder.yml"]);
+    fs::create_dir(dir.path().join("Sub")).expect("mkdir");
+    fs::write(dir.path().join("Sub/n.txt"), "n").expect("write");
+    let ignores_case = dir.path().join("NOTES.TXT").exists();
+    assert!(ignores_case || !cfg!(windows), "names ignore case there");
+    let other = |same| if ignores_case { same } else { FileAt::Missing };
+    for (rel, want) in [
+        ("notes.txt", other(FileAt::Renamed)),
+        ("sub/n.txt", other(FileAt::Renamed)),
+        // The folder's name decides, whether or not the file is there.
+        ("sub/gone.txt", other(FileAt::Renamed)),
+        // A collection reads its settings under any spelling.
+        ("folder.yml", other(FileAt::File)),
+        ("Notes.txt", FileAt::File),
+        ("Sub/n.txt", FileAt::File),
+    ] {
+        let found = file_at(dir.path(), rel).expect("looked up");
+        assert_eq!(found, want, "{rel}");
+    }
+}
+
+/// Names that `ItemPath` refuses, which a teammate's files may have.
+#[cfg(unix)]
+#[test]
+fn a_file_no_item_could_be_is_found() {
+    let dir = dir_with(&["a:b.txt", "a\\b.txt"]);
+    for rel in ["a:b.txt", "a\\b.txt"] {
+        assert_eq!(file_at(dir.path(), rel).expect("looked up"), FileAt::File);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_an_error() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = dir_with(&[]);
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).expect("mkdir");
+    fs::write(sub.join("n.txt"), "n").expect("write");
+    let mode = |bits| fs::set_permissions(&sub, fs::Permissions::from_mode(bits)).expect("mode");
+    mode(0o311);
+    // Root lists every folder, so there is nothing to see then.
+    let hidden = fs::read_dir(&sub).is_err();
+    let found = file_at(dir.path(), "sub/n.txt");
+    mode(0o755);
+    if hidden {
+        assert!(
+            matches!(&found, Err(Refusal::Io { path, .. }) if *path == sub),
+            "{found:?}"
+        );
     }
 }
