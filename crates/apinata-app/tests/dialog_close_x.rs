@@ -259,9 +259,9 @@ fn the_close_button_is_the_last_tab_stop(cx: &mut TestAppContext) {
     }
     // Measured with the kit's own x before it was replaced, plus the shortcut list's one stop
     // and the AI agents section's link for the one open collection, the preview tabs box, and
-    // the editor key map's four segments, the line numbers box, and the two font pickers
-    // with their reset buttons.
-    assert_eq!(tabs, Some(52));
+    // the editor key map's four segments, the line numbers box, the two font pickers with
+    // their reset buttons, and the density's three segments.
+    assert_eq!(tabs, Some(55));
     press_key(cx, s.win, "tab");
     assert!(holds_focus(cx, s.win, "prefs-search"));
     assert_app_x(cx, s.win);

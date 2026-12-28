@@ -42,6 +42,7 @@ use gpui_kit::{
     Window, actions, anchored, canvas, deferred, div, px,
 };
 
+use crate::app::AppState;
 use crate::command::{Command, NoticeKind, TreeOp};
 use crate::commands::label;
 use crate::export::ExportFormat;
@@ -52,6 +53,7 @@ use crate::keymap::{
     NewWebsocketRequest, OpenCollectionSettings, RunCollection, RunFolder, SHELL_CONTEXT,
 };
 use crate::menu_focus;
+use crate::settings::{self, Density};
 use crate::shell::collection_row;
 use crate::snapshot::{CollectionSnapshot, Content, DiskState, RowKind, Unsupported};
 use crate::stale::rebase;
@@ -163,7 +165,8 @@ actions!(
 );
 
 /// The id of a row's marker element: `"{kind}:{node}"`, for kinds `chevron`, `icon`,
-/// `method`, `dirty`, `rollup`, `removed`, `broken`, `git` and `rename`.
+/// `method`, `dirty`, `rollup`, `removed`, `broken`, `git`, `rename` and, for the guide line of
+/// the ancestor at depth k, `guide-k`.
 pub fn marker_id(kind: &str, node: &str) -> SharedString {
     format!("{kind}:{node}").into()
 }
@@ -330,6 +333,8 @@ pub struct Sidebar {
     hover: Option<(SharedString, DropZone)>,
     // The colour each request row's method tag painted, refilled on every render.
     tag_paints: ui::TagPaints,
+    // The density the rows were last drawn at; see `follow_density`.
+    density: Density,
     // Whether the filter field was last laid out too narrow for its key hint.
     filter_cramped: Rc<std::cell::Cell<bool>>,
     _subscriptions: Vec<Subscription>,
@@ -423,6 +428,10 @@ impl Sidebar {
             cx.subscribe_in(&workspace, window, Self::workspace_event),
         ];
         subscriptions.extend(ui::redraw_on_settings(cx));
+        if let Some(state) = cx.try_global::<AppState>() {
+            let settings = state.settings.clone();
+            subscriptions.push(cx.observe(&settings, |this, _, cx| this.follow_density(cx)));
+        }
         let mut sidebar = Sidebar {
             renders: 0,
             filter_cramped: Rc::default(),
@@ -466,10 +475,28 @@ impl Sidebar {
             pending: HashMap::new(),
             hover: None,
             tag_paints: ui::TagPaints::default(),
+            density: settings::density(cx),
             _subscriptions: subscriptions,
         };
         sidebar.rebuild(window, cx);
         sidebar
+    }
+
+    // New row heights move every row, so a density change scrolls the row in use back into view:
+    // the one being renamed, else the selected one. The scroll waits for the next layout.
+    fn follow_density(&mut self, cx: &mut Context<Self>) {
+        let density = settings::density(cx);
+        if self.density == density {
+            return;
+        }
+        self.density = density;
+        let renamed = self.rename_row();
+        self.tree.update(cx, |t, _| {
+            let ix = renamed.and_then(|id| t.index_of(&id));
+            if let Some(ix) = ix.or(t.selected_index()) {
+                t.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+        });
     }
 
     /// The tree state holding every collection's rows.
@@ -1447,6 +1474,17 @@ impl Sidebar {
         self.rename
             .as_ref()
             .map(|r| (r.root.clone(), r.path.clone()))
+    }
+
+    // The row holding the rename field. An example's is found from its request's, whose
+    // collection index it shares.
+    fn rename_row(&self) -> Option<SharedString> {
+        let r = self.rename.as_ref()?;
+        let request = self.find(&r.root, &r.path)?;
+        Some(match r.example {
+            Some(ix) => model::example_id(request.collection, &r.path, ix),
+            None => request.id.clone(),
+        })
     }
 
     /// Why the typed name was refused, while the rename shows it.
@@ -3123,15 +3161,9 @@ impl Render for Sidebar {
         let view = cx.entity().downgrade();
         let menu_view = view.clone();
         let hover = self.hover.clone();
-        // An example's row is found from its request's, whose collection index it shares.
         let renaming = self.rename.as_ref().map(|r| {
-            let request = self.find(&r.root, &r.path);
-            let id = match r.example {
-                Some(ix) => request.map(|n| model::example_id(n.collection, &r.path, ix)),
-                None => request.map(|n| n.id.clone()),
-            };
             (
-                id,
+                self.rename_row(),
                 r.input.clone(),
                 r.error.clone().map(|(_, e)| SharedString::from(e)),
             )
@@ -3381,34 +3413,34 @@ impl Render for Sidebar {
                         tree(&self.tree, move |_, entry, selected, window, cx| {
                             let id = entry.item().id.clone();
                             // Selection is the kit's active fill plus an overlay on the row's own
-                            // box: a left edge, accent while the tree has focus. Only
-                            // the suffix slot is a direct child of that box, so the overlay takes
-                            // it and the dirty dot moves into the content.
+                            // box: a left edge, accent while the tree has focus. Only the one
+                            // suffix slot is a direct child of that box, so the guides and the
+                            // mark share it and the dirty dot moves into the content.
                             // The row's accessible id is its element id, so agents address it the same way.
                             let item = ListItem::new(id.clone())
                                 .accessibility_id(id.clone())
-                                .h(style::ROW_HEIGHT)
+                                .h(style::sidebar_row(cx))
+                                .py_0()
                                 .pl(style::SPACE_2 + style::SPACE_3 * entry.depth() as f32)
                                 .group(ROW_GROUP)
-                                .selected(selected)
-                                .when(selected, |i| {
-                                    let id = id.clone();
-                                    i.suffix(move |_, cx| selection_overlay(&id, tree_focused, cx))
-                                });
+                                .selected(selected);
                             // The kit overwrites `.selected(..)` after this closure, so a member
                             // that is not the focus row is filled and edged here.
                             let member = members.contains(&id);
-                            let item = item.when(member && !selected, |i| {
-                                let id = id.clone();
-                                i.bg(list_active)
-                                    .suffix(move |_, cx| selection_overlay(&id, false, cx))
-                            });
+                            let item = item.when(member && !selected, |i| i.bg(list_active));
                             // A row already lit as selected or in the set needs no second mark.
-                            let target = menu_target.as_ref() == Some(&id);
-                            let item = item.when(target && !selected && !member, |i| {
-                                let id = id.clone();
-                                i.bg(list_hover)
-                                    .suffix(move |_, cx| menu_target_overlay(&id, cx))
+                            let target = menu_target.as_ref() == Some(&id) && !selected && !member;
+                            let item = item.when(target, |i| i.bg(list_hover)).suffix({
+                                let (id, depth) = (id.clone(), entry.depth());
+                                let edge = (selected || member).then_some(selected && tree_focused);
+                                move |_, cx| {
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .children((0..depth).map(|k| guide_line(&id, k, cx)))
+                                        .children(edge.map(|on| selection_overlay(&id, on, cx)))
+                                        .children(target.then(|| menu_target_overlay(&id, cx)))
+                                }
                             });
                             // Only the set being active gives rows a role, so single selection
                             // leaves the accessibility tree as it was.
@@ -3430,6 +3462,7 @@ impl Render for Sidebar {
                             {
                                 let field = ui::invalid_input(
                                     Input::new(input)
+                                        .small()
                                         .hidden_tokens()
                                         .id("sidebar-rename-input")
                                         .bg(ui::field_fill(false, cx)),
@@ -3486,7 +3519,14 @@ impl Render for Sidebar {
                                     // which makes it current, then uses New request or New folder.
                                     let create = |id: &'static str, icon, tip, entry| {
                                         let (view, node) = (view.clone(), n.clone());
-                                        ui::icon_button((id, n.collection), icon, tip, None, cx)
+                                        let button = ui::icon_button(
+                                            (id, n.collection),
+                                            icon,
+                                            tip,
+                                            None,
+                                            cx,
+                                        );
+                                        row_sized(button, cx)
                                             .tab_stop(false)
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation()
@@ -4401,6 +4441,21 @@ fn selection_overlay(id: &SharedString, tree_focused: bool, cx: &App) -> impl In
         .border_color(selection_edge_color(tree_focused, cx))
 }
 
+/// The line in a row for its ancestor at depth `k`, as high as the row and centred under that
+/// ancestor's chevron.
+fn guide_line(id: &SharedString, k: usize, cx: &App) -> impl IntoElement + use<> {
+    let chevron = style::SPACE_2 + style::SPACE_3 * k as f32;
+    div()
+        .id(marker_id(&format!("guide-{k}"), id))
+        .test_support()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(chevron + style::SPACE_4 * 0.5)
+        .w(px(1.))
+        .bg(cx.theme().border)
+}
+
 /// The outline of the row a right-click menu acts on, in the focus accent so it reads apart
 /// from the selection's left edge.
 fn menu_target_overlay(id: &SharedString, cx: &App) -> impl IntoElement + use<> {
@@ -4463,7 +4518,8 @@ fn run_button(
 ) -> Button {
     let (view, node) = (view.clone(), n.clone());
     // Off the Tab order so a big tree is one stop; Shift+Enter runs the selected row instead.
-    ui::key_icon_button(id, IconName::Play, run_tooltip(command, cx), cx)
+    let button = ui::key_icon_button(id, IconName::Play, run_tooltip(command, cx), cx);
+    row_sized(button, cx)
         .tab_stop(false)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
@@ -4471,6 +4527,13 @@ fn run_button(
             view.update(cx, |s, cx| s.choose(&node, entry, window, cx))
                 .ok();
         })
+}
+
+/// `button` as a square that leaves 1 px of its sidebar row free above and below. A locked
+/// button is laid out as one with a label, whose own least width and padding must go too.
+fn row_sized(button: Button, cx: &App) -> Button {
+    let side = style::sidebar_row(cx) - style::SPACE_0;
+    button.size(side).min_w(side).p_0()
 }
 
 /// Holds a row's actions, drawn while the row is `selected`, hovered, or an action holds

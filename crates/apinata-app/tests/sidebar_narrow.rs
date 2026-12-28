@@ -4,7 +4,7 @@ use crate::support;
 
 use apinata_app::sidebar::marker_id;
 use apinata_app::sidebar::model::invalid_id;
-use apinata_app::style::{ROW_HEIGHT, at_zoom};
+use apinata_app::style::{at_zoom, sidebar_row};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use support::*;
@@ -23,7 +23,7 @@ fn invalid_file_rows_stay_one_line_inside_their_row(cx: &mut TestAppContext) {
     ]);
     let s = started(cx, &col);
     frame(cx, s.win);
-    cx.update_window(s.win, |_, w, _| {
+    cx.update_window(s.win, |_, w, cx| {
         let sidebar = w.find("sidebar").bounds();
         let mut above = None;
         let names = [
@@ -34,7 +34,7 @@ fn invalid_file_rows_stay_one_line_inside_their_row(cx: &mut TestAppContext) {
             let id = invalid_id(0, std::path::Path::new(name));
             let row = w.find(id.clone()).bounds();
             let label = w.find(marker_id("invalid", &id)).bounds();
-            assert_eq!(row.size.height, at_zoom(ROW_HEIGHT, 1.0), "row {k}");
+            assert_eq!(row.size.height, at_zoom(sidebar_row(cx), 1.0), "row {k}");
             assert!(
                 label.top() >= row.top() && label.bottom() <= row.bottom(),
                 "label {k} {label:?} spills out of its row {row:?}"
