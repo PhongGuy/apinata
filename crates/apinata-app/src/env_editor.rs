@@ -32,8 +32,8 @@ use crate::edit_history::EditHistory;
 use crate::edit_track::{self, LoadStamps, same_value};
 use crate::env_color::env_fill;
 use crate::env_table::{
-    DUPLICATE_SECRET_NAMES, EnvTableEvent, EnvVarTable, SecretRecord, env_rows, env_vars_from,
-    secret_records, secrets_collide,
+    DUPLICATE_SECRET_NAMES, EnvTableEvent, EnvVarTable, Retyped, SecretRecord, env_rows,
+    env_vars_from, secret_records, secrets_collide,
 };
 use crate::inherited_section;
 use crate::orphan_section::{self, Fileless, Orphans};
@@ -167,6 +167,15 @@ enum Sent {
     },
 }
 
+// A typed value that the store has not taken, or not yet, without the value itself. A close
+// stops once for it, then takes it along; typing in its field makes it stop again.
+struct Unstored {
+    env: String,
+    var: String,
+    message: String,
+    stopped: bool,
+}
+
 /// The reference client's preset colours in its order; "None" leads the row.
 pub const ENV_SWATCHES: [&str; 6] = [
     "#CE4F3B", "#2E8A54", "#346AB2", "#C77A0F", "#B83D7F", "#8D44B2",
@@ -215,6 +224,7 @@ pub struct EnvEditor {
     /// The name the last rename or create refused while its field held it; the error is its.
     refused: Option<String>,
     sent: HashMap<u64, Sent>,
+    unstored: Vec<Unstored>,
     /// The snapshots each environment's fields loaded; their edits are built from that content.
     loaded: LoadStamps<(String, Field)>,
     /// Set while a table change is sent whose rows the table no longer shows.
@@ -289,12 +299,22 @@ impl EnvEditor {
                         root,
                         target: Target::Environment(name),
                     } => this.reverted(root, name, window, cx),
-                    WorkspaceEvent::Delivered { root, acked, .. } => this.delivered(root, *acked),
+                    WorkspaceEvent::Delivered { root, acked, .. } => {
+                        this.delivered(root, *acked, cx)
+                    }
                     _ => {}
                 },
             ),
             cx.subscribe_in(&table, window, |this, _, event, window, cx| {
                 this.table_event(event, window, cx)
+            }),
+            cx.subscribe(&table, |this, _, Retyped(name, empty), _| {
+                this.unstored.retain_mut(|lost| {
+                    let same = Some(&lost.env) == this.selected.as_ref() && lost.var == *name;
+                    lost.stopped &= !same;
+                    // Taken out by the person, so there is no value left to lose.
+                    !(same && *empty)
+                })
             }),
             cx.subscribe_in(
                 &extends,
@@ -340,6 +360,7 @@ impl EnvEditor {
             renaming: None,
             refused: None,
             sent: HashMap::new(),
+            unstored: Vec::new(),
             loaded: LoadStamps::default(),
             lagging: false,
             history: EditHistory::default(),
@@ -738,6 +759,7 @@ impl EnvEditor {
             if answer.recv().await == Ok(1) {
                 this.update(cx, |e, cx| {
                     e.history.clear();
+                    e.unstored.retain(|lost| lost.env != name);
                     e.send(Command::Env(EnvOp::Delete { name }), Sent::Plain, cx);
                 })
                 .ok();
@@ -1035,7 +1057,47 @@ impl EnvEditor {
         }
     }
 
+    /// Whether a value sent to the store has no answer yet.
+    pub fn awaits_store(&self) -> bool {
+        (self.sent.values()).any(|sent| matches!(sent, Sent::Value { .. }))
+    }
+
+    /// Whether the next close has to stop for a typed value that is not stored.
+    pub fn has_unstored(&self) -> bool {
+        self.unstored.iter().any(|lost| !lost.stopped)
+    }
+
+    /// `has_unstored`, and if so the error line says why. Each value stops one close.
+    pub fn stop_for_unstored(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut messages = Vec::new();
+        for lost in self.unstored.iter_mut().filter(|lost| !lost.stopped) {
+            lost.stopped = true;
+            messages.push(lost.message.clone());
+        }
+        if messages.is_empty() {
+            return false;
+        }
+        self.error = Some(messages.join("; "));
+        cx.notify();
+        true
+    }
+
+    fn unstored_of(&mut self, env: &str, var: &str) -> Option<&mut Unstored> {
+        (self.unstored.iter_mut()).find(|lost| lost.env == env && lost.var == var)
+    }
+
     fn store_value(&mut self, env: &str, var: String, value: String, cx: &mut Context<Self>) {
+        let message =
+            format!("The value of {var} may not be stored: the keychain has not answered");
+        match self.unstored_of(env, &var) {
+            Some(lost) => lost.message = message,
+            None => self.unstored.push(Unstored {
+                env: env.to_owned(),
+                var: var.clone(),
+                message,
+                stopped: false,
+            }),
+        }
         let env = env.to_owned();
         let sent = Sent::Value {
             env: env.clone(),
@@ -1427,6 +1489,24 @@ impl EnvEditor {
                 continue;
             };
             edit_track::refused(&mut self.history, notice);
+            let unstored = match &notice.kind {
+                NoticeKind::Failed { message, .. } => Some(message.clone()),
+                NoticeKind::NotFound(_) => {
+                    Some("The environment of a typed value is gone".to_owned())
+                }
+                _ => None,
+            };
+            if let (Sent::Value { env, var, value }, Some(message)) = (&sent, unstored) {
+                // The store has no copy, so the text is typing again and stays in its field.
+                if self.selected.as_ref() == Some(env) {
+                    self.table
+                        .update(cx, |t, cx| t.refuse_typing(var, value, cx));
+                }
+                self.error = Some(message.clone());
+                if let Some(lost) = self.unstored_of(env, var) {
+                    lost.message = message;
+                }
+            }
             match (&notice.kind, sent) {
                 (NoticeKind::EnvironmentCreated(name), Sent::Create) => {
                     let pending = self.pending_add.take();
@@ -1452,13 +1532,6 @@ impl EnvEditor {
                     if matches!(sent, Sent::Create) {
                         self.pending_add = None;
                     }
-                    // The store has no copy, so the text is typing again and stays in its field.
-                    if let Sent::Value { env, var, value } = &sent
-                        && self.selected.as_ref() == Some(env)
-                    {
-                        self.table
-                            .update(cx, |t, cx| t.refuse_typing(var, value, cx));
-                    }
                     if let Sent::Rename { from, to } = sent {
                         self.renaming.take_if(|r| r.2 == notice.command);
                         // Only the field still offering this very name is the refused one.
@@ -1480,9 +1553,30 @@ impl EnvEditor {
 
     // Commands up to `acked` had their notices handed over already, so only newer ones stay
     // mapped; a send before that delivery must not drop an outcome still on its way.
-    fn delivered(&mut self, root: &Path, acked: u64) {
+    fn delivered(&mut self, root: &Path, acked: u64, cx: &mut Context<Self>) {
         if root == self.root {
-            self.sent.retain(|&id, _| id > acked);
+            // A value still mapped here had no refusal, so it is stored, unless a newer one for
+            // the same variable is on its way.
+            let answered: Vec<Sent> = (self.sent.extract_if(|&id, _| id <= acked))
+                .map(|(_, sent)| sent)
+                .collect();
+            // An environment that is gone can only get its value under another name.
+            let names = self.names(cx);
+            let of = |sent: &Sent, lost: &Unstored| {
+                matches!(sent, Sent::Value { env, var, .. } if *var == lost.var
+                    && (*env == lost.env || !names.contains(&lost.env)))
+            };
+            let sent = &self.sent;
+            self.unstored.retain(|lost| {
+                let stored =
+                    answered.iter().any(|s| of(s, lost)) && !sent.values().any(|s| of(s, lost));
+                // The line said that it may not be.
+                if stored && lost.stopped {
+                    self.error = None;
+                    cx.notify();
+                }
+                !stored
+            });
             self.history.settle(acked);
         }
     }
@@ -1491,6 +1585,7 @@ impl EnvEditor {
     // now, so no input before the actor answers can store it.
     fn reverted(&mut self, root: &Path, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if root == self.root && self.selected.as_deref() == Some(name) {
+            self.unstored.retain(|lost| lost.env != name);
             self.table
                 .update(cx, |t, cx| t.discard_secret_typing(window, cx));
         }
@@ -1559,6 +1654,7 @@ impl EnvEditor {
             .is_some_and(|s| names.iter().any(|n| n == s));
         if !present && snapshot.acked >= self.awaiting {
             // The environment is gone, so typing still in its secret rows has nowhere to go.
+            let typed = self.table.read(cx).has_secret_typing(cx);
             self.selected = None;
             self.history.clear();
             // A rename prompt names the vanished environment; a create prompt still makes sense.
@@ -1576,6 +1672,10 @@ impl EnvEditor {
                     self.table
                         .update(cx, |t, cx| t.load(Vec::new(), window, cx));
                 }
+            }
+            // After `select`, which clears it.
+            if typed {
+                self.notice = Some(SECRETS_CLEARED);
             }
         } else {
             self.load(false, window, cx);

@@ -6,7 +6,10 @@ use crate::support;
 use apinata_app::command::{Command, Edit, EnvOp, MOVE_SLOT, NoticeKind, Target, TreeOp};
 use apinata_app::model::CollectionModel;
 use apinata_app::snapshot::{CollectionSnapshot, DiskState};
-use apinata_core::{AuthSpec, Collection, MemoryStore, SecretStore};
+use apinata_app::tabs::TabKind;
+use apinata_core::{
+    AuthSpec, Collection, EnvVariable, MemoryStore, SecretError, SecretKey, SecretStore,
+};
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext};
@@ -277,6 +280,11 @@ fn typed_token() -> Command {
 const NOT_STORED: &str = "The value of token was not stored: environment `dev` changed on disk, \
                           so nothing was saved";
 
+/// `NOT_STORED` for an environment that unsaved edits keep listed.
+const KEPT: &str = "The value of token was not stored: environment `dev` changed on disk, so \
+                    nothing was saved. Clear the field, or enter the value in the environment \
+                    under its new name";
+
 /// The messages of the failures among what was told since the last call; anything else told fails.
 fn failures(cx: &mut TestAppContext, model: &Entity<CollectionModel>) -> Vec<String> {
     let told = notices(cx, model).into_iter().map(|kind| match kind {
@@ -361,7 +369,7 @@ fn a_write_sent_along_with_a_refused_secret_is_held_back(cx: &mut TestAppContext
         for _ in 0..2 {
             send(cx, &model, typed_token());
             run(cx, &model, write(dev()));
-            assert_eq!(failures(cx, &model), [NOT_STORED, NOT_STORED]);
+            assert_eq!(failures(cx, &model), [KEPT, KEPT]);
             assert_eq!(listing(dir.path()), before);
             assert_eq!(stored(&dir, &store, "dev", "token"), None);
             let rows = [
@@ -445,7 +453,7 @@ fn a_refused_secret_stays_in_its_field_until_the_user_takes_it_out(cx: &mut Test
         assert!(table.read_with(cx, |t, cx| t.has_secret_typing(cx)));
         let error = ed.read_with(cx, |e, _| e.error());
         // The editor draws the marks around a name as quotes.
-        let shown = NOT_STORED.replace('`', "\"");
+        let shown = KEPT.replace('`', "\"");
         assert_eq!(error, Some(shown), "{what}");
         assert_eq!(
             ed.read_with(cx, |e, _| e.selected().map(str::to_owned)),
@@ -547,4 +555,566 @@ fn settling_a_kept_request_lets_the_next_send_use_what_the_disk_says(cx: &mut Te
     let target = Target::Request(ip("f/x.yml"));
     run(cx, &model, Command::Overwrite(target));
     assert_eq!(secrets(cx), ["from-the-store"]);
+}
+
+mod closes {
+    use super::*;
+    use crate::env_orphans::Listing;
+    use apinata_app::actor::Faults;
+    use apinata_app::env_editor::EnvEditor;
+    use apinata_app::shell::CloseCollection;
+    use apinata_app::tab_area::{CloseSavedTabs, CloseTab};
+    use gpui_kit::VisualTestContext;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use support::{Started, answer_confirm, confirm_open, present, started_with_store};
+
+    const TWO: &str = "name: dev\nvariables:\n  - secret: true\n    name: token\n  - secret: true\n    name: other\n";
+
+    /// Why a typed value is not stored; only the first needs names that ignore case.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Fault {
+        Respelled,
+        Locked,
+    }
+
+    struct App {
+        dir: TempDir,
+        store: Arc<Listing>,
+        s: Started,
+    }
+
+    /// The running app on its environments tab with a secret typed in `dev`, and then the
+    /// fault. `None` where the fault cannot happen.
+    fn app(cx: &mut TestAppContext, fault: Fault) -> Option<App> {
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &request("a", "http://x")),
+            ("environments/dev.yml", TWO),
+        ]);
+        if fault == Fault::Respelled && !ignores_case(&dir) {
+            return None;
+        }
+        let store = Arc::new(Listing::default());
+        let s = started_with_store(cx, &dir, store.clone());
+        open_environments(cx, s.win);
+        type_at_end(cx, s.win, None, ("env-value", 0usize), "typed");
+        let app = App { dir, store, s };
+        match fault {
+            Fault::Respelled => {
+                respell(&app.dir, "environments/dev.yml", "environments/Dev.yml");
+            }
+            Fault::Locked => app.store.fail_set.store(true, Ordering::SeqCst),
+        }
+        Some(app)
+    }
+
+    /// As `app`, with the typed value sent to a store that does not answer.
+    fn unanswered(cx: &mut TestAppContext) -> App {
+        let app = app(cx, Fault::Locked).expect("a store can be locked anywhere");
+        app.store.fail_set.store(false, Ordering::SeqCst);
+        let stall = Arc::new(AtomicBool::new(false));
+        let faults = Faults {
+            stall: Some(stall.clone()),
+            ..Default::default()
+        };
+        let root = app.s.root.clone();
+        app.s.ws.update(cx, |w, cx| {
+            w.close(&root, cx);
+            w.set_open_faults(faults);
+            w.open(root.clone(), cx);
+        });
+        frame(cx, app.s.win);
+        open_environments(cx, app.s.win);
+        type_at_end(cx, app.s.win, None, ("env-value", 0usize), "typed");
+        stall.store(true, Ordering::SeqCst);
+        app.blur(cx);
+        cx.run_until_parked();
+        assert_eq!(app.stored("token"), None);
+        app
+    }
+
+    fn open_environments(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle) {
+        cx.update_window(win, |_, w, cx| {
+            w.activate_window();
+            w.within("title-bar").click("environments", cx)
+        })
+        .expect("clicks");
+        frame(cx, win);
+    }
+
+    fn wait(cx: &mut TestAppContext) {
+        cx.executor()
+            .advance_clock(apinata_app::closing::SETTLE * 2);
+        cx.run_until_parked();
+    }
+
+    impl App {
+        fn editor(&self, cx: &mut TestAppContext) -> Entity<EnvEditor> {
+            let id = (self.s.ws).read_with(cx, |w, _| w.tabs().active().expect("a tab").id);
+            let area = self.s.shell.read_with(cx, |v, _| v.tab_area().clone());
+            area.read_with(cx, |a, _| a.env_editor(id).cloned())
+                .expect("an environments tab")
+        }
+
+        fn error(&self, cx: &mut TestAppContext) -> String {
+            let ed = self.editor(cx);
+            ed.read_with(cx, |e, _| e.error()).unwrap_or_default()
+        }
+
+        fn dispatch(&self, cx: &mut TestAppContext, action: impl gpui_kit::Action) {
+            // A window without focus hands its actions to nobody.
+            cx.update_window(self.s.win, |_, w, cx| {
+                if w.focused(cx).is_none() {
+                    w.click(("env-name", 0usize), cx);
+                }
+            })
+            .expect("focuses");
+            cx.dispatch_action(self.s.win, action);
+            cx.run_until_parked();
+        }
+
+        /// The blur that sends the typed value, then the store's refusal of it.
+        fn refused(&self, cx: &mut TestAppContext) {
+            self.blur(cx);
+            cx.run_until_parked();
+            assert!(!self.error(cx).is_empty(), "refused");
+        }
+
+        fn stored(&self, var: &str) -> Option<String> {
+            let c = Collection::open(self.dir.path()).expect("opens");
+            self.store.get(&c.secret_key("dev", var)).expect("gets")
+        }
+
+        fn edit_request(&self, cx: &mut TestAppContext) {
+            let edit = edit_url("a.yml", "http://x/9");
+            self.s.ws.update(cx, |w, cx| w.send(&self.s.root, edit, cx));
+            cx.run_until_parked();
+        }
+
+        // In one update, so that a close can come before the actor answers.
+        fn blur(&self, cx: &mut TestAppContext) {
+            cx.update_window(self.s.win, |_, w, cx| {
+                w.blur(cx);
+                w.render_frame(cx);
+            })
+            .expect("blurs");
+        }
+
+        /// Whether the window goes, at once or by the app after the platform was refused.
+        fn close_window(&self, cx: &mut TestAppContext) -> bool {
+            let at_once = VisualTestContext::from_window(self.s.win, cx).simulate_close();
+            cx.run_until_parked();
+            at_once || windows(cx) == 0
+        }
+
+        fn stopped(&self, cx: &mut TestAppContext, what: &str) {
+            assert!(!confirm_open(cx), "{what}");
+            assert_eq!(cx.update(|cx| cx.windows().len()), 1, "{what}");
+            frame(cx, self.s.win);
+            assert!(present(cx, self.s.win, "env-editor"), "{what}: in front");
+            assert!(present(cx, self.s.win, "env-error"), "{what}: says why");
+            assert!(!self.error(cx).contains("typed"), "{what}: not the value");
+            assert_eq!(self.stored("token"), None, "{what}");
+        }
+
+        fn env_tabs(&self, cx: &mut TestAppContext) -> usize {
+            usize::from(present(cx, self.s.win, "env-editor"))
+        }
+    }
+
+    fn save_if_asked(cx: &mut TestAppContext) {
+        if confirm_open(cx) {
+            answer_confirm(cx, "confirm-save");
+            cx.run_until_parked();
+        }
+    }
+
+    fn windows(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| cx.windows().len())
+    }
+
+    fn each(cx: &mut TestAppContext, check: impl Fn(&mut TestAppContext, App, Fault)) {
+        for fault in [Fault::Respelled, Fault::Locked] {
+            if let Some(app) = app(cx, fault) {
+                check(cx, app, fault);
+            }
+            remove_windows(cx);
+        }
+    }
+
+    fn remove_windows(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for w in cx.windows() {
+                w.update(cx, |_, w, _| w.remove_window()).expect("closes");
+            }
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn save_all_keeps_the_window_once_when_a_secret_is_not_stored(cx: &mut TestAppContext) {
+        each(cx, |cx, app, fault| {
+            app.edit_request(cx);
+            assert!(!app.close_window(cx), "{fault:?}");
+            assert!(confirm_open(cx), "{fault:?}: a.yml is unsaved");
+            save_if_asked(cx);
+            app.stopped(cx, &format!("{fault:?}"));
+            assert!(app.close_window(cx), "{fault:?}: the second goes through");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_close_that_stops_brings_the_tab_of_the_secret_to_the_front(cx: &mut TestAppContext) {
+        each(cx, |cx, app, fault| {
+            let (root, item) = (app.s.root.clone(), ip("a.yml"));
+            (app.s.ws)
+                .update(cx, |w, cx| w.open_item(&root, item, false, cx))
+                .expect("a request");
+            frame(cx, app.s.win);
+            assert_eq!(app.env_tabs(cx), 0, "hidden");
+            assert!(!app.close_window(cx), "{fault:?}");
+            app.stopped(cx, &format!("{fault:?}"));
+            assert!(app.close_window(cx), "{fault:?}: the second goes through");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_window_closed_right_after_a_blur_waits_for_the_answer(cx: &mut TestAppContext) {
+        each(cx, |cx, app, fault| {
+            app.blur(cx);
+            assert!(!app.close_window(cx), "{fault:?}");
+            app.stopped(cx, &format!("{fault:?}"));
+            assert!(app.close_window(cx), "{fault:?}: the second goes through");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_tab_closed_with_save_stays_once_when_a_secret_is_not_stored(cx: &mut TestAppContext) {
+        each(cx, |cx, app, fault| {
+            cx.dispatch_action(app.s.win, CloseTab);
+            cx.run_until_parked();
+            save_if_asked(cx);
+            app.stopped(cx, &format!("{fault:?}"));
+            cx.dispatch_action(app.s.win, CloseTab);
+            cx.run_until_parked();
+            save_if_asked(cx);
+            assert_eq!(app.env_tabs(cx), 0, "{fault:?}: the second close goes");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn close_saved_tabs_keeps_a_tab_once_when_its_secret_is_not_stored(cx: &mut TestAppContext) {
+        each(cx, |cx, app, fault| {
+            cx.dispatch_action(app.s.win, CloseSavedTabs);
+            cx.run_until_parked();
+            app.stopped(cx, &format!("{fault:?}"));
+            cx.dispatch_action(app.s.win, CloseSavedTabs);
+            cx.run_until_parked();
+            assert_eq!(app.env_tabs(cx), 0, "{fault:?}: the second close goes");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_collection_close_stops_once_when_a_secret_is_not_stored(cx: &mut TestAppContext) {
+        each(cx, |cx, app, fault| {
+            app.edit_request(cx);
+            cx.dispatch_action(app.s.win, CloseCollection);
+            cx.run_until_parked();
+            save_if_asked(cx);
+            app.stopped(cx, &format!("{fault:?}"));
+            cx.dispatch_action(app.s.win, CloseCollection);
+            cx.run_until_parked();
+            save_if_asked(cx);
+            let open = app.s.ws.read_with(cx, |w, _| w.collections().len());
+            assert_eq!(open, 0, "{fault:?}: the second close goes through");
+        });
+    }
+
+    // One stop answers for both, or each would hold the window in its turn.
+    #[gpui_kit::test]
+    fn two_secrets_that_are_not_stored_stop_one_close(cx: &mut TestAppContext) {
+        let app = app(cx, Fault::Locked).expect("a store can be locked anywhere");
+        type_at_end(cx, app.s.win, None, ("env-value", 1usize), "typed");
+        app.blur(cx);
+        assert!(!app.close_window(cx));
+        app.stopped(cx, "two");
+        assert!(app.close_window(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_close_is_not_stopped_for_a_value_stored_since(cx: &mut TestAppContext) {
+        let app = app(cx, Fault::Locked).expect("a store can be locked anywhere");
+        app.blur(cx);
+        cx.run_until_parked();
+        assert_eq!(app.stored("token"), None);
+        app.store.fail_set.store(false, Ordering::SeqCst);
+        app.editor(cx).update(cx, |e, cx| e.save(cx));
+        cx.run_until_parked();
+        assert_eq!(app.stored("token").as_deref(), Some("typed"));
+        assert!(app.close_window(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_store_that_does_not_answer_stops_one_close(cx: &mut TestAppContext) {
+        for what in ["saved tabs", "tab", "edited tab", "collection", "window"] {
+            let app = unanswered(cx);
+            if what == "edited tab" {
+                type_at_end(cx, app.s.win, None, ("env-name", 0usize), "2");
+            }
+            let close = |cx: &mut TestAppContext| {
+                match what {
+                    "saved tabs" => app.dispatch(cx, CloseSavedTabs),
+                    "collection" => app.dispatch(cx, CloseCollection),
+                    "window" => assert!(!app.close_window(cx)),
+                    _ => app.dispatch(cx, CloseTab),
+                }
+                wait(cx);
+            };
+            close(cx);
+            app.stopped(cx, what);
+            assert!(app.error(cx).contains("has not answered"), "{what}");
+            close(cx);
+            if confirm_open(cx) {
+                let save = what.ends_with("tab");
+                answer_confirm(
+                    cx,
+                    if save {
+                        "confirm-save"
+                    } else {
+                        "confirm-discard"
+                    },
+                );
+            }
+            match what {
+                "window" => assert_eq!(windows(cx), 0),
+                _ => assert_eq!(app.env_tabs(cx), 0, "{what}: the second close goes"),
+            }
+            remove_windows(cx);
+        }
+    }
+
+    /// A keychain library that panics on a write, which stops the actor.
+    struct Panics;
+
+    impl SecretStore for Panics {
+        fn get(&self, _: &SecretKey) -> Result<Option<String>, SecretError> {
+            Ok(None)
+        }
+        fn set(&self, _: &SecretKey, value: &str) -> Result<(), SecretError> {
+            assert_ne!(value, "typed", "keychain exploded");
+            Ok(())
+        }
+        fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
+            Ok(())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_stopped_collection_stops_one_close(cx: &mut TestAppContext) {
+        for window in [false, true] {
+            let dir = write_tree(&[("opencollection.yml", ROOT), ("environments/dev.yml", TWO)]);
+            let s = started_with_store(cx, &dir, Arc::new(Panics));
+            open_environments(cx, s.win);
+            type_at_end(cx, s.win, None, ("env-value", 0usize), "typed");
+            let store = Arc::new(Listing::default());
+            let app = App { dir, store, s };
+            app.blur(cx);
+            cx.run_until_parked();
+            if window {
+                assert!(!app.close_window(cx));
+                app.stopped(cx, "window");
+                assert!(app.close_window(cx));
+            } else {
+                app.dispatch(cx, CloseSavedTabs);
+                app.stopped(cx, "tab");
+                app.dispatch(cx, CloseSavedTabs);
+                assert_eq!(app.env_tabs(cx), 0);
+            }
+            remove_windows(cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_window_close_asked_for_during_a_tab_close_stops_with_it(cx: &mut TestAppContext) {
+        each(cx, |cx, app, fault| {
+            let id = (app.s.ws).read_with(cx, |w, _| w.tabs().active().expect("a tab").id);
+            let area = app.s.shell.read_with(cx, |v, _| v.tab_area().clone());
+            app.blur(cx);
+            cx.update_window(app.s.win, |_, w, cx| {
+                area.update(cx, |a, cx| a.close(vec![id], w, cx))
+            })
+            .expect("closes");
+            assert!(!app.close_window(cx), "{fault:?}");
+            app.stopped(cx, &format!("{fault:?}"));
+            assert!(app.close_window(cx), "{fault:?}: the second goes through");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn each_tab_with_a_lost_secret_is_shown_before_the_window_goes(cx: &mut TestAppContext) {
+        let app = app(cx, Fault::Locked).expect("a store can be locked anywhere");
+        app.refused(cx);
+        let other = tree();
+        let root = other.path().to_path_buf();
+        (app.s.ws).update(cx, |w, cx| {
+            w.open(root.clone(), cx);
+        });
+        cx.run_until_parked();
+        (app.s.ws).update(cx, |w, cx| {
+            w.open_settings(&root, TabKind::Environments, cx)
+        });
+        frame(cx, app.s.win);
+        type_at_end(cx, app.s.win, None, ("env-value", 0usize), "typed");
+        app.refused(cx);
+        let shown = |cx: &mut TestAppContext| {
+            (app.s.ws).read_with(cx, |w, _| w.tabs().active().expect("a tab").root.clone())
+        };
+        assert!(!app.close_window(cx));
+        app.stopped(cx, "first");
+        let first = shown(cx);
+        assert!(!app.close_window(cx));
+        app.stopped(cx, "second");
+        assert_ne!(shown(cx), first, "the other tab");
+        assert!(app.close_window(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_value_entered_again_under_the_new_name_stops_no_close(cx: &mut TestAppContext) {
+        let Some(app) = app(cx, Fault::Respelled) else {
+            return;
+        };
+        app.refused(cx);
+        let store = |app: &App| {
+            let c = Collection::open(app.dir.path()).expect("opens");
+            app.store.get(&c.secret_key("Dev", "token")).expect("gets")
+        };
+        frame(cx, app.s.win);
+        type_at_end(cx, app.s.win, None, ("env-value", 0usize), "typed");
+        app.blur(cx);
+        cx.run_until_parked();
+        assert_eq!(store(&app).as_deref(), Some("typed"));
+        assert!(app.close_window(cx));
+    }
+
+    // What the person took out is no loss, so it stops no close.
+    #[gpui_kit::test]
+    fn a_value_taken_out_stops_no_close(cx: &mut TestAppContext) {
+        for how in ["cleared", "row", "environment"] {
+            let app = app(cx, Fault::Locked).expect("a store can be locked anywhere");
+            app.refused(cx);
+            match how {
+                "cleared" => {
+                    cx.update_window(app.s.win, |_, w, cx| {
+                        w.click(("env-value", 0usize), cx);
+                        w.press("secondary-a", cx);
+                        w.press("backspace", cx);
+                    })
+                    .expect("clears");
+                    app.blur(cx);
+                }
+                "row" => {
+                    cx.update_window(app.s.win, |_, w, cx| w.click(("env-delete", 0usize), cx))
+                        .expect("deletes");
+                    cx.run_until_parked();
+                    app.editor(cx).update(cx, |e, cx| e.save(cx));
+                }
+                _ => {
+                    let ed = app.editor(cx);
+                    cx.update_window(app.s.win, |_, w, cx| ed.update(cx, |e, cx| e.delete(w, cx)))
+                        .expect("asks");
+                    answer_confirm(cx, "confirm-delete");
+                }
+            }
+            cx.run_until_parked();
+            assert!(app.close_window(cx), "{how}");
+            remove_windows(cx);
+        }
+    }
+
+    // Hiding empties the field too, but takes nothing back.
+    #[gpui_kit::test]
+    fn a_hidden_value_that_is_not_stored_stops_a_close(cx: &mut TestAppContext) {
+        let app = app(cx, Fault::Locked).expect("a store can be locked anywhere");
+        // Show answers with the empty store, so the value is typed again to be hidden.
+        for button in ["env-reveal", "env-hide"] {
+            type_at_end(cx, app.s.win, None, ("env-value", 0usize), "typed");
+            frame(cx, app.s.win);
+            cx.update_window(app.s.win, |_, w, cx| w.click((button, 0usize), cx))
+                .expect("clicks");
+            frame(cx, app.s.win);
+        }
+        assert!(!app.close_window(cx));
+        app.stopped(cx, "hidden");
+        assert!(app.close_window(cx));
+    }
+
+    // Two environments may both have a `token`; storing one answers nothing for the other.
+    #[gpui_kit::test]
+    fn a_value_stored_in_another_environment_does_not_count(cx: &mut TestAppContext) {
+        let app = app(cx, Fault::Locked).expect("a store can be locked anywhere");
+        app.refused(cx);
+        let op = EnvOp::Create {
+            name: "prod".into(),
+        };
+        (app.s.ws).update(cx, |w, cx| w.send(&app.s.root, Command::Env(op), cx));
+        cx.run_until_parked();
+        let ed = app.editor(cx);
+        let edit = Command::Edit {
+            target: Target::Environment("prod".into()),
+            edit: Edit::Variables(vec![EnvVariable::secret("token")]),
+        };
+        let save = Command::Save(Target::Environment("prod".into()));
+        for command in [edit, save] {
+            (app.s.ws).update(cx, |w, cx| w.send(&app.s.root, command, cx));
+            cx.run_until_parked();
+        }
+        cx.update_window(app.s.win, |_, w, cx| {
+            ed.update(cx, |e, cx| e.select("prod", w, cx))
+        })
+        .expect("selects");
+        cx.run_until_parked();
+        app.store.fail_set.store(false, Ordering::SeqCst);
+        frame(cx, app.s.win);
+        type_at_end(cx, app.s.win, None, ("env-value", 0usize), "prod's");
+        app.blur(cx);
+        cx.run_until_parked();
+        assert!(!app.close_window(cx));
+        app.stopped(cx, "dev's token");
+        assert!(app.close_window(cx));
+    }
+
+    // The answer to the question is the last word: no message holds what was discarded.
+    #[gpui_kit::test]
+    fn discard_in_the_question_closes_at_once(cx: &mut TestAppContext) {
+        each(cx, |cx, app, fault| {
+            app.dispatch(cx, CloseTab);
+            answer_confirm(cx, "confirm-discard");
+            assert_eq!(app.env_tabs(cx), 0, "{fault:?}: the tab");
+        });
+        each(cx, |cx, app, fault| {
+            app.edit_request(cx);
+            assert!(!app.close_window(cx), "{fault:?}");
+            answer_confirm(cx, "confirm-discard");
+            assert_eq!(windows(cx), 0, "{fault:?}: the window");
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_reload_that_drops_an_environment_says_that_its_typing_went(cx: &mut TestAppContext) {
+    for to in ["environments/live.yml", "environments/Dev.yml"] {
+        let (dir, store) = (tree(), Arc::new(MemoryStore::new()));
+        if to.contains("Dev") && !ignores_case(&dir) {
+            return;
+        }
+        let (_state, ws, root) = open_dir_with(cx, &dir, store.clone());
+        let (win, _ed) = env_editor(cx, &ws, &root);
+        assert!(!support::present(cx, win, "env-notice"));
+        type_at_end(cx, win, None, ("env-value", 0usize), "typed");
+        respell(&dir, "environments/dev.yml", to);
+        ws.update(cx, |w, cx| w.send(&root, Command::ReloadAll, cx));
+        frame(cx, win);
+        assert!(support::present(cx, win, "env-notice"), "{to}");
+        assert_eq!(stored(&dir, &store, "dev", "token"), None);
+    }
 }

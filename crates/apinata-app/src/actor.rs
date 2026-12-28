@@ -1704,7 +1704,14 @@ impl Actor {
         }
         let key = self.secret_key(env, var).map_err(|e| failed(&target, e))?;
         (self.collection.check_environment_in_place(env)).map_err(|e| {
-            let text = format!("The value of {var} was not stored: {e}");
+            let mut text = format!("The value of {var} was not stored: {e}");
+            // Unsaved edits keep the old name listed, with the text still in its field.
+            if matches!(e, EnvError::ChangedOnDisk { .. })
+                && self.collection.environment(env).is_some()
+            {
+                text +=
+                    ". Clear the field, or enter the value in the environment under its new name";
+            }
             let told = (text.clone(), self.seq + 1);
             self.unstored.insert(env.to_owned(), told);
             failed(&target, text)

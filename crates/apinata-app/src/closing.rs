@@ -16,6 +16,7 @@ use crate::runner_model::RunnerModel;
 use crate::shell::Shell;
 use crate::snapshot::{CollectionSnapshot, Content};
 use crate::tab_area::TabArea;
+use crate::tabs::TabEntry;
 use crate::workspace::{Workspace, WorkspaceEvent, display_name};
 use crate::{confirm, dialog_guard, draft_store, save_draft, ui};
 
@@ -117,6 +118,9 @@ fn request_window_close(workspace: &Entity<Workspace>, window: &mut Window, cx: 
         confirm_close(workspace.clone(), CloseScope::Window, window, cx);
         return false;
     }
+    if stop_for_unstored(&CloseScope::Window, window, cx) {
+        return false;
+    }
     if unsaved_in(workspace, &CloseScope::Window, window, cx).is_empty() {
         if runs_in_flight(window, cx).is_empty() {
             if !workspace.read(cx).has_teams() {
@@ -188,6 +192,13 @@ pub(crate) fn unhold(window: &mut Window, cx: &mut App) {
     cx.default_global::<Holding>().0.remove(&id);
     // Deferred, since the tab area calls this from its own update and the close reads it.
     window.defer(cx, release_queued);
+}
+
+/// Drops a window close asked for during a hold: the close it waited on stopped to say
+/// something, which a window closing next would take away unread.
+pub(crate) fn drop_queued(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<Queued>().0.remove(&id);
 }
 
 /// Whether a window close asked for during a hold is still waiting to run in window `id`.
@@ -420,6 +431,10 @@ fn ask_to_close(
         });
         return;
     }
+    if stop_for_unstored(&scope, window, cx) {
+        call_kept(&kept, cx);
+        return;
+    }
     let unsaved = unsaved_in(&workspace, &scope, window, cx);
     let note = kept_drafts_note(workspace.read(cx), &scope, cx);
     if unsaved.is_empty() {
@@ -648,6 +663,13 @@ fn tab_area(window: &Window, cx: &App) -> Option<Entity<TabArea>> {
 // The tab area when `scope` has variable typing only the table holds.
 fn holding(scope: &CloseScope, window: &Window, cx: &App) -> Option<Entity<TabArea>> {
     tab_area(window, cx).filter(|a| a.read(cx).holds_typing_in(only(scope), cx))
+}
+
+// Whether an environment tab in `scope` stops the close for a typed value that was not stored.
+fn stop_for_unstored(scope: &CloseScope, window: &Window, cx: &mut App) -> bool {
+    let inside = |e: &TabEntry| only(scope).is_none_or(|root| e.root == root);
+    tab_area(window, cx)
+        .is_some_and(|a| a.update(cx, |a, cx| a.stop_for_unstored(inside, window, cx)))
 }
 
 // The unsaved work in scope, counting text a tab's box holds back, not yet sent, as its tab's
@@ -930,6 +952,8 @@ async fn save_all(
     drop(tx);
     while let Ok(failed) = rx.recv().await {
         if failed {
+            cx.update(|window, cx| stop_for_unstored(&scope, window, cx))
+                .ok();
             return;
         }
         let verdict = cx.update(|window, cx| {
@@ -937,7 +961,7 @@ async fn save_all(
             if unsaved.iter().any(|u| u.pending > 0) {
                 return false;
             }
-            if unsaved.is_empty() {
+            if !stop_for_unstored(&scope, window, cx) && unsaved.is_empty() {
                 proceed(&workspace, &scope, window, cx, &kept);
             }
             true

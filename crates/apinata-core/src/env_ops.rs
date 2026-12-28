@@ -218,7 +218,8 @@ impl Collection {
     /// Whether a value may be stored for environment `name` or its file written. Refused with
     /// [`EnvError::ChangedOnDisk`] as a rename is, since what is written under a name that the
     /// folder no longer lists is lost; the collection is then read again. A file that is gone is
-    /// not refused.
+    /// not refused. An unknown name is [`EnvError::NotFound`], and a folder that cannot be listed
+    /// is [`EnvError::Save`], with nothing read again.
     pub fn check_environment_in_place(&mut self, name: &str) -> Result<(), EnvError> {
         check_in_place(self, name)
     }
