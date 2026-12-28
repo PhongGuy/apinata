@@ -199,3 +199,82 @@ fn a_newer_offer_disarms_the_prepared_release(cx: &mut TestAppContext) {
     offer_version(cx, "9.1.0");
     assert!(!updates(cx).read_with(cx, |u, _| u.armed()));
 }
+
+// Starts a download with the stager in place, and puts the update off while it runs.
+fn put_off_while_downloading(cx: &mut TestAppContext) -> Rc<Cell<Option<bool>>> {
+    let seen = Rc::new(Cell::new(None));
+    let sink = seen.clone();
+    updates(cx).update(cx, |u, cx| {
+        u.prepare(move |ok, _| sink.set(Some(ok)), cx);
+        u.later(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(phase(cx), InstallPhase::Downloading);
+    seen
+}
+
+#[gpui_kit::test]
+fn a_check_that_offers_it_again_shows_no_failure(cx: &mut TestAppContext) {
+    let (_col, s) = offered(cx);
+    let finish = pending_stager(cx);
+    put_off_while_downloading(cx);
+    finish.try_send(()).unwrap();
+    cx.run_until_parked();
+    offer_version(cx, "9.0.0");
+    assert!(present(cx, s.win, "update-notice"));
+    assert_eq!(phase(cx), InstallPhase::Idle);
+    assert!(!present(cx, s.win, "update-install-error"));
+}
+
+// A stager whose download fails once the returned sender sends.
+fn failing_stager(cx: &mut TestAppContext) -> async_channel::Sender<()> {
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    let stager: Stager = Arc::new(move |cx, _| {
+        let rx = rx.clone();
+        cx.background_spawn(async move {
+            let _ = rx.recv().await;
+            Err("the download does not match its checksum".to_owned())
+        })
+    });
+    updates(cx).update(cx, |u, cx| u.set_stager(Some(stager), cx));
+    tx
+}
+
+#[gpui_kit::test]
+fn a_download_that_ends_after_later_is_no_failure(cx: &mut TestAppContext) {
+    let (_col, _s) = offered(cx);
+    let finish = pending_stager(cx);
+    let seen = put_off_while_downloading(cx);
+    finish.try_send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(seen.get(), Some(false), "the app is not told to restart");
+    assert!(updates(cx).read_with(cx, |u, _| u.prepared().is_none()));
+    updates(cx).update(cx, |u, cx| u.show_again(cx));
+    assert_eq!(phase(cx), InstallPhase::Idle, "no error comes back with it");
+    use_stager(cx, Ok(()));
+    assert_eq!(prepare(cx), Some(true), "it can be installed afresh");
+}
+
+#[gpui_kit::test]
+fn a_download_that_fails_after_later_does_not_come_back_as_an_error(cx: &mut TestAppContext) {
+    let (_col, _s) = offered(cx);
+    let finish = failing_stager(cx);
+    let seen = put_off_while_downloading(cx);
+    finish.try_send(()).unwrap();
+    cx.run_until_parked();
+    updates(cx).update(cx, |u, cx| u.show_again(cx));
+    assert_eq!(seen.get(), Some(false));
+    assert_eq!(phase(cx), InstallPhase::Idle);
+}
+
+#[gpui_kit::test]
+fn an_update_shown_again_during_its_download_goes_on(cx: &mut TestAppContext) {
+    let (_col, _s) = offered(cx);
+    let finish = pending_stager(cx);
+    let seen = put_off_while_downloading(cx);
+    updates(cx).update(cx, |u, cx| u.show_again(cx));
+    finish.try_send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(seen.get(), Some(true));
+    assert_eq!(phase(cx), InstallPhase::Ready);
+}

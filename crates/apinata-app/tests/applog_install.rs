@@ -451,3 +451,57 @@ fn a_probe_for_a_font_that_cannot_exist_is_not_logged() {
     assert!(!applog::startup_probe("gpui::text_system", real));
     assert!(!applog::startup_probe("gpui::window", probe));
 }
+
+#[gpui_kit::test]
+fn an_update_that_fails_after_later_leaves_a_line(cx: &mut TestAppContext) {
+    use apinata_app::app::AppState;
+    use apinata_app::updates::{CheckResult, Checker, Offer, Stager};
+    use gpui_kit::{AppContext as _, Task};
+    let Some(dir) = child_dir() else {
+        let dir = tempfile::tempdir().unwrap();
+        run_child(
+            "applog_install::an_update_that_fails_after_later_leaves_a_line",
+            dir.path(),
+        );
+        let log = read_log(dir.path());
+        let line = " WARN update: put off, download: the download does not match its checksum\n";
+        assert_eq!(log.matches(line).count(), 1, "{log}");
+        return;
+    };
+    assert!(matches!(
+        applog::install(&Paths::in_dir(&dir).logs),
+        LogStatus::Writing(_)
+    ));
+    let col = two_requests();
+    let _s = started(cx, &col);
+    let checker: Checker = Arc::new(|_| {
+        Task::ready(Ok(CheckResult::Available(Offer {
+            version: "9.0.0".into(),
+            notes: None,
+            release_notes: None,
+            notes_error: None,
+            download_page: "https://example.com/download".into(),
+        })))
+    });
+    let (finish, rx) = async_channel::bounded::<()>(1);
+    let stager: Stager = Arc::new(move |cx, _| {
+        let rx = rx.clone();
+        cx.background_spawn(async move {
+            let _ = rx.recv().await;
+            Err("the download does not match its checksum".to_owned())
+        })
+    });
+    let updates = cx.update(|cx| cx.global::<AppState>().updates.clone());
+    updates.update(cx, |u, cx| {
+        u.set_checker(Some(checker), cx);
+        u.set_stager(Some(stager), cx);
+        u.check_now(cx);
+    });
+    cx.run_until_parked();
+    updates.update(cx, |u, cx| {
+        u.prepare(|_, _| {}, cx);
+        u.later(cx);
+    });
+    finish.try_send(()).unwrap();
+    cx.run_until_parked();
+}
