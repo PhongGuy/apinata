@@ -596,6 +596,7 @@ mod preferences_editor_font;
 mod preferences_find;
 mod preferences_form;
 mod preferences_general;
+mod preferences_narrow;
 mod preferences_nav;
 mod preferences_pages;
 mod preferences_responses;

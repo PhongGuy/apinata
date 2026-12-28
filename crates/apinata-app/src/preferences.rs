@@ -40,9 +40,9 @@ use crate::settings::{
 };
 use crate::style::{
     FORM_INPUT_WIDTH, PREFS_DIALOG_CHROME, PREFS_DIALOG_HEIGHT, PREFS_DIALOG_WIDTH,
-    PREFS_NAV_WIDTH, PREFS_SEARCH_HINT_ROOM, PREFS_SHORT_ROOM, SCROLL_FADE_HEIGHT,
-    SCROLLBAR_GUTTER, SELECT_MAX_WIDTH, SPACE_1, SPACE_3, SPACE_4, SPACE_5, TEXT_SMALL, TEXT_TITLE,
-    TEXT_UI, at_zoom, resolve,
+    PREFS_NAV_WIDTH, PREFS_ONE_COLUMN_BELOW, PREFS_SEARCH_HINT_ROOM, PREFS_SHORT_ROOM,
+    SCROLL_FADE_HEIGHT, SCROLLBAR_GUTTER, SELECT_MAX_WIDTH, SPACE_1, SPACE_3, SPACE_4, SPACE_5,
+    TEXT_SMALL, TEXT_TITLE, TEXT_UI, at_zoom, resolve,
 };
 use crate::theme;
 use crate::theme::SelectedStyle;
@@ -330,8 +330,11 @@ pub struct PreferencesView {
     status: Option<SharedString>,
     // The rows' scroll position, shared by the column, its always-shown bar and the fade.
     scroll: ScrollHandle,
-    // The id of the open page, which a search leaves as it is.
+    // The id of the open page, which a search leaves as it is. The list sets it, and in the
+    // single column the scrolling does.
     page: SharedString,
+    // The column was drawn for the first time and still has to scroll to the open page.
+    jump_pending: bool,
     // What the last render drew, or `None` before the first.
     drawn: Option<Shown>,
     // The ids of the sections the last render showed, in order: the scroll column's children.
@@ -563,6 +566,7 @@ impl PreferencesView {
             status: None,
             scroll,
             page: FIRST_PAGE.into(),
+            jump_pending: false,
             drawn: None,
             shown_sections: Vec::new(),
             jumped: None,
@@ -671,11 +675,36 @@ impl PreferencesView {
         self.page = page;
         match ix {
             Some(ix) if self.drawn == Some(Shown::All) => self.jump_to(ix),
-            _ => {
-                self.jumped = None;
-                self.scroll
-                    .set_offset(point(self.scroll.offset().x, px(0.)));
-            }
+            _ => self.scroll_to_top(),
+        }
+    }
+
+    fn scroll_to_top(&mut self) {
+        self.jumped = None;
+        self.scroll
+            .set_offset(point(self.scroll.offset().x, px(0.)));
+    }
+
+    // In the single column the section at the top is the open page, which a wide window then
+    // shows. Before the pending jump the offsets are those of another layout and say nothing.
+    fn follow_scroll(&mut self) -> Option<SharedString> {
+        let current = self.current_section();
+        if let Some(id) = &current
+            && self.drawn == Some(Shown::All)
+            && !self.jump_pending
+        {
+            self.page = id.clone();
+        }
+        current
+    }
+
+    // Scrolls the column just drawn to the open page.
+    fn land_jump(&mut self) {
+        let ix = self.shown_sections.iter().position(|id| *id == self.page);
+        if let Some(ix) = ix
+            && self.drawn == Some(Shown::All)
+        {
+            self.jump_to(ix);
         }
     }
 
@@ -1895,17 +1924,19 @@ impl PreferencesView {
 
 impl Render for PreferencesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A window too narrow for the whole dialog leaves the room to the rows: the list hides,
-        // and every page stands in one column instead.
-        let margin = cx.theme().spacing_tokens().lg;
-        let with_nav =
-            window.viewport_size().width - margin * 2. >= resolve(PREFS_DIALOG_WIDTH, window);
+        // A narrow window leaves the room to the rows: the list hides, and every page stands in
+        // one column instead. The open page stays in view either way.
+        let with_nav = window.viewport_size().width >= resolve(PREFS_ONE_COLUMN_BELOW, window);
         let what = self.shown(with_nav, cx);
-        if self.drawn.as_ref() != Some(&what) {
-            if self.drawn.is_some() {
-                self.rescue_focus(window, cx);
+        if let Some(before) = self.drawn.replace(what.clone())
+            && before != what
+        {
+            self.rescue_focus(window, cx);
+            match (before, &what) {
+                (_, Shown::All) => self.jump_pending = true,
+                (Shown::All, Shown::Page(_)) => self.scroll_to_top(),
+                _ => {}
             }
-            self.drawn = Some(what.clone());
         }
         // One pass yields both the rows and the list: each section's id and title, and its
         // element when it has a part in what is shown.
@@ -1922,7 +1953,7 @@ impl Render for PreferencesView {
             .filter(|(_, _, el)| el.is_some())
             .map(|(id, _, _)| id.clone())
             .collect();
-        let current = self.current_section();
+        let current = self.follow_scroll();
         // Every section gets an entry, also during a search, and a click opens it as the page.
         // The kit button exposes no selected state, so a wrapper carries the entry's id and its
         // selection. The entries are a pointer shortcut and stay out of the Tab order.
@@ -2021,8 +2052,13 @@ impl Render for PreferencesView {
         let view = cx.entity().downgrade();
         window.on_next_frame(move |_, cx| {
             let _ = view.update(cx, |this, cx| {
-                if this.more_below() != more_below
-                    || this.current_section() != current
+                let jumps = std::mem::take(&mut this.jump_pending);
+                if jumps {
+                    this.land_jump();
+                }
+                if jumps
+                    || this.more_below() != more_below
+                    || this.follow_scroll() != current
                     || this.scroll.bounds().size.height != viewport
                 {
                     cx.notify();

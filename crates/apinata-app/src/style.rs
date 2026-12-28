@@ -510,6 +510,8 @@ pub fn dock_collapses(
 /// Below this window width the sidebar steps aside: three default sidebars, so it never
 /// takes more than a third of the window at any zoom.
 pub const SIDEBAR_AUTO_HIDE_BELOW: Rems = ui(720.);
+/// A window narrower than this shows Preferences as one column without its page list.
+pub const PREFS_ONE_COLUMN_BELOW: Rems = SIDEBAR_AUTO_HIDE_BELOW;
 /// The widest a variable tooltip grows before its text wraps.
 pub const VAR_TIP_MAX_WIDTH: Rems = ui(360.);
 /// Width of the placeholder completion list.
