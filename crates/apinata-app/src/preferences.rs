@@ -1332,7 +1332,12 @@ impl PreferencesView {
                     cx,
                 ),
             )
-            .row("pref-density", "Density", density)
+            .row_with_terms(
+                "pref-density",
+                "Density",
+                ["sidebar", "row height"],
+                density,
+            )
             .row_note(ui::form_note("prefs-density-note", DENSITY_NOTE))
             .row(
                 "pref-editor-font",

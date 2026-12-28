@@ -85,6 +85,18 @@ fn the_filter_ignores_case_and_matches_section_names(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn density_is_found_by_what_it_changes(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    for term in ["sidebar", "row height"] {
+        search(cx, &s, term);
+        assert!(present(cx, s.win, "pref-density"), "{term}");
+        assert!(!present(cx, s.win, "pref-zoom"), "{term}: still filtered");
+    }
+}
+
+#[gpui_kit::test]
 fn nothing_matching_shows_the_empty_state_until_cleared(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
