@@ -2,7 +2,7 @@
 //! reports or over all of them. Bytes that match the last read or write are ignored, so
 //! Apinata's own writes never come back as changes; a dirty draft outlives its file.
 
-use super::settings_name::settings_part;
+use super::settings_name::{fixed_paths, settings_part};
 use super::{
     Collection, ENVIRONMENTS_DIR, Environment, FOLDER_FILE, Folder, Ignore, ROOT_FILE,
     WORKSPACE_FILE, is_item_file, name_order, resolved_folder, sort_lists, walk,
@@ -188,8 +188,8 @@ impl Collection {
 
     /// [`Collection::fold_path`] with the listings of the pass it is part of. A path the disk
     /// finds only under another spelling reads as gone, and so does the folder above it that has
-    /// one. Settings spelled in another case are gone as an item too. Folders above it that were
-    /// kept for edits go once they hold nothing.
+    /// one. Settings spelled in another case are gone as an item too, and are read under their fixed
+    /// name. Folders above it that were kept for edits go once they hold nothing.
     #[must_use]
     fn fold_in_pass(&mut self, path: &Path, names: &mut Listings) -> Vec<Change> {
         let Some(rel) = self.item_path(path) else {
@@ -201,8 +201,12 @@ impl Collection {
         // Both lead up from `rel`, so the shorter one is the outermost row that has to go.
         let no_item = (alias.into_iter().chain(settings)).min_by_key(|p| p.as_str().len());
         let mut changes = Vec::new();
+        // Also when the entry is gone, since the disk can't say then whether it was settings.
+        for fixed in fixed_paths(&rel) {
+            changes.extend(self.fold_settings(&fixed, names));
+        }
         if let Some(above) = no_item.as_ref().filter(|above| **above != rel) {
-            changes = self.fold_entry(above, true, names);
+            changes.extend(self.fold_entry(above, true, names));
         }
         changes.extend(self.fold_entry(&rel, no_item.is_some(), names));
         if let Some(parent) = rel.parent() {
@@ -211,24 +215,52 @@ impl Collection {
         changes
     }
 
+    /// Reads the settings with the fixed name `rel` again after an event for another spelling.
+    /// Nothing but settings is read, since a folder may have the name too.
+    fn fold_settings(&mut self, rel: &ItemPath, names: &mut Listings) -> Vec<Change> {
+        let full = rel.to_path(&self.root);
+        let alias = names.alias(&self.root, rel);
+        let hidden = alias.is_ok_and(|alias| alias.is_some()) || self.is_ignored(&full);
+        if let Some(changes) = self.reload_root_settings(rel, &full, hidden) {
+            return changes;
+        }
+        match rel.parent() {
+            Some(parent) if rel.file_name() == FOLDER_FILE => {
+                self.reload_folder_file(&parent, &full, hidden)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The files that are not items: `opencollection.yml`, the root `workspace.yml`, `.env` and
+    /// `environments/*.yml`. `None` for any other.
+    fn reload_root_settings(
+        &mut self,
+        rel: &ItemPath,
+        full: &Path,
+        hidden: bool,
+    ) -> Option<Vec<Change>> {
+        let segments: Vec<&str> = rel.segments().collect();
+        match segments.as_slice() {
+            [ROOT_FILE] => Some(self.reload_root_file(full)),
+            [WORKSPACE_FILE] => Some(Vec::new()),
+            [".env"] => Some(self.reload_dotenv(full)),
+            [ENVIRONMENTS_DIR, name] if is_environment_file(name) => {
+                Some(self.reload_environment(full, hidden))
+            }
+            _ => None,
+        }
+    }
+
     /// Folds the entry at `rel` alone; one that is `gone` as an item reads as gone from disk.
     fn fold_entry(&mut self, rel: &ItemPath, gone: bool, names: &mut Listings) -> Vec<Change> {
         let Some(parent) = rel.parent() else {
             return Vec::new();
         };
-        // The files that are not items: `opencollection.yml`, the root `workspace.yml`, `.env`
-        // and `environments/*.yml`.
         let full = rel.to_path(&self.root);
         let hidden = gone || self.is_ignored(&full);
-        let segments: Vec<&str> = rel.segments().collect();
-        match segments.as_slice() {
-            [ROOT_FILE] => return self.reload_root_file(&full),
-            [WORKSPACE_FILE] => return Vec::new(),
-            [".env"] => return self.reload_dotenv(&full),
-            [ENVIRONMENTS_DIR, name] if is_environment_file(name) => {
-                return self.reload_environment(&full, hidden);
-            }
-            _ => {}
+        if let Some(changes) = self.reload_root_settings(rel, &full, hidden) {
+            return changes;
         }
         if self.folder(&parent).is_none() {
             return Vec::new();

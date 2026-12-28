@@ -1,6 +1,7 @@
 //! Opening a conflict copy, the local side a team sync kept aside, as a request's unsaved
 //! edits, so the existing conflict banners settle it.
 
+use super::settings_name::settings_part;
 use super::{
     Collection, ENVIRONMENTS_DIR, Folder, WORKSPACE_FILE, dir_name_of, is_item_file, sort_lists,
 };
@@ -16,7 +17,8 @@ use std::path::Path;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AdoptError {
-    /// The path names no request: a folder file, an environment or another item type.
+    /// The path names no request: a folder file, an environment, either of them spelled in
+    /// another case where names ignore case, or another item type.
     #[error("only a request's copy opens as its edits")]
     NotARequest,
     /// The collection ignores the file, so it reads as gone and the copy has no place.
@@ -49,6 +51,7 @@ impl Collection {
                 [WORKSPACE_FILE] | [ENVIRONMENTS_DIR, _]
             )
             || self.opaque_item(item).is_some()
+            || matches!(settings_part(&self.ignore, item), Ok(Some(_)))
         {
             return Err(AdoptError::NotARequest);
         }

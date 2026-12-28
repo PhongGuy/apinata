@@ -1489,3 +1489,87 @@ fn where_names_keep_their_case_another_spelling_is_an_item() {
         }
     }
 }
+
+// Once the entry is gone the disk can't say what it was, so its name alone has to.
+#[test]
+fn an_event_under_another_spelling_reaches_the_settings() {
+    let (dir, mut c) = with_settings();
+    if !ignores_case(&dir) {
+        return;
+    }
+    respell(&dir, "f/folder.yml", "f/Folder.yml");
+    respell(&dir, "environments", "Environments");
+    respell(&dir, "opencollection.yml", "OpenCollection.yml");
+    let at = |rel: &str| dir.path().join(rel);
+    let mut event = |rel: &str| {
+        let changes = c.reload_path(&at(rel));
+        assert_eq!(loaded(&c), as_opened(&dir), "{rel}");
+        summary(&dir, &changes)
+    };
+    let (modified, removed) = (ChangeKind::Modified, ChangeKind::Removed);
+
+    fs::write(at("f/Folder.yml"), folder("other", 1)).expect("write");
+    assert_eq!(
+        event("f/Folder.yml"),
+        one("f/folder.yml", modified, ItemKind::Folder)
+    );
+    fs::write(at("Environments/dev.yml"), "name: dev\ncolor: red\n").expect("write");
+    assert_eq!(
+        event("Environments/dev.yml"),
+        one("environments/dev.yml", modified, ItemKind::Environment)
+    );
+    fs::write(at("OpenCollection.yml"), ROOT.replace("name: c", "name: d")).expect("write");
+    assert_eq!(
+        event("OpenCollection.yml"),
+        one("opencollection.yml", modified, ItemKind::Collection)
+    );
+
+    fs::rename(at("f/Folder.yml"), at("f/other.txt")).expect("rename");
+    assert_eq!(
+        event("f/Folder.yml"),
+        one("f/folder.yml", removed, ItemKind::Folder)
+    );
+    fs::remove_file(at("Environments/dev.yml")).expect("rm");
+    assert_eq!(
+        event("Environments/dev.yml"),
+        one("environments/dev.yml", removed, ItemKind::Environment)
+    );
+    assert_eq!(c.folder(&ip("f")).expect("f").name(), "f");
+    assert_eq!(c.name(), "d");
+}
+
+// Where names ignore case the directory is found as `f/folder.yml` too.
+#[test]
+fn a_directory_named_as_a_folder_file_is_listed_once() {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("f/Folder.yml/x.yml", &request("x", 1)),
+    ]);
+    let once = ["f", "f/Folder.yml", "f/Folder.yml/x.yml"];
+    assert_eq!(rows(&c), once);
+    for event in ["f/Folder.yml", "f/Folder.yml/x.yml", "f/folder.yml"] {
+        assert_eq!(c.reload_path(&dir.path().join(event)), [], "{event}");
+        assert_eq!(rows(&c), once, "{event}");
+    }
+    assert_eq!(c.reload(), []);
+    assert_eq!(rows(&c), once);
+    c.delete(&ip("f/Folder.yml")).expect("deletes");
+    assert!(!exists(&dir, "f/Folder.yml"));
+}
+
+#[test]
+fn a_folder_named_as_a_workspace_file_is_an_item() {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("Workspace.yml/x.yml", &request("x", 1)),
+    ]);
+    let shown = ["Workspace.yml", "Workspace.yml/x.yml"];
+    assert_eq!(rows(&c), shown);
+    for event in ["Workspace.yml", "Workspace.yml/x.yml", "workspace.yml"] {
+        assert_eq!(c.reload_path(&dir.path().join(event)), [], "{event}");
+    }
+    assert_eq!(c.reload(), []);
+    assert_eq!(rows(&c), shown);
+    c.delete(&ip("Workspace.yml")).expect("deletes");
+    assert!(!exists(&dir, "Workspace.yml"));
+}

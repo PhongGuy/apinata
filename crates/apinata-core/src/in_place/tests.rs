@@ -127,6 +127,7 @@ fn a_file_behind_a_linked_folder_is_not_removed() {
         root: dir.path(),
         item: &item,
         kind: Kind::File,
+        ignore: None,
     };
     let refused = spot.remove_file().expect_err("not a real folder");
     assert!(matches!(refused, Refusal::Changed), "{refused:?}");
@@ -162,6 +163,7 @@ fn a_rename_is_refused_at_either_end_and_moves_nothing() {
         root: dir.path(),
         item,
         kind: Kind::File,
+        ignore: None,
     };
     fs::remove_dir(dir.path().join("t")).expect("rm");
     link(out.path(), &dir.path().join("t"));
@@ -262,6 +264,7 @@ fn a_file_behind_a_junction_is_not_removed() {
         root: dir.path(),
         item: &item,
         kind: Kind::File,
+        ignore: None,
     };
     let refused = spot.remove_file().expect_err("not a real folder");
     assert!(matches!(refused, Refusal::Changed), "{refused:?}");

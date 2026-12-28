@@ -724,7 +724,7 @@ fn next_sub_dir(
         if ignore.matches(&child_rel) {
             continue;
         }
-        // The disk not answering leaves the entry an item, which nothing removes unasked.
+        // If the disk doesn't answer, the entry stays an item, so no request is hidden by mistake.
         let item = ItemPath::new(&child_rel);
         if item.is_some_and(|item| matches!(settings_part(ignore, &item), Ok(Some(_)))) {
             continue;

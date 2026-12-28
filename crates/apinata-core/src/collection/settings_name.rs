@@ -10,6 +10,9 @@ use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
+#[cfg(test)]
+mod tests;
+
 /// A part of an item path that is a fixed name in another case.
 struct Respelled {
     /// The path up to that name, itself included.
@@ -41,6 +44,16 @@ fn respelled(item: &ItemPath) -> Vec<Respelled> {
             })
         })
         .collect()
+}
+
+/// `item` with each part that is a fixed name in another case put in the fixed one, one path for
+/// each. It asks nothing of the disk, which can't say what a name was once the entry is gone.
+pub(super) fn fixed_paths(item: &ItemPath) -> Vec<ItemPath> {
+    let below = |r: &Respelled| {
+        let rest = &item.as_str()[r.part.as_str().len()..];
+        ItemPath::new(&format!("{}{rest}", r.fixed))
+    };
+    respelled(item).iter().filter_map(below).collect()
 }
 
 /// Whether an entry of this kind is read as the settings `fixed`. A link counts, since reading

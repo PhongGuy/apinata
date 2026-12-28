@@ -1,6 +1,7 @@
 //! Tells an entry on disk from another one that has its name, or that a link leads to, and
 //! removes or renames an entry only while it is the one that was loaded.
 
+use crate::collection::settings_name::has_kind;
 use crate::collection::{ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE, WORKSPACE_FILE};
 use crate::error::{DiskAction, TreeError};
 use crate::item_path::ItemPath;
@@ -331,7 +332,7 @@ impl Listings {
         item: &ItemPath,
     ) -> Result<Option<ItemPath>, Refusal> {
         let mut parts: Vec<ItemPath> = iter::successors(Some(item.clone()), ItemPath::parent)
-            .filter(|part| !part.is_root() && !found_by_lookup(part))
+            .filter(|part| !part.is_root())
             .collect();
         parts.reverse();
         for part in parts {
@@ -342,6 +343,10 @@ impl Listings {
                 continue;
             }
             match fs::symlink_metadata(&full) {
+                // A folder called `Folder.yml` is no settings, so for it the spelling counts.
+                Ok(meta) if found_by_lookup(&part) && has_kind(part.file_name(), &meta) => {
+                    continue;
+                }
                 Ok(_) => {}
                 // What is below a missing entry is missing too.
                 Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -365,7 +370,7 @@ impl Listings {
 }
 
 /// Whether opening a collection asks the disk for this name instead of taking it from a listing.
-/// Such an entry is loaded however it is spelled, so its spelling never makes it another one.
+/// Settings are loaded however they are spelled, so their spelling never makes them another entry.
 fn found_by_lookup(item: &ItemPath) -> bool {
     let segments: Vec<&str> = item.segments().collect();
     matches!(
