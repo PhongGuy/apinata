@@ -15,6 +15,7 @@ use crate::preferences::PreferencesView;
 use crate::prefs_section::{PrefsSection, RowText};
 use crate::shell::Shell;
 use crate::style::TEXT_SMALL;
+use crate::ui;
 
 /// The command an agent runs to reach a collection, with a placeholder for its folder.
 pub const CONNECT_COMMAND: &str = "apinata mcp --collection <collection folder>";
@@ -61,6 +62,8 @@ pub fn section(
         );
     }
     for (ix, (root, name, pending)) in collections.into_iter().enumerate() {
+        // The name comes from the collection's file, so its hidden characters are marked.
+        let name = ui::display_safe_shared(name);
         let shell = shell.cloned();
         let link = Button::new(("prefs-mcp-access", ix))
             .solid_ring(cx)

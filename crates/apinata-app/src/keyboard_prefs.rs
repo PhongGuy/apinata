@@ -636,9 +636,12 @@ fn row_name(cmd: &Command, chords: &[Chord]) -> String {
     )
 }
 
-// What the search also matches: the group, and each chord as file text and as shown.
+// What the search also matches: the id, the group, the palette's words, the pane the command
+// works in, and each chord as file text and as shown.
 fn row_terms(cmd: &Command, chords: &[crate::shortcuts::Chord]) -> Vec<String> {
-    let mut terms = vec![cmd.group.label().to_string()];
+    let mut terms = vec![cmd.id.to_string(), cmd.group.label().to_string()];
+    terms.extend(cmd.keywords.iter().map(|word| word.to_string()));
+    terms.extend(scope_label(cmd.scope).map(str::to_string));
     for chord in chords {
         terms.push(crate::shortcuts::unparse(chord.keystroke()));
         terms.push(Kbd::format(chord.keystroke()));
