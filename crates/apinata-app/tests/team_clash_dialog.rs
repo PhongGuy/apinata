@@ -288,3 +288,49 @@ fn a_refused_answer_says_why_and_keeps_the_row(cx: &mut TestAppContext) {
     assert!(shown(cx, s.win, ("team-clash", 0usize)));
     assert!(col.path().join("notes.txt").exists());
 }
+
+#[gpui_kit::test]
+fn without_a_trash_delete_again_asks_first(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), with_notes());
+    let bare = shared_origin(&sb, col.path());
+    // The app starts without a trash here.
+    let s = team_started(cx, &sb, &col, |_, _| {}).0;
+    let marks = apinata_core::team::ConflictCopies::new(copies_of(&s)).marks_dir();
+    std::fs::create_dir_all(&marks).unwrap();
+    std::fs::write(marks.join("notes.txt"), "").unwrap();
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    open_sync(cx, &s);
+    let toasts = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.notifications(cx).len())
+            .unwrap()
+    };
+    let before = toasts(cx);
+    let file = col.path().join("notes.txt");
+    // Enter answers Cancel, as in the sidebar.
+    for enter in [true, false] {
+        click(cx, &s, ("team-delete-again", 0usize));
+        let (title, detail) = crate::sidebar_delete_for_good::prompt(cx);
+        assert_eq!(title, "Delete \"notes.txt\"?");
+        assert_eq!(detail, "This is permanent.");
+        if enter {
+            cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
+                .unwrap();
+            cx.run_until_parked();
+        } else {
+            answer_confirm(cx, "confirm-cancel");
+        }
+        assert!(!confirm_open(cx));
+        assert!(file.exists());
+        assert!(shown(cx, s.win, ("team-clash", 0usize)));
+    }
+    assert_eq!(toasts(cx), before, "a cancelled delete is no failure");
+    click(cx, &s, ("team-delete-again", 0usize));
+    answer_confirm(cx, "confirm-delete");
+    assert!(!file.exists());
+    assert!(!shown(cx, s.win, ("team-clash", 0usize)));
+    wait_for(cx, "the delete pushed", |_| {
+        !origin_has(&sb, &bare, "notes.txt", "theirs")
+    });
+}

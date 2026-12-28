@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use crate::app::AppState;
+use crate::sidebar::batch::single_delete_ask;
 use crate::style::{SPACE_2, TEXT_SMALL};
 use crate::team_renames::row_text;
 use crate::team_text::problem_lines;
@@ -38,6 +39,7 @@ struct OpenView(WeakEntity<SyncView>);
 impl Global for OpenView {}
 
 /// Settles the clash at `rel` of the team collection at `root`, toasting why when it cannot.
+/// Without a trash, Delete again asks first, and only a yes deletes the file for good.
 pub(crate) fn settle(
     workspace: &Entity<Workspace>,
     root: &Path,
@@ -46,10 +48,28 @@ pub(crate) fn settle(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let settled = workspace.update(cx, |w, cx| w.settle_clash(root, rel, answer, cx));
-    let rel = rel.to_owned();
+    let permanent = answer == ClashAnswer::DeleteAgain && !workspace.read(cx).trash_available();
+    let asked = permanent.then(|| {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        crate::confirm::ask(single_delete_ask(name, false, true, false), window, cx)
+    });
+    let (workspace, root, rel) = (workspace.clone(), root.to_path_buf(), rel.to_owned());
     window
         .spawn(cx, async move |cx| {
+            let answer = match asked {
+                // Cancel, Escape and a closed window all leave the clash as it is.
+                Some(reply) => {
+                    if reply.recv().await != Ok(1) {
+                        return;
+                    }
+                    ClashAnswer::DeleteForGood
+                }
+                None => answer,
+            };
+            let settled = cx.update(|_, cx| {
+                workspace.update(cx, |w, cx| w.settle_clash(&root, &rel, answer, cx))
+            });
+            let Ok(settled) = settled else { return };
             let Err(e) = settled.await else { return };
             let text = format!("Could not settle {rel}: {e}");
             cx.update(|window, cx| window.push_toast(crate::ui::error_toast(text), cx))
