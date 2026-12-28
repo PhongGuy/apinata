@@ -3072,7 +3072,10 @@ changed, Delete again moves it to the trash; without a trash it asks before
 deleting it for good. If the name of the file or of a folder above it is spelled
 differently on disk by then, even only in capitals, Delete again and Use mine
 change nothing and say so. Offline, changes are committed and pushed once the
-server is back.
+server is back. Syncing needs git 2.31 or newer.
+
+Automatic sync never sends a new `.env`, since it may hold secrets; to share one
+on purpose, commit it by hand with `git add -f`.
 
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
