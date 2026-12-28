@@ -86,11 +86,12 @@ impl ConflictCopies {
         bin: Option<&dyn Trash>,
     ) -> Result<(), ClashError> {
         if self.is_there(root, rel)? {
-            let marks = self.marks_dir();
-            let marked = self.deleted().map_err(|source| io_at(&marks, source))?;
-            // Without the mark this answers a clash that is no longer open.
-            if !marked.iter().any(|name| name == rel) {
-                return Err(io_at(&marks.join(rel), io::ErrorKind::NotFound.into()));
+            // Without the mark this answers a clash that is no longer open. The disk looks it up,
+            // since a folder of the marks can keep its old spelling after a rename.
+            let mark = self.marks_dir().join(rel);
+            let meta = fs::symlink_metadata(&mark).map_err(|source| io_at(&mark, source))?;
+            if !meta.is_file() {
+                return Err(io_at(&mark, io::ErrorKind::NotFound.into()));
             }
             let path = root.join(rel);
             match bin {

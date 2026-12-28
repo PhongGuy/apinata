@@ -293,6 +293,28 @@ fn delete_again_without_a_mark_leaves_the_file() {
     );
 }
 
+#[test]
+fn a_mark_whose_folder_is_spelled_differently_is_still_the_mark() {
+    let c = Clash::new(&["F/a.txt"]).deleted("f/a.txt");
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    let bin = Bin::new();
+    c.delete("F/a.txt", Some(&bin)).expect("trashed");
+    assert!(!exists(&c.dir, "F/a.txt"));
+    assert_eq!(bin.len(), 1);
+    assert!(c.copies.deleted().expect("lists").is_empty());
+}
+
+#[test]
+fn a_folder_in_the_place_of_the_mark_is_no_mark() {
+    let c = Clash::new(&["a.txt"]).deleted("a.txt/x");
+    c.refuses_delete(
+        "a.txt",
+        |e| matches!(e, ClashError::Io { source, .. } if source.kind() == ErrorKind::NotFound),
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn a_name_windows_reads_as_another_is_refused() {
