@@ -3452,3 +3452,80 @@ pub fn busy_text(data: &std::path::Path) -> String {
         data.display()
     )
 }
+
+/// The stock test text system with its own list of installed families and glyph width.
+pub struct StubText {
+    /// The families it lists; the stock one lists none.
+    pub families: &'static [&'static str],
+    /// How wide a glyph is per step of its id, in thousandths of an em.
+    pub glyph_advance: f32,
+}
+
+impl Default for StubText {
+    fn default() -> Self {
+        StubText {
+            families: &[],
+            glyph_advance: 600.0,
+        }
+    }
+}
+
+impl gpui_kit::PlatformTextSystem for StubText {
+    fn add_fonts(&self, f: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui_kit::Result<()> {
+        gpui_kit::NoopTextSystem.add_fonts(f)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        self.families.iter().map(|f| f.to_string()).collect()
+    }
+    fn font_id(&self, d: &gpui_kit::Font) -> gpui_kit::Result<gpui_kit::FontId> {
+        gpui_kit::NoopTextSystem.font_id(d)
+    }
+    fn font_metrics(&self, id: gpui_kit::FontId) -> gpui_kit::FontMetrics {
+        gpui_kit::NoopTextSystem.font_metrics(id)
+    }
+    fn typographic_bounds(
+        &self,
+        id: gpui_kit::FontId,
+        g: gpui_kit::GlyphId,
+    ) -> gpui_kit::Result<gpui_kit::Bounds<f32>> {
+        gpui_kit::NoopTextSystem.typographic_bounds(id, g)
+    }
+    fn advance(
+        &self,
+        _id: gpui_kit::FontId,
+        g: gpui_kit::GlyphId,
+    ) -> gpui_kit::Result<gpui_kit::Size<f32>> {
+        Ok(gpui_kit::size(self.glyph_advance * g.0 as f32, 0.0))
+    }
+    fn glyph_for_char(&self, id: gpui_kit::FontId, ch: char) -> Option<gpui_kit::GlyphId> {
+        gpui_kit::NoopTextSystem.glyph_for_char(id, ch)
+    }
+    fn glyph_raster_bounds(
+        &self,
+        p: &gpui_kit::RenderGlyphParams,
+    ) -> gpui_kit::Result<gpui_kit::Bounds<gpui_kit::DevicePixels>> {
+        gpui_kit::NoopTextSystem.glyph_raster_bounds(p)
+    }
+    fn rasterize_glyph(
+        &self,
+        p: &gpui_kit::RenderGlyphParams,
+        b: gpui_kit::Bounds<gpui_kit::DevicePixels>,
+    ) -> gpui_kit::Result<(gpui_kit::Size<gpui_kit::DevicePixels>, Vec<u8>)> {
+        gpui_kit::NoopTextSystem.rasterize_glyph(p, b)
+    }
+    fn layout_line(
+        &self,
+        t: &str,
+        s: gpui_kit::Pixels,
+        r: &[gpui_kit::FontRun],
+    ) -> gpui_kit::LineLayout {
+        gpui_kit::NoopTextSystem.layout_line(t, s, r)
+    }
+    fn recommended_rendering_mode(
+        &self,
+        id: gpui_kit::FontId,
+        s: gpui_kit::Pixels,
+    ) -> gpui_kit::TextRenderingMode {
+        gpui_kit::NoopTextSystem.recommended_rendering_mode(id, s)
+    }
+}

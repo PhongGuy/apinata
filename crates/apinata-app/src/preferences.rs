@@ -95,6 +95,7 @@ const HTTP_VERSION_HINT: &str = "Keep HTTP/1.1 unless a server needs HTTP/2. Aut
     without https, and fails on servers that do not support it.";
 const DENSITY_NOTE: &str = "Row height in the sidebar";
 const PROXY_PROTOCOLS: [&str; 4] = ["http", "https", "socks4", "socks5"];
+
 // The names of a control's choices, as the search reads them.
 fn choice_names<T>(table: &[(T, &'static str)]) -> Rc<[SharedString]> {
     table.iter().map(|(_, name)| (*name).into()).collect()
@@ -389,6 +390,8 @@ impl PreferencesView {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.font_names = Some(font_prefs::keep(names, cx));
                     this.sync_fonts(window, cx);
+                    // The search reads the names too, and may be hiding both pickers.
+                    cx.notify();
                 });
             })
             .detach();

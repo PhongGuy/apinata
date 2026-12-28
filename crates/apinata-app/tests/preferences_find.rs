@@ -14,7 +14,7 @@ use apinata_app::settings::{ProxyMode, ProxyPrefs, Settings};
 use apinata_app::updates::{CheckResult, Checker};
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, ElementId, Entity, Task, TestAppContext};
+use gpui_kit::{AppContext as _, ElementId, Entity, Task, TestAppContext, TestDispatcher};
 use support::*;
 
 const MODES: [ProxyMode; 4] = [
@@ -338,6 +338,35 @@ fn help_notes_and_the_choices_of_a_closed_list_are_searched(cx: &mut TestAppCont
     }
 }
 
+// The installed fonts are listed in the background; once they arrive the search must answer
+// again by itself, so nothing after the first frame asks for a drawing here.
+#[test]
+fn a_font_searched_before_the_list_arrives_shows_once_it_does() {
+    let text = StubText {
+        families: &["Fira Code"],
+        ..StubText::default()
+    };
+    let cx =
+        &mut TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(text));
+    let col = two_requests();
+    let s = started(cx, &col);
+    cx.update_window(s.win, |_, w, cx| {
+        let view = apinata_app::preferences::open(w, cx).unwrap();
+        let search = view.read(cx).search().clone();
+        search.update(cx, |i, cx| i.set_value("fira", w, cx));
+        w.render_frame(cx);
+        assert!(w.try_find("prefs-no-match").is_some(), "not listed yet");
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(s.win, |_, w, _| {
+        for row in ["pref-ui-font-family", "pref-editor-font-family"] {
+            assert!(w.try_find(row).is_some(), "{row} shows");
+        }
+    })
+    .unwrap();
+}
+
 const MARKER: &str = "zqxmarker";
 
 fn assert_unfindable(
@@ -416,6 +445,8 @@ fn what_a_field_holds_is_never_found(cx: &mut TestAppContext) {
     assert_unfindable(cx, &s, &view, "typed");
     set(cx, |p| p.proxy.mode = ProxyMode::Pac);
     type_marker(cx, &s, "global-proxy-pac", "enter");
+    let text = view.read_with(cx, |v, cx| v.input_text("global-proxy-pac", cx));
+    assert_eq!(text.as_deref(), Some(MARKER), "global-proxy-pac");
     assert_unfindable(cx, &s, &view, "a PAC file");
     // Saved names that the pickers do not offer.
     set(cx, |p| {
