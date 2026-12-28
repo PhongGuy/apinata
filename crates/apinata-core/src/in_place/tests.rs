@@ -150,6 +150,15 @@ fn a_segment_ending_in_a_dot_or_a_space_is_another_name_on_windows() {
 }
 
 #[test]
+fn a_name_with_a_separator_or_a_colon_is_another_name_on_windows() {
+    let other = |rel: &str| windows_reads_another_name(rel.split('/'));
+    for rel in ["l\\new.txt", "f/l\\new.txt", "f/a.txt:s", "C:/a.txt"] {
+        assert!(other(rel), "{rel}");
+    }
+    assert!(!other("f/a.txt"), "a plain path");
+}
+
+#[test]
 fn a_rename_is_refused_at_either_end_and_moves_nothing() {
     let (dir, out) = (dir_with(&[]), dir_with(&["x.yml"]));
     for name in ["f", "t"] {

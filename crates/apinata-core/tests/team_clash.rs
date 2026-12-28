@@ -129,6 +129,27 @@ impl Clash {
     }
 }
 
+/// Settles `a.txt` both ways while the folder of the collection is not there; every answer fails on
+/// that folder, which stays as it is, and keeps the saved side and the mark.
+#[track_caller]
+fn refuses_without_a_collection(c: &Clash) {
+    let (root, bin, kept) = (c.dir.path(), Bin::new(), listing(c.kept.path()));
+    let there = || fs::symlink_metadata(root).map(|meta| meta.is_dir()).ok();
+    let before = there();
+    for answer in [
+        c.delete("a.txt", Some(&bin)),
+        c.delete("a.txt", None),
+        c.use_mine("a.txt"),
+    ] {
+        assert!(
+            matches!(&answer, Err(ClashError::Io { path, .. }) if path == root),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(there(), before, "the folder is not made again");
+    assert_eq!(listing(c.kept.path()), kept);
+}
+
 fn put(dir: &Path, rel: &str, text: &str) {
     let path = dir.join(rel);
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
@@ -247,6 +268,31 @@ fn a_path_that_leaves_the_collection_is_refused() {
     }
 }
 
+#[test]
+fn a_collection_that_is_gone_keeps_the_saved_side_and_the_mark() {
+    let c = Clash::new(&["a.txt"]).saved("a.txt").deleted("a.txt");
+    fs::remove_dir_all(c.dir.path()).expect("rm");
+    refuses_without_a_collection(&c);
+}
+
+#[test]
+fn a_file_in_the_place_of_the_collection_keeps_the_saved_side_and_the_mark() {
+    let c = Clash::new(&["a.txt"]).saved("a.txt").deleted("a.txt");
+    fs::remove_dir_all(c.dir.path()).expect("rm");
+    fs::write(c.dir.path(), "a file").expect("write");
+    refuses_without_a_collection(&c);
+    fs::remove_file(c.dir.path()).expect("still the file");
+}
+
+#[test]
+fn delete_again_without_a_mark_leaves_the_file() {
+    let c = Clash::new(&["a.txt", "b.txt"]).deleted("b.txt");
+    c.refuses_delete(
+        "a.txt",
+        |e| matches!(e, ClashError::Io { source, .. } if source.kind() == ErrorKind::NotFound),
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn a_name_windows_reads_as_another_is_refused() {
@@ -254,6 +300,23 @@ fn a_name_windows_reads_as_another_is_refused() {
     for rel in ["notes.", "notes "] {
         c.refuses_delete(rel, |e| matches!(e, ClashError::UnsafeName));
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_windows_takes_apart_is_refused() {
+    let out = TempDir::new().expect("tempdir");
+    let c = Clash::new(&["f/a.txt"]).saved("l/new.txt");
+    link(out.path(), &c.dir.path().join("l"));
+    let unsafe_name = |e: &ClashError| matches!(e, ClashError::UnsafeName);
+    for rel in ["f\\a.txt", "l\\new.txt", "f/a.txt:s"] {
+        c.refuses_delete(rel, unsafe_name);
+    }
+    c.refuses_mine("l\\new.txt", unsafe_name);
+    assert!(
+        listing(out.path()).is_empty(),
+        "nothing goes through a link"
+    );
 }
 
 #[test]
@@ -325,6 +388,14 @@ fn use_mine_without_a_saved_side_leaves_their_file() {
         "a.txt",
         |e| matches!(e, ClashError::Io { source, .. } if source.kind() == ErrorKind::NotFound),
     );
+}
+
+#[test]
+fn use_mine_that_cannot_write_keeps_the_saved_side() {
+    let c = Clash::new(&["a.txt"]).saved("a.txt");
+    // A folder has the name of the temporary file, so the write fails after every check.
+    put(c.dir.path(), ".a.txt.apinata-tmp/x", "");
+    c.refuses_mine("a.txt", |e| matches!(e, ClashError::Io { .. }));
 }
 
 #[test]

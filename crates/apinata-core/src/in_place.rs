@@ -269,10 +269,10 @@ pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
     Ok(FileAt::File)
 }
 
-/// Whether a name ends in a dot or a space. Windows drops that ending, so a delete of `x.`
-/// would take its neighbour `x`.
+/// Whether Windows reads a name as another one. It drops a dot or a space at the end, so a delete
+/// of `x.` would take its neighbour `x`, and a `\` or `:` inside a name leads to another place.
 fn windows_reads_another_name<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
-    names.any(|s| s.ends_with(['.', ' ']))
+    names.any(|s| s.ends_with(['.', ' ']) || s.contains(['\\', ':']))
 }
 
 /// How the folders on the way to an entry are found on the disk.

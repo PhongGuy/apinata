@@ -76,8 +76,9 @@ impl From<TrashError> for ClashError {
 
 impl ConflictCopies {
     /// Deletes the file at `rel` below `root` into `bin`, or for good without one, then forgets
-    /// the local delete kept for it. A file that is gone only loses that mark. On any error the
-    /// mark stays, and a trash that does not take the file never leads to a permanent delete.
+    /// the local delete kept for it. A file that is gone only loses that mark, and one without a
+    /// mark is not deleted. On any error the mark stays, and a trash that does not take the file
+    /// never leads to a permanent delete.
     pub fn delete_again(
         &self,
         root: &Path,
@@ -85,6 +86,12 @@ impl ConflictCopies {
         bin: Option<&dyn Trash>,
     ) -> Result<(), ClashError> {
         if self.is_there(root, rel)? {
+            let marks = self.marks_dir();
+            let marked = self.deleted().map_err(|source| io_at(&marks, source))?;
+            // Without the mark this answers a clash that is no longer open.
+            if !marked.iter().any(|name| name == rel) {
+                return Err(io_at(&marks.join(rel), io::ErrorKind::NotFound.into()));
+            }
             let path = root.join(rel);
             match bin {
                 Some(bin) => drop(bin.trash(&path)?),
@@ -120,6 +127,8 @@ impl ConflictCopies {
         // Refuses a path that could leave the root.
         self.path_of(rel)
             .map_err(|source| io_at(Path::new(rel), source))?;
+        // Below a root that is gone every file looks deleted, which says nothing about the clash.
+        fs::read_dir(root).map_err(|source| io_at(root, source))?;
         match file_at(root, rel)? {
             FileAt::Missing => Ok(false),
             FileAt::File => Ok(true),
