@@ -2974,6 +2974,12 @@ nor its Open in browser copy runs scripts, so tables work but charts drawn by
 JavaScript do not; when the HTML holds a script, the tab says so. The
 visualization belongs to that one response and is not kept in history.
 
+The search in Preferences looks through each setting's name, its help text and the
+names of its choices, and through every command's name and keys. Type several words in
+any order, such as `font editor`, or a key such as `Ctrl+Shift+P`. A setting that is hidden
+right now is found too: "bypass" shows the Proxy row with the line "Bypass: shown when
+Proxy is Manual". What you typed into a field is never searched.
+
 Interface font and Editor font in Preferences' Appearance section pick the
 typeface of the app's text and of the code editors and response body from the
 fonts installed on your computer; type in the list to search it. A choice applies

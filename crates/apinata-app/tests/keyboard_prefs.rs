@@ -554,3 +554,45 @@ fn delete_and_enter_while_recording_go_to_the_recorder(cx: &mut TestAppContext) 
         overrides(&[("view.toggle_sidebar", &["f5"])])
     );
 }
+
+// The section is asked directly: drawing it once per command and word would take minutes.
+#[gpui_kit::test]
+fn every_command_is_found_by_its_name_id_words_area_and_keys(cx: &mut TestAppContext) {
+    use apinata_app::shortcuts::{Overrides, effective, scope_label};
+    use gpui_kit::component::kbd::Kbd;
+    let col = two_requests();
+    let s = started(cx, &col);
+    let view = open_prefs(cx, &s);
+    let keyboard = view.read_with(cx, |v, _| v.keyboard().clone());
+    let section = cx
+        .update_window(s.win, |_, w, cx| {
+            keyboard.update(cx, |k, cx| k.section(w, cx))
+        })
+        .unwrap();
+    for c in registry() {
+        let mut queries = vec![c.label.to_owned(), c.id.to_owned()];
+        queries.push(format!("{} keyboard", c.label));
+        queries.extend(c.keywords.iter().map(|w| w.to_string()));
+        queries.extend(scope_label(c.scope).map(str::to_owned));
+        for chord in effective(&c, &Overrides::default()) {
+            queries.push(Kbd::format(chord.keystroke()));
+        }
+        for query in queries {
+            let rows = section.matching_rows(&query);
+            let row = format!("key-{}", c.id);
+            assert!(rows.iter().any(|r| *r == row), "{query:?} finds {row}");
+        }
+    }
+    let cmds = registry();
+    let cmd = cmds
+        .iter()
+        .find(|c| c.id == "view.command_palette")
+        .unwrap();
+    let palette = Kbd::format(effective(cmd, &Overrides::default())[0].keystroke());
+    assert_eq!(
+        section.matching_rows(&palette),
+        ["key-view.command_palette"],
+        "{palette}"
+    );
+    assert!(section.matching_rows("sidebar toggle").len() < 5);
+}

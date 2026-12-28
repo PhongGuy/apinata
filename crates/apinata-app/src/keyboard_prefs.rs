@@ -24,7 +24,7 @@ use crate::commands::{Command, registry};
 use crate::confirm::{self, Ask, Choice};
 use crate::keymap::{kit_bindings, set_overrides};
 use crate::persisted::Persisted;
-use crate::prefs_section::PrefsSection;
+use crate::prefs_section::{PrefsSection, RowText};
 use crate::shortcuts::{
     Chord, Overrides, Resolution, assign, conflicted, conflicts_with, diagnose, effective,
     input_chord, is_default, reset, reset_all, reset_conflict, reset_resolving, scope_label,
@@ -346,7 +346,8 @@ impl KeyboardPrefs {
             let control =
                 row_control(cmd, keys, flags, muted, on_unbind, on_reset, cx).into_any_element();
             let control = self.with_prompt(cmd.id, control, muted, cx);
-            section = section.row_with_terms(format!("key-{}", cmd.id), cmd.label, terms, control);
+            let text = RowText::new(cmd.label).keywords(terms);
+            section = section.row(format!("key-{}", cmd.id), text, control);
         }
         let list = self.list_wrap(spoken, window, cx);
         let reset_all_button = Button::new("keys-reset-all")
@@ -356,8 +357,12 @@ impl KeyboardPrefs {
             .on_click(|_, window, cx| ask_reset_all(window, cx));
         section
             .list(list)
-            .row("pref-keys-reset-all", "All shortcuts", reset_all_button)
-            .note(ui::form_note("prefs-keyboard-note", NOTE))
+            .row(
+                "pref-keys-reset-all",
+                RowText::new("All shortcuts").keywords(["Reset all"]),
+                reset_all_button,
+            )
+            .note("prefs-keyboard-note", NOTE)
     }
 }
 
@@ -631,9 +636,12 @@ fn row_name(cmd: &Command, chords: &[Chord]) -> String {
     )
 }
 
-// What the search also matches: the group, and each chord as file text and as shown.
+// What the search also matches: the id, the group, the palette's words, the pane the command
+// works in, and each chord as file text and as shown.
 fn row_terms(cmd: &Command, chords: &[crate::shortcuts::Chord]) -> Vec<String> {
-    let mut terms = vec![cmd.group.label().to_string()];
+    let mut terms = vec![cmd.id.to_string(), cmd.group.label().to_string()];
+    terms.extend(cmd.keywords.iter().map(|word| word.to_string()));
+    terms.extend(scope_label(cmd.scope).map(str::to_string));
     for chord in chords {
         terms.push(crate::shortcuts::unparse(chord.keystroke()));
         terms.push(Kbd::format(chord.keystroke()));

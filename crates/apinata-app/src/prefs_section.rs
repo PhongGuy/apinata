@@ -1,4 +1,7 @@
-//! A titled group of labelled rows in Preferences that the search box can filter.
+//! A titled group of labelled rows in Preferences that the search box can filter. Each row
+//! carries the texts the search may read, apart from its control and what the control holds.
+
+use std::rc::Rc;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
@@ -7,18 +10,141 @@ use gpui_kit::{AnyElement, SharedString, TestSupportExt};
 use crate::style::SPACE_2;
 use crate::ui;
 
-/// True when `query`, trimmed, is empty or a case-insensitive substring of `text`.
-pub fn matches(query: &str, text: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    query.is_empty() || text.to_lowercase().contains(&query)
+/// The texts of one row that the search reads: fixed words and names, never a value the user
+/// typed or saved.
+#[derive(Debug, Clone)]
+pub struct RowText {
+    label: SharedString,
+    help: Option<&'static str>,
+    keywords: Vec<SharedString>,
+    options: Rc<[SharedString]>,
+    covers: Vec<Cover>,
+}
+
+/// A setting that has no row in the current state; the row that brings it back answers for it.
+#[derive(Debug, Clone)]
+pub struct Cover {
+    /// The id its row has while it shows.
+    pub id: &'static str,
+    /// What the line under the covering row calls it.
+    pub name: &'static str,
+    /// What the search reads of it; its help and its own covers are left out.
+    pub text: RowText,
+    /// What the line says after "shown when".
+    pub when: &'static str,
+}
+
+impl RowText {
+    /// The text of a row labelled `label`, with nothing else to find it by.
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            help: None,
+            keywords: Vec::new(),
+            options: Rc::from([]),
+            covers: Vec::new(),
+        }
+    }
+
+    /// Sets the help text the row shows.
+    pub fn help(mut self, help: &'static str) -> Self {
+        self.help = Some(help);
+        self
+    }
+
+    /// Adds words that find the row, such as a button's name or a unit.
+    pub fn keywords(mut self, words: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.keywords.extend(words.into_iter().map(Into::into));
+        self
+    }
+
+    /// Sets the names of the choices the row offers, never the one that is saved.
+    pub fn options(mut self, names: impl Into<Rc<[SharedString]>>) -> Self {
+        self.options = names.into();
+        self
+    }
+
+    /// Sets the hidden settings this row answers for.
+    pub fn covers(mut self, covers: impl IntoIterator<Item = Cover>) -> Self {
+        self.covers = covers.into_iter().collect();
+        self
+    }
+
+    // The label, keywords and choices, then the help when asked, in lower case. A word holds no
+    // whitespace, so the line breaks keep it from matching across two texts.
+    fn searched(&self, with_help: bool) -> String {
+        let help = self.help.filter(|_| with_help);
+        let texts: Vec<&str> = std::iter::once(&self.label)
+            .chain(&self.keywords)
+            .chain(self.options.iter())
+            .map(|text| text.as_ref())
+            .chain(help)
+            .collect();
+        texts.join("\n").to_lowercase()
+    }
+}
+
+impl<T: Into<SharedString>> From<T> for RowText {
+    fn from(label: T) -> Self {
+        Self::new(label)
+    }
+}
+
+fn words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
 }
 
 struct Row {
     id: SharedString,
-    label: SharedString,
-    terms: Vec<SharedString>,
+    text: RowText,
     control: AnyElement,
     note: Option<AnyElement>,
+}
+
+impl Row {
+    // The covers `words` point at, or `None` when a word is neither in `title` nor in any text
+    // of the row. A cover is pointed at when it holds the whole query, or a word that the row's
+    // own text lacks.
+    fn found(&self, title: &str, words: &[String]) -> Option<Vec<Cover>> {
+        if words.is_empty() {
+            return Some(Vec::new());
+        }
+        let own = self.text.searched(true);
+        let covers: Vec<_> = self
+            .text
+            .covers
+            .iter()
+            .map(|cover| (cover, cover.text.searched(false)))
+            .collect();
+        let hit = words.iter().all(|word| {
+            title.contains(word)
+                || own.contains(word)
+                || covers.iter().any(|(_, text)| text.contains(word))
+        });
+        hit.then(|| {
+            covers
+                .into_iter()
+                .filter(|(_, text)| {
+                    words.iter().all(|word| text.contains(word))
+                        || words
+                            .iter()
+                            .any(|word| text.contains(word) && !own.contains(word))
+                })
+                .map(|(cover, _)| cover.clone())
+                .collect()
+        })
+    }
+
+    // The row, its note, and a line for each of `covers`.
+    fn drawn(self, covers: Vec<Cover>) -> Vec<AnyElement> {
+        let row = ui::form_row(self.id, self.text.label, self.control).into_any_element();
+        let lines = covers.into_iter().map(|cover| {
+            let line = format!("{}: shown when {}", cover.name, cover.when);
+            ui::form_note(SharedString::from(format!("{}-hidden", cover.id)), line)
+                .into_any_element()
+        });
+        std::iter::once(row).chain(self.note).chain(lines).collect()
+    }
 }
 
 /// Draws a section's leading rows as one block, given each kept row's id and element in order.
@@ -29,7 +155,7 @@ pub struct PrefsSection {
     id: SharedString,
     title: SharedString,
     rows: Vec<Row>,
-    notes: Vec<AnyElement>,
+    notes: Vec<(SharedString, SharedString)>,
     // How many leading rows render through the wrap, and the wrap itself.
     list: Option<(usize, ListWrap)>,
 }
@@ -56,44 +182,35 @@ impl PrefsSection {
         self
     }
 
-    /// Adds a row rendered with `ui::form_row(id, label, control)`.
+    /// Adds a row rendered with `ui::form_row(id, label, control)`, found by `text`.
     pub fn row(
-        self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        control: impl IntoElement,
-    ) -> Self {
-        self.row_with_terms(id, label, std::iter::empty::<SharedString>(), control)
-    }
-
-    /// `row` with extra texts the search also matches, such as a key binding's text.
-    pub fn row_with_terms(
         mut self,
         id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        terms: impl IntoIterator<Item = impl Into<SharedString>>,
+        text: impl Into<RowText>,
         control: impl IntoElement,
     ) -> Self {
         self.rows.push(Row {
             id: id.into(),
-            label: label.into(),
-            terms: terms.into_iter().map(Into::into).collect(),
+            text: text.into(),
             control: control.into_any_element(),
             note: None,
         });
         self
     }
 
-    /// Adds a note shown under the rows whenever the section shows.
-    pub fn note(mut self, note: impl IntoElement) -> Self {
-        self.notes.push(note.into_any_element());
+    /// Adds a note shown under the rows whenever the section shows. Words that only the notes
+    /// have show the section without its rows.
+    pub fn note(mut self, id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        self.notes.push((id.into(), text.into()));
         self
     }
 
-    /// Attaches a note to the last row, shown directly after it and only while it shows.
-    pub fn row_note(mut self, note: impl IntoElement) -> Self {
+    /// Draws `help` as a note directly after the last row while it shows, and sets it as the
+    /// row's help text.
+    pub fn row_note(mut self, id: &'static str, help: &'static str) -> Self {
         if let Some(row) = self.rows.last_mut() {
-            row.note = Some(note.into_any_element());
+            row.text.help = Some(help);
+            row.note = Some(ui::form_note(id, help).into_any_element());
         }
         self
     }
@@ -108,51 +225,69 @@ impl PrefsSection {
         &self.title
     }
 
-    /// The ids of the rows `query` leaves, in order: all of them when the title matches.
+    /// The ids of the rows `query` leaves, in order: those where every word is in the
+    /// section's title or in the row's texts.
     pub fn matching_rows(&self, query: &str) -> Vec<SharedString> {
-        let title_hit = matches(query, &self.title);
         self.rows
             .iter()
-            .filter(|row| {
-                title_hit
-                    || matches(query, &row.label)
-                    || row.terms.iter().any(|term| matches(query, term))
-            })
-            .map(|row| row.id.clone())
+            .zip(self.found(&words(query)))
+            .filter_map(|(row, found)| found.map(|_| row.id.clone()))
             .collect()
     }
 
+    // For each row, the covers to name under it, or `None` when `words` leave it out.
+    fn found(&self, words: &[String]) -> Vec<Option<Vec<Cover>>> {
+        let title = self.title.to_lowercase();
+        self.rows
+            .iter()
+            .map(|row| row.found(&title, words))
+            .collect()
+    }
+
+    // Whether every word is in the title or a note, which shows the notes without any row.
+    fn notes_hold(&self, words: &[String]) -> bool {
+        let texts = self.notes.iter().map(|(_, text)| text.to_lowercase());
+        let texts: Vec<_> = texts
+            .chain(std::iter::once(self.title.to_lowercase()))
+            .collect();
+        words
+            .iter()
+            .all(|word| texts.iter().any(|text| text.contains(word)))
+    }
+
     /// The section as `v_flex().id(id).test_support()` with heading, matching rows and notes,
-    /// or `None` when no row matches.
+    /// or `None` when neither a row nor the notes match.
     pub fn filtered(self, query: &str) -> Option<AnyElement> {
-        let keep = self.matching_rows(query);
-        if keep.is_empty() {
+        let words = words(query);
+        let found = self.found(&words);
+        if found.iter().all(Option::is_none) && !self.notes_hold(&words) {
             return None;
         }
         let heading = ui::form_heading(format!("{}-heading", self.id), self.title);
         let (listed, wrap) = self.list.map_or((0, None), |(n, wrap)| (n, Some(wrap)));
-        let mut rows = self.rows.into_iter();
-        let drawn = |row: Row| {
-            let form_row = ui::form_row(row.id, row.label, row.control).into_any_element();
-            std::iter::once(form_row).chain(row.note)
-        };
+        let mut rows = self.rows.into_iter().zip(found);
         // The listed rows the search keeps go to the wrap with their notes; none kept, no block.
         let kept: Vec<_> = rows
             .by_ref()
             .take(listed)
-            .filter(|row| keep.contains(&row.id))
-            .map(|row| {
+            .filter_map(|(row, covers)| {
                 let id = row.id.clone();
-                let mut parts: Vec<_> = drawn(row).collect();
+                let mut parts = row.drawn(covers?);
                 let el = match parts.len() {
                     1 => parts.remove(0),
                     _ => v_flex().gap(SPACE_2).children(parts).into_any_element(),
                 };
-                (id, el)
+                Some((id, el))
             })
             .collect();
         let block = wrap.filter(|_| !kept.is_empty()).map(|wrap| wrap(kept));
-        let rest = rows.filter(|row| keep.contains(&row.id)).flat_map(drawn);
+        let rest = rows
+            .filter_map(|(row, covers)| Some(row.drawn(covers?)))
+            .flatten();
+        let notes = self
+            .notes
+            .into_iter()
+            .map(|(id, text)| ui::form_note(id, text));
         Some(
             v_flex()
                 .id(self.id)
@@ -161,7 +296,7 @@ impl PrefsSection {
                 .child(heading)
                 .children(block)
                 .children(rest)
-                .children(self.notes)
+                .children(notes)
                 .into_any_element(),
         )
     }
