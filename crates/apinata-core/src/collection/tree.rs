@@ -708,8 +708,8 @@ impl Collection {
     ///
     /// Fails with `InvalidMove` for the root, `NotFound` for an unknown or opaque item,
     /// `InvalidName` for a blank or unusable name (one the ignore rule hides included), and
-    /// `Conflict` or `Io` when a write fails. When the file name is to change, also fails before
-    /// any write with `ChangedOnDisk` or `UnsafeName` as [`Collection::delete`] does.
+    /// `Conflict` or `Io` when a write fails. Also fails before any write with `ChangedOnDisk` or
+    /// `UnsafeName` as [`Collection::delete`] does, whether or not the file name is to change.
     pub fn rename(
         &mut self,
         item: &ItemPath,
@@ -742,15 +742,11 @@ impl Collection {
         if let Some(target_name) = &target_name {
             self.refuse_hidden(&old.with_file_name(target_name), name)?;
         }
-        // Asked before the name is written, which would go through a swapped folder too.
+        // Asked before the name is written, which would go through a swapped folder or an old
+        // spelling too, so also when the file keeps its name.
         let kind = Kind::of(!is_request);
-        if target_name
-            .as_deref()
-            .is_some_and(|name| name != item.file_name())
-        {
-            let checked = self.spot(item, kind).check();
-            checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Renamed))?;
-        }
+        let checked = self.spot(item, kind).check();
+        checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Renamed))?;
         if is_request {
             let request = self.request_mut(item).ok_or_else(not_found)?;
             let doc = request.document_mut();
@@ -835,11 +831,11 @@ impl Collection {
     /// Fails with `InvalidMove` for the root, `NotFound` for an unknown item, `Conflict` when a
     /// sibling to renumber changed on disk (before anything is deleted), `ChangedOnDisk` when the
     /// item or a folder above it is no longer of the kind that was loaded, such as a folder
-    /// swapped for a link (nothing is deleted), `UnsafeName` when Windows reads the path as
-    /// another one (nothing is deleted), and `Io` when a file system call fails before anything
-    /// is deleted. Once the item is gone, a sibling that cannot be renumbered fails with
-    /// `DeletedRenumber` (the delete stands), and the collection is reloaded so memory matches
-    /// the disk.
+    /// swapped for a link, or has its name in another case now (nothing is deleted), `UnsafeName`
+    /// when Windows reads the path as another one (nothing is deleted), and `Io` when a file
+    /// system call fails before anything is deleted. Once the item is gone, a sibling that cannot
+    /// be renumbered fails with `DeletedRenumber` (the delete stands), and the collection is
+    /// reloaded so memory matches the disk.
     pub fn delete(&mut self, item: &ItemPath) -> Result<(), TreeError> {
         let removal = self.remove_with(item, |spot, _, is_folder| {
             let removed = if is_folder {
@@ -1121,8 +1117,9 @@ impl Collection {
     }
 
     /// Read `item` again, or the outermost folder above it that the tree dropped or keeps as
-    /// removed. What else changed on disk is left for the next reload to report, and so is the
-    /// item when that folder has its name in another case now.
+    /// removed. What else changed on disk is left for the next reload to report, and so is
+    /// `item` when that folder has its name in another case now. Only entries beside what is read
+    /// that have such a new name are read as well.
     fn catch_up_restored(&mut self, item: &ItemPath) {
         let mut top = item.clone();
         while let Some(up) = top
@@ -1267,9 +1264,9 @@ impl Collection {
     /// Fails with `NotFound` for an unknown item or target, `InvalidMove` for the root, a drop
     /// on the item or under it, `Inside` a non-folder or beside the root, or into a path the
     /// ignore rule hides, and `Conflict`, `ChangedOnDisk`, `UnsafeName` or `Io` like
-    /// [`Collection::delete`]. `TargetChangedOnDisk` means the folder it was to go to is no longer
-    /// a real one, and nothing moved. `Renumber` means the item moved but a sibling's seq could
-    /// not be written.
+    /// [`Collection::delete`], also for a drop in the item's own folder. `TargetChangedOnDisk`
+    /// means the folder it was to go to is no longer a real one, and nothing moved. `Renumber`
+    /// means the item moved but a sibling's seq could not be written.
     pub fn move_item(&mut self, item: &ItemPath, to: DropTarget) -> Result<ItemPath, TreeError> {
         let invalid = || TreeError::InvalidMove { item: item.clone() };
         let source_dir = item.parent().ok_or_else(invalid)?;
@@ -1300,6 +1297,9 @@ impl Collection {
             .iter()
             .find(|n| n.path == *item)
             .map(|n| n.item.clone());
+        // Asked for a drop in the item's own folder too, which writes numbers through its path.
+        let kind = Kind::of(self.folder(item).is_some());
+        self.check_move(item, &dir, kind)?;
         if dir == source_dir {
             let (Some(below), Some(dragged)) = (below, dragged) else {
                 return Ok(item.clone());
@@ -1314,9 +1314,6 @@ impl Collection {
             self.write_seqs(changes)?;
             return Ok(item.clone());
         }
-
-        let kind = Kind::of(self.folder(item).is_some());
-        self.check_move(item, &dir, kind)?;
 
         // Another directory: the source closes the gap; a drop beside a target lists the item
         // last with the target's seq, as Bruno does, but compares against its stored seq.

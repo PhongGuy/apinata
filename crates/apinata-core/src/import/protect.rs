@@ -12,6 +12,7 @@ use crate::edit::{
     AuthSpec, BodySpec, KeyValue, MultipartValue, OAuth1KeyKind, ParamKind, VarValue,
 };
 use crate::env_file::EnvVariable;
+use crate::env_ops;
 use crate::secrets::{MemoryStore, SecretError, SecretStore};
 use std::collections::{HashMap, HashSet};
 
@@ -651,6 +652,13 @@ pub(crate) fn keep_taken(
         .map(|e| e.name().to_owned())
         .collect();
     for env in &names {
+        // An environment with unsaved edits can have a name its folder no longer lists.
+        if let Err(e) = env_ops::check_in_place(collection, env) {
+            for t in taken {
+                needs(env, t, NotStored::Because(e.to_string()));
+            }
+            continue;
+        }
         let Some(environment) = collection.environment_mut(env) else {
             continue;
         };
@@ -707,8 +715,10 @@ pub(crate) fn keep_taken(
             }
         }
     }
-    if let Some(first) = names.first() {
-        default_to(collection, first);
+    let mut envs = names.iter().filter_map(|n| collection.environment(n));
+    let first = envs.find(|e| e.spot().check().is_ok());
+    if let Some(first) = first.map(|e| e.name().to_owned()) {
+        default_to(collection, &first);
     }
 }
 

@@ -51,9 +51,10 @@ impl Collection {
     ///
     /// Fails before any write with `NotFound` for an unknown item or folder, `InvalidMove` for
     /// the root or a path under the item, `Taken` when anything is at `to`, and `Conflict` when
-    /// a file to rewrite changed on disk. An item going to another path also fails with
-    /// `ChangedOnDisk`, `TargetChangedOnDisk`, `UnsafeName` or `Io` as [`Collection::move_item`]
-    /// does. `Renumber` means the item moved but a seq could not be written.
+    /// a file to rewrite changed on disk. Also fails before any write with `ChangedOnDisk`,
+    /// `TargetChangedOnDisk`, `UnsafeName` or `Io` as [`Collection::move_item`] does, whether or
+    /// not the item goes to another path. `Renumber` means the item is at `to` but its name or a
+    /// seq could not be written.
     pub fn place(
         &mut self,
         item: &ItemPath,
@@ -73,9 +74,8 @@ impl Collection {
             return Err(TreeError::NotFound { item: dir });
         }
         let kind = Kind::of(self.folder(item).is_some());
-        if to != item {
-            self.check_move(item, &dir, kind)?;
-        }
+        // Asked for its own path too: the name and the seqs are written through that path.
+        self.check_move(item, &dir, kind)?;
         let new = to.to_path(&self.root);
         let old = item.to_path(&self.root);
         if !is_free(&old, &new).map_err(|e| io_error(&new, e))? {

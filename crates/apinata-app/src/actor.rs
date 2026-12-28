@@ -214,6 +214,9 @@ struct Actor {
     /// Secrets kept out of unsaved drafts for an environment, by the target whose draft refers
     /// to them and the variable name. Stored when that target is saved, dropped when discarded.
     held_env: HashMap<(Target, String), HeldEnv>,
+    /// Environments whose name changed on disk under a typed secret: what the user is told, and
+    /// the first snapshot that tells it. What was sent before that did not know.
+    unstored: HashMap<String, (String, u64)>,
     /// The keys `.env` defines, read again after `.env` changes.
     dotenv_stored: Arc<BTreeSet<String>>,
     dotenv_stored_stale: bool,
@@ -289,6 +292,7 @@ impl Actor {
             save_seq: 0,
             held_dotenv: HashMap::new(),
             held_env: HashMap::new(),
+            unstored: HashMap::new(),
             dotenv_stored: Arc::default(),
             dotenv_stored_stale: true,
             refuse_draft_from: None,
@@ -322,7 +326,16 @@ impl Actor {
             }
         );
         let source = self.collection.file().contract().source;
+        let unstored = self.unstored_before(&command, seen);
         let outcome = match command {
+            // Either would take the typed text out of its field, which holds the only copy.
+            Command::Save(target) | Command::Overwrite(target) if unstored.is_some() => {
+                Err(failed(&target, unstored.unwrap_or_default()))
+            }
+            Command::RevealSecret { reply, .. } if unstored.is_some() => {
+                let _ = reply.try_send(Err(unstored.unwrap_or_default()));
+                Ok(())
+            }
             // Checked before the lookup, so an edit to an item a reload removed is held too.
             Command::Edit { target, edit } if self.ledger.is_stale(&target, basis) => {
                 Arc::make_mut(&mut self.stale)
@@ -503,11 +516,12 @@ impl Actor {
                 Ok(())
             }
             Command::Reload(paths) => {
-                for path in paths {
-                    self.contracts.touched(&path);
-                    let changes = self.collection.reload_path(&path);
-                    self.absorb(&changes);
+                for path in &paths {
+                    self.contracts.touched(path);
                 }
+                // One pass, since opening a collection reports every entry it holds at once.
+                let changes = self.collection.reload_paths(&paths);
+                self.absorb(&changes);
                 Ok(())
             }
             Command::ReloadAll => {
@@ -778,6 +792,7 @@ impl Actor {
         self.settle_copies();
         // Commands arrive with non-decreasing `seen`, so no later one can need older moves.
         self.ledger.prune(seen);
+        self.unstored.retain(|_, (_, at)| *at > seen);
     }
 
     /// Open a team conflict copy as its request's edits, under the banner a changed or removed
@@ -1645,9 +1660,19 @@ impl Actor {
             }
             EnvOp::Delete { name } => {
                 let target = Target::Environment(name.clone());
-                let warnings = c
-                    .delete_environment(&name, store)
-                    .map_err(fail(Some(target.clone())))?;
+                let kept = (c.environment(&name))
+                    .filter(|e| e.disk_state() == DiskState::Removed)
+                    .map(|e| e.path().to_path_buf());
+                let warnings = match kept {
+                    // Only its edits are left. Core's delete would take the stored secrets too.
+                    Some(path) => {
+                        c.revert(&path).map_err(|e| failed(&target, e))?;
+                        Vec::new()
+                    }
+                    None => c
+                        .delete_environment(&name, store)
+                        .map_err(fail(Some(target.clone())))?,
+                };
                 self.context.forget_environment(&name);
                 if self.selected.as_deref() == Some(name.as_str()) {
                     self.context.select_environment(None);
@@ -1671,14 +1696,40 @@ impl Actor {
     }
 
     /// Store a secret variable's value. It changes no file, so no view is rebuilt and nothing
-    /// turns dirty.
+    /// turns dirty. Refused where the environment's name changed on disk, which the notice says.
     fn set_secret_value(&mut self, env: &str, var: &str, value: &str) -> Result<(), NoticeKind> {
         let target = Target::Environment(env.to_owned());
         if self.collection.environment(env).is_none() {
             return Err(NoticeKind::NotFound(target));
         }
         let key = self.secret_key(env, var).map_err(|e| failed(&target, e))?;
+        (self.collection.check_environment_in_place(env)).map_err(|e| {
+            let mut text = format!("The value of {var} was not stored: {e}");
+            // Unsaved edits keep the old name listed, with the text still in its field.
+            if matches!(e, EnvError::ChangedOnDisk { .. })
+                && self.collection.environment(env).is_some()
+            {
+                text +=
+                    ". Clear the field, or enter the value in the environment under its new name";
+            }
+            let told = (text.clone(), self.seq + 1);
+            self.unstored.insert(env.to_owned(), told);
+            failed(&target, text)
+        })?;
         self.store.set(&key, value).map_err(|e| failed(&target, e))
+    }
+
+    /// Why a value typed for the environment of `command` was not stored, when that was refused
+    /// after `command` was sent.
+    fn unstored_before(&self, command: &Command, seen: u64) -> Option<String> {
+        let (Command::Save(Target::Environment(env))
+        | Command::Overwrite(Target::Environment(env))
+        | Command::RevealSecret { env, .. }) = command
+        else {
+            return None;
+        };
+        let (text, at) = self.unstored.get(env)?;
+        (seen < *at).then(|| text.clone())
     }
 
     /// The store key of a secret variable in the current drafts; a missing environment or
@@ -2608,6 +2659,7 @@ impl Actor {
         let not_found = || NoticeKind::NotFound(target.clone());
         let before = self.saved_secrets(target);
         let own_network = self.own_network_save(target);
+        let kept = self.is_kept(target);
         let c = &mut self.collection;
         // A draft has no file yet: only the Save dialog's `SaveDraft` can name one.
         if let Target::Request(path) = target
@@ -2642,6 +2694,7 @@ impl Actor {
             self.drop_orphaned_secrets(id, target, &before);
             self.acknowledge_network_save(own_network);
             self.keep_held_env(id, target);
+            self.settle_kept(kept);
         }
         match result {
             Err(SaveError::Conflict { .. }) => {
@@ -2745,6 +2798,7 @@ impl Actor {
         self.refuse_colliding_secrets(target)?;
         let path = self.file_path(target)?;
         let before = self.saved_secrets(target);
+        let kept = self.is_kept(target);
         let written = self.write_held(target)?;
         let result = self.collection.save_overwrite(&path);
         self.settled(target, result.is_ok());
@@ -2753,8 +2807,25 @@ impl Actor {
         if result.is_ok() {
             self.drop_orphaned_secrets(id, target, &before);
             self.keep_held_env(id, target);
+            self.settle_kept(kept);
         }
         result.map_err(|e| failed(target, e))
+    }
+
+    // Whether only the edits of `target` are left, as no file has its name any more.
+    fn is_kept(&self, target: &Target) -> bool {
+        self.disk_state(target) == Some(DiskState::Removed)
+    }
+
+    // Edits kept under an old name may now be in a file listed under another case, so a reload
+    // drops the old row. It comes last, as held secrets are read back through that row.
+    fn settle_kept(&mut self, kept: bool) {
+        if kept {
+            // The reload can read a file that this command did not write.
+            self.context.invalidate();
+            let changes = self.collection.reload();
+            self.absorb(&changes);
+        }
     }
 
     // The first write of the collection file that holds the link the person typed is their say

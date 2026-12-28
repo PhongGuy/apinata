@@ -771,6 +771,9 @@ impl TabArea {
     // The close flow on what the actors published. A collection still behind after the wait
     // counts as dirty, so the prompt covers the edit that has not landed.
     fn close_settled(&mut self, ids: Vec<TabId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stop_for_unstored(|e| ids.contains(&e.id), window, cx) {
+            return;
+        }
         // Held typing goes through the Save check first, and the store's write settles again.
         let held = self.env_editors(&ids, cx);
         let held: Vec<_> = held
@@ -888,7 +891,10 @@ impl TabArea {
         cx: &mut Context<Self>,
     ) {
         for entry in dirty {
+            // The store may answer too late for a tab to close on it.
+            let waits = (self.env_editor(entry.id)).is_some_and(|e| e.read(cx).awaits_store());
             match self.send_owed(&entry, Command::Save, owed.contains(&entry.id), cx) {
+                Some(_) if waits => clean.push(entry.id),
                 Some(command) => self.pending.push(PendingSave {
                     tab: entry.id,
                     root: entry.root,
@@ -899,7 +905,7 @@ impl TabArea {
                 None => {}
             }
         }
-        self.close_now(&clean, cx);
+        self.close_stored(clean, window, cx);
         self.save_drafts_and_close(drafts, window, cx);
     }
 
@@ -2018,6 +2024,43 @@ impl TabArea {
         });
     }
 
+    /// Whether an environment tab among those `within` stops their close for a typed value that
+    /// was not stored; that tab comes to the front.
+    pub fn stop_for_unstored(
+        &mut self,
+        within: impl Fn(&TabEntry) -> bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ids: Vec<TabId> = (self.workspace.read(cx).tabs().entries().iter())
+            .filter(|e| within(e))
+            .map(|e| e.id)
+            .collect();
+        // One tab for each close, since the message of a tab behind it would go unread.
+        let stops = ids.into_iter().find(|&id| {
+            let editor = self.env_editor(id).cloned();
+            editor.is_some_and(|editor| editor.update(cx, |e, cx| e.stop_for_unstored(cx)))
+        });
+        if let Some(id) = stops {
+            self.tabs_action(cx, |tabs| {
+                tabs.activate(id);
+            });
+            closing::drop_queued(window, cx);
+        }
+        stops.is_some()
+    }
+
+    // `close_now`, but an environment tab with a value not stored goes through `close` again,
+    // which waits a moment for the store and then stops.
+    fn close_stored(&mut self, ids: Vec<TabId>, window: &mut Window, cx: &mut Context<Self>) {
+        let (waits, ids): (Vec<TabId>, Vec<TabId>) = (ids.into_iter())
+            .partition(|&id| (self.env_editor(id)).is_some_and(|e| e.read(cx).has_unstored()));
+        self.close_now(&ids, cx);
+        if !waits.is_empty() {
+            self.close(waits, window, cx);
+        }
+    }
+
     // The environment editors among `ids` in tab strip order, which a shared prompt lists in.
     fn env_editors(&self, ids: &[TabId], cx: &App) -> Vec<Entity<EnvEditor>> {
         (self.workspace.read(cx).tabs().entries().iter())
@@ -2546,7 +2589,7 @@ impl TabArea {
             }
             MenuChoice::CloseAll => entries.iter().filter(|e| !e.pinned).map(|e| e.id).collect(),
             MenuChoice::CloseSaved => {
-                self.close_saved(cx);
+                self.close_saved(window, cx);
                 return;
             }
         };
@@ -2606,7 +2649,7 @@ impl TabArea {
     }
 
     // Closes every unpinned tab without unsaved changes, without asking.
-    fn close_saved(&mut self, cx: &mut Context<Self>) {
+    fn close_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entries = self.workspace.read(cx).tabs().entries().to_vec();
         let clean: Vec<TabId> = entries
             .iter()
@@ -2616,7 +2659,7 @@ impl TabArea {
         // A tab whose pending OAuth secret just became an edit is no longer saved.
         let owed = self.store_pending_secrets(&clean, false, cx);
         let clean: Vec<TabId> = clean.into_iter().filter(|id| !owed.contains(id)).collect();
-        self.close_now(&clean, cx);
+        self.close_stored(clean, window, cx);
     }
 
     /// Closes every tab but the active one and the pinned ones, asking once for the dirty
@@ -2679,8 +2722,13 @@ impl TabArea {
     }
 
     /// Closes every unpinned tab without unsaved changes.
-    pub fn close_saved_tabs(&mut self, _: &CloseSavedTabs, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_saved(cx);
+    pub fn close_saved_tabs(
+        &mut self,
+        _: &CloseSavedTabs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_saved(window, cx);
     }
 
     // Which tabs may show their close button, from the strip's last layout: its slot clear

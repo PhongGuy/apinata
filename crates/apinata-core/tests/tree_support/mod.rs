@@ -56,7 +56,7 @@ pub fn reload(dir: &TempDir, c: &mut Collection, rel: &str) -> Vec<(String, Chan
     summary(dir, &changes)
 }
 
-/// Each change as (path relative to the collection, kind, item kind).
+/// Each change as (path relative to the collection with `/` on every system, kind, item kind).
 pub fn summary(dir: &TempDir, changes: &[Change]) -> Vec<(String, ChangeKind, ItemKind)> {
     changes
         .iter()
@@ -65,7 +65,7 @@ pub fn summary(dir: &TempDir, changes: &[Change]) -> Vec<(String, ChangeKind, It
                 .path
                 .strip_prefix(dir.path())
                 .expect("inside the collection");
-            (rel.to_string_lossy().into_owned(), c.kind, c.item)
+            (rel.to_string_lossy().replace('\\', "/"), c.kind, c.item)
         })
         .collect()
 }
@@ -162,4 +162,21 @@ pub fn listing(dir: &Path) -> Vec<(String, String)> {
     }
     found.sort();
     found
+}
+
+/// Whether a name leads to the same entry in any case in the collection `dir`. Tests about such
+/// names have nothing to do elsewhere, but on Windows they must run.
+pub fn ignores_case(dir: &TempDir) -> bool {
+    let found = exists(dir, "OPENCOLLECTION.YML");
+    assert!(found || !cfg!(windows), "names ignore case on Windows");
+    found
+}
+
+/// Renames `from` to `to`, which differ only in case. It goes through a third name, as Linux
+/// leaves the entry as it is otherwise.
+pub fn respell(dir: &TempDir, from: &str, to: &str) {
+    let (from, to) = (dir.path().join(from), dir.path().join(to));
+    let aside = from.with_file_name("respelled");
+    fs::rename(&from, &aside).expect("set aside");
+    fs::rename(&aside, &to).expect("respelled");
 }

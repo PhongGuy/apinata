@@ -4,15 +4,16 @@
 use crate::tree_support;
 
 use apinata_core::{
-    Change, ChangeKind, Collection, DiskState, DropTarget, ItemKind, ItemPath, Trash, TrashError,
-    TrashHandle, TrashLog, TreeError, item_ops, restore_blocker,
+    Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, ItemKind, ItemPath, Trash,
+    TrashError, TrashHandle, TrashLog, TreeError, item_ops, restore_blocker,
 };
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use tree_support::{
-    BROKEN, ROOT, exists, folder, ip, link, listing, one, open, request, summary, swap,
+    BROKEN, ROOT, exists, folder, ignores_case, ip, item, link, listing, one, open, request,
+    respell, summary, swap,
 };
 
 /// A trash that moves what it is given into its own directory and back.
@@ -216,13 +217,15 @@ fn pruned(c: &mut Collection, bin: &Bin, log: &TrashLog, items: &[&str]) {
     fs::write(&file, doc.to_string()).expect("write");
 }
 
-/// Every folder and request in memory with its number, and every file that failed to load.
+/// Everything in memory with its number, and every file that failed to load.
 fn loaded(c: &Collection) -> Vec<(PathBuf, Option<u64>)> {
     let mut found: Vec<_> = c
         .load_errors()
         .iter()
         .map(|e| (e.path().into(), None))
         .collect();
+    let environments = c.environments().iter();
+    found.extend(environments.map(|e| (e.path().to_path_buf(), None)));
     let mut open = vec![c.tree()];
     while let Some(folder) = open.pop() {
         found.push((folder.path().to_path_buf(), folder.seq()));
@@ -232,6 +235,8 @@ fn loaded(c: &Collection) -> Vec<(PathBuf, Option<u64>)> {
                 .iter()
                 .map(|r| (r.path().to_path_buf(), r.seq())),
         );
+        let others = folder.opaque_items().iter();
+        found.extend(others.map(|o| (o.path().to_path_buf(), o.seq())));
         open.extend(folder.folders());
     }
     found.sort();
@@ -643,4 +648,619 @@ fn an_unreadable_folder_named_as_a_file_is_renamed_with_its_node() {
         one("m.yml/x.yml", Added, Request),
         "only the rights"
     );
+}
+
+/// A collection with an item of every kind, broken ones and environments included.
+fn every_kind() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("o.yml", &item("soap", "o", 2)),
+        ("bad.yml", BROKEN),
+        ("f/folder.yml", &folder("f", 3)),
+        ("f/x.yml", &request("x", 1)),
+        ("f/g/folder.yml", &folder("g", 2)),
+        ("f/g/y.yml", &request("y", 1)),
+        ("t/folder.yml", &folder("t", 4)),
+        ("environments/dev.yml", "name: dev\n"),
+        ("environments/bad.yml", BROKEN),
+    ])
+}
+
+fn as_opened(dir: &TempDir) -> Vec<(PathBuf, Option<u64>)> {
+    loaded(&Collection::open(dir.path()).expect("opens"))
+}
+
+/// Leaves an unsaved edit in the document at `rel`.
+fn edit(c: &mut Collection, rel: &str) {
+    if let Some(name) = rel.strip_prefix("environments/") {
+        let name = name.strip_suffix(".yml").expect("a file");
+        let env = c.environment_mut(name).expect("loaded");
+        env.set_color(Some("mine".into()));
+    } else if let Some(dir) = rel.strip_suffix("/folder.yml") {
+        let file = c.folder_file_mut(&ip(dir)).expect("loaded");
+        file.set_docs("mine");
+    } else {
+        c.request_mut(&ip(rel)).expect("loaded").set_docs("mine");
+    }
+}
+
+/// Reads the disk after an entry got the name `new`: all of it, or only what a watcher reports,
+/// which may be the new name alone.
+fn read_again(dir: &TempDir, c: &mut Collection, new: &str, whole: bool) -> Vec<Change> {
+    match whole {
+        true => c.reload(),
+        false => c.reload_path(&dir.path().join(new)),
+    }
+}
+
+fn replaces_the_old_name(whole: bool) {
+    let cases = [
+        ("a.yml", "A.yml", ItemKind::Request),
+        ("o.yml", "O.yml", ItemKind::Opaque),
+        ("f", "F", ItemKind::Folder),
+        ("f/g", "f/G", ItemKind::Folder),
+        ("f/x.yml", "f/X.yml", ItemKind::Request),
+        (
+            "environments/dev.yml",
+            "environments/Dev.yml",
+            ItemKind::Environment,
+        ),
+    ];
+    for (old, new, kind) in cases {
+        let (dir, mut c) = every_kind();
+        if !ignores_case(&dir) {
+            return;
+        }
+        respell(&dir, old, new);
+        let changes = read_again(&dir, &mut c, new, whole);
+        let added = one(new, ChangeKind::Added, kind);
+        let expected = [added, one(old, ChangeKind::Removed, kind)];
+        assert_eq!(summary(&dir, &changes), expected.concat());
+        assert_eq!(loaded(&c), as_opened(&dir), "{old}");
+        assert_eq!(c.reload(), [], "{old}");
+    }
+    // A file that did not load has no row of its own, only its error.
+    for (old, new) in [
+        ("bad.yml", "Bad.yml"),
+        ("environments/bad.yml", "environments/Bad.yml"),
+    ] {
+        let (dir, mut c) = every_kind();
+        respell(&dir, old, new);
+        read_again(&dir, &mut c, new, whole);
+        assert_eq!(loaded(&c), as_opened(&dir), "{old}");
+    }
+}
+
+// Where names ignore case, `f` still finds the folder that another program named `F`.
+#[test]
+fn a_reload_replaces_a_name_by_its_other_case() {
+    replaces_the_old_name(true);
+}
+
+#[test]
+fn an_event_below_a_folder_in_another_case_drops_the_whole_folder() {
+    let (dir, mut c) = every_kind();
+    if !ignores_case(&dir) {
+        return;
+    }
+    respell(&dir, "f", "F");
+    let changes = c.reload_path(&dir.path().join("f/g/y.yml"));
+    assert_eq!(
+        summary(&dir, &changes),
+        one("f", ChangeKind::Removed, ItemKind::Folder)
+    );
+    assert!(c.folder(&ip("f")).is_none());
+}
+
+#[test]
+fn two_folders_whose_names_differ_in_case_are_two_folders() {
+    let (dir, mut c) = every_kind();
+    if ignores_case(&dir) {
+        return;
+    }
+    fs::create_dir(dir.path().join("F")).expect("mkdir");
+    fs::write(dir.path().join("F/x.yml"), request("other", 1)).expect("write");
+    let changes = c.reload();
+    assert_eq!(
+        summary(&dir, &changes),
+        one("F", ChangeKind::Added, ItemKind::Folder)
+    );
+    edit(&mut c, "f/x.yml");
+    assert_eq!(c.reload(), []);
+    assert_eq!(loaded(&c), as_opened(&dir));
+    c.delete(&ip("f")).expect("deletes");
+    assert!(exists(&dir, "F/x.yml") && !exists(&dir, "f"));
+    assert_eq!(loaded(&c), as_opened(&dir));
+}
+
+// Opening finds these by name, whatever their case, so a reload must not take them for gone.
+#[test]
+fn files_with_a_fixed_name_stay_loaded_in_any_case() {
+    let (dir, _) = open(&[
+        ("opencollection.yml", ROOT),
+        (".env", "A=1\n"),
+        ("f/folder.yml", &folder("shown", 1)),
+        ("f/x.yml", &request("x", 1)),
+        ("environments/dev.yml", "name: dev\n"),
+    ]);
+    if !ignores_case(&dir) {
+        return;
+    }
+    for (from, to) in [
+        ("opencollection.yml", "OpenCollection.yml"),
+        (".env", ".Env"),
+        ("f/folder.yml", "f/Folder.yml"),
+        ("environments", "Environments"),
+    ] {
+        respell(&dir, from, to);
+    }
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let before = loaded(&c);
+    assert_eq!(c.reload(), []);
+    for rel in [".env", "f/folder.yml", "environments/dev.yml"] {
+        assert_eq!(c.reload_path(&dir.path().join(rel)), [], "{rel}");
+    }
+    assert_eq!(loaded(&c), before);
+    assert_eq!(c.folder(&ip("f")).expect("f").name(), "shown");
+    assert!(c.environment("dev").is_some());
+}
+
+// A listing that fails says nothing about the names in the folder, so none of them is gone.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_keeps_everything_loaded() {
+    for whole in [true, false] {
+        let (dir, mut c) = every_kind();
+        let before = loaded(&c);
+        // Its files can still be read by name. Dropped before `dir`, also when an assertion fails.
+        let guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o300);
+        if fs::read_dir(dir.path().join("f")).is_ok() {
+            return; // running as root: permissions do not block reads
+        }
+        let changes = read_again(&dir, &mut c, "f/x.yml", whole);
+        assert_eq!(summary(&dir, &changes), [], "whole: {whole}");
+        assert_eq!(loaded(&c), before, "whole: {whole}");
+        guard.restore();
+        assert_eq!(c.reload(), [], "whole: {whole}");
+    }
+}
+
+/// Whether the document at `rel` is open and holds the text of [`edit`].
+fn is_edited(dir: &TempDir, c: &Collection, rel: &str) -> bool {
+    let texts = c.file_texts(&dir.path().join(rel));
+    texts.is_some_and(|texts| texts.draft.contains("mine"))
+}
+
+/// Each entry with its new name, and a document in it under both.
+const EDITED: [(&str, &str, &str, &str); 6] = [
+    ("a.yml", "A.yml", "a.yml", "A.yml"),
+    ("f/x.yml", "f/X.yml", "f/x.yml", "f/X.yml"),
+    ("f", "F", "f/x.yml", "F/x.yml"),
+    ("f", "F", "f/folder.yml", "F/folder.yml"),
+    ("f", "F", "f/g/y.yml", "F/g/y.yml"),
+    (
+        "environments/dev.yml",
+        "environments/Dev.yml",
+        "environments/dev.yml",
+        "environments/Dev.yml",
+    ),
+];
+
+/// `document` edited, its entry renamed from `old` to `new`, and the disk read. The edits stay
+/// beside the document as it is `now`, however often the disk is read.
+fn kept_edits(entry: (&str, &str, &str, &str), whole: bool) -> Option<(TempDir, Collection)> {
+    let (old, new, document, now) = entry;
+    let (dir, mut c) = every_kind();
+    if !ignores_case(&dir) {
+        return None;
+    }
+    edit(&mut c, document);
+    respell(&dir, old, new);
+    read_again(&dir, &mut c, new, whole);
+    for _ in 0..2 {
+        assert!(is_edited(&dir, &c, document), "{document}");
+        let texts = c.file_texts(&dir.path().join(now));
+        assert!(texts.is_some_and(|t| !t.draft.contains("mine")), "{now}");
+        assert_eq!(c.reload(), [], "{document}");
+    }
+    Some((dir, c))
+}
+
+// Read again through its old name, a reverted draft would turn clean and its row would stay.
+fn reverts_to_nothing(whole: bool) {
+    for entry in EDITED {
+        let Some((dir, mut c)) = kept_edits(entry, whole) else {
+            return;
+        };
+        let before = listing(dir.path());
+        let path = dir.path().join(entry.2);
+        c.revert(&path).expect("reverts");
+        assert_eq!(listing(dir.path()), before, "{}", entry.2);
+        assert_eq!(loaded(&c), as_opened(&dir), "{}", entry.2);
+        assert_eq!(c.reload(), [], "{}", entry.2);
+    }
+}
+
+#[test]
+fn unsaved_edits_outlive_a_new_case_and_go_when_they_are_reverted() {
+    reverts_to_nothing(true);
+}
+
+// The draft goes into the file under its new name, so the old row has nothing left to show. It
+// stays until the disk is read again, as the caller may still need the saved file by that name.
+#[test]
+fn overwriting_with_edits_kept_under_the_old_name_leaves_one_row_after_a_reload() {
+    for entry in EDITED {
+        let Some((dir, mut c)) = kept_edits(entry, true) else {
+            return;
+        };
+        let (_, _, document, now) = entry;
+        let before = listing(dir.path());
+        let path = dir.path().join(document);
+        c.save_overwrite(&path).expect("saves");
+        let text = fs::read_to_string(dir.path().join(now)).expect("read");
+        assert!(text.contains("mine"), "{document}: {text}");
+        assert_eq!(listing(dir.path()).len(), before.len(), "{document}");
+        assert!(c.file_texts(&path).is_some(), "{document}");
+        c.reload();
+        assert_eq!(loaded(&c), as_opened(&dir), "{document}");
+        assert_eq!(c.reload(), [], "{document}");
+    }
+}
+
+#[test]
+fn an_event_for_the_new_name_alone_replaces_the_old_one() {
+    replaces_the_old_name(false);
+}
+
+#[test]
+fn an_event_for_the_new_name_alone_keeps_unsaved_edits_until_they_are_reverted() {
+    reverts_to_nothing(false);
+}
+
+#[test]
+fn unsaved_edits_come_back_with_the_old_name() {
+    for entry in EDITED {
+        let Some((dir, mut c)) = kept_edits(entry, true) else {
+            return;
+        };
+        let (old, new, document, _) = entry;
+        respell(&dir, new, old);
+        read_again(&dir, &mut c, old, false);
+        assert_eq!(loaded(&c), as_opened(&dir), "{document}");
+        assert!(is_edited(&dir, &c, document), "{document}");
+        let folder = c.folder(&ip("f")).expect("f");
+        assert_eq!(folder.disk_state(), DiskState::Present, "{document}");
+    }
+}
+
+// The old name still finds the file, but its row must read as removed, so that settling the copy
+// leaves the one under the new name.
+#[test]
+fn a_conflict_copy_for_an_old_name_comes_back_as_removed() {
+    let requests = EDITED
+        .into_iter()
+        .filter(|(_, _, document, _)| ["a.yml", "f/x.yml", "f/g/y.yml"].contains(document));
+    for (old, new, document, now) in requests {
+        for noticed in [false, true] {
+            let (dir, mut c) = every_kind();
+            if !ignores_case(&dir) {
+                return;
+            }
+            respell(&dir, old, new);
+            if noticed {
+                c.reload();
+            }
+            let what = format!("{old}, {document}, noticed: {noticed}");
+            let copy = request("mine", 1);
+            let change = c.adopt_conflict_copy(&ip(document), copy.as_bytes());
+            assert_eq!(change.expect("adopts").path, dir.path().join(document));
+            // The returned change stands for the file, not for the folder that went with it.
+            let told = match old == document || noticed {
+                true => Vec::new(),
+                false => one(old, ChangeKind::Removed, ItemKind::Folder),
+            };
+            assert_eq!(summary(&dir, &c.take_changes()), told, "{what}");
+            let row = c.request(&ip(document)).expect("in the tree");
+            assert_eq!(row.disk_state(), DiskState::Removed, "{what}");
+            if old != document {
+                let folder = c.folder(&ip(old)).expect("in the tree");
+                assert_eq!(folder.disk_state(), DiskState::Removed, "{what}");
+            }
+            let (before, path) = (listing(dir.path()), dir.path().join(document));
+            let saved = c.request_mut(&ip(document)).expect("listed").save();
+            assert!(saved.is_err(), "{what}: only an overwrite replaces it");
+            assert_eq!(listing(dir.path()), before, "{what}");
+            c.save_overwrite(&path).expect("saves");
+            let text = fs::read_to_string(dir.path().join(now)).expect("read");
+            assert!(text.contains("https://x.test/mine"), "{what}: {text}");
+            c.reload();
+            assert_eq!(loaded(&c), as_opened(&dir), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_batch_of_events_leaves_what_opening_would_load() {
+    for backwards in [false, true] {
+        let (dir, mut c) = every_kind();
+        let mut one_by_one = Collection::open(dir.path()).expect("opens");
+        let at = |rel: &str| dir.path().join(rel);
+        let mut events = Vec::new();
+        if ignores_case(&dir) {
+            for (old, new) in [("a.yml", "A.yml"), ("f/x.yml", "f/X.yml"), ("f", "F")] {
+                respell(&dir, old, new);
+                events.push(at(new));
+            }
+        } else {
+            fs::remove_file(at("a.yml")).expect("rm");
+            fs::remove_dir_all(at("f")).expect("rm");
+            events.extend([at("a.yml"), at("f")]);
+        }
+        fs::write(at("new.yml"), request("new", 7)).expect("write");
+        fs::write(at("bad.yml"), request("mended", 8)).expect("write");
+        events.extend([at("new.yml"), at("bad.yml")]);
+        if backwards {
+            events.reverse();
+        }
+        // What is reported twice or lies elsewhere changes nothing.
+        events.push(events[0].clone());
+        events.push(PathBuf::from("/elsewhere/a.yml"));
+        let changes = c.reload_paths(&events);
+        assert!(!changes.is_empty());
+        assert_eq!(loaded(&c), as_opened(&dir), "backwards: {backwards}");
+        for event in &events {
+            one_by_one.reload_path(event);
+        }
+        assert_eq!(loaded(&one_by_one), loaded(&c), "backwards: {backwards}");
+        assert_eq!(c.reload_paths(&[] as &[&Path]), []);
+        assert_eq!(c.reload(), [], "backwards: {backwards}");
+    }
+}
+
+/// Each way to take `item` from its place, with the error as text.
+fn take(c: &mut Collection, item: &str, way: &str, cut: &CopyReceipt) -> Result<(), String> {
+    let text = |e: TreeError| e.to_string();
+    let at = ip(item);
+    match way {
+        "for good" => {
+            let is_folder = c.folder(&at).is_some();
+            c.delete_for_good(&at, is_folder).map_err(text)
+        }
+        "empty" => c.delete_empty_folder(&at).map_err(text),
+        "rename" => c.rename(&at, "other", true).map(drop).map_err(text),
+        "move" => {
+            let to = DropTarget::Inside(ip("into"));
+            c.move_item(&at, to).map(drop).map_err(text)
+        }
+        "place" => {
+            let to = ip("into").join(at.file_name()).expect("valid");
+            c.place(&at, &to, &c.seq_record(&[]))
+                .map(drop)
+                .map_err(text)
+        }
+        "cut" => c.remove_copied(&at, cut).map_err(text),
+        way => deletes(c, item, way),
+    }
+}
+
+// Where names ignore case, `f` still finds the folder that another program named `F`.
+#[test]
+fn nothing_is_taken_through_a_name_that_changed_its_case() {
+    let ways = [
+        ("delete", "deleted"),
+        ("for good", "deleted"),
+        ("trash", "deleted"),
+        ("logged", "deleted"),
+        ("rename", "renamed"),
+        ("move", "moved"),
+        ("place", "moved"),
+        ("cut", "deleted"),
+        ("empty", "deleted"),
+    ];
+    // The entry that is renamed, the item that is acted on, and a document of it.
+    let cases = [
+        ("f", "F", "f", "f/x.yml"),
+        ("f", "F", "f/g", "f/g/y.yml"),
+        ("f", "F", "f/x.yml", "f/x.yml"),
+        ("a.yml", "A.yml", "a.yml", "a.yml"),
+        ("t", "T", "t", "t/folder.yml"),
+    ];
+    for (from, to, item, document) in cases {
+        for (way, done) in ways {
+            for kept in [false, true] {
+                if way == "empty" && item != "t" {
+                    continue;
+                }
+                let what = format!("{way} {item}, kept: {kept}");
+                let (dir, mut c) = every_kind();
+                if !ignores_case(&dir) {
+                    return;
+                }
+                fs::create_dir(dir.path().join("into")).expect("mkdir");
+                c.reload();
+                let (_, cut) = c.paste_source(&ip(item)).expect("source").for_cut();
+                if kept {
+                    edit(&mut c, document);
+                }
+                respell(&dir, from, to);
+                if kept {
+                    // The edits stay in the tree, as those of an item that is gone.
+                    c.reload();
+                }
+                let before = listing(dir.path());
+                let err = take(&mut c, item, way, &cut).expect_err(&what);
+                assert_eq!(listing(dir.path()), before, "{what}: {err}");
+                if kept {
+                    assert!(is_edited(&dir, &c, document), "{what}");
+                    continue;
+                }
+                // The record is locked and the folder read again before a logged delete.
+                if way != "logged" {
+                    let text = format!("it changed on disk, so nothing was {done}");
+                    assert_eq!(err, text, "{what}");
+                }
+                assert_eq!(loaded(&c), as_opened(&dir), "{what}");
+            }
+        }
+    }
+}
+
+// Writing the name alone would go into the entry as it is called now, or give it a `folder.yml`.
+#[test]
+fn a_rename_that_keeps_the_file_name_is_refused_as_well() {
+    for (item, name) in [("p", "p"), ("p/x.yml", "x")] {
+        for (rename_file, kept) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (dir, mut c) = open(&[
+                ("opencollection.yml", ROOT),
+                ("p/x.yml", &request("other", 1)),
+            ]);
+            if !ignores_case(&dir) {
+                return;
+            }
+            if kept {
+                edit(&mut c, "p/x.yml");
+            }
+            respell(&dir, "p", "P");
+            if kept {
+                c.reload();
+            }
+            let what = format!("{item}, with the file: {rename_file}, kept: {kept}");
+            let before = listing(dir.path());
+            let result = c.rename(&ip(item), name, rename_file);
+            assert_eq!(listing(dir.path()), before, "{what}: {result:?}");
+            let err = result.expect_err(&what).to_string();
+            assert_eq!(err, "it changed on disk, so nothing was renamed", "{what}");
+            assert_eq!(is_edited(&dir, &c, "p/x.yml"), kept, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_broken_file_is_not_taken_through_a_name_that_changed_its_case() {
+    for way in ["delete", "for good", "trash", "rename"] {
+        let (dir, mut c) = every_kind();
+        if !ignores_case(&dir) {
+            return;
+        }
+        respell(&dir, "bad.yml", "Bad.yml");
+        let before = listing(dir.path());
+        let taken = match way {
+            "rename" => {
+                (c.rename_broken_item(&ip("bad.yml"), "ok").map(drop)).map_err(|e| e.to_string())
+            }
+            way => deletes(&mut c, "bad.yml", way),
+        };
+        let err = taken.expect_err(way);
+        assert!(err.starts_with("it changed on disk"), "{way}: {err}");
+        assert_eq!(listing(dir.path()), before, "{way}");
+        assert_eq!(loaded(&c), as_opened(&dir), "{way}");
+    }
+}
+
+// A folder that can't be listed can't say what its entries are called.
+#[cfg(unix)]
+#[test]
+fn nothing_is_deleted_from_a_folder_that_cannot_be_listed() {
+    let (dir, mut c) = every_kind();
+    let guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o300);
+    if fs::read_dir(dir.path().join("f")).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let err = c.delete(&ip("f/x.yml")).expect_err("refused");
+    assert!(
+        matches!(&err, TreeError::Io { path, .. } if *path == dir.path().join("f")),
+        "{err:?}"
+    );
+    assert!(exists(&dir, "f/x.yml"));
+    c.reload();
+    assert!(
+        c.request(&ip("f/x.yml")).is_some(),
+        "it is not taken for gone"
+    );
+    guard.restore();
+    c.delete(&ip("f/x.yml")).expect("deletes");
+}
+
+/// Runs `act`, a move that leaves the item at its own path: it is refused and `out` is untouched.
+#[track_caller]
+fn stays(
+    out: &Path,
+    c: &mut Collection,
+    act: impl FnOnce(&mut Collection) -> Result<ItemPath, TreeError>,
+) {
+    let before = listing(out);
+    let result = act(c);
+    assert_eq!(listing(out), before, "{result:?}");
+    let err = result.expect_err("refused").to_string();
+    assert_eq!(err, "it changed on disk, so nothing was moved");
+}
+
+// Undoing a rename that kept the file name puts the item back at the path it already has.
+#[test]
+fn a_title_is_not_put_back_through_a_name_that_changed_its_case() {
+    let (dir, mut c) = every_kind();
+    if !ignores_case(&dir) {
+        return;
+    }
+    let a = ip("a.yml");
+    let record = c.seq_record(&[ItemPath::root()]);
+    c.rename(&a, "new", false).expect("renames");
+    respell(&dir, "a.yml", "A.yml");
+    stays(dir.path(), &mut c, |c| c.place(&a, &a, &record));
+    assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
+}
+
+#[test]
+fn a_title_is_not_put_back_through_a_folder_kept_for_its_edits() {
+    let (dir, mut c) = every_kind();
+    if !ignores_case(&dir) {
+        return;
+    }
+    let t = ip("t");
+    let record = c.seq_record(&[ItemPath::root()]);
+    c.rename(&t, "new", false).expect("renames");
+    edit(&mut c, "t/folder.yml");
+    respell(&dir, "t", "T");
+    fs::remove_file(dir.path().join("T/folder.yml")).expect("rm");
+    c.reload();
+    stays(dir.path(), &mut c, |c| c.place(&t, &t, &record));
+    assert!(is_edited(&dir, &c, "t/folder.yml"), "the edits are kept");
+}
+
+/// A folder `p` without a `folder.yml`, which a new number would make.
+fn plain_folder() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("p/x.yml", &request("x", 1)),
+    ])
+}
+
+#[test]
+fn a_folder_is_not_reordered_through_a_name_that_changed_its_case() {
+    let (dir, mut c) = plain_folder();
+    if !ignores_case(&dir) {
+        return;
+    }
+    respell(&dir, "p", "P");
+    stays(dir.path(), &mut c, |c| {
+        c.move_item(&ip("p"), DropTarget::Before(ip("a.yml")))
+    });
+    assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reorder_of_a_folder_swapped_for_a_link_writes_nothing_outside() {
+    let ((dir, mut c), out) = (plain_folder(), TempDir::new().expect("tempdir"));
+    fs::write(out.path().join("x.yml"), request("x", 1)).expect("write");
+    swap(&dir, "p", out.path());
+    let before = listing(dir.path());
+    stays(out.path(), &mut c, |c| {
+        c.move_item(&ip("p"), DropTarget::Before(ip("a.yml")))
+    });
+    assert_eq!(listing(dir.path()), before);
+    assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
 }

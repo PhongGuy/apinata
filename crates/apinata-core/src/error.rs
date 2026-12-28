@@ -1114,7 +1114,8 @@ pub enum EnvError {
         /// What the store reported, boxed to keep every `EnvError` small.
         error: Box<SecretError>,
     },
-    /// The file, or the folder it is in, is no longer what was loaded, so nothing was done to it.
+    /// The file, or the folder it is in, is no longer what was loaded, or the file has its name in
+    /// another case now, so nothing was done to it.
     #[error("environment `{name}` changed on disk, so nothing was {action}")]
     ChangedOnDisk {
         /// The environment that was left alone.
@@ -1139,6 +1140,8 @@ pub enum DiskAction {
     Moved,
     /// Brought back from a trash.
     Restored,
+    /// Written to its file or, as a secret's value, to the store.
+    Saved,
 }
 
 impl std::fmt::Display for DiskAction {
@@ -1148,6 +1151,7 @@ impl std::fmt::Display for DiskAction {
             DiskAction::Renamed => "renamed",
             DiskAction::Moved => "moved",
             DiskAction::Restored => "restored",
+            DiskAction::Saved => "saved",
         })
     }
 }

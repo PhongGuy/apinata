@@ -269,6 +269,12 @@ pub struct EnvVarTable {
 
 impl EventEmitter<EnvTableEvent> for EnvVarTable {}
 
+/// The user typed in the named secret variable's value field or removed its row; true when no
+/// text is left. Apart from [`EnvTableEvent`], since it asks nothing of the owner.
+pub struct Retyped(pub String, pub bool);
+
+impl EventEmitter<Retyped> for EnvVarTable {}
+
 impl EnvVarTable {
     /// An empty table.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -630,6 +636,17 @@ impl EnvVarTable {
         pending
     }
 
+    /// Marks secret row `name` as not committed again while it still shows the `value` that was
+    /// refused, so the text counts as typing and the next Save sends it once more.
+    pub fn refuse_typing(&mut self, name: &str, value: &str, cx: &App) {
+        for row in self.rows.iter_mut().filter(|row| row.meta.secret) {
+            let sent = row.committed == value && row.value.read(cx).value() == value;
+            if sent && row.name.read(cx).value() == name {
+                row.committed.clear();
+            }
+        }
+    }
+
     /// The typing not yet committed in saved secret row `name`, marked committed without an
     /// event, so an owner can act on it ahead of anything an event would queue behind.
     pub fn take_typing(&mut self, name: &str, cx: &App) -> Option<String> {
@@ -846,9 +863,12 @@ impl EnvVarTable {
             InputEvent::Change => {
                 let row = &mut self.rows[ix];
                 row.undeclared |= row.meta.unsaved;
-                if row.value.read(cx).value().is_empty() {
+                let empty = row.value.read(cx).value().is_empty();
+                if empty {
                     row.confirmed = None;
                 }
+                let name = row.name.read(cx).value().to_string();
+                cx.emit(Retyped(name, empty));
             }
             InputEvent::PressEnter { .. } if secret_value && self.rows[ix].held(cx) => {
                 cx.emit(EnvTableEvent::TypingHeld)
@@ -911,7 +931,11 @@ impl EnvVarTable {
     /// the empty row's, so the keys of the editor around the table keep working.
     fn delete(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix < self.rows.len() {
-            self.rows.remove(ix);
+            let row = self.rows.remove(ix);
+            if row.meta.secret {
+                let name = row.name.read(cx).value().to_string();
+                cx.emit(Retyped(name, true));
+            }
             let target = kv_grid::after_delete(&self.rows, ix, &self.blank)
                 .name
                 .clone();

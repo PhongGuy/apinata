@@ -1,9 +1,11 @@
 //! Tells an entry on disk from another one that has its name, or that a link leads to, and
 //! removes or renames an entry only while it is the one that was loaded.
 
+use crate::collection::{ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE, WORKSPACE_FILE};
 use crate::error::{DiskAction, TreeError};
 use crate::item_path::ItemPath;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::iter;
@@ -70,38 +72,21 @@ impl Refusal {
 }
 
 impl Spot<'_> {
-    /// Refuses what would leave the collection: a way through a linked folder, or on Windows a
-    /// name it reads as another. A linked file passes, since only the link is acted on, and so
-    /// does what is missing, which the caller judges.
+    /// Refuses what would reach another entry: a way through a linked folder, a name that its
+    /// folder lists in another spelling, or on Windows a name it reads as another. A linked file
+    /// passes, since only the link is acted on, and so does what is missing, which the caller
+    /// judges.
     pub(crate) fn check(&self) -> Result<(), Refusal> {
         let (root, item, kind) = match *self {
             Spot::Item { root, item, kind } => (root, item, kind),
             Spot::Environment { path, parent } => return check_environment(path, parent),
         };
-        if cfg!(windows) && windows_reads_another_name(item) {
-            return Err(Refusal::UnsafeName);
+        check_kinds(root, item, kind)?;
+        // Always a fresh listing, since an old answer could let the wrong entry go.
+        match Listings::default().alias(root, item)? {
+            Some(_) => Err(Refusal::Changed),
+            None => Ok(()),
         }
-        let mut at = Some(item.clone());
-        while let Some(path) = at.filter(|p| !p.is_root()) {
-            let full = path.to_path(root);
-            let in_place = match fs::symlink_metadata(&full) {
-                // A link whose target is gone or out of reach was a loaded file too.
-                Ok(meta) if kind == Kind::File && path == *item => {
-                    meta.is_file()
-                        || (meta.is_symlink() && !fs::metadata(&full).is_ok_and(|m| m.is_dir()))
-                }
-                Ok(meta) => meta.is_dir(),
-                // A folder above a missing entry may still be a link, so the walk goes on.
-                Err(e) if e.kind() == ErrorKind::NotFound => true,
-                Err(e) if e.kind() == ErrorKind::NotADirectory => false,
-                Err(source) => return Err(Refusal::Io { path: full, source }),
-            };
-            if !in_place {
-                return Err(Refusal::Changed);
-            }
-            at = path.parent();
-        }
-        Ok(())
     }
 
     /// Removes the file, or the link that stands for it.
@@ -153,8 +138,38 @@ impl Spot<'_> {
     }
 }
 
+/// Refuses unless `item` is still a `kind` and each folder above it a real one. A missing entry
+/// passes, and so does another spelling of a name.
+fn check_kinds(root: &Path, item: &ItemPath, kind: Kind) -> Result<(), Refusal> {
+    if cfg!(windows) && windows_reads_another_name(item) {
+        return Err(Refusal::UnsafeName);
+    }
+    let mut at = Some(item.clone());
+    while let Some(path) = at.filter(|p| !p.is_root()) {
+        let full = path.to_path(root);
+        let in_place = match fs::symlink_metadata(&full) {
+            // A link whose target is gone or out of reach was a loaded file too.
+            Ok(meta) if kind == Kind::File && path == *item => {
+                meta.is_file()
+                    || (meta.is_symlink() && !fs::metadata(&full).is_ok_and(|m| m.is_dir()))
+            }
+            Ok(meta) => meta.is_dir(),
+            // A folder above a missing entry may still be a link, so the walk goes on.
+            Err(e) if e.kind() == ErrorKind::NotFound => true,
+            Err(e) if e.kind() == ErrorKind::NotADirectory => false,
+            Err(source) => return Err(Refusal::Io { path: full, source }),
+        };
+        if !in_place {
+            return Err(Refusal::Changed);
+        }
+        at = path.parent();
+    }
+    Ok(())
+}
+
 /// The folder may be a link the user set up, so it has to lead where it led, not be a real one.
-/// Where that can't be told, only a real folder passes.
+/// Where that can't be told, only a real folder passes. The file must be listed there by its exact
+/// name; a missing one passes.
 fn check_environment(path: &Path, parent: Option<&Path>) -> Result<(), Refusal> {
     let dir = path.parent().unwrap_or(path);
     let led_there =
@@ -168,22 +183,32 @@ fn check_environment(path: &Path, parent: Option<&Path>) -> Result<(), Refusal> 
     }
     // A linked environment file is never loaded, so one here was swapped in.
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(Refusal::Changed),
-        Err(source) => Err(Refusal::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Ok(meta) if meta.is_file() => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Ok(_) => return Err(Refusal::Changed),
+        Err(source) => {
+            return Err(Refusal::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+    // Where names ignore case, the disk finds the file under its old spelling too.
+    let names = names_in(dir).map_err(|source| Refusal::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    match path.file_name().is_some_and(|name| names.contains(name)) {
+        true => Ok(()),
+        false => Err(Refusal::Changed),
     }
 }
 
 /// Refuses unless each folder from the root down to `dir`, itself included, is a real one. A
-/// missing one passes, as in [`Spot::check`].
+/// missing one passes, as in [`Spot::check`], and so does one under another spelling, since what
+/// goes into it lands in the same folder.
 pub(crate) fn check_folders(root: &Path, dir: &ItemPath) -> Result<(), Refusal> {
-    let kind = Kind::Folder;
-    let item = dir;
-    Spot::Item { root, item, kind }.check()
+    check_kinds(root, dir, Kind::Folder)
 }
 
 /// [`check_folders`] for the folder an entry is to go to, which a refusal then names.
@@ -274,12 +299,74 @@ pub(crate) fn is_free(from: &Path, to: &Path) -> io::Result<bool> {
 /// name counts as taken.
 pub(crate) fn is_listed(path: &Path) -> bool {
     let name = path.file_name().unwrap_or(OsStr::new(""));
-    let Some(entries) = path.parent().and_then(|dir| fs::read_dir(dir).ok()) else {
-        return true;
-    };
-    entries
-        .into_iter()
-        .any(|entry| entry.map_or(true, |entry| entry.file_name() == name))
+    let names = path.parent().map(names_in);
+    names.is_none_or(|names| names.map_or(true, |names| names.contains(name)))
+}
+
+/// The names the folder `dir` lists; an error when any of them can't be read.
+fn names_in(dir: &Path) -> io::Result<HashSet<OsString>> {
+    fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+/// The names folders list, kept for one pass over the disk.
+#[derive(Debug, Default)]
+pub(crate) struct Listings {
+    names: HashMap<PathBuf, HashSet<OsString>>,
+}
+
+impl Listings {
+    /// The outermost part of `item` that the disk finds although its folder doesn't list that
+    /// exact name, as `f` once the folder is called `F` where names ignore case. A folder that
+    /// can't be listed is an error, since it says nothing about its names.
+    pub(crate) fn alias(
+        &mut self,
+        root: &Path,
+        item: &ItemPath,
+    ) -> Result<Option<ItemPath>, Refusal> {
+        let mut parts: Vec<ItemPath> = iter::successors(Some(item.clone()), ItemPath::parent)
+            .filter(|part| !part.is_root() && !found_by_lookup(part))
+            .collect();
+        parts.reverse();
+        for part in parts {
+            let full = part.to_path(root);
+            let (dir, name) = (full.parent().unwrap_or(root), OsStr::new(part.file_name()));
+            let kept = self.names.get(dir);
+            if kept.is_some_and(|names| names.contains(name)) {
+                continue;
+            }
+            match fs::symlink_metadata(&full) {
+                Ok(_) => {}
+                // What is below a missing entry is missing too.
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    return Ok(None);
+                }
+                Err(source) => return Err(Refusal::Io { path: full, source }),
+            }
+            // The entry may be newer than the kept listing, so only a fresh one can deny it.
+            let names = names_in(dir).map_err(|source| Refusal::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+            let listed = names.contains(name);
+            self.names.insert(dir.to_path_buf(), names);
+            if !listed {
+                return Ok(Some(part));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Whether opening a collection asks the disk for this name instead of taking it from a listing.
+/// Such an entry is loaded however it is spelled, so its spelling never makes it another one.
+fn found_by_lookup(item: &ItemPath) -> bool {
+    let segments: Vec<&str> = item.segments().collect();
+    matches!(
+        segments.as_slice(),
+        [ROOT_FILE | WORKSPACE_FILE | ".env" | ENVIRONMENTS_DIR] | [.., FOLDER_FILE]
+    )
 }
 
 /// What the disk says about two names.

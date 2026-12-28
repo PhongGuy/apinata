@@ -87,6 +87,25 @@ fn the_next_reload_returns_kept_changes_first() {
     }
 }
 
+/// Kept changes come before what the paths bring, and an empty batch returns only those.
+#[test]
+fn a_batch_returns_kept_changes_first() {
+    for empty in [true, false] {
+        let (dir, mut c) = tree();
+        change_b(&dir);
+        c.trash(&ip("a.yml"), &Bin(false)).expect_err("fails");
+        write(&dir, "a.yml", &changed_url("a", 2));
+        let a = dir.path().join("a.yml");
+        let (paths, own) = match empty {
+            true => (vec![], vec![]),
+            false => (vec![a], one("a.yml", Modified, Request)),
+        };
+        let changes = c.reload_paths(&paths);
+        assert_eq!(summary(&dir, &changes), [b_changed(), own].concat());
+        assert!(c.take_changes().is_empty());
+    }
+}
+
 /// Even a path that names no item brings them.
 #[test]
 fn a_reload_of_nothing_still_returns_kept_changes() {
