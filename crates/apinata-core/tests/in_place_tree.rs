@@ -935,6 +935,52 @@ fn unsaved_edits_come_back_with_the_old_name() {
     }
 }
 
+// The old name still finds the file, but its row must read as removed, so that settling the copy
+// leaves the one under the new name.
+#[test]
+fn a_conflict_copy_for_an_old_name_comes_back_as_removed() {
+    let requests = EDITED
+        .into_iter()
+        .filter(|(_, _, document, _)| ["a.yml", "f/x.yml", "f/g/y.yml"].contains(document));
+    for (old, new, document, now) in requests {
+        for noticed in [false, true] {
+            let (dir, mut c) = every_kind();
+            if !ignores_case(&dir) {
+                return;
+            }
+            respell(&dir, old, new);
+            if noticed {
+                c.reload();
+            }
+            let what = format!("{old}, {document}, noticed: {noticed}");
+            let copy = request("mine", 1);
+            let change = c.adopt_conflict_copy(&ip(document), copy.as_bytes());
+            assert_eq!(change.expect("adopts").path, dir.path().join(document));
+            // The returned change stands for the file, not for the folder that went with it.
+            let told = match old == document || noticed {
+                true => Vec::new(),
+                false => one(old, ChangeKind::Removed, ItemKind::Folder),
+            };
+            assert_eq!(summary(&dir, &c.take_changes()), told, "{what}");
+            let row = c.request(&ip(document)).expect("in the tree");
+            assert_eq!(row.disk_state(), DiskState::Removed, "{what}");
+            if old != document {
+                let folder = c.folder(&ip(old)).expect("in the tree");
+                assert_eq!(folder.disk_state(), DiskState::Removed, "{what}");
+            }
+            let (before, path) = (listing(dir.path()), dir.path().join(document));
+            let saved = c.request_mut(&ip(document)).expect("listed").save();
+            assert!(saved.is_err(), "{what}: only an overwrite replaces it");
+            assert_eq!(listing(dir.path()), before, "{what}");
+            c.save_overwrite(&path).expect("saves");
+            let text = fs::read_to_string(dir.path().join(now)).expect("read");
+            assert!(text.contains("https://x.test/mine"), "{what}: {text}");
+            c.reload();
+            assert_eq!(loaded(&c), as_opened(&dir), "{what}");
+        }
+    }
+}
+
 #[test]
 fn a_batch_of_events_leaves_what_opening_would_load() {
     for backwards in [false, true] {

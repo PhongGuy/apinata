@@ -6,9 +6,11 @@ use super::{
 };
 use crate::collection::{Change, ChangeKind, ItemKind};
 use crate::document::Document;
+use crate::in_place::Listings;
 use crate::item_path::ItemPath;
 use crate::request::RequestFile;
 use std::fs;
+use std::path::Path;
 
 /// Why a conflict copy could not open as a request's edits.
 #[derive(Debug, thiserror::Error)]
@@ -79,7 +81,9 @@ impl Collection {
             self.keep_changes(found);
             return Err(AdoptError::NotARequest);
         }
-        // From here `found` stays silent: the returned change stands for this file.
+        // The returned change stands for this file. What went with it, as a folder above it that
+        // has its name in another case now, is told by itself.
+        self.keep_changes(found.into_iter().filter(|change| change.path != full));
         match self.request_mut(item) {
             // A request still dirty after the reload holds edits newer than the copy, which was
             // its last save, so they stay and only the unsaved mark is added.
@@ -93,13 +97,16 @@ impl Collection {
             // The reload dropped a clean request whose file is gone or broken: bring it back
             // with no disk hash, so a plain save recreates a gone file but never replaces one.
             None => {
-                let present = fs::symlink_metadata(&full).is_ok();
+                // What the disk finds only under another spelling is gone under this one.
+                let alias = Listings::default().alias(&self.root, item).ok().flatten();
+                let alias = alias.map(|part| part.to_path(&self.root));
+                let present = alias.is_none() && fs::symlink_metadata(&full).is_ok();
                 copy.mark_removed();
                 if present {
                     copy.mark_broken();
                 }
                 copy.mark_unsaved();
-                let folder = self.restore_folders(&parent);
+                let folder = self.restore_folders(&parent, alias.as_deref());
                 folder.requests.push(RequestFile::from_document(copy));
                 sort_lists(folder);
             }
@@ -113,15 +120,16 @@ impl Collection {
     }
 
     /// The folder at `dir`, putting back each missing folder on the way as one kept for
-    /// drafts, so a teammate's deleted folder returns with the copy inside it.
-    fn restore_folders(&mut self, dir: &ItemPath) -> &mut Folder {
+    /// drafts, so a teammate's deleted folder returns with the copy inside it. The disk finds
+    /// `alias` and what is below it only under another spelling.
+    fn restore_folders(&mut self, dir: &ItemPath, alias: Option<&Path>) -> &mut Folder {
         let mut folder = &mut self.tree;
         for name in dir.segments() {
             if !folder.folders.iter().any(|f| f.dir_name == name) {
                 let path = folder.path.join(name);
                 folder.folders.push(Folder {
                     dir_name: dir_name_of(&path),
-                    removed: !path.is_dir(),
+                    removed: !path.is_dir() || alias.is_some_and(|alias| path.starts_with(alias)),
                     path,
                     is_root: false,
                     file: None,

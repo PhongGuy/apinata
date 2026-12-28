@@ -7,6 +7,7 @@ use apinata_app::command::{Command, Edit, EnvOp, MOVE_SLOT, NoticeKind, Target, 
 use apinata_app::model::CollectionModel;
 use apinata_app::snapshot::{CollectionSnapshot, DiskState};
 use apinata_app::tabs::TabKind;
+use apinata_core::team::ConflictCopies;
 use apinata_core::{
     AuthSpec, Collection, EnvVariable, MemoryStore, SecretError, SecretKey, SecretStore,
 };
@@ -100,6 +101,19 @@ fn requests(s: &CollectionSnapshot) -> Vec<String> {
 fn environments(s: &CollectionSnapshot) -> Vec<(String, DiskState)> {
     let all = s.content.environments.iter();
     all.map(|e| (e.name.clone(), e.disk)).collect()
+}
+
+/// The command that opens a conflict copy of `f/x.yml`, kept in `side`, as its edits.
+fn adopt_x(side: &TempDir) -> Command {
+    let (copies, rel) = (side.path().join("copies"), "f/x.yml".to_owned());
+    fs::create_dir_all(copies.join("f")).expect("mkdir");
+    fs::write(copies.join(&rel), request("x", "http://127.0.0.1:9/copy")).expect("writes");
+    Command::AdoptCopy {
+        item: ip(&rel),
+        copies: ConflictCopies::new(copies),
+        rel,
+        reply: async_channel::bounded(1).0,
+    }
 }
 
 /// Types a token into `f/x.yml` and moves it to a secret of the selected environment, which holds
@@ -1117,4 +1131,44 @@ fn a_reload_that_drops_an_environment_says_that_its_typing_went(cx: &mut TestApp
         assert!(support::present(cx, win, "env-notice"), "{to}");
         assert_eq!(stored(&dir, &store, "dev", "token"), None);
     }
+}
+
+#[gpui_kit::test]
+fn overwriting_with_a_conflict_copy_for_an_old_name_leaves_one_row(cx: &mut TestAppContext) {
+    for noticed in [false, true] {
+        let (dir, side) = (tree(), TempDir::new().expect("tempdir"));
+        if !ignores_case(&dir) {
+            return;
+        }
+        let model = open_with(cx, &dir, Arc::new(MemoryStore::new()));
+        respell(&dir, "f", "F");
+        if noticed {
+            run(cx, &model, Command::ReloadAll);
+        }
+        run(cx, &model, adopt_x(&side));
+        let x = Target::Request(ip("f/x.yml"));
+        run(cx, &model, Command::Overwrite(x));
+        assert_eq!(notices(cx, &model), []);
+        assert_eq!(requests(&snap(cx, &model)), ["F/x.yml"], "{noticed}");
+        let text = fs::read_to_string(dir.path().join("F/x.yml")).expect("reads");
+        assert!(text.contains("/copy"), "{text}");
+    }
+}
+
+// The person typed before the app could show that the folder has another name.
+#[gpui_kit::test]
+fn an_edit_sent_along_with_a_conflict_copy_is_held(cx: &mut TestAppContext) {
+    let (dir, side) = (tree(), TempDir::new().expect("tempdir"));
+    if !ignores_case(&dir) {
+        return;
+    }
+    let y = request("y", "http://127.0.0.1:9/y");
+    fs::write(dir.path().join("f/y.yml"), y).expect("writes");
+    let model = open_with(cx, &dir, Arc::new(MemoryStore::new()));
+    respell(&dir, "f", "F");
+    send(cx, &model, adopt_x(&side));
+    run(cx, &model, edit_url("f/y.yml", "http://127.0.0.1:9/typed"));
+    let y = Target::Request(ip("f/y.yml"));
+    assert_eq!(notices(cx, &model), [NoticeKind::Stale(y.clone())]);
+    assert!(snap(cx, &model).stale.contains_key(&y));
 }
