@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -154,19 +154,30 @@ pub(super) fn finish(
     }
     let modes = file_modes(top, options)?;
     let changes = changes(top, local, target, options).map_err(|e| cannot(&e))?;
-    let paths: Vec<&[u8]> = changes
-        .iter()
-        .filter(|c| matches!(c.old, Side::File | Side::Link))
-        .map(|c| c.path.as_slice())
-        .collect();
-    let old = write_end(top, lock, local, &paths, options).map_err(|e| cannot(&e))?;
-    if !all_at_local(top, &changes, &old, modes)? {
-        return Err(cannot("its files cannot be put back yet"));
-    }
+    let side = |new: bool| -> Vec<&[u8]> {
+        let on = |c: &&Change| {
+            let side = if new { c.new } else { c.old };
+            matches!(side, Side::File | Side::Link)
+        };
+        changes
+            .iter()
+            .filter(on)
+            .map(|c| c.path.as_slice())
+            .collect()
+    };
+    let old = write_end(top, lock, local, &side(false), options).map_err(|e| cannot(&e))?;
+    // An end git cannot write must not block when the move never touched a file.
+    let new = if all_at_local(top, &changes, &old, modes)? {
+        None
+    } else {
+        let new = write_end(top, lock, target, &side(true), options).map_err(|e| cannot(&e))?;
+        put_back(top, &changes, &old, &new, modes)?;
+        Some(new)
+    };
     read_tree_reset(top, local, options)?;
     // The ref goes before the folders, which drop here.
     drop_ref(top, id, options)?;
-    drop(old);
+    drop((old, new));
     Ok(())
 }
 
@@ -439,6 +450,152 @@ fn all_at_local(top: &Path, changes: &[Change], old: &End, modes: bool) -> Resul
     Ok(true)
 }
 
+/// What to do with a path of the move.
+enum Step {
+    Undo,
+    Leave,
+    /// This path, the user's own, stands where my end must return.
+    InTheWay(PathBuf),
+}
+
+/// What the undo does at `rel`, where the disk has `now` and the ends hold `mine` and `theirs`.
+/// Anything that git cannot have left there is a save and stays.
+fn judge(now: &Found, rel: &Path, mine: &Found, theirs: &Found, modes: bool) -> Step {
+    if same(now, mine, modes) {
+        return Step::Leave;
+    }
+    let written = |end: &Found| matches!(end, Found::File { .. } | Found::Link(_));
+    let starts = |end: &Found, start: &[u8]| matches!(end, Found::File { bytes, .. } if bytes.starts_with(start));
+    let undo = match now {
+        Found::Behind(parent) => return Step::InTheWay(parent.clone()),
+        Found::Absent => true,
+        // Git empties a file before it writes it, so no end has to hold one.
+        Found::File { bytes, .. } if bytes.is_empty() => written(mine) || written(theirs),
+        Found::File { bytes, .. } => starts(mine, bytes) || starts(theirs, bytes),
+        Found::Link(_) => now == theirs,
+        Found::Folder { empty: true } => written(mine) || *theirs == Found::Submodule,
+        Found::Folder { empty: false } if written(mine) => {
+            return Step::InTheWay(rel.to_path_buf());
+        }
+        Found::Folder { empty: false } | Found::Special | Found::Submodule => false,
+    };
+    if undo { Step::Undo } else { Step::Leave }
+}
+
+/// Put every changed path back to what `local` holds there, except where the user saved since.
+fn put_back(
+    top: &Path,
+    changes: &[Change],
+    old: &End,
+    new: &End,
+    modes: bool,
+) -> Result<(), GitError> {
+    // The target's own paths go first, so the folder or name of a returning file is free.
+    for change in changes
+        .iter()
+        .filter(|c| c.new != Side::Absent && c.old == Side::Absent)
+    {
+        let rel = rel_path(&change.path)?;
+        let theirs = new.found(change.new, &rel)?;
+        // Looked at again right here: a save since the first comparison must stay.
+        match judge(&look(top, &rel)?, &rel, &Found::Absent, &theirs, modes) {
+            Step::Undo => remove(top, &rel)?,
+            Step::Leave => {}
+            // Behind a link or a file nothing is the move's, and no folder there is ours to remove.
+            Step::InTheWay(_) => continue,
+        }
+        remove_empty_parents(top, &rel);
+    }
+    for change in changes.iter().filter(|c| c.old != Side::Absent) {
+        let rel = rel_path(&change.path)?;
+        let (mine, theirs) = (old.found(change.old, &rel)?, new.found(change.new, &rel)?);
+        match judge(&look(top, &rel)?, &rel, &mine, &theirs, modes) {
+            Step::Undo => restore(top, &rel, &mine)?,
+            Step::Leave => {}
+            Step::InTheWay(path) => return Err(in_the_way(&path)),
+        }
+    }
+    Ok(())
+}
+
+/// Remove the file, link or empty folder at `rel`; a folder with files in it is refused.
+fn remove(top: &Path, rel: &Path) -> Result<(), GitError> {
+    let path = top.join(rel);
+    let removed = match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => fs::remove_dir(&path),
+        // On Windows a link to a folder is removed as a folder.
+        Ok(meta) if cfg!(windows) && meta.is_symlink() => {
+            fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))
+        }
+        Ok(_) => fs::remove_file(&path),
+        Err(e) => Err(e),
+    };
+    match removed {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(stuck(rel, &e)),
+        _ => Ok(()),
+    }
+}
+
+/// Remove the folders above `rel` that hold nothing any more, up to but never the top.
+fn remove_empty_parents(top: &Path, rel: &Path) {
+    let parents = rel.ancestors().skip(1);
+    for parent in parents.take_while(|p| !p.as_os_str().is_empty()) {
+        match fs::remove_dir(top.join(parent)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            // A folder with anything in it is not removed, which ends the walk.
+            Err(_) => return,
+        }
+    }
+}
+
+/// Remove what is at `rel` and put `mine` there: a file, a link, or a submodule's empty folder.
+fn restore(top: &Path, rel: &Path, mine: &Found) -> Result<(), GitError> {
+    remove(top, rel)?;
+    put(&top.join(rel), mine).map_err(|e| stuck(rel, &e))
+}
+
+/// Make `mine` at `path`, where nothing may be; what has appeared there since is not replaced.
+fn put(path: &Path, mine: &Found) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match mine {
+        Found::File { bytes, exec } => create(path, *exec)?.write_all(bytes),
+        Found::Link(text) => link(text, path),
+        Found::Submodule => fs::create_dir(path),
+        // An end holds none of these.
+        Found::Absent | Found::Folder { .. } | Found::Special | Found::Behind(_) => Ok(()),
+    }
+}
+
+/// A new file at `path` with git's mode under the user's umask.
+fn create(path: &Path, exec: bool) -> io::Result<File> {
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, if exec { 0o777 } else { 0o666 });
+    #[cfg(not(unix))]
+    let _ = exec;
+    options.open(path)
+}
+
+#[cfg(unix)]
+fn link(text: &Path, path: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(text, path)
+}
+
+/// Windows has two kinds of link, and like git this asks what the text leads to.
+#[cfg(windows)]
+fn link(text: &Path, path: &Path) -> io::Result<()> {
+    let leads_to = path.parent().unwrap_or(path).join(text);
+    if leads_to.is_dir() {
+        std::os::windows::fs::symlink_dir(text, path)
+    } else {
+        std::os::windows::fs::symlink_file(text, path)
+    }
+}
+
 /// Git's `path` as one of this system's, refused unless it stays inside the user's files.
 fn rel_path(path: &[u8]) -> Result<PathBuf, GitError> {
     let refused = || {
@@ -522,6 +679,14 @@ fn stuck(rel: &Path, why: &io::Error) -> GitError {
     unfinished(
         &format!("{} could not be put back: {why}", shown(rel)),
         "Close programs that use it and check the free space",
+    )
+}
+
+/// The user's own file, link or folder at `rel` is where a file of my end must return.
+fn in_the_way(rel: &Path) -> GitError {
+    unfinished(
+        &format!("{} is in the way of a file that must come back", shown(rel)),
+        "Move it away",
     )
 }
 
@@ -651,5 +816,79 @@ mod tests {
             settle_move(&bed.root, &bed.opts).unwrap();
             assert!(!marked(&bed));
         }
+    }
+
+    // The filter saves over `x` while git writes the target's end, after the first comparison.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_changed_since_the_first_comparison_stays() {
+        let bed = Bed::new();
+        let base = [
+            (".gitattributes", Some("k.trig filter=save\n")),
+            ("k.trig", Some("mine\n")),
+            ("x", Some("old text\n")),
+        ];
+        let local = bed.commit(&base);
+        let target = bed.commit(&[("k.trig", Some("theirs\n")), ("x", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("x", "new te");
+        let script = format!(
+            "#!/bin/sh\ntext=$(cat)\necho \"$text\"\n[ \"$text\" = theirs ] && echo saved > '{}'\nexit 0\n",
+            bed.root.join("x").display()
+        );
+        let filter = bed.dir().join("filter.sh");
+        fs::write(&filter, script).unwrap();
+        let smudge = format!("sh '{}'", filter.display());
+        bed.git(&["config", "filter.save.smudge", &smudge]);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("x"), "saved\n");
+        assert_eq!(bed.read("k.trig"), "mine\n");
+        assert!(!marked(&bed));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_case_only_rename_is_undone() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("Name.yml", Some("n\n"))]);
+        // Built without the index, which on this disk may treat both names as one.
+        let lines = bed
+            .git(&["ls-tree", &local])
+            .replace("Name.yml", "name.yml");
+        let out = run::git_input(&["mktree"], lines.into_bytes(), &bed.root, &bed.opts).unwrap();
+        let tree = String::from_utf8(out.stdout).unwrap();
+        let target = bed.git(&["commit-tree", tree.trim(), "-p", &local, "-m", "x"]);
+        started(&bed, &local, target.trim());
+        fs::rename(bed.root.join("Name.yml"), bed.root.join("name.yml")).unwrap();
+        settle_move(&bed.root, &bed.opts).unwrap();
+        let names: Vec<_> = fs::read_dir(&bed.root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.contains(&"Name.yml".to_owned()), "{names:?}");
+        assert!(!marked(&bed));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_file_is_unfinished_and_the_next_call_completes() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("a.txt", "new te");
+        // 1 is FILE_SHARE_READ: others may read, not write or delete.
+        let open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(bed.root.join("a.txt"));
+        let holder = open.unwrap();
+        let text = unfinished(settle_move(&bed.root, &bed.opts));
+        assert!(text.contains("a.txt could not be put back: "), "{text}");
+        assert!(marked(&bed));
+        drop(holder);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("a.txt"), "old text\n");
     }
 }
