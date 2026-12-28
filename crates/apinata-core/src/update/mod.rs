@@ -19,7 +19,8 @@ pub use fetch::{check, download};
 pub use install::{canonical, install_kind, install_standalone, mac_bundle};
 pub use manifest::evaluate;
 pub use notes::{
-    GroupKind, NOTES_SCHEMA, NotesGroup, NotesItem, NotesRelease, ReleaseNotes, UpdateNotes,
+    GroupKind, NOTES_SCHEMA, NotesGroup, NotesIssue, NotesItem, NotesRelease, ReleaseNotes,
+    UpdateNotes,
 };
 pub use sign::verify_manifest;
 

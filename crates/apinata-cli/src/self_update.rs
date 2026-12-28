@@ -108,6 +108,9 @@ fn print_notes(available: &Available, cfg: &UpdateConfig) {
             outln!("  {}", group.title);
             for item in &group.items {
                 outln!("    - {}", item.line());
+                for issue in &item.issues {
+                    outln!("      - {}", issue.line());
+                }
             }
         }
     }
