@@ -190,29 +190,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Fetches the inputs of the updater's notes: generate-notes needs contents write, so
-  # this job holds that and no secrets, and builds nothing. Only configured tag runs need it.
+  # Fetches the text that the updater's notes and the draft are both written from. It holds
+  # contents write for generate-notes, but no secrets, and builds nothing. Dry runs run it
+  # too, so its permissions are proven before a tag, which cannot be moved.
   changes:
     needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write # releases/generate-notes; nothing here writes the repository
+      issues: read # the titles of the issues each pull request closed
+      pull-requests: read # which issues those are
     steps:
       # Full history and tags, so the tag's annotation can be read.
-      - if: github.ref_type == 'tag' && vars.APINATA_UPDATE_BASE_URL != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       # Only published releases leave this job, and the artifact expires after a day.
       - name: Fetch the generated and published release notes and the tag annotation
-        if: github.ref_type == 'tag' && vars.APINATA_UPDATE_BASE_URL != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/release.sh notes-inputs "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" notes-inputs
-      - if: github.ref_type == 'tag' && vars.APINATA_UPDATE_BASE_URL != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: scripts/release.sh notes-inputs "v$VERSION" "$GITHUB_REPOSITORY" notes-inputs "$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notes-inputs-${{ needs.guard.outputs.version }}
           path: notes-inputs/
@@ -331,14 +332,14 @@ jobs:
             update/*
 
   draft:
-    needs: [guard, sign]
+    needs: [guard, changes, sign]
     if: github.ref_type == 'tag' && !inputs.dry_run
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write # create the draft release and its notes
     steps:
-      # Full history and tags, so the release notes find the previous tag and count its commits.
+      # Full history and tags, so the release notes can count the commits since the previous release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -346,12 +347,17 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-${{ needs.guard.outputs.version }}
+      # The text the signed notes were built from, so the page and the app say the same.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes-inputs-${{ needs.guard.outputs.version }}
+          path: notes-inputs
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.guard.outputs.version }}
         run: |
-          scripts/release.sh notes "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" release-notes.md
+          scripts/release.sh notes "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" release-notes.md notes-inputs
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Apinata $VERSION" --notes-file release-notes.md dist/*
           if [ -f update/latest.json.sig ]; then
             gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \

@@ -45,10 +45,10 @@ The draft also carries version-free copies of the installers, so `https://github
 The app checks a signed `latest.json` and installs the release it names. The workflow's jobs split the work so no job that compiles holds a secret:
 
 - `build` packages each platform with no secrets.
-- `changes` holds `contents: write` and no secrets, which generate-notes needs. It fetches the published releases (drafts and pre-releases are filtered out before anything is saved), this tag's generated notes since the last of them, and the tag's annotation, into an artifact kept for one day.
+- `changes` holds `contents: write`, which generate-notes needs, `issues: read` and `pull-requests: read`, and no secrets. It fetches the published releases (drafts and pre-releases are filtered out before anything is saved), the generated notes of `v<version>` since the last of them, with the issues listed under each pull request that closed two or more, and the tag's annotation, into the `notes-inputs-<version>` artifact, kept for one day. It runs in every run, dry runs included, and a failed lookup fails the run.
 - `assemble`, read-only, builds `notes.json` from those, then writes `SHA256SUMS` and the unsigned manifest, whose `notes_asset` names `notes.json` by its versioned URL, size and SHA-256.
 - `sign` is the only job bound to the `release` environment and the only one that reads the signing key. It downloads the assembled files, checks `notes.json` against the manifest's `notes_asset` and `SHA256SUMS`, installs Ubuntu's `minisign` package at a pinned version, signs `update/latest.json` with it (the key and password are piped in, never written to disk), and uploads the result. It runs nothing from the repository.
-- `draft` writes the notes and uploads to the draft after every other artifact, with `latest.json.sig` last.
+- `draft` writes the notes from the same `notes-inputs-<version>` artifact as `notes.json`, without asking GitHub again, and uploads to the draft after every other artifact, with `latest.json.sig` last.
 
 ### Keys
 
@@ -85,12 +85,12 @@ To rotate, generate a new pair, append its public key to `keys.txt`, ship a rele
 The release job drafts the notes with `scripts/release.sh notes`, in this order:
 
 1. A one-line intro counting the changes, such as "This release adds 3 features and fixes 5 bugs." For the first release it reads "The first release of Apinata." Reword it in the draft before publishing.
-2. `## What's Changed`: the pull requests merged since the previous `v*` tag, as GitHub generates them. `.github/release.yml` groups them by label and leaves out the labels it excludes, such as `chore`, `ci` and `dependencies`. A `**Full Changelog**` compare link follows, except on the first release.
+2. `## What's Changed`: the pull requests merged since the last published release, as GitHub generates them, each with the issues it closed when there are two or more. `.github/release.yml` groups them by label and leaves out the labels it excludes, such as `chore`, `ci` and `dependencies`. A `**Full Changelog**` compare link follows, except on the first release.
 3. `## Downloads`: the versioned file names per platform, and how to check them against `SHA256SUMS` and with `gh attestation verify`.
 4. `## Before you install`: SmartScreen on Windows, Gatekeeper and the `xattr` commands on macOS, nothing extra on Linux.
 5. `## Updates`: in-place signed updates, and that macOS may ask for keychain access on first launch after one, since the update replaces the app bundle.
 
-Read and reword the draft before publishing it. Preview the notes locally with `scripts/release.sh notes v<version> <owner>/<repo> notes.md`.
+Read and reword the draft before publishing it. Preview the notes locally with `scripts/release.sh notes v<version> <owner>/<repo> notes.md`. The preview needs the tag in your clone and starts at the previous `v*` tag, so after a version that was tagged but never published it lists less than the draft. To read the list before there is a tag, use the command under "Tagging".
 
 The updater shows `notes.json`, rebuilt every release by `cargo xtask notes-json` from all published release bodies plus this tag's generated notes, newest first and at most 20 releases and 48 KiB. Only the text between `## What's Changed` and the next `##` heading is read; `###` titles get their kind from `.github/release.yml`, and bullets outside any `###` form one "Changes" group. A release with no pull requests lists "Maintenance only." The newest release's intro is the tag annotation, without a first line that only names the version; older intros are the text above `## What's Changed`. An edited published body therefore reaches the next release's notes, and a section whose bullets have no readable text fails the job.
 
@@ -103,7 +103,13 @@ gh workflow run release.yml --ref master -f dry_run=true -f platforms=linux,wind
 gh run watch <id> --exit-status
 ```
 
-The `release-<version>` artifact holds every file plus `SHA256SUMS`. A non-dry run must build every platform; the guard refuses a subset.
+The `release-<version>` artifact holds every file plus `SHA256SUMS`. The run also looks up the issues each pull request closed and uploads `notes-inputs-<version>`, on the permissions a tag run has. Its `generated.md` is the text of the coming release's notes, once the version is bumped; read it there before tagging, and read the notes again before approving `sign`:
+
+```sh
+gh run download <id> -n notes-inputs-<version> -D <empty folder>
+```
+
+A non-dry run must build every platform; the guard refuses a subset.
 
 ## Runners
 
@@ -120,8 +126,21 @@ Packaging writes its cargo-packager config with `cargo xtask-lite packager-confi
    `chore(core): update the public suffix list`.
 2. Run `make licenses-check` (needs `cargo install --locked cargo-about --version 0.9.3 --features cli`). It fails when a dependency's licence is outside the allow-list in `about.toml`; review the licence and add it there. The release scripts generate `THIRD-PARTY-CRATES.md` themselves.
 3. Set `[workspace.package] version` in `Cargo.toml` and commit.
-4. `git tag v<version>`
-5. `git push origin v<version>`
+4. Read the notes this release will get. The app's copy is signed, so an edit on the release page does not reach it. An issue's name comes from the pull request's heading `## <name> (#<number>)`, else from the issue's title. Fix a wrong name or label on GitHub before you tag:
+
+   ```sh
+   gh api 'repos/{owner}/{repo}/releases/generate-notes' -f tag_name=v<version> -f target_commitish=master -f previous_tag_name=v<previous> --jq .body | scripts/release-issues.sh
+   ```
+
+   `v<previous>` is the last published release, which may not be the last tag.
+
+5. `git tag v<version>`
+6. `git push origin v<version>`
+7. Before approving `sign`, read `dist/notes.json` in the run's `release-<version>` artifact. It is the exact text the app will show. If it is wrong:
+   1. Reject `sign` and fix the name or label on GitHub.
+   2. Delete the run's `notes-inputs-<version>` and `release-<version>` artifacts, since an upload fails when its name is taken.
+   3. Re-run the `changes` job, within 30 days of the run's start. GitHub also re-runs the jobs that need it and keeps the finished builds. "Re-run failed jobs" is not enough: it keeps the old text.
+   4. Read the new `dist/notes.json` before approving.
 
 The guard fails on a tag that does not match the workspace version, before any build starts.
 
@@ -131,7 +150,8 @@ The guard fails on a tag that does not match the workspace version, before any b
 2. Mount the `.dmg` and run `codesign -v` on the `.app`.
 3. Run `gh attestation verify` on one file per platform.
 4. Install the `.deb` on stock Ubuntu 24.04.
-5. Publish the release in the GitHub UI.
+5. Read the notes. An edit here changes this page and what later releases tell the app about this one, but not this release's signed notes.
+6. Publish the release in the GitHub UI.
 
 ## Actions minutes
 
