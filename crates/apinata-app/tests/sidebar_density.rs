@@ -189,3 +189,81 @@ fn the_rename_field_lies_inside_its_row(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui_kit::test]
+fn a_density_change_keeps_the_selected_row_in_view(cx: &mut TestAppContext) {
+    // 81 rows overflow the 1095 px default test window at every density.
+    let col = long_collection(80);
+    let s = started(cx, &col);
+    set_density(cx, Density::Compact);
+    open_tab(cx, &s.ws, &s.root, "r79.yml");
+    frame(cx, s.win);
+    frame(cx, s.win);
+    assert!(shown(cx, s.win, row("r79.yml")), "opening it scrolls to it");
+    set_density(cx, Density::Comfortable);
+    frame(cx, s.win);
+    frame(cx, s.win);
+    assert!(shown(cx, s.win, row("r79.yml")), "still drawn");
+    let tree = bounds_of(cx, s.win, "sidebar-tree");
+    let r = bounds_of(cx, s.win, row("r79.yml"));
+    assert!(
+        r.top() >= tree.top() && r.bottom() <= tree.bottom(),
+        "{r:?} in {tree:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_density_change_keeps_an_open_rename(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let sidebar = s.shell.read_with(cx, |v, _| v.sidebar().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        sidebar.update(cx, |v, cx| v.start_rename(&s.root, &ip("a.yml"), w, cx))
+    })
+    .unwrap();
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.input("half typed", cx))
+        .unwrap();
+    set_density(cx, Density::Compact);
+    frame(cx, s.win);
+    assert_eq!(
+        sidebar.read_with(cx, |v, _| v.renaming()),
+        Some((s.root.clone(), ip("a.yml")))
+    );
+    cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(s.root.join("half typed.yml").exists(), "the text was kept");
+}
+
+// The renamed row need not be the selected one: the rename is what the user is typing in.
+#[gpui_kit::test]
+fn a_density_change_keeps_the_row_being_renamed_in_view(cx: &mut TestAppContext) {
+    let col = long_collection(80);
+    let s = started(cx, &col);
+    set_density(cx, Density::Compact);
+    open_tab(cx, &s.ws, &s.root, "r00.yml");
+    frame(cx, s.win);
+    let sidebar = s.shell.read_with(cx, |v, _| v.sidebar().clone());
+    assert_eq!(
+        sidebar.read_with(cx, |v, cx| v.selected(cx)),
+        Some((s.root.clone(), ip("r00.yml")))
+    );
+    cx.update_window(s.win, |_, w, cx| {
+        sidebar.update(cx, |v, cx| v.start_rename(&s.root, &ip("r79.yml"), w, cx))
+    })
+    .unwrap();
+    frame(cx, s.win);
+    frame(cx, s.win);
+    assert!(shown(cx, s.win, "sidebar-rename-input"), "scrolled to");
+    set_density(cx, Density::Comfortable);
+    frame(cx, s.win);
+    frame(cx, s.win);
+    assert!(shown(cx, s.win, "sidebar-rename-input"), "still drawn");
+    let tree = bounds_of(cx, s.win, "sidebar-tree");
+    let r = bounds_of(cx, s.win, row("r79.yml"));
+    assert!(
+        r.top() >= tree.top() && r.bottom() <= tree.bottom(),
+        "{r:?} in {tree:?}"
+    );
+}

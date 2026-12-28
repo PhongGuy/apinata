@@ -58,8 +58,8 @@ source under MIT or Apache-2.0.
   macOS, a URL such as `http://unix:/var/run/docker.sock:/info` sends over a
   Unix socket. HTML responses can be previewed, with secret values masked, and
   the body, script and docs editors offer Vim, Emacs and Sublime key maps.
-  Preferences pick the interface and editor fonts from those installed, and
-  show or hide line numbers.
+  Preferences pick the interface and editor fonts from those installed, set the
+  Density of the sidebar's rows, and show or hide line numbers.
 
 - **Traffic capture.** `apinata capture` and the app's Capture traffic run a
   recording proxy on your machine, as a forward proxy or in front of one API,

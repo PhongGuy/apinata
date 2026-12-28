@@ -42,6 +42,7 @@ use gpui_kit::{
     Window, actions, anchored, canvas, deferred, div, px,
 };
 
+use crate::app::AppState;
 use crate::command::{Command, NoticeKind, TreeOp};
 use crate::commands::label;
 use crate::export::ExportFormat;
@@ -52,6 +53,7 @@ use crate::keymap::{
     NewWebsocketRequest, OpenCollectionSettings, RunCollection, RunFolder, SHELL_CONTEXT,
 };
 use crate::menu_focus;
+use crate::settings::{self, Density};
 use crate::shell::collection_row;
 use crate::snapshot::{CollectionSnapshot, Content, DiskState, RowKind, Unsupported};
 use crate::stale::rebase;
@@ -331,6 +333,8 @@ pub struct Sidebar {
     hover: Option<(SharedString, DropZone)>,
     // The colour each request row's method tag painted, refilled on every render.
     tag_paints: ui::TagPaints,
+    // The density the rows were last drawn at; see `follow_density`.
+    density: Density,
     // Whether the filter field was last laid out too narrow for its key hint.
     filter_cramped: Rc<std::cell::Cell<bool>>,
     _subscriptions: Vec<Subscription>,
@@ -424,6 +428,10 @@ impl Sidebar {
             cx.subscribe_in(&workspace, window, Self::workspace_event),
         ];
         subscriptions.extend(ui::redraw_on_settings(cx));
+        if let Some(state) = cx.try_global::<AppState>() {
+            let settings = state.settings.clone();
+            subscriptions.push(cx.observe(&settings, |this, _, cx| this.follow_density(cx)));
+        }
         let mut sidebar = Sidebar {
             renders: 0,
             filter_cramped: Rc::default(),
@@ -467,10 +475,28 @@ impl Sidebar {
             pending: HashMap::new(),
             hover: None,
             tag_paints: ui::TagPaints::default(),
+            density: settings::density(cx),
             _subscriptions: subscriptions,
         };
         sidebar.rebuild(window, cx);
         sidebar
+    }
+
+    // New row heights move every row, so a density change scrolls the row in use back into view:
+    // the one being renamed, else the selected one. The scroll waits for the next layout.
+    fn follow_density(&mut self, cx: &mut Context<Self>) {
+        let density = settings::density(cx);
+        if self.density == density {
+            return;
+        }
+        self.density = density;
+        let renamed = self.rename_row();
+        self.tree.update(cx, |t, _| {
+            let ix = renamed.and_then(|id| t.index_of(&id));
+            if let Some(ix) = ix.or(t.selected_index()) {
+                t.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+        });
     }
 
     /// The tree state holding every collection's rows.
@@ -1448,6 +1474,17 @@ impl Sidebar {
         self.rename
             .as_ref()
             .map(|r| (r.root.clone(), r.path.clone()))
+    }
+
+    // The row holding the rename field. An example's is found from its request's, whose
+    // collection index it shares.
+    fn rename_row(&self) -> Option<SharedString> {
+        let r = self.rename.as_ref()?;
+        let request = self.find(&r.root, &r.path)?;
+        Some(match r.example {
+            Some(ix) => model::example_id(request.collection, &r.path, ix),
+            None => request.id.clone(),
+        })
     }
 
     /// Why the typed name was refused, while the rename shows it.
@@ -3124,15 +3161,9 @@ impl Render for Sidebar {
         let view = cx.entity().downgrade();
         let menu_view = view.clone();
         let hover = self.hover.clone();
-        // An example's row is found from its request's, whose collection index it shares.
         let renaming = self.rename.as_ref().map(|r| {
-            let request = self.find(&r.root, &r.path);
-            let id = match r.example {
-                Some(ix) => request.map(|n| model::example_id(n.collection, &r.path, ix)),
-                None => request.map(|n| n.id.clone()),
-            };
             (
-                id,
+                self.rename_row(),
                 r.input.clone(),
                 r.error.clone().map(|(_, e)| SharedString::from(e)),
             )
