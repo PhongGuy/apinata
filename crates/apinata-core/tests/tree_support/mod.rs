@@ -56,7 +56,7 @@ pub fn reload(dir: &TempDir, c: &mut Collection, rel: &str) -> Vec<(String, Chan
     summary(dir, &changes)
 }
 
-/// Each change as (path relative to the collection, kind, item kind).
+/// Each change as (path relative to the collection with `/` on every system, kind, item kind).
 pub fn summary(dir: &TempDir, changes: &[Change]) -> Vec<(String, ChangeKind, ItemKind)> {
     changes
         .iter()
@@ -65,7 +65,7 @@ pub fn summary(dir: &TempDir, changes: &[Change]) -> Vec<(String, ChangeKind, It
                 .path
                 .strip_prefix(dir.path())
                 .expect("inside the collection");
-            (rel.to_string_lossy().into_owned(), c.kind, c.item)
+            (rel.to_string_lossy().replace('\\', "/"), c.kind, c.item)
         })
         .collect()
 }
