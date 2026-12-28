@@ -263,3 +263,79 @@ fn start_holds_the_updates_over_their_file(cx: &mut TestAppContext) {
         "start never checks"
     );
 }
+
+// The versions offered and put off.
+fn versions(cx: &mut TestAppContext, m: &Entity<Updates>) -> (Option<String>, Option<String>) {
+    m.read_with(cx, |u, _| {
+        (
+            u.offer().map(|o| o.version.clone()),
+            u.deferred().map(|o| o.version.clone()),
+        )
+    })
+}
+
+// Runs a manual check that ends in `result`.
+fn check(cx: &mut TestAppContext, m: &Entity<Updates>, result: Result<CheckResult, String>) {
+    let (checker, _) = fake(result);
+    m.update(cx, |u, cx| {
+        u.set_checker(Some(checker), cx);
+        u.check_now(cx);
+    });
+    cx.run_until_parked();
+}
+
+// A model whose offer of 9.0.0 was put off.
+fn put_off(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Updates>) {
+    let (dir, m) = model(cx, UpdateState::default(), None);
+    check(cx, &m, Ok(CheckResult::Available(offer("9.0.0"))));
+    m.update(cx, |u, cx| u.later(cx));
+    (dir, m)
+}
+
+#[gpui_kit::test]
+fn later_keeps_the_offer_and_show_again_brings_it_back(cx: &mut TestAppContext) {
+    let (_d, m) = put_off(cx);
+    assert_eq!(versions(cx, &m), (None, Some("9.0.0".into())));
+    m.update(cx, |u, cx| u.later(cx));
+    assert_eq!(
+        versions(cx, &m),
+        (None, Some("9.0.0".into())),
+        "a second press with no offer drops nothing"
+    );
+    m.update(cx, |u, cx| u.show_again(cx));
+    assert_eq!(versions(cx, &m), (Some("9.0.0".into()), None));
+    assert_eq!(
+        m.read_with(cx, |u, _| u.offer().cloned()),
+        Some(offer("9.0.0")),
+        "the notes and the page come back too"
+    );
+    m.update(cx, |u, cx| u.show_again(cx));
+    assert_eq!(versions(cx, &m), (Some("9.0.0".into()), None));
+}
+
+#[gpui_kit::test]
+fn skipping_an_update_shown_again_leaves_nothing_put_off(cx: &mut TestAppContext) {
+    let (_d, m) = put_off(cx);
+    m.update(cx, |u, cx| {
+        u.show_again(cx);
+        u.skip(cx);
+    });
+    assert_eq!(versions(cx, &m), (None, None));
+    assert_eq!(state(cx, &m).skipped_version.as_deref(), Some("9.0.0"));
+}
+
+#[gpui_kit::test]
+fn a_later_check_replaces_or_clears_the_put_off_update(cx: &mut TestAppContext) {
+    let (_d, m) = put_off(cx);
+    check(cx, &m, Err("no network".into()));
+    assert_eq!(
+        versions(cx, &m),
+        (None, Some("9.0.0".into())),
+        "a failed check says nothing about the update"
+    );
+    check(cx, &m, Ok(CheckResult::Available(offer("9.1.0"))));
+    assert_eq!(versions(cx, &m), (Some("9.1.0".into()), None));
+    m.update(cx, |u, cx| u.later(cx));
+    check(cx, &m, Ok(CheckResult::UpToDate));
+    assert_eq!(versions(cx, &m), (None, None));
+}

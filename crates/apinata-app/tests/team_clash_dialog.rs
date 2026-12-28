@@ -140,6 +140,8 @@ fn delete_again_removes_the_file_teammates_changed(cx: &mut TestAppContext) {
     let (sb, col) = (Sandbox::new(), collection());
     let bare = shared_origin(&sb, col.path());
     let s = team_started(cx, &sb, &col, |_, _| {}).0;
+    let bin = std::sync::Arc::new(crate::support::fake_trash::FakeTrash::new());
+    s.ws.update(cx, |w, _| w.set_trash(bin.clone()));
     start_team_as(cx, &sb, &s, Role::Write, FAST);
     let mate = sb.path().join("mate");
     write(&mate, "a.yml", &request("a", "http://x/theirs"));
@@ -152,6 +154,7 @@ fn delete_again_removes_the_file_teammates_changed(cx: &mut TestAppContext) {
     open_sync(cx, &s);
     assert!(!shown(cx, s.win, ("team-compare", 0usize)));
     click(cx, &s, ("team-delete-again", 0usize));
+    assert_eq!(bin.len(), 1);
     assert!(!col.path().join("a.yml").exists());
     assert!(!shown(cx, s.win, ("team-clash", 0usize)));
     wait_for(cx, "the delete pushed", |_| {
@@ -261,4 +264,202 @@ fn compare_over_the_sync_dialog_sits_lower_so_its_title_stays_in_view(cx: &mut T
     let title =
         gpui_kit::rems(1.75).to_pixels(rem) + apinata_app::style::SPACE_4.to_pixels(rem) * 2.;
     assert!(over - alone >= title, "{over:?} over, {alone:?} alone");
+}
+
+#[gpui_kit::test]
+fn a_refused_answer_says_why_and_keeps_the_row(cx: &mut TestAppContext) {
+    use crate::support::fake_trash::FakeTrash;
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), with_notes());
+    shared_origin(&sb, col.path());
+    let s = team_started(cx, &sb, &col, |_, _| {}).0;
+    let bin = std::sync::Arc::new(FakeTrash::refusing("the bin is full"));
+    s.ws.update(cx, |w, _| w.set_trash(bin));
+    let marks = apinata_core::team::ConflictCopies::new(copies_of(&s)).marks_dir();
+    std::fs::create_dir_all(&marks).unwrap();
+    std::fs::write(marks.join("notes.txt"), "").unwrap();
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    open_sync(cx, &s);
+    click(cx, &s, ("team-delete-again", 0usize));
+    assert!(crate::sidebar_delete_for_good::logged(
+        cx,
+        "Could not settle notes.txt: the bin is full, so nothing was deleted."
+    ));
+    assert!(shown(cx, s.win, ("team-clash", 0usize)));
+    assert!(col.path().join("notes.txt").exists());
+}
+
+#[gpui_kit::test]
+fn without_a_trash_delete_again_asks_first(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), with_notes());
+    let bare = shared_origin(&sb, col.path());
+    // The app starts without a trash here.
+    let s = team_started(cx, &sb, &col, |_, _| {}).0;
+    let marks = apinata_core::team::ConflictCopies::new(copies_of(&s)).marks_dir();
+    std::fs::create_dir_all(&marks).unwrap();
+    std::fs::write(marks.join("notes.txt"), "").unwrap();
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    open_sync(cx, &s);
+    let toasts = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.notifications(cx).len())
+            .unwrap()
+    };
+    let before = toasts(cx);
+    let file = col.path().join("notes.txt");
+    // Enter answers Cancel, as in the sidebar.
+    for enter in [true, false] {
+        click(cx, &s, ("team-delete-again", 0usize));
+        let (title, detail) = crate::sidebar_delete_for_good::prompt(cx);
+        assert_eq!(title, "Delete \"notes.txt\"?");
+        assert_eq!(detail, "This is permanent.");
+        if enter {
+            cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
+                .unwrap();
+            cx.run_until_parked();
+        } else {
+            answer_confirm(cx, "confirm-cancel");
+        }
+        assert!(!confirm_open(cx));
+        assert!(file.exists());
+        assert!(shown(cx, s.win, ("team-clash", 0usize)));
+    }
+    assert_eq!(toasts(cx), before, "a cancelled delete is no failure");
+    click(cx, &s, ("team-delete-again", 0usize));
+    answer_confirm(cx, "confirm-delete");
+    assert!(!file.exists());
+    assert!(!shown(cx, s.win, ("team-clash", 0usize)));
+    wait_for(cx, "the delete pushed", |_| {
+        !origin_has(&sb, &bare, "notes.txt", "theirs")
+    });
+}
+
+// The app with a saved side for each of `rels`, in the open sync dialog.
+fn sync_with_copies(
+    cx: &mut TestAppContext,
+    sb: &Sandbox,
+    rels: &[&str],
+) -> (Started, tempfile::TempDir) {
+    http_ready(cx);
+    let col = write_tree(&[("opencollection.yml", ROOT)]);
+    for rel in rels {
+        std::fs::write(col.path().join(rel), "theirs\n").unwrap();
+    }
+    shared_origin(sb, col.path());
+    let s = team_started(cx, sb, &col, |_, _| {}).0;
+    std::fs::create_dir_all(copies_of(&s)).unwrap();
+    for rel in rels {
+        std::fs::write(copies_of(&s).join(rel), "mine\n").unwrap();
+    }
+    start_team_as(cx, sb, &s, Role::Write, FAST);
+    wait_for(cx, "the clashes", |cx| listed(cx, &s) == rels);
+    open_sync(cx, &s);
+    (s, col)
+}
+
+fn listed(cx: &mut TestAppContext, s: &Started) -> Vec<String> {
+    s.ws.read_with(cx, |w, _| {
+        (w.team_clashes(&s.root).into_iter())
+            .map(|c| c.rel)
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_double_click_settles_one_clash(cx: &mut TestAppContext) {
+    use crate::trusted_hosts::mouse_click;
+    let sb = Sandbox::new();
+    let (s, col) = sync_with_copies(cx, &sb, &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    for (id, left) in [
+        ("team-keep-theirs", &["b.txt", "c.txt", "d.txt"][..]),
+        ("team-use-mine", &["c.txt", "d.txt"][..]),
+    ] {
+        mouse_click(cx, s.win, (id, 0), 1);
+        mouse_click(cx, s.win, (id, 0), 2);
+        assert_eq!(
+            listed(cx, &s),
+            left,
+            "the repeat click settled the next row"
+        );
+    }
+    let text = |rel: &str| std::fs::read_to_string(col.path().join(rel)).unwrap();
+    assert_eq!(text("b.txt"), "mine\n");
+    assert_eq!(text("c.txt"), "theirs\n");
+    assert!(copies_of(&s).join("c.txt").exists());
+}
+
+#[gpui_kit::test]
+fn a_press_never_settles_the_row_that_moved_under_it(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent};
+    let sb = Sandbox::new();
+    let (s, _col) = sync_with_copies(cx, &sb, &["a.txt", "b.txt", "c.txt"]);
+    let second = ("team-keep-theirs", 1usize);
+    // The first answer runs only once the test lets it, after the press on the second row.
+    let at = cx
+        .update_window(s.win, |_, w, cx| {
+            w.click(("team-keep-theirs", 0usize), cx);
+            let at = w.find(second).bounds().center();
+            let down = MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            w.dispatch_event(down.to_platform_input(), cx);
+            at
+        })
+        .unwrap();
+    assert_eq!(listed(cx, &s), ["a.txt", "b.txt", "c.txt"]);
+    frame(cx, s.win);
+    assert_eq!(listed(cx, &s), ["b.txt", "c.txt"]);
+    let up = MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Default::default(),
+        click_count: 1,
+    };
+    cx.update_window(s.win, |_, w, cx| {
+        let under = w.find(second).bounds();
+        assert!(under.contains(&at), "the third row is under the pointer");
+        w.dispatch_event(up.to_platform_input(), cx);
+    })
+    .unwrap();
+    frame(cx, s.win);
+    assert_eq!(
+        listed(cx, &s),
+        ["b.txt", "c.txt"],
+        "the press was on the row that moved away"
+    );
+    assert!(copies_of(&s).join("c.txt").exists());
+}
+
+#[gpui_kit::test]
+fn the_keyboard_goes_on_to_the_next_clash(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (s, _col) = sync_with_copies(cx, &sb, &["a.txt", "b.txt", "c.txt"]);
+    let first = ("team-keep-theirs", 0usize);
+    let focused = |cx: &mut TestAppContext| {
+        frame(cx, s.win);
+        cx.update_window(s.win, |_, w, _| w.find(first).focused() == Some(true))
+            .unwrap()
+    };
+    let press = |cx: &mut TestAppContext, key: &str| {
+        cx.update_window(s.win, |_, w, cx| w.press(key, cx))
+            .unwrap();
+        frame(cx, s.win);
+    };
+    for _ in 0..12 {
+        if focused(cx) {
+            break;
+        }
+        press(cx, "tab");
+    }
+    assert!(focused(cx), "Tab reaches the first answer");
+    for left in [&["b.txt", "c.txt"][..], &["c.txt"][..]] {
+        press(cx, "space");
+        assert_eq!(listed(cx, &s), left);
+        assert!(focused(cx), "the next row has the focus");
+    }
 }

@@ -3073,8 +3073,12 @@ your teammates' changes are pulled in, so its Switch branch dialog has no Pull
 or Push. The status bar shows each team collection's sync state, and clicking
 it opens the Team sync dialog, which says what holds the sync up and how to
 clear it. When two people changed the same request, Compare shows both sides,
-and Keep theirs or Use mine settles it. Offline, changes are committed and pushed
-once the server is back.
+and Keep theirs or Use mine settles it. When you deleted a file that a teammate
+changed, Delete again moves it to the trash; without a trash it asks before
+deleting it for good. If the name of the file or of a folder above it is spelled
+differently on disk by then, even only in capitals, Delete again and Use mine
+change nothing and say so. Offline, changes are committed and pushed once the
+server is back.
 
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
@@ -3625,8 +3629,11 @@ update. `--check --format json` prints
 download page) and `notes_error`.
 In the app, use Check for updates, in the command palette or the app menu's Help
 submenu; View notes in the update notice shows the
-same lists, and installing stays a separate step. The app also checks by itself
-when it starts, at most once a day; turn that off with Check automatically under
+same lists, and installing stays a separate step. Later hides the notice; the
+status bar then shows Update to and the version, and a click there brings the
+notice back until you close the app. Otherwise the status bar shows your
+version, which opens About Apinata. The app also checks by itself when it
+starts, at most once a day; turn that off with Check automatically under
 Updates in Preferences. The updater replaces a standalone CLI binary, an
 AppImage, a macOS `.app` or the Windows installer's install. It leaves a `.deb`
 install to the package manager and the CLI that ships with the app to the
