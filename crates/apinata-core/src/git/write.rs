@@ -266,7 +266,7 @@ fn cap_output(stdout: &[u8], stderr: &[u8]) -> String {
 }
 
 /// A write's time limit: the configured one, but at least 120 seconds.
-fn write_timeout(configured: Duration) -> Duration {
+pub(super) fn write_timeout(configured: Duration) -> Duration {
     configured.max(MIN_WRITE_TIMEOUT)
 }
 
