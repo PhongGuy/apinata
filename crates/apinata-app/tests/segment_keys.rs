@@ -35,6 +35,7 @@ fn prefs_on_theme(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "pref-theme");
     // The first two Tabs stop on the General section's autosave and preview tabs checkboxes.
     keys(cx, &s, "tab tab tab");
     assert_eq!(

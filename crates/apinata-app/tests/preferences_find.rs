@@ -291,7 +291,12 @@ fn every_text_a_row_shows_finds_that_row(cx: &mut TestAppContext) {
         for mode in MODES {
             set(cx, |p| p.proxy.mode = mode);
             look_up(cx, &s, &view, "");
-            for (row, text) in row_texts(cx, &s).difference(&seen.clone()) {
+            let mut texts = BTreeSet::new();
+            for page in PREFS_PAGES {
+                prefs_page(cx, &s, page);
+                texts.extend(row_texts(cx, &s));
+            }
+            for (row, text) in texts.difference(&seen.clone()) {
                 // A picker's name repeats its label and choice, and Reset is on many rows.
                 if text == "Reset" || text.contains(": ") {
                     continue;

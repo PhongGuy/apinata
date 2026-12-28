@@ -234,10 +234,12 @@ fn escape_in_the_zoom_field_closes(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     opened(cx, &s);
+    prefs_show(cx, &s, "zoom");
     tab_to(cx, s.win, "zoom");
     press(cx, &s, "escape");
     assert!(!dialog_open(cx, &s), "Escape from a tabbed-to Zoom field");
     opened(cx, &s);
+    prefs_show(cx, &s, "zoom");
     replace_input(cx, s.win, None, "zoom", "200");
     press(cx, &s, "enter");
     assert!(dialog_open(cx, &s), "Enter only applies the zoom");

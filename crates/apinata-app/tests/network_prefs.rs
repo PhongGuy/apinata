@@ -91,6 +91,7 @@ fn manual_proxy_rows_edit_the_settings(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "global-proxy-mode");
     assert!(!present(cx, s.win, "pref-proxy-host"));
     choose(cx, &s, "global-proxy-mode", 2);
     assert_eq!(settings(cx).proxy.mode, ProxyMode::Manual);
@@ -323,6 +324,7 @@ fn pac_rows_edit_the_source_and_refetch(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     let view = open_prefs(cx, &s);
+    prefs_show(cx, &s, "global-proxy-mode");
     assert!(!present(cx, s.win, "global-proxy-pac"));
     choose(cx, &s, "global-proxy-mode", 3);
     assert_eq!(settings(cx).proxy.mode, ProxyMode::Pac);

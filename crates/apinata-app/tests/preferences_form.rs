@@ -60,6 +60,7 @@ fn the_current_choice_is_marked_and_a_click_moves_it(cx: &mut TestAppContext) {
         p.response_orientation = Orientation::Horizontal;
     });
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-theme");
     assert_eq!(
         marks(cx, s.win, "theme", 3),
         [Some(false), Some(true), Some(false)]
@@ -92,6 +93,7 @@ fn the_title_bar_choice_is_marked(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-title-bar");
     assert_eq!(
         marks(cx, s.win, "title-bar-mode", 2),
         [Some(true), Some(false)]
@@ -109,68 +111,56 @@ fn rows_sit_in_their_sections_in_two_shared_columns(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
-    cx.update_window(s.win, |_, w, cx| {
-        w.render_frame(cx);
-        let groups: [(&'static str, &[&'static str]); 4] = [
-            (
-                "prefs-appearance",
-                &["pref-theme", "pref-orientation", "pref-zoom"],
-            ),
-            ("prefs-editor", &["pref-response-font"]),
-            (
-                "prefs-network",
-                &["pref-verify-tls", "pref-body-cap", "prefs-network-note"],
-            ),
-            ("prefs-updates", &["pref-updates-unavailable"]),
-        ];
-        for (section, rows) in groups {
-            for row in rows {
+    // Each page's elements, with the rows whose label and control must share the columns.
+    let groups: [(&'static str, &[&'static str], &[&'static str]); 4] = [
+        (
+            "prefs-appearance",
+            &[],
+            &["pref-theme", "pref-orientation", "pref-zoom"],
+        ),
+        ("prefs-editor", &[], &["pref-response-font"]),
+        (
+            "prefs-network",
+            &["prefs-network-note"],
+            &["pref-verify-tls", "pref-body-cap"],
+        ),
+        ("prefs-updates", &[], &["pref-updates-unavailable"]),
+    ];
+    let mut cols = Vec::new();
+    for (section, others, rows) in groups {
+        prefs_show(cx, &s, rows[0]);
+        cx.update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            for row in others.iter().chain(rows) {
                 assert!(
                     w.within(section).try_find(*row).is_some(),
                     "{row} in {section}"
                 );
             }
-        }
-        let title_bar = w
-            .within("prefs-appearance")
-            .try_find("pref-title-bar")
-            .is_some();
-        assert_eq!(title_bar, cfg!(target_os = "linux"));
-        let tops: Vec<_> = ["prefs-appearance", "prefs-network", "prefs-updates"]
-            .iter()
-            .map(|id| w.find(*id).bounds().top())
-            .collect();
-        assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
-        let rows = [
-            "pref-theme",
-            "pref-orientation",
-            "pref-zoom",
-            "pref-response-font",
-            "pref-verify-tls",
-            "pref-body-cap",
-            "pref-updates-unavailable",
-        ];
-        let cols: Vec<_> = rows
-            .iter()
-            .map(|r| {
-                let label = w.within(*r).find("form-label").bounds();
-                let control = w.within(*r).find("form-control").bounds();
+            for row in rows {
+                let label = w.within(*row).find("form-label").bounds();
+                let control = w.within(*row).find("form-control").bounds();
                 let overlap = label.top().max(control.top()) < label.bottom().min(control.bottom());
-                assert!(overlap, "{r} wrapped onto two lines");
-                (label.left(), control.left())
-            })
-            .collect();
-        assert!(cols.windows(2).all(|p| p[0] == p[1]), "{cols:?}");
-        assert_eq!(
-            w.find("body-cap").bounds().size.width,
-            at_zoom(FORM_INPUT_WIDTH, 1.0)
-        );
-        assert_eq!(
-            w.find("zoom").bounds().size.width,
-            at_zoom(FORM_INPUT_WIDTH, 1.0)
-        );
-    })
-    .unwrap();
+                assert!(overlap, "{row} wrapped onto two lines");
+                cols.push((label.left(), control.left()));
+            }
+        })
+        .unwrap();
+    }
+    assert!(cols.windows(2).all(|p| p[0] == p[1]), "{cols:?}");
+    for field in ["body-cap", "zoom"] {
+        prefs_show(cx, &s, field);
+        let width = bounds_of(cx, s.win, field).size.width;
+        assert_eq!(width, at_zoom(FORM_INPUT_WIDTH, 1.0), "{field}");
+    }
+    let title_bar = cx
+        .update_window(s.win, |_, w, _| {
+            w.within("prefs-appearance")
+                .try_find("pref-title-bar")
+                .is_some()
+        })
+        .unwrap();
+    assert_eq!(title_bar, cfg!(target_os = "linux"));
 }
 
 #[gpui_kit::test]
@@ -178,6 +168,7 @@ fn the_title_outranks_the_headings_and_choices_sit_on_a_track(cx: &mut TestAppCo
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-theme");
     cx.update_window(s.win, |_, w, _| {
         let title = w.find("prefs-title").bounds();
         let heading = w.find("prefs-appearance-heading").bounds();
@@ -519,6 +510,7 @@ fn a_long_preferences_label_wraps_in_its_column(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-keep-default-cas");
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
         let label = w
@@ -640,6 +632,7 @@ fn the_layout_choices_read_stacked_and_side_by_side(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "orientation");
     let labels: Vec<Option<String>> = cx
         .update_window(s.win, |_, w, cx| {
             w.render_frame(cx);

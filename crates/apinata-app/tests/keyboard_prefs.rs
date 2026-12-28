@@ -26,6 +26,7 @@ fn every_command_has_a_row_with_its_keys(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     assert!(shown(cx, &s, "prefs-keyboard"));
     assert!(shown(cx, &s, "prefs-keyboard-note"));
     for c in registry() {
@@ -112,6 +113,7 @@ fn a_reset_button_restores_one_command(cx: &mut TestAppContext) {
         o.insert("tabs.close".into(), vec![]);
     });
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     assert_eq!(
         key_label(cx, &s, "view.toggle_sidebar"),
         Some(secondary("\\"))
@@ -158,6 +160,7 @@ fn hand_edited_conflicts_and_invalid_entries_are_marked(cx: &mut TestAppContext)
         o.insert("tabs.reopen".into(), vec!["secondary-shift-[".into()]);
     });
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     assert!(shown(cx, &s, "key-view.toggle_sidebar-conflict"));
     assert!(shown(cx, &s, "key-tabs.close-conflict"));
     assert!(!shown(cx, &s, "key-tabs.reopen-conflict"));
@@ -201,6 +204,7 @@ fn unbind_removes_a_default_shortcut(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "key-view.toggle_theme");
     assert!(!shown(cx, &s, "key-view.toggle_theme-unbind"));
     let name = cx
         .update_window(s.win, |_, w, cx| {
@@ -252,6 +256,7 @@ fn the_shortcut_list_is_one_tab_stop_with_arrow_keys(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     let ids: Vec<_> = registry().iter().map(|c| c.id).collect();
     let (first, second, last) = (ids[0], ids[1], ids[ids.len() - 1]);
     tab_to(cx, s.win, LIST);
@@ -349,6 +354,7 @@ fn the_focused_row_names_its_command_keys_and_actions(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     let list = cx
         .update_window(s.win, |_, w, cx| {
             w.render_frame(cx);
@@ -391,6 +397,7 @@ fn end_scrolls_the_last_row_into_view(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     let last = registry().last().unwrap().id;
     tab_to(cx, s.win, LIST);
     press_key(cx, s.win, "end");
@@ -417,6 +424,7 @@ fn home_shows_the_keyboard_heading_and_the_ring_top(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     tab_to(cx, s.win, LIST);
     press_key(cx, s.win, "end");
     frame(cx, s.win);
@@ -506,15 +514,9 @@ fn keyboard_rows_line_up_with_other_sections(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
-    let (key_row, other) = cx
-        .update_window(s.win, |_, w, cx| {
-            w.render_frame(cx);
-            (
-                w.find("key-view.toggle_sidebar").bounds(),
-                w.find("pref-autosave").bounds(),
-            )
-        })
-        .unwrap();
+    let other = bounds_of(cx, s.win, "pref-autosave");
+    prefs_show(cx, &s, "key-view.toggle_sidebar");
+    let key_row = bounds_of(cx, s.win, "key-view.toggle_sidebar");
     assert_eq!(key_row.left(), other.left());
     assert_eq!(key_row.right(), other.right());
 }

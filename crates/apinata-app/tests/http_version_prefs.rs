@@ -51,6 +51,7 @@ fn the_network_section_switches_the_version(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-http-version");
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
         assert!(

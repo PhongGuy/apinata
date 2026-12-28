@@ -67,6 +67,7 @@ fn enter_on_the_close_button_closes_preferences_and_keeps_a_typed_field(cx: &mut
     open_prefs(cx, &s);
     assert_app_x(cx, s.win);
     // Typed but never confirmed: closing commits it, as the close button always has.
+    prefs_show(cx, &s, "zoom");
     replace_input(cx, s.win, None, "zoom", "150");
     enter_on(cx, s.win, "close");
     frame(cx, s.win);

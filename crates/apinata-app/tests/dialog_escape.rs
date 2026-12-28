@@ -71,14 +71,14 @@ fn escape_closes_prefs_after(cx: &mut TestAppContext, clicks: &[Click]) {
 #[gpui_kit::test]
 fn escape_closes_preferences_after_a_theme_click(cx: &mut TestAppContext) {
     for ix in 0..3 {
-        escape_closes_prefs_after(cx, &[Click::Segment("theme", ix)]);
+        escape_closes_prefs_after(cx, &[Click::SegmentShown("theme", ix)]);
     }
 }
 
 #[gpui_kit::test]
 fn escape_closes_preferences_after_the_other_appearance_segments(cx: &mut TestAppContext) {
-    escape_closes_prefs_after(cx, &[Click::Segment("orientation", 1)]);
-    escape_closes_prefs_after(cx, &[Click::Segment("title-bar-mode", 1)]);
+    escape_closes_prefs_after(cx, &[Click::SegmentShown("orientation", 1)]);
+    escape_closes_prefs_after(cx, &[Click::SegmentShown("title-bar-mode", 1)]);
 }
 
 #[gpui_kit::test]
@@ -106,8 +106,8 @@ fn escape_closes_preferences_after_the_network_and_script_segments(cx: &mut Test
 fn escape_closes_preferences_after_a_click_on_other_controls(cx: &mut TestAppContext) {
     escape_closes_prefs_after(cx, &[Click::On("autosave".into())]);
     escape_closes_prefs_after(cx, &[Click::On("prefs-nav-appearance".into())]);
-    escape_closes_prefs_after(cx, &[Click::On("zoom".into())]);
-    escape_closes_prefs_after(cx, &[Click::On("zoom-reset".into())]);
+    escape_closes_prefs_after(cx, &[Click::OnShown("zoom")]);
+    escape_closes_prefs_after(cx, &[Click::OnShown("zoom-reset")]);
 }
 
 // The clicks must not cost the search its first Escape: with text in it, Escape clears it.

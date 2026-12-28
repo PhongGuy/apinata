@@ -58,6 +58,7 @@ fn preferences_switch_the_title_bar_and_the_shell_requests_it(cx: &mut gpui_kit:
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "pref-title-bar");
     cx.update_window(s.win, |_, w, cx| {
         w.within("title-bar-mode").click(1usize, cx)
     })
