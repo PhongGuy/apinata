@@ -1,5 +1,6 @@
 //! Replacing a file with a finished one, also while another program has it open.
 
+use crate::document::temp_path;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -20,6 +21,56 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Synced before the rename, so a power cut never leaves the new name on an empty file.
     temp.as_file().sync_all()?;
     persist_over(temp, path)
+}
+
+/// Who may read a file that [`write_replacing`] creates, on Unix.
+#[derive(Clone, Copy)]
+pub(crate) enum NewFile {
+    /// Its owner only, as `.env` holds secrets.
+    Private,
+    /// Whoever the umask lets, as for any other new file.
+    Shared,
+}
+
+/// Replace `path` through a temporary file and a rename, keeping an existing file's mode;
+/// `new_file` decides the mode of a new one. A rename that has to wait fails once `path` no
+/// longer matches `seen`.
+pub(crate) fn write_replacing(
+    path: &Path,
+    bytes: &[u8],
+    seen: Fingerprint,
+    #[cfg_attr(not(unix), expect(unused_variables, reason = "modes are Unix only"))]
+    new_file: NewFile,
+) -> io::Result<()> {
+    let existing = match fs::metadata(path) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let temp = temp_path(path);
+    let _ = fs::remove_file(&temp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(match new_file {
+            NewFile::Private => 0o600,
+            NewFile::Shared => 0o666,
+        });
+    }
+    // A name that is taken again belongs to another save, so nothing is removed then.
+    let mut file = options.open(&temp)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| existing.map_or(Ok(()), |permissions| file.set_permissions(permissions)));
+    drop(file);
+    if written.is_err() {
+        remove_temp(&temp);
+        return written;
+    }
+    install_temp(&temp, path, Some(seen))
 }
 
 /// Moves a finished temporary file over `to`, keeping its mode; removes it on failure.

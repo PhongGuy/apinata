@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::ConflictCopies;
+use crate::file_replace::{Fingerprint, NewFile, write_replacing};
 use crate::in_place::{FileAt, Refusal, file_at};
 use crate::trash::{Trash, TrashError};
 
@@ -92,6 +93,25 @@ impl ConflictCopies {
         }
         self.forget_deleted(rel)
             .map_err(|source| io_at(&self.marks_dir().join(rel), source))
+    }
+
+    /// Puts the copy at `rel` in place under `root`, making missing folders, then drops it. Only
+    /// the file of that exact name is replaced, in one step. On any error the copy stays.
+    pub fn use_mine(&self, root: &Path, rel: &str) -> Result<(), ClashError> {
+        let mine = self
+            .read(rel)
+            .map_err(|source| io_at(&self.dir().join(rel), source))?;
+        let file = root.join(rel);
+        // Taken before the check, so a change after it stops a rename that has to wait.
+        let seen = Fingerprint::of(&file);
+        self.is_there(root, rel)?;
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|source| io_at(parent, source))?;
+        }
+        write_replacing(&file, &mine, seen, NewFile::Shared)
+            .map_err(|source| io_at(&file, source))?;
+        self.remove(rel)
+            .map_err(|source| io_at(&self.dir().join(rel), source))
     }
 
     /// Whether the file at `rel` below `root` is there under that exact name. False when it is

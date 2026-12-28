@@ -87,6 +87,29 @@ impl Clash {
         self.copies.delete_again(self.dir.path(), rel, bin)
     }
 
+    /// Saves "mine" for `rel`.
+    fn saved(self, rel: &str) -> Clash {
+        put(self.copies.dir(), rel, "mine");
+        self
+    }
+
+    fn use_mine(&self, rel: &str) -> Result<(), ClashError> {
+        self.copies.use_mine(self.dir.path(), rel)
+    }
+
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.dir.path().join(rel)).expect("read")
+    }
+
+    /// Puts mine in place at `rel`, which is refused as `want` says and changes nothing.
+    #[track_caller]
+    fn refuses_mine(&self, rel: &str, want: fn(&ClashError) -> bool) {
+        let before = self.all();
+        let refused = self.use_mine(rel).expect_err("refused");
+        assert!(want(&refused), "{rel}: {refused:?}");
+        assert_eq!(self.all(), before, "{rel}");
+    }
+
     /// Everything in the collection and in the store of saved sides.
     fn all(&self) -> [Vec<(String, String)>; 2] {
         [listing(self.dir.path()), listing(self.kept.path())]
@@ -231,4 +254,104 @@ fn a_name_windows_reads_as_another_is_refused() {
     for rel in ["notes.", "notes "] {
         c.refuses_delete(rel, |e| matches!(e, ClashError::UnsafeName));
     }
+}
+
+#[test]
+fn use_mine_puts_the_saved_side_in_place_and_drops_it() {
+    let c = Clash::new(&["a.txt"])
+        .saved("a.txt")
+        .saved("new/deep/b.txt");
+    for rel in ["a.txt", "new/deep/b.txt"] {
+        c.use_mine(rel).expect("written");
+        assert_eq!(c.read(rel), "mine", "{rel}");
+    }
+    assert!(c.copies.list().expect("lists").is_empty());
+    let names: Vec<String> = listing(c.dir.path()).into_iter().map(|(n, _)| n).collect();
+    let want = [
+        "a.txt",
+        "new",
+        "new/deep",
+        "new/deep/b.txt",
+        "opencollection.yml",
+    ];
+    assert_eq!(names, want, "no temporary file stays");
+}
+
+#[test]
+fn use_mine_never_writes_to_a_file_that_is_spelled_differently_now() {
+    let c = Clash::new(&["notes.txt", "sub/n.txt"])
+        .saved("notes.txt")
+        .saved("sub/n.txt")
+        .saved("sub/new.txt");
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    respell(&c.dir, "notes.txt", "Notes.txt");
+    respell(&c.dir, "sub", "Sub");
+    for rel in ["notes.txt", "sub/n.txt", "sub/new.txt"] {
+        c.refuses_mine(rel, |e| matches!(e, ClashError::Renamed));
+    }
+    respell(&c.dir, "Notes.txt", "notes.txt");
+    c.use_mine("notes.txt").expect("written");
+    assert_eq!(c.read("notes.txt"), "mine");
+}
+
+#[test]
+fn use_mine_never_writes_through_a_link_or_over_a_folder() {
+    let out = TempDir::new().expect("tempdir");
+    put(out.path(), "n.txt", "outside");
+    let c = Clash::new(&["folder/x.txt", "file"])
+        .saved("l.txt")
+        .saved("l/n.txt")
+        .saved("l/new.txt")
+        .saved("folder")
+        .saved("file/n.txt");
+    link(&out.path().join("n.txt"), &c.dir.path().join("l.txt"));
+    link(out.path(), &c.dir.path().join("l"));
+    let outside = listing(out.path());
+    for rel in ["l.txt", "l/n.txt", "l/new.txt"] {
+        c.refuses_mine(rel, |e| matches!(e, ClashError::Linked));
+    }
+    for rel in ["folder", "file/n.txt"] {
+        c.refuses_mine(rel, |e| matches!(e, ClashError::NotAFile));
+    }
+    assert_eq!(listing(out.path()), outside);
+}
+
+#[test]
+fn use_mine_without_a_saved_side_leaves_their_file() {
+    let c = Clash::new(&["a.txt"]);
+    c.refuses_mine(
+        "a.txt",
+        |e| matches!(e, ClashError::Io { source, .. } if source.kind() == ErrorKind::NotFound),
+    );
+}
+
+#[test]
+fn settings_are_written_in_any_spelling() {
+    let c = Clash::new(&["f/folder.yml"]).saved("f/folder.yml");
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    respell(&c.dir, "f/folder.yml", "f/Folder.yml");
+    c.use_mine("f/folder.yml").expect("written");
+    assert_eq!(c.read("f/folder.yml"), "mine");
+    let count = fs::read_dir(c.dir.path().join("f")).expect("lists").count();
+    assert_eq!(count, 1, "one settings file");
+}
+
+#[cfg(unix)]
+#[test]
+fn use_mine_keeps_the_mode_and_gives_a_new_file_the_usual_one() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let c = Clash::new(&["run.sh", "plain.txt"])
+        .saved("run.sh")
+        .saved("new.txt");
+    let at = |rel: &str| c.dir.path().join(rel);
+    let mode = |rel: &str| fs::metadata(at(rel)).expect("meta").permissions().mode() & 0o777;
+    fs::set_permissions(at("run.sh"), fs::Permissions::from_mode(0o750)).expect("chmod");
+    c.use_mine("run.sh").expect("written");
+    c.use_mine("new.txt").expect("written");
+    assert_eq!(mode("run.sh"), 0o750);
+    assert_eq!(mode("new.txt"), mode("plain.txt"));
 }
