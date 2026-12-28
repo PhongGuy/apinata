@@ -972,7 +972,7 @@ fn read_unless_hidden(full: &Path, hidden: bool) -> std::io::Result<Vec<u8>> {
 }
 
 /// Whether a file of this name in `environments/` is an environment, as `open` decides.
-fn is_environment_file(name: &str) -> bool {
+pub(crate) fn is_environment_file(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e == "yml")
 }
 

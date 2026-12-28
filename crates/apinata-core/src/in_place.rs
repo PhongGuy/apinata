@@ -2,7 +2,9 @@
 //! removes or renames an entry only while it is the one that was loaded.
 
 use crate::collection::settings_name::{has_kind, settings_part};
-use crate::collection::{ENVIRONMENTS_DIR, FOLDER_FILE, Ignore, ROOT_FILE, WORKSPACE_FILE};
+use crate::collection::{
+    ENVIRONMENTS_DIR, FOLDER_FILE, Ignore, ROOT_FILE, WORKSPACE_FILE, is_environment_file,
+};
 use crate::document::read_regular_text;
 use crate::error::{DiskAction, TreeError};
 use crate::item_path::ItemPath;
@@ -269,11 +271,9 @@ pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FileAt::Missing),
             Err(source) => return Err(Refusal::Io { path: full, source }),
         };
-        if !is_settings(&parts[..=ix], &full, &meta) {
-            let names = names_in(&dir).map_err(|source| Refusal::Io { path: dir, source })?;
-            if !names.contains(OsStr::new(name)) {
-                return Ok(FileAt::Renamed);
-            }
+        let names = names_in(&dir).map_err(|source| Refusal::Io { path: dir, source })?;
+        if !names.contains(OsStr::new(name)) && !is_settings(&parts, ix, &full, &meta) {
+            return Ok(FileAt::Renamed);
         }
         if meta.is_symlink() {
             return Ok(FileAt::Linked);
@@ -287,18 +287,21 @@ pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
     Ok(FileAt::File)
 }
 
-/// Whether the entry at `full`, which the disk finds as `parts` below the root, is settings that a
-/// collection reads under any spelling. What can't be told is none, so its exact name decides.
-fn is_settings(parts: &[&str], full: &Path, meta: &fs::Metadata) -> bool {
-    let is_read = match parts {
+/// Whether part `ix` of the path `parts`, which the disk finds at `full` in another spelling, is
+/// what a collection reads as settings in any spelling. What can't be told is none.
+fn is_settings(parts: &[&str], ix: usize, full: &Path, meta: &fs::Metadata) -> bool {
+    let so_far = &parts[..=ix];
+    let is_read = match so_far {
         // The root has no `folder.yml`, and what lies in `environments` is no folder of the tree.
         [FOLDER_FILE] => false,
         [dir, _, ..] if dir.eq_ignore_ascii_case(ENVIRONMENTS_DIR) => false,
+        // The folder counts for its environments alone, not for other files in it.
+        [ENVIRONMENTS_DIR] => matches!(parts, [_, name] if is_environment_file(name)),
         // A request may be called so too.
         [WORKSPACE_FILE] => read_regular_text(full).is_ok_and(|text| is_workspace_text(&text)),
-        _ => found_by_lookup(parts),
+        _ => found_by_lookup(so_far),
     };
-    is_read && parts.last().is_some_and(|name| has_kind(name, meta))
+    is_read && has_kind(parts[ix], meta)
 }
 
 /// Whether Windows reads a name as another one. It drops a dot or a space at the end, so a delete

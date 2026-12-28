@@ -40,6 +40,7 @@ pub(crate) use dotenv_write::{
 pub(crate) use ignore::Ignore;
 pub use ignore::{IgnorePolicy, OpenOptions};
 pub use paste::PasteSource;
+pub(crate) use reload::is_environment_file;
 pub use reload::{Change, ChangeKind, ItemKind};
 use settings_name::settings_part;
 pub use snapshot::{DraftSnapshot, SnapshotError};

@@ -412,17 +412,21 @@ fn a_folder_that_cannot_be_listed_is_an_error() {
     let dir = dir_with(&[]);
     let sub = dir.path().join("sub");
     fs::create_dir(&sub).expect("mkdir");
-    fs::write(sub.join("n.txt"), "n").expect("write");
+    for name in ["n.txt", "folder.yml"] {
+        fs::write(sub.join(name), "n").expect("write");
+    }
     let mode = |bits| fs::set_permissions(&sub, fs::Permissions::from_mode(bits)).expect("mode");
     mode(0o311);
     // Root lists every folder, so there is nothing to see then.
     let hidden = fs::read_dir(&sub).is_err();
-    let found = file_at(dir.path(), "sub/n.txt");
+    let found = ["sub/n.txt", "sub/folder.yml"].map(|rel| file_at(dir.path(), rel));
     mode(0o755);
     if hidden {
-        assert!(
-            matches!(&found, Err(Refusal::Io { path, .. }) if *path == sub),
-            "{found:?}"
-        );
+        for found in found {
+            assert!(
+                matches!(&found, Err(Refusal::Io { path, .. }) if *path == sub),
+                "{found:?}"
+            );
+        }
     }
 }

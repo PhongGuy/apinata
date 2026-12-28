@@ -492,6 +492,35 @@ fn a_folder_file_below_environments_is_another_one_in_another_case() {
     refuses_another_spelling("Environments/sub/Folder.yml", "Environments/sub/folder.yml");
 }
 
+// Only the environments in it are read whatever the spelling of the folder.
+#[test]
+fn another_file_in_the_environments_folder_is_another_one_in_another_case() {
+    refuses_another_spelling("Environments/notes.txt", "environments/notes.txt");
+}
+
+#[test]
+fn a_file_deeper_in_the_environments_folder_is_another_one_in_another_case() {
+    refuses_another_spelling("Environments/sub/r.yml", "environments/sub/r.yml");
+}
+
+#[test]
+fn a_file_with_another_ending_is_no_environment() {
+    refuses_another_spelling("Environments/dev.YML", "environments/dev.YML");
+}
+
+#[test]
+fn an_environment_is_settled_in_any_spelling_of_its_folder() {
+    let (there, meant) = ("Environments/dev.yml", "environments/dev.yml");
+    let c = Clash::new(&[there]).deleted(meant).saved(meant);
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    c.use_mine(meant).expect("written");
+    assert_eq!(c.read(there), "mine");
+    c.delete(meant, None).expect("deleted");
+    assert!(!exists(&c.dir, there));
+}
+
 const WORKSPACE: &str =
     "opencollection: 1.0.0\ninfo:\n  name: W\n  type: workspace\ncollections: []\n";
 
