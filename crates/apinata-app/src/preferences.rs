@@ -2581,9 +2581,10 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
                 }
             })
     });
-    // `open_dialog` focused the kit's host above our view; focus the view so its context
-    // is on the dispatch path from the start.
-    window.focus(&view.focus_handle(cx), cx);
+    // `open_dialog` focused the kit's host above our view. The search takes the keys instead,
+    // so typing finds a setting at once and the Preferences keys work from the start.
+    let search = view.read(cx).search.read(cx).focus_handle(cx);
+    window.focus(&search, cx);
     Some(view)
 }
 

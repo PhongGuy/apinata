@@ -258,8 +258,8 @@ fn the_close_button_is_the_last_tab_stop(cx: &mut TestAppContext) {
             break;
         }
     }
-    // The search, the list and General's two boxes, then the button.
-    assert_eq!(tabs, Some(5));
+    // The focus starts in the search: the list and General's two boxes, then the button.
+    assert_eq!(tabs, Some(4));
     press_key(cx, s.win, "tab");
     assert!(holds_focus(cx, s.win, "prefs-search"));
     assert_app_x(cx, s.win);

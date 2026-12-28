@@ -151,14 +151,38 @@ fn query(
 }
 
 #[gpui_kit::test]
-fn ctrl_f_focuses_the_search_right_after_opening(cx: &mut TestAppContext) {
+fn preferences_opens_ready_to_search(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     let view = opened(cx, &s);
-    assert!(!search_focused(cx, &s, &view));
-    press(cx, &s, &secondary("f"));
     assert!(search_focused(cx, &s, &view));
-    assert!(dialog_open(cx, &s));
+    press(cx, &s, "z o o m");
+    assert_eq!(query(cx, &view), "zoom");
+    assert!(present(cx, s.win, "pref-zoom"));
+}
+
+#[gpui_kit::test]
+fn a_narrow_preferences_opens_ready_to_search(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    gpui_kit::VisualTestContext::from_window(s.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)));
+    let view = opened(cx, &s);
+    assert!(search_focused(cx, &s, &view));
+}
+
+#[gpui_kit::test]
+fn preferences_opened_at_a_setting_leaves_the_search_alone(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let view = cx
+        .update_window(s.win, |_, w, cx| {
+            apinata_app::preferences::open_at("pref-zoom", w, cx)
+        })
+        .unwrap()
+        .unwrap();
+    prefs_settle(cx, &s);
+    assert!(!search_focused(cx, &s, &view));
 }
 
 #[gpui_kit::test]

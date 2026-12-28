@@ -316,3 +316,32 @@ fn a_reveal_works_again_and_during_a_search_in_the_single_column(cx: &mut TestAp
     }
     assert!(!present(cx, s.win, "key-view.toggle_sidebar-tint"));
 }
+
+/// Follows `link` with Enter and closes Preferences with Escape, which must end on the link.
+fn there_and_back(cx: &mut TestAppContext, s: &Started, link: &'static str) {
+    tab_to(cx, s.win, link);
+    press_key(cx, s.win, "enter");
+    prefs_settle(cx, s);
+    assert!(present(cx, s.win, "preferences"), "{link}");
+    press_key(cx, s.win, "escape");
+    prefs_settle(cx, s);
+    assert!(!present(cx, s.win, "preferences"), "{link}");
+    assert!(holds_focus(cx, s.win, link), "{link}");
+}
+
+#[gpui_kit::test]
+fn closing_preferences_gives_the_focus_back_to_the_link(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| {
+        w.click(("section", Section::Settings as usize), cx)
+    })
+    .unwrap();
+    there_and_back(cx, &s, "set-timeout-open-prefs");
+    collection_section(cx, &s, ConfigSection::Network);
+    there_and_back(cx, &s, "proxy-mode-open-prefs");
+    collection_section(cx, &s, ConfigSection::Scripts);
+    there_and_back(cx, &s, "script-decision-open-prefs");
+}
