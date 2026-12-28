@@ -929,6 +929,7 @@ impl Collection {
                     root: &root,
                     item: file,
                     kind: Kind::File,
+                    ignore: None,
                 };
                 removed(file.remove_file())?;
             }
@@ -1142,6 +1143,7 @@ impl Collection {
             root: &self.root,
             item,
             kind,
+            ignore: Some(&self.ignore),
         }
     }
 

@@ -248,6 +248,7 @@ jobs:
       - run: "cargo test -p apinata-core --locked --test integration edit_info::"
       - run: "cargo test -p apinata-core --locked --test integration cut_siblings::"
       - run: "cargo test -p apinata-core --locked --lib in_place::"
+      - run: "cargo test -p apinata-core --locked --lib collection::settings_name::"
       - run: "cargo test -p apinata-core --locked --test integration in_place_names::"
       - run: "cargo test -p apinata-core --locked --test integration in_place_tree::"
       - run: "cargo test -p apinata-core --locked --test integration in_place_env::"

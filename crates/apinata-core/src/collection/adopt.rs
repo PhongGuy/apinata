@@ -1,6 +1,7 @@
 //! Opening a conflict copy, the local side a team sync kept aside, as a request's unsaved
 //! edits, so the existing conflict banners settle it.
 
+use super::settings_name::settings_part;
 use super::{
     Collection, ENVIRONMENTS_DIR, Folder, WORKSPACE_FILE, dir_name_of, is_item_file, sort_lists,
 };
@@ -16,16 +17,17 @@ use std::path::Path;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AdoptError {
-    /// The path names no request: a folder file, an environment or another item type.
+    /// The path names no request: a folder file, an environment, either of them spelled in
+    /// another case where names ignore case, or another item type.
     #[error("only a request's copy opens as its edits")]
     NotARequest,
     /// The collection ignores the file, so it reads as gone and the copy has no place.
     #[error("the collection ignores this file")]
     Ignored,
-    /// The copy does not parse as a request.
+    /// The copy does not parse as a request, or the disk can't say what its file is.
     #[error("the copy does not load: {message}")]
     Unreadable {
-        /// What the parser reported.
+        /// What the parser or the disk reported.
         message: String,
     },
 }
@@ -51,6 +53,15 @@ impl Collection {
             || self.opaque_item(item).is_some()
         {
             return Err(AdoptError::NotARequest);
+        }
+        // A disk that can't say whether the file is settings refuses the copy too.
+        match settings_part(&self.ignore, item) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(AdoptError::NotARequest),
+            Err(e) => {
+                let message = format!("{item}: {e}");
+                return Err(AdoptError::Unreadable { message });
+            }
         }
         // An ignored file reads as gone, so its copy would come back as a request it never was.
         let full = item.to_path(&self.root);

@@ -448,3 +448,119 @@ fn use_mine_keeps_the_mode_and_gives_a_new_file_the_usual_one() {
     assert_eq!(mode("run.sh"), 0o750);
     assert_eq!(mode("new.txt"), mode("plain.txt"));
 }
+
+/// Settles `meant` both ways while the disk has `there`, which differs only in case.
+#[track_caller]
+fn refuses_another_spelling(there: &str, meant: &str) {
+    let c = Clash::new(&[there]).deleted(meant).saved(meant);
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    c.refuses_delete(meant, |e| matches!(e, ClashError::Renamed));
+    c.refuses_mine(meant, |e| matches!(e, ClashError::Renamed));
+}
+
+// A collection reads only a file as settings, never what lies in a folder called so.
+#[test]
+fn a_folder_called_as_settings_is_another_one_in_another_case() {
+    refuses_another_spelling("Folder.yml/x.txt", "folder.yml/x.txt");
+    refuses_another_spelling("f/Folder.yml/x", "f/folder.yml/x");
+}
+
+#[test]
+fn a_folder_with_the_fixed_name_is_not_the_one_in_another_case() {
+    refuses_another_spelling("folder.yml/x.txt", "Folder.yml/x.txt");
+    refuses_another_spelling("f/folder.yml/x", "f/Folder.yml/x");
+}
+
+#[test]
+fn an_environment_called_folder_is_another_one_in_another_case() {
+    refuses_another_spelling("environments/Folder.yml", "environments/folder.yml");
+    refuses_another_spelling("environments/folder.yml", "environments/Folder.yml");
+}
+
+// The root has no `folder.yml`, so there `Folder.yml` is a request.
+#[test]
+fn a_request_called_folder_in_the_root_is_another_file() {
+    refuses_another_spelling("Folder.yml", "folder.yml");
+}
+
+// Nothing below `environments` is a folder of the tree, so none there has settings.
+#[test]
+fn a_folder_file_below_environments_is_another_one_in_another_case() {
+    refuses_another_spelling("environments/sub/Folder.yml", "environments/sub/folder.yml");
+    refuses_another_spelling("Environments/sub/Folder.yml", "Environments/sub/folder.yml");
+}
+
+// Only the environments in it are read whatever the spelling of the folder.
+#[test]
+fn another_file_in_the_environments_folder_is_another_one_in_another_case() {
+    refuses_another_spelling("Environments/notes.txt", "environments/notes.txt");
+}
+
+#[test]
+fn a_file_deeper_in_the_environments_folder_is_another_one_in_another_case() {
+    refuses_another_spelling("Environments/sub/r.yml", "environments/sub/r.yml");
+}
+
+#[test]
+fn a_file_with_another_ending_is_no_environment() {
+    refuses_another_spelling("Environments/dev.YML", "environments/dev.YML");
+}
+
+#[test]
+fn an_environment_is_settled_in_any_spelling_of_its_folder() {
+    let (there, meant) = ("Environments/dev.yml", "environments/dev.yml");
+    let c = Clash::new(&[there]).deleted(meant).saved(meant);
+    if !ignores_case(&c.dir) {
+        return;
+    }
+    c.use_mine(meant).expect("written");
+    assert_eq!(c.read(there), "mine");
+    c.delete(meant, None).expect("deleted");
+    assert!(!exists(&c.dir, there));
+}
+
+const WORKSPACE: &str =
+    "opencollection: 1.0.0\ninfo:\n  name: W\n  type: workspace\ncollections: []\n";
+
+// Only what the file says tells a workspace from a request that is called so.
+#[test]
+fn a_workspace_file_is_settled_in_any_spelling_only_if_it_is_one() {
+    let request = "info:\n  name: Workspace\n  type: http\n";
+    for text in [request, "info: [", "\u{0}"] {
+        let c = Clash::new(&["Workspace.yml"])
+            .deleted("workspace.yml")
+            .saved("workspace.yml");
+        if !ignores_case(&c.dir) {
+            return;
+        }
+        put(c.dir.path(), "Workspace.yml", text);
+        c.refuses_delete("workspace.yml", |e| matches!(e, ClashError::Renamed));
+        c.refuses_mine("workspace.yml", |e| matches!(e, ClashError::Renamed));
+    }
+    for delete in [true, false] {
+        let c = Clash::new(&["Workspace.yml"])
+            .deleted("workspace.yml")
+            .saved("workspace.yml");
+        put(c.dir.path(), "Workspace.yml", WORKSPACE);
+        if delete {
+            c.delete("workspace.yml", None).expect("deleted");
+            assert!(!exists(&c.dir, "Workspace.yml"));
+        } else {
+            c.use_mine("workspace.yml").expect("written");
+            assert_eq!(c.read("Workspace.yml"), "mine");
+        }
+    }
+}
+
+// Under its own spelling the text says nothing about whether it is the file that is meant.
+#[test]
+fn a_file_called_workspace_is_settled_under_its_own_spelling() {
+    for name in ["workspace.yml", "Workspace.yml"] {
+        let c = Clash::new(&[name]).deleted(name).saved(name);
+        c.use_mine(name).expect("written");
+        c.delete(name, None).expect("deleted");
+        assert!(!exists(&c.dir, name));
+    }
+}

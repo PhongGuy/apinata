@@ -75,6 +75,11 @@ impl Ignore {
         Ignore::new(self.policy, &self.root, doc)
     }
 
+    /// The collection directory.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// `path` relative to the root with `/` separators; `None` outside the root.
     pub(crate) fn rel(&self, path: &Path) -> Option<String> {
         let rel = path.strip_prefix(&self.root).ok()?;

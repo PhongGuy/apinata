@@ -4,8 +4,9 @@
 use crate::tree_support;
 
 use apinata_core::{
-    Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, ItemKind, ItemPath, Trash,
-    TrashError, TrashHandle, TrashLog, TreeError, item_ops, restore_blocker,
+    AdoptError, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, IgnorePolicy,
+    ItemKind, ItemPath, OpenOptions, Trash, TrashError, TrashHandle, TrashLog, TreeError, item_ops,
+    restore_blocker,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -1263,4 +1264,467 @@ fn a_reorder_of_a_folder_swapped_for_a_link_writes_nothing_outside() {
     });
     assert_eq!(listing(dir.path()), before);
     assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
+}
+
+const WORKSPACE: &str =
+    "opencollection: 1.0.0\ninfo:\n  name: W\n  type: workspace\ncollections: []\n";
+
+/// Every folder and item in the tree, without the files that failed to load.
+fn rows(c: &Collection) -> Vec<String> {
+    let (mut found, mut open) = (Vec::new(), vec![c.tree()]);
+    while let Some(folder) = open.pop() {
+        for row in folder.siblings() {
+            let rel = row.path().strip_prefix(c.root()).expect("inside");
+            found.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+        open.extend(folder.folders());
+    }
+    found.sort();
+    found
+}
+
+fn with_settings() -> (TempDir, Collection) {
+    open(&[
+        ("opencollection.yml", ROOT),
+        ("workspace.yml", WORKSPACE),
+        ("a.yml", &request("a", 2)),
+        ("f/folder.yml", &folder("shown", 1)),
+        ("f/x.yml", &request("x", 1)),
+        ("environments/dev.yml", "name: dev\n"),
+    ])
+}
+
+const RESPELLED: [(&str, &str); 4] = [
+    ("opencollection.yml", "OpenCollection.yml"),
+    ("workspace.yml", "Workspace.yml"),
+    ("f/folder.yml", "f/Folder.yml"),
+    ("environments", "Environments"),
+];
+
+// Opening looks settings up, so where names ignore case it finds them in any spelling.
+#[test]
+fn settings_spelled_in_another_case_are_no_items() {
+    for (old, new) in RESPELLED {
+        let (dir, mut c) = with_settings();
+        if !ignores_case(&dir) {
+            return;
+        }
+        let before = loaded(&c);
+        respell(&dir, old, new);
+        assert_eq!(as_opened(&dir), before, "{new}, opened");
+        assert_eq!(c.reload(), [], "{new}");
+        for event in [new, "Environments/dev.yml"] {
+            let changes = c.reload_path(&dir.path().join(event));
+            assert_eq!(changes, [], "{new}, event for {event}");
+        }
+        assert_eq!(loaded(&c), before, "{new}, read again");
+        assert_eq!(c.folder(&ip("f")).expect("f").name(), "shown");
+        assert!(c.environment("dev").is_some());
+    }
+}
+
+#[test]
+fn unsaved_settings_outlive_another_spelling() {
+    let (dir, mut c) = with_settings();
+    if !ignores_case(&dir) {
+        return;
+    }
+    edit(&mut c, "f/folder.yml");
+    respell(&dir, "f/folder.yml", "f/Folder.yml");
+    assert_eq!(c.reload_path(&dir.path().join("f/Folder.yml")), []);
+    assert_eq!(c.reload(), []);
+    assert!(is_edited(&dir, &c, "f/folder.yml"));
+    let file = c.folder_file_mut(&ip("f")).expect("f");
+    file.save().expect("saves");
+    let text = fs::read_to_string(dir.path().join("f/Folder.yml")).expect("read");
+    assert!(text.contains("mine"), "{text}");
+    // Reading works through any spelling, so ask the listing which one the save left.
+    let mut names = fs::read_dir(dir.path().join("f")).expect("list");
+    assert!(names.any(|e| e.expect("entry").file_name() == "Folder.yml"));
+    assert_eq!(rows(&c), ["a.yml", "f", "f/x.yml"]);
+}
+
+// Only what the file says tells a workspace from a request that is called so.
+#[test]
+fn a_request_named_workspace_is_an_item_until_it_is_a_workspace() {
+    for whole in [true, false] {
+        let (dir, mut c) = open(&[
+            ("opencollection.yml", ROOT),
+            ("Workspace.yml", &request("Workspace", 1)),
+        ]);
+        let at = dir.path().join("Workspace.yml");
+        assert_eq!(rows(&c), ["Workspace.yml"]);
+        assert_eq!(read_again(&dir, &mut c, "Workspace.yml", whole), []);
+        assert_eq!(rows(&c), ["Workspace.yml"]);
+        if ignores_case(&dir) {
+            fs::write(&at, WORKSPACE).expect("write");
+            let changes = read_again(&dir, &mut c, "Workspace.yml", whole);
+            let gone = one("Workspace.yml", ChangeKind::Removed, ItemKind::Request);
+            assert_eq!(summary(&dir, &changes), gone);
+            assert_eq!(loaded(&c), as_opened(&dir));
+            assert!(rows(&c).is_empty());
+            fs::write(&at, request("Workspace", 1)).expect("write");
+            let changes = read_again(&dir, &mut c, "Workspace.yml", whole);
+            let back = one("Workspace.yml", ChangeKind::Added, ItemKind::Request);
+            assert_eq!(summary(&dir, &changes), back);
+        }
+        c.delete(&ip("Workspace.yml")).expect("deletes");
+        assert!(!at.exists());
+    }
+}
+
+#[test]
+fn a_broken_file_named_workspace_keeps_its_error() {
+    let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("Workspace.yml", BROKEN)]);
+    let before = loaded(&c);
+    assert_eq!(c.load_errors().len(), 1);
+    assert_eq!(c.reload(), []);
+    assert_eq!(c.reload_path(&dir.path().join("Workspace.yml")), []);
+    assert_eq!(loaded(&c), before);
+    c.delete(&ip("Workspace.yml")).expect("deletes");
+    assert!(!exists(&dir, "Workspace.yml"));
+}
+
+fn open_as_app(dir: &TempDir) -> Collection {
+    let options = OpenOptions::new().ignore(IgnorePolicy::BrunoApp);
+    Collection::open_with(dir.path(), &options).expect("opens")
+}
+
+// Settings the collection ignores are not read, so an entry that finds them is an item.
+#[test]
+fn another_spelling_of_an_ignored_name_is_an_item() {
+    let ignored = format!(
+        "{ROOT}extensions:\n  bruno:\n    ignore:\n      - f/folder.yml\n      - environments\n"
+    );
+    let shown = ["Environments", "Environments/r.yml", "f", "f/Folder.yml"];
+    let make = || {
+        let (dir, _) = open(&[
+            ("opencollection.yml", &ignored),
+            ("f/Folder.yml", &request("mine", 1)),
+            ("Environments/r.yml", &request("r", 1)),
+        ]);
+        let c = open_as_app(&dir);
+        assert_eq!(rows(&c), shown);
+        (dir, c)
+    };
+    for item in ["f/Folder.yml", "Environments/r.yml", "Environments"] {
+        let (dir, mut c) = make();
+        assert_eq!(c.reload(), []);
+        if item == "Environments" {
+            // Its delete numbers `f`, which can't get a settings file while that name is taken.
+            fs::remove_file(dir.path().join("f/Folder.yml")).expect("rm");
+            c.reload();
+        }
+        c.delete(&ip(item)).expect("deletes");
+        assert!(!exists(&dir, item));
+    }
+    for whole in [true, false] {
+        let (dir, mut c) = make();
+        if !ignores_case(&dir) {
+            return;
+        }
+        for (root, now, envs) in [(ROOT, &["f"][..], 1), (ignored.as_str(), &shown[..], 0)] {
+            fs::write(dir.path().join("opencollection.yml"), root).expect("write");
+            read_again(&dir, &mut c, "opencollection.yml", whole);
+            assert_eq!(rows(&c), now);
+            assert_eq!(c.environments().len(), envs);
+            let folder = c.folder(&ip("f")).expect("f");
+            assert_eq!(folder.file().is_some(), envs == 1);
+            assert_eq!(loaded(&c), loaded(&open_as_app(&dir)));
+            assert_eq!(c.reload(), []);
+        }
+    }
+}
+
+#[test]
+fn a_folder_file_named_in_another_case_in_the_root_is_an_item() {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("Folder.yml", &request("Folder", 1)),
+    ]);
+    assert_eq!(rows(&c), ["Folder.yml"]);
+    assert_eq!(c.reload(), []);
+    assert_eq!(c.reload_path(&dir.path().join("Folder.yml")), []);
+    c.delete(&ip("Folder.yml")).expect("deletes");
+    assert!(!exists(&dir, "Folder.yml"));
+}
+
+#[test]
+fn where_names_keep_their_case_another_spelling_is_an_item() {
+    for beside in [false, true] {
+        for (exact, other) in RESPELLED {
+            let (dir, _) = with_settings();
+            if ignores_case(&dir) {
+                return;
+            }
+            // Without its root file a folder is no collection.
+            let beside = beside || exact == "opencollection.yml";
+            let at = dir.path().join(exact);
+            match beside {
+                true => {}
+                false if at.is_dir() => fs::remove_dir_all(&at).expect("rm"),
+                false => fs::remove_file(&at).expect("rm"),
+            }
+            let file = match other {
+                "Environments" => "Environments/r.yml",
+                other => other,
+            };
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            fs::write(&path, request("mine", 1)).expect("write");
+            let mut c = Collection::open(dir.path()).expect("opens");
+            assert!(rows(&c).iter().any(|row| row == other), "{other}");
+            assert_eq!(c.reload(), [], "{other}");
+            assert_eq!(c.reload_path(&path), [], "{other}");
+            let settings = || {
+                let all = listing(dir.path()).into_iter();
+                all.filter(|(p, _)| p.starts_with(exact))
+                    .collect::<Vec<_>>()
+            };
+            let before = settings();
+            assert_eq!(!before.is_empty(), beside, "{exact}");
+            c.delete(&ip(other)).expect("deletes");
+            assert!(!exists(&dir, other), "{other}");
+            assert_eq!(settings(), before, "{other}");
+        }
+    }
+}
+
+// Once the entry is gone the disk can't say what it was, so its name alone has to.
+#[test]
+fn an_event_under_another_spelling_reaches_the_settings() {
+    let (dir, mut c) = with_settings();
+    if !ignores_case(&dir) {
+        return;
+    }
+    respell(&dir, "f/folder.yml", "f/Folder.yml");
+    respell(&dir, "environments", "Environments");
+    respell(&dir, "opencollection.yml", "OpenCollection.yml");
+    let at = |rel: &str| dir.path().join(rel);
+    let mut event = |rel: &str| {
+        let changes = c.reload_path(&at(rel));
+        assert_eq!(loaded(&c), as_opened(&dir), "{rel}");
+        summary(&dir, &changes)
+    };
+    let (modified, removed) = (ChangeKind::Modified, ChangeKind::Removed);
+
+    fs::write(at("f/Folder.yml"), folder("other", 1)).expect("write");
+    assert_eq!(
+        event("f/Folder.yml"),
+        one("f/folder.yml", modified, ItemKind::Folder)
+    );
+    fs::write(at("Environments/dev.yml"), "name: dev\ncolor: red\n").expect("write");
+    assert_eq!(
+        event("Environments/dev.yml"),
+        one("environments/dev.yml", modified, ItemKind::Environment)
+    );
+    fs::write(at("OpenCollection.yml"), ROOT.replace("name: c", "name: d")).expect("write");
+    assert_eq!(
+        event("OpenCollection.yml"),
+        one("opencollection.yml", modified, ItemKind::Collection)
+    );
+
+    fs::rename(at("f/Folder.yml"), at("f/other.txt")).expect("rename");
+    assert_eq!(
+        event("f/Folder.yml"),
+        one("f/folder.yml", removed, ItemKind::Folder)
+    );
+    fs::remove_file(at("Environments/dev.yml")).expect("rm");
+    assert_eq!(
+        event("Environments/dev.yml"),
+        one("environments/dev.yml", removed, ItemKind::Environment)
+    );
+    assert_eq!(c.folder(&ip("f")).expect("f").name(), "f");
+    assert_eq!(c.name(), "d");
+}
+
+// Where names ignore case the directory is found as `f/folder.yml` too.
+#[test]
+fn a_directory_named_as_a_folder_file_is_listed_once() {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("f/Folder.yml/x.yml", &request("x", 1)),
+    ]);
+    let once = ["f", "f/Folder.yml", "f/Folder.yml/x.yml"];
+    assert_eq!(rows(&c), once);
+    for event in ["f/Folder.yml", "f/Folder.yml/x.yml", "f/folder.yml"] {
+        assert_eq!(c.reload_path(&dir.path().join(event)), [], "{event}");
+        assert_eq!(rows(&c), once, "{event}");
+        assert!(c.load_errors().is_empty(), "{event}: it is no broken file");
+    }
+    assert_eq!(c.reload(), []);
+    assert_eq!(rows(&c), once);
+    c.delete(&ip("f/Folder.yml")).expect("deletes");
+    assert!(!exists(&dir, "f/Folder.yml"));
+}
+
+#[test]
+fn a_folder_named_as_a_workspace_file_is_an_item() {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("Workspace.yml/x.yml", &request("x", 1)),
+    ]);
+    let shown = ["Workspace.yml", "Workspace.yml/x.yml"];
+    assert_eq!(rows(&c), shown);
+    for event in ["Workspace.yml", "Workspace.yml/x.yml", "workspace.yml"] {
+        assert_eq!(c.reload_path(&dir.path().join(event)), [], "{event}");
+    }
+    assert_eq!(c.reload(), []);
+    assert_eq!(rows(&c), shown);
+    c.delete(&ip("Workspace.yml")).expect("deletes");
+    assert!(!exists(&dir, "Workspace.yml"));
+}
+
+/// A collection that still shows the row `item`, whose file is settings by now.
+fn stale_settings(item: &str) -> (TempDir, Collection) {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("g/x.yml", &request("x", 1)),
+        ("h/Environments/dev.yml", &request("dev", 1)),
+        ("Workspace.yml", &request("Workspace", 2)),
+        ("into/x.yml", &request("x", 1)),
+    ]);
+    match item {
+        "g/Folder.yml" => {
+            let made = c.create_request(&ip("g"), "Folder").expect("creates");
+            assert_eq!(made, ip(item));
+        }
+        "Workspace.yml" => fs::write(dir.path().join(item), WORKSPACE).expect("write"),
+        _ => {
+            let to = DropTarget::Inside(ItemPath::root());
+            c.move_item(&ip("h/Environments"), to).expect("moves");
+        }
+    }
+    assert!(rows(&c).iter().any(|row| row == item), "{item}");
+    (dir, c)
+}
+
+#[test]
+fn a_row_whose_file_is_settings_now_is_not_taken() {
+    let ways = [
+        ("delete", "deleted"),
+        ("for good", "deleted"),
+        ("trash", "deleted"),
+        ("logged", "deleted"),
+        ("rename", "renamed"),
+        ("move", "moved"),
+        ("place", "moved"),
+        ("cut", "deleted"),
+    ];
+    for item in [
+        "g/Folder.yml",
+        "Workspace.yml",
+        "Environments",
+        "Environments/dev.yml",
+    ] {
+        for (way, done) in ways {
+            let what = format!("{way} {item}");
+            let (dir, mut c) = stale_settings(item);
+            if !ignores_case(&dir) {
+                return;
+            }
+            let (_, cut) = c.paste_source(&ip(item)).expect("source").for_cut();
+            let before = listing(dir.path());
+            let err = take(&mut c, item, way, &cut).expect_err(&what);
+            assert_eq!(listing(dir.path()), before, "{what}: {err}");
+            // A logged delete reads only the folder's own entries again, before it asks for the row.
+            if way == "logged" {
+                c.reload();
+            } else {
+                let text = format!("it changed on disk, so nothing was {done}");
+                assert_eq!(err, text, "{what}");
+            }
+            assert_eq!(loaded(&c), as_opened(&dir), "{what}");
+            assert!(!rows(&c).iter().any(|row| row == item), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_conflict_copy_of_settings_does_not_open_as_a_request() {
+    for item in ["f/Folder.yml", "Workspace.yml", "Environments/dev.yml"] {
+        let (dir, mut c) = with_settings();
+        if !ignores_case(&dir) {
+            return;
+        }
+        for (old, new) in RESPELLED {
+            respell(&dir, old, new);
+        }
+        let before = loaded(&c);
+        let copy = request("copy", 1);
+        let result = c.adopt_conflict_copy(&ip(item), copy.as_bytes());
+        assert!(
+            matches!(result, Err(AdoptError::NotARequest)),
+            "{item}: {result:?}"
+        );
+        assert_eq!(loaded(&c), before, "{item}");
+    }
+}
+
+#[test]
+fn an_empty_folder_that_is_settings_now_is_not_deleted() {
+    let (dir, mut c) = stale_settings("Environments");
+    if !ignores_case(&dir) {
+        return;
+    }
+    fs::remove_file(dir.path().join("Environments/dev.yml")).expect("rm");
+    let before = listing(dir.path());
+    let err = c
+        .delete_empty_folder(&ip("Environments"))
+        .expect_err("kept");
+    assert_eq!(listing(dir.path()), before);
+    assert_eq!(
+        err.to_string(),
+        "it changed on disk, so nothing was deleted"
+    );
+    assert_eq!(loaded(&c), as_opened(&dir));
+}
+
+// There the folder is an ordinary one, and `Folder.yml` holds its settings.
+#[test]
+fn settings_in_an_ignored_environments_folder_read_as_when_opened() {
+    let root = format!("{ROOT}extensions:\n  bruno:\n    ignore:\n      - environments\n");
+    for name in ["environments", "Environments"] {
+        let at = |file: &str| format!("{name}/{file}");
+        let (dir, _) = open(&[
+            ("opencollection.yml", &root),
+            (&at("Folder.yml"), &folder("shown", 1)),
+            (&at("r.yml"), &request("r", 1)),
+        ]);
+        if !ignores_case(&dir) {
+            return;
+        }
+        let mut c = open_as_app(&dir);
+        let before = (loaded(&c), rows(&c));
+        let title = c.folder(&ip(name)).map(|f| f.name().to_owned());
+        assert_eq!(
+            title.as_deref(),
+            (name == "Environments").then_some("shown")
+        );
+        for event in [at("Folder.yml"), at("folder.yml")] {
+            assert_eq!(c.reload_path(&dir.path().join(event)), [], "{name}");
+        }
+        assert_eq!(c.reload(), [], "{name}");
+        assert_eq!((loaded(&c), rows(&c)), before, "{name}");
+        assert!(c.environments().is_empty(), "{name}");
+    }
+}
+
+// Without a listing nobody can say whether the file is the folder's settings.
+#[cfg(unix)]
+#[test]
+fn a_conflict_copy_in_a_folder_that_cannot_be_listed_is_refused() {
+    let (dir, mut c) = with_settings();
+    let before = loaded(&c);
+    let _guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o300);
+    if fs::read_dir(dir.path().join("f")).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let result = c.adopt_conflict_copy(&ip("f/Folder.yml"), request("copy", 1).as_bytes());
+    assert!(
+        matches!(&result, Err(AdoptError::Unreadable { message }) if message.contains("denied")),
+        "{result:?}"
+    );
+    assert_eq!(loaded(&c), before);
 }
