@@ -30,6 +30,8 @@ mod rebase;
 pub(crate) use rebase::deleted_marks;
 pub use rebase::{ConflictKind, ConflictPath, RebasePulled, rebase_pull};
 mod run;
+mod settle;
+pub use settle::settle_move;
 mod stream;
 pub use branch::{
     Branch, DeleteError, Deleted, FetchError, RemoteBranch, SwitchError, Switched, Upstream,
@@ -39,6 +41,8 @@ pub use branch::{
 pub use clone::{CloneError, CloneProgress, CloneRequest, clone_repo};
 pub use stream::CancelFlag;
 mod sync;
+#[cfg(test)]
+mod testbed;
 pub use sync::{
     Pulled, Pushed, SyncDirection, SyncError, SyncTargets, pull, pull_reporting, push, sync_targets,
 };
@@ -275,6 +279,9 @@ pub enum GitError {
     /// Git's output could not be understood.
     #[error("{0}")]
     Malformed(String),
+    /// A team pull was cut off and could not be undone yet; the text says what to do.
+    #[error("{0}")]
+    Unfinished(String),
     /// Git could not be started or read.
     #[error(transparent)]
     Io(#[from] io::Error),

@@ -312,7 +312,7 @@ pub(super) fn fast_forward(
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
     // The fetch may have run while another git process took a lock; refuse before touching it.
-    if let Some(lock) = held_lock(root, branch, opts) {
+    if let Some(lock) = held_lock(root, Some(branch), opts) {
         return Err(SyncError::Busy { lock });
     }
     // A fresh flag: stopping a checkout halfway would leave the tree half moved.
@@ -511,13 +511,11 @@ fn configured_remote(root: &Path, remote: &str, opts: &GitOptions) -> Result<(),
     Ok(())
 }
 
-/// The first lock the fast-forward would need that some other process already holds.
-fn held_lock(root: &Path, branch: &str, opts: &GitOptions) -> Option<PathBuf> {
-    let names = [
-        "index.lock".to_owned(),
-        "HEAD.lock".to_owned(),
-        format!("refs/heads/{branch}.lock"),
-    ];
+/// The first lock a move of `branch` and its files would need that some other process already
+/// holds; without a branch only the index and HEAD count.
+pub(super) fn held_lock(root: &Path, branch: Option<&str>, opts: &GitOptions) -> Option<PathBuf> {
+    let mut names = vec!["index.lock".to_owned(), "HEAD.lock".to_owned()];
+    names.extend(branch.map(|name| format!("refs/heads/{name}.lock")));
     run::git_paths(root, opts, &names)?
         .into_iter()
         .find(|lock| lock.exists())
