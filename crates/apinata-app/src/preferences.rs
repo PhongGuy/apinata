@@ -8,7 +8,7 @@ use crate::ui::SolidRing as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::actions::Confirm;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
@@ -19,10 +19,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    App, Bounds, ClickEvent, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     PathPromptOptions, Pixels, Result, Role, ScrollHandle, SharedString, Subscription,
     TestSupportExt, Window, actions, div, linear_color_stop, linear_gradient, point, px, relative,
 };
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,7 +37,7 @@ use crate::font_prefs::{self, FontRole, FontSelect};
 use crate::keyboard_prefs::KeyboardPrefs;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
 use crate::persisted::Persisted;
-use crate::prefs_section::{Cover, PrefsSection, RowText, Shown};
+use crate::prefs_section::{Cover, Landing, PrefsSection, RowText, Shown};
 use crate::settings::{
     Density, EditorKeymap, HttpVersionPref, LinuxTitleBar, Orientation, ProxyMode, ProxyPrefs,
     REQUEST_TIMEOUT_SECS, RunScripts, SCRIPT_TIMEOUT_SECS, Settings, ThemeChoice,
@@ -298,6 +299,22 @@ impl Field {
     }
 }
 
+// How many frames may scroll to a revealed row. The first can still lay the rows out for
+// another width, and they correct themselves in the next one.
+const LANDING_FRAMES: u8 = 3;
+
+// The row a link opened Preferences at, while its page is open.
+struct Revealed {
+    row: SharedString,
+    // Held while the row is tinted; it ends the tint at the next key.
+    tint: Option<Subscription>,
+    // The frames left to scroll to the row; none once it has landed.
+    frames: u8,
+    // Where the last render's frame painted the row. Each render makes its own, so what an
+    // older frame reports is told apart.
+    spot: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
 /// The dialog body over the app's settings.
 pub struct PreferencesView {
     settings: Entity<Persisted<Settings>>,
@@ -353,6 +370,11 @@ pub struct PreferencesView {
     // The page list is one Tab stop, and its arrow keys open pages.
     nav: FocusHandle,
     nav_scroll: ScrollHandle,
+    // The page the list last drew as open, whose entry it scrolled to.
+    listed: Option<SharedString>,
+    revealed: Option<Revealed>,
+    // Takes the focus on the revealed row. It is no Tab stop, so Tab goes on to the control.
+    row_focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -583,6 +605,9 @@ impl PreferencesView {
             focus: cx.focus_handle(),
             nav: cx.focus_handle().tab_stop(true),
             nav_scroll: ScrollHandle::new(),
+            listed: None,
+            revealed: None,
+            row_focus: cx.focus_handle(),
             _subs: subs,
         }
     }
@@ -681,6 +706,7 @@ impl PreferencesView {
 
     // Opens page `page` at its top and ends a search; in the single column it scrolls there.
     fn show_page(&mut self, page: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.revealed = None;
         self.set_query("", window, cx);
         let ix = self.shown_sections.iter().position(|id| *id == page);
         self.page = page;
@@ -688,6 +714,86 @@ impl PreferencesView {
             Some(ix) if self.drawn == Some(Shown::All) => self.jump_to(ix),
             _ => self.scroll_to_top(),
         }
+    }
+
+    /// Shows, tints and focuses row `row`; false, with General open, when no row answers to it.
+    pub fn reveal(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // What was typed can decide which rows there are, so it is saved first.
+        self.commit_all(window, cx);
+        let found = (self.sections(window, cx).iter())
+            .find_map(|section| Some((section.id().clone(), section.lands(row)?)));
+        let Some((page, row)) = found else {
+            self.show_page(FIRST_PAGE.into(), window, cx);
+            return false;
+        };
+        self.show_page(page, window, cx);
+        let view = cx.entity().downgrade();
+        let tint = cx.intercept_keystrokes(move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| this.end_tint(cx));
+        });
+        self.revealed = Some(Revealed {
+            row,
+            tint: Some(tint),
+            frames: LANDING_FRAMES,
+            spot: Rc::default(),
+        });
+        true
+    }
+
+    // The next key or mouse press ends the tint and still does what it does.
+    fn end_tint(&mut self, cx: &mut Context<Self>) {
+        if self
+            .revealed
+            .as_mut()
+            .is_some_and(|r| r.tint.take().is_some())
+        {
+            cx.notify();
+        }
+    }
+
+    // Whether a revealed row still waits for a frame to be scrolled to.
+    fn landing_waits(&self) -> bool {
+        self.revealed.as_ref().is_some_and(|r| r.frames > 0)
+    }
+
+    // After the frame that reports to `spot`: scrolls to the revealed row and gives it the
+    // focus, or gives it to the search when that frame did not draw the row.
+    fn land(
+        &mut self,
+        spot: &Rc<Cell<Option<Bounds<Pixels>>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = |r: &&mut Revealed| r.frames > 0 && Rc::ptr_eq(&r.spot, spot);
+        let Some(revealed) = self.revealed.as_mut().filter(waiting) else {
+            return;
+        };
+        let first = revealed.frames == LANDING_FRAMES;
+        revealed.frames -= 1;
+        let search = self.search.read(cx).focus_handle(cx);
+        // A dialog on top keeps the keys.
+        let elsewhere = window.focused(cx).is_some_and(|now| {
+            now.is_rendered(window)
+                && !self.focus.contains(&now, window)
+                && !now.contains(&search, window)
+        });
+        let target = match spot.get() {
+            Some(row) => {
+                scroll_into_view(&self.scroll, row.top(), row.bottom(), window);
+                if self.drawn == Some(Shown::All) {
+                    self.jumped = Some((self.page.clone(), self.scroll.offset().y));
+                }
+                first.then(|| self.row_focus.clone())
+            }
+            None => {
+                self.revealed = None;
+                Some(search)
+            }
+        };
+        if let Some(target) = target.filter(|_| !elsewhere) {
+            target.focus(window, cx);
+        }
+        cx.notify();
     }
 
     // Up, Down, Home and End in the list open a page, counted from the open one.
@@ -850,6 +956,7 @@ impl PreferencesView {
         if let Some(id) = &current
             && self.drawn == Some(Shown::All)
             && !self.jump_pending
+            && !self.landing_waits()
         {
             self.page = id.clone();
         }
@@ -2070,7 +2177,10 @@ impl Render for PreferencesView {
         if let Some(before) = self.drawn.replace(what.clone())
             && before != what
         {
-            self.rescue_focus(window, cx);
+            // A reveal gives the focus to its row, or to the search, by itself.
+            if !self.landing_waits() {
+                self.rescue_focus(window, cx);
+            }
             match (before, &what) {
                 (_, Shown::All) => self.jump_pending = true,
                 (Shown::All, Shown::Page(_)) => self.scroll_to_top(),
@@ -2087,10 +2197,20 @@ impl Render for PreferencesView {
         let mut shown = Vec::new();
         self.shown_sections.clear();
         self.pages.clear();
+        let tint = cx.theme().list_active;
+        let landing = self.revealed.as_mut().map(|revealed| {
+            revealed.spot = Rc::default();
+            Landing {
+                row: revealed.row.clone(),
+                focus: self.row_focus.clone(),
+                tint: revealed.tint.is_some().then_some(tint),
+                spot: Rc::clone(&revealed.spot),
+            }
+        });
         for section in self.sections(window, cx) {
             let (id, title) = (section.id().clone(), section.title().clone());
             let rows = query.as_ref().map(|q| section.matching_rows(q).len());
-            let el = section.drawn(&what);
+            let el = section.landing(landing.clone()).drawn(&what);
             self.pages.push(id.clone());
             entries.push(PageEntry {
                 open: matches!(&what, Shown::Page(page) if *page == id),
@@ -2105,6 +2225,15 @@ impl Render for PreferencesView {
                 self.shown_sections.push(id);
                 shown.push(el);
             }
+        }
+        // However the open page changed, the list has its entry in sight.
+        let listed = with_nav.then(|| self.page.clone());
+        if self.listed != listed {
+            let ix = self.pages.iter().position(|id| Some(id) == listed.as_ref());
+            if let Some(ix) = ix {
+                self.nav_scroll.scroll_to_item(ix);
+            }
+            self.listed = listed;
         }
         let current = self.follow_scroll();
         // The root fills the dialog body, so its box keeps the body's height however few rows
@@ -2168,11 +2297,15 @@ impl Render for PreferencesView {
         let more_below = self.more_below();
         let viewport = self.scroll.bounds().size.height;
         let view = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
+        let spot = landing.map(|l| l.spot).filter(|_| self.landing_waits());
+        window.on_next_frame(move |window, cx| {
             let _ = view.update(cx, |this, cx| {
                 let jumps = std::mem::take(&mut this.jump_pending);
                 if jumps {
                     this.land_jump();
+                }
+                if let Some(spot) = &spot {
+                    this.land(spot, window, cx);
                 }
                 if jumps
                     || this.more_below() != more_below
@@ -2252,6 +2385,22 @@ impl Render for PreferencesView {
     }
 }
 
+/// Scrolls the Preferences rows the least distance that brings `top` to `end`, as last painted,
+/// into view above the bottom fade; `top` wins when both do not fit.
+pub fn scroll_into_view(scroll: &ScrollHandle, top: Pixels, end: Pixels, window: &Window) {
+    let (view, offset) = (scroll.bounds(), scroll.offset());
+    let bottom = view.bottom() - scroll_fade_height(view.size.height, window);
+    let by = if top < view.top() {
+        view.top() - top
+    } else if end > bottom {
+        (bottom - end).max(view.top() - top)
+    } else {
+        return;
+    };
+    let y = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
+    scroll.set_offset(point(offset.x, y));
+}
+
 /// How tall the fade over the bottom of the Preferences rows is in a `viewport` that tall:
 /// never more than a quarter of it.
 pub fn scroll_fade_height(viewport: Pixels, window: &Window) -> Pixels {
@@ -2329,8 +2478,9 @@ fn search_field(
 fn with_keys<E: InteractiveElement>(el: E, view: &Entity<PreferencesView>) -> E {
     // Body zoom is unreachable from the dialog, so the zoom keys always act on the app.
     let app = ZoomTarget::App;
-    let (focus, clear) = (view.clone(), view.clone());
+    let (focus, clear, pressed) = (view.clone(), view.clone(), view.clone());
     el.key_context(KEY_CONTEXT)
+        .capture_any_mouse_down(move |_, _, cx| pressed.update(cx, |this, cx| this.end_tint(cx)))
         .on_action(move |_: &ZoomIn, _, cx| zoom::apply_step(app, ZoomStep::In, cx))
         .on_action(move |_: &ZoomOut, _, cx| zoom::apply_step(app, ZoomStep::Out, cx))
         .on_action(move |_: &ResetZoom, _, cx| zoom::apply_step(app, ZoomStep::Reset, cx))
@@ -2435,4 +2585,24 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
     // is on the dispatch path from the start.
     window.focus(&view.focus_handle(cx), cx);
     Some(view)
+}
+
+/// Opens Preferences at the setting with row id `row`; an unknown id opens General.
+pub fn open_at(row: &str, window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>> {
+    let view = open(window, cx)?;
+    let found = view.update(cx, |view, cx| view.reveal(row, window, cx));
+    debug_assert!(found, "no Preferences row answers to {row}");
+    Some(view)
+}
+
+/// A link under a form's note that opens Preferences at row `row`.
+pub fn open_link(id: &'static str, row: &'static str, cx: &App) -> impl IntoElement + use<> {
+    let button = Button::new(id)
+        .solid_ring(cx)
+        .link()
+        .label("Open in Preferences")
+        .on_click(move |_, window, cx| {
+            open_at(row, window, cx);
+        });
+    ui::form_under(SharedString::from(format!("{id}-row")), button)
 }

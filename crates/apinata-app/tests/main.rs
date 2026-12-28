@@ -602,6 +602,7 @@ mod preferences_narrow;
 mod preferences_nav;
 mod preferences_pages;
 mod preferences_responses;
+mod preferences_reveal;
 mod preferences_scroll;
 mod preferences_search;
 mod preferences_zoom;

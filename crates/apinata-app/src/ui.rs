@@ -4423,6 +4423,34 @@ impl RenderOnce for Hairline {
     }
 }
 
+/// A control lined up with those of the form rows above it; see [`form_under`].
+#[derive(IntoElement)]
+pub struct FormUnder {
+    id: ElementId,
+    control: AnyElement,
+}
+
+/// `control` on a line of its own, starting where a [`form_note`]'s text does.
+pub fn form_under(id: impl Into<ElementId>, control: impl IntoElement) -> FormUnder {
+    FormUnder {
+        id: id.into(),
+        control: control.into_any_element(),
+    }
+}
+
+impl RenderOnce for FormUnder {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (narrow, watch) = narrow_watch(self.id.clone(), window, cx);
+        h_flex()
+            .id(self.id)
+            .relative()
+            .w_full()
+            .when(!narrow, |el| el.pl(FORM_LABEL_WIDTH + SPACE_2))
+            .child(self.control)
+            .child(watch)
+    }
+}
+
 /// A form section heading; see [`form_heading`].
 #[derive(IntoElement)]
 pub struct FormHeading {

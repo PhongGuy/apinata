@@ -14,7 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Entity, FocusHandle, Hsla, KeyDownEvent, Keystroke,
     Modifiers, Pixels, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window, div,
-    point, px,
+    px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -149,25 +149,13 @@ impl KeyboardPrefs {
         else {
             return;
         };
-        let view = scroll.bounds();
-        let offset = scroll.offset();
-        let bottom =
-            view.bottom() - crate::preferences::scroll_fade_height(view.size.height, window);
         let top = match ix {
             0 => section_top(scroll, row.top()).unwrap_or(row.top() - FOCUS_RING_ROOM),
             _ => row.top(),
         };
         let last = ix + 1 == self.shown.borrow().len();
         let end = row.bottom() + if last { FOCUS_RING_ROOM } else { px(0.) };
-        let by = if top < view.top() {
-            view.top() - top
-        } else if end > bottom {
-            (bottom - end).max(view.top() - top)
-        } else {
-            return;
-        };
-        let y = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
-        scroll.set_offset(point(offset.x, y));
+        crate::preferences::scroll_into_view(scroll, top, end, window);
     }
 
     fn overrides(&self, cx: &App) -> Overrides {

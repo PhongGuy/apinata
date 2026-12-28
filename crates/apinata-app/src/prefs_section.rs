@@ -1,13 +1,16 @@
 //! A titled group of labelled rows in Preferences that the search box can filter. Each row
 //! carries the texts the search may read, apart from its control and what the control holds.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, SharedString, TestSupportExt};
+use gpui_kit::{
+    AnyElement, Bounds, FocusHandle, Hsla, Pixels, Role, SharedString, TestSupportExt, div,
+};
 
-use crate::style::{SPACE_1, SPACE_2};
+use crate::style::{FOCUS_RING_ROOM, RADIUS, SPACE_1, SPACE_2};
 use crate::ui;
 
 /// What the Preferences rows show.
@@ -19,6 +22,51 @@ pub enum Shown {
     All,
     /// What a search leaves of every page.
     Results(String),
+}
+
+/// The row a link opened Preferences at, which is drawn in a wrapper that can hold the focus.
+#[derive(Clone)]
+pub struct Landing {
+    /// The row's id; the wrapper's is `"{row}-landing"`.
+    pub row: SharedString,
+    /// What the wrapper tracks.
+    pub focus: FocusHandle,
+    /// The colour behind the row, drawn as `"{row}-tint"`, until the tint ends.
+    pub tint: Option<Hsla>,
+    /// Where the frame painted the row; stays empty when it did not.
+    pub spot: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Landing {
+    fn around(&self, label: SharedString, row: AnyElement) -> AnyElement {
+        let id = |what: &str| SharedString::from(format!("{}-{what}", self.row));
+        let spot = Rc::clone(&self.spot);
+        let tint = self.tint.map(|color| {
+            div()
+                .id(id("tint"))
+                .test_support()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(-FOCUS_RING_ROOM)
+                .right(-FOCUS_RING_ROOM)
+                .rounded(RADIUS)
+                .bg(color)
+        });
+        // The tint comes first, so the row paints over it and is the last child measured.
+        div()
+            .on_children_prepainted(move |painted, _, _| spot.set(painted.last().copied()))
+            .id(id("landing"))
+            .test_support()
+            .track_focus(&self.focus)
+            .role(Role::Group)
+            .aria_label(label)
+            .relative()
+            .w_full()
+            .children(tint)
+            .child(row)
+            .into_any_element()
+    }
 }
 
 /// The texts of one row that the search reads: fixed words and names, never a value the user
@@ -147,9 +195,15 @@ impl Row {
     }
 
     // The row with its note as help, and a line for each of `covers`.
-    fn drawn(self, covers: Vec<Cover>) -> Vec<AnyElement> {
+    fn drawn(self, covers: Vec<Cover>, landing: Option<&Landing>) -> Vec<AnyElement> {
+        let landing = landing.filter(|landing| landing.row == self.id);
+        let label = self.text.label.clone();
         let help = self.note.map(|(id, text)| (id.into(), text.into()));
         let row = ui::setting_row(self.id, self.text.label, help, self.control).into_any_element();
+        let row = match landing {
+            Some(landing) => landing.around(label, row),
+            None => row,
+        };
         let lines = covers.into_iter().map(|cover| {
             let line = format!("{}: shown when {}", cover.name, cover.when);
             ui::form_note(SharedString::from(format!("{}-hidden", cover.id)), line)
@@ -172,6 +226,7 @@ pub struct PrefsSection {
     notes: Vec<(SharedString, SharedString)>,
     // How many leading rows render through the wrap, and the wrap itself.
     list: Option<(usize, ListWrap)>,
+    landing: Option<Landing>,
 }
 
 impl PrefsSection {
@@ -184,6 +239,7 @@ impl PrefsSection {
             rows: Vec::new(),
             notes: Vec::new(),
             list: None,
+            landing: None,
         }
     }
 
@@ -191,6 +247,12 @@ impl PrefsSection {
     /// not read it.
     pub fn about(mut self, text: &'static str) -> Self {
         self.about = Some(text);
+        self
+    }
+
+    /// Sets the row a link landed on, which may be on another page.
+    pub fn landing(mut self, landing: Option<Landing>) -> Self {
+        self.landing = landing;
         self
     }
 
@@ -244,6 +306,16 @@ impl PrefsSection {
     /// The section's title, shown as its heading.
     pub fn title(&self) -> &SharedString {
         &self.title
+    }
+
+    /// The row a link to setting `row` lands on: the row itself, else the one that covers it.
+    pub fn lands(&self, row: &str) -> Option<SharedString> {
+        let own = self.rows.iter().find(|r| r.id == row);
+        let covering = || {
+            let mut rows = self.rows.iter();
+            rows.find(|r| r.text.covers.iter().any(|cover| cover.id == row))
+        };
+        own.or_else(covering).map(|r| r.id.clone())
     }
 
     /// The ids of the rows `query` leaves, in order: those where every word is in the
@@ -303,6 +375,7 @@ impl PrefsSection {
         let about = self.about.filter(|_| alone).map(|text| {
             ui::form_note(SharedString::from(format!("{}-about", self.id)), text).flush()
         });
+        let landing = self.landing;
         let (listed, wrap) = self.list.map_or((0, None), |(n, wrap)| (n, Some(wrap)));
         let mut rows = self.rows.into_iter().zip(found);
         // The listed rows the search keeps go to the wrap with their notes; none kept, no block.
@@ -311,7 +384,7 @@ impl PrefsSection {
             .take(listed)
             .filter_map(|(row, covers)| {
                 let id = row.id.clone();
-                let mut parts = row.drawn(covers?);
+                let mut parts = row.drawn(covers?, landing.as_ref());
                 let el = match parts.len() {
                     1 => parts.remove(0),
                     _ => v_flex().gap(SPACE_2).children(parts).into_any_element(),
@@ -329,7 +402,7 @@ impl PrefsSection {
                 let id = SharedString::from(format!("{}-rule", row.id));
                 let rule = (!std::mem::take(&mut first)).then(|| ui::hairline(id));
                 let rule = rule.map(IntoElement::into_any_element);
-                Some(rule.into_iter().chain(row.drawn(covers)))
+                Some(rule.into_iter().chain(row.drawn(covers, landing.as_ref())))
             })
             .flatten()
             .collect();
