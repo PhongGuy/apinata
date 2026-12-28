@@ -25,17 +25,17 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, TitleBar, WindowExt,
-    h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, ThemeStyled as _,
+    TitleBar, WindowExt, h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Action, AnyElement, App, AppContext, AsyncWindowContext, ClickEvent, Context, Decorations, Div,
     DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, Image,
-    ImageFormat, InteractiveElement, IntoElement, MouseButton, NavigationDirection, ParentElement,
-    PathPromptOptions, Pixels, Rems, Render, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, TestSupportExt, WeakEntity, Window, WindowControls,
-    actions, canvas, div, img, px, relative,
+    ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, NavigationDirection,
+    ParentElement, PathPromptOptions, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, TestSupportExt, WeakEntity,
+    Window, WindowControls, actions, canvas, div, img, px, relative,
 };
 
 use crate::app::{AppState, window_decorations};
@@ -49,6 +49,7 @@ use crate::command::{Command, NoticeKind, Target};
 use crate::commands;
 use crate::console_dock::{ConsoleDock, DockTab, DockTabChanged, ExpandDock};
 use crate::cookie_jar::open_cookie_jar;
+use crate::dialog_frame;
 use crate::draft_file::MAX_DRAFTS;
 use crate::draft_store::{
     DraftStoreEvent, Drafts, NotKeptReason, reopened_blanked_message, reopened_message,
@@ -2172,7 +2173,11 @@ impl Shell {
     }
 
     // A non-modal row offering the newer release; it renders nothing while there is no offer.
-    fn update_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn update_notice(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let updates = self.updates.clone()?;
         let (offer, notes_shown) = {
             let u = updates.read(cx);
@@ -2219,7 +2224,7 @@ impl Shell {
                 &self.workspace,
                 cx,
             ));
-        let notes = notes_shown.then(|| update_notes(&offer, cx));
+        let notes = notes_shown.then(|| update_notes(&offer, window, cx));
         Some(
             div()
                 .id("update-notice")
@@ -4135,7 +4140,7 @@ impl Render for Shell {
             .when(self.drop_hover, |root| {
                 root.child(crate::window_drop::overlay(cx))
             })
-            .children(self.update_notice(cx))
+            .children(self.update_notice(window, cx))
             // The split takes the height left between the title bar and the status bar; the
             // dock spans its full width under the sidebar and tab area.
             .child(
@@ -4739,40 +4744,75 @@ fn renamed_secrets_toast(
         )
 }
 
-// The offer's notes as plain grouped lists, newest release first, with the download page
-// offered for older releases only when the list stops short of this build.
-fn update_notes(offer: &Offer, cx: &App) -> impl IntoElement {
+// The offer's notes as plain grouped lists, newest release first, in a box of at most half the
+// window that scrolls, with the download page offered under it for older releases only when the
+// list stops short of this build.
+fn update_notes(offer: &Offer, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    // Keyed by the version, so another offer's notes start at the top.
+    let key = SharedString::from(format!("update-notes-{}", offer.version));
+    let state = window.use_keyed_state(key, cx, |_, cx| {
+        (ScrollHandle::default(), cx.focus_handle())
+    });
+    let (scroll, focus) = state.read(cx).clone();
+    let overflows = ui::overflows_down(&scroll);
+    let focus = focus.tab_stop(overflows);
+    let focused = focus.is_focused(window);
     let lines = offer.notes_lines();
-    let label = (lines.iter())
-        .map(|l| match l {
-            NotesLine::Heading(t)
-            | NotesLine::Intro(t)
-            | NotesLine::Group(t)
-            | NotesLine::Item(t)
-            | NotesLine::Plain(t) => t.as_str(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let spoken = SharedString::from(
+        (lines.iter())
+            .map(|l| match l {
+                NotesLine::Heading(t)
+                | NotesLine::Intro(t)
+                | NotesLine::Group(t)
+                | NotesLine::Item(t)
+                | NotesLine::Plain(t) => t.clone(),
+                // Indentation cannot be heard, so the word says what the line is.
+                NotesLine::Issue(t) => format!("Issue: {t}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     let muted = cx.theme().muted_foreground;
     let page = offer.download_page.clone();
-    div()
+    let keys = scroll.clone();
+    let text = v_flex()
         .id("update-notes-text")
         .test_support()
-        .aria_label(label)
-        .flex()
-        .flex_col()
-        .children(lines.into_iter().map(|line| {
-            match line {
-                NotesLine::Heading(t) => div()
-                    .pt_1()
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(t),
+        // A press focuses whatever is tracked, so text that fits is left out: a click on it must
+        // not take the keyboard. Text that has focus keeps it when a taller window fits it.
+        .when(overflows || focused, |text| text.track_focus(&focus))
+        .on_key_down(move |event, window, cx| scroll_notes(&keys, event, window, cx))
+        .role(Role::Label)
+        .aria_label(spoken.clone())
+        // Screen readers name a `Label` node by its value.
+        .aria_value(spoken)
+        .max_h(dialog_frame::window_view_height(window) / 2.)
+        .when(overflows, |text| text.pr(style::SCROLLBAR_GUTTER))
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .children(lines.into_iter().enumerate().map(|(ix, line)| {
+            let row = match line {
+                NotesLine::Heading(t) => div().pt_1().font_weight(FontWeight::SEMIBOLD).child(t),
                 NotesLine::Intro(t) => div().pl_2().text_color(muted).child(t),
                 NotesLine::Group(t) => div().pl_2().child(t),
                 NotesLine::Item(t) => div().pl_4().child(t),
+                NotesLine::Issue(t) => div().pl_8().child(format!("- {t}")),
                 NotesLine::Plain(t) => div().child(t),
-            }
-        }))
+            };
+            row.flex_none().id(("update-notes-line", ix)).test_support()
+        }));
+    v_flex()
+        // Room on every edge, so the window's own edge spares the ring.
+        .p(style::FOCUS_RING_ROOM)
+        .child(
+            div()
+                .relative()
+                .child(text)
+                .children(ui::scroll_bar_y("update-notes-bar", &scroll))
+                .when(focused, |frame| {
+                    frame.child(div().absolute().inset_0().focus_ring_style(window, cx))
+                }),
+        )
         .when(offer.older_not_listed(), |el| {
             el.child(
                 div().pt_1().child(
@@ -4785,4 +4825,29 @@ fn update_notes(offer: &Offer, cx: &App) -> impl IntoElement {
                 ),
             )
         })
+}
+
+// Up and Down scroll the notes by a line, the page keys by a little less than the box, so the
+// last line read stays in sight, and Home and End go to the ends.
+fn scroll_notes(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if event.keystroke.modifiers.modified() || !ui::overflows_down(scroll) {
+        return;
+    }
+    let line = window.line_height();
+    let page = scroll.bounds().size.height * 0.9;
+    let end = -scroll.max_offset().y;
+    let mut offset = scroll.offset();
+    let y = match event.keystroke.key.as_str() {
+        "up" => offset.y + line,
+        "down" => offset.y - line,
+        "pageup" => offset.y + page,
+        "pagedown" => offset.y - page,
+        "home" => px(0.),
+        "end" => end,
+        _ => return,
+    };
+    cx.stop_propagation();
+    offset.y = y.clamp(end, px(0.));
+    scroll.set_offset(offset);
+    window.refresh();
 }

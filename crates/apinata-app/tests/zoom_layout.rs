@@ -7,7 +7,7 @@ use apinata_app::settings::Settings;
 use apinata_app::sidebar::marker_id;
 use apinata_app::style::{
     FOCUS_RING_ROOM, METHOD_COLUMN, ROW_HEIGHT, SPACE_3, STATUS_BAR_HEIGHT, STRIP_CAP,
-    TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL, at_zoom, tab_strip_height, ui,
+    TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL, at_zoom, sidebar_row, tab_strip_height, ui,
 };
 use gpui_kit::component::Size;
 use gpui_kit::test::TestWindowExt as _;
@@ -50,12 +50,10 @@ fn sidebar_rows_and_the_method_column_scale_with_zoom(cx: &mut TestAppContext) {
     let s = started(cx, &col);
     for z in ZOOMS {
         set(cx, |p| p.zoom = z);
+        let height = cx.update(|cx| at_zoom(sidebar_row(cx), z));
         let row_b = bounds(cx, &s, row("a.yml"));
         let method = bounds(cx, &s, marker_id("method", &row("a.yml")));
-        assert!(
-            near(row_b.size.height, at_zoom(ROW_HEIGHT, z)),
-            "{z}: {row_b:?}"
-        );
+        assert!(near(row_b.size.height, height), "{z}: {row_b:?}");
         assert!(
             near(method.size.width, at_zoom(METHOD_COLUMN, z)),
             "{z}: {method:?}"

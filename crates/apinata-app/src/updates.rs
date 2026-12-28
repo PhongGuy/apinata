@@ -58,6 +58,8 @@ pub enum NotesLine {
     Group(String),
     /// One change, `- text (#pr)`.
     Item(String),
+    /// An issue the change above it closed, `name (#number)`.
+    Issue(String),
     /// Text that stands alone, such as the old one-line notes or a load failure.
     Plain(String),
 }
@@ -90,8 +92,10 @@ impl Offer {
             lines.extend(release.intro.clone().map(NotesLine::Intro));
             for group in &release.groups {
                 lines.push(NotesLine::Group(group.title.clone()));
-                (group.items.iter())
-                    .for_each(|i| lines.push(NotesLine::Item(format!("- {}", i.line()))));
+                for item in &group.items {
+                    lines.push(NotesLine::Item(format!("- {}", item.line())));
+                    lines.extend(item.issues.iter().map(|i| NotesLine::Issue(i.line())));
+                }
             }
         }
         lines

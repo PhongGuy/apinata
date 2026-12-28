@@ -3,7 +3,7 @@
 use crate::support;
 
 use apinata_app::app::AppState;
-use apinata_app::settings::{Orientation, Settings, ThemeChoice};
+use apinata_app::settings::{Density, Orientation, Settings, ThemeChoice};
 use apinata_app::style::{FORM_INPUT_WIDTH, FORM_STACK_WIDTH, INPUT_HEIGHT, SPACE_3, at_zoom};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext, px};
@@ -438,11 +438,12 @@ fn long_notes_wrap_and_scroll_wholly_into_view(cx: &mut TestAppContext) {
 }
 
 // Every Preferences form row; rows the current settings hide are skipped.
-const FORM_ROWS: [&str; 29] = [
+const FORM_ROWS: [&str; 30] = [
     "pref-theme",
     "pref-orientation",
     "pref-title-bar",
     "pref-zoom",
+    "pref-density",
     "pref-response-font",
     "pref-verify-tls",
     "pref-body-cap",
@@ -655,4 +656,33 @@ fn the_layout_choices_read_stacked_and_side_by_side(cx: &mut TestAppContext) {
         labels,
         [Some("Stacked".to_owned()), Some("Side by side".to_owned())]
     );
+}
+
+#[gpui_kit::test]
+fn density_is_chosen_below_the_zoom_and_says_what_it_changes(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    prefs_reveal(cx, &s, "pref-density");
+    assert_eq!(
+        marks(cx, s.win, "density", 3),
+        [Some(false), Some(true), Some(false)]
+    );
+    for (ix, density) in [Density::Compact, Density::Default, Density::Comfortable]
+        .into_iter()
+        .enumerate()
+    {
+        pick(cx, s.win, "density", ix);
+        assert_eq!(settings(cx).density, density);
+        assert_eq!(marks(cx, s.win, "density", 3)[ix], Some(true));
+    }
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let note = w.find("prefs-density-note");
+        assert_eq!(note.label(), Some("Row height in the sidebar"));
+        let zoom = w.find("pref-zoom").bounds();
+        let density = w.find("pref-density").bounds();
+        assert!(zoom.bottom() <= density.top(), "{density:?} below {zoom:?}");
+    })
+    .unwrap();
 }

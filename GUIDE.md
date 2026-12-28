@@ -2982,6 +2982,10 @@ back to the theme's font, Inter and JetBrains Mono in the built-in themes. A fon
 that is no longer installed is kept as your choice, but the theme's font is drawn
 in its place and the row says "Not installed" until the font is back.
 
+Density in Preferences sets the row height in the sidebar: Compact, Default or
+Comfortable. Compact fits the most rows but gives the smallest targets to click;
+Comfortable is the height of earlier versions.
+
 Show line numbers in Preferences shows or hides the line numbers of the code
 editors and the response body. It is on by default, and Toggle line numbers in
 the command palette switches it.
@@ -3609,9 +3613,11 @@ apinata update
 
 `--check` only reports, and exits 2 when an update is available (see the [exit codes](#exit-codes)). It lists
 what changed in every release newer than yours, newest first, grouped into new
-features, fixes and so on. When the list does not reach back to your version,
-it points at the download page for the older ones; when the notes cannot be
-loaded it says so and still offers the update. `--check --format json` prints
+features, fixes and so on. A change that closed two or more issues lists each of
+them under it, by name and number; in JSON they are the change's `issues`. When
+the list does not reach back to your version, it points at the download page for
+the older ones; when the notes cannot be loaded it says so and still offers the
+update. `--check --format json` prints
 `current`, `available`, `notes` (the releases, or null), `older_not_listed`
 (true when the list stops short of your version, so older notes are on the
 download page) and `notes_error`.

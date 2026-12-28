@@ -134,6 +134,31 @@ impl NotesGroup {
     }
 }
 
+/// One issue a change closed.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotesIssue {
+    /// The plain-text name.
+    pub text: String,
+    /// The issue number, shown as text and never as a link.
+    pub issue: u64,
+}
+
+impl NotesIssue {
+    /// Issue number `issue`, named `text`.
+    pub fn new(text: impl Into<String>, issue: u64) -> Self {
+        NotesIssue {
+            text: text.into(),
+            issue,
+        }
+    }
+
+    /// The issue as one line of plain text: `text (#issue)`.
+    pub fn line(&self) -> String {
+        format!("{} (#{})", self.text, self.issue)
+    }
+}
+
 /// One change.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,14 +168,18 @@ pub struct NotesItem {
     /// The pull request number, shown as text and never as a link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<u64>,
+    /// The issues it closed, listed under it; absent in the JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<NotesIssue>,
 }
 
 impl NotesItem {
-    /// A change described by `text`, with no pull request.
+    /// A change described by `text`, with no pull request and no issues.
     pub fn new(text: impl Into<String>) -> Self {
         NotesItem {
             text: text.into(),
             pr: None,
+            issues: Vec::new(),
         }
     }
 
@@ -160,7 +189,13 @@ impl NotesItem {
         self
     }
 
-    /// The item as one line of plain text: `text (#pr)`, or `text` alone.
+    /// The same change with `issues` listed under it.
+    pub fn with_issues(mut self, issues: Vec<NotesIssue>) -> Self {
+        self.issues = issues;
+        self
+    }
+
+    /// The item as one line of plain text, without its issues: `text (#pr)`, or `text` alone.
     pub fn line(&self) -> String {
         match self.pr {
             Some(pr) => format!("{} (#{pr})", self.text),
@@ -284,6 +319,10 @@ fn clean_release(r: NotesRelease) -> NotesRelease {
                     .map(|i| NotesItem {
                         text: clean(&i.text),
                         pr: i.pr,
+                        issues: (i.issues.into_iter())
+                            .map(|n| NotesIssue::new(clean(&n.text), n.issue))
+                            .filter(|n| !n.text.is_empty())
+                            .collect(),
                     })
                     .collect(),
             })

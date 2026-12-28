@@ -75,7 +75,8 @@ pub fn place_nested(dialog: Dialog, window: &Window) -> Dialog {
     place(dialog, window).margin_top(top(window_view_height(window), rem) + lower)
 }
 
-fn window_view_height(window: &Window) -> Pixels {
+/// The height of `window` inside its border padding, so without the shadow drawn around it.
+pub fn window_view_height(window: &Window) -> Pixels {
     view_height(window.viewport_size().height, window_paddings(window))
 }
 

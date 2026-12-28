@@ -134,7 +134,7 @@ fn following_does_not_take_focus(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_row_below_the_fold_scrolls_into_view(cx: &mut TestAppContext) {
-    // 80 rows of 28 px overflow the 1095 px default test window.
+    // 80 rows of 26 px overflow the 1095 px default test window.
     let mut files: Vec<(&'static str, String)> = vec![("opencollection.yml", ROOT.to_string())];
     for i in 0..80 {
         let path: &'static str = Box::leak(format!("r{i:02}.yml").into_boxed_str());

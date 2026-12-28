@@ -4,7 +4,8 @@
 use crate::update_support;
 
 use apinata_core::update::{
-    Available, GroupKind, NotesGroup, NotesItem, NotesRelease, ReleaseNotes, check, evaluate,
+    Available, GroupKind, NotesGroup, NotesIssue, NotesItem, NotesRelease, ReleaseNotes, check,
+    evaluate,
 };
 use std::io::{Read as _, Write as _};
 use std::time::{Duration, Instant};
@@ -406,6 +407,16 @@ async fn the_release_generators_notes_load_through_the_update_check() {
         notes.releases[0].groups[0].items[1].line(),
         "Add --json output to apinata run (#21)"
     );
+    let named: Vec<String> = (notes.releases[0].groups[0].items[0].issues.iter())
+        .map(|i| i.line())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "--json search keeps a hand-written filter (#15)",
+            "Search <b>everything</b> (#18)"
+        ]
+    );
 
     let a = offer_notes(GENERATED_NOTES, "0.0.1").await;
     assert_eq!(versions(&a), ["0.3.0", "0.2.0", "0.1.1", "0.1.0"]);
@@ -431,4 +442,42 @@ fn a_group_of_other_changes_is_written_without_a_kind_and_reads_back_the_same() 
     assert!(groups[0].get("kind").is_none(), "{groups}");
     assert_eq!(groups[1]["kind"], "fixes");
     assert_eq!(serde_json::from_value::<ReleaseNotes>(v).unwrap(), doc);
+}
+
+#[tokio::test]
+async fn the_issues_a_change_closed_are_cleaned_like_every_other_text() {
+    let mut r = release("4.0.0", Some("3.0.0"), "Two fixes");
+    r["groups"][0]["items"][0]["issues"] = serde_json::json!([
+        {"text": "\u{1b}[31mred\u{202e} <b>x</b>", "issue": 4},
+        {"text": "\u{7}\u{200b}", "issue": 5},
+        {"text": "Plain", "issue": 6, "a_later_field": true}
+    ]);
+    let a = offer_notes(&notes_doc(vec![r]), "3.0.0").await;
+    let notes = a.release_notes.expect("notes");
+    let item = &notes.releases[0].groups[0].items[0];
+    assert_eq!(item.line(), "Two fixes (#7)");
+    assert_eq!(
+        item.issues,
+        [
+            NotesIssue::new("[31mred <b>x</b>", 4),
+            NotesIssue::new("Plain", 6)
+        ],
+        "a name with nothing to show is dropped"
+    );
+    assert_eq!(item.issues[1].line(), "Plain (#6)");
+}
+
+#[test]
+fn issues_are_written_only_when_a_change_has_them() {
+    let two = vec![NotesIssue::new("One", 1), NotesIssue::new("Two", 2)];
+    let item = NotesItem::new("Both").with_pr(3).with_issues(two);
+    let json = serde_json::to_value(&item).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"text": "Both", "pr": 3, "issues": [
+            {"text": "One", "issue": 1}, {"text": "Two", "issue": 2}]})
+    );
+    assert_eq!(serde_json::from_value::<NotesItem>(json).unwrap(), item);
+    let plain = serde_json::to_value(NotesItem::new("Alone")).unwrap();
+    assert_eq!(plain, serde_json::json!({"text": "Alone"}));
 }
