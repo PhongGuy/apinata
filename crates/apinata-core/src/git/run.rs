@@ -395,6 +395,7 @@ fn spawn(
         cmd.env_remove(name);
     }
     cmd.envs(FIXED);
+    cmd.envs(options.repository_env());
     cmd.envs(place.env());
     // Git leads its own group, so a stop reaches its filters and hooks too.
     #[cfg(unix)]

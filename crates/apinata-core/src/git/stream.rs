@@ -383,6 +383,11 @@ fn hardened_env(options: &GitOptions, ssh: Option<String>) -> Vec<EnvChange> {
             .iter()
             .map(|(k, v)| (OsString::from(k), Some(OsString::from(v)))),
     );
+    env.extend(
+        options
+            .repository_env()
+            .map(|(k, v)| (OsString::from(k), Some(v.into()))),
+    );
     env.push(("GIT_ASKPASS".into(), Some("".into())));
     env.push(("SSH_ASKPASS_REQUIRE".into(), Some("never".into())));
     if let Some(ssh) = ssh {

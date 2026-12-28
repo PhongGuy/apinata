@@ -212,8 +212,11 @@ fn replay(
         .keep();
     let replayed = add_replay(root, &at, local, slow).and_then(|()| {
         // Set here for every call inside: without its `.git` file, the folder would lead git to
-        // the user's repository around it.
-        let inside = slow.clone().env("GIT_CEILING_DIRECTORIES", &dir);
+        // the user's repository around it. The ceiling is for git started by a hook or filter.
+        let inside = slow
+            .clone()
+            .env("GIT_CEILING_DIRECTORIES", &dir)
+            .inside(record_of(&at)?, at.clone());
         replay_in(&at, remote, &inside)
     });
     if let Some(name) = at.file_name() {
@@ -240,6 +243,15 @@ fn add_replay(root: &Path, at: &Path, local: &str, opts: &GitOptions) -> Result<
     );
     add.extend([at.as_os_str(), OsStr::new(local)]);
     write_step(&add, root, opts)
+}
+
+/// The folder in which git keeps the worktree `at`, as the `.git` file in it says.
+fn record_of(at: &Path) -> Result<PathBuf, SyncError> {
+    let text = fs::read_to_string(at.join(".git"))?;
+    let path = text
+        .strip_prefix("gitdir: ")
+        .ok_or_else(|| failed("git made a worktree in an unknown way".to_owned()))?;
+    Ok(at.join(path.strip_suffix('\n').unwrap_or(path)))
 }
 
 /// The steps of [`replay`] in its worktree `at`. The repository's own folder is no argument, and
@@ -273,6 +285,12 @@ fn replay_in(at: &Path, remote: &str, opts: &GitOptions) -> Result<Replayed, Syn
         // The branch is about to move here, so a tip without the remote's commits is refused.
         if !is_ancestor(at, remote, &tip, opts).map_err(from_git)? {
             return Err(failed("git replayed the commits elsewhere".to_owned()));
+        }
+        // Another window may have cleared the worktree, and with it the rules the replay needs.
+        if !at.join(".git").try_exists()? {
+            return Err(failed(
+                "the folder the commits were replayed in was removed".to_owned(),
+            ));
         }
         return Ok(Replayed::Clean(tip));
     }
@@ -728,31 +746,38 @@ mod replay_tests {
     #[cfg(unix)]
     #[test]
     fn a_replay_that_loses_its_git_file_leaves_the_users_repository() {
-        let bed = Bed::new();
-        let (local, remote) = forked(
-            &bed,
-            &[(".gitattributes", Some(".gitattributes filter=gone\n"))],
-            &[("mine.txt", Some("m\n"))],
-            &[("theirs.txt", Some("t\n"))],
-        );
-        let smudge = "case \"$PWD\" in */apinata-replay-*) rm -f .git;; esac; cat";
-        bed.git(&["config", "filter.gone.smudge", smudge]);
-        bed.git(&["config", "core.worktree", bed.root.to_str().unwrap()]);
-        let state = || {
-            let mut names = bed.left("");
-            names.retain(|name| name != "worktrees");
-            names.sort();
-            (bed.head(), bed.status(), names, bed.git(&["reflog"]))
-        };
-        let before = state();
-        assert_eq!(before.0, local);
-        // The caller's own value must not win.
-        let opts = bed.opts.clone().env("GIT_CEILING_DIRECTORIES", "/");
-        let got = replay(&bed.root, &local, &remote, &opts);
-        assert!(got.is_err(), "{got:?}");
-        assert_eq!(state(), before);
-        assert!(!bed.root.join("theirs.txt").exists());
-        assert!(bed.left("apinata-replay-").is_empty());
+        // Git splits its list of ceilings at a colon.
+        for folder in ["repo", "a:b/repo"] {
+            let mut bed = Bed::new();
+            let (local, remote) = forked(
+                &bed,
+                &[(".gitattributes", Some(".gitattributes filter=gone\n"))],
+                &[("mine.txt", Some("m\n"))],
+                &[("theirs.txt", Some("t\n"))],
+            );
+            let root = bed.dir().join(folder);
+            fs::create_dir_all(root.parent().unwrap()).unwrap();
+            fs::rename(&bed.root, &root).unwrap();
+            bed.root = root;
+            let smudge = "case \"$PWD\" in */apinata-replay-*) rm -f .git;; esac; cat";
+            bed.git(&["config", "filter.gone.smudge", smudge]);
+            bed.git(&["config", "core.worktree", bed.root.to_str().unwrap()]);
+            let state = || {
+                let mut names = bed.left("");
+                names.retain(|name| name != "worktrees");
+                names.sort();
+                (bed.head(), bed.status(), names, bed.git(&["reflog"]))
+            };
+            let before = state();
+            assert_eq!(before.0, local);
+            // The caller's own value must not win.
+            let opts = bed.opts.clone().env("GIT_CEILING_DIRECTORIES", "/");
+            let got = replay(&bed.root, &local, &remote, &opts);
+            assert!(got.is_err(), "{folder}: {got:?}");
+            assert_eq!(state(), before, "{folder}");
+            assert!(!bed.root.join("theirs.txt").exists());
+            assert!(bed.left("apinata-replay-").is_empty());
+        }
     }
 
     #[test]

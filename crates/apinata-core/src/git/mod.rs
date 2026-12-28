@@ -333,6 +333,8 @@ pub struct GitOptions {
     timeout: Duration,
     check_kept: bool,
     file_cap: usize,
+    /// The git dir and the work tree of every call, instead of the ones git finds.
+    repository: Option<(PathBuf, PathBuf)>,
 }
 
 // The env may carry a team token of any shape in an injected config value, so the debug form
@@ -359,6 +361,7 @@ impl fmt::Debug for GitOptions {
             .field("timeout", &self.timeout)
             .field("check_kept", &self.check_kept)
             .field("file_cap", &self.file_cap)
+            .field("repository", &self.repository)
             .finish()
     }
 }
@@ -370,6 +373,7 @@ impl Default for GitOptions {
             timeout: GIT_TIMEOUT,
             check_kept: false,
             file_cap: GIT_FILE_CAP,
+            repository: None,
         }
     }
 }
@@ -378,6 +382,22 @@ impl GitOptions {
     /// No extra environment, [`GIT_TIMEOUT`] and no check for kept copies.
     pub fn new() -> GitOptions {
         GitOptions::default()
+    }
+
+    /// Have every call use the git dir `dir` and the work tree `files`.
+    fn inside(mut self, dir: PathBuf, files: PathBuf) -> GitOptions {
+        self.repository = Some((dir, files));
+        self
+    }
+
+    /// The variables that say so to git. Set after the scrub, which removes the caller's own.
+    fn repository_env(&self) -> impl Iterator<Item = (&'static str, &Path)> {
+        self.repository.iter().flat_map(|(dir, files)| {
+            [
+                ("GIT_DIR", dir.as_path()),
+                ("GIT_WORK_TREE", files.as_path()),
+            ]
+        })
     }
 
     /// The value git would see for variable `name`: the last one set here, else the process's.
