@@ -134,7 +134,7 @@ fn drawn(cx: &mut TestAppContext, query: &'static str) -> ([Option<String>; 2], 
 
 #[gpui_kit::test]
 fn a_covering_row_says_when_the_hidden_setting_shows(cx: &mut TestAppContext) {
-    init(cx);
+    support::init(cx);
     let bypass = Some("Bypass: shown when Proxy is Manual".to_owned());
     let protocol = Some("Protocol: shown when Proxy is Manual".to_owned());
     let all = [true; 3];
@@ -149,7 +149,7 @@ fn a_covering_row_says_when_the_hidden_setting_shows(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn words_only_the_section_note_has_show_the_note_without_rows(cx: &mut TestAppContext) {
-    init(cx);
+    support::init(cx);
     assert!(ids(&network(), "next send").is_empty());
     assert_eq!(drawn(cx, "next send"), ([None, None], [false, false, true]));
 }
