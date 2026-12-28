@@ -124,6 +124,12 @@ pub const SEARCH_HIT_LABEL_WIDTH: Rems = ui(176.);
 pub const FORM_LABEL_WIDTH: Rems = ui(200.);
 /// Below this row width a form row puts its label above its control.
 pub const FORM_STACK_WIDTH: Rems = ui(520.);
+/// The column of a Preferences row's label and help.
+pub const PREFS_LABEL_WIDTH: Rems = ui(280.);
+/// Below this row width a Preferences row puts its label above its control. It leaves the widest
+/// control room beside the label column, and is low enough that a short window at 200 % still
+/// shows the first row whole.
+pub const PREFS_STACK_WIDTH: Rems = ui(590.);
 /// Line height of a form label: 18 px at the 13 px UI size, so a label line plus `SPACE_1`
 /// above and below is exactly `INPUT_HEIGHT`.
 pub const FORM_LABEL_LINE_HEIGHT: f32 = 18. / 13.;

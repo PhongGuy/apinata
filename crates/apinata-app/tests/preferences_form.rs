@@ -510,17 +510,11 @@ fn a_long_preferences_label_wraps_in_its_column(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
-    prefs_show(cx, &s, "pref-keep-default-cas");
+    prefs_show(cx, &s, "pref-history-limit");
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
-        let label = w
-            .within("pref-keep-default-cas")
-            .find("form-label")
-            .bounds();
-        let control = w
-            .within("pref-keep-default-cas")
-            .find("form-control")
-            .bounds();
+        let label = w.within("pref-history-limit").find("form-label").bounds();
+        let control = w.within("pref-history-limit").find("form-control").bounds();
         assert!(
             label.size.height > at_zoom(INPUT_HEIGHT, 1.0),
             "{label:?} is one line"

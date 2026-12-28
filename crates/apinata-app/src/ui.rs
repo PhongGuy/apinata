@@ -51,9 +51,9 @@ use crate::notice_log::{NoticeAction, SharedAction};
 use crate::style::{
     CHECKBOX_SIZE, DIALOG_CLOSE_INSET, DIALOG_FOOTER_GAP, DIALOG_PADDING, DISABLED_OPACITY, DOT,
     FOCUS_RING_ROOM, FORM_LABEL_LINE_HEIGHT, FORM_LABEL_WIDTH, FORM_STACK_WIDTH, INPUT_HEIGHT,
-    METHOD_COLUMN, RADIUS, SELECT_CHEVRON, SELECT_MAX_WIDTH, SPACE_0, SPACE_1, SPACE_2, SPACE_3,
-    SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL, TEXT_SMALL, TEXT_UI,
-    resolve, tab_strip_height,
+    METHOD_COLUMN, PREFS_LABEL_WIDTH, PREFS_STACK_WIDTH, RADIUS, SELECT_CHEVRON, SELECT_MAX_WIDTH,
+    SPACE_0, SPACE_1, SPACE_2, SPACE_3, SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TAB_SIZE,
+    TEXT_CONTROL, TEXT_SMALL, TEXT_UI, resolve, tab_strip_height,
 };
 use crate::theme::{self, SelectedStyle, Status, selected_look};
 use crate::zoom;
@@ -4309,6 +4309,120 @@ impl RenderOnce for FormRow {
     }
 }
 
+/// A Preferences row; see [`setting_row`].
+#[derive(IntoElement)]
+pub struct SettingRow {
+    id: ElementId,
+    label: SharedString,
+    help: Option<(ElementId, SharedString)>,
+    control: AnyElement,
+}
+
+/// A settings row: the label with its help under it in a `PREFS_LABEL_WIDTH` column, then the
+/// control. Stacks in a parent narrower than `PREFS_STACK_WIDTH`, which needs a definite width.
+pub fn setting_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    help: Option<(ElementId, SharedString)>,
+    control: impl IntoElement,
+) -> SettingRow {
+    SettingRow {
+        id: id.into(),
+        label: label.into(),
+        help,
+        control: control.into_any_element(),
+    }
+}
+
+impl RenderOnce for SettingRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (stacked, watch) = narrower_than(self.id.clone(), PREFS_STACK_WIDTH, window, cx);
+        let theme = cx.theme();
+        let (foreground, muted) = (theme.foreground, theme.muted_foreground);
+        // Side by side, one label line is as tall as an input and centres on the control, as in
+        // a form row.
+        let label = div()
+            .id("form-label")
+            .aria_label(self.label.clone())
+            .test_support()
+            .w_full()
+            .text_color(foreground)
+            .line_height(relative(FORM_LABEL_LINE_HEIGHT))
+            .whitespace_normal()
+            .when(!stacked, |label| label.min_h(INPUT_HEIGHT).py(SPACE_1))
+            .child(self.label);
+        let help = self.help.map(|(id, text)| {
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(text.clone())
+                .w_full()
+                .whitespace_normal()
+                .text_size(TEXT_SMALL)
+                .text_color(muted)
+                .child(text)
+        });
+        let texts = v_flex()
+            .map(|texts| {
+                if stacked {
+                    texts.w_full()
+                } else {
+                    texts.w(PREFS_LABEL_WIDTH).flex_none()
+                }
+            })
+            .child(label)
+            .children(help);
+        let control = v_flex()
+            .id("form-control")
+            .test_support()
+            .min_w_0()
+            .map(|c| if stacked { c.w_full() } else { c.flex_1() })
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_h(INPUT_HEIGHT)
+                    .items_center()
+                    .child(self.control),
+            );
+        let row = if stacked {
+            v_flex().gap(SPACE_1)
+        } else {
+            h_flex().items_start().gap(SPACE_2)
+        };
+        row.id(self.id)
+            .test_support()
+            .relative()
+            .w_full()
+            .text_size(TEXT_UI)
+            .child(texts)
+            .child(control)
+            .child(watch)
+    }
+}
+
+/// A line as wide as its parent that parts two rows; see [`hairline`].
+#[derive(IntoElement)]
+pub struct Hairline {
+    id: ElementId,
+}
+
+/// A one-pixel line in the theme's border colour, at any zoom.
+pub fn hairline(id: impl Into<ElementId>) -> Hairline {
+    Hairline { id: id.into() }
+}
+
+impl RenderOnce for Hairline {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .id(self.id)
+            .test_support()
+            .flex_none()
+            .w_full()
+            .border_t_1()
+            .border_color(cx.theme().border)
+    }
+}
+
 /// A form section heading; see [`form_heading`].
 #[derive(IntoElement)]
 pub struct FormHeading {
@@ -4361,6 +4475,9 @@ pub struct FormNote {
     id: ElementId,
     text: SharedString,
     danger: bool,
+    // The label column the text starts after, and the parent width below which it does not.
+    // `None` starts it at the rows' left edge.
+    column: Option<(Rems, Rems)>,
 }
 
 /// Muted helper text whose left edge lines up with the control column, or with the stacked
@@ -4370,6 +4487,7 @@ pub fn form_note(id: impl Into<ElementId>, text: impl Into<SharedString>) -> For
         id: id.into(),
         text: text.into(),
         danger: false,
+        column: Some((FORM_LABEL_WIDTH, FORM_STACK_WIDTH)),
     }
 }
 
@@ -4379,11 +4497,29 @@ impl FormNote {
         self.danger = true;
         self
     }
+
+    /// Starts the note at the rows' left edge instead of the control column.
+    pub fn flush(mut self) -> Self {
+        self.column = None;
+        self
+    }
+
+    /// Lines the note up with the controls of [`setting_row`]s instead of [`form_row`]s.
+    pub fn in_settings(mut self) -> Self {
+        self.column = Some((PREFS_LABEL_WIDTH, PREFS_STACK_WIDTH));
+        self
+    }
 }
 
 impl RenderOnce for FormNote {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (narrow, watch) = narrow_watch(self.id.clone(), window, cx);
+        let (indent, watch) = match self.column {
+            Some((label, limit)) => {
+                let (narrow, watch) = narrower_than(self.id.clone(), limit, window, cx);
+                ((!narrow).then_some(label), Some(watch))
+            }
+            None => (None, None),
+        };
         let theme = cx.theme();
         let color = if self.danger {
             theme.danger
@@ -4395,7 +4531,7 @@ impl RenderOnce for FormNote {
         div()
             .relative()
             .w_full()
-            .when(!narrow, |n| n.pl(FORM_LABEL_WIDTH + SPACE_2))
+            .when_some(indent, |n, label| n.pl(label + SPACE_2))
             .child(
                 div()
                     .id(self.id)
@@ -4405,7 +4541,7 @@ impl RenderOnce for FormNote {
                     .text_color(color)
                     .child(self.text),
             )
-            .child(watch)
+            .children(watch)
     }
 }
 

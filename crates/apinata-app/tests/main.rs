@@ -597,6 +597,7 @@ mod preferences_find;
 mod preferences_form;
 mod preferences_general;
 mod preferences_list;
+mod preferences_look;
 mod preferences_narrow;
 mod preferences_nav;
 mod preferences_pages;

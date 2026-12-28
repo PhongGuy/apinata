@@ -7,7 +7,7 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, SharedString, TestSupportExt};
 
-use crate::style::SPACE_2;
+use crate::style::{SPACE_1, SPACE_2};
 use crate::ui;
 
 /// What the Preferences rows show.
@@ -109,7 +109,7 @@ struct Row {
     id: SharedString,
     text: RowText,
     control: AnyElement,
-    note: Option<AnyElement>,
+    note: Option<(&'static str, &'static str)>,
 }
 
 impl Row {
@@ -146,15 +146,17 @@ impl Row {
         })
     }
 
-    // The row, its note, and a line for each of `covers`.
+    // The row with its note as help, and a line for each of `covers`.
     fn drawn(self, covers: Vec<Cover>) -> Vec<AnyElement> {
-        let row = ui::form_row(self.id, self.text.label, self.control).into_any_element();
+        let help = self.note.map(|(id, text)| (id.into(), text.into()));
+        let row = ui::setting_row(self.id, self.text.label, help, self.control).into_any_element();
         let lines = covers.into_iter().map(|cover| {
             let line = format!("{}: shown when {}", cover.name, cover.when);
             ui::form_note(SharedString::from(format!("{}-hidden", cover.id)), line)
+                .in_settings()
                 .into_any_element()
         });
-        std::iter::once(row).chain(self.note).chain(lines).collect()
+        std::iter::once(row).chain(lines).collect()
     }
 }
 
@@ -165,6 +167,7 @@ pub type ListWrap = Box<dyn FnOnce(Vec<(SharedString, AnyElement)>) -> AnyElemen
 pub struct PrefsSection {
     id: SharedString,
     title: SharedString,
+    about: Option<&'static str>,
     rows: Vec<Row>,
     notes: Vec<(SharedString, SharedString)>,
     // How many leading rows render through the wrap, and the wrap itself.
@@ -177,10 +180,18 @@ impl PrefsSection {
         Self {
             id: id.into(),
             title: title.into(),
+            about: None,
             rows: Vec::new(),
             notes: Vec::new(),
             list: None,
         }
+    }
+
+    /// The line under the page's title, shown only while the page shows alone. The search does
+    /// not read it.
+    pub fn about(mut self, text: &'static str) -> Self {
+        self.about = Some(text);
+        self
     }
 
     /// Renders the rows added so far through `wrap`, as one block where the first of them
@@ -193,7 +204,7 @@ impl PrefsSection {
         self
     }
 
-    /// Adds a row rendered with `ui::form_row(id, label, control)`, found by `text`.
+    /// Adds a row rendered with `ui::setting_row`, found by `text`.
     pub fn row(
         mut self,
         id: impl Into<SharedString>,
@@ -216,12 +227,11 @@ impl PrefsSection {
         self
     }
 
-    /// Draws `help` as a note directly after the last row while it shows, and sets it as the
-    /// row's help text.
+    /// Draws `help` under the last row's label, and sets it as the row's help text.
     pub fn row_note(mut self, id: &'static str, help: &'static str) -> Self {
         if let Some(row) = self.rows.last_mut() {
             row.text.help = Some(help);
-            row.note = Some(ui::form_note(id, help).into_any_element());
+            row.note = Some((id, help));
         }
         self
     }
@@ -270,7 +280,8 @@ impl PrefsSection {
     pub fn drawn(self, shown: &Shown) -> Option<AnyElement> {
         match shown {
             Shown::Page(id) if *id != self.id => None,
-            Shown::Page(_) | Shown::All => self.filtered(""),
+            Shown::Page(_) => self.draw("", true),
+            Shown::All => self.filtered(""),
             Shown::Results(query) => self.filtered(query),
         }
     }
@@ -278,12 +289,20 @@ impl PrefsSection {
     /// The section as `v_flex().id(id).test_support()` with heading, matching rows and notes,
     /// or `None` when neither a row nor the notes match.
     pub fn filtered(self, query: &str) -> Option<AnyElement> {
+        self.draw(query, false)
+    }
+
+    // `filtered`, with the line about the page under its title when it shows `alone`.
+    fn draw(self, query: &str, alone: bool) -> Option<AnyElement> {
         let words = words(query);
         let found = self.found(&words);
         if found.iter().all(Option::is_none) && !self.notes_hold(&words) {
             return None;
         }
         let heading = ui::form_heading(format!("{}-heading", self.id), self.title);
+        let about = self.about.filter(|_| alone).map(|text| {
+            ui::form_note(SharedString::from(format!("{}-about", self.id)), text).flush()
+        });
         let (listed, wrap) = self.list.map_or((0, None), |(n, wrap)| (n, Some(wrap)));
         let mut rows = self.rows.into_iter().zip(found);
         // The listed rows the search keeps go to the wrap with their notes; none kept, no block.
@@ -301,19 +320,29 @@ impl PrefsSection {
             })
             .collect();
         let block = wrap.filter(|_| !kept.is_empty()).map(|wrap| wrap(kept));
-        let rest = rows
-            .filter_map(|(row, covers)| Some(row.drawn(covers?)))
-            .flatten();
+        // A hairline parts each row from what is above it, but not the first from the title. The
+        // wrapped rows have none, since their block marks one of them itself.
+        let mut first = block.is_none();
+        let rest: Vec<_> = rows
+            .filter_map(|(row, covers)| {
+                let covers = covers?;
+                let id = SharedString::from(format!("{}-rule", row.id));
+                let rule = (!std::mem::take(&mut first)).then(|| ui::hairline(id));
+                let rule = rule.map(IntoElement::into_any_element);
+                Some(rule.into_iter().chain(row.drawn(covers)))
+            })
+            .flatten()
+            .collect();
         let notes = self
             .notes
             .into_iter()
-            .map(|(id, text)| ui::form_note(id, text));
+            .map(|(id, text)| ui::form_note(id, text).flush());
         Some(
             v_flex()
                 .id(self.id)
                 .test_support()
                 .gap(SPACE_2)
-                .child(heading)
+                .child(v_flex().gap(SPACE_1).child(heading).children(about))
                 .children(block)
                 .children(rest)
                 .children(notes)

@@ -324,7 +324,8 @@ impl KeyboardPrefs {
         let diag = diagnose(&cmds, &overrides);
         let clash = conflicted(&cmds, &overrides);
         let muted = cx.theme().muted_foreground;
-        let mut section = PrefsSection::new("prefs-keyboard", "Keyboard");
+        let mut section =
+            PrefsSection::new("prefs-keyboard", "Keyboard").about("The shortcut of every command.");
         let mut spoken = Vec::new();
         for cmd in &cmds {
             let chords = effective(cmd, &overrides);
@@ -489,6 +490,7 @@ impl KeyboardPrefs {
         let keys = h_flex()
             .id(SharedString::from(format!("key-{id}-keys")))
             .cursor_pointer()
+            .flex_wrap()
             .gap(SPACE_1)
             .on_click(cx.listener(move |this, _, _, cx| this.record(id, cx)));
         let keys = if recording {
@@ -677,7 +679,10 @@ fn row_control(
     cx: &App,
 ) -> impl IntoElement {
     let id = cmd.id;
+    // A command can hold any number of keys, so what does not fit goes on to the next line.
     h_flex()
+        .max_w_full()
+        .flex_wrap()
         .gap(SPACE_1)
         // A command that works in one pane only names that pane, so its key reads as local.
         .children(scope_label(cmd.scope).map(|area| {

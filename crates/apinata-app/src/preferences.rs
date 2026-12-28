@@ -1233,18 +1233,7 @@ impl PreferencesView {
             }));
         let input = self.framed(Field::PacSource, window, cx);
         let control = h_flex().gap(SPACE_1).child(input).child(refetch);
-        // Not `form_note`: its label-width indent is for section notes and leaves no room
-        // inside the field's column.
-        self.with_error(Field::PacSource, control, cx).child(
-            div()
-                .w_full()
-                .whitespace_normal()
-                .id("prefs-proxy-pac-hint")
-                .test_support()
-                .text_size(TEXT_SMALL)
-                .text_color(cx.theme().muted_foreground)
-                .child(PAC_HINT),
-        )
+        self.with_error(Field::PacSource, control, cx)
     }
 
     // The global proxy rows: the mode always, then the PAC source under PAC or the manual
@@ -1287,7 +1276,9 @@ impl PreferencesView {
             ProxyMode::System => return section.row_note("prefs-proxy-note", PROXY_NOTE),
             ProxyMode::Pac => {
                 let control = self.pac_row(window, cx);
-                return section.row(PROXY_PAC.id, PROXY_PAC.row_text().help(PAC_HINT), control);
+                return section
+                    .row(PROXY_PAC.id, PROXY_PAC.row_text(), control)
+                    .row_note("prefs-proxy-pac-hint", PAC_HINT);
             }
             ProxyMode::Manual => {}
         }
@@ -1306,7 +1297,9 @@ impl PreferencesView {
                 }
             },
         );
+        // The column may shrink to the row's control, so its keychain note wraps.
         let password = v_flex()
+            .min_w_0()
             .gap(SPACE_1)
             .child(
                 h_flex()
@@ -1327,10 +1320,11 @@ impl PreferencesView {
                     ),
             )
             .when(cx.has_global::<VolatileSecrets>(), |el| {
-                el.child(ui::form_note(
+                let note = ui::form_note(
                     "global-proxy-password-volatile",
                     "Keychain unavailable: the password is not remembered after quit",
-                ))
+                );
+                el.child(note.flush())
             });
         section
             .row(PROXY_PROTOCOL.id, PROXY_PROTOCOL.row_text(), protocol)
@@ -1652,6 +1646,7 @@ impl PreferencesView {
         let updates_enabled = self.updates.as_ref().is_some_and(|u| u.read(cx).enabled());
 
         let mut appearance = PrefsSection::new("prefs-appearance", "Appearance")
+            .about("Theme, layout, zoom and density.")
             .row(
                 "pref-theme",
                 RowText::new("Theme").options(choice_names(&THEMES)),
@@ -1710,6 +1705,7 @@ impl PreferencesView {
             )
             .row_note("prefs-density-note", DENSITY_NOTE);
         let editor = PrefsSection::new("prefs-editor", "Editor")
+            .about("Fonts, wrapping, line numbers and keys in code editors.")
             .row(
                 "pref-editor-font-family",
                 self.font_text(FontRole::Editor, cx).keywords([
@@ -1804,26 +1800,8 @@ impl PreferencesView {
                 }
             }),
         );
-        // The short labels need the hint to say what each choice does; like the PAC hint it
-        // sits in the control's column rather than under the section.
-        // Start-aligned, so the picker keeps its own width while the hint spans the column.
-        let http_version = v_flex()
-            .flex_1()
-            .min_w_0()
-            .items_start()
-            .gap(SPACE_1)
-            .child(http_version)
-            .child(
-                div()
-                    .w_full()
-                    .whitespace_normal()
-                    .id("prefs-http-version-hint")
-                    .test_support()
-                    .text_size(TEXT_SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(HTTP_VERSION_HINT),
-            );
         let network = PrefsSection::new("prefs-network", "Network")
+            .about("Certificates, limits, proxy and cookies.")
             .row(
                 "pref-verify-tls",
                 "Verify TLS certificates",
@@ -1852,11 +1830,10 @@ impl PreferencesView {
             )
             .row(
                 "pref-http-version",
-                RowText::new("HTTP version")
-                    .options(choice_names(&HTTP_VERSIONS))
-                    .help(HTTP_VERSION_HINT),
+                RowText::new("HTTP version").options(choice_names(&HTTP_VERSIONS)),
                 http_version,
-            );
+            )
+            .row_note("prefs-http-version-hint", HTTP_VERSION_HINT);
         let network = self
             .proxy_rows(network, &current.proxy, window, cx)
             .row(
@@ -1918,6 +1895,7 @@ impl PreferencesView {
             )
             .note("prefs-network-note", NETWORK_NOTE);
         let scripts = PrefsSection::new("prefs-scripts", "Scripts")
+            .about("Whether scripts run, and for how long.")
             .row(
                 "pref-run-scripts",
                 RowText::new("Run scripts").options(choice_names(&RUN_SCRIPTS)),
@@ -1932,7 +1910,8 @@ impl PreferencesView {
             .note("prefs-scripts-note", "Script settings apply at once.");
         // A build with no update source has nothing to tick or press, so the section is the one
         // line saying so; the stored preference waits for a build that can honour it.
-        let updates = PrefsSection::new("prefs-updates", "Updates");
+        let updates =
+            PrefsSection::new("prefs-updates", "Updates").about("How new versions are found.");
         let updates = if updates_enabled {
             updates
                 .row(
@@ -1977,6 +1956,7 @@ impl PreferencesView {
         };
         // Pressing Clear is the ask, so there is no confirm dialog.
         let history = PrefsSection::new("prefs-history", "History")
+            .about("Which responses are kept.")
             .row(
                 "pref-remember-responses",
                 "Remember last responses",
@@ -2008,6 +1988,7 @@ impl PreferencesView {
                     })),
             );
         let general = PrefsSection::new("prefs-general", "General")
+            .about("Saving and tabs.")
             .row(
                 "pref-autosave",
                 "Save changes automatically",

@@ -122,14 +122,14 @@ fn the_version_picker_takes_its_own_width(cx: &mut TestAppContext) {
         w.render_frame(cx);
         let picker = w.find("http-version").bounds();
         let last = w.within("http-version").find(2usize).bounds();
-        let hint = w.find("prefs-http-version-hint").bounds();
+        let column = w.within("pref-http-version").find("form-control").bounds();
         assert!(
             picker.right() - last.right() <= gpui_kit::px(4.),
             "picker {picker:?} runs past its last segment {last:?}"
         );
         assert!(
-            picker.size.width < hint.size.width,
-            "{picker:?} vs {hint:?}"
+            picker.size.width < column.size.width,
+            "{picker:?} vs {column:?}"
         );
     })
     .unwrap();
