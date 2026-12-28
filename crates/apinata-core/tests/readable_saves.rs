@@ -73,14 +73,17 @@ fn a_clone_that_would_not_read_back_leaves_nothing() {
     assert!(c.folder(&ip("h")).is_none());
 }
 
+// Only a file without a place for its new `seq` is written afresh. An empty one sorts as 1, so with
+// another sibling at 1 before it this file still gets a number.
 #[test]
 fn a_renumbering_stops_at_a_file_that_would_not_read_back() {
-    let (first, text, last) = (request("a", 1), alike("b", 2), request("c", 3));
+    let nowhere = alike("x", 1).replace("seq: 1", "seq:");
+    let (a, b) = (request("a", 1), request("b", 1));
     let files = [
         ("opencollection.yml", ROOT),
-        ("a.yml", first.as_str()),
-        ("b.yml", text.as_str()),
-        ("c.yml", last.as_str()),
+        ("a.yml", a.as_str()),
+        ("b.yml", b.as_str()),
+        ("x.yml", nowhere.as_str()),
     ];
     let (dir, mut c) = open(&files);
     let error = c.delete(&ip("a.yml")).expect_err("the delete stands");
@@ -90,15 +93,15 @@ fn a_renumbering_stops_at_a_file_that_would_not_read_back() {
     );
     assert!(error.to_string().contains(REFUSED), "{error}");
     assert!(!exists(&dir, "a.yml"));
-    assert_eq!(read(&dir, "b.yml"), text);
-    assert_eq!(names(dir.path()), ["b.yml", "c.yml", "opencollection.yml"]);
+    assert_eq!(read(&dir, "x.yml"), nowhere);
+    assert_eq!(names(dir.path()), ["b.yml", "opencollection.yml", "x.yml"]);
 
     let (dir, mut c) = open(&files);
     let to = DropTarget::Before(ip("a.yml"));
-    let error = c.move_item(&ip("c.yml"), to).expect_err("refused");
+    let error = c.move_item(&ip("b.yml"), to).expect_err("refused");
     assert!(error.to_string().contains(REFUSED), "{error}");
-    assert_eq!(read(&dir, "b.yml"), text);
-    let shown = c.request(&ip("b.yml")).expect("still there");
+    assert_eq!(read(&dir, "x.yml"), nowhere);
+    let shown = c.request(&ip("x.yml")).expect("still there");
     assert!(!shown.is_dirty(), "memory matches the disk again");
 }
 

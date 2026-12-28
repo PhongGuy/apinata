@@ -292,20 +292,16 @@ impl FolderFile {
 
     /// Write `info.name` through to disk, keeping unsaved edits unsaved.
     pub(crate) fn write_name(&mut self, name: &str) -> Result<(), SaveError> {
-        self.inner.doc.write_through(
-            &["info", "name"],
-            Value::from(name),
-            &[FOLDER_TOP, FOLDER_INFO],
-        )
+        self.inner
+            .doc
+            .write_info("name", Some(Value::from(name)), &[FOLDER_TOP, FOLDER_INFO])
     }
 
     /// Write `info.seq` through to disk, keeping unsaved edits unsaved.
     pub(crate) fn write_seq(&mut self, seq: u64) -> Result<(), SaveError> {
-        self.inner.doc.write_through(
-            &["info", "seq"],
-            Value::from(seq),
-            &[FOLDER_TOP, FOLDER_INFO],
-        )
+        self.inner
+            .doc
+            .write_info("seq", Some(Value::from(seq)), &[FOLDER_TOP, FOLDER_INFO])
     }
 
     pub(crate) fn from_document(doc: Document) -> FolderFile {
@@ -347,9 +343,9 @@ impl CollectionFile {
 
     /// Write `info.name` through to disk, keeping unsaved edits unsaved.
     pub(crate) fn write_name(&mut self, name: &str) -> Result<(), SaveError> {
-        self.inner.doc.write_through(
-            &["info", "name"],
-            Value::from(name),
+        self.inner.doc.write_info(
+            "name",
+            Some(Value::from(name)),
             &[COLLECTION_TOP, COLLECTION_INFO],
         )
     }

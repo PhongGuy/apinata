@@ -25,7 +25,6 @@ info:
   name: list
   type: http
   seq: 1
-
 http:
   method: GET
   url: http://localhost/users

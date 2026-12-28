@@ -20,7 +20,6 @@ info:
   name: Fetch user
   type: http
   seq: 1
-
 http:
   method: GET
   url: http://localhost/users/1

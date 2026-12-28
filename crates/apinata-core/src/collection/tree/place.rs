@@ -141,7 +141,7 @@ impl Collection {
     fn write_name(&mut self, path: &ItemPath, name: &str) -> Result<(), TreeError> {
         if let Some(r) = self.request_mut(path) {
             let doc = r.document_mut();
-            return Ok(doc.write_through(&["info", "name"], Value::from(name), INFO_ORDER)?);
+            return Ok(doc.write_info("name", Some(Value::from(name)), INFO_ORDER)?);
         }
         match self.folder_mut(path) {
             Some(folder) => write_folder(folder, Some(name), None),
@@ -154,16 +154,15 @@ impl Collection {
         if let Some(seq) = seq {
             return self.write_seq(path, seq);
         }
-        let keys = &["info", "seq"];
-        if let Some(r) = self.request_mut(path) {
-            return Ok(r.document_mut().remove_through(keys)?);
-        }
-        if let Some(o) = self.opaque_item_mut(path) {
-            return Ok(o.document_mut().remove_through(keys)?);
-        }
-        match self.folder_mut(path).and_then(|f| f.file.as_mut()) {
-            Some(file) => Ok(file.document_mut().remove_through(keys)?),
-            None => Ok(()),
-        }
+        let doc = if let Some(r) = self.request_mut(path) {
+            r.document_mut()
+        } else if let Some(o) = self.opaque_item_mut(path) {
+            o.document_mut()
+        } else if let Some(file) = self.folder_mut(path).and_then(|f| f.file.as_mut()) {
+            file.document_mut()
+        } else {
+            return Ok(());
+        };
+        Ok(doc.write_info("seq", None, INFO_ORDER)?)
     }
 }
