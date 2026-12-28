@@ -6,7 +6,11 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::fs::File;
 
-use apinata_core::{GitError, settle_move};
+use apinata_core::{
+    CommitError, DotenvGit, GitError, GitOptions, branches, commit, commit_all, discard,
+    ignore_dotenv, pull as plain_pull, remote_branches, settle_move, squash_unpushed, stage,
+    switch_branch, switch_to_remote,
+};
 
 pub const MOVE: &str = "refs/worktree/apinata-move";
 pub const OLD: &str = "old text one\n";
@@ -585,4 +589,129 @@ fn a_pipe_in_a_files_place_is_kept_and_never_opened() {
         assert!(kind.is_fifo(), "{rel}");
     }
     assert!(!marked(&sb, &h.col));
+}
+
+type Call = fn(&Path, &GitOptions, &Path);
+
+#[test]
+fn every_writer_settles_first() {
+    let calls: [(&str, Call); 10] = [
+        ("commit_all", |c, o, _| drop(commit_all(c, "m", o))),
+        ("commit", |c, o, _| drop(commit(c, "m", o))),
+        ("stage", |c, o, _| drop(stage(c, &["own.txt"], o))),
+        ("discard", |c, o, _| {
+            drop(discard(c, &["own.txt"], &common::NoBinHere, o));
+        }),
+        ("pull", |c, o, _| drop(plain_pull(c, &CancelFlag::new(), o))),
+        ("rebase_pull", |c, o, copies| {
+            drop(rebase_pull(c, copies, &CancelFlag::new(), o));
+        }),
+        ("squash_unpushed", |c, o, copies| {
+            drop(squash_unpushed(c, "m", copies, &CancelFlag::new(), o));
+        }),
+        ("switch_branch", |c, o, _| {
+            let rows = branches(c, o).unwrap();
+            let row = rows.iter().find(|b| b.local.as_deref() == Some("other"));
+            drop(switch_branch(c, row.unwrap(), o));
+        }),
+        ("switch_to_remote", |c, o, _| {
+            let rows = remote_branches(c, o).unwrap();
+            let row = rows.iter().find(|b| b.name == "feature");
+            drop(switch_to_remote(c, row.unwrap(), o));
+        }),
+        ("settle_move", |c, o, _| drop(settle_move(c, o))),
+    ];
+    for (name, call) in calls {
+        let sb = Sandbox::new();
+        let h = plain(&sb);
+        sb.git(&h.col, &["branch", "other"]);
+        write(&h.col, "f/r.yml", "new te");
+        write(&h.col, "own.txt", "mine\n");
+        call(&h.col, &sb.options(), &sb.path().join("copies"));
+        assert!(!marked(&sb, &h.col), "{name}: the move is settled");
+        // A switch may take the file away and a pull may bring the new text; a mix is neither.
+        let now = fs::read_to_string(h.col.join("f/r.yml")).ok();
+        assert!(
+            matches!(now.as_deref(), None | Some(OLD | NEW)),
+            "{name}: {now:?}"
+        );
+        let log = sb.git(&h.col, &["log", "--all", "-p", "--format="]);
+        assert!(!log.contains("+new te\n"), "{name}: the mix was committed");
+    }
+}
+
+#[test]
+fn only_my_save_is_committed_after_a_half_done_move() {
+    let sb = Sandbox::new();
+    let h = plain(&sb);
+    write(&h.col, "f/r.yml", "new te");
+    write(&h.col, "own.txt", "mine\n");
+    commit_all(&h.col, "m", &sb.options()).unwrap().unwrap();
+    let names = sb.git(&h.col, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(names, "own.txt\n");
+}
+
+#[test]
+fn a_failed_undo_commits_nothing() {
+    let sb = Sandbox::new();
+    let h = half(
+        &sb,
+        |c| {
+            write(c, ".gitattributes", "x.bad filter=need\n");
+            write(c, "x.bad", OLD);
+        },
+        |c| write(c, "x.bad", NEW),
+    );
+    write(&h.col, "x.bad", "new te");
+    sb.git(&h.col, &["config", "filter.need.required", "true"]);
+    sb.git(&h.col, &["config", "filter.need.smudge", "exit 1"]);
+    let got = commit_all(&h.col, "m", &sb.options());
+    let Err(CommitError::Git(GitError::Unfinished(told))) = got else {
+        panic!("git cannot write the file: {got:?}");
+    };
+    let start = "A team pull was interrupted, and it could not be undone: ";
+    assert!(told.starts_with(start), "{told}");
+    assert!(
+        told.ends_with(" Nothing is lost. Fix this, then try again."),
+        "{told}"
+    );
+    assert_eq!(rev(&sb, &h.col, "HEAD"), h.local);
+    assert_eq!(text(&h.col, "x.bad"), "new te");
+    assert!(marked(&sb, &h.col));
+    sb.git(&h.col, &["config", "--remove-section", "filter.need"]);
+    assert!(commit_all(&h.col, "m", &sb.options()).unwrap().is_none());
+    assert_eq!(text(&h.col, "x.bad"), OLD);
+}
+
+fn ignore_rules(sb: &Sandbox) -> Half {
+    let h = half(
+        sb,
+        |c| write(c, ".gitignore", "target/\nnode_modules/\n"),
+        |c| write(c, ".gitignore", "target/\nnode_modules/\ndist/\n"),
+    );
+    write(&h.col, ".gitignore", "target/\nno");
+    write(&h.col, ".env", "KEY=1\n");
+    h
+}
+
+#[test]
+fn the_env_rule_joins_the_whole_ignore_file() {
+    let sb = Sandbox::new();
+    let h = ignore_rules(&sb);
+    assert_eq!(
+        ignore_dotenv(&h.col, &sb.options()).unwrap(),
+        DotenvGit::Added
+    );
+    assert_eq!(text(&h.col, ".gitignore"), "target/\nnode_modules/\n.env\n");
+    assert!(!marked(&sb, &h.col));
+}
+
+#[test]
+fn an_undo_that_fails_adds_no_env_rule() {
+    let sb = Sandbox::new();
+    let h = ignore_rules(&sb);
+    write(&h.col, ".git/index.lock", "");
+    let got = ignore_dotenv(&h.col, &sb.options());
+    assert!(matches!(got, Err(GitError::Unfinished(_))), "{got:?}");
+    assert_eq!(text(&h.col, ".gitignore"), "target/\nno");
 }

@@ -13,7 +13,7 @@ use super::sync::{
 };
 use super::{
     CommitError, CommitOutcome, GitError, GitOptions, RebasePulled, SyncError, check_root, commit,
-    redact_url, run,
+    redact_url, run, settle_move,
 };
 
 /// Stage every change in the repository (`add -A`, so ignored files stay out) and commit it with
@@ -24,6 +24,8 @@ pub fn commit_all(
     opts: &GitOptions,
 ) -> Result<Option<CommitOutcome>, CommitError> {
     check_root(root)?;
+    // `add -A` would take in whatever a cut-off pull left half written.
+    settle_move(root, opts)?;
     write(&["add", "-A"], root, opts)?;
     // Exit 1 from a quiet cached diff is the only sign that something is staged.
     let args = ["diff", "--cached", "--quiet"];

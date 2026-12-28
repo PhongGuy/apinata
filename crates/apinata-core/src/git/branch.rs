@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::redact_url;
 use super::stream::{CancelFlag, StreamError, git_stream};
-use super::{GitError, GitOptions, busy_message, check_root, head_paths, run};
+use super::{GitError, GitOptions, busy_message, check_root, head_paths, run, settle_move};
 
 /// A branch on a remote and the local branch that tracks it, if any.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -618,8 +618,8 @@ pub(super) enum Untracked {
     Refuse,
 }
 
-/// The checks every switch, pull, rebase and squash makes first: `root` is in a repository and
-/// nothing in it changed, untracked files aside when `untracked` allows them. Porcelain v1
+/// The checks every switch, pull, rebase and squash makes first, after undoing a team pull that
+/// was cut off: `root` is in a repository and nothing in it changed, untracked files aside when `untracked` allows them. Porcelain v1
 /// reports the whole repository, so a change outside `root` also counts. An `add -N` path gone
 /// from disk and missing from `HEAD` is no change: git switches over it, and refuses in its own
 /// words if the target holds that path. A staged new file gone from disk (`AD`) is a change with
@@ -630,6 +630,8 @@ pub(super) fn ready(
     untracked: Untracked,
 ) -> Result<(), SwitchError> {
     check_root(root).map_err(from_git)?;
+    // A pull cut off halfway would show here as the user's own changes.
+    settle_move(root, opts).map_err(from_git)?;
     let args = ["status", "--porcelain=v1", "-z"];
     let status = run::git(&args, root, opts).map_err(from_git)?;
     if !status.status.success() {

@@ -8,8 +8,8 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::{
-    FileStatus, GitError, GitOptions, StageState, check_root, is_not_a_repo, run, show_prefix,
-    status,
+    FileStatus, GitError, GitOptions, StageState, check_root, is_not_a_repo, run, settle_move,
+    show_prefix, status,
 };
 
 /// The most paths `CommitError::StagedOutside` lists.
@@ -73,7 +73,8 @@ pub enum CommitError {
 /// message cleanup. The author and committer are whatever git is configured with, and hooks run
 /// as git runs them, their output returned in `Failed`. Refused with `EmptyMessage`,
 /// `Conflicted`, `StagedOutside`, `NothingStaged` or `NoIdentity` before git commits. A
-/// `Timeout` may still have produced the commit.
+/// `Timeout` may still have produced the commit. A team pull that was cut off is undone first,
+/// which clears what was staged.
 pub fn commit(
     root: &Path,
     message: &str,
@@ -83,6 +84,7 @@ pub fn commit(
         return Err(CommitError::EmptyMessage);
     }
     check_root(root)?;
+    settle_move(root, options)?;
     let prefix = show_prefix(root, options)?;
     let current = status(root, &prefix, usize::MAX, options)?;
     if current
@@ -275,7 +277,8 @@ pub(super) fn write_timeout(configured: Duration) -> Duration {
 /// run; names are literal, never pathspec patterns. No paths is a no-op. A path gone from disk
 /// whose deletion is already wholly staged is left out, since git would refuse it and with it the
 /// rest; if that leaves nothing the call is a no-op. A path under a symlink is dropped from the
-/// index, since to git it is gone whatever the link's target holds.
+/// index, since to git it is gone whatever the link's target holds. A team pull that was cut
+/// off is undone first.
 pub fn stage(
     root: &Path,
     paths: &[impl AsRef<Path>],
@@ -284,6 +287,7 @@ pub fn stage(
     let Some(mut specs) = checked(root, paths)? else {
         return Ok(());
     };
+    settle_move(root, options)?;
     let gone = |path: &Path| {
         matches!(root.join(path).symlink_metadata(),
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
