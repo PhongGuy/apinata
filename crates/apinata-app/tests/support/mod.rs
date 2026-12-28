@@ -1887,15 +1887,85 @@ pub fn prefs_click(cx: &mut gpui_kit::TestAppContext, s: &Started, id: &str) {
     frame(cx, s.win);
 }
 
+/// The Preferences pages in their order.
+pub const PREFS_PAGES: [&str; 9] = [
+    "prefs-general",
+    "prefs-appearance",
+    "prefs-editor",
+    "prefs-network",
+    "prefs-scripts",
+    "prefs-history",
+    "prefs-mcp",
+    "prefs-keyboard",
+    "prefs-updates",
+];
+
+/// The id of the entry that opens Preferences page `page`.
+pub fn prefs_entry(page: &str) -> String {
+    page.replacen("prefs-", "prefs-nav-", 1)
+}
+
+/// Draws, runs what waits for the next frame, and draws again, as a real window does by itself.
+pub fn prefs_settle(cx: &mut gpui_kit::TestAppContext, s: &Started) {
+    for _ in 0..2 {
+        frame(cx, s.win);
+        next_frame(cx, s.win);
+        cx.run_until_parked();
+    }
+    frame(cx, s.win);
+}
+
+/// Clicks the entry of Preferences page `page` in the list.
+pub fn prefs_page(cx: &mut gpui_kit::TestAppContext, s: &Started, page: &str) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    frame(cx, s.win);
+    let entry = prefs_entry(page);
+    cx.update_window(s.win, |_, w, cx| w.click(entry, cx))
+        .unwrap();
+    prefs_settle(cx, s);
+}
+
+/// Opens the Preferences page that draws element `id`, unless it is drawn already.
+pub fn prefs_show(cx: &mut gpui_kit::TestAppContext, s: &Started, id: &str) {
+    if present(cx, s.win, id.to_owned()) {
+        return;
+    }
+    for page in PREFS_PAGES {
+        if !present(cx, s.win, prefs_entry(page)) {
+            continue;
+        }
+        prefs_page(cx, s, page);
+        if present(cx, s.win, id.to_owned()) {
+            return;
+        }
+    }
+    panic!("no Preferences page draws {id}");
+}
+
+/// Changes the app's settings the way another part of the app would.
+pub fn set_prefs(
+    cx: &mut gpui_kit::TestAppContext,
+    f: impl FnOnce(&mut apinata_app::settings::Settings),
+) {
+    cx.update(|cx| {
+        let p = cx.global::<apinata_app::app::AppState>().settings.clone();
+        p.update(cx, |p, cx| p.update(cx, f));
+    });
+    cx.run_until_parked();
+}
+
 /// Wheels the Preferences body until element `id` lies wholly inside its scrolled rows.
 pub fn prefs_reveal(cx: &mut gpui_kit::TestAppContext, s: &Started, id: &str) {
     use gpui_kit::AppContext as _;
     use gpui_kit::test::TestWindowExt as _;
+    prefs_show(cx, s, id);
     let id = id.to_string();
     // The Keyboard section sits below the fold of a long dialog, and the status line under
     // the rows clips them, so the target must sit inside the rows' viewport, if one is open.
     // A target above the rows (scrolled past, or a control over them) wheels the body up.
-    for _ in 0..40 {
+    // Enough steps to pass the whole shortcut list when a narrow window stacks its rows.
+    for _ in 0..100 {
         let (visible, above) = cx
             .update_window(s.win, |_, w, cx| {
                 w.render_frame(cx);

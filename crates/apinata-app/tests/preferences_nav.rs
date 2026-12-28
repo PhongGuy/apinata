@@ -7,21 +7,6 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Bounds, Pixels, ScrollDelta, TestAppContext, point, px};
 use support::*;
 
-const SECTIONS: [&str; 8] = [
-    "prefs-general",
-    "prefs-appearance",
-    "prefs-network",
-    "prefs-scripts",
-    "prefs-updates",
-    "prefs-history",
-    "prefs-mcp",
-    "prefs-keyboard",
-];
-
-fn entry(section: &str) -> String {
-    section.replacen("prefs-", "prefs-nav-", 1)
-}
-
 fn open_prefs(cx: &mut TestAppContext, s: &Started) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
@@ -82,9 +67,9 @@ fn scroll_rows(cx: &mut TestAppContext, s: &Started, dy: f32) {
 fn highlighted(cx: &mut TestAppContext, s: &Started) -> Vec<&'static str> {
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
-        SECTIONS
+        PREFS_PAGES
             .into_iter()
-            .filter(|id| w.find(entry(id)).selected() == Some(true))
+            .filter(|id| w.find(prefs_entry(id)).selected() == Some(true))
             .collect()
     })
     .unwrap()
@@ -94,10 +79,10 @@ fn highlighted(cx: &mut TestAppContext, s: &Started) -> Vec<&'static str> {
 fn offered(cx: &mut TestAppContext, s: &Started) -> Vec<&'static str> {
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
-        SECTIONS
+        PREFS_PAGES
             .into_iter()
             .filter(|id| {
-                w.try_find(entry(id))
+                w.try_find(prefs_entry(id))
                     .is_some_and(|e| e.visible() && e.disabled() != Some(true))
             })
             .collect()
@@ -113,12 +98,12 @@ fn the_list_names_every_section_in_order_left_of_the_rows(cx: &mut TestAppContex
     let rows = bounds(cx, &s, "preferences-rows");
     let list = bounds(cx, &s, "prefs-nav");
     assert!(list.right() <= rows.left(), "{list:?} beside {rows:?}");
-    let tops: Vec<_> = SECTIONS
+    let tops: Vec<_> = PREFS_PAGES
         .iter()
-        .map(|id| bounds(cx, &s, &entry(id)).top())
+        .map(|id| bounds(cx, &s, &prefs_entry(id)).top())
         .collect();
     assert!(tops.windows(2).all(|p| p[0] < p[1]), "{tops:?}");
-    assert_eq!(offered(cx, &s), SECTIONS);
+    assert_eq!(offered(cx, &s), PREFS_PAGES);
 }
 
 #[gpui_kit::test]
@@ -147,13 +132,42 @@ fn scripts_get_their_own_section_after_network(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_editor_settings_have_a_section_after_appearance(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    for row in [
+        "pref-editor-font-family",
+        "pref-editor-font",
+        "pref-response-font",
+        "pref-wrap-editors",
+        "pref-line-numbers",
+        "pref-editor-keymap",
+    ] {
+        prefs_show(cx, &s, row);
+        cx.update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.within("prefs-editor").try_find(row).is_some(), "{row}");
+        })
+        .unwrap();
+    }
+    prefs_show(cx, &s, "pref-theme");
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let theme = w.within("prefs-appearance").try_find("pref-theme");
+        assert!(theme.is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_click_brings_the_section_heading_to_the_top(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
     let slack = at_zoom(SPACE_3, 1.0);
     for section in ["prefs-history", "prefs-scripts", "prefs-keyboard"] {
-        click(cx, &s, &entry(section));
+        click(cx, &s, &prefs_entry(section));
         let rows = bounds(cx, &s, "preferences-rows");
         let heading = bounds(cx, &s, &format!("{section}-heading"));
         assert!(
@@ -169,7 +183,7 @@ fn the_section_at_the_top_is_highlighted(cx: &mut TestAppContext) {
     let s = started(cx, &col);
     open_prefs(cx, &s);
     assert_eq!(highlighted(cx, &s), ["prefs-general"]);
-    click(cx, &s, &entry("prefs-history"));
+    click(cx, &s, &prefs_entry("prefs-history"));
     assert_eq!(highlighted(cx, &s), ["prefs-history"]);
     wheel(cx, &s, 400.);
     assert_eq!(
@@ -191,7 +205,7 @@ fn a_search_withdraws_the_entries_it_filters_out(cx: &mut TestAppContext) {
     assert_eq!(offered(cx, &s), ["prefs-network"]);
     replace_input(cx, s.win, None, "prefs-search", "");
     frame(cx, s.win);
-    assert_eq!(offered(cx, &s), SECTIONS);
+    assert_eq!(offered(cx, &s), PREFS_PAGES);
 }
 
 #[gpui_kit::test]
@@ -206,18 +220,18 @@ fn clicking_an_entry_the_search_hides_is_harmless(cx: &mut TestAppContext) {
     let shown = cx
         .update_window(s.win, |_, w, cx| {
             w.render_frame(cx);
-            w.try_find(entry("prefs-history")).is_some()
+            w.try_find(prefs_entry("prefs-history")).is_some()
         })
         .unwrap();
     if shown {
-        click(cx, &s, &entry("prefs-history"));
+        click(cx, &s, &prefs_entry("prefs-history"));
     }
     assert!(!present(cx, s.win, "prefs-history"));
     assert_eq!(bounds(cx, &s, "prefs-network-heading"), before);
     let network = cx
         .update_window(s.win, |_, w, cx| {
             w.render_frame(cx);
-            w.find(entry("prefs-network")).selected()
+            w.find(prefs_entry("prefs-network")).selected()
         })
         .unwrap();
     assert_eq!(network, Some(true));
@@ -255,7 +269,7 @@ fn the_list_scrolls_in_a_short_window(cx: &mut TestAppContext) {
         list.bottom() <= rows.bottom() + px(1.),
         "the list {list:?} ends with the rows {rows:?}"
     );
-    let last = entry("prefs-keyboard");
+    let last = prefs_entry("prefs-updates");
     assert!(
         bounds(cx, &s, &last).bottom() > list.bottom() + px(1.),
         "the list overflows"
@@ -344,9 +358,9 @@ fn the_appearance_heading_and_theme_row_show_whole_in_a_short_window(cx: &mut Te
 
 /// The sections whose entry the frame just drawn marks selected, read without drawing again.
 fn drawn_highlight(w: &gpui_kit::Window) -> Vec<&'static str> {
-    SECTIONS
+    PREFS_PAGES
         .into_iter()
-        .filter(|id| w.find(entry(id)).selected() == Some(true))
+        .filter(|id| w.find(prefs_entry(id)).selected() == Some(true))
         .collect()
 }
 
@@ -375,7 +389,7 @@ fn a_click_highlights_its_entry_in_the_same_frame(cx: &mut TestAppContext) {
     ] {
         let drawn = cx
             .update_window(s.win, |_, w, cx| {
-                w.click(entry(section), cx);
+                w.click(prefs_entry(section), cx);
                 drawn_highlight(w)
             })
             .unwrap();
@@ -434,9 +448,9 @@ fn the_entries_read_from_the_left(cx: &mut TestAppContext) {
         w.render_frame(cx);
         // A short name shows it is not centred; every name, however long, starts at that inset.
         let mut inset = None;
-        for id in SECTIONS {
-            let e = w.find(entry(id)).bounds();
-            let texts = drawn_text_in(w, &entry(id));
+        for id in PREFS_PAGES {
+            let e = w.find(prefs_entry(id)).bounds();
+            let texts = drawn_text_in(w, &prefs_entry(id));
             let (text, t) = texts.first().expect("the entry draws its name");
             let left = t.left() - e.left();
             if inset.is_none() {

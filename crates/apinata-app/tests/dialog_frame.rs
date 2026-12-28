@@ -250,7 +250,7 @@ fn preferences_at_half_zoom_leaves_little_empty_room(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     let body = bounds(cx, &s, "preferences");
-    let last = bounds(cx, &s, "prefs-keyboard");
+    let last = bounds(cx, &s, "prefs-updates");
     let empty = body.bottom() - last.bottom();
     assert!(
         empty < body.size.height * 0.25,

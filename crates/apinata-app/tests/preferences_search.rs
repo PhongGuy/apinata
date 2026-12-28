@@ -7,13 +7,14 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, TestAppContext};
 use support::*;
 
-const SECTIONS: [&str; 6] = [
+const SECTIONS: [&str; 7] = [
     "prefs-general",
     "prefs-appearance",
+    "prefs-editor",
     "prefs-network",
     "prefs-scripts",
-    "prefs-updates",
     "prefs-history",
+    "prefs-updates",
 ];
 
 fn open_prefs(cx: &mut TestAppContext, s: &Started) {

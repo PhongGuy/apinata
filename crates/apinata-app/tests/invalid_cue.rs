@@ -101,7 +101,7 @@ fn a_preferences_field_shows_the_icon_when_refused_and_the_ring_only_when_focuse
     cx.run_until_parked();
     assert!(shown(cx, s.win, "zoom-invalid-icon"), "focused invalid");
     assert!(shown(cx, s.win, "zoom-danger-ring"));
-    click(cx, s.win, "editor-font-size");
+    click(cx, s.win, "prefs-search");
     assert!(present(cx, s.win, "zoom-error"), "still refused");
     assert!(shown(cx, s.win, "zoom-invalid-icon"), "unfocused");
     assert!(!shown(cx, s.win, "zoom-danger-ring"));

@@ -111,16 +111,12 @@ fn rows_sit_in_their_sections_in_two_shared_columns(cx: &mut TestAppContext) {
     open_prefs(cx, &s);
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
-        let groups: [(&'static str, &[&'static str]); 3] = [
+        let groups: [(&'static str, &[&'static str]); 4] = [
             (
                 "prefs-appearance",
-                &[
-                    "pref-theme",
-                    "pref-orientation",
-                    "pref-zoom",
-                    "pref-response-font",
-                ],
+                &["pref-theme", "pref-orientation", "pref-zoom"],
             ),
+            ("prefs-editor", &["pref-response-font"]),
             (
                 "prefs-network",
                 &["pref-verify-tls", "pref-body-cap", "prefs-network-note"],

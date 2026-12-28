@@ -19,6 +19,7 @@ fn settings(cx: &mut TestAppContext) -> Settings {
 
 // Wheels the dialog until `id` is on screen, without clicking it.
 fn reveal(cx: &mut TestAppContext, s: &Started, id: &'static str) {
+    prefs_show(cx, s, id);
     for _ in 0..40 {
         let visible = cx
             .update_window(s.win, |_, w, cx| {

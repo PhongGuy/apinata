@@ -1418,16 +1418,6 @@ impl PreferencesView {
                 self.font_row(FontRole::Ui, &current, cx),
             )
             .row(
-                "pref-editor-font-family",
-                self.font_text(FontRole::Editor, cx).keywords([
-                    "font",
-                    "typeface",
-                    "family",
-                    "monospace",
-                ]),
-                self.font_row(FontRole::Editor, &current, cx),
-            )
-            .row(
                 "pref-orientation",
                 RowText::new("Response layout").options(choice_names(&ORIENTATIONS)),
                 orientation,
@@ -1462,7 +1452,18 @@ impl PreferencesView {
                 RowText::new("Density").options(choice_names(&DENSITIES)),
                 density,
             )
-            .row_note("prefs-density-note", DENSITY_NOTE)
+            .row_note("prefs-density-note", DENSITY_NOTE);
+        let editor = PrefsSection::new("prefs-editor", "Editor")
+            .row(
+                "pref-editor-font-family",
+                self.font_text(FontRole::Editor, cx).keywords([
+                    "font",
+                    "typeface",
+                    "family",
+                    "monospace",
+                ]),
+                self.font_row(FontRole::Editor, &current, cx),
+            )
             .row(
                 "pref-editor-font",
                 "Editor font size",
@@ -1774,7 +1775,7 @@ impl PreferencesView {
         let mcp = crate::mcp_prefs::section(self.shell.as_ref(), cx);
         let keyboard = self.keyboard.update(cx, |k, cx| k.section(window, cx));
         vec![
-            general, appearance, network, scripts, updates, history, mcp, keyboard,
+            general, appearance, editor, network, scripts, history, mcp, keyboard, updates,
         ]
     }
 
