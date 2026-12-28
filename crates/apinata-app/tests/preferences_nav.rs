@@ -34,22 +34,6 @@ fn click(cx: &mut TestAppContext, s: &Started, id: &str) {
     frame(cx, s.win);
 }
 
-fn wheel(cx: &mut TestAppContext, s: &Started, dy: f32) {
-    for _ in 0..40 {
-        cx.update_window(s.win, |_, w, cx| {
-            w.render_frame(cx);
-            w.scroll(
-                "preferences-rows",
-                ScrollDelta::Pixels(point(px(0.), px(dy))),
-                cx,
-            )
-        })
-        .unwrap();
-    }
-    frame(cx, s.win);
-    frame(cx, s.win);
-}
-
 fn scroll_rows(cx: &mut TestAppContext, s: &Started, dy: f32) {
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
@@ -107,31 +91,6 @@ fn the_list_names_every_section_in_order_left_of_the_rows(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn scripts_get_their_own_section_after_network(cx: &mut TestAppContext) {
-    let col = two_requests();
-    let s = started(cx, &col);
-    open_prefs(cx, &s);
-    cx.update_window(s.win, |_, w, cx| {
-        w.render_frame(cx);
-        for row in ["pref-run-scripts", "pref-script-timeout"] {
-            assert!(w.within("prefs-scripts").try_find(row).is_some(), "{row}");
-            assert!(w.within("prefs-network").try_find(row).is_none(), "{row}");
-        }
-        assert!(
-            w.find("prefs-scripts-heading").bounds().top()
-                > w.find("prefs-network").bounds().bottom()
-        );
-        assert!(w.find("prefs-scripts").bounds().bottom() < w.find("prefs-updates").bounds().top());
-    })
-    .unwrap();
-    replace_input(cx, s.win, None, "prefs-search", "script time");
-    frame(cx, s.win);
-    assert!(present(cx, s.win, "pref-script-timeout"));
-    assert!(present(cx, s.win, "prefs-scripts-heading"));
-    assert!(!present(cx, s.win, "prefs-network"));
-}
-
-#[gpui_kit::test]
 fn the_editor_settings_have_a_section_after_appearance(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
@@ -178,63 +137,29 @@ fn a_click_brings_the_section_heading_to_the_top(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_section_at_the_top_is_highlighted(cx: &mut TestAppContext) {
+fn the_open_page_is_marked_and_a_search_marks_none(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
     assert_eq!(highlighted(cx, &s), ["prefs-general"]);
     click(cx, &s, &prefs_entry("prefs-history"));
     assert_eq!(highlighted(cx, &s), ["prefs-history"]);
-    wheel(cx, &s, 400.);
-    assert_eq!(
-        highlighted(cx, &s),
-        ["prefs-general"],
-        "the wheel moves it too"
-    );
-    wheel(cx, &s, -400.);
-    assert_eq!(highlighted(cx, &s), ["prefs-keyboard"]);
+    replace_input(cx, s.win, None, "prefs-search", "tls");
+    frame(cx, s.win);
+    assert!(highlighted(cx, &s).is_empty());
+    assert_eq!(offered(cx, &s), PREFS_PAGES, "every page stays in reach");
 }
 
 #[gpui_kit::test]
-fn a_search_withdraws_the_entries_it_filters_out(cx: &mut TestAppContext) {
+fn a_script_setting_is_found_under_its_page_heading(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
-    replace_input(cx, s.win, None, "prefs-search", "tls");
+    replace_input(cx, s.win, None, "prefs-search", "script time");
     frame(cx, s.win);
-    assert_eq!(offered(cx, &s), ["prefs-network"]);
-    replace_input(cx, s.win, None, "prefs-search", "");
-    frame(cx, s.win);
-    assert_eq!(offered(cx, &s), PREFS_PAGES);
-}
-
-#[gpui_kit::test]
-fn clicking_an_entry_the_search_hides_is_harmless(cx: &mut TestAppContext) {
-    let col = two_requests();
-    let s = started(cx, &col);
-    open_prefs(cx, &s);
-    replace_input(cx, s.win, None, "prefs-search", "tls");
-    frame(cx, s.win);
-    let before = bounds(cx, &s, "prefs-network-heading");
-    // A withdrawn entry may be absent; when it is shown, its click must change nothing.
-    let shown = cx
-        .update_window(s.win, |_, w, cx| {
-            w.render_frame(cx);
-            w.try_find(prefs_entry("prefs-history")).is_some()
-        })
-        .unwrap();
-    if shown {
-        click(cx, &s, &prefs_entry("prefs-history"));
-    }
-    assert!(!present(cx, s.win, "prefs-history"));
-    assert_eq!(bounds(cx, &s, "prefs-network-heading"), before);
-    let network = cx
-        .update_window(s.win, |_, w, cx| {
-            w.render_frame(cx);
-            w.find(prefs_entry("prefs-network")).selected()
-        })
-        .unwrap();
-    assert_eq!(network, Some(true));
+    assert!(present(cx, s.win, "pref-script-timeout"));
+    assert!(present(cx, s.win, "prefs-scripts-heading"));
+    assert!(!present(cx, s.win, "prefs-network"));
 }
 
 // A window too narrow for the whole dialog gives the room to the rows and drops the list.
@@ -394,47 +319,6 @@ fn a_click_highlights_its_entry_in_the_same_frame(cx: &mut TestAppContext) {
             })
             .unwrap();
         assert_eq!(drawn, [section], "the frame after clicking {section}");
-    }
-}
-
-// With only the end of the previous section left as a thin band at the top, the section that
-// fills the view is the one marked, in the frame the wheel draws.
-#[gpui_kit::test]
-fn the_wheel_highlights_the_section_filling_the_view(cx: &mut TestAppContext) {
-    const BAND: f32 = 24.;
-    let col = two_requests();
-    let s = started(cx, &col);
-    open_prefs(cx, &s);
-    for section in ["prefs-scripts", "prefs-keyboard"] {
-        let heading = format!("{section}-heading");
-        // The first pass lands near the band; the second, checked in its own frame, on it.
-        let rows = bounds(cx, &s, "preferences-rows");
-        let at = bounds(cx, &s, &heading);
-        scroll_rows(cx, &s, -f32::from(at.top() - rows.top() - px(BAND)));
-        let (drawn, at, rows) = cx
-            .update_window(s.win, |_, w, cx| {
-                w.render_frame(cx);
-                let rows = w.find("preferences-rows").bounds();
-                let at = w.find(heading.clone()).bounds();
-                let dy = -f32::from(at.top() - rows.top() - px(BAND));
-                w.scroll(
-                    "preferences-rows",
-                    ScrollDelta::Pixels(point(px(0.), px(dy))),
-                    cx,
-                );
-                (drawn_highlight(w), w.find(heading.clone()).bounds(), rows)
-            })
-            .unwrap();
-        let band = at.top() - rows.top();
-        assert!(
-            band >= px(BAND - 4.) && band <= px(BAND + 4.),
-            "{section}: heading {at:?} sits {band:?} below the top of {rows:?}"
-        );
-        assert_eq!(
-            drawn,
-            [section],
-            "the wheel frame with {section} filling the view"
-        );
     }
 }
 

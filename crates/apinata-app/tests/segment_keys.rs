@@ -36,8 +36,12 @@ fn prefs_on_theme(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
         .unwrap();
     frame(cx, s.win);
     prefs_show(cx, &s, "pref-theme");
-    // The first two Tabs stop on the General section's autosave and preview tabs checkboxes.
-    keys(cx, &s, "tab tab tab");
+    for _ in 0..4 {
+        if focused(cx, &s).is_some() {
+            break;
+        }
+        keys(cx, &s, "tab");
+    }
     assert_eq!(
         focused(cx, &s),
         Some(0),

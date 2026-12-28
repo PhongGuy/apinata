@@ -258,14 +258,58 @@ fn the_close_button_is_the_last_tab_stop(cx: &mut TestAppContext) {
             break;
         }
     }
-    // Measured with the kit's own x before it was replaced, plus the shortcut list's one stop
-    // and the AI agents section's link for the one open collection, the preview tabs box, and
-    // the editor key map's four segments, the line numbers box, the two font pickers with
-    // their reset buttons, and the density's three segments.
-    assert_eq!(tabs, Some(55));
+    // General's two boxes, then the button.
+    assert_eq!(tabs, Some(3));
     press_key(cx, s.win, "tab");
     assert!(holds_focus(cx, s.win, "prefs-search"));
     assert_app_x(cx, s.win);
+}
+
+/// The Tab stops in the rows of each page: 54 in all, plus the close button.
+const PAGE_STOPS: [(&str, usize); 9] = [
+    // Two boxes.
+    ("prefs-general", 2),
+    // Theme 3, light and dark 2, interface font 2, layout 2, title bar 2, zoom 2, density 3.
+    ("prefs-appearance", 16),
+    // Font 2, two sizes with resets 4, two boxes, key map 4.
+    ("prefs-editor", 12),
+    // Verify, size, timeout, version 3, proxy 4, CA file 2, three boxes.
+    ("prefs-network", 15),
+    // Two choices, time limit.
+    ("prefs-scripts", 3),
+    ("prefs-history", 3),
+    // The link of the one open collection.
+    ("prefs-mcp", 1),
+    // The list and Reset all.
+    ("prefs-keyboard", 2),
+    ("prefs-updates", 0),
+];
+/// The Tab stops between the search and the rows.
+const BEFORE_ROWS: usize = 0;
+
+#[gpui_kit::test]
+fn every_page_keeps_its_tab_stops(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let view = support::open_prefs(cx, &s);
+    let search = view.read_with(cx, |v, _| v.search().clone());
+    for (page, rows) in PAGE_STOPS {
+        prefs_page(cx, &s, page);
+        cx.update_window(s.win, |_, w, cx| {
+            search.read(cx).focus_handle(cx).focus(w, cx)
+        })
+        .unwrap();
+        frame(cx, s.win);
+        let mut stops = 0;
+        while !holds_focus(cx, s.win, "close") {
+            assert!(stops < 80, "{page}: Tab never reaches close");
+            press_key(cx, s.win, "tab");
+            stops += 1;
+        }
+        assert_eq!(stops, BEFORE_ROWS + rows + 1, "{page}");
+    }
+    let all: usize = PAGE_STOPS.iter().map(|(_, rows)| rows).sum();
+    assert_eq!(all, 54);
 }
 
 // A dialog whose cancel refuses to close keeps refusing when Enter lands on its x.

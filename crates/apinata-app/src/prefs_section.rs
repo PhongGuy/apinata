@@ -10,6 +10,17 @@ use gpui_kit::{AnyElement, SharedString, TestSupportExt};
 use crate::style::SPACE_2;
 use crate::ui;
 
+/// What the Preferences rows show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    /// One page, by its section id.
+    Page(SharedString),
+    /// Every page in one column, for a narrow window.
+    All,
+    /// What a search leaves of every page.
+    Results(String),
+}
+
 /// The texts of one row that the search reads: fixed words and names, never a value the user
 /// typed or saved.
 #[derive(Debug, Clone)]
@@ -253,6 +264,15 @@ impl PrefsSection {
         words
             .iter()
             .all(|word| texts.iter().any(|text| text.contains(word)))
+    }
+
+    /// The section as `shown` draws it, or `None` when it has no part in it.
+    pub fn drawn(self, shown: &Shown) -> Option<AnyElement> {
+        match shown {
+            Shown::Page(id) if *id != self.id => None,
+            Shown::Page(_) | Shown::All => self.filtered(""),
+            Shown::Results(query) => self.filtered(query),
+        }
     }
 
     /// The section as `v_flex().id(id).test_support()` with heading, matching rows and notes,

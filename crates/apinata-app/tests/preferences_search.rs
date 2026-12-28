@@ -51,7 +51,7 @@ fn the_search_box_sits_beside_the_title(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
-    assert_eq!(sections_shown(cx, &s), SECTIONS);
+    assert_eq!(sections_shown(cx, &s), ["prefs-general"]);
     assert!(!present(cx, s.win, "prefs-no-match"));
 }
 
@@ -106,7 +106,7 @@ fn nothing_matching_shows_the_empty_state_until_cleared(cx: &mut TestAppContext)
     assert!(sections_shown(cx, &s).is_empty());
     assert!(present(cx, s.win, "prefs-no-match"));
     search(cx, &s, "");
-    assert_eq!(sections_shown(cx, &s), SECTIONS);
+    assert_eq!(sections_shown(cx, &s), ["prefs-general"]);
     assert!(!present(cx, s.win, "prefs-no-match"));
 }
 
@@ -207,7 +207,7 @@ fn escape_clears_the_search_then_closes(cx: &mut TestAppContext) {
     press(cx, &s, "escape");
     assert!(dialog_open(cx, &s), "the first Escape only clears");
     assert_eq!(query(cx, &view), "");
-    assert_eq!(sections_shown(cx, &s), SECTIONS);
+    assert_eq!(sections_shown(cx, &s), ["prefs-general"]);
     press(cx, &s, "escape");
     assert!(!dialog_open(cx, &s), "the second Escape closes");
 }

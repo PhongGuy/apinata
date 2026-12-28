@@ -33,7 +33,7 @@ use crate::font_prefs::{self, FontRole, FontSelect};
 use crate::keyboard_prefs::KeyboardPrefs;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
 use crate::persisted::Persisted;
-use crate::prefs_section::{Cover, PrefsSection, RowText};
+use crate::prefs_section::{Cover, PrefsSection, RowText, Shown};
 use crate::settings::{
     Density, EditorKeymap, HttpVersionPref, LinuxTitleBar, Orientation, ProxyMode, ProxyPrefs,
     REQUEST_TIMEOUT_SECS, RunScripts, SCRIPT_TIMEOUT_SECS, Settings, ThemeChoice,
@@ -66,6 +66,8 @@ actions!(
 pub const KEY_CONTEXT: &str = "Preferences";
 
 const MB: u64 = 1024 * 1024;
+/// The page the dialog opens at.
+const FIRST_PAGE: &str = "prefs-general";
 const THEMES: [(ThemeChoice, &str); 3] = [
     (ThemeChoice::System, "System"),
     (ThemeChoice::Light, "Light"),
@@ -328,6 +330,10 @@ pub struct PreferencesView {
     status: Option<SharedString>,
     // The rows' scroll position, shared by the column, its always-shown bar and the fade.
     scroll: ScrollHandle,
+    // The id of the open page, which a search leaves as it is.
+    page: SharedString,
+    // What the last render drew, or `None` before the first.
+    drawn: Option<Shown>,
     // The ids of the sections the last render showed, in order: the scroll column's children.
     shown_sections: Vec<SharedString>,
     // The section a list click jumped to and the offset it left; it stays current until the
@@ -448,8 +454,10 @@ impl PreferencesView {
             }),
             // A mode or theme change can change the default each picker offers first.
             cx.observe_global_in::<Theme>(window, |this, window, cx| this.sync_fonts(window, cx)),
-            cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
+            // A new search can hide a field that was typed in, so what it holds is kept first.
+            cx.subscribe_in(&search, window, |this, _, e: &InputEvent, window, cx| {
                 if matches!(e, InputEvent::Change) {
+                    this.commit_all(window, cx);
                     cx.notify();
                 }
             }),
@@ -554,6 +562,8 @@ impl PreferencesView {
             errors: Vec::new(),
             status: None,
             scroll,
+            page: FIRST_PAGE.into(),
+            drawn: None,
             shown_sections: Vec::new(),
             jumped: None,
             shell: None,
@@ -643,6 +653,65 @@ impl PreferencesView {
     /// The search box's state; its text filters the sections.
     pub fn search(&self) -> &Entity<InputState> {
         &self.search
+    }
+
+    // Puts `query` in the search box. Text set by code reports no change, so everything typed
+    // is committed here, as typing in the box does.
+    fn set_query(&mut self, query: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_all(window, cx);
+        self.search
+            .update(cx, |s, cx| s.set_value(query, window, cx));
+        cx.notify();
+    }
+
+    // Opens page `page` at its top and ends a search; in the single column it scrolls there.
+    fn show_page(&mut self, page: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_query("", window, cx);
+        let ix = self.shown_sections.iter().position(|id| *id == page);
+        self.page = page;
+        match ix {
+            Some(ix) if self.drawn == Some(Shown::All) => self.jump_to(ix),
+            _ => {
+                self.jumped = None;
+                self.scroll
+                    .set_offset(point(self.scroll.offset().x, px(0.)));
+            }
+        }
+    }
+
+    // What to draw: the search's results, else the open page, or every page without the list.
+    fn shown(&self, with_nav: bool, cx: &App) -> Shown {
+        let query = self.search.read(cx).value();
+        if !query.trim().is_empty() {
+            Shown::Results(query.to_string())
+        } else if with_nav {
+            Shown::Page(self.page.clone())
+        } else {
+            Shown::All
+        }
+    }
+
+    // After the frame that draws something else, gives the keys to the search if the control
+    // that had them is gone. By then a repair may have moved the focus to another control in
+    // here or to the dialog; a dialog on top keeps it.
+    fn rescue_focus(&self, window: &Window, cx: &mut Context<Self>) {
+        let Some(held) = window.focused(cx) else {
+            return;
+        };
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            let (Some(view), Some(now)) = (view.upgrade(), window.focused(cx)) else {
+                return;
+            };
+            if held.is_rendered(window) {
+                return;
+            }
+            let this = view.read(cx);
+            let search = this.search.read(cx).focus_handle(cx);
+            if now == held || this.focus.contains(&now, window) || now.contains(&search, window) {
+                search.focus(window, cx);
+            }
+        });
     }
 
     /// The Keyboard section's entity.
@@ -1826,15 +1895,26 @@ impl PreferencesView {
 
 impl Render for PreferencesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.search.read(cx).value().to_string();
+        // A window too narrow for the whole dialog leaves the room to the rows: the list hides,
+        // and every page stands in one column instead.
+        let margin = cx.theme().spacing_tokens().lg;
+        let with_nav =
+            window.viewport_size().width - margin * 2. >= resolve(PREFS_DIALOG_WIDTH, window);
+        let what = self.shown(with_nav, cx);
+        if self.drawn.as_ref() != Some(&what) {
+            if self.drawn.is_some() {
+                self.rescue_focus(window, cx);
+            }
+            self.drawn = Some(what.clone());
+        }
         // One pass yields both the rows and the list: each section's id and title, and its
-        // element when the query leaves any of its rows.
+        // element when it has a part in what is shown.
         let sections: Vec<_> = self
             .sections(window, cx)
             .into_iter()
             .map(|section| {
                 let (id, title) = (section.id().clone(), section.title().clone());
-                (id, title, section.filtered(&query))
+                (id, title, section.drawn(&what))
             })
             .collect();
         self.shown_sections = sections
@@ -1843,20 +1923,15 @@ impl Render for PreferencesView {
             .map(|(id, _, _)| id.clone())
             .collect();
         let current = self.current_section();
-        // Only shown sections get an entry, which jumps to the section's index among them:
-        // the index the scroll column's children carry. The kit button exposes no selected
-        // state, so a wrapper carries the entry's id and its selection. The entries are a
-        // pointer shortcut and stay out of the Tab order, which starts at the first row.
+        // Every section gets an entry, also during a search, and a click opens it as the page.
+        // The kit button exposes no selected state, so a wrapper carries the entry's id and its
+        // selection. The entries are a pointer shortcut and stay out of the Tab order.
         let mut entries = Vec::new();
         let mut shown = Vec::new();
-        for (ix, (id, title, el)) in sections
-            .into_iter()
-            .filter_map(|(id, title, el)| Some((id, title, el?)))
-            .enumerate()
-        {
-            let selected = current.as_ref() == Some(&id);
+        for (ix, (id, title, el)) in sections.into_iter().enumerate() {
+            let selected = matches!(&what, Shown::Page(page) if *page == id);
             let name = id.trim_start_matches("prefs-");
-            shown.push(el);
+            shown.extend(el);
             entries.push(
                 div()
                     .id(SharedString::from(format!("prefs-nav-{name}")))
@@ -1881,18 +1956,12 @@ impl Render for PreferencesView {
                             )
                             .choose(selected, SelectedStyle::Ghost, cx)
                             .tab_stop(false)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.jump_to(ix);
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.show_page(id.clone(), window, cx);
                             })),
                     ),
             );
         }
-        // A window too narrow for the whole dialog leaves the room to the rows: the list hides,
-        // as the search still reaches every section.
-        let margin = cx.theme().spacing_tokens().lg;
-        let with_nav =
-            window.viewport_size().width - margin * 2. >= resolve(PREFS_DIALOG_WIDTH, window);
         // The list takes the body's height and scrolls on its own in a window too short for it.
         let nav = v_flex()
             .id("prefs-nav")
@@ -2051,13 +2120,11 @@ fn with_keys<E: InteractiveElement>(el: E, view: &Entity<PreferencesView>) -> E 
         })
         // An empty search lets Escape fall through to the kit's Dialog binding, which closes.
         .on_action(move |_: &ClearPreferencesSearch, window, cx| {
-            let search = clear.read(cx).search.clone();
-            if search.read(cx).value().is_empty() {
+            if clear.read(cx).search.read(cx).value().is_empty() {
                 cx.propagate();
                 return;
             }
-            search.update(cx, |s, cx| s.set_value("", window, cx));
-            clear.update(cx, |_, cx| cx.notify());
+            clear.update(cx, |this, cx| this.set_query("", window, cx));
         })
 }
 
