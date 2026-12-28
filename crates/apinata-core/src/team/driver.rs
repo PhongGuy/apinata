@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use crate::git::pre_sync_tip;
 use crate::{
-    CancelFlag, CommitError, ConflictPath, GitOptions, PullRange, RebasePulled, SyncError,
-    commit_all, discard_changes, is_dirty, push, rebase_pull, redact_url, remote_tip,
+    CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
+    SyncError, commit_all, discard_changes, is_dirty, push, rebase_pull, redact_url, remote_tip,
     squash_unpushed, tracking_tip, unpushed,
 };
 
@@ -509,11 +509,16 @@ impl Driver {
         }
     }
 
-    /// Commits the whole tree: whether a commit was made, or `CommitRefused` when git refused.
+    /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused, or
+    /// `CommitFailed` when a cut-off pull is in the way.
     fn commit(&self) -> Result<bool, TeamEvent> {
         match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok(made) => Ok(made.is_some()),
             Err(CommitError::Failed { output }) => Err(TeamEvent::CommitRefused { output }),
+            // No hook refused: a pull that was cut off could not be undone, and the text says why.
+            Err(CommitError::Git(GitError::Unfinished(message))) => {
+                Err(TeamEvent::CommitFailed { message })
+            }
             Err(e) => Err(TeamEvent::CommitRefused {
                 output: e.to_string(),
             }),

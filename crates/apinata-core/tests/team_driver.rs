@@ -7,6 +7,7 @@ use crate::git_support::{Sandbox, write};
 use crate::git_sync::rev;
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
+use crate::team_rebase::half_done::{NEW, plain, text};
 use crate::team_rebase::teammate;
 
 use std::path::{Path, PathBuf};
@@ -484,4 +485,39 @@ fn a_rename_held_back_by_a_clash_survives_a_later_pull_and_is_offered_once_settl
             ("qa/key".to_owned(), vec!["qa/qa_key".to_owned()]),
         ]
     );
+}
+
+#[test]
+fn a_pull_that_cannot_be_undone_blocks_as_failed_and_never_as_a_hook() {
+    let sb = Sandbox::new();
+    let h = plain(&sb);
+    write(&h.col, "f/r.yml", "new te");
+    let lock = std::fs::File::create(h.col.join(".git/apinata-move.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let hooks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&hooks);
+    let sync = TeamSync::start(
+        config(&sb, &h.col, Role::Write),
+        Box::new(move |status| {
+            if matches!(status.state, TeamState::Blocked(Block::Hook { .. })) {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }),
+    );
+    write(&h.col, "own.txt", "mine\n");
+    sync.changed();
+    let blocked = || {
+        matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+            if message.starts_with("Another Apinata window or command"))
+    };
+    wait("the block", blocked);
+    assert_eq!(rev(&sb, &h.col, "HEAD"), h.local, "nothing was committed");
+    lock.unlock().unwrap();
+    sync.retry();
+    wait("my save on the server", || {
+        origin_has(&sb, "own.txt", "mine")
+    });
+    wait("idle", || settled(&sync));
+    assert_eq!(text(&h.col, "f/r.yml"), NEW);
+    assert_eq!(hooks.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

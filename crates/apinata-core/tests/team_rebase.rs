@@ -2,7 +2,7 @@
 //! keeps local bytes outside the repository before it resets.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
-mod half_done;
+pub mod half_done;
 
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, write};
