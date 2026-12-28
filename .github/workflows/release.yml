@@ -188,7 +188,8 @@ jobs:
           name: image-context
           path: image-context/
           if-no-files-found: error
-          retention-days: 1
+          # Read after the approvals; no run lives longer.
+          retention-days: 35
 
   # Fetches the text that the updater's notes and the draft are both written from. It holds
   # contents write for generate-notes, but no secrets, and builds nothing. Dry runs run it
@@ -207,7 +208,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Only published releases leave this job, and the artifact expires after a day.
+      # Only published releases leave this job, and the draft reads them after the approval.
       - name: Fetch the generated and published release notes and the tag annotation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -218,7 +219,8 @@ jobs:
           name: notes-inputs-${{ needs.guard.outputs.version }}
           path: notes-inputs/
           if-no-files-found: error
-          retention-days: 1
+          # Read after the approvals; no run lives longer.
+          retention-days: 35
 
   # Hashes the builds and writes the updater's notes and the unsigned update manifest,
   # with no secrets and no write access.

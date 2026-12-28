@@ -780,8 +780,34 @@ fn the_changes_job_fetches_the_notes_inputs_from_full_history() {
         str_of(&upload["with"]["name"]),
         "notes-inputs-${{ needs.guard.outputs.version }}"
     );
-    // The inputs are readable by anyone who can see the run, so they expire quickly.
-    assert_eq!(upload["with"]["retention-days"], Value::Number(1.into()));
+}
+
+#[test]
+fn artifacts_read_after_an_approval_outlive_the_wait() {
+    // An approval may wait 30 days and image-publish waits for a second one after sign, but
+    // no run lives longer than 35 days. No value means the repository default, 90 days.
+    let rel = load("release.yml");
+    let mut kept: Vec<(String, Option<u64>)> = Vec::new();
+    for (job, _) in rel["jobs"].as_mapping().unwrap() {
+        for step in steps(&rel, str_of(job)) {
+            if str_of(&step["uses"]).starts_with("actions/upload-artifact@") {
+                let name = str_of(&step["with"]["name"]).split("${{").next().unwrap();
+                kept.push((name.to_owned(), step["with"]["retention-days"].as_u64()));
+            }
+        }
+    }
+    kept.sort();
+    let want = [
+        ("cli-static-", Some(1)),
+        ("dist-", None),
+        ("image-context", Some(35)),
+        ("notes-inputs-", Some(35)),
+        ("release-", None),
+        ("signed-", None),
+    ];
+    let want: Vec<(String, Option<u64>)> =
+        want.iter().map(|(n, d)| ((*n).to_owned(), *d)).collect();
+    assert_eq!(kept, want);
 }
 
 #[test]
