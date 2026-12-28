@@ -3387,7 +3387,8 @@ impl Render for Sidebar {
                             // The row's accessible id is its element id, so agents address it the same way.
                             let item = ListItem::new(id.clone())
                                 .accessibility_id(id.clone())
-                                .h(style::ROW_HEIGHT)
+                                .h(style::sidebar_row(cx))
+                                .py_0()
                                 .pl(style::SPACE_2 + style::SPACE_3 * entry.depth() as f32)
                                 .group(ROW_GROUP)
                                 .selected(selected)

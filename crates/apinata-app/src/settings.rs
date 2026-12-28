@@ -24,6 +24,8 @@ pub struct Settings {
     pub insecure: bool,
     /// The app zoom factor, 1.0 for 100%; see `zoom::step_zoom` for its steps and range.
     pub zoom: f32,
+    /// How tall the sidebar's rows are.
+    pub density: Density,
     /// Pixels added to the zoomed monospace size for the response body.
     pub response_font_offset: f32,
     /// Pixels added to the zoomed monospace size for the code editors.
@@ -123,6 +125,13 @@ pub fn editor_keymap(cx: &App) -> EditorKeymap {
         .unwrap_or_default()
 }
 
+/// The density chosen in the settings; the default when the app state is absent (tests).
+pub fn density(cx: &App) -> Density {
+    cx.try_global::<AppState>()
+        .map(|state| state.settings.read(cx).get().density)
+        .unwrap_or_default()
+}
+
 /// Whether a sidebar click opens a preview tab rather than a kept one; on when the app state
 /// is absent (tests).
 pub fn preview_tabs(cx: &App) -> bool {
@@ -157,6 +166,7 @@ impl Default for Settings {
             max_body_bytes: Some(10 * 1024 * 1024),
             insecure: false,
             zoom: 1.0,
+            density: Density::default(),
             response_font_offset: 0.0,
             editor_font_offset: 0.0,
             light_theme: None,
@@ -235,6 +245,20 @@ pub enum EditorKeymap {
     /// Sublime Text's line and multi-cursor chords.
     Sublime,
     /// The editor's own keys. A key map this version does not know reads as this one.
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
+/// How tightly the sidebar's rows are packed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    /// The smallest rows.
+    Compact,
+    /// The tallest rows.
+    Comfortable,
+    /// Between the two. A density this version does not know reads as this one.
     #[default]
     #[serde(other)]
     Default,

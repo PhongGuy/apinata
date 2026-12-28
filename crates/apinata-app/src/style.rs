@@ -1,8 +1,9 @@
 //! Spacing and size constants: every size the views use, so no view holds a literal.
 
 use gpui_kit::component::Size;
-use gpui_kit::{Pixels, Rems, Window, px, rems};
+use gpui_kit::{App, Pixels, Rems, Window, px, rems};
 
+use crate::settings::{self, Density};
 use crate::zoom;
 
 // Layout sizes are rems at the 13 px UI base, so the kit's per-frame rem (13 px times the
@@ -53,6 +54,14 @@ pub const SPACE_4: Rems = ui(16.);
 pub const SPACE_5: Rems = ui(24.);
 /// Height of a list or table row.
 pub const ROW_HEIGHT: Rems = ui(28.);
+/// Height of a sidebar row at the chosen density.
+pub fn sidebar_row(cx: &App) -> Rems {
+    match settings::density(cx) {
+        Density::Compact => ui(22.),
+        Density::Default => ui(26.),
+        Density::Comfortable => ui(28.),
+    }
+}
 /// The kit's Medium input height, so a form label lines up with its field.
 pub const INPUT_HEIGHT: Rems = rems(2.);
 /// Width of a header table's name column; in a read-only table, the most it takes.
