@@ -33,7 +33,7 @@ use crate::font_prefs::{self, FontRole, FontSelect};
 use crate::keyboard_prefs::KeyboardPrefs;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
 use crate::persisted::Persisted;
-use crate::prefs_section::{PrefsSection, RowText};
+use crate::prefs_section::{Cover, PrefsSection, RowText};
 use crate::settings::{
     Density, EditorKeymap, HttpVersionPref, LinuxTitleBar, Orientation, ProxyMode, ProxyPrefs,
     REQUEST_TIMEOUT_SECS, RunScripts, SCRIPT_TIMEOUT_SECS, Settings, ThemeChoice,
@@ -95,6 +95,81 @@ const HTTP_VERSION_HINT: &str = "Keep HTTP/1.1 unless a server needs HTTP/2. Aut
     without https, and fails on servers that do not support it.";
 const DENSITY_NOTE: &str = "Row height in the sidebar";
 const PROXY_PROTOCOLS: [&str; 4] = ["http", "https", "socks4", "socks5"];
+/// A proxy setting that only one proxy mode shows: its row and the line that stands in for the
+/// row in the other modes both read it.
+#[derive(Clone, Copy)]
+struct ProxySetting {
+    id: &'static str,
+    // What the line calls it.
+    name: &'static str,
+    label: &'static str,
+    choices: &'static [&'static str],
+    mode: ProxyMode,
+}
+
+const PROXY_PROTOCOL: ProxySetting = ProxySetting {
+    choices: &PROXY_PROTOCOLS,
+    ..manual("pref-proxy-protocol", "Protocol", "Protocol")
+};
+const PROXY_HOST: ProxySetting = manual("pref-proxy-host", "Host", "Host");
+const PROXY_PORT: ProxySetting = manual("pref-proxy-port", "Port", "Port");
+const PROXY_USERNAME: ProxySetting = manual("pref-proxy-username", "Username", "Username");
+const PROXY_PASSWORD: ProxySetting = manual("pref-proxy-password", "Password", "Password");
+const PROXY_BYPASS: ProxySetting = manual(
+    "pref-proxy-bypass",
+    "Bypass",
+    "Bypass (comma separated hosts)",
+);
+const PROXY_PAC: ProxySetting = ProxySetting {
+    mode: ProxyMode::Pac,
+    ..manual("pref-proxy-pac", "PAC file", "PAC file (URL or path)")
+};
+const PROXY_SETTINGS: [ProxySetting; 7] = [
+    PROXY_PROTOCOL,
+    PROXY_HOST,
+    PROXY_PORT,
+    PROXY_USERNAME,
+    PROXY_PASSWORD,
+    PROXY_BYPASS,
+    PROXY_PAC,
+];
+
+// A setting of the Manual mode without choices.
+const fn manual(id: &'static str, name: &'static str, label: &'static str) -> ProxySetting {
+    ProxySetting {
+        id,
+        name,
+        label,
+        choices: &[],
+        mode: ProxyMode::Manual,
+    }
+}
+
+impl ProxySetting {
+    fn text(self) -> RowText {
+        let choices = self.choices.iter().copied().map(SharedString::from);
+        RowText::new(self.label).options(choices.collect::<Rc<[_]>>())
+    }
+
+    // Its row says "proxy" too, since its label does not. The cover must not, or that word
+    // alone would list every hidden setting.
+    fn row_text(self) -> RowText {
+        self.text().keywords(["proxy"])
+    }
+
+    fn cover(self) -> Cover {
+        Cover {
+            id: self.id,
+            name: self.name,
+            text: self.text(),
+            when: match self.mode {
+                ProxyMode::Pac => "Proxy is PAC",
+                _ => "Proxy is Manual",
+            },
+        }
+    }
+}
+
 const EDITOR_KEYMAPS: [(EditorKeymap, &str); 4] = [
     (EditorKeymap::Default, "Default"),
     (EditorKeymap::Vim, "Vim"),
@@ -892,7 +967,7 @@ impl PreferencesView {
     }
 
     // The global proxy rows: the mode always, then the PAC source under PAC or the manual
-    // proxy's fields under Manual.
+    // proxy's fields under Manual. The mode's row answers for the settings its mode hides.
     fn proxy_rows(
         &self,
         section: PrefsSection,
@@ -917,26 +992,22 @@ impl PreferencesView {
                 }
             },
         );
+        let hidden = PROXY_SETTINGS
+            .into_iter()
+            .filter(|setting| setting.mode != current.mode)
+            .map(ProxySetting::cover);
+        let text = RowText::new("Proxy").covers(hidden);
+        let section = section.row("pref-proxy-mode", text, mode);
         // The System help shows only in System; the section's own note follows the rows.
         match current.mode {
-            ProxyMode::Off => {
-                return section.row("pref-proxy-mode", "Proxy", mode);
-            }
-            ProxyMode::System => {
-                return section
-                    .row("pref-proxy-mode", "Proxy", mode)
-                    .row_note("prefs-proxy-note", PROXY_NOTE);
-            }
+            ProxyMode::Off => return section,
+            ProxyMode::System => return section.row_note("prefs-proxy-note", PROXY_NOTE),
             ProxyMode::Pac => {
-                return section.row("pref-proxy-mode", "Proxy", mode).row(
-                    "pref-proxy-pac",
-                    "PAC file (URL or path)",
-                    self.pac_row(window, cx),
-                );
+                let control = self.pac_row(window, cx);
+                return section.row(PROXY_PAC.id, PROXY_PAC.row_text(), control);
             }
             ProxyMode::Manual => {}
         }
-        let section = section.row("pref-proxy-mode", "Proxy", mode);
         let protocol = ui::segmented(
             "global-proxy-protocol",
             PROXY_PROTOCOLS,
@@ -979,26 +1050,26 @@ impl PreferencesView {
                 ))
             });
         section
-            .row("pref-proxy-protocol", "Protocol", protocol)
+            .row(PROXY_PROTOCOL.id, PROXY_PROTOCOL.row_text(), protocol)
             .row(
-                "pref-proxy-host",
-                "Host",
+                PROXY_HOST.id,
+                PROXY_HOST.row_text(),
                 self.field(Field::Host, window, cx),
             )
             .row(
-                "pref-proxy-port",
-                "Port",
+                PROXY_PORT.id,
+                PROXY_PORT.row_text(),
                 self.field(Field::Port, window, cx),
             )
             .row(
-                "pref-proxy-username",
-                "Username",
+                PROXY_USERNAME.id,
+                PROXY_USERNAME.row_text(),
                 self.field(Field::Username, window, cx),
             )
-            .row("pref-proxy-password", "Password", password)
+            .row(PROXY_PASSWORD.id, PROXY_PASSWORD.row_text(), password)
             .row(
-                "pref-proxy-bypass",
-                "Bypass (comma separated hosts)",
+                PROXY_BYPASS.id,
+                PROXY_BYPASS.row_text(),
                 self.field(Field::Bypass, window, cx),
             )
     }
