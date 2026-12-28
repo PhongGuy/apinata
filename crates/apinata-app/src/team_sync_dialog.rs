@@ -46,12 +46,16 @@ pub(crate) fn settle(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Err(e) = workspace.update(cx, |w, cx| w.settle_clash(root, rel, answer, cx)) {
-        window.push_toast(
-            crate::ui::error_toast(format!("Could not settle {rel}: {e}")),
-            cx,
-        );
-    }
+    let settled = workspace.update(cx, |w, cx| w.settle_clash(root, rel, answer, cx));
+    let rel = rel.to_owned();
+    window
+        .spawn(cx, async move |cx| {
+            let Err(e) = settled.await else { return };
+            let text = format!("Could not settle {rel}: {e}");
+            cx.update(|window, cx| window.push_toast(crate::ui::error_toast(text), cx))
+                .ok();
+        })
+        .detach();
 }
 
 /// The open sync dialog, for tests and the pilot; None when none is open.

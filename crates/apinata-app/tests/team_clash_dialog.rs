@@ -140,6 +140,8 @@ fn delete_again_removes_the_file_teammates_changed(cx: &mut TestAppContext) {
     let (sb, col) = (Sandbox::new(), collection());
     let bare = shared_origin(&sb, col.path());
     let s = team_started(cx, &sb, &col, |_, _| {}).0;
+    let bin = std::sync::Arc::new(crate::support::fake_trash::FakeTrash::new());
+    s.ws.update(cx, |w, _| w.set_trash(bin.clone()));
     start_team_as(cx, &sb, &s, Role::Write, FAST);
     let mate = sb.path().join("mate");
     write(&mate, "a.yml", &request("a", "http://x/theirs"));
@@ -152,6 +154,7 @@ fn delete_again_removes_the_file_teammates_changed(cx: &mut TestAppContext) {
     open_sync(cx, &s);
     assert!(!shown(cx, s.win, ("team-compare", 0usize)));
     click(cx, &s, ("team-delete-again", 0usize));
+    assert_eq!(bin.len(), 1);
     assert!(!col.path().join("a.yml").exists());
     assert!(!shown(cx, s.win, ("team-clash", 0usize)));
     wait_for(cx, "the delete pushed", |_| {
@@ -261,4 +264,27 @@ fn compare_over_the_sync_dialog_sits_lower_so_its_title_stays_in_view(cx: &mut T
     let title =
         gpui_kit::rems(1.75).to_pixels(rem) + apinata_app::style::SPACE_4.to_pixels(rem) * 2.;
     assert!(over - alone >= title, "{over:?} over, {alone:?} alone");
+}
+
+#[gpui_kit::test]
+fn a_refused_answer_says_why_and_keeps_the_row(cx: &mut TestAppContext) {
+    use crate::support::fake_trash::FakeTrash;
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), with_notes());
+    shared_origin(&sb, col.path());
+    let s = team_started(cx, &sb, &col, |_, _| {}).0;
+    let bin = std::sync::Arc::new(FakeTrash::refusing("the bin is full"));
+    s.ws.update(cx, |w, _| w.set_trash(bin));
+    let marks = apinata_core::team::ConflictCopies::new(copies_of(&s)).marks_dir();
+    std::fs::create_dir_all(&marks).unwrap();
+    std::fs::write(marks.join("notes.txt"), "").unwrap();
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    open_sync(cx, &s);
+    click(cx, &s, ("team-delete-again", 0usize));
+    assert!(crate::sidebar_delete_for_good::logged(
+        cx,
+        "Could not settle notes.txt: the bin is full, so nothing was deleted."
+    ));
+    assert!(shown(cx, s.win, ("team-clash", 0usize)));
+    assert!(col.path().join("notes.txt").exists());
 }

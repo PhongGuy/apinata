@@ -45,6 +45,7 @@ use crate::snapshot::{
 };
 use crate::tabs::{TabEntry, TabId, TabKind, Tabs};
 use crate::team_renames::RenameRows;
+use crate::team_text::clash_text;
 use crate::watch::rules::{WatchMsg, translate};
 use crate::watch::set::{EventHandler, Watch, WatchError, WatchFactory};
 use crate::watch::watcher::CollectionWatcher;
@@ -445,6 +446,9 @@ pub struct CollectionEntry {
     // Unique per open in the session, so it tells this entry from a reopened one.
     generation: u64,
     team: Option<Team>,
+    // The clashes being settled, by path; each channel closes once the disk work is done. Kept
+    // here, not in `team`, which a restart of the loop replaces.
+    settling: BTreeMap<String, async_channel::Receiver<()>>,
     // What the watcher asked for while the team loop was rewriting the tree.
     held: Option<HeldReload>,
     // The secret rename rows the last ask found, until the range they answer is cleared.
@@ -512,6 +516,8 @@ pub enum ClashAnswer {
     KeepTheirs,
     /// Delete the file again.
     DeleteAgain,
+    /// Delete the file with no trash, once the user confirmed it.
+    DeleteForGood,
 }
 
 /// A collection's team sync loop, the status it last reported, and the tasks that feed it.
@@ -1167,6 +1173,7 @@ impl Workspace {
             dotenv_checked: false,
             generation,
             team: None,
+            settling: BTreeMap::new(),
             held: None,
             renames: None,
             seen_head: None,
@@ -1190,7 +1197,8 @@ impl Workspace {
         if let Some(generation) = self.generation(&root) {
             crate::notice_log::collection_closed(&root, generation, cx);
         }
-        let team = self.entry_mut(&root).and_then(|e| e.team.take());
+        let team = (self.entry_mut(&root))
+            .and_then(|e| Some((e.team.take()?, std::mem::take(&mut e.settling))));
         self.collections.retain(|c| c.root != root);
         self.tabs.retain(|e| e.root != root);
         if self.tabs.chosen_root() == Some(root.as_path()) {
@@ -1217,17 +1225,30 @@ impl Workspace {
         self.forget_open(&root, cx);
         draft_store::return_root(&root, cx);
         self.release_reference(&root, cx);
-        if let Some(team) = team {
-            self.flush_closed(root, team.sync, cx);
+        if let Some((team, settling)) = team {
+            self.flush_closed(root, team.sync, settling.into_values().collect(), cx);
         }
         cx.notify();
     }
 
     // A closed collection's loop commits and pushes what it holds before it stops, as a
-    // window close does; a reopen in the meantime resumes only once the push is done.
-    fn flush_closed(&mut self, root: PathBuf, sync: Arc<TeamSync>, cx: &mut Context<Self>) {
+    // window close does; a reopen in the meantime resumes only once the push is done. Each
+    // clash in `settling` reaches the disk first, so its answer is in that commit.
+    fn flush_closed(
+        &mut self,
+        root: PathBuf,
+        sync: Arc<TeamSync>,
+        settling: Vec<async_channel::Receiver<()>>,
+        cx: &mut Context<Self>,
+    ) {
         self.team_closing.insert(root.clone(), Arc::clone(&sync));
-        let flushed = cx.background_spawn(async move { sync.flush(GIT_TIMEOUT) });
+        let flushed = cx.background_spawn(async move {
+            for settled in settling {
+                // Nothing is ever sent: this ends when the work drops its side.
+                settled.recv().await.ok();
+            }
+            sync.flush(GIT_TIMEOUT)
+        });
         cx.spawn(async move |this, cx| {
             flushed.await;
             let _ = this.update(cx, |w, cx| {
@@ -3859,64 +3880,95 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Settles the clash at `rel` of the team collection at `root`. UseMine puts a copy's bytes
-    /// in place; KeepTheirs drops the copy or keeps their file; DeleteAgain (and UseMine of a
-    /// local delete) removes the file. The loop then commits the change. NotFound when `rel`
-    /// is not one of [`team_clashes`](Self::team_clashes).
+    /// Settles the clash at `rel` of the team collection at `root` off the UI thread; the loop
+    /// then commits the change. UseMine puts a copy's bytes in place; KeepTheirs drops the copy or
+    /// keeps their file; DeleteAgain (and UseMine of a local delete) moves the file to the trash,
+    /// and only DeleteForGood deletes it without one. The error says why the clash stays open. An
+    /// answer to a clash that is being settled does nothing.
     pub fn settle_clash(
         &mut self,
         root: &Path,
         rel: &str,
         answer: ClashAnswer,
         cx: &mut Context<Self>,
-    ) -> std::io::Result<()> {
+    ) -> Task<Result<(), String>> {
+        // Asked before the list is read again, where the clash may be gone already.
+        if (self.entry(root)).is_some_and(|e| e.settling.contains_key(rel)) {
+            return Task::ready(Ok(()));
+        }
         // Only paths the loop itself listed are touched, so `rel` never leaves the root.
         self.refresh_clashes(root);
-        let clash = (self.team_clashes(root).into_iter())
-            .find(|c| c.rel == rel)
-            .ok_or(std::io::ErrorKind::NotFound)?;
+        let Some(clash) = (self.team_clashes(root).into_iter()).find(|c| c.rel == rel) else {
+            return Task::ready(Err("it is not a clash any more".into()));
+        };
         if answer != ClashAnswer::KeepTheirs && self.is_team_read_only(root) {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
+            return Task::ready(Err("you can only read this collection".into()));
         }
-        let entry = self.entry_mut(root).ok_or(std::io::ErrorKind::NotFound)?;
-        let file = entry.root.join(rel);
-        let team = entry.team.as_mut().ok_or(std::io::ErrorKind::NotFound)?;
-        let delete = answer == ClashAnswer::DeleteAgain
-            || (clash.kind == ClashKind::DeletedLocally && answer == ClashAnswer::UseMine);
-        if answer != ClashAnswer::KeepTheirs {
-            refuse_symlinks(&entry.root, rel)?;
+        let trash = Arc::clone(&self.trash);
+        let Some((entry, copies)) = self.entry_mut(root).and_then(|e| {
+            let copies = e.team.as_ref()?.copies.clone();
+            Some((e, copies))
+        }) else {
+            return Task::ready(Err("it is not a clash any more".into()));
+        };
+        let (key, epoch) = (entry.root.clone(), entry.generation);
+        let (working, worked) = async_channel::bounded(1);
+        entry.settling.insert(rel.to_owned(), worked);
+        let (dir, on_disk) = (key.clone(), clash.clone());
+        let work = cx.background_spawn(async move {
+            let done = settle_on_disk(&copies, &dir, &on_disk, answer, trash.as_ref());
+            drop(working);
+            done
+        });
+        // The caller may drop its task, so the outcome is recorded by one of its own.
+        let (tx, rx) = async_channel::bounded(1);
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            let ok = done.is_ok();
+            this.update(cx, |w, cx| w.clash_settled(&key, epoch, &clash, ok, cx))
+                .ok();
+            tx.try_send(done).ok();
+        })
+        .detach();
+        cx.background_spawn(async move { rx.recv().await.unwrap_or(Ok(())) })
+    }
+
+    // Takes the end of an answer to `clash` in the open generation `epoch`: it can be answered
+    // again, and a settled one leaves the list and starts the loop toward a commit.
+    fn clash_settled(
+        &mut self,
+        root: &Path,
+        epoch: u64,
+        clash: &Clash,
+        ok: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.entry_mut(root).filter(|e| e.generation == epoch) else {
+            return;
+        };
+        entry.settling.remove(&clash.rel);
+        if ok && let Some(team) = entry.team.as_mut() {
+            let (listed, kept) = match clash.kind {
+                ClashKind::Copy => (&mut team.unplaced, team.copies.dir().to_path_buf()),
+                ClashKind::DeletedLocally => (&mut team.deleted, team.copies.marks_dir()),
+            };
+            // A pull may have kept a new one meanwhile, which is a clash of its own.
+            let gone = std::fs::symlink_metadata(kept.join(&clash.rel))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if gone {
+                listed.remove(&clash.rel);
+            }
+            team.sync.changed();
         }
-        if delete {
-            match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        } else if clash.kind == ClashKind::Copy && answer == ClashAnswer::UseMine {
-            let bytes = team.copies.read(rel)?;
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&file, bytes)?;
-        }
-        match clash.kind {
-            ClashKind::Copy => {
-                team.copies.remove(rel)?;
-                team.unplaced.remove(rel);
-            }
-            ClashKind::DeletedLocally => {
-                team.copies.forget_deleted(rel)?;
-                team.deleted.remove(rel);
-            }
-        }
-        team.sync.changed();
         self.refresh_clashes(root);
-        // A settled clash may release renames it held back.
-        self.ask_secret_renames(root, cx);
+        if ok {
+            // A settled clash may release renames it held back.
+            self.ask_secret_renames(root, cx);
+        }
         cx.emit(WorkspaceEvent::TeamStatus {
             root: root.to_path_buf(),
         });
         cx.notify();
-        Ok(())
     }
 
     // Reads the conflicted local deletes kept on disk, then sends every conflict copy of `root`'s
@@ -5477,8 +5529,38 @@ fn trashed_path(kind: &TabKind) -> Option<&ItemPath> {
     }
 }
 
-// Refuses when `rel` or a folder on the way to it under `root` is a symlink, so a clash's
-// write or delete never lands outside the collection.
+// Does what `answer` says to the file and to the kept side or mark of `clash`; the error says why
+// nothing was settled. Only `DeleteForGood` ever deletes without `trash`.
+fn settle_on_disk(
+    copies: &ConflictCopies,
+    root: &Path,
+    clash: &Clash,
+    answer: ClashAnswer,
+    trash: &dyn apinata_core::Trash,
+) -> Result<(), String> {
+    use ClashAnswer::{DeleteAgain, DeleteForGood, KeepTheirs, UseMine};
+    let rel = clash.rel.as_str();
+    let delete = |bin| {
+        (copies.delete_again(root, rel, bin)).map_err(|e| clash_text(ClashAnswer::DeleteAgain, &e))
+    };
+    match (clash.kind, answer) {
+        (ClashKind::Copy, KeepTheirs) => copies.remove(rel).map_err(|e| e.to_string()),
+        (ClashKind::Copy, UseMine) => {
+            (copies.use_mine(root, rel)).map_err(|e| clash_text(answer, &e))
+        }
+        (ClashKind::Copy, DeleteAgain | DeleteForGood) => {
+            Err("a saved side can't be deleted again, only used or dropped".into())
+        }
+        (ClashKind::DeletedLocally, KeepTheirs) => {
+            copies.forget_deleted(rel).map_err(|e| e.to_string())
+        }
+        (ClashKind::DeletedLocally, DeleteAgain | UseMine) => delete(Some(trash)),
+        (ClashKind::DeletedLocally, DeleteForGood) => delete(None),
+    }
+}
+
+// Refuses when `rel` or a folder on the way to it under `root` is a symlink, so Compare never
+// reads a file outside the collection.
 pub(crate) fn refuse_symlinks(root: &Path, rel: &str) -> std::io::Result<()> {
     let mut path = root.to_path_buf();
     for part in rel.split('/') {

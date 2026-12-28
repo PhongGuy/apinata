@@ -23,7 +23,10 @@ pub enum ClashError {
     #[error("something else is in the place of the file or a folder above it")]
     NotAFile,
     /// Windows would reach another file by this path.
-    #[error("a name in its path ends in a dot or a space, which Windows reads as another name")]
+    #[error(
+        "a name in its path has a backslash or a colon in it, or ends in a dot or a space, which \
+         Windows reads as another path"
+    )]
     UnsafeName,
     /// The trash did not take the file, which is still there.
     #[error("{why}")]
