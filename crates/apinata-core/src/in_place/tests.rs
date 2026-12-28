@@ -307,6 +307,7 @@ fn a_name_that_is_looked_up_when_a_collection_opens_has_no_other_spelling() {
         "f/environments",
         "f/workspace.yml",
         "environments/dev.yml",
+        "environments/folder.yml",
     ] {
         assert!(!looked_up(path), "{path}");
     }

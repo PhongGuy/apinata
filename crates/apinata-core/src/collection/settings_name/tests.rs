@@ -30,6 +30,7 @@ fn a_fixed_name_in_another_case_leads_to_the_fixed_one() {
         "f/Environments",
         "f/Folder.yml/x.yml",
         "environments/dev.yml",
+        "environments/Folder.yml",
         ".Env",
     ] {
         assert_eq!(fixed_paths(&item(path)), [], "{path}");

@@ -29,6 +29,8 @@ fn respelled(item: &ItemPath) -> Vec<Respelled> {
     let names: &[(usize, &str)] = match segments.as_slice() {
         [] => &[],
         [_] => &[(1, ROOT_FILE), (1, WORKSPACE_FILE), (1, ENVIRONMENTS_DIR)],
+        // `environments/Folder.yml` is an environment called `Folder`, never a folder's settings.
+        [ENVIRONMENTS_DIR, _] => &[],
         all => &[(1, ENVIRONMENTS_DIR), (all.len(), FOLDER_FILE)],
     };
     let path = |segments: &[&str]| ItemPath::new(&segments.join("/"));

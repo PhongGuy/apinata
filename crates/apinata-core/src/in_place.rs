@@ -388,6 +388,10 @@ impl Listings {
 /// Settings are loaded however they are spelled, so their spelling never makes them another entry.
 fn found_by_lookup(item: &ItemPath) -> bool {
     let segments: Vec<&str> = item.segments().collect();
+    // An environment called `folder` is taken from a listing, as any other.
+    if matches!(segments.as_slice(), [ENVIRONMENTS_DIR, _]) {
+        return false;
+    }
     matches!(
         segments.as_slice(),
         [ROOT_FILE | WORKSPACE_FILE | ".env" | ENVIRONMENTS_DIR] | [.., FOLDER_FILE]

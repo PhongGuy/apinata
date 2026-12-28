@@ -1550,6 +1550,7 @@ fn a_directory_named_as_a_folder_file_is_listed_once() {
     for event in ["f/Folder.yml", "f/Folder.yml/x.yml", "f/folder.yml"] {
         assert_eq!(c.reload_path(&dir.path().join(event)), [], "{event}");
         assert_eq!(rows(&c), once, "{event}");
+        assert!(c.load_errors().is_empty(), "{event}: it is no broken file");
     }
     assert_eq!(c.reload(), []);
     assert_eq!(rows(&c), once);
@@ -1659,4 +1660,71 @@ fn a_conflict_copy_of_settings_does_not_open_as_a_request() {
         );
         assert_eq!(loaded(&c), before, "{item}");
     }
+}
+
+#[test]
+fn an_empty_folder_that_is_settings_now_is_not_deleted() {
+    let (dir, mut c) = stale_settings("Environments");
+    if !ignores_case(&dir) {
+        return;
+    }
+    fs::remove_file(dir.path().join("Environments/dev.yml")).expect("rm");
+    let before = listing(dir.path());
+    let err = c
+        .delete_empty_folder(&ip("Environments"))
+        .expect_err("kept");
+    assert_eq!(listing(dir.path()), before);
+    assert_eq!(
+        err.to_string(),
+        "it changed on disk, so nothing was deleted"
+    );
+    assert_eq!(loaded(&c), as_opened(&dir));
+}
+
+// There the folder is an ordinary one, and `Folder.yml` holds its settings.
+#[test]
+fn settings_in_an_ignored_environments_folder_read_as_when_opened() {
+    let root = format!("{ROOT}extensions:\n  bruno:\n    ignore:\n      - environments\n");
+    for name in ["environments", "Environments"] {
+        let at = |file: &str| format!("{name}/{file}");
+        let (dir, _) = open(&[
+            ("opencollection.yml", &root),
+            (&at("Folder.yml"), &folder("shown", 1)),
+            (&at("r.yml"), &request("r", 1)),
+        ]);
+        if !ignores_case(&dir) {
+            return;
+        }
+        let mut c = open_as_app(&dir);
+        let before = (loaded(&c), rows(&c));
+        let title = c.folder(&ip(name)).map(|f| f.name().to_owned());
+        assert_eq!(
+            title.as_deref(),
+            (name == "Environments").then_some("shown")
+        );
+        for event in [at("Folder.yml"), at("folder.yml")] {
+            assert_eq!(c.reload_path(&dir.path().join(event)), [], "{name}");
+        }
+        assert_eq!(c.reload(), [], "{name}");
+        assert_eq!((loaded(&c), rows(&c)), before, "{name}");
+        assert!(c.environments().is_empty(), "{name}");
+    }
+}
+
+// Without a listing nobody can say whether the file is the folder's settings.
+#[cfg(unix)]
+#[test]
+fn a_conflict_copy_in_a_folder_that_cannot_be_listed_is_refused() {
+    let (dir, mut c) = with_settings();
+    let before = loaded(&c);
+    let _guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o300);
+    if fs::read_dir(dir.path().join("f")).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    let result = c.adopt_conflict_copy(&ip("f/Folder.yml"), request("copy", 1).as_bytes());
+    assert!(
+        matches!(&result, Err(AdoptError::Unreadable { message }) if message.contains("denied")),
+        "{result:?}"
+    );
+    assert_eq!(loaded(&c), before);
 }

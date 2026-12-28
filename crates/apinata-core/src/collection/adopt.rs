@@ -24,10 +24,10 @@ pub enum AdoptError {
     /// The collection ignores the file, so it reads as gone and the copy has no place.
     #[error("the collection ignores this file")]
     Ignored,
-    /// The copy does not parse as a request.
+    /// The copy does not parse as a request, or the disk can't say what its file is.
     #[error("the copy does not load: {message}")]
     Unreadable {
-        /// What the parser reported.
+        /// What the parser or the disk reported.
         message: String,
     },
 }
@@ -51,9 +51,17 @@ impl Collection {
                 [WORKSPACE_FILE] | [ENVIRONMENTS_DIR, _]
             )
             || self.opaque_item(item).is_some()
-            || matches!(settings_part(&self.ignore, item), Ok(Some(_)))
         {
             return Err(AdoptError::NotARequest);
+        }
+        // A disk that can't say whether the file is settings refuses the copy too.
+        match settings_part(&self.ignore, item) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(AdoptError::NotARequest),
+            Err(e) => {
+                let message = format!("{item}: {e}");
+                return Err(AdoptError::Unreadable { message });
+            }
         }
         // An ignored file reads as gone, so its copy would come back as a request it never was.
         let full = item.to_path(&self.root);

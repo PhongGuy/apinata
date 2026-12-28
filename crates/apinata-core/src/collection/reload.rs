@@ -128,12 +128,14 @@ impl Collection {
             let Some(rel) = self.item_path(path) else {
                 continue;
             };
-            let shown = self.is_shown(&rel);
+            // Settings are held under their fixed names, whatever spelling the event has.
+            let mut missing = fixed_paths(&rel);
+            missing.push(rel);
+            missing.retain(|item| !self.is_shown(item));
             let found = self.fold_in_pass(path, &mut names);
             self.keep_changes(found);
-            if !shown && self.is_shown(&rel) {
-                grown.extend(rel.parent());
-            }
+            let appeared = missing.iter().filter(|item| self.is_shown(item));
+            grown.extend(appeared.filter_map(ItemPath::parent));
         }
         // What appeared may be a known entry under a new name, and the old one gets no event.
         let known: Vec<PathBuf> = grown.iter().flat_map(|dir| self.known_in(dir)).collect();
