@@ -52,7 +52,7 @@ pub const SPACE_3: Rems = ui(12.);
 pub const SPACE_4: Rems = ui(16.);
 /// Gap around large blocks such as empty states.
 pub const SPACE_5: Rems = ui(24.);
-/// Height of a list or table row.
+/// Height of a list or table row outside the sidebar; its rows take `sidebar_row`.
 pub const ROW_HEIGHT: Rems = ui(28.);
 /// Height of a sidebar row at the chosen density.
 pub fn sidebar_row(cx: &App) -> Rems {

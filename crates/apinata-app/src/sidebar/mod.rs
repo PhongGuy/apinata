@@ -3431,6 +3431,7 @@ impl Render for Sidebar {
                             {
                                 let field = ui::invalid_input(
                                     Input::new(input)
+                                        .small()
                                         .hidden_tokens()
                                         .id("sidebar-rename-input")
                                         .bg(ui::field_fill(false, cx)),
@@ -3487,7 +3488,14 @@ impl Render for Sidebar {
                                     // which makes it current, then uses New request or New folder.
                                     let create = |id: &'static str, icon, tip, entry| {
                                         let (view, node) = (view.clone(), n.clone());
-                                        ui::icon_button((id, n.collection), icon, tip, None, cx)
+                                        let button = ui::icon_button(
+                                            (id, n.collection),
+                                            icon,
+                                            tip,
+                                            None,
+                                            cx,
+                                        );
+                                        row_sized(button, cx)
                                             .tab_stop(false)
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation()
@@ -4464,7 +4472,8 @@ fn run_button(
 ) -> Button {
     let (view, node) = (view.clone(), n.clone());
     // Off the Tab order so a big tree is one stop; Shift+Enter runs the selected row instead.
-    ui::key_icon_button(id, IconName::Play, run_tooltip(command, cx), cx)
+    let button = ui::key_icon_button(id, IconName::Play, run_tooltip(command, cx), cx);
+    row_sized(button, cx)
         .tab_stop(false)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
@@ -4472,6 +4481,13 @@ fn run_button(
             view.update(cx, |s, cx| s.choose(&node, entry, window, cx))
                 .ok();
         })
+}
+
+/// `button` as a square that leaves 1 px of its sidebar row free above and below. A locked
+/// button is laid out as one with a label, whose own least width and padding must go too.
+fn row_sized(button: Button, cx: &App) -> Button {
+    let side = style::sidebar_row(cx) - style::SPACE_0;
+    button.size(side).min_w(side).p_0()
 }
 
 /// Holds a row's actions, drawn while the row is `selected`, hovered, or an action holds

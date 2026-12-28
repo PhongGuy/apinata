@@ -4,9 +4,10 @@ use crate::support;
 
 use apinata_app::app::AppState;
 use apinata_app::settings::{Density, Settings};
+use apinata_app::sidebar::marker_id;
 use apinata_app::style::{ROW_HEIGHT, at_zoom, sidebar_row};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Pixels, TestAppContext, px};
+use gpui_kit::{AppContext as _, ElementId, Pixels, TestAppContext, px};
 use support::*;
 
 const HEIGHTS: [(Density, f32); 3] = [
@@ -116,5 +117,75 @@ fn a_density_change_redraws_the_sidebar_at_once(cx: &mut TestAppContext) {
             .update_window(s.win, |_, w, _| w.find(row("a.yml")).bounds())
             .unwrap();
         assert!(near(b.size.height, height), "{density:?}: {b:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_row_buttons_are_square_and_fit_their_row(cx: &mut TestAppContext) {
+    let files = sidebar_files();
+    let files: Vec<_> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let col = write_tree(&files);
+    let s = started(cx, &col);
+    let top = row("");
+    let buttons: [(ElementId, _); 4] = [
+        (("new-request", 0usize).into(), top.clone()),
+        (("new-folder", 0usize).into(), top.clone()),
+        (("run-collection", 0usize).into(), top),
+        (marker_id("run-folder", &row("users")).into(), row("users")),
+    ];
+    for (density, height) in HEIGHTS {
+        set_density(cx, density);
+        for (id, of) in &buttons {
+            let b = bounds_of(cx, s.win, id.clone());
+            let r = bounds_of(cx, s.win, of.clone());
+            assert!(
+                near(b.size.height, height - 2.) && near(b.size.width, height - 2.),
+                "{density:?} {id:?}: {b:?}"
+            );
+            assert!(
+                b.top() >= r.top() && b.bottom() <= r.bottom(),
+                "{density:?} {id:?}: {b:?} in {r:?}"
+            );
+        }
+    }
+}
+
+// A locked button is laid out as one with a label, which has its own least width and padding.
+#[gpui_kit::test]
+fn the_scratch_pads_locked_run_button_is_as_small(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let scratch = s.ws.update(cx, |w, cx| w.open_scratch(cx)).unwrap();
+    s.ws.update(cx, |w, cx| {
+        w.new_draft(&scratch, apinata_core::ItemPath::root(), cx)
+    });
+    for (density, height) in HEIGHTS {
+        set_density(cx, density);
+        let b = bounds_of(cx, s.win, ("run-collection", 1usize));
+        assert!(
+            near(b.size.height, height - 2.) && near(b.size.width, height - 2.),
+            "{density:?}: {b:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn the_rename_field_lies_inside_its_row(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let sidebar = s.shell.read_with(cx, |v, _| v.sidebar().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        sidebar.update(cx, |v, cx| v.start_rename(&s.root, &ip("a.yml"), w, cx))
+    })
+    .unwrap();
+    for (density, _) in HEIGHTS {
+        set_density(cx, density);
+        let field = bounds_of(cx, s.win, "sidebar-rename-input");
+        let r = bounds_of(cx, s.win, row("a.yml"));
+        assert!(near(field.size.height, 19.5), "{density:?}: {field:?}");
+        assert!(
+            field.top() >= r.top() && field.bottom() <= r.bottom(),
+            "{density:?}: {field:?} in {r:?}"
+        );
     }
 }
