@@ -3619,8 +3619,11 @@ update. `--check --format json` prints
 download page) and `notes_error`.
 In the app, use Check for updates, in the command palette or the app menu's Help
 submenu; View notes in the update notice shows the
-same lists, and installing stays a separate step. The app also checks by itself
-when it starts, at most once a day; turn that off with Check automatically under
+same lists, and installing stays a separate step. Later hides the notice; the
+status bar then shows Update to and the version, and a click there brings the
+notice back until you close the app. Otherwise the status bar shows your
+version, which opens About Apinata. The app also checks by itself when it
+starts, at most once a day; turn that off with Check automatically under
 Updates in Preferences. The updater replaces a standalone CLI binary, an
 AppImage, a macOS `.app` or the Windows installer's install. It leaves a `.deb`
 install to the package manager and the CLI that ships with the app to the

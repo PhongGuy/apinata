@@ -56,7 +56,7 @@ fn the_status_bar_buttons_fit_inside_it(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
         let bar = w.find("status-bar").bounds();
-        for id in ["toggle-sidebar", "toggle-layout"] {
+        for id in ["toggle-sidebar", "app-version", "toggle-layout"] {
             let b = w.within("status-bar").find(id).bounds();
             assert!(
                 b.top() >= bar.top() && b.bottom() <= bar.bottom(),

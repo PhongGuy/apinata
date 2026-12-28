@@ -87,7 +87,7 @@ pub fn one_changed(cx: &mut TestAppContext, sb: &Sandbox) -> (tempfile::TempDir,
     (col, s)
 }
 
-const CONTROLS: [(&str, &str); 9] = [
+const CONTROLS: [(&str, &str); 10] = [
     ("title-bar", "git-branch"),
     ("title-bar", "git-changes"),
     ("title-bar", "collection-switcher"),
@@ -95,6 +95,7 @@ const CONTROLS: [(&str, &str); 9] = [
     ("title-bar", "environments"),
     ("title-bar", "app-menu"),
     ("status-bar", "toggle-sidebar"),
+    ("status-bar", "app-version"),
     ("status-bar", "toggle-console"),
     ("status-bar", "toggle-layout"),
 ];

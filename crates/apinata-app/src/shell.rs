@@ -2880,12 +2880,63 @@ impl Shell {
         (self.tab_area.read(cx)).too_narrow_for_side_by_side(window, cx)
     }
 
-    // The window's foot: a marker and a manual reload for each collection no longer watched,
-    // each team collection's sync status, and the current collection's mock toggle.
+    // What the bar's version button is about, which a narrow window has no room for.
+    fn version_item(&self, cx: &App) -> VersionItem {
+        if self.narrow {
+            return VersionItem::Hidden;
+        }
+        let put_off = (self.updates.as_ref()).and_then(|u| u.read(cx).deferred());
+        put_off.map_or(VersionItem::Running, |o| {
+            VersionItem::PutOff(o.version.clone())
+        })
+    }
+
+    // The running version, which opens About, or the way back to an update that was put off.
+    // Both share one id, so keyboard focus stays on the button when it changes.
+    fn version_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let button = Button::new("app-version").solid_ring(cx).ghost().xsmall();
+        match self.version_item(cx) {
+            VersionItem::Hidden => None,
+            VersionItem::Running => {
+                let version = env!("CARGO_PKG_VERSION");
+                Some(
+                    button
+                        .label(format!("v{version}"))
+                        .accessibility_label(format!("Version {version}, about Apinata"))
+                        .tooltip(commands::label("view.about"))
+                        .text_color(cx.theme().muted_foreground)
+                        .on_click(|_, window, cx| crate::about::open(window, cx)),
+                )
+            }
+            VersionItem::PutOff(version) => Some(
+                button
+                    .label(format!("Update to {version}"))
+                    .tooltip("Show the update notice")
+                    .child(
+                        div()
+                            .id("app-version-dot")
+                            .test_support()
+                            .size(style::DOT)
+                            .flex_none()
+                            .rounded_full()
+                            .bg(cx.theme().primary),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(updates) = &this.updates {
+                            updates.update(cx, |u, cx| u.show_again(cx));
+                        }
+                    })),
+            ),
+        }
+    }
+
+    // The window's foot: the version, a marker and a manual reload for each collection no longer
+    // watched, each team collection's sync status, and the current collection's mock toggle.
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mock = self.mock_controls(cx);
         let team = self.team_statuses(cx);
         let ws = self.ws_status(cx);
+        let version = self.version_button(cx);
         let workspace = self.workspace.read(cx);
         let unwatched: Vec<_> = workspace
             .listed_collections(cx)
@@ -2963,6 +3014,7 @@ impl Shell {
                         )
                         .xsmall(),
                     )
+                    .when_some(version, |bar, version| bar.left(version))
                     .children(markers)
                     .children(statuses)
                     .when_some(ws, |bar, text| {
@@ -3060,7 +3112,8 @@ impl Shell {
     }
 
     // What the status bar reads: the unwatched collections, the response layout, whether side
-    // by side fits, the current collection's mock server and each team collection's status.
+    // by side fits, the current collection's mock server, each team collection's status and
+    // what the version button is about.
     fn status_inputs(&self, window: &Window, cx: &App) -> StatusInputs {
         let workspace = self.workspace.read(cx);
         let unwatched = (workspace.listed_collections(cx).into_iter())
@@ -3083,6 +3136,7 @@ impl Shell {
             examples,
             team,
             ws,
+            self.version_item(cx),
         )
     }
 
@@ -3599,6 +3653,15 @@ struct TitleInputs {
     window: (Decorations, WindowControls, bool, bool),
 }
 
+// What the status bar's version button shows.
+#[derive(PartialEq)]
+enum VersionItem {
+    Hidden,
+    Running,
+    // An update of this version was put off.
+    PutOff(String),
+}
+
 #[derive(PartialEq)]
 struct StatusInputs(
     Vec<(usize, PathBuf)>,
@@ -3607,6 +3670,7 @@ struct StatusInputs(
     Option<usize>,
     Vec<(usize, PathBuf, SyncKind, String)>,
     Option<String>,
+    VersionItem,
 );
 
 impl Render for Shell {
@@ -3636,6 +3700,9 @@ impl Render for Shell {
                 self.sidebar_auto_hidden = false;
                 self.sidebar_visible = true;
             }
+            // The version button leaves the narrow bar, and takes focus with it; with no tab open
+            // nothing else catches that.
+            cx.defer_in(window, Self::take_stranded_focus);
         }
         // The bar swaps the global select and its button at this width, and whichever goes
         // takes focus with it; a released button's focus leaves no loss to catch.
