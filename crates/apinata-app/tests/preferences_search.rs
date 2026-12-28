@@ -36,26 +36,6 @@ fn sections_shown(cx: &mut TestAppContext, s: &Started) -> Vec<&'static str> {
 }
 
 #[gpui_kit::test]
-fn the_search_box_sits_beside_the_title(cx: &mut TestAppContext) {
-    let col = two_requests();
-    let s = started(cx, &col);
-    open_prefs(cx, &s);
-    cx.update_window(s.win, |_, w, cx| {
-        w.render_frame(cx);
-        let title = w.find("prefs-title").bounds();
-        let search = w.find("prefs-search").bounds();
-        assert!(search.left() > title.right(), "{title:?} then {search:?}");
-        assert!(
-            search.top() < title.bottom() && title.top() < search.bottom(),
-            "same row: {title:?} {search:?}"
-        );
-    })
-    .unwrap();
-    assert_eq!(sections_shown(cx, &s), ["prefs-general"]);
-    assert!(!present(cx, s.win, "prefs-no-match"));
-}
-
-#[gpui_kit::test]
 fn typing_filters_rows_by_label_and_hides_empty_sections(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
@@ -274,8 +254,11 @@ fn the_close_button_closes_even_with_a_search(cx: &mut TestAppContext) {
 // The search box names its focus key the way the sidebar filter does: a key hint inside it.
 #[gpui_kit::test]
 fn the_search_box_shows_its_focus_key(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
     let col = two_requests();
     let s = started(cx, &col);
+    // Beside the title there is room for the key; over the list there is none.
+    gpui_kit::VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(700.), px(700.)));
     open_prefs(cx, &s);
     assert!(
         present(cx, s.win, "prefs-search-kbd"),
@@ -301,10 +284,6 @@ fn a_narrow_dialog_drops_the_search_shortcut_hint(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
-    assert!(
-        present(cx, s.win, "prefs-search-kbd"),
-        "wide: the hint shows"
-    );
     gpui_kit::VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(320.), px(700.)));
     frame(cx, s.win);
     frame(cx, s.win);

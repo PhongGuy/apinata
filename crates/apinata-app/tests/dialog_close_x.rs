@@ -185,8 +185,8 @@ fn the_close_button_keeps_the_kit_place_and_name(cx: &mut TestAppContext) {
         w.render_frame(cx);
         let x = w.find("close");
         assert_eq!(x.label(), Some("Close"));
-        // Measured on the kit's own x before it was replaced.
-        let kit = Bounds::new(point(px(1107.5), px(117.)), size(px(19.5), px(19.5)));
+        // The kit's inset from the right edge of a dialog this wide.
+        let kit = Bounds::new(point(px(1179.5), px(117.)), size(px(19.5), px(19.5)));
         assert_eq!(x.bounds(), kit);
     })
     .unwrap();
@@ -207,8 +207,8 @@ fn the_close_button_keeps_the_kit_place_when_zoomed(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
         let x = w.find("close");
-        // Measured on the kit's own x at 150% before it was replaced.
-        let kit = Bounds::new(point(px(1282.), px(117.)), size(px(29.), px(29.)));
+        // The kit's inset at 150% from the right edge of a dialog this wide.
+        let kit = Bounds::new(point(px(1390.), px(117.)), size(px(29.), px(29.)));
         assert_eq!(x.bounds(), kit);
     })
     .unwrap();
@@ -258,8 +258,8 @@ fn the_close_button_is_the_last_tab_stop(cx: &mut TestAppContext) {
             break;
         }
     }
-    // General's two boxes, then the button.
-    assert_eq!(tabs, Some(3));
+    // The search, the list and General's two boxes, then the button.
+    assert_eq!(tabs, Some(5));
     press_key(cx, s.win, "tab");
     assert!(holds_focus(cx, s.win, "prefs-search"));
     assert_app_x(cx, s.win);
@@ -285,7 +285,7 @@ const PAGE_STOPS: [(&str, usize); 9] = [
     ("prefs-updates", 0),
 ];
 /// The Tab stops between the search and the rows.
-const BEFORE_ROWS: usize = 0;
+const BEFORE_ROWS: usize = 1;
 
 #[gpui_kit::test]
 fn every_page_keeps_its_tab_stops(cx: &mut TestAppContext) {

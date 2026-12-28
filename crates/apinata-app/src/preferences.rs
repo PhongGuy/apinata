@@ -7,18 +7,21 @@ use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::base::actions::Confirm;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode, ThemeStyled as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Div, Entity, FocusHandle, Focusable, FontWeight, PathPromptOptions, Pixels,
-    Result, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window, actions, div,
-    linear_color_stop, linear_gradient, point, px, relative,
+    App, ClickEvent, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    PathPromptOptions, Pixels, Result, Role, ScrollHandle, SharedString, Subscription,
+    TestSupportExt, Window, actions, div, linear_color_stop, linear_gradient, point, px, relative,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -39,14 +42,14 @@ use crate::settings::{
     REQUEST_TIMEOUT_SECS, RunScripts, SCRIPT_TIMEOUT_SECS, Settings, ThemeChoice,
 };
 use crate::style::{
-    FORM_INPUT_WIDTH, PREFS_DIALOG_CHROME, PREFS_DIALOG_HEIGHT, PREFS_DIALOG_WIDTH,
-    PREFS_NAV_WIDTH, PREFS_ONE_COLUMN_BELOW, PREFS_SEARCH_HINT_ROOM, PREFS_SHORT_ROOM,
-    SCROLL_FADE_HEIGHT, SCROLLBAR_GUTTER, SELECT_MAX_WIDTH, SPACE_1, SPACE_3, SPACE_4, SPACE_5,
-    TEXT_SMALL, TEXT_TITLE, TEXT_UI, at_zoom, resolve,
+    FOCUS_RING_ROOM, FORM_INPUT_WIDTH, PREFS_DIALOG_CHROME, PREFS_DIALOG_HEIGHT,
+    PREFS_DIALOG_WIDTH, PREFS_NAV_ICON, PREFS_NAV_ROW_HEIGHT, PREFS_NAV_WIDTH,
+    PREFS_ONE_COLUMN_BELOW, PREFS_SEARCH_HINT_ROOM, PREFS_SHORT_ROOM, SCROLL_FADE_HEIGHT,
+    SCROLLBAR_GUTTER, SELECT_MAX_WIDTH, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, TEXT_SMALL,
+    TEXT_TITLE, TEXT_UI, at_zoom, resolve,
 };
 use crate::theme;
-use crate::theme::SelectedStyle;
-use crate::ui::{self, ChooseButton as _};
+use crate::ui;
 use crate::updates::{Updates, UpdatesEvent, report_text};
 use crate::zoom::{self, ZoomStep, ZoomTarget};
 
@@ -339,12 +342,17 @@ pub struct PreferencesView {
     drawn: Option<Shown>,
     // The ids of the sections the last render showed, in order: the scroll column's children.
     shown_sections: Vec<SharedString>,
+    // The ids of every page, in the list's order.
+    pages: Vec<SharedString>,
     // The section a list click jumped to and the offset it left; it stays current until the
     // rows move, since a short section at the end may not fill the view.
     jumped: Option<(SharedString, Pixels)>,
     // The window's shell, whose open collections the AI agents section links to.
     shell: Option<gpui_kit::WeakEntity<crate::shell::Shell>>,
     focus: FocusHandle,
+    // The page list is one Tab stop, and its arrow keys open pages.
+    nav: FocusHandle,
+    nav_scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -569,9 +577,12 @@ impl PreferencesView {
             jump_pending: false,
             drawn: None,
             shown_sections: Vec::new(),
+            pages: Vec::new(),
             jumped: None,
             shell: None,
             focus: cx.focus_handle(),
+            nav: cx.focus_handle().tab_stop(true),
+            nav_scroll: ScrollHandle::new(),
             _subs: subs,
         }
     }
@@ -677,6 +688,153 @@ impl PreferencesView {
             Some(ix) if self.drawn == Some(Shown::All) => self.jump_to(ix),
             _ => self.scroll_to_top(),
         }
+    }
+
+    // Up, Down, Home and End in the list open a page, counted from the open one.
+    fn step_page(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() || !self.nav.is_focused(window) {
+            return;
+        }
+        let Some(at) = self.pages.iter().position(|id| *id == self.page) else {
+            return;
+        };
+        let last = self.pages.len() - 1;
+        let to = match event.keystroke.key.as_str() {
+            "up" => at.saturating_sub(1),
+            "down" => (at + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.nav_scroll.scroll_to_item(to);
+        self.show_page(self.pages[to].clone(), window, cx);
+    }
+
+    // The list of pages, one entry each, also during a search.
+    fn page_list(
+        &self,
+        entries: Vec<PageEntry>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (active, hover, radius) = (theme.list_active, theme.list_hover, theme.radius);
+        let muted = theme.muted_foreground;
+        let edge = crate::sidebar::selection_edge_color(true, cx);
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(|entry| {
+                let id = format!("prefs-nav-{}", entry.id.trim_start_matches("prefs-"));
+                let part = |what: &str| SharedString::from(format!("{id}-{what}"));
+                let name = entry.name();
+                let page = entry.id.clone();
+                h_flex()
+                    .id(SharedString::from(id.clone()))
+                    .test_support()
+                    .role(Role::ListBoxOption)
+                    .aria_label(name)
+                    .aria_selected(entry.open)
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .h(PREFS_NAV_ROW_HEIGHT)
+                    .px(SPACE_2)
+                    .gap(SPACE_2)
+                    .rounded(radius)
+                    .map(|el| match entry.open {
+                        true => el.bg(active).child(
+                            div()
+                                .id(part("edge"))
+                                .test_support()
+                                .absolute()
+                                .inset_0()
+                                .rounded(radius)
+                                .border_l_2()
+                                .border_color(edge),
+                        ),
+                        false => el.hover(move |el| el.bg(hover)),
+                    })
+                    .child(
+                        div()
+                            .id(part("icon"))
+                            .test_support()
+                            .flex_none()
+                            .child(Icon::new(page_icon(&entry.id)).size(PREFS_NAV_ICON)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(entry.title.clone())
+                            .test_text(entry.title.clone()),
+                    )
+                    .when_some(entry.hits.filter(|hits| hits.rows > 0), |el, hits| {
+                        el.child(
+                            div()
+                                .id(part("count"))
+                                .test_support()
+                                .flex_none()
+                                .ml_auto()
+                                .text_size(TEXT_SMALL)
+                                .text_color(muted)
+                                .child(hits.rows.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.nav.focus(window, cx);
+                        this.show_page(page.clone(), window, cx);
+                    }))
+            })
+            .collect();
+        // The ring paints outside its box and must not scroll, so it lies over the list, around
+        // the entries.
+        let ring = self.nav.is_focused(window).then(|| {
+            div()
+                .id("prefs-nav-ring")
+                .test_support()
+                .absolute()
+                .top(FOCUS_RING_ROOM)
+                .left(FOCUS_RING_ROOM)
+                .right(SPACE_4)
+                .bottom(FOCUS_RING_ROOM)
+                .rounded(radius)
+                .focus_ring_style(window, cx)
+        });
+        // Enter ends a search on the open page; without one it is the dialog's.
+        let on_enter = cx.listener(|this, _: &Confirm, window, cx| {
+            if !this.nav.is_focused(window) || this.search.read(cx).value().is_empty() {
+                cx.propagate();
+                return;
+            }
+            cx.stop_propagation();
+            this.show_page(this.page.clone(), window, cx);
+        });
+        // The list takes the height the search leaves and scrolls in a window too short for it.
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                v_flex()
+                    .id("prefs-nav")
+                    .test_support()
+                    .track_focus(&self.nav)
+                    .key_context(ui::DIALOG_LIST_CONTEXT)
+                    .role(Role::ListBox)
+                    .aria_label("Preferences pages")
+                    .on_key_down(cx.listener(Self::step_page))
+                    .on_action(on_enter)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.nav_scroll)
+                    .p(FOCUS_RING_ROOM)
+                    .pr(SPACE_4)
+                    .gap(SPACE_1)
+                    .children(entries),
+            )
+            .children(ring)
     }
 
     fn scroll_to_top(&mut self) {
@@ -1926,7 +2084,7 @@ impl Render for PreferencesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A narrow window leaves the room to the rows: the list hides, and every page stands in
         // one column instead. The open page stays in view either way.
-        let with_nav = window.viewport_size().width >= resolve(PREFS_ONE_COLUMN_BELOW, window);
+        let with_nav = shows_list(window);
         let what = self.shown(with_nav, cx);
         if let Some(before) = self.drawn.replace(what.clone())
             && before != what
@@ -1938,79 +2096,58 @@ impl Render for PreferencesView {
                 _ => {}
             }
         }
-        // One pass yields both the rows and the list: each section's id and title, and its
-        // element when it has a part in what is shown.
-        let sections: Vec<_> = self
-            .sections(window, cx)
-            .into_iter()
-            .map(|section| {
-                let (id, title) = (section.id().clone(), section.title().clone());
-                (id, title, section.drawn(&what))
-            })
-            .collect();
-        self.shown_sections = sections
-            .iter()
-            .filter(|(_, _, el)| el.is_some())
-            .map(|(id, _, _)| id.clone())
-            .collect();
-        let current = self.follow_scroll();
-        // Every section gets an entry, also during a search, and a click opens it as the page.
-        // The kit button exposes no selected state, so a wrapper carries the entry's id and its
-        // selection. The entries are a pointer shortcut and stay out of the Tab order.
+        // One pass yields both the rows and the list: what a section has to draw, if it has a
+        // part in what is shown, and its entry. The hits are counted from the rows' own texts.
+        let query = match &what {
+            Shown::Results(query) => Some(query.clone()),
+            Shown::Page(_) | Shown::All => None,
+        };
         let mut entries = Vec::new();
         let mut shown = Vec::new();
-        for (ix, (id, title, el)) in sections.into_iter().enumerate() {
-            let selected = matches!(&what, Shown::Page(page) if *page == id);
-            let name = id.trim_start_matches("prefs-");
-            shown.extend(el);
-            entries.push(
-                div()
-                    .id(SharedString::from(format!("prefs-nav-{name}")))
-                    .test_support()
-                    .role(Role::ListItem)
-                    .aria_selected(selected)
-                    .child(
-                        // The kit centres a label; a full-width child holds the name at the left.
-                        Button::new(("prefs-nav-entry", ix))
-                            .solid_ring(cx)
-                            .ghost()
-                            .w_full()
-                            .accessibility_label(title.clone())
-                            .child(
-                                h_flex().w_full().min_w_0().child(
-                                    div()
-                                        .min_w_0()
-                                        .text_ellipsis()
-                                        .child(title.clone())
-                                        .test_text(title),
-                                ),
-                            )
-                            .choose(selected, SelectedStyle::Ghost, cx)
-                            .tab_stop(false)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.show_page(id.clone(), window, cx);
-                            })),
-                    ),
-            );
+        self.shown_sections.clear();
+        self.pages.clear();
+        for section in self.sections(window, cx) {
+            let (id, title) = (section.id().clone(), section.title().clone());
+            let rows = query.as_ref().map(|q| section.matching_rows(q).len());
+            let el = section.drawn(&what);
+            self.pages.push(id.clone());
+            entries.push(PageEntry {
+                open: matches!(&what, Shown::Page(page) if *page == id),
+                hits: rows.map(|rows| Hits {
+                    rows,
+                    drawn: el.is_some(),
+                }),
+                id: id.clone(),
+                title,
+            });
+            if let Some(el) = el {
+                self.shown_sections.push(id);
+                shown.push(el);
+            }
         }
-        // The list takes the body's height and scrolls on its own in a window too short for it.
-        let nav = v_flex()
-            .id("prefs-nav")
-            .test_support()
-            .role(Role::List)
-            .flex_none()
-            .w(PREFS_NAV_WIDTH)
-            .h_full()
-            .overflow_y_scroll()
-            .pt(SPACE_3)
-            .pr(SPACE_4)
-            .gap(SPACE_1)
-            .children(entries);
+        let current = self.follow_scroll();
         // The root fills the dialog body, so its box keeps the body's height however few rows
         // the search leaves; the column inside scrolls with the kit's scrollbar.
         // A short room gives the rows the column's top padding and the empty status line, so a
         // heading clears the fade.
         let short = dialog_frame::window_room(window) < resolve(PREFS_SHORT_ROOM, window);
+        // The search stands over the list, as wide as its entries.
+        let nav = with_nav.then(|| {
+            v_flex()
+                .flex_none()
+                .w(PREFS_NAV_WIDTH)
+                .h_full()
+                .gap(SPACE_2)
+                .when(!short, |el| el.pt(SPACE_3))
+                .child(
+                    div()
+                        .flex_none()
+                        .pl(FOCUS_RING_ROOM)
+                        .pr(SPACE_4)
+                        .child(search_field(&self.search, None, cx)),
+                )
+                .child(self.page_list(entries, window, cx))
+        });
         let column = v_flex()
             .gap(SPACE_4)
             .when(!short, |el| el.pt(SPACE_3))
@@ -2080,7 +2217,7 @@ impl Render for PreferencesView {
                     .min_h_0()
                     .w_full()
                     .items_start()
-                    .when(with_nav, |el| el.child(nav))
+                    .children(nav)
                     .child(
                         div()
                             .id("preferences-rows")
@@ -2140,8 +2277,74 @@ pub fn scroll_fade_height(viewport: Pixels, window: &Window) -> Pixels {
     resolve(SCROLL_FADE_HEIGHT, window).min(viewport / 4.)
 }
 
+/// What a search finds on one page: its matching rows, and whether the page draws anything.
+#[derive(Clone, Copy)]
+struct Hits {
+    rows: usize,
+    drawn: bool,
+}
+
+/// One entry of the page list; `hits` is set during a search.
+struct PageEntry {
+    id: SharedString,
+    title: SharedString,
+    open: bool,
+    hits: Option<Hits>,
+}
+
+impl PageEntry {
+    // What a screen reader says: the title, and during a search what it finds there.
+    fn name(&self) -> SharedString {
+        let title = &self.title;
+        match self.hits {
+            None => title.clone(),
+            Some(Hits { rows: 1, .. }) => format!("{title}, 1 match").into(),
+            Some(Hits { rows: 0, drawn }) if drawn => format!("{title}, found in its note").into(),
+            Some(Hits { rows: 0, .. }) => format!("{title}, no matches").into(),
+            Some(Hits { rows, .. }) => format!("{title}, {rows} matches").into(),
+        }
+    }
+}
+
+fn page_icon(page: &str) -> IconName {
+    match page {
+        "prefs-appearance" => IconName::Palette,
+        "prefs-editor" => IconName::CodeXml,
+        "prefs-network" => IconName::Network,
+        "prefs-scripts" => IconName::SquareTerminal,
+        "prefs-history" => IconName::RotateCcwClock,
+        "prefs-mcp" => IconName::Bot,
+        "prefs-keyboard" => IconName::Command,
+        "prefs-updates" => IconName::RefreshCw,
+        _ => IconName::Settings,
+    }
+}
+
+// Whether `window` is wide enough for the page list, which then has the search over it.
+fn shows_list(window: &Window) -> bool {
+    window.viewport_size().width >= resolve(PREFS_ONE_COLUMN_BELOW, window)
+}
+
+// The search box, drawn over the list or beside the title. Its text and focus are the state's,
+// so both survive the move from one place to the other.
+fn search_field(
+    search: &Entity<InputState>,
+    hint: Option<Kbd>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    ui::padded_input(
+        Input::new(search)
+            .id("prefs-search")
+            .bg(ui::field_fill(false, cx))
+            .when_some(hint, |input, kbd| {
+                input.suffix(div().id("prefs-search-kbd").test_support().child(kbd))
+            }),
+        search,
+    )
+}
+
 /// Puts the Preferences key context and its key actions on `el`, dispatching to `view`. Both
-/// the body and the title row carry it, since the search box sits outside the body.
+/// the body and the title row carry it, since the search box can sit in either.
 fn with_keys<E: InteractiveElement>(el: E, view: &Entity<PreferencesView>) -> E {
     // Body zoom is unreachable from the dialog, so the zoom keys always act on the app.
     let app = ZoomTarget::App;
@@ -2188,8 +2391,8 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
             .line_height(relative(1.5))
             .font_weight(FontWeight::SEMIBOLD)
             .child("Preferences");
-        // The search names its focus chord inside the box, as the sidebar filter does, unless
-        // the row is too narrow for both the hint and the placeholder.
+        // Without the list the search stands here. It names its focus chord inside the box, as
+        // the sidebar filter does, unless the row is too narrow for both the hint and the placeholder.
         let (narrow, watch) =
             ui::narrower_than("prefs-title-row".into(), PREFS_SEARCH_HINT_ROOM, window, cx);
         let search_hint = (!narrow)
@@ -2204,16 +2407,13 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
             .gap(SPACE_4)
             .pr(SPACE_5)
             .child(title)
-            .child(ui::padded_input(
-                Input::new(&search)
-                    .id("prefs-search")
-                    .w(FORM_INPUT_WIDTH)
-                    .bg(ui::field_fill(false, cx))
-                    .when_some(search_hint, |input, kbd| {
-                        input.suffix(div().id("prefs-search-kbd").test_support().child(kbd))
-                    }),
-                &search,
-            ))
+            .when(!shows_list(window), |row| {
+                row.child(
+                    div()
+                        .w(FORM_INPUT_WIDTH)
+                        .child(search_field(&search, search_hint, cx)),
+                )
+            })
             .child(watch);
         // A fixed height the search cannot shrink, cut to the room above the status bar.
         // Below 100% the kit's px chrome does not shrink, so it is added back to the zoomed

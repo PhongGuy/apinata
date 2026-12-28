@@ -221,6 +221,10 @@ fn a_control_that_stays_drawn_keeps_the_focus(cx: &mut TestAppContext) {
     prefs_settle(cx, &s);
     assert!(present(cx, s.win, "pref-autosave"), "results show");
     assert!(holds_focus(cx, s.win, "prefs-keyboard-list"));
+    tab_to(cx, s.win, "prefs-nav");
+    set_search(cx, &s, &view, "single preview", |_, _| {});
+    prefs_settle(cx, &s);
+    assert!(holds_focus(cx, s.win, "prefs-nav"));
     tab_to(cx, s.win, "prefs-search");
     set_search(cx, &s, &view, "", |_, _| {});
     prefs_settle(cx, &s);

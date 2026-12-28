@@ -150,9 +150,13 @@ pub const DIALOG_SIDE_PADDINGS: Pixels = px(32.);
 /// 1 px border.
 pub const DIALOG_BOX_CHROME: Pixels = px(34.);
 /// Width of the Preferences section list, including its gap to the rows.
-pub const PREFS_NAV_WIDTH: Rems = ui(136.);
-/// Width of the Preferences dialog: the section list beside a 600 px rows column.
-pub const PREFS_DIALOG_WIDTH: Rems = ui(736.);
+pub const PREFS_NAV_WIDTH: Rems = ui(184.);
+/// Height of one entry of the Preferences page list.
+pub const PREFS_NAV_ROW_HEIGHT: Rems = ui(28.);
+/// Size of the icon of one entry of the Preferences page list.
+pub const PREFS_NAV_ICON: Rems = ui(14.);
+/// Width of the Preferences dialog: the page list beside a 639 px rows column.
+pub const PREFS_DIALOG_WIDTH: Rems = ui(880.);
 /// Height of the Preferences dialog, kept while the search filters rows out; at 100% every
 /// row fits without scrolling.
 pub const PREFS_DIALOG_HEIGHT: Rems = ui(676.);
