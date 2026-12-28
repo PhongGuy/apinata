@@ -238,6 +238,8 @@ pub struct Updates {
     state: Entity<Persisted<UpdateState>>,
     checker: Option<Checker>,
     offer: Option<Offer>,
+    // The offer `later` hid, until a newer answer or a skip.
+    deferred: Option<Offer>,
     report: Option<Report>,
     notes_shown: bool,
     in_flight: Option<Task<()>>,
@@ -257,6 +259,7 @@ impl Updates {
             state,
             checker,
             offer: None,
+            deferred: None,
             report: None,
             notes_shown: false,
             in_flight: None,
@@ -322,6 +325,11 @@ impl Updates {
         self.offer.as_ref()
     }
 
+    /// The offer put off with `later` in this run, if it still stands.
+    pub fn deferred(&self) -> Option<&Offer> {
+        self.deferred.as_ref()
+    }
+
     /// The outcome of the last manual check.
     pub fn last_report(&self) -> Option<&Report> {
         self.report.as_ref()
@@ -366,10 +374,21 @@ impl Updates {
         cx.notify();
     }
 
-    /// Hides the offer for this run.
+    /// Hides the offer and keeps it for this run, so `show_again` can bring it back.
     pub fn later(&mut self, cx: &mut Context<Self>) {
-        self.set_offer(None);
+        if let Some(offer) = self.offer.take() {
+            self.set_offer(None);
+            self.deferred = Some(offer);
+        }
         cx.notify();
+    }
+
+    /// Offers the put-off update again; nothing happens without one.
+    pub fn show_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(offer) = self.deferred.take() {
+            self.set_offer(Some(offer));
+            cx.notify();
+        }
     }
 
     /// Records the offered version as skipped and hides it.
@@ -380,6 +399,7 @@ impl Updates {
                 p.update(cx, |s| s.skipped_version = Some(offer.version))
             });
         }
+        self.deferred = None;
         cx.notify();
     }
 
@@ -472,6 +492,21 @@ impl Updates {
         cx: &mut Context<Self>,
     ) -> bool {
         self.preparing = None;
+        // The offer went away during the download, so its end has nobody to tell: no error is
+        // kept for a later notice, and nothing is left to install.
+        if self.offer.is_none() {
+            match result {
+                Ok(prepared) => prepared.discard(),
+                Err(message) => applog::report(
+                    log::Level::Warn,
+                    Area::Update,
+                    &format!("put off, download: {message}"),
+                ),
+            }
+            self.phase = InstallPhase::Idle;
+            cx.notify();
+            return false;
+        }
         let offered = self.offer.as_ref().map(|o| o.version.as_str());
         let ok = match result {
             Ok(prepared) if !prepared.holds(requested) || offered != Some(requested) => {
@@ -546,8 +581,8 @@ impl Updates {
         cx.notify();
     }
 
-    // Each offer starts with its notes folded away, and a different version disarms the
-    // prepared release so it is installed only after a fresh press.
+    // Each offer starts with its notes folded away and replaces a put-off one, and a different
+    // version disarms the prepared release so it is installed only after a fresh press.
     fn set_offer(&mut self, offer: Option<Offer>) {
         if let (Some(new), Some(old)) = (&offer, &self.offer)
             && new.version != old.version
@@ -555,6 +590,7 @@ impl Updates {
             self.armed = false;
         }
         self.offer = offer;
+        self.deferred = None;
         self.notes_shown = false;
     }
 

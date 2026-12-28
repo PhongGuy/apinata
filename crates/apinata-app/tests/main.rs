@@ -842,6 +842,7 @@ mod start;
 mod start_section;
 mod status_bar;
 mod status_row_age;
+mod status_version;
 mod stream_events;
 mod stream_events_empty;
 mod stream_events_layout;
