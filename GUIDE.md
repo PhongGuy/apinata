@@ -3605,9 +3605,11 @@ apinata update
 
 `--check` only reports, and exits 2 when an update is available (see the [exit codes](#exit-codes)). It lists
 what changed in every release newer than yours, newest first, grouped into new
-features, fixes and so on. When the list does not reach back to your version,
-it points at the download page for the older ones; when the notes cannot be
-loaded it says so and still offers the update. `--check --format json` prints
+features, fixes and so on. A change that closed two or more issues lists each of
+them under it, by name and number; in JSON they are the change's `issues`. When
+the list does not reach back to your version, it points at the download page for
+the older ones; when the notes cannot be loaded it says so and still offers the
+update. `--check --format json` prints
 `current`, `available`, `notes` (the releases, or null), `older_not_listed`
 (true when the list stops short of your version, so older notes are on the
 download page) and `notes_error`.

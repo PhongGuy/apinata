@@ -498,10 +498,31 @@ fn only_the_draft_and_changes_jobs_can_write_and_the_draft_skips_dry_runs() {
         let writer = ["draft", "changes"].contains(&str_of(job));
         assert_eq!(write, writer, "{job:?} contents permission");
     }
-    // generate-notes needs contents write, so its job gets nothing else.
+    // generate-notes needs contents write; the issue lists need the two reads. No other job
+    // reads issues or pull requests.
+    for (job, body) in rel["jobs"].as_mapping().unwrap() {
+        let mut perms: Vec<(&str, &str)> = (body["permissions"].as_mapping().into_iter())
+            .flatten()
+            .map(|(k, v)| (str_of(k), str_of(v)))
+            .collect();
+        perms.sort();
+        match str_of(job) {
+            "changes" => assert_eq!(
+                perms,
+                [
+                    ("contents", "write"),
+                    ("issues", "read"),
+                    ("pull-requests", "read")
+                ]
+            ),
+            "draft" => assert_eq!(perms, [("contents", "write")]),
+            other => assert!(
+                !(perms.iter()).any(|(k, _)| ["issues", "pull-requests"].contains(k)),
+                "{other}: {perms:?}"
+            ),
+        }
+    }
     let changes = &rel["jobs"]["changes"];
-    let perms = changes["permissions"].as_mapping().unwrap();
-    assert_eq!(perms.len(), 1, "changes permissions");
     let text = yaml_serde::to_string(changes).unwrap();
     assert!(!text.contains("secrets."), "changes holds no secrets");
     let draft = &rel["jobs"]["draft"];
@@ -705,7 +726,10 @@ fn the_manifest_is_written_before_signing_and_uploaded_last() {
     for i in [toolchain, manifest] {
         assert_eq!(str_of(&assemble[i]["if"]), gate, "assemble step {i}");
     }
-    assert_eq!(strs(&rel["jobs"]["draft"]["needs"]), ["guard", "sign"]);
+    assert_eq!(
+        strs(&rel["jobs"]["draft"]["needs"]),
+        ["guard", "changes", "sign"]
+    );
     let draft = steps(&rel, "draft");
     let run = str_of(&draft[step_running(&draft, "gh release create")]["run"]);
     let create = run.find("gh release create").unwrap();
@@ -730,15 +754,21 @@ fn the_changes_job_fetches_the_notes_inputs_from_full_history() {
     assert_eq!(str_of(&rel["jobs"]["changes"]["needs"]), "guard");
     let all = steps(&rel, "changes");
     for step in &all {
-        assert_eq!(str_of(&step["if"]), UPDATE_GATE, "{:?}", step["name"]);
+        // Dry runs too: they prove the job's permissions before a tag, which cannot be moved.
+        assert!(step["if"].is_null(), "{:?}", step["name"]);
     }
     let checkout = &all[0];
     assert!(str_of(&checkout["uses"]).starts_with("actions/checkout@"));
     assert_eq!(checkout["with"]["fetch-depth"], Value::Number(0.into()));
     let fetch = step_running(&all, "release.sh notes-inputs");
+    // The guard holds a tag to v<version>, so this names the pushed tag or the next one.
     assert_eq!(
         str_of(&all[fetch]["run"]).trim(),
-        r#"scripts/release.sh notes-inputs "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" notes-inputs"#
+        r#"scripts/release.sh notes-inputs "v$VERSION" "$GITHUB_REPOSITORY" notes-inputs "$GITHUB_SHA""#
+    );
+    assert_eq!(
+        str_of(&all[fetch]["env"]["VERSION"]),
+        "${{ needs.guard.outputs.version }}"
     );
     assert_eq!(
         str_of(&all[fetch]["env"]["GH_TOKEN"]),
@@ -750,8 +780,34 @@ fn the_changes_job_fetches_the_notes_inputs_from_full_history() {
         str_of(&upload["with"]["name"]),
         "notes-inputs-${{ needs.guard.outputs.version }}"
     );
-    // The inputs are readable by anyone who can see the run, so they expire quickly.
-    assert_eq!(upload["with"]["retention-days"], Value::Number(1.into()));
+}
+
+#[test]
+fn artifacts_read_after_an_approval_outlive_the_wait() {
+    // An approval may wait 30 days and image-publish waits for a second one after sign, but
+    // no run lives longer than 35 days. No value means the repository default, 90 days.
+    let rel = load("release.yml");
+    let mut kept: Vec<(String, Option<u64>)> = Vec::new();
+    for (job, _) in rel["jobs"].as_mapping().unwrap() {
+        for step in steps(&rel, str_of(job)) {
+            if str_of(&step["uses"]).starts_with("actions/upload-artifact@") {
+                let name = str_of(&step["with"]["name"]).split("${{").next().unwrap();
+                kept.push((name.to_owned(), step["with"]["retention-days"].as_u64()));
+            }
+        }
+    }
+    kept.sort();
+    let want = [
+        ("cli-static-", Some(1)),
+        ("dist-", None),
+        ("image-context", Some(35)),
+        ("notes-inputs-", Some(35)),
+        ("release-", None),
+        ("signed-", None),
+    ];
+    let want: Vec<(String, Option<u64>)> =
+        want.iter().map(|(n, d)| ((*n).to_owned(), *d)).collect();
+    assert_eq!(kept, want);
 }
 
 #[test]
@@ -921,6 +977,29 @@ fn the_signing_job_ends_by_attesting_every_release_file() {
 fn windows_builds_are_never_code_signed() {
     let text = std::fs::read_to_string(workflow_path("release.yml")).unwrap();
     assert!(!text.contains("WINDOWS_CERTIFICATE"), "release.yml");
+}
+
+#[test]
+fn the_draft_is_written_from_the_text_the_signed_notes_were_built_from() {
+    let rel = load("release.yml");
+    let all = steps(&rel, "draft");
+    let inputs = all
+        .iter()
+        .find(|s| str_of(&s["with"]["name"]).starts_with("notes-inputs-"))
+        .expect("downloads the notes inputs");
+    assert_eq!(
+        str_of(&inputs["with"]["name"]),
+        "notes-inputs-${{ needs.guard.outputs.version }}"
+    );
+    assert_eq!(str_of(&inputs["with"]["path"]), "notes-inputs");
+    assert!(inputs["if"].is_null(), "every draft needs them");
+    let run = str_of(&all[step_running(&all, "gh release create")]["run"]);
+    assert!(
+        run.contains(
+            r#"scripts/release.sh notes "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" release-notes.md notes-inputs"#
+        ),
+        "{run}"
+    );
 }
 
 #[test]

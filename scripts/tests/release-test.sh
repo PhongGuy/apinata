@@ -554,6 +554,96 @@ test_release_notes_say_per_package_how_it_updates() {
   grep -q 'keychain' <<<"$updates" || fail "keychain note"
 }
 
+# A gh, found as GH and on the PATH alike, whose generated notes name two pull requests:
+# 7 closed two issues and names a third that 3 closed; 8 closed one. ISSUES_FAIL breaks the lookup of the issues.
+issues_gh() {
+  local bin=$WORK/issues-bin
+  mkdir -p "$bin"
+  cat >"$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *generate-notes*)
+    printf '%s\n' "## What's Changed" '### Fixes' \
+      '* Two fixes by @o in https://github.com/o/r/pull/7' \
+      '* One fix by @o in https://github.com/o/r/pull/8' '' '**Full Changelog**: https://x'
+    ;;
+  *graphql*)
+    [[ -z ${ISSUES_FAIL:-} ]] || { echo 'gh: HTTP 502' >&2; exit 1; }
+    [[ ${GH_REPO:-} == o/r ]] || { echo "gh: asked about '${GH_REPO:-}'" >&2; exit 1; }
+    jq -n 'def issue($n; $t; $closer): {number: $n, title: $t, state: "CLOSED", stateReason: "COMPLETED",
+        repository: {nameWithOwner: "o/r"}, labels: {nodes: [{name: "bug"}]},
+        timelineItems: {nodes: [{closer: $closer}]}};
+      def closed($b; $i): {body: $b, closingIssuesReferences: {totalCount: ($i | length), nodes: $i}};
+      {data: {repository: {
+        p7: closed("## Search never hangs (#5)"; [issue(4; "A <b>row</b> is missed"; {}), issue(5; "It hangs"; {number: 7}),
+          issue(9; "Closed by another"; {number: 3})]),
+        p8: closed(""; [issue(6; "Alone"; {number: 8})])}}}'
+    ;;
+  *per_page=100*)
+    # Newest first, one array per page, as GitHub answers.
+    echo '[{"tag_name":"v1.0.0","body":"one","published_at":"2026-11-01T00:00:00Z"}]'
+    echo '[{"tag_name":"v0.9.0","body":"old","published_at":"2026-10-01T00:00:00Z"}]'
+    ;;
+  *) echo "gh: unexpected $*" >&2; exit 1 ;;
+esac
+STUB
+  chmod +x "$bin/gh"
+  echo "$bin"
+}
+
+# Names come from the heading, then the title; a pull request with one issue has no list.
+ISSUE_LINES='* Two fixes by @o in https://github.com/o/r/pull/7
+  - Search never hangs #5
+  - A \<b\>row\<\/b\> is missed #4
+* One fix by @o in https://github.com/o/r/pull/8'
+
+test_the_notes_inputs_list_the_issues_under_their_pull_request() {
+  local repo bin out=$WORK/issues-inputs
+  repo=$(notes_inputs_fixture) bin=$(issues_gh)
+  (cd "$repo" && PATH=$bin:$PATH GH=gh GH_TOKEN=t notes_inputs v1.1.0 o/r "$out") || { fail "notes_inputs failed"; return 0; }
+  [[ $(cat "$out/generated.md") == *"$ISSUE_LINES"* ]] || fail "generated: $(cat "$out/generated.md")"
+}
+
+test_notes_inputs_work_before_the_tag_exists() {
+  # A dry run from a branch: the notes for the commit, no annotation, and nothing tagged.
+  local repo out=$WORK/inputs-untagged
+  repo=$(notes_inputs_fixture)
+  rm -f "$WORK/gh-inputs.log"
+  (cd "$repo" && GH=$WORK/gh-inputs GH_TOKEN=t bash "$RELEASE_SH" notes-inputs v1.2.0 o/r "$out" abc123) || { fail "notes_inputs failed"; return 0; }
+  grep -qx 'tag_name=v1.2.0' "$WORK/gh-inputs.log" || fail "tag: $(cat "$WORK/gh-inputs.log")"
+  grep -qx 'target_commitish=abc123' "$WORK/gh-inputs.log" || fail "commit: $(cat "$WORK/gh-inputs.log")"
+  [[ -s $out/generated.md && -f $out/annotation.txt && ! -s $out/annotation.txt ]] || fail "inputs: $(head "$out"/*.*)"
+}
+
+test_a_failed_issue_lookup_stops_the_inputs_and_a_preview() {
+  local repo bin err out=$WORK/issues-failed
+  bin=$(issues_gh)
+  repo=$(notes_inputs_fixture)
+  if err=$(cd "$repo" && ISSUES_FAIL=1 PATH=$bin:$PATH GH=gh GH_TOKEN=t bash "$RELEASE_SH" notes-inputs v1.1.0 o/r "$out" 2>&1); then
+    fail "inputs without their lists passed"
+  fi
+  [[ ! -s $out/generated.md ]] || fail "partial notes were kept: $(cat "$out/generated.md")"
+  [[ $err == *"issues"*"v1.1.0"* ]] || fail "message: $err"
+  if (cd "$repo" && ISSUES_FAIL=1 PATH=$bin:$PATH GH=gh bash "$RELEASE_SH" notes v1.1.0 o/r "$out.md") 2>/dev/null; then
+    fail "a preview without its lists passed"
+  fi
+  [[ ! -e $out.md ]] || fail "a preview was written: $(cat "$out.md")"
+}
+
+test_the_draft_uses_the_text_the_signed_notes_were_built_from() {
+  # v1.0.5 is tagged but never published, so the inputs start at v1.0.0 and the draft follows.
+  local repo bin in=$WORK/issues-same out=$WORK/issues-same.md
+  repo=$(notes_inputs_fixture) bin=$(issues_gh)
+  (cd "$repo" && PATH=$bin:$PATH GH=gh GH_TOKEN=t notes_inputs v1.1.0 o/r "$in") || { fail "notes_inputs failed"; return 0; }
+  # No gh at all: the draft asks GitHub nothing.
+  (cd "$repo" && GH=$WORK/no-such-gh bash "$RELEASE_SH" notes v1.1.0 o/r "$out" "$in") || { fail "the draft failed"; return 0; }
+  [[ $(cat "$out") == *"$ISSUE_LINES"* ]] || fail "draft: $(sed -n 1,12p "$out")"
+  [[ $(sed -n 1p "$out") == "This release adds 1 feature and fixes 1 bug." ]] || fail "intro: $(sed -n 1p "$out")"
+  grep -qxF '**Full Changelog**: https://github.com/o/r/compare/v1.0.0...v1.1.0' "$out" || fail "changelog link: $(grep Changelog "$out")"
+  : >"$in/generated.md"
+  if (cd "$repo" && bash "$RELEASE_SH" notes v1.1.0 o/r "$out.empty" "$in") 2>/dev/null; then fail "empty inputs passed"; fi
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do "$t"; done
 if ((FAILS > 0)); then echo "$FAILS failure(s)" >&2; exit 1; fi
 echo "release tests passed"

@@ -3,6 +3,8 @@
 ## What's Changed
 ### New features
 * Search the request list by @dev in https://github.com/example/apinata/pull/20
+  - `--json` search keeps a hand\-⁠written filter #15
+  - Search \<b\>everything\<\/b\> #18
 * Add `--json` output to `apinata run` by @other in https://github.com/example/apinata/pull/21
 ### Usability and accessibility
 * Read the status bar aloud by @dev in https://github.com/example/apinata/pull/22

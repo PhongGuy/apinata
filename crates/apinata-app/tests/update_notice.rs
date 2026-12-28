@@ -3,10 +3,14 @@
 use crate::support;
 
 use apinata_app::app::AppState;
-use apinata_app::updates::{CheckForUpdates, CheckResult, Checker, Offer, Report, Updates};
-use apinata_core::update::{GroupKind, NotesGroup, NotesItem, NotesRelease, UpdateNotes};
+use apinata_app::updates::{
+    CheckForUpdates, CheckResult, Checker, NotesLine, Offer, Report, Updates,
+};
+use apinata_core::update::{
+    GroupKind, NotesGroup, NotesIssue, NotesItem, NotesRelease, UpdateNotes,
+};
 use gpui_kit::component::WindowExt;
-use gpui_kit::{AppContext as _, Entity, Task, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, Role, Task, TestAppContext, VisualTestContext, px, size};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use support::*;
@@ -280,4 +284,215 @@ fn notes_that_failed_to_load_say_so(cx: &mut TestAppContext) {
         Some("Release notes couldn't be loaded.\nOne line.")
     );
     assert!(!present(cx, s.win, "update-older-notes"));
+}
+
+fn fixes_release(items: Vec<NotesItem>, older_not_listed: bool) -> UpdateNotes {
+    let fixes = NotesGroup::new(GroupKind::Fixes, "Fixes", items);
+    let release = NotesRelease::new("9.0.0", Some("8.0.0".into()), None, vec![fixes]);
+    UpdateNotes::new(vec![release], older_not_listed)
+}
+
+fn two_fixes() -> NotesItem {
+    NotesItem::new("Two fixes").with_pr(12).with_issues(vec![
+        NotesIssue::new("Search hangs", 7),
+        NotesIssue::new("Search <b>misses</b> a row", 9),
+    ])
+}
+
+#[test]
+fn the_issues_a_change_closed_follow_it() {
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes()], false)), None);
+    assert_eq!(
+        offer.notes_lines(),
+        [
+            NotesLine::Heading("9.0.0".into()),
+            NotesLine::Group("Fixes".into()),
+            NotesLine::Item("- Two fixes (#12)".into()),
+            NotesLine::Issue("Search hangs (#7)".into()),
+            NotesLine::Issue("Search <b>misses</b> a row (#9)".into()),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn a_screen_reader_hears_which_lines_are_issues(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes()], false)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    let want = "9.0.0\nFixes\n- Two fixes (#12)\nIssue: Search hangs (#7)\nIssue: Search <b>misses</b> a row (#9)";
+    assert_eq!(label(cx, &s, "update-notes-text").as_deref(), Some(want));
+    let (role, value) = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            let text = w.find("update-notes-text");
+            (text.role(), text.value().map(str::to_owned))
+        })
+        .unwrap();
+    assert_eq!(role, Some(Role::Label), "without a role nothing is read");
+    assert_eq!(value.as_deref(), Some(want));
+    assert!(!present(cx, s.win, "update-notes-bar"), "a short list fits");
+}
+
+#[gpui_kit::test]
+fn a_long_list_scrolls_and_leaves_the_window_usable(cx: &mut TestAppContext) {
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes(); 100], true)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(1000.), px(700.)));
+    frame(cx, s.win);
+    frame(cx, s.win);
+    let text = bounds_of(cx, s.win, "update-notes-text");
+    assert!(text.size.height <= px(350.), "{text:?}");
+    assert!(text.size.height >= px(100.), "{text:?}");
+    assert!(present(cx, s.win, "update-notes-bar"));
+    // The link to older notes sits under the list, not at the end of the scroll.
+    let older = bounds_of(cx, s.win, "update-older-notes");
+    assert!(
+        older.top() >= text.bottom() && older.bottom() <= px(700.),
+        "{older:?}"
+    );
+    let tabs = bounds_of(cx, s.win, "tab-area");
+    assert!(tabs.size.height >= px(100.), "{tabs:?}");
+}
+
+// A window that draws its own frame counts the shadow around it in its size; Linux only.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+fn long_notes_take_half_of_the_window_inside_its_shadow(cx: &mut TestAppContext) {
+    use gpui_kit::component::window_paddings;
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes(); 100], false)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    let tiling = gpui_kit::Tiling::default();
+    cx.simulate_window_decorations_change(s.win, gpui_kit::Decorations::Client { tiling });
+    VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(1000.), px(700.)));
+    frame(cx, s.win);
+    frame(cx, s.win);
+    let shadow = cx
+        .update_window(s.win, |_, w, _| window_paddings(w))
+        .unwrap();
+    assert!(shadow.top > px(0.) && shadow.bottom > px(0.), "{shadow:?}");
+    let visible = px(700.) - shadow.top - shadow.bottom;
+    let text = bounds_of(cx, s.win, "update-notes-text");
+    assert!(text.size.height <= visible / 2., "{text:?} in {visible:?}");
+}
+
+// Whether 60 steps of Tab ever land on the notes, which stops at them.
+fn tab_finds_notes(cx: &mut TestAppContext, s: &Started) -> bool {
+    use gpui_kit::test::TestWindowExt as _;
+    (0..60).any(|_| {
+        cx.update_window(s.win, |_, w, cx| w.press("tab", cx))
+            .unwrap();
+        cx.run_until_parked();
+        holds_focus(cx, s.win, "update-notes-text")
+    })
+}
+
+#[gpui_kit::test]
+fn long_notes_scroll_by_keyboard(cx: &mut TestAppContext) {
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes(); 100], false)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    frame(cx, s.win);
+    assert!(tab_finds_notes(cx, &s));
+    let height = bounds_of(cx, s.win, "update-notes-text").size.height;
+    let first = ("update-notes-line", 0usize);
+    // The heading, the group and three lines for each of the 100 changes.
+    let last = ("update-notes-line", 301usize);
+    let top = bounds_of(cx, s.win, first).top();
+    press_key(cx, s.win, "down");
+    let line = top - bounds_of(cx, s.win, first).top();
+    assert!(line > px(0.) && line < height / 2., "{line:?}");
+    press_key(cx, s.win, "up");
+    assert_eq!(bounds_of(cx, s.win, first).top(), top);
+    press_key(cx, s.win, "pagedown");
+    let page = top - bounds_of(cx, s.win, first).top();
+    assert!(page > line && page < height, "{page:?} of {height:?}");
+    press_key(cx, s.win, "pageup");
+    assert_eq!(bounds_of(cx, s.win, first).top(), top);
+    press_key(cx, s.win, "end");
+    let text = bounds_of(cx, s.win, "update-notes-text");
+    let end = bounds_of(cx, s.win, last);
+    assert!(
+        end.bottom() <= text.bottom() + px(1.),
+        "{end:?} in {text:?}"
+    );
+    press_key(cx, s.win, "home");
+    assert_eq!(bounds_of(cx, s.win, first).top(), top);
+}
+
+#[gpui_kit::test]
+fn short_notes_are_no_tab_stop(cx: &mut TestAppContext) {
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes()], false)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    assert!(!tab_finds_notes(cx, &s));
+}
+
+// Any press moves focus to an element that tracks it, Tab stop or not.
+#[gpui_kit::test]
+fn a_click_on_short_notes_leaves_the_keyboard_where_it_was(cx: &mut TestAppContext) {
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes()], false)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    // The shell hands focus back only in an active window, as the app's is.
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    platform_click(cx, s.win, "url");
+    assert!(holds_focus(cx, s.win, "url"));
+    platform_click(cx, s.win, "update-notes-text");
+    // The shell hands focus on after the frame that gave it the focus.
+    frame(cx, s.win);
+    frame(cx, s.win);
+    assert!(holds_focus(cx, s.win, "url"));
+}
+
+#[gpui_kit::test]
+fn a_click_on_long_notes_gives_them_the_keys(cx: &mut TestAppContext) {
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes(); 100], false)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    frame(cx, s.win);
+    platform_click(cx, s.win, "update-notes-text");
+    assert!(holds_focus(cx, s.win, "update-notes-text"));
+    let first = ("update-notes-line", 0usize);
+    let top = bounds_of(cx, s.win, first).top();
+    press_key(cx, s.win, "down");
+    assert!(bounds_of(cx, s.win, first).top() < top);
+}
+
+#[gpui_kit::test]
+fn a_modified_key_does_not_scroll_the_notes(cx: &mut TestAppContext) {
+    let offer = offer_notes(Some(fixes_release(vec![two_fixes(); 100], false)), None);
+    let (_col, s) = shown_notes(cx, offer);
+    frame(cx, s.win);
+    assert!(tab_finds_notes(cx, &s));
+    press_key(cx, s.win, "pagedown");
+    let first = ("update-notes-line", 0usize);
+    let top = bounds_of(cx, s.win, first).top();
+    for key in [
+        "ctrl-down",
+        "shift-down",
+        "ctrl-home",
+        "shift-home",
+        "ctrl-end",
+        "shift-end",
+    ] {
+        press_key(cx, s.win, key);
+        assert_eq!(bounds_of(cx, s.win, first).top(), top, "{key}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_notes_of_another_version_start_at_the_top(cx: &mut TestAppContext) {
+    let mut offer = offer_notes(Some(fixes_release(vec![two_fixes(); 100], false)), None);
+    let (_col, s) = shown_notes(cx, offer.clone());
+    frame(cx, s.win);
+    let first = ("update-notes-line", 0usize);
+    let top = bounds_of(cx, s.win, first).top();
+    assert!(tab_finds_notes(cx, &s));
+    press_key(cx, s.win, "end");
+    assert!(bounds_of(cx, s.win, first).top() < top);
+    offer.version = "9.1.0".into();
+    use_fake(cx, Ok(CheckResult::Available(offer)));
+    updates(cx).update(cx, |u, cx| u.check_now(cx));
+    cx.run_until_parked();
+    click(cx, &s, "update-notes");
+    assert_eq!(bounds_of(cx, s.win, first).top(), top);
 }

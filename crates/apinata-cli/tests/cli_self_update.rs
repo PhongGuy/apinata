@@ -336,7 +336,9 @@ fn notes_json() -> Vec<u8> {
          "intro": "A faster release.",
          "groups": [
             {"kind": "features", "title": "New features",
-             "items": [{"text": "Search the history", "pr": 1364}, {"text": "...and 2 more"}]},
+             "items": [{"text": "Search the history", "pr": 1364, "issues": [
+                 {"text": "Search\u{1b}[31m hangs\u{202e}", "issue": 7},
+                 {"text": "Search misses a row", "issue": 9}]}, {"text": "...and 2 more"}]},
             {"kind": "performance", "title": "Performance", "items": [{"text": "Faster runs"}]}]}
     ]}))
     .unwrap()
@@ -370,6 +372,8 @@ async fn check_lists_the_notes_of_every_newer_release() {
       A faster release.
       New features
         - Search the history (#1364)
+          - Search[31m hangs (#7)
+          - Search misses a row (#9)
         - ...and 2 more
       Performance
         - Faster runs
@@ -431,7 +435,17 @@ async fn check_prints_json_with_the_notes_or_the_reason() {
               "items": [
                 {
                   "text": "Search the history",
-                  "pr": 1364
+                  "pr": 1364,
+                  "issues": [
+                    {
+                      "text": "Search[31m hangs",
+                      "issue": 7
+                    },
+                    {
+                      "text": "Search misses a row",
+                      "issue": 9
+                    }
+                  ]
                 },
                 {
                   "text": "...and 2 more"

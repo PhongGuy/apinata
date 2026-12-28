@@ -13,7 +13,17 @@
           "items": [
             {
               "text": "Search the request list",
-              "pr": 20
+              "pr": 20,
+              "issues": [
+                {
+                  "text": "--json search keeps a hand-written filter",
+                  "issue": 15
+                },
+                {
+                  "text": "Search <b>everything</b>",
+                  "issue": 18
+                }
+              ]
             },
             {
               "text": "Add --json output to apinata run",
@@ -55,7 +65,17 @@
           "items": [
             {
               "text": "Add a sidebar filter",
-              "pr": 7
+              "pr": 7,
+              "issues": [
+                {
+                  "text": "Filter by method",
+                  "issue": 5
+                },
+                {
+                  "text": "Filter by folder",
+                  "issue": 6
+                }
+              ]
             }
           ]
         },

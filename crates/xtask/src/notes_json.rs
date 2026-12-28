@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, anyhow, bail};
-use apinata_core::update::{GroupKind, NotesGroup, NotesItem, NotesRelease, ReleaseNotes};
+use apinata_core::update::{
+    GroupKind, NotesGroup, NotesIssue, NotesItem, NotesRelease, ReleaseNotes,
+};
+use apinata_core::{is_hidden_char, is_variation_selector};
 use semver::Version;
 use serde::Deserialize;
 
@@ -195,7 +198,8 @@ struct Parsed {
 /// Reads the `## What's Changed` section of a release body, up to the next `##` heading
 /// (Downloads, or the generated New Contributors). The text above it is the intro. An old
 /// body without the section reads as empty; `generated` notes need it unless they hold only
-/// the changelog link GitHub gives a tag with no pull requests.
+/// the changelog link GitHub gives a tag with no pull requests. An issue line belongs to the
+/// change right above it, and is left out where that is no readable one.
 fn parse_body(
     body: &str,
     kinds: &HashMap<String, GroupKind>,
@@ -216,7 +220,15 @@ fn parse_body(
     let intro = plain(&lines[..start].join(" "));
     let mut groups: Vec<NotesGroup> = Vec::new();
     let mut bullets = 0;
-    for line in lines[start + 1..].iter().map(|l| l.trim()) {
+    let mut after_item = false;
+    for raw in &lines[start + 1..] {
+        if let Some(issue) = parse_issue(raw) {
+            if after_item && let Some(item) = groups.last_mut().and_then(|g| g.items.last_mut()) {
+                item.issues.push(issue);
+            }
+            continue;
+        }
+        let line = raw.trim();
         if line.starts_with("## ") {
             break;
         }
@@ -224,13 +236,16 @@ fn parse_body(
             let title = plain(title);
             let kind = kinds.get(&title).copied().unwrap_or(GroupKind::Other);
             groups.push(NotesGroup::new(kind, title, Vec::new()));
+            after_item = false;
             continue;
         }
         let Some(text) = ["* ", "- ", "+ "].iter().find_map(|b| line.strip_prefix(b)) else {
             continue;
         };
         bullets += 1;
-        let Some(item) = parse_item(text) else {
+        let item = parse_item(text);
+        after_item = item.is_some();
+        let Some(item) = item else {
             continue;
         };
         if groups.is_empty() {
@@ -282,6 +297,74 @@ fn parse_item(text: &str) -> Option<NotesItem> {
         Some(n) => item.with_pr(n),
         None => item,
     })
+}
+
+/// One `  - <escaped name> #<number>` line, its name as plain text without addresses. A name
+/// with nothing to see reads `Issue`, so the issue still shows.
+fn parse_issue(line: &str) -> Option<NotesIssue> {
+    let (name, number) = line.strip_prefix("  - ")?.trim_end().rsplit_once(" #")?;
+    // `parse` alone would also take a leading `+`.
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = number.parse().ok()?;
+    let text = collapse(&without_urls(&unescape(name)));
+    let text = if text.chars().any(is_seen) {
+        text
+    } else {
+        "Issue".to_owned()
+    };
+    Some(NotesIssue::new(text, number))
+}
+
+/// Whether `c` draws something. The blank Braille pattern is a symbol to Unicode, so it is
+/// named here.
+fn is_seen(c: char) -> bool {
+    !(c.is_whitespace() || c == '\u{2800}' || is_hidden_char(c) || is_variation_selector(c))
+}
+
+/// The text release-issues.sh escaped: `\c` becomes `c`, plain code loses its backticks and
+/// word joiners go.
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '\u{2060}' => {}
+            '\\' => {
+                let escaped = rest.chars().next();
+                out.extend(escaped);
+                rest = &rest[escaped.map_or(0, char::len_utf8)..];
+            }
+            // The script escapes every backtick that opens no code, so this one has its pair.
+            '`' => match rest.split_once('`') {
+                Some((code, after)) => {
+                    out.push_str(code);
+                    rest = after;
+                }
+                None => out.push(c),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `s` without its `http://` and `https://` addresses, also one inside a word, and without
+/// the opening bracket or quote left before each.
+fn without_urls(s: &str) -> String {
+    let words = s.split_whitespace().filter_map(|word| {
+        let lower = word.to_ascii_lowercase();
+        let at = (["https://", "http://"].iter())
+            .filter_map(|u| lower.find(u))
+            .min();
+        let kept = at.map_or(word, |i| {
+            word[..i].trim_end_matches(['(', '[', '<', '"', '\''])
+        });
+        (!kept.is_empty()).then_some(kept)
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// The number in a `.../pull/N` URL.
@@ -434,8 +517,9 @@ fn render(releases: &[NotesRelease]) -> anyhow::Result<String> {
     Ok(serde_json::to_string_pretty(&ReleaseNotes::new(releases.to_vec()))? + "\n")
 }
 
-/// Drops the oldest releases until the notes fit; if the newest alone is still too large,
-/// keeps as many of its items as fit and counts the rest in a last "...and N more".
+/// Drops the oldest releases until the notes fit. If the newest alone is still too large, it
+/// loses its issue lists, and after that keeps as many of its items as fit and counts the rest
+/// in a last "...and N more".
 fn fit(mut releases: Vec<NotesRelease>) -> anyhow::Result<String> {
     loop {
         let json = render(&releases)?;
@@ -446,6 +530,13 @@ fn fit(mut releases: Vec<NotesRelease>) -> anyhow::Result<String> {
             break;
         }
         releases.pop();
+    }
+    for item in releases[0].groups.iter_mut().flat_map(|g| &mut g.items) {
+        item.issues.clear();
+    }
+    let json = render(&releases)?;
+    if json.len() <= SIZE_CAP {
+        return Ok(json);
     }
     let newest = &releases[0];
     let total: usize = newest.groups.iter().map(|g| g.items.len()).sum();

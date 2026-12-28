@@ -458,6 +458,156 @@ fn a_newest_release_over_the_cap_alone_is_cut_with_a_count_of_the_rest() {
     );
 }
 
+/// `(text, issues)` for every change one published What's Changed section parses to.
+fn parse_lists(section: &str) -> Vec<(String, Vec<(String, u64)>)> {
+    let body = format!("## What's Changed\n\n{section}");
+    let old = vec![published("0.2.0", body)];
+    let notes = parsed(&build(&current("", None), old, &categories()).unwrap());
+    (release(&notes, "0.2.0").groups.iter())
+        .flat_map(|g| &g.items)
+        .map(|i| {
+            let issues = i.issues.iter().map(|n| (n.text.clone(), n.issue)).collect();
+            (i.text.clone(), issues)
+        })
+        .collect()
+}
+
+#[test]
+fn nested_lines_become_the_issues_of_the_change_above() {
+    // Windows line endings, as a body edited on the release page has.
+    let got = parse_lists(&format!(
+        "* Two fixes by @dev in {REPO}/pull/7\r\n  - First #5\r\n  - Second, after #5 #6\r\n* One by @dev in {REPO}/pull/8\r\n"
+    ));
+    assert_eq!(
+        got,
+        [
+            (
+                "Two fixes".to_owned(),
+                vec![("First".to_owned(), 5), ("Second, after #5".to_owned(), 6)]
+            ),
+            ("One".to_owned(), vec![]),
+        ]
+    );
+}
+
+#[test]
+fn a_nested_line_without_a_readable_change_above_is_ignored() {
+    let got = parse_lists(&format!(
+        "  - Before anything #1\n* Good (#2)\n### Fixes\n  - Under a heading #3\n* Fine (#4)\n  - Its own #5\n* {REPO}/pull/6\n  - Under an unreadable change #7\n* Last (#8)\n"
+    ));
+    assert_eq!(
+        got,
+        [
+            ("Good".to_owned(), vec![]),
+            ("Fine".to_owned(), vec![("Its own".to_owned(), 5)]),
+            ("Last".to_owned(), vec![]),
+        ]
+    );
+}
+
+#[test]
+fn a_strangers_issue_title_becomes_plain_text_without_addresses() {
+    // The first line is what the release script writes for a title full of markup.
+    let got = parse_lists(
+        "* Fix (#1)\n\
+         \x20 - a \\@\u{2060}octocat \\#\u{2060}7 \\<b\\>x\\<\\/b\\> \\[l\\]\\(https\\:\u{2060}\\/\\/e\\.example\\) `code @x` \\` \\*\\*b\\*\\* \\\\ GH\\-\u{2060}7 \u{2060}\\$\u{2060}x #2\n\
+         \x20 - See HTTPS\\:\u{2060}\\/\\/e\\.example\\/x now #3\n\
+         \x20 - https\\:\u{2060}\\/\\/e\\.example #4\n\
+         \x20 - Plain http\\:\u{2060}\\/\\/e\\.example too #5\n\
+         \x20 - Broken \\[https\\:\u{2060}\\/\\/e\\.example\\]\\(https\\:\u{2060}\\/\\/e\\.example\\) link #6\n",
+    );
+    let names: Vec<(&str, u64)> = got[0].1.iter().map(|(t, n)| (t.as_str(), *n)).collect();
+    assert_eq!(
+        names,
+        [
+            (r"a @octocat #7 <b>x</b> [l] code @x ` **b** \ GH-7 $x", 2),
+            ("See now", 3),
+            ("Issue", 4),
+            ("Plain too", 5),
+            ("Broken link", 6),
+        ]
+    );
+}
+
+#[test]
+fn a_name_with_nothing_to_see_reads_issue() {
+    let blanks = [
+        "\u{3164}",
+        "\u{115f}\u{1160}",
+        "\u{ffa0}",
+        "\u{2800}",
+        "\u{a0}",
+        "",
+        "\u{fe0f}\u{e0100}",
+    ];
+    let lines: String = (blanks.iter().enumerate())
+        .map(|(i, b)| format!("  - {b} #{}\n", i + 1))
+        .collect();
+    let got = parse_lists(&format!(
+        "* Fix (#9)\n{lines}  - \u{1f389} #8\n  - ??? #9\n"
+    ));
+    let names: Vec<&str> = got[0].1.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Issue",
+            "Issue",
+            "Issue",
+            "Issue",
+            "Issue",
+            "Issue",
+            "Issue",
+            "\u{1f389}",
+            "???"
+        ]
+    );
+}
+
+/// `n` changes that closed two issues each.
+fn bullets_with_issues(n: usize) -> String {
+    (0..n)
+        .map(|i| {
+            format!(
+                "* Change {i:04} {} by @dev in {REPO}/pull/{i}\n  - First part #{}\n  - Second part #{}\n",
+                "x".repeat(60),
+                2 * i,
+                2 * i + 1
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_newest_release_over_the_cap_loses_its_issue_lists_before_any_change() {
+    let generated = format!("## What's Changed\n{}", bullets_with_issues(200));
+    let old = vec![published(
+        "0.2.0",
+        "## What's Changed\n\n* Old\n".to_owned(),
+    )];
+    let json = build(&current(&generated, None), old, &categories()).unwrap();
+    assert!(json.len() <= SIZE_CAP, "{} bytes", json.len());
+    let notes = parsed(&json);
+    assert_eq!(notes.releases.len(), 1, "older releases go first");
+    let items = &notes.releases[0].groups[0].items;
+    assert_eq!(items.len(), 200, "every change stays");
+    assert!(items.iter().all(|i| i.issues.is_empty()));
+}
+
+#[test]
+fn an_oversized_history_leaves_the_newest_issue_lists_alone() {
+    let old: Vec<Published> = (0..19)
+        .map(|i| {
+            let body = format!("## What's Changed\n{}", bullets(40, 80));
+            published(&format!("0.2.{i}"), body)
+        })
+        .collect();
+    let generated = format!("## What's Changed\n{}", bullets_with_issues(20));
+    let notes = parsed(&build(&current(&generated, None), old, &categories()).unwrap());
+    assert!(notes.releases.len() > 1);
+    let items = &notes.releases[0].groups[0].items;
+    assert!(items.iter().all(|i| i.issues.len() == 2));
+}
+
 #[test]
 fn a_newest_release_that_cannot_fit_alone_fails() {
     let intro = "word ".repeat(SIZE_CAP / 4);

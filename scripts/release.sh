@@ -6,6 +6,8 @@
 # Sourcing this file only defines functions; running it dispatches a subcommand.
 source "$(dirname "${BASH_SOURCE[0]}")/package-linux.sh"
 set -euo pipefail
+# Absolute, since the functions run after a change of directory.
+SCRIPTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The workspace version, read the way package-linux.sh's main reads it.
 workspace_version() {
@@ -303,24 +305,29 @@ notes_intro() {
 }
 
 # GitHub's generated notes for TAG in REPO: the pull requests merged since PREV
-# (or since the start, when PREV is empty). A failed or empty reply fails, so
-# no release loses its list.
+# (or since the start, when PREV is empty), each with the issues it closed when
+# there are several. COMMIT stands in for a TAG that does not exist yet. A failed
+# or empty reply fails and prints nothing, so no release loses its lists.
 generated_body() {
-  local tag=$1 repo=$2 prev=$3 body
+  local tag=$1 repo=$2 prev=$3 commit=${4:-} body
   local args=(api "repos/$repo/releases/generate-notes" -f "tag_name=$tag")
+  [[ -z $commit ]] || args+=(-f "target_commitish=$commit")
   [[ -z $prev ]] || args+=(-f "previous_tag_name=$prev")
   if ! body=$("${GH:-gh}" "${args[@]}" --jq .body) || [[ -z $body ]]; then
     echo "release.sh: gh api generate-notes gave no release notes for $tag in $repo" >&2
     return 1
   fi
+  # GH_REPO, or gh would look the pull requests up in the working directory's repository.
+  if ! body=$(printf '%s\n' "$body" | GH_REPO=$repo bash "$SCRIPTS_DIR/release-issues.sh") || [[ -z $body ]]; then
+    echo "release.sh: could not list the issues closed in $tag of $repo" >&2
+    return 1
+  fi
   printf '%s\n' "$body"
 }
 
-# The generated notes without the heading and changelog link the draft adds itself.
+# The generated notes BODY without the heading and changelog link the draft adds itself.
 generated_changes() {
-  local body
-  body=$(generated_body "$@") || return 1
-  printf '%s\n' "$body" |
+  printf '%s\n' "$1" |
     sed -e "/^## What's Changed\$/d" -e '/^\*\*Full Changelog\*\*/d' |
     awk 'NF { for (; blank > 0; blank--) print ""; print; seen = 1; next } seen { blank++ }'
 }
@@ -359,15 +366,16 @@ fetch_tags() {
 }
 
 # Write the inputs of notes_json into DIR: published/releases.json, every
-# published release REPO lists; generated.md, GitHub's notes for TAG since the
-# last of those; and annotation.txt, TAG's annotation. Runs in the repository.
+# published release REPO lists; generated.md, generated_body for TAG since the
+# last of those; and annotation.txt, TAG's annotation. COMMIT is what a TAG that
+# does not exist yet would name. Runs in the repository.
 notes_inputs() {
-  local tag=$1 repo=$2 dir=$3 prev
+  local tag=$1 repo=$2 dir=$3 commit=${4:-} prev
   mkdir -p "$dir/published" || return 1
   "${GH:-gh}" api --paginate "repos/$repo/releases?per_page=100" --jq "$PUBLISHED_JQ" \
     >"$dir/published/releases.json" || return 1
   prev=$(published_before "$tag" "$dir/published/releases.json") || return 1
-  generated_body "$tag" "$repo" "$prev" >"$dir/generated.md" || return 1
+  generated_body "$tag" "$repo" "$prev" "$commit" >"$dir/generated.md" || return 1
   fetch_tags || return 1
   tag_annotation "$tag" >"$dir/annotation.txt"
 }
@@ -393,19 +401,31 @@ download_link() {
 }
 
 # Write OUT, the draft notes for TAG in REPO (owner/name): the intro, What's
-# Changed as the pull requests merged since the previous v* tag, Downloads
-# named from the tag's version, and the install and update notes. Runs in the
-# repository, which needs full history and tags.
+# Changed as the pull requests merged since the previous release, Downloads
+# named from the tag's version, and the install and update notes. With INPUTS,
+# a notes_inputs directory, the list and the previous release come from there and
+# GitHub is not asked; without it, this is a preview since the previous v* tag.
+# Runs in the repository, which needs full history and tags.
 release_notes() {
   local tag=$1 repo=$2 out=$3
-  local v=${tag#v} prev range=$tag first=true subjects changes feats fixes
-  prev=$(previous_tag "$tag")
+  local v=${tag#v} prev range=$tag first=true subjects body changes feats fixes
+  if (($# > 3)); then
+    prev=$(published_before "$tag" "$4/published/releases.json") || return 1
+    body=$(cat "$4/generated.md") || return 1
+    if [[ -z $body ]]; then
+      echo "release.sh: $4/generated.md holds no release notes for $tag" >&2
+      return 1
+    fi
+  else
+    prev=$(previous_tag "$tag")
+    body=$(generated_body "$tag" "$repo" "$prev") || return 1
+  fi
   if [[ -n $prev ]]; then
     range=$prev..$tag
     first=false
   fi
   subjects=$(change_subjects "$range") || return 1
-  changes=$(generated_changes "$tag" "$repo" "$prev") || return 1
+  changes=$(generated_changes "$body") || return 1
   feats=$(printf '%s\n' "$subjects" | grep -c '^feat	' || true)
   fixes=$(printf '%s\n' "$subjects" | grep -c '^fix	' || true)
   {
@@ -460,7 +480,7 @@ NOTES
 }
 
 usage() {
-  echo "usage: release.sh guard TYPE NAME DRY [PLATFORMS] | package | sums DIR | manifest DIR VERSION BASE_URL TAG OUT | stable DIST OUT | notes TAG REPO OUT | notes-inputs TAG REPO DIR | notes-json DIST VERSION INPUTS" >&2
+  echo "usage: release.sh guard TYPE NAME DRY [PLATFORMS] | package | sums DIR | manifest DIR VERSION BASE_URL TAG OUT | stable DIST OUT | notes TAG REPO OUT [INPUTS] | notes-inputs TAG REPO DIR [COMMIT] | notes-json DIST VERSION INPUTS" >&2
   exit 2
 }
 
@@ -494,12 +514,14 @@ main() {
       stable_copies "$2" "$3"
       ;;
     notes)
-      (($# == 4)) || usage
-      release_notes "$2" "$3" "$4"
+      (($# == 4 || $# == 5)) || usage
+      shift
+      release_notes "$@"
       ;;
     notes-inputs)
-      (($# == 4)) || usage
-      notes_inputs "$2" "$3" "$4"
+      (($# == 4 || $# == 5)) || usage
+      shift
+      notes_inputs "$@"
       ;;
     notes-json)
       (($# == 4)) || usage
