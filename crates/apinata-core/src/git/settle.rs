@@ -1,7 +1,7 @@
 //! Undoing a team pull that was cut off while git wrote files. A ref names both ends of every
 //! such move, so what git left half written is told apart from what the user saved since.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -14,6 +14,7 @@ use super::repo_lock::{FileLock, Polled, REPO_LOCK_WAIT, git_dir, poll_lock};
 use super::run::{self, Place};
 use super::stream::{CancelFlag, StreamError, git_stream_at};
 use super::sync::{current_branch, known_lock};
+use super::twins;
 use super::write::write_timeout;
 use super::{GitError, GitOptions, SyncError, redact_url};
 
@@ -32,9 +33,11 @@ pub(super) struct MoveLock {
     _held: Option<FileLock>,
 }
 
-/// One end of a move as git writes it: an index and, in `files`, the paths asked for.
+/// One end of a move as git writes it: an index and, in numbered folders, the paths asked for.
+/// Names that this disk may take for one lie in different folders.
 pub(super) struct End {
     folder: TempDir,
+    layers: HashMap<Vec<u8>, usize>,
 }
 
 /// What an end's tree holds at a path. A folder there is `Absent`: its files are paths of their own.
@@ -51,6 +54,21 @@ struct Change {
     path: Vec<u8>,
     old: Side,
     new: Side,
+    /// Both ends hold the same here, but a path only the target has may take its place on disk.
+    kept: bool,
+}
+
+/// What an undo goes through.
+struct Work {
+    changes: Vec<Change>,
+    /// By lower case: the paths only the target has, as places in `changes`.
+    added: HashMap<String, Vec<usize>>,
+    /// The paths of `local` that are submodules, whose folders stay also when empty.
+    submodules: Vec<PathBuf>,
+    /// The paths of `local` by lower case.
+    tracked: HashMap<String, Vec<PathBuf>>,
+    /// Whether the disk ignores case.
+    folds: bool,
 }
 
 /// What is at a path, on an end or on disk. Never read through a link.
@@ -148,14 +166,15 @@ pub(super) fn finish(
     if !stands(top, local, options)? {
         return drop_ref(top, id, options);
     }
-    let modes = file_modes(top, options)?;
+    let modes = config_bool(top, "core.fileMode", true, options)?;
     let changes = changes(top, local, target, options).map_err(|e| cannot(&e))?;
+    let work = work(top, local, changes, options)?;
     let side = |new: bool| -> Vec<&[u8]> {
         let on = |c: &&Change| {
             let side = if new { c.new } else { c.old };
-            matches!(side, Side::File | Side::Link)
+            matches!(side, Side::File | Side::Link) && !(new && c.kept)
         };
-        changes
+        work.changes
             .iter()
             .filter(on)
             .map(|c| c.path.as_slice())
@@ -163,7 +182,7 @@ pub(super) fn finish(
     };
     let old = write_end(top, lock, local, &side(false), options).map_err(|e| cannot(&e))?;
     // An end git cannot write must not block when the move never touched a file.
-    let new = if all_at_local(top, &changes, &old, modes)? {
+    let new = if all_at_local(top, &work, &old, modes)? {
         None
     } else {
         let new = write_end(top, lock, target, &side(true), options).map_err(|e| cannot(&e))?;
@@ -171,7 +190,7 @@ pub(super) fn finish(
         if !stands(top, local, options)? {
             return drop_ref(top, id, options);
         }
-        put_back(top, &changes, &old, &new, modes)?;
+        put_back(top, &work, &old, &new, modes)?;
         Some(new)
     };
     if !stands(top, local, options)? {
@@ -187,7 +206,7 @@ pub(super) fn finish(
     // The ref goes before the folders, which drop here.
     drop_ref(top, id, options)?;
     drop((old, new));
-    name_foreign(top, &changes);
+    name_foreign(top, &work.changes);
     Ok(())
 }
 
@@ -273,13 +292,18 @@ fn top_folder(root: &Path, options: &GitOptions) -> Result<PathBuf, GitError> {
     Ok(PathBuf::from(text))
 }
 
-/// Whether git trusts this disk to keep the executable bit.
-fn file_modes(top: &Path, options: &GitOptions) -> Result<bool, GitError> {
-    let args = ["config", "--type=bool", "--get", "core.fileMode"];
+/// Git's setting `name`, or `default` when nobody has set it.
+fn config_bool(
+    top: &Path,
+    name: &str,
+    default: bool,
+    options: &GitOptions,
+) -> Result<bool, GitError> {
+    let args = ["config", "--type=bool", "--get", name];
     let out = run::git(&args, top, options)?;
     match out.status.code() {
-        Some(0) => Ok(out.stdout.trim_ascii() != b"false"),
-        Some(1) => Ok(true),
+        Some(0) => Ok(out.stdout.trim_ascii() == b"true"),
+        Some(1) => Ok(default),
         _ => Err(out.failed(&args)),
     }
 }
@@ -293,18 +317,7 @@ fn changes(
     target: &str,
     opts: &GitOptions,
 ) -> Result<Vec<Change>, String> {
-    let printed = |args: &[&str]| -> Result<Vec<u8>, String> {
-        let out = run::git(args, top, opts).map_err(|e| e.to_string())?;
-        match out.status.success() {
-            true => Ok(out.stdout),
-            false => Err(out.failed(args).to_string()),
-        }
-    };
-    let marks = printed(&["ls-files", "-t", "-z"])?;
-    let sparse: HashSet<&[u8]> = marks
-        .split(|&b| b == 0)
-        .filter_map(|entry| entry.strip_prefix(b"S "))
-        .collect();
+    let sparse = sparse(top, opts)?;
     let args = [
         "diff-tree",
         "-r",
@@ -315,7 +328,7 @@ fn changes(
         local,
         target,
     ];
-    let raw = printed(&args)?;
+    let raw = printed(&args, top, opts)?;
     let mut fields = raw.split(|&b| b == 0).filter(|field| !field.is_empty());
     let mut changes = Vec::new();
     while let Some(meta) = fields.next() {
@@ -333,10 +346,159 @@ fn changes(
                 path: path.to_vec(),
                 old,
                 new,
+                kept: false,
             });
         }
     }
     Ok(changes)
+}
+
+fn printed(args: &[&str], top: &Path, opts: &GitOptions) -> Result<Vec<u8>, String> {
+    let out = run::git(args, top, opts).map_err(|e| e.to_string())?;
+    match out.status.success() {
+        true => Ok(out.stdout),
+        false => Err(out.failed(args).to_string()),
+    }
+}
+
+/// The paths outside the sparse checkout.
+fn sparse(top: &Path, opts: &GitOptions) -> Result<HashSet<Vec<u8>>, String> {
+    let marks = printed(&["ls-files", "-t", "-z"], top, opts)?;
+    Ok(marks
+        .split(|&b| b == 0)
+        .filter_map(|entry| entry.strip_prefix(b"S "))
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// Add to `changes` every path of `local` that both ends hold and that a path only the target has
+/// may replace on this disk: git counts it as unchanged, so nothing else would bring it back.
+fn work(
+    top: &Path,
+    local: &str,
+    changes: Vec<Change>,
+    opts: &GitOptions,
+) -> Result<Work, GitError> {
+    let mut work = Work {
+        changes,
+        added: HashMap::new(),
+        submodules: Vec::new(),
+        tracked: HashMap::new(),
+        folds: false,
+    };
+    for (at, change) in work.changes.iter().enumerate() {
+        if change.old == Side::Absent {
+            let same = work.added.entry(twins::key(&change.path)).or_default();
+            same.push(at);
+        }
+    }
+    if work.added.is_empty() {
+        return Ok(work);
+    }
+    work.folds = match twins::ignores_case(top).map_err(|e| cannot(&e.to_string()))? {
+        Some(folds) => folds,
+        None => config_bool(top, "core.ignorecase", false, opts)?,
+    };
+    let folders: HashSet<&str> = work
+        .added
+        .keys()
+        .flat_map(|k| twins::folder_keys(k))
+        .collect();
+    let known: HashSet<&[u8]> = work.changes.iter().map(|c| c.path.as_slice()).collect();
+    let sparse = sparse(top, opts).map_err(|e| cannot(&e))?;
+    let tree = printed(&["ls-tree", "-r", "-z", local], top, opts).map_err(|e| cannot(&e))?;
+    let mut kept = Vec::new();
+    for entry in tree.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
+        // `<mode> <type> <id>`, a tab, then the path.
+        let mut halves = entry.splitn(2, |&b| b == b'\t');
+        let (Some(meta), Some(path)) = (halves.next(), halves.next()) else {
+            return Err(cannot("git listed its files in an unknown way"));
+        };
+        if sparse.contains(path) {
+            continue;
+        }
+        let mode = meta.split(|&b| b == b' ').next().unwrap_or_default();
+        let side = side_of(mode).map_err(|e| cannot(&e))?;
+        // A name this system can't have is no file here.
+        let Ok(rel) = rel_path(path) else {
+            continue;
+        };
+        let key = twins::key(path);
+        let beside = twins::folder_keys(&key).any(|folder| work.added.contains_key(folder));
+        let near = work.folds && (beside || folders.contains(key.as_str()));
+        if !known.contains(path) && (near || work.added.contains_key(&key)) {
+            kept.push(Change {
+                path: path.to_vec(),
+                old: side,
+                new: side,
+                kept: true,
+            });
+        }
+        if side == Side::Submodule {
+            work.submodules.push(rel.clone());
+        }
+        work.tracked.entry(key).or_default().push(rel);
+    }
+    work.changes.extend(kept);
+    Ok(work)
+}
+
+/// [`twins::key`] of a path as this system has it.
+fn rel_key(rel: &Path) -> String {
+    twins::key(shown(rel).as_bytes())
+}
+
+impl Work {
+    /// The paths only the target has that are the same file on this disk as `rel`, a path of
+    /// `local`.
+    fn twins(&self, top: &Path, rel: &Path) -> Result<Vec<&Change>, GitError> {
+        let mut twins = Vec::new();
+        for &at in self.added.get(&rel_key(rel)).into_iter().flatten() {
+            let theirs = rel_path(&self.changes[at].path)?;
+            if self.one_file(top, &theirs, rel)? {
+                twins.push(&self.changes[at]);
+            }
+        }
+        Ok(twins)
+    }
+
+    /// Whether `rel`, on disk and only in the target, is the same file as a path of `local`. One
+    /// that no difference in case explains is an error, as is a name that the disk spells in
+    /// another way: whose file it is can't be told then.
+    fn is_twin(&self, top: &Path, rel: &Path) -> Result<bool, GitError> {
+        let key = rel_key(rel);
+        for other in self.tracked.get(&key).into_iter().flatten() {
+            if self.one_file_there(top, rel, other)? {
+                return Ok(true);
+            }
+        }
+        // Two plain names that differ in more than case are two files on every disk.
+        let plain = key.is_ascii();
+        let accents = |(k, _): &(&String, _)| **k != key && !(plain && k.is_ascii());
+        for other in self
+            .tracked
+            .iter()
+            .filter(accents)
+            .flat_map(|(_, rels)| rels)
+        {
+            if self.one_file_there(top, rel, other)? {
+                return Err(other_name(rel));
+            }
+        }
+        match twins::listed(top, rel).map_err(|e| stuck(rel, &e))? {
+            true => Ok(false),
+            false => Err(other_name(rel)),
+        }
+    }
+
+    fn one_file(&self, top: &Path, a: &Path, b: &Path) -> Result<bool, GitError> {
+        twins::one_file(top, a, b, self.folds).map_err(|e| stuck(a, &e))
+    }
+
+    /// As `one_file` for a path that is on disk.
+    fn one_file_there(&self, top: &Path, a: &Path, b: &Path) -> Result<bool, GitError> {
+        twins::one_file(top, a, b, false).map_err(|e| stuck(a, &e))
+    }
 }
 
 /// The kind of entry git's file `mode` stands for.
@@ -366,15 +528,17 @@ fn write_end(
         .prefix(FOLDER)
         .tempdir_in(&lock.dir)
         .map_err(|e| e.to_string())?;
-    let (index, files) = (folder.path().join("index"), folder.path().join("files"));
-    fs::create_dir(&files).map_err(|e| e.to_string())?;
-    let place = Place {
-        index: Some(&index),
-        work_tree: Some(&files),
-    };
+    let index = folder.path().join("index");
+    let layers = twins::layers(paths);
     // The folder makes every path longer, which could pass the old limit on Windows.
     let flags = ["-c", "submodule.recurse=false", "-c", "core.longpaths=true"];
-    let git = |args: &[&str], input: Option<Vec<u8>>| -> Result<(), String> {
+    let git = |number: usize, args: &[&str], input: Option<Vec<u8>>| -> Result<(), String> {
+        let files = folder.path().join(number.to_string());
+        fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+        let place = Place {
+            index: Some(&index),
+            work_tree: Some(&files),
+        };
         let args = [&flags[..], args].concat();
         // Filters can be slow, so nothing limits the time.
         let flag = CancelFlag::new();
@@ -385,29 +549,33 @@ fn write_end(
             Err(StreamError::Cancelled { .. }) => Err("git was cancelled".to_owned()),
         }
     };
-    git(&["read-tree", tree], None)?;
-    if !paths.is_empty() {
-        let mut input = paths.join(&0);
-        input.push(0);
-        git(
-            &["checkout-index", "-q", "-f", "-z", "--stdin"],
-            Some(input),
-        )?;
+    git(0, &["read-tree", tree], None)?;
+    for number in 0..layers.iter().max().map_or(0, |last| last + 1) {
+        let mut input = Vec::new();
+        for (path, _) in paths.iter().zip(&layers).filter(|(_, at)| **at == number) {
+            input.extend_from_slice(path);
+            input.push(0);
+        }
+        let args = ["checkout-index", "-q", "-f", "-z", "--stdin"];
+        git(number, &args, Some(input))?;
     }
-    Ok(End { folder })
+    let layers = paths.iter().map(|path| path.to_vec()).zip(layers).collect();
+    Ok(End { folder, layers })
 }
 
 impl End {
-    /// What `side` is at `rel`. `Absent` and `Submodule` are answered without looking; a file or
+    /// What `side` is at `path`. `Absent` and `Submodule` are answered without looking; a file or
     /// link that git did not write is an error, never `Absent`.
-    fn found(&self, side: Side, rel: &Path) -> Result<Found, GitError> {
+    fn found(&self, side: Side, path: &[u8]) -> Result<Found, GitError> {
         match side {
             Side::Absent => return Ok(Found::Absent),
             Side::Submodule => return Ok(Found::Submodule),
             Side::File | Side::Link => {}
         }
+        let rel = &rel_path(path)?;
+        let number = self.layers.get(path).copied().unwrap_or_default();
         // Without symbolic links git writes a link as a file, so either kind will do.
-        match look_in(&self.folder.path().join("files"), rel) {
+        match look_in(&self.folder.path().join(number.to_string()), rel) {
             Ok(found @ (Found::File { .. } | Found::Link(_))) => Ok(found),
             Ok(_) => Err(cannot(&format!("git did not write {}", shown(rel)))),
             Err(e) => Err(cannot(&format!("{} cannot be read: {e}", shown(rel)))),
@@ -429,23 +597,14 @@ fn look_added(top: &Path, rel: &Path) -> Result<Found, GitError> {
 
 /// The first folder above `rel`, below the top, that holds a `.git` of its own.
 fn repository_above(top: &Path, rel: &Path) -> io::Result<Option<PathBuf>> {
-    let parents = rel.ancestors().skip(1);
-    for parent in parents.take_while(|p| !p.as_os_str().is_empty()) {
+    for parent in twins::above(rel) {
         match top.join(parent).join(".git").symlink_metadata() {
             Ok(_) => return Ok(Some(parent.to_path_buf())),
-            Err(e) if not_there(&e) => {}
+            Err(e) if twins::not_there(&e) => {}
             Err(e) => return Err(e),
         }
     }
     Ok(None)
-}
-
-/// Whether nothing is at the path that was asked for; a file above it means the same.
-fn not_there(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
 }
 
 /// What is at `rel` in the folder `base`, following no link on the way or at the end.
@@ -508,23 +667,39 @@ fn same(now: &Found, end: &Found, modes: bool) -> bool {
 }
 
 /// Whether every changed path already is what `local` holds there. Needs only `local`'s end.
-fn all_at_local(top: &Path, changes: &[Change], old: &End, modes: bool) -> Result<bool, GitError> {
-    for change in changes {
+fn all_at_local(top: &Path, work: &Work, old: &End, modes: bool) -> Result<bool, GitError> {
+    for change in &work.changes {
         let rel = rel_path(&change.path)?;
         let there = match change.old {
             // A folder here holds files of my own end, or is no work of the move.
             Side::Absent => match look_added(top, &rel)? {
                 Found::Absent | Found::Behind(_) | Found::Folder { empty: false } => true,
-                Found::Folder { empty: true } => change.new != Side::Submodule,
-                _ => false,
+                Found::Folder { empty: true } if change.new != Side::Submodule => true,
+                // The path of `local` that is the same file decides, further on.
+                _ => work.is_twin(top, &rel)?,
             },
-            side => same(&look(top, &rel)?, &old.found(side, &rel)?, modes),
+            side => {
+                let (now, mine) = (look(top, &rel)?, old.found(side, &change.path)?);
+                let twins = work.twins(top, &rel)?;
+                match same(&now, &mine, modes) {
+                    // The name counts too: a twin with the same text may have replaced the file.
+                    true => {
+                        twins.is_empty() || twins::listed(top, &rel).map_err(|e| stuck(&rel, &e))?
+                    }
+                    false => change.kept && twins.is_empty() && !(work.folds && gone(&now)),
+                }
+            }
         };
         if !there {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Whether a file is no longer at its path: it is missing, or a file or folder took its place.
+fn gone(now: &Found) -> bool {
+    matches!(now, Found::Absent | Found::Behind(_) | Found::Folder { .. })
 }
 
 /// What to do with a path of the move.
@@ -535,9 +710,9 @@ enum Step {
     InTheWay(PathBuf),
 }
 
-/// What the undo does at `rel`, where the disk has `now` and the ends hold `mine` and `theirs`.
-/// Anything that git cannot have left there is a save and stays.
-fn judge(now: &Found, rel: &Path, mine: &Found, theirs: &Found, modes: bool) -> Step {
+/// What the undo does at `rel`, where the disk has `now`, `local` holds `mine`, and the move may
+/// have written any of `theirs`. Anything that git cannot have left there is a save and stays.
+fn judge(now: &Found, rel: &Path, mine: &Found, theirs: &[Found], modes: bool) -> Step {
     if same(now, mine, modes) {
         return Step::Leave;
     }
@@ -547,10 +722,14 @@ fn judge(now: &Found, rel: &Path, mine: &Found, theirs: &Found, modes: bool) -> 
         Found::Behind(parent) => return Step::InTheWay(parent.clone()),
         Found::Absent => true,
         // Git empties a file before it writes it, so no end has to hold one.
-        Found::File { bytes, .. } if bytes.is_empty() => written(mine) || written(theirs),
-        Found::File { bytes, .. } => starts(mine, bytes) || starts(theirs, bytes),
-        Found::Link(_) => now == theirs,
-        Found::Folder { empty: true } => written(mine) || *theirs == Found::Submodule,
+        Found::File { bytes, .. } if bytes.is_empty() => {
+            written(mine) || theirs.iter().any(written)
+        }
+        Found::File { bytes, .. } => {
+            starts(mine, bytes) || theirs.iter().any(|end| starts(end, bytes))
+        }
+        Found::Link(_) => theirs.contains(now),
+        Found::Folder { empty: true } => written(mine) || theirs.contains(&Found::Submodule),
         Found::Folder { empty: false } if written(mine) => {
             return Step::InTheWay(rel.to_path_buf());
         }
@@ -560,40 +739,68 @@ fn judge(now: &Found, rel: &Path, mine: &Found, theirs: &Found, modes: bool) -> 
 }
 
 /// Put every changed path back to what `local` holds there, except where the user saved since.
-fn put_back(
-    top: &Path,
-    changes: &[Change],
-    old: &End,
-    new: &End,
-    modes: bool,
-) -> Result<(), GitError> {
+fn put_back(top: &Path, work: &Work, old: &End, new: &End, modes: bool) -> Result<(), GitError> {
     // The target's own paths go first, so the folder or name of a returning file is free.
-    for change in changes
-        .iter()
-        .filter(|c| c.new != Side::Absent && c.old == Side::Absent)
-    {
+    for change in work.changes.iter().filter(|c| c.old == Side::Absent) {
         let rel = rel_path(&change.path)?;
-        let theirs = new.found(change.new, &rel)?;
+        let theirs = [new.found(change.new, &change.path)?];
         // Looked at again right here: a save since the first comparison must stay.
         let now = look_added(top, &rel)?;
+        // The same file as one of `local`'s is never removed; it is judged as that one, below.
+        let missing = matches!(
+            now,
+            Found::Absent | Found::Behind(_) | Found::Folder { empty: false }
+        );
+        if !missing && work.is_twin(top, &rel)? {
+            continue;
+        }
         match judge(&now, &rel, &Found::Absent, &theirs, modes) {
             Step::Undo => remove(top, &rel)?,
             Step::Leave => {}
-            // Behind a link, a file or another repository nothing is the move's, and no folder there is ours to remove.
+            // Behind a link, a file or another repository nothing is the move's, and no folder there
+            // is ours to remove.
             Step::InTheWay(_) => continue,
         }
-        remove_empty_parents(top, &rel);
+        remove_empty_parents(top, &rel, work);
     }
-    for change in changes.iter().filter(|c| c.old != Side::Absent) {
+    for change in work.changes.iter().filter(|c| c.old != Side::Absent) {
         let rel = rel_path(&change.path)?;
-        let (mine, theirs) = (old.found(change.old, &rel)?, new.found(change.new, &rel)?);
-        match judge(&look(top, &rel)?, &rel, &mine, &theirs, modes) {
+        let mine = old.found(change.old, &change.path)?;
+        let twins = work.twins(top, &rel)?;
+        let now = look(top, &rel)?;
+        // Without a twin the move took an unchanged file away only to make room for a folder of
+        // its name, or for a file named like its folder. It is put back, and nothing is removed.
+        if change.kept && twins.is_empty() {
+            if !(work.folds && gone(&now)) || same(&now, &mine, modes) {
+                continue;
+            }
+            if matches!(now, Found::Folder { .. }) {
+                return Err(in_the_way(&rel));
+            }
+        }
+        let mut theirs = Vec::new();
+        if !change.kept {
+            theirs.push(new.found(change.new, &change.path)?);
+        }
+        for twin in &twins {
+            theirs.push(new.found(twin.new, &twin.path)?);
+        }
+        match judge(&now, &rel, &mine, &theirs, modes) {
             Step::Undo => restore(top, &rel, &mine)?,
-            Step::Leave => {}
+            Step::Leave if twins.is_empty() => {}
+            Step::Leave => respell(top, &rel, twins[0]),
             Step::InTheWay(path) => return Err(in_the_way(&path)),
         }
     }
     Ok(())
+}
+
+/// Give the file at `rel` its own name again when the disk has it under its twin's. Best effort:
+/// git takes both names for one here.
+fn respell(top: &Path, rel: &Path, twin: &Change) {
+    if let (Ok(false), Ok(theirs)) = (twins::listed(top, rel), rel_path(&twin.path)) {
+        let _ = fs::rename(top.join(theirs), top.join(rel));
+    }
 }
 
 /// Remove the file, link or empty folder at `rel`; a folder with files in it is refused.
@@ -614,10 +821,14 @@ fn remove(top: &Path, rel: &Path) -> Result<(), GitError> {
     }
 }
 
-/// Remove the folders above `rel` that hold nothing any more, up to but never the top.
-fn remove_empty_parents(top: &Path, rel: &Path) {
-    let parents = rel.ancestors().skip(1);
-    for parent in parents.take_while(|p| !p.as_os_str().is_empty()) {
+/// Remove the folders above `rel` that hold nothing any more, up to but never the top or the
+/// folder of a submodule.
+fn remove_empty_parents(top: &Path, rel: &Path, work: &Work) {
+    for parent in twins::above(rel) {
+        let submodule = |sub: &PathBuf| !matches!(work.one_file_there(top, parent, sub), Ok(false));
+        if work.submodules.iter().any(submodule) {
+            return;
+        }
         match fs::remove_dir(top.join(parent)) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -822,6 +1033,17 @@ fn in_the_way(rel: &Path) -> GitError {
     unfinished(
         &format!("{} is in the way of a file that must come back", shown(rel)),
         "Move it away",
+    )
+}
+
+/// The disk has another file under the name `rel`, or spells the name in another way.
+fn other_name(rel: &Path) -> GitError {
+    unfinished(
+        &format!(
+            "{} is also the name of another file on this disk",
+            shown(rel)
+        ),
+        "Rename or move that file",
     )
 }
 
@@ -1221,6 +1443,216 @@ mod tests {
                 log.contains("sub/a"),
                 "the file left alone is named: {log:?}"
             );
+        }
+    }
+
+    // In every test below a path only the target has may be the same file as one `local` has.
+    #[test]
+    fn an_unchanged_file_with_a_twin_survives_a_move_that_wrote_nothing() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("Foo.yml", Some("mine\n"))]);
+        // `local`'s text is the start of the twin's, so it could pass for one cut short.
+        let target = bed.beside(&local, &[("foo.yml", "mine\nand more\n")]);
+        started(&bed, &local, &target);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("Foo.yml"), "mine\n");
+        assert_eq!(bed.status(), "");
+        assert!(!marked(&bed));
+    }
+
+    #[test]
+    fn an_unchanged_file_comes_back_from_under_its_twin() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("Foo.yml", Some("mine\n"))]);
+        let target = bed.beside(&local, &[("foo.yml", "theirs\n")]);
+        started(&bed, &local, &target);
+        bed.git(&["reset", "-q", "--keep", &target]);
+        bed.git(&["update-ref", "HEAD", &local]);
+        assert_eq!(bed.read("foo.yml"), "theirs\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("Foo.yml"), "mine\n");
+        assert_eq!(bed.status(), "");
+        assert!(!marked(&bed));
+    }
+
+    #[test]
+    fn a_save_over_a_twin_stays() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("Foo.yml", Some("mine\n"))]);
+        let target = bed.beside(&local, &[("foo.yml", "theirs\n")]);
+        started(&bed, &local, &target);
+        bed.replace("foo.yml", "saved\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("foo.yml"), "saved\n");
+        if !bed.ignores_case() {
+            assert_eq!(bed.read("Foo.yml"), "mine\n");
+        }
+        assert!(!marked(&bed));
+    }
+
+    #[test]
+    fn the_text_of_each_of_two_twins_counts() {
+        let twins = [("FOO.yml", "first text\n"), ("foo.yml", "second one\n")];
+        for (last, _) in twins {
+            for cut in ["", "f", "se"] {
+                let bed = Bed::new();
+                let local = bed.commit(&[("Foo.yml", Some("mine\n"))]);
+                let target = bed.beside(&local, &twins);
+                started(&bed, &local, &target);
+                for (name, text) in twins {
+                    bed.replace(name, text);
+                }
+                let text = twins.iter().find(|(name, _)| *name == last).unwrap().1;
+                let text = if text.starts_with(cut) && !cut.is_empty() {
+                    cut
+                } else {
+                    text
+                };
+                bed.replace(last, text);
+                settle_move(&bed.root, &bed.opts).unwrap();
+                assert_eq!(bed.read("Foo.yml"), "mine\n", "{last} {text:?}");
+                assert_eq!(bed.status(), "", "{last} {text:?}");
+                assert!(!marked(&bed));
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_in_a_folder_that_differs_only_in_case_is_no_twin() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("Users/a.yml", Some("mine\n"))]);
+        let target = bed.beside(&local, &[("users/b.yml", "theirs\n")]);
+        started(&bed, &local, &target);
+        bed.write("users/b.yml", "theirs\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("Users/a.yml"), "mine\n");
+        assert!(!bed.root.join("users/b.yml").exists());
+        assert_eq!(bed.status(), "");
+        assert!(!marked(&bed));
+    }
+
+    // Git removes the old file before it writes the new one, so both names can be gone.
+    #[test]
+    fn a_missing_file_comes_back_only_where_its_twin_took_its_place() {
+        let rows = [
+            ("Foo.yml", "foo.yml"),
+            ("A/x.yml", "a"),
+            ("a", "A/x.yml"),
+            ("d/A/x.yml", "D/a"),
+        ];
+        for (mine, theirs) in rows {
+            for written in [false, true] {
+                let bed = Bed::new();
+                let local = bed.commit(&[(mine, Some("mine\n")), ("z", Some("z\n"))]);
+                let target = bed.beside(&local, &[(theirs, "theirs\n")]);
+                started(&bed, &local, &target);
+                fs::remove_file(bed.root.join(mine)).unwrap();
+                if let Some(folder) = Path::new(mine).parent().filter(|p| *p != Path::new("")) {
+                    fs::remove_dir(bed.root.join(folder)).unwrap();
+                }
+                if written {
+                    bed.write(theirs, "theirs\n");
+                }
+                settle_move(&bed.root, &bed.opts).unwrap();
+                let what = format!("{mine} {theirs} written: {written}");
+                if bed.ignores_case() {
+                    assert_eq!(bed.read(mine), "mine\n", "{what}");
+                    assert_eq!(bed.status(), "", "{what}");
+                } else {
+                    // Here the two never met, so the user deleted it.
+                    assert_eq!(bed.status(), format!(" D {mine}\n"), "{what}");
+                }
+                assert!(!marked(&bed), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_where_an_unchanged_file_must_return_is_in_the_way() {
+        for (mine, theirs, save) in [("A/x.yml", "a", "a"), ("a", "A/x.yml", "A/own.yml")] {
+            let bed = Bed::new();
+            let local = bed.commit(&[(mine, Some("mine\n"))]);
+            let target = bed.beside(&local, &[(theirs, "theirs\n")]);
+            started(&bed, &local, &target);
+            if !bed.ignores_case() {
+                continue;
+            }
+            fs::remove_file(bed.root.join(mine)).unwrap();
+            let _ = fs::remove_dir(bed.root.join("A"));
+            bed.write(save, "saved\n");
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(
+                text.contains("is in the way of a file that must come back"),
+                "{text}"
+            );
+            assert_eq!(bed.read(save), "saved\n");
+            assert!(marked(&bed));
+            fs::rename(bed.root.join(save), bed.root.join("moved")).unwrap();
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read(mine), "mine\n");
+            assert_eq!(bed.read("moved"), "saved\n");
+        }
+    }
+
+    #[test]
+    fn the_folder_of_an_unchanged_submodule_stays() {
+        let bed = Bed::new();
+        let first = bed.commit(&[("z", Some("z\n"))]);
+        bed.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{first},Sub"),
+        ]);
+        fs::create_dir(bed.root.join("Sub")).unwrap();
+        bed.git(&["commit", "-q", "-m", "sub"]);
+        let local = bed.head();
+        let target = bed.beside(&local, &[("sub/x", "theirs\n")]);
+        started(&bed, &local, &target);
+        bed.write("sub/x", "theirs\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(bed.root.join("Sub").is_dir());
+        assert!(!bed.root.join("sub/x").exists());
+        assert_eq!(bed.status(), "");
+        assert!(!marked(&bed));
+    }
+
+    // Two spellings of one accent, which a disk may take for one name.
+    #[test]
+    fn a_name_that_differs_only_in_its_accents_is_refused_until_it_is_moved() {
+        let rows = [
+            ("caf\u{e9}.yml", "cafe\u{301}.yml"),
+            ("caf\u{e9}/a.yml", "cafe\u{301}/a.yml"),
+        ];
+        for (mine, theirs) in rows {
+            for written in [false, true] {
+                let bed = Bed::new();
+                bed.git(&["config", "core.quotePath", "false"]);
+                let local = bed.commit(&[(mine, Some("mine\n"))]);
+                let target = bed.beside(&local, &[(theirs, "theirs\n")]);
+                started(&bed, &local, &target);
+                let one = bed.root.join(theirs).exists();
+                if written {
+                    bed.replace(theirs, "theirs\n");
+                }
+                if one {
+                    let text = unfinished(settle_move(&bed.root, &bed.opts));
+                    assert!(
+                        text.contains(&format!("{theirs} is also the name of")),
+                        "{text}"
+                    );
+                    assert!(text.contains("Rename or move that file"), "{text}");
+                    assert!(marked(&bed));
+                    fs::rename(bed.root.join(theirs), bed.root.join("moved.yml")).unwrap();
+                }
+                settle_move(&bed.root, &bed.opts).unwrap();
+                assert!(!marked(&bed));
+                let (kept, text) = match one {
+                    true => ("moved.yml", if written { "theirs\n" } else { "mine\n" }),
+                    false => (mine, "mine\n"),
+                };
+                assert_eq!(bed.read(kept), text, "{mine:?} written: {written}");
+            }
         }
     }
 

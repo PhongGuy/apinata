@@ -130,6 +130,44 @@ impl Bed {
         self.opts.clone().env("PATH", path)
     }
 
+    /// A commit on `parent` that also holds each text at its path, made without the index or the
+    /// disk, which may take two of the names for one.
+    pub(super) fn beside(&self, parent: &str, files: &[(&str, &str)]) -> String {
+        let mut input = format!(
+            "commit refs/heads/beside\ncommitter T <t@example.com> 1 +0000\ndata 1\nx\nfrom {parent}\n"
+        );
+        for (path, text) in files {
+            input.push_str(&format!(
+                "M 100644 inline {path}\ndata {}\n{text}\n",
+                text.len()
+            ));
+        }
+        let args = [
+            "-c",
+            "core.ignorecase=false",
+            "fast-import",
+            "--quiet",
+            "--force",
+        ];
+        let out = git_input(&args, input.into_bytes(), &self.root, &self.opts).unwrap();
+        assert!(out.status.success(), "fast-import");
+        self.git(&["rev-parse", "refs/heads/beside"])
+            .trim()
+            .to_owned()
+    }
+
+    /// Whether this disk ignores case.
+    pub(super) fn ignores_case(&self) -> bool {
+        self.root.join(".GIT").exists()
+    }
+
+    /// Put `text` at `rel` as git does: what was there is removed first, so the file gets the
+    /// name `rel` also where another spelling led to it.
+    pub(super) fn replace(&self, rel: &str, text: &str) {
+        let _ = fs::remove_file(self.root.join(rel));
+        self.write(rel, text);
+    }
+
     /// The names in the git folder that start with `prefix`.
     pub(super) fn left(&self, prefix: &str) -> Vec<String> {
         fs::read_dir(self.root.join(".git"))
