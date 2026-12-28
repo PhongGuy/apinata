@@ -156,7 +156,15 @@ fn parents(
 enum Sent {
     Plain,
     Create,
-    Rename { from: String, to: String },
+    Value {
+        env: String,
+        var: String,
+        value: String,
+    },
+    Rename {
+        from: String,
+        to: String,
+    },
 }
 
 /// The reference client's preset colours in its order; "None" leads the row.
@@ -1023,10 +1031,19 @@ impl EnvEditor {
             .table
             .update(cx, |t, cx| t.take_pending_secrets(saving, cx));
         for (var, value) in pending {
-            let env = env.clone();
-            let op = EnvOp::SetSecretValue { env, var, value };
-            self.send(Command::Env(op), Sent::Plain, cx);
+            self.store_value(&env, var, value, cx);
         }
+    }
+
+    fn store_value(&mut self, env: &str, var: String, value: String, cx: &mut Context<Self>) {
+        let env = env.to_owned();
+        let sent = Sent::Value {
+            env: env.clone(),
+            var: var.clone(),
+            value: value.clone(),
+        };
+        let op = EnvOp::SetSecretValue { env, var, value };
+        self.send(Command::Env(op), sent, cx);
     }
 
     fn table_event(&mut self, event: &EnvTableEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1044,9 +1061,7 @@ impl EnvEditor {
                 self.check_lock(env, name.clone(), *secret, window, cx);
             }
             EnvTableEvent::SecretValue { name, value } => {
-                let (var, value) = (name.clone(), value.clone());
-                let op = EnvOp::SetSecretValue { env, var, value };
-                self.send(Command::Env(op), Sent::Plain, cx);
+                self.store_value(&env, name.clone(), value.clone(), cx);
             }
             EnvTableEvent::Reveal(name) => self.reveal(env, name.clone(), window, cx),
             EnvTableEvent::TypingHeld => self.after_held(window, cx, |_, _, _| {}),
@@ -1140,9 +1155,7 @@ impl EnvEditor {
             t.take_typing(&var, cx)
         });
         if let Some(value) = taken {
-            let (env, var) = (env.clone(), var.clone());
-            let op = EnvOp::SetSecretValue { env, var, value };
-            self.send(Command::Env(op), Sent::Plain, cx);
+            self.store_value(&env, var.clone(), value, cx);
         }
         self.retire_variables(cx);
         let op = EnvOp::SetSecret { env, var, secret };
@@ -1438,6 +1451,13 @@ impl EnvEditor {
                 (NoticeKind::Failed { message, .. }, sent) => {
                     if matches!(sent, Sent::Create) {
                         self.pending_add = None;
+                    }
+                    // The store has no copy, so the text is typing again and stays in its field.
+                    if let Sent::Value { env, var, value } = &sent
+                        && self.selected.as_ref() == Some(env)
+                    {
+                        self.table
+                            .update(cx, |t, cx| t.refuse_typing(var, value, cx));
                     }
                     if let Sent::Rename { from, to } = sent {
                         self.renaming.take_if(|r| r.2 == notice.command);

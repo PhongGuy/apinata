@@ -214,6 +214,9 @@ struct Actor {
     /// Secrets kept out of unsaved drafts for an environment, by the target whose draft refers
     /// to them and the variable name. Stored when that target is saved, dropped when discarded.
     held_env: HashMap<(Target, String), HeldEnv>,
+    /// Environments whose name changed on disk under a typed secret: what the user is told, and
+    /// the first snapshot that tells it. What was sent before that did not know.
+    unstored: HashMap<String, (String, u64)>,
     /// The keys `.env` defines, read again after `.env` changes.
     dotenv_stored: Arc<BTreeSet<String>>,
     dotenv_stored_stale: bool,
@@ -289,6 +292,7 @@ impl Actor {
             save_seq: 0,
             held_dotenv: HashMap::new(),
             held_env: HashMap::new(),
+            unstored: HashMap::new(),
             dotenv_stored: Arc::default(),
             dotenv_stored_stale: true,
             refuse_draft_from: None,
@@ -322,7 +326,16 @@ impl Actor {
             }
         );
         let source = self.collection.file().contract().source;
+        let unstored = self.unstored_before(&command, seen);
         let outcome = match command {
+            // Either would take the typed text out of its field, which holds the only copy.
+            Command::Save(target) | Command::Overwrite(target) if unstored.is_some() => {
+                Err(failed(&target, unstored.unwrap_or_default()))
+            }
+            Command::RevealSecret { reply, .. } if unstored.is_some() => {
+                let _ = reply.try_send(Err(unstored.unwrap_or_default()));
+                Ok(())
+            }
             // Checked before the lookup, so an edit to an item a reload removed is held too.
             Command::Edit { target, edit } if self.ledger.is_stale(&target, basis) => {
                 Arc::make_mut(&mut self.stale)
@@ -779,6 +792,7 @@ impl Actor {
         self.settle_copies();
         // Commands arrive with non-decreasing `seen`, so no later one can need older moves.
         self.ledger.prune(seen);
+        self.unstored.retain(|_, (_, at)| *at > seen);
     }
 
     /// Open a team conflict copy as its request's edits, under the banner a changed or removed
@@ -1691,9 +1705,24 @@ impl Actor {
         let key = self.secret_key(env, var).map_err(|e| failed(&target, e))?;
         (self.collection.check_environment_in_place(env)).map_err(|e| {
             let text = format!("The value of {var} was not stored: {e}");
+            let told = (text.clone(), self.seq + 1);
+            self.unstored.insert(env.to_owned(), told);
             failed(&target, text)
         })?;
         self.store.set(&key, value).map_err(|e| failed(&target, e))
+    }
+
+    /// Why a value typed for the environment of `command` was not stored, when that was refused
+    /// after `command` was sent.
+    fn unstored_before(&self, command: &Command, seen: u64) -> Option<String> {
+        let (Command::Save(Target::Environment(env))
+        | Command::Overwrite(Target::Environment(env))
+        | Command::RevealSecret { env, .. }) = command
+        else {
+            return None;
+        };
+        let (text, at) = self.unstored.get(env)?;
+        (seen < *at).then(|| text.clone())
     }
 
     /// The store key of a secret variable in the current drafts; a missing environment or
@@ -2785,6 +2814,8 @@ impl Actor {
     // drops the old row. It comes last, as held secrets are read back through that row.
     fn settle_kept(&mut self, kept: bool) {
         if kept {
+            // The reload can read a file that this command did not write.
+            self.context.invalidate();
             let changes = self.collection.reload();
             self.absorb(&changes);
         }

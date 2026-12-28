@@ -630,6 +630,17 @@ impl EnvVarTable {
         pending
     }
 
+    /// Marks secret row `name` as not committed again while it still shows the `value` that was
+    /// refused, so the text counts as typing and the next Save sends it once more.
+    pub fn refuse_typing(&mut self, name: &str, value: &str, cx: &App) {
+        for row in self.rows.iter_mut().filter(|row| row.meta.secret) {
+            let sent = row.committed == value && row.value.read(cx).value() == value;
+            if sent && row.name.read(cx).value() == name {
+                row.committed.clear();
+            }
+        }
+    }
+
     /// The typing not yet committed in saved secret row `name`, marked committed without an
     /// event, so an owner can act on it ahead of anything an event would queue behind.
     pub fn take_typing(&mut self, name: &str, cx: &App) -> Option<String> {

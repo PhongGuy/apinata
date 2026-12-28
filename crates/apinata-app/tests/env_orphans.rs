@@ -30,13 +30,14 @@ fn tree() -> tempfile::TempDir {
     ])
 }
 
-/// A memory store that counts `list` calls, or fails them.
+/// A memory store that counts `list` calls, or fails them, reads or writes.
 #[derive(Default)]
 pub(crate) struct Listing {
     inner: MemoryStore,
     pub(crate) lists: AtomicUsize,
     fail: bool,
     pub(crate) fail_get: AtomicBool,
+    pub(crate) fail_set: AtomicBool,
     pub(crate) gets: AtomicUsize,
 }
 
@@ -51,6 +52,11 @@ impl SecretStore for Listing {
         self.inner.get(k)
     }
     fn set(&self, k: &SecretKey, v: &str) -> Result<(), SecretError> {
+        if self.fail_set.load(Ordering::SeqCst) {
+            return Err(SecretError::Unavailable {
+                message: "locked".into(),
+            });
+        }
         self.inner.set(k, v)
     }
     fn delete(&self, k: &SecretKey) -> Result<(), SecretError> {

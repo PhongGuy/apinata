@@ -11,6 +11,7 @@ use apinata_core::{Collection, MemoryStore, SecretStore, VarValue};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Focusable as _, TestAppContext, px};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use support::*;
 
 const DEV: &str =
@@ -1676,6 +1677,33 @@ fn secret_text(
         .read_with(cx, |t, _| t.value_input(ix).cloned())
         .map(|i| i.read_with(cx, |i, _| i.value().to_string()))
         .unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn a_secret_the_store_refuses_stays_typed_and_the_next_save_stores_it(cx: &mut TestAppContext) {
+    let col = tree();
+    let store = Arc::new(crate::env_orphans::Listing::default());
+    let (_state, ws, root) = open_dir_with(cx, &col, store.clone());
+    let (win, ed) = env_editor(cx, &ws, &root);
+    let typing = |cx: &mut TestAppContext| {
+        let table = ed.read_with(cx, |e, _| e.table().clone());
+        table.read_with(cx, |t, cx| t.has_secret_typing(cx))
+    };
+    store.fail_set.store(true, Ordering::SeqCst);
+    type_at_end(cx, win, None, ("env-value", 1usize), "typed");
+    assert!(typing(cx));
+    ed.update(cx, |e, cx| e.save(cx));
+    frame(cx, win);
+    assert!(ed.read_with(cx, |e, _| e.error()).is_some());
+    assert!(typing(cx), "the field holds the only copy");
+    store.fail_set.store(false, Ordering::SeqCst);
+    ed.update(cx, |e, cx| e.save(cx));
+    frame(cx, win);
+    assert!(!typing(cx));
+    let key = Collection::open(col.path())
+        .unwrap()
+        .secret_key("dev", "token");
+    assert_eq!(store.get(&key).unwrap().as_deref(), Some("typed"));
 }
 
 // An open dev editor whose secret `token` holds unsent typing when dev.yml changes outside.
