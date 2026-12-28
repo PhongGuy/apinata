@@ -11,8 +11,8 @@ use apinata_core::import::{
     store_request_secrets,
 };
 use apinata_core::{
-    ChangeKind, Collection, DiskState, EnvError, EnvWarning, GlobalEnvironments, ItemPath,
-    MemoryStore, SaveError, SecretName, SecretStore,
+    ChangeKind, Collection, DiskState, EnvError, EnvWarning, GlobalEnvironments, IgnorePolicy,
+    ItemPath, MemoryStore, OpenOptions, SaveError, SecretName, SecretStore,
 };
 use std::fs;
 use std::path::Path;
@@ -712,4 +712,158 @@ fn a_rename_leaves_a_global_child_whose_name_changed_its_case_and_says_so() {
     assert_eq!(warning.to_string(), text);
     let read = fs::read_to_string(at.join("Child.yml")).expect("reads");
     assert_eq!(read, CHILD);
+}
+
+/// Whether the root's environments folder is found under `name` here: always for its own name,
+/// and for another case of it only where names ignore case.
+fn finds_environments(name: &str) -> bool {
+    name == "environments" || ignores_case(&write_tree(&[("opencollection.yml", ROOT)]))
+}
+
+// Both spellings hide the same: it is the environments folder with all that is in it.
+#[test]
+fn nothing_in_the_environments_folder_is_an_item_in_either_spelling() {
+    let call =
+        "info:\n  name: r\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: https://x.test\n";
+    let ignored = format!("{ROOT}extensions:\n  bruno:\n    ignore:\n      - environments/r.yml\n");
+    for name in ["environments", "Environments"] {
+        if !finds_environments(name) {
+            return;
+        }
+        let at = |file: &str| format!("{name}/{file}");
+        let (dev, r, sub, x) = (at("dev.yml"), at("r.yml"), at("sub"), at("sub/x.yml"));
+        let dir = write_tree(&[
+            ("opencollection.yml", &ignored),
+            (&dev, "name: dev\n"),
+            (&r, call),
+            (&x, call),
+        ]);
+        let options = OpenOptions::new().ignore(IgnorePolicy::BrunoApp);
+        let mut c = Collection::open_with(dir.path(), &options).expect("opens");
+        for read in ["opened", "read again"] {
+            assert!(c.tree().siblings().is_empty(), "{name}, {read}");
+            let names: Vec<_> = c.environments().iter().map(|e| e.name()).collect();
+            assert_eq!(names, ["dev"], "{name}, {read}");
+            assert!(c.load_errors().is_empty(), "{name}, {read}");
+            assert_eq!(c.reload(), [], "{name}");
+            for event in [name, &dev, &r, &sub, &x] {
+                assert_eq!(c.reload_path(&dir.path().join(event)), [], "{event}");
+            }
+        }
+        assert!(dir.path().join(&x).exists() && dir.path().join(&r).exists());
+    }
+}
+
+#[test]
+fn an_empty_environments_folder_is_no_item_in_either_spelling() {
+    for name in ["environments", "Environments"] {
+        if !finds_environments(name) {
+            return;
+        }
+        let dir = write_tree(&[("opencollection.yml", ROOT)]);
+        fs::create_dir(dir.path().join(name)).expect("mkdir");
+        let mut c = Collection::open(dir.path()).expect("opens");
+        assert!(c.tree().siblings().is_empty(), "{name}");
+        assert_eq!(c.reload(), [], "{name}");
+        assert!(c.tree().siblings().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn an_environment_in_a_respelled_folder_is_renamed_and_deleted() {
+    let (dir, _, store) = staging();
+    if !ignores_case(&dir) {
+        return;
+    }
+    respell(&dir, "environments", "Environments");
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let renamed = c.rename_environment("staging", "live", &store);
+    renamed.expect("renames");
+    assert!(dir.path().join("Environments/live.yml").exists());
+    assert!(stored(&store, &c, "live", "token"));
+    c.delete_environment("live", &store).expect("deletes");
+    let left: Vec<_> = listing(dir.path()).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(left, ["Environments", "opencollection.yml"]);
+    assert!(c.tree().siblings().is_empty());
+}
+
+// Nothing in the environments folder is a folder's settings, so there `Folder.yml` is a name as
+// any other.
+#[test]
+fn an_environment_called_folder_keeps_its_name() {
+    for name in ["environments", "Environments"] {
+        if !finds_environments(name) {
+            return;
+        }
+        for whole in [true, false] {
+            let what = format!("{name}, whole: {whole}");
+            let file = format!("{name}/Folder.yml");
+            let dir = write_tree(&[("opencollection.yml", ROOT), (&file, "name: Folder\n")]);
+            let at = dir.path().join(&file);
+            let read = |c: &mut Collection| match whole {
+                true => c.reload(),
+                false => c.reload_path(&at),
+            };
+            let mut c = Collection::open(dir.path()).expect("opens");
+            assert_eq!(names(&c), ["Folder"], "{what}");
+            assert_eq!(read(&mut c), [], "{what}");
+            assert_eq!(names(&c), ["Folder"], "{what}");
+            fs::write(&at, "name: Folder\ncolor: red\n").expect("write");
+            let changes = read(&mut c);
+            let kinds: Vec<_> = changes.iter().map(|change| change.kind).collect();
+            assert_eq!(kinds, [ChangeKind::Modified], "{what}");
+            assert_eq!(names(&c), ["Folder"], "{what}");
+            let deleted = c.delete_environment("Folder", &MemoryStore::new());
+            deleted.expect("deletes");
+            assert!(!at.exists(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn another_case_of_an_environment_called_folder_replaces_it() {
+    for name in ["environments", "Environments"] {
+        for (old, new) in [("folder", "Folder"), ("Folder", "folder")] {
+            for whole in [true, false] {
+                let at = |env: &str| format!("{name}/{env}.yml");
+                let dir = write_tree(&[("opencollection.yml", ROOT), (&at(old), "name: e\n")]);
+                if !ignores_case(&dir) {
+                    return;
+                }
+                let mut c = Collection::open(dir.path()).expect("opens");
+                assert_eq!(names(&c), [old]);
+                respell(&dir, &at(old), &at(new));
+                match whole {
+                    true => c.reload(),
+                    false => c.reload_path(&dir.path().join(at(new))),
+                };
+                assert_eq!(names(&c), [new], "{name}, whole: {whole}");
+            }
+        }
+    }
+}
+
+// Only the new name is reported by some systems, and only the old one until its event comes.
+#[test]
+fn an_event_in_a_respelled_folder_settles_an_environment_in_another_case() {
+    let new = ["Environments/Staging.yml"];
+    let both = ["Environments/staging.yml", "Environments/Staging.yml"];
+    for events in [&new[..], &both[..]] {
+        let (dir, _, _) = staging();
+        if !ignores_case(&dir) {
+            return;
+        }
+        respell(&dir, "environments", "Environments");
+        let mut c = Collection::open(dir.path()).expect("opens");
+        respell(&dir, "Environments/staging.yml", "Environments/Staging.yml");
+        for event in events {
+            c.reload_path(&dir.path().join(event));
+            let now: &[&str] = match *event {
+                "Environments/staging.yml" => &[],
+                _ => &["Staging"],
+            };
+            assert_eq!(names(&c), now, "{event} of {events:?}");
+        }
+        assert_eq!(c.reload(), [], "{events:?}");
+    }
 }

@@ -113,6 +113,17 @@ pub fn is_workspace_dir(dir: impl AsRef<Path>) -> bool {
     dir.as_ref().join(FILE).is_file()
 }
 
+fn is_workspace(map: &Mapping) -> bool {
+    let info = map.get("info").and_then(Value::as_mapping);
+    info.and_then(|i| i.get("type")).and_then(Value::as_str) == Some("workspace")
+}
+
+/// Whether `text` is that of a workspace file, whatever the file is called.
+pub(crate) fn is_workspace_text(text: &str) -> bool {
+    let value: Option<Value> = yaml_serde::from_str(text).ok();
+    value.is_some_and(|value| value.as_mapping().is_some_and(is_workspace))
+}
+
 fn text(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.trim().is_empty())
 }
@@ -151,10 +162,10 @@ impl WorkspaceFile {
         let map = value
             .as_mapping()
             .ok_or_else(|| malformed("not a YAML mapping"))?;
-        let info = map.get("info").and_then(Value::as_mapping);
-        if info.and_then(|i| i.get("type")).and_then(Value::as_str) != Some("workspace") {
+        if !is_workspace(map) {
             return Err(malformed("info.type is not workspace"));
         }
+        let info = map.get("info").and_then(Value::as_mapping);
         let name = info
             .and_then(|i| i.get("name"))
             .and_then(Value::as_str)

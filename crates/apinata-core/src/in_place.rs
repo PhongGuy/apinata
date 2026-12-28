@@ -1,9 +1,14 @@
 //! Tells an entry on disk from another one that has its name, or that a link leads to, and
 //! removes or renames an entry only while it is the one that was loaded.
 
-use crate::collection::{ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE, WORKSPACE_FILE};
+use crate::collection::settings_name::{has_kind, settings_part};
+use crate::collection::{
+    ENVIRONMENTS_DIR, FOLDER_FILE, Ignore, ROOT_FILE, WORKSPACE_FILE, is_environment_file,
+};
+use crate::document::read_regular_text;
 use crate::error::{DiskAction, TreeError};
 use crate::item_path::ItemPath;
+use crate::workspace_file::is_workspace_text;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -36,6 +41,9 @@ pub(crate) enum Spot<'a> {
         root: &'a Path,
         item: &'a ItemPath,
         kind: Kind,
+        /// What the collection ignores, to refuse an item that is settings by now; `None` for
+        /// settings that are removed on purpose.
+        ignore: Option<&'a Ignore>,
     },
     /// The file of an environment, and the folder it was read from with every link resolved;
     /// `None` when that could not be told.
@@ -73,19 +81,31 @@ impl Refusal {
 
 impl Spot<'_> {
     /// Refuses what would reach another entry: a way through a linked folder, a name that its
-    /// folder lists in another spelling, or on Windows a name it reads as another. A linked file
-    /// passes, since only the link is acted on, and so does what is missing, which the caller
-    /// judges.
+    /// folder lists in another spelling, or on Windows a name it reads as another. Refuses what is
+    /// settings by now, too. A linked file passes, since only the link is acted on, and so does
+    /// what is missing, which the caller judges.
     pub(crate) fn check(&self) -> Result<(), Refusal> {
-        let (root, item, kind) = match *self {
-            Spot::Item { root, item, kind } => (root, item, kind),
+        let (root, item, kind, ignore) = match *self {
+            Spot::Item {
+                root,
+                item,
+                kind,
+                ignore,
+            } => (root, item, kind, ignore),
             Spot::Environment { path, parent } => return check_environment(path, parent),
         };
         check_kinds(root, item, kind)?;
         // Always a fresh listing, since an old answer could let the wrong entry go.
-        match Listings::default().alias(root, item)? {
-            Some(_) => Err(Refusal::Changed),
-            None => Ok(()),
+        if Listings::default().alias(root, item)?.is_some() {
+            return Err(Refusal::Changed);
+        }
+        match ignore.map_or(Ok(None), |ignore| settings_part(ignore, item)) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(Refusal::Changed),
+            Err(source) => Err(Refusal::Io {
+                path: item.to_path(root),
+                source,
+            }),
         }
     }
 
@@ -251,11 +271,9 @@ pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FileAt::Missing),
             Err(source) => return Err(Refusal::Io { path: full, source }),
         };
-        if !found_by_lookup(&parts[..=ix]) {
-            let names = names_in(&dir).map_err(|source| Refusal::Io { path: dir, source })?;
-            if !names.contains(OsStr::new(name)) {
-                return Ok(FileAt::Renamed);
-            }
+        let names = names_in(&dir).map_err(|source| Refusal::Io { path: dir, source })?;
+        if !names.contains(OsStr::new(name)) && !is_settings(&parts, ix, &full, &meta) {
+            return Ok(FileAt::Renamed);
         }
         if meta.is_symlink() {
             return Ok(FileAt::Linked);
@@ -267,6 +285,23 @@ pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
         dir = full;
     }
     Ok(FileAt::File)
+}
+
+/// Whether part `ix` of the path `parts`, which the disk finds at `full` in another spelling, is
+/// what a collection reads as settings in any spelling. What can't be told is none.
+fn is_settings(parts: &[&str], ix: usize, full: &Path, meta: &fs::Metadata) -> bool {
+    let so_far = &parts[..=ix];
+    let is_read = match so_far {
+        // The root has no `folder.yml`, and what lies in `environments` is no folder of the tree.
+        [FOLDER_FILE] => false,
+        [dir, _, ..] if dir.eq_ignore_ascii_case(ENVIRONMENTS_DIR) => false,
+        // The folder counts for its environments alone, not for other files in it.
+        [ENVIRONMENTS_DIR] => matches!(parts, [_, name] if is_environment_file(name)),
+        // A request may be called so too.
+        [WORKSPACE_FILE] => read_regular_text(full).is_ok_and(|text| is_workspace_text(&text)),
+        _ => found_by_lookup(so_far),
+    };
+    is_read && has_kind(parts[ix], meta)
 }
 
 /// Whether Windows reads a name as another one. It drops a dot or a space at the end, so a delete
@@ -346,9 +381,14 @@ pub(crate) fn is_free(from: &Path, to: &Path) -> io::Result<bool> {
 /// Whether the folder of `path` lists that exact name; true when it can't be read, so that the
 /// name counts as taken.
 pub(crate) fn is_listed(path: &Path) -> bool {
+    lists(path).unwrap_or(true)
+}
+
+/// Whether the folder of `path` lists its exact name; an error when it can't be read.
+pub(crate) fn lists(path: &Path) -> io::Result<bool> {
     let name = path.file_name().unwrap_or(OsStr::new(""));
-    let names = path.parent().map(names_in);
-    names.is_none_or(|names| names.map_or(true, |names| names.contains(name)))
+    let names = path.parent().map(names_in).transpose()?;
+    Ok(names.is_none_or(|names| names.contains(name)))
 }
 
 /// The names the folder `dir` lists; an error when any of them can't be read.
@@ -374,9 +414,7 @@ impl Listings {
         item: &ItemPath,
     ) -> Result<Option<ItemPath>, Refusal> {
         let mut parts: Vec<ItemPath> = iter::successors(Some(item.clone()), ItemPath::parent)
-            .filter(|part| {
-                !part.is_root() && !found_by_lookup(&part.segments().collect::<Vec<_>>())
-            })
+            .filter(|part| !part.is_root())
             .collect();
         parts.reverse();
         for part in parts {
@@ -386,7 +424,12 @@ impl Listings {
             if kept.is_some_and(|names| names.contains(name)) {
                 continue;
             }
+            let segments: Vec<&str> = part.segments().collect();
             match fs::symlink_metadata(&full) {
+                // A folder called `Folder.yml` is no settings, so for it the spelling counts.
+                Ok(meta) if found_by_lookup(&segments) && has_kind(part.file_name(), &meta) => {
+                    continue;
+                }
                 Ok(_) => {}
                 // What is below a missing entry is missing too.
                 Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -410,8 +453,12 @@ impl Listings {
 }
 
 /// Whether opening a collection asks the disk for this name instead of taking it from a listing.
-/// Such an entry is loaded however it is spelled, so its spelling never makes it another one.
+/// Settings are loaded however they are spelled, so their spelling never makes them another entry.
 fn found_by_lookup(segments: &[&str]) -> bool {
+    // An environment called `folder` is taken from a listing, as any other.
+    if matches!(segments, [ENVIRONMENTS_DIR, _]) {
+        return false;
+    }
     matches!(
         segments,
         [ROOT_FILE | WORKSPACE_FILE | ".env" | ENVIRONMENTS_DIR] | [.., FOLDER_FILE]

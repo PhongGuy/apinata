@@ -127,6 +127,7 @@ fn a_file_behind_a_linked_folder_is_not_removed() {
         root: dir.path(),
         item: &item,
         kind: Kind::File,
+        ignore: None,
     };
     let refused = spot.remove_file().expect_err("not a real folder");
     assert!(matches!(refused, Refusal::Changed), "{refused:?}");
@@ -171,6 +172,7 @@ fn a_rename_is_refused_at_either_end_and_moves_nothing() {
         root: dir.path(),
         item,
         kind: Kind::File,
+        ignore: None,
     };
     fs::remove_dir(dir.path().join("t")).expect("rm");
     link(out.path(), &dir.path().join("t"));
@@ -271,6 +273,7 @@ fn a_file_behind_a_junction_is_not_removed() {
         root: dir.path(),
         item: &item,
         kind: Kind::File,
+        ignore: None,
     };
     let refused = spot.remove_file().expect_err("not a real folder");
     assert!(matches!(refused, Refusal::Changed), "{refused:?}");
@@ -313,6 +316,7 @@ fn a_name_that_is_looked_up_when_a_collection_opens_has_no_other_spelling() {
         "f/environments",
         "f/workspace.yml",
         "environments/dev.yml",
+        "environments/folder.yml",
     ] {
         assert!(!looked_up(path), "{path}");
     }
@@ -346,6 +350,8 @@ fn a_name_in_another_spelling_is_not_the_file() {
     let dir = dir_with(&["Notes.txt", "Folder.yml"]);
     fs::create_dir(dir.path().join("Sub")).expect("mkdir");
     fs::write(dir.path().join("Sub/n.txt"), "n").expect("write");
+    fs::create_dir(dir.path().join("f")).expect("mkdir");
+    fs::write(dir.path().join("f/Folder.yml"), "s").expect("write");
     let ignores_case = dir.path().join("NOTES.TXT").exists();
     assert!(ignores_case || !cfg!(windows), "names ignore case there");
     let other = |same| if ignores_case { same } else { FileAt::Missing };
@@ -354,13 +360,38 @@ fn a_name_in_another_spelling_is_not_the_file() {
         ("sub/n.txt", other(FileAt::Renamed)),
         // The folder's name decides, whether or not the file is there.
         ("sub/gone.txt", other(FileAt::Renamed)),
-        // A collection reads its settings under any spelling.
-        ("folder.yml", other(FileAt::File)),
+        // A collection reads its settings under any spelling, and the root has no `folder.yml`.
+        ("f/folder.yml", other(FileAt::File)),
+        ("folder.yml", other(FileAt::Renamed)),
         ("Notes.txt", FileAt::File),
         ("Sub/n.txt", FileAt::File),
     ] {
         let found = file_at(dir.path(), rel).expect("looked up");
         assert_eq!(found, want, "{rel}");
+    }
+}
+
+// Only a file is read as settings, so for a folder of that name the spelling counts.
+#[test]
+fn a_folder_named_as_settings_is_found_under_its_own_spelling_alone() {
+    let dir = dir_with(&[]);
+    for folder in ["Folder.yml", "f/Folder.yml"] {
+        fs::create_dir_all(dir.path().join(folder)).expect("mkdir");
+        fs::write(dir.path().join(folder).join("x.txt"), "x").expect("write");
+    }
+    let ignores_case = dir.path().join("FOLDER.YML").exists();
+    assert!(ignores_case || !cfg!(windows), "names ignore case there");
+    let other = match ignores_case {
+        true => FileAt::Renamed,
+        false => FileAt::Missing,
+    };
+    let at = |rel: &str| file_at(dir.path(), rel).expect("looked up");
+    for (rel, respelled) in [
+        ("Folder.yml/x.txt", "folder.yml/x.txt"),
+        ("f/Folder.yml/x.txt", "f/folder.yml/x.txt"),
+    ] {
+        assert_eq!(at(rel), FileAt::File, "{rel}");
+        assert_eq!(at(respelled), other, "{respelled}");
     }
 }
 
@@ -381,17 +412,21 @@ fn a_folder_that_cannot_be_listed_is_an_error() {
     let dir = dir_with(&[]);
     let sub = dir.path().join("sub");
     fs::create_dir(&sub).expect("mkdir");
-    fs::write(sub.join("n.txt"), "n").expect("write");
+    for name in ["n.txt", "folder.yml"] {
+        fs::write(sub.join(name), "n").expect("write");
+    }
     let mode = |bits| fs::set_permissions(&sub, fs::Permissions::from_mode(bits)).expect("mode");
     mode(0o311);
     // Root lists every folder, so there is nothing to see then.
     let hidden = fs::read_dir(&sub).is_err();
-    let found = file_at(dir.path(), "sub/n.txt");
+    let found = ["sub/n.txt", "sub/folder.yml"].map(|rel| file_at(dir.path(), rel));
     mode(0o755);
     if hidden {
-        assert!(
-            matches!(&found, Err(Refusal::Io { path, .. }) if *path == sub),
-            "{found:?}"
-        );
+        for found in found {
+            assert!(
+                matches!(&found, Err(Refusal::Io { path, .. }) if *path == sub),
+                "{found:?}"
+            );
+        }
     }
 }
