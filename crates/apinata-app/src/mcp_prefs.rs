@@ -12,10 +12,9 @@ use std::path::PathBuf;
 
 use crate::app::AppState;
 use crate::preferences::PreferencesView;
-use crate::prefs_section::PrefsSection;
+use crate::prefs_section::{PrefsSection, RowText};
 use crate::shell::Shell;
 use crate::style::TEXT_SMALL;
-use crate::ui;
 
 /// The command an agent runs to reach a collection, with a placeholder for its folder.
 pub const CONNECT_COMMAND: &str = "apinata mcp --collection <collection folder>";
@@ -38,8 +37,12 @@ pub fn section(
         .child(CONNECT_COMMAND)
         .test_text(CONNECT_COMMAND);
     let mut section = PrefsSection::new("prefs-mcp", "AI agents (MCP)")
-        .row_with_terms("pref-mcp-command", "Connect an agent", TERMS, command)
-        .note(ui::form_note("prefs-mcp-note", APPROVAL_NOTE));
+        .row(
+            "pref-mcp-command",
+            RowText::new("Connect an agent").keywords(TERMS),
+            command,
+        )
+        .note("prefs-mcp-note", APPROVAL_NOTE);
     let collections = open_collections(shell, cx);
     if collections.is_empty() {
         let none = div()
@@ -48,7 +51,11 @@ pub fn section(
             .text_size(TEXT_SMALL)
             .text_color(cx.theme().muted_foreground)
             .child("No collections are open.");
-        return section.row_with_terms("pref-mcp-none", "Collections", TERMS, none);
+        return section.row(
+            "pref-mcp-none",
+            RowText::new("Collections").keywords(TERMS),
+            none,
+        );
     }
     for (ix, (root, name, pending)) in collections.into_iter().enumerate() {
         let shell = shell.cloned();
@@ -78,7 +85,7 @@ pub fn section(
         });
         let control = v_flex().child(h_flex().child(link)).children(waiting);
         let id = SharedString::from(format!("pref-mcp-collection-{ix}"));
-        section = section.row_with_terms(id, name, TERMS, control);
+        section = section.row(id, RowText::new(name).keywords(TERMS), control);
     }
     section
 }

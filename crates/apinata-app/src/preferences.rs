@@ -33,7 +33,7 @@ use crate::font_prefs::{self, FontRole, FontSelect};
 use crate::keyboard_prefs::KeyboardPrefs;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
 use crate::persisted::Persisted;
-use crate::prefs_section::PrefsSection;
+use crate::prefs_section::{PrefsSection, RowText};
 use crate::settings::{
     Density, EditorKeymap, HttpVersionPref, LinuxTitleBar, Orientation, ProxyMode, ProxyPrefs,
     REQUEST_TIMEOUT_SECS, RunScripts, SCRIPT_TIMEOUT_SECS, Settings, ThemeChoice,
@@ -925,7 +925,7 @@ impl PreferencesView {
             ProxyMode::System => {
                 return section
                     .row("pref-proxy-mode", "Proxy", mode)
-                    .row_note(ui::form_note("prefs-proxy-note", PROXY_NOTE));
+                    .row_note("prefs-proxy-note", PROXY_NOTE);
             }
             ProxyMode::Pac => {
                 return section.row("pref-proxy-mode", "Proxy", mode).row(
@@ -1298,16 +1298,19 @@ impl PreferencesView {
             .row("pref-theme", "Theme", theme)
             .row("pref-light-theme", "Light theme", light_theme)
             .row("pref-dark-theme", "Dark theme", dark_theme)
-            .row_with_terms(
+            .row(
                 "pref-ui-font-family",
-                FontRole::Ui.label(),
-                ["font", "typeface", "family"],
+                RowText::new(FontRole::Ui.label()).keywords(["font", "typeface", "family"]),
                 self.font_row(FontRole::Ui, &current, cx),
             )
-            .row_with_terms(
+            .row(
                 "pref-editor-font-family",
-                FontRole::Editor.label(),
-                ["font", "typeface", "family", "monospace"],
+                RowText::new(FontRole::Editor.label()).keywords([
+                    "font",
+                    "typeface",
+                    "family",
+                    "monospace",
+                ]),
                 self.font_row(FontRole::Editor, &current, cx),
             )
             .row("pref-orientation", "Response layout", orientation);
@@ -1332,13 +1335,12 @@ impl PreferencesView {
                     cx,
                 ),
             )
-            .row_with_terms(
+            .row(
                 "pref-density",
-                "Density",
-                ["sidebar", "row height"],
+                RowText::new("Density").keywords(["sidebar", "row height"]),
                 density,
             )
-            .row_note(ui::form_note("prefs-density-note", DENSITY_NOTE))
+            .row_note("prefs-density-note", DENSITY_NOTE)
             .row(
                 "pref-editor-font",
                 "Editor font size",
@@ -1449,16 +1451,19 @@ impl PreferencesView {
                     },
                 )),
             )
-            .row_with_terms(
+            .row(
                 "pref-body-cap",
-                "Largest response to keep",
-                ["body cap", "size limit", "no limit"],
+                RowText::new("Largest response to keep").keywords([
+                    "body cap",
+                    "size limit",
+                    "no limit",
+                ]),
                 self.field(Field::BodyCap, window, cx),
             )
-            .row_with_terms(
+            .row(
                 "pref-request-timeout",
-                "Request timeout",
-                ["request", "timeout", "limit", "no limit"],
+                RowText::new("Request timeout")
+                    .keywords(["request", "timeout", "limit", "no limit"]),
                 self.field(Field::RequestTimeout, window, cx),
             )
             .row("pref-http-version", "HTTP version", http_version);
@@ -1521,19 +1526,15 @@ impl PreferencesView {
                     },
                 )),
             )
-            .note(ui::form_note("prefs-network-note", NETWORK_NOTE));
+            .note("prefs-network-note", NETWORK_NOTE);
         let scripts = PrefsSection::new("prefs-scripts", "Scripts")
             .row("pref-run-scripts", "Run scripts", run_scripts)
-            .row_with_terms(
+            .row(
                 "pref-script-timeout",
-                "Script time limit",
-                ["script", "timeout", "limit"],
+                RowText::new("Script time limit").keywords(["script", "timeout", "limit"]),
                 self.field(Field::ScriptTimeout, window, cx),
             )
-            .note(ui::form_note(
-                "prefs-scripts-note",
-                "Script settings apply at once.",
-            ));
+            .note("prefs-scripts-note", "Script settings apply at once.");
         // A build with no update source has nothing to tick or press, so the section is the one
         // line saying so; the stored preference waits for a build that can honour it.
         let updates = PrefsSection::new("prefs-updates", "Updates");
@@ -1563,10 +1564,9 @@ impl PreferencesView {
                         })),
                 )
         } else {
-            updates.row_with_terms(
+            updates.row(
                 "pref-updates-unavailable",
-                "Check for updates",
-                ["check automatically", "check now"],
+                RowText::new("Check for updates").keywords(["check automatically", "check now"]),
                 div()
                     .w_full()
                     .whitespace_normal()

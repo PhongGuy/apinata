@@ -24,7 +24,7 @@ use crate::commands::{Command, registry};
 use crate::confirm::{self, Ask, Choice};
 use crate::keymap::{kit_bindings, set_overrides};
 use crate::persisted::Persisted;
-use crate::prefs_section::PrefsSection;
+use crate::prefs_section::{PrefsSection, RowText};
 use crate::shortcuts::{
     Chord, Overrides, Resolution, assign, conflicted, conflicts_with, diagnose, effective,
     input_chord, is_default, reset, reset_all, reset_conflict, reset_resolving, scope_label,
@@ -346,7 +346,8 @@ impl KeyboardPrefs {
             let control =
                 row_control(cmd, keys, flags, muted, on_unbind, on_reset, cx).into_any_element();
             let control = self.with_prompt(cmd.id, control, muted, cx);
-            section = section.row_with_terms(format!("key-{}", cmd.id), cmd.label, terms, control);
+            let text = RowText::new(cmd.label).keywords(terms);
+            section = section.row(format!("key-{}", cmd.id), text, control);
         }
         let list = self.list_wrap(spoken, window, cx);
         let reset_all_button = Button::new("keys-reset-all")
@@ -357,7 +358,7 @@ impl KeyboardPrefs {
         section
             .list(list)
             .row("pref-keys-reset-all", "All shortcuts", reset_all_button)
-            .note(ui::form_note("prefs-keyboard-note", NOTE))
+            .note("prefs-keyboard-note", NOTE)
     }
 }
 
