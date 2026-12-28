@@ -35,7 +35,7 @@ use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
 use crate::persisted::Persisted;
 use crate::prefs_section::PrefsSection;
 use crate::settings::{
-    EditorKeymap, HttpVersionPref, LinuxTitleBar, Orientation, ProxyMode, ProxyPrefs,
+    Density, EditorKeymap, HttpVersionPref, LinuxTitleBar, Orientation, ProxyMode, ProxyPrefs,
     REQUEST_TIMEOUT_SECS, RunScripts, SCRIPT_TIMEOUT_SECS, Settings, ThemeChoice,
 };
 use crate::style::{
@@ -93,12 +93,18 @@ const HTTP_VERSIONS: [(HttpVersionPref, &str); 3] = [
 const HTTP_VERSION_HINT: &str = "Keep HTTP/1.1 unless a server needs HTTP/2. Auto switches to \
     HTTP/2 when a secure (https) server supports it. HTTP/2 uses it for every request, even \
     without https, and fails on servers that do not support it.";
+const DENSITY_NOTE: &str = "Row height in the sidebar";
 const PROXY_PROTOCOLS: [&str; 4] = ["http", "https", "socks4", "socks5"];
 const EDITOR_KEYMAPS: [(EditorKeymap, &str); 4] = [
     (EditorKeymap::Default, "Default"),
     (EditorKeymap::Vim, "Vim"),
     (EditorKeymap::Emacs, "Emacs"),
     (EditorKeymap::Sublime, "Sublime"),
+];
+const DENSITIES: [(Density, &str); 3] = [
+    (Density::Compact, "Compact"),
+    (Density::Default, "Default"),
+    (Density::Comfortable, "Comfortable"),
 ];
 const ORIENTATIONS: [(Orientation, &str); 2] = [
     (Orientation::Vertical, "Stacked"),
@@ -1273,6 +1279,19 @@ impl PreferencesView {
                 }
             }),
         );
+        let density = ui::segmented(
+            "density",
+            DENSITIES.map(|(_, label)| label),
+            DENSITIES
+                .iter()
+                .position(|(d, _)| *d == current.density)
+                .unwrap_or_default(),
+            edit(|s, ix| {
+                if let Some(&(d, _)) = DENSITIES.get(ix) {
+                    s.density = d;
+                }
+            }),
+        );
         let updates_enabled = self.updates.as_ref().is_some_and(|u| u.read(cx).enabled());
 
         let mut appearance = PrefsSection::new("prefs-appearance", "Appearance")
@@ -1313,6 +1332,13 @@ impl PreferencesView {
                     cx,
                 ),
             )
+            .row_with_terms(
+                "pref-density",
+                "Density",
+                ["sidebar", "row height"],
+                density,
+            )
+            .row_note(ui::form_note("prefs-density-note", DENSITY_NOTE))
             .row(
                 "pref-editor-font",
                 "Editor font size",

@@ -2982,6 +2982,10 @@ back to the theme's font, Inter and JetBrains Mono in the built-in themes. A fon
 that is no longer installed is kept as your choice, but the theme's font is drawn
 in its place and the row says "Not installed" until the font is back.
 
+Density in Preferences sets the row height in the sidebar: Compact, Default or
+Comfortable. Compact fits the most rows but gives the smallest targets to click;
+Comfortable is the height of earlier versions.
+
 Show line numbers in Preferences shows or hides the line numbers of the code
 editors and the response body. It is on by default, and Toggle line numbers in
 the command palette switches it.
