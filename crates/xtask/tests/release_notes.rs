@@ -62,10 +62,18 @@ fn fake_gh(t: &TempDir) -> std::path::PathBuf {
         std::fs::write(&body, GENERATED).unwrap();
     }
     let gh = t.path().join("gh");
+    // The pull requests in these tests closed no issue. The lookup is not logged, so the
+    // logged arguments stay those of generate-notes.
+    let none = r#"{"body":"","closingIssuesReferences":{"totalCount":0,"nodes":[]}}"#;
+    std::fs::write(
+        t.path().join("gh-issues.json"),
+        format!(r#"{{"data":{{"repository":{{"p1":{none},"p7":{none},"p8":{none}}}}}}}"#),
+    )
+    .unwrap();
     std::fs::write(
         &gh,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >>'{dir}/gh.log'\nif [ -e '{dir}/gh-fail' ]; then echo 'HTTP 404: Not Found' >&2; exit 1; fi\ncat '{dir}/gh-body.md'\n",
+            "#!/bin/sh\nif [ \"$2\" = graphql ]; then exec cat '{dir}/gh-issues.json'; fi\nprintf '%s\\n' \"$@\" >>'{dir}/gh.log'\nif [ -e '{dir}/gh-fail' ]; then echo 'HTTP 404: Not Found' >&2; exit 1; fi\ncat '{dir}/gh-body.md'\n",
             dir = t.path().display()
         ),
     )
@@ -83,6 +91,10 @@ fn run_notes(t: &TempDir, tag: &str) -> std::process::Output {
         .args(["notes", tag, REPO])
         .arg(t.path().join("notes.md"))
         .env("GH", fake_gh(t))
+        .env(
+            "PATH",
+            format!("{}:{}", t.path().display(), std::env::var("PATH").unwrap()),
+        )
         .output()
         .unwrap()
 }

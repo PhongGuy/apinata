@@ -26,6 +26,11 @@ fn release_script() {
 }
 
 #[test]
+fn release_issues_script() {
+    run_suite("release-issues-test.sh");
+}
+
+#[test]
 fn actionlint_script() {
     run_suite("actionlint-test.sh");
 }
