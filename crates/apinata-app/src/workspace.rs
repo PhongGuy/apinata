@@ -517,7 +517,7 @@ pub enum ClashAnswer {
     /// Delete the file again.
     DeleteAgain,
     /// Delete the file with no trash, once the user confirmed it.
-    DeleteForGood,
+    DeleteWithoutTrash,
 }
 
 /// A collection's team sync loop, the status it last reported, and the tasks that feed it.
@@ -3883,8 +3883,8 @@ impl Workspace {
     /// Settles the clash at `rel` of the team collection at `root` off the UI thread; the loop
     /// then commits the change. UseMine puts a copy's bytes in place; KeepTheirs drops the copy or
     /// keeps their file; DeleteAgain (and UseMine of a local delete) moves the file to the trash,
-    /// and only DeleteForGood deletes it without one. The error says why the clash stays open. An
-    /// answer to a clash that is being settled does nothing.
+    /// and only DeleteWithoutTrash deletes it without one. The error says why the clash stays open.
+    /// An answer to a clash that is being settled does nothing.
     pub fn settle_clash(
         &mut self,
         root: &Path,
@@ -5530,7 +5530,7 @@ fn trashed_path(kind: &TabKind) -> Option<&ItemPath> {
 }
 
 // Does what `answer` says to the file and to the kept side or mark of `clash`; the error says why
-// nothing was settled. Only `DeleteForGood` ever deletes without `trash`.
+// nothing was settled. Only `DeleteWithoutTrash` ever deletes without `trash`.
 fn settle_on_disk(
     copies: &ConflictCopies,
     root: &Path,
@@ -5538,7 +5538,7 @@ fn settle_on_disk(
     answer: ClashAnswer,
     trash: &dyn apinata_core::Trash,
 ) -> Result<(), String> {
-    use ClashAnswer::{DeleteAgain, DeleteForGood, KeepTheirs, UseMine};
+    use ClashAnswer::{DeleteAgain, DeleteWithoutTrash, KeepTheirs, UseMine};
     let rel = clash.rel.as_str();
     let delete = |bin| {
         (copies.delete_again(root, rel, bin)).map_err(|e| clash_text(ClashAnswer::DeleteAgain, &e))
@@ -5548,14 +5548,14 @@ fn settle_on_disk(
         (ClashKind::Copy, UseMine) => {
             (copies.use_mine(root, rel)).map_err(|e| clash_text(answer, &e))
         }
-        (ClashKind::Copy, DeleteAgain | DeleteForGood) => {
+        (ClashKind::Copy, DeleteAgain | DeleteWithoutTrash) => {
             Err("a saved side can't be deleted again, only used or dropped".into())
         }
         (ClashKind::DeletedLocally, KeepTheirs) => {
             copies.forget_deleted(rel).map_err(|e| e.to_string())
         }
         (ClashKind::DeletedLocally, DeleteAgain | UseMine) => delete(Some(trash)),
-        (ClashKind::DeletedLocally, DeleteForGood) => delete(None),
+        (ClashKind::DeletedLocally, DeleteWithoutTrash) => delete(None),
     }
 }
 

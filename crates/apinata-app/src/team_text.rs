@@ -14,7 +14,7 @@ use crate::workspace::ClashAnswer;
 pub fn clash_text(answer: ClashAnswer, error: &ClashError) -> String {
     let deletes = matches!(
         answer,
-        ClashAnswer::DeleteAgain | ClashAnswer::DeleteForGood
+        ClashAnswer::DeleteAgain | ClashAnswer::DeleteWithoutTrash
     );
     match error {
         ClashError::Renamed if deletes => format!(

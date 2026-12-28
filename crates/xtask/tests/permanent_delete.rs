@@ -27,6 +27,46 @@ fn in_the_app_only_the_actor_calls_cores_permanent_delete() {
     assert_eq!(app, ["crates/apinata-app/src/actor.rs"]);
 }
 
+// In a team clash only the dialog's question gives this answer; the other lines define or match it.
+#[test]
+fn only_the_team_sync_question_answers_a_clash_with_a_delete_without_a_trash() {
+    let mut files = source_files();
+    files.sort();
+    let named: Vec<(String, &str)> = (files.iter())
+        .flat_map(|(file, text)| text.lines().map(move |line| (file.clone(), line.trim())))
+        .filter(|(_, line)| line.contains("DeleteWithoutTrash") && !line.starts_with("//"))
+        .collect();
+    let expected = [
+        ("team_sync_dialog.rs", "ClashAnswer::DeleteWithoutTrash"),
+        (
+            "team_text.rs",
+            "ClashAnswer::DeleteAgain | ClashAnswer::DeleteWithoutTrash",
+        ),
+        ("workspace.rs", "DeleteWithoutTrash,"),
+        (
+            "workspace.rs",
+            "use ClashAnswer::{DeleteAgain, DeleteWithoutTrash, KeepTheirs, UseMine};",
+        ),
+        (
+            "workspace.rs",
+            "(ClashKind::Copy, DeleteAgain | DeleteWithoutTrash) => {",
+        ),
+        (
+            "workspace.rs",
+            "(ClashKind::DeletedLocally, DeleteWithoutTrash) => delete(None),",
+        ),
+    ];
+    let expected = expected.map(|(file, line)| (format!("{APP}src/{file}"), line));
+    assert_eq!(named, expected);
+}
+
+// So neither the command line nor the MCP server can settle a clash with a delete.
+#[test]
+fn only_the_apps_workspace_calls_cores_delete_of_a_clash() {
+    let calls: Vec<String> = files_with(&[".delete_again("]).into_iter().collect();
+    assert_eq!(calls, [format!("{APP}src/workspace.rs")]);
+}
+
 // A finished cut may only remove what its copy holds, so the paste never names another delete.
 #[test]
 fn a_finished_cut_only_removes_what_was_copied() {

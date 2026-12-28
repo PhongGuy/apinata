@@ -63,7 +63,7 @@ pub(crate) fn settle(
                     if reply.recv().await != Ok(1) {
                         return;
                     }
-                    ClashAnswer::DeleteForGood
+                    ClashAnswer::DeleteWithoutTrash
                 }
                 None => answer,
             };

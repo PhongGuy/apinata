@@ -745,7 +745,7 @@ fn only_a_confirmed_answer_deletes_for_good(cx: &mut TestAppContext) {
     let bin = with_bin(cx, &s, FakeTrash::broken());
     put_mark(&s, "notes.txt");
     start_team_as(cx, &sb, &s, Role::Write, FAST);
-    answered(cx, &s, "notes.txt", ClashAnswer::DeleteForGood).unwrap();
+    answered(cx, &s, "notes.txt", ClashAnswer::DeleteWithoutTrash).unwrap();
     assert!(!col.path().join("notes.txt").exists());
     assert_eq!(bin.len(), 0);
     assert_eq!(clashes(cx, &s), []);
@@ -760,7 +760,7 @@ fn a_saved_side_cannot_be_answered_with_a_delete(cx: &mut TestAppContext) {
     put_copy(&s, "notes.txt", "mine\n");
     start_team_as(cx, &sb, &s, Role::Write, FAST);
     wait_for(cx, "the clash", |cx| clashes(cx, &s).len() == 1);
-    for answer in [ClashAnswer::DeleteAgain, ClashAnswer::DeleteForGood] {
+    for answer in [ClashAnswer::DeleteAgain, ClashAnswer::DeleteWithoutTrash] {
         let why = "a saved side can't be deleted again, only used or dropped";
         assert_eq!(answered(cx, &s, "notes.txt", answer), Err(why.to_owned()));
     }
