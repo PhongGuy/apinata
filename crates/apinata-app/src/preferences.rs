@@ -95,6 +95,11 @@ const HTTP_VERSION_HINT: &str = "Keep HTTP/1.1 unless a server needs HTTP/2. Aut
     without https, and fails on servers that do not support it.";
 const DENSITY_NOTE: &str = "Row height in the sidebar";
 const PROXY_PROTOCOLS: [&str; 4] = ["http", "https", "socks4", "socks5"];
+// The names of a control's choices, as the search reads them.
+fn choice_names<T>(table: &[(T, &'static str)]) -> Rc<[SharedString]> {
+    table.iter().map(|(_, name)| (*name).into()).collect()
+}
+
 /// A proxy setting that only one proxy mode shows: its row and the line that stands in for the
 /// row in the other modes both read it.
 #[derive(Clone, Copy)]
@@ -104,6 +109,8 @@ struct ProxySetting {
     name: &'static str,
     label: &'static str,
     choices: &'static [&'static str],
+    // The name of the button beside its field.
+    button: Option<&'static str>,
     mode: ProxyMode,
 }
 
@@ -114,13 +121,17 @@ const PROXY_PROTOCOL: ProxySetting = ProxySetting {
 const PROXY_HOST: ProxySetting = manual("pref-proxy-host", "Host", "Host");
 const PROXY_PORT: ProxySetting = manual("pref-proxy-port", "Port", "Port");
 const PROXY_USERNAME: ProxySetting = manual("pref-proxy-username", "Username", "Username");
-const PROXY_PASSWORD: ProxySetting = manual("pref-proxy-password", "Password", "Password");
+const PROXY_PASSWORD: ProxySetting = ProxySetting {
+    button: Some("Forget"),
+    ..manual("pref-proxy-password", "Password", "Password")
+};
 const PROXY_BYPASS: ProxySetting = manual(
     "pref-proxy-bypass",
     "Bypass",
     "Bypass (comma separated hosts)",
 );
 const PROXY_PAC: ProxySetting = ProxySetting {
+    button: Some("Refetch"),
     mode: ProxyMode::Pac,
     ..manual("pref-proxy-pac", "PAC file", "PAC file (URL or path)")
 };
@@ -134,13 +145,14 @@ const PROXY_SETTINGS: [ProxySetting; 7] = [
     PROXY_PAC,
 ];
 
-// A setting of the Manual mode without choices.
+// A setting of the Manual mode without choices or a button.
 const fn manual(id: &'static str, name: &'static str, label: &'static str) -> ProxySetting {
     ProxySetting {
         id,
         name,
         label,
         choices: &[],
+        button: None,
         mode: ProxyMode::Manual,
     }
 }
@@ -148,7 +160,9 @@ const fn manual(id: &'static str, name: &'static str, label: &'static str) -> Pr
 impl ProxySetting {
     fn text(self) -> RowText {
         let choices = self.choices.iter().copied().map(SharedString::from);
-        RowText::new(self.label).options(choices.collect::<Rc<[_]>>())
+        RowText::new(self.label)
+            .options(choices.collect::<Rc<[_]>>())
+            .keywords(self.button)
     }
 
     // Its row says "proxy" too, since its label does not. The cover must not, or that word
@@ -580,6 +594,14 @@ impl PreferencesView {
         }
     }
 
+    // What the search reads of a font row: the entries its picker offers, never the saved
+    // family, which may not be among them.
+    fn font_text(&self, role: FontRole, cx: &App) -> RowText {
+        RowText::new(role.label())
+            .options(self.font_names.clone().unwrap_or_default())
+            .keywords([font_prefs::default_label(&role.theme_family(cx))])
+    }
+
     // A font picker with its reset button, and the note when the saved family is missing.
     fn font_row(&self, role: FontRole, current: &Settings, cx: &mut Context<Self>) -> Div {
         let default = font_prefs::default_label(&role.theme_family(cx));
@@ -996,7 +1018,9 @@ impl PreferencesView {
             .into_iter()
             .filter(|setting| setting.mode != current.mode)
             .map(ProxySetting::cover);
-        let text = RowText::new("Proxy").covers(hidden);
+        let text = RowText::new("Proxy")
+            .options(choice_names(&PROXY_MODES))
+            .covers(hidden);
         let section = section.row("pref-proxy-mode", text, mode);
         // The System help shows only in System; the section's own note follows the rows.
         match current.mode {
@@ -1004,7 +1028,7 @@ impl PreferencesView {
             ProxyMode::System => return section.row_note("prefs-proxy-note", PROXY_NOTE),
             ProxyMode::Pac => {
                 let control = self.pac_row(window, cx);
-                return section.row(PROXY_PAC.id, PROXY_PAC.row_text(), control);
+                return section.row(PROXY_PAC.id, PROXY_PAC.row_text().help(PAC_HINT), control);
             }
             ProxyMode::Manual => {}
         }
@@ -1266,7 +1290,8 @@ impl PreferencesView {
                 }
             }),
         );
-        // A select shows the saved name only if it is offered for the mode, else the default.
+        // Each theme select comes with the names it offers, for the search. A select shows the
+        // saved name only if it is offered for the mode, else the default.
         let theme_select =
             |id: &'static str, name: &'static str, mode: ThemeMode, saved: &Option<String>| {
                 let names = theme::choices(mode, cx);
@@ -1277,7 +1302,8 @@ impl PreferencesView {
                 let current = names[selected].clone();
                 let view = view.clone();
                 let picks = names.clone();
-                ui::select(
+                let options = names.clone();
+                let select = ui::select(
                     id,
                     name,
                     current,
@@ -1297,15 +1323,16 @@ impl PreferencesView {
                         });
                     },
                     cx,
-                )
+                );
+                (options, select)
             };
-        let light_theme = theme_select(
+        let (light_names, light_theme) = theme_select(
             "light-theme",
             "Light theme",
             ThemeMode::Light,
             &current.light_theme,
         );
-        let dark_theme = theme_select(
+        let (dark_names, dark_theme) = theme_select(
             "dark-theme",
             "Dark theme",
             ThemeMode::Dark,
@@ -1366,17 +1393,30 @@ impl PreferencesView {
         let updates_enabled = self.updates.as_ref().is_some_and(|u| u.read(cx).enabled());
 
         let mut appearance = PrefsSection::new("prefs-appearance", "Appearance")
-            .row("pref-theme", "Theme", theme)
-            .row("pref-light-theme", "Light theme", light_theme)
-            .row("pref-dark-theme", "Dark theme", dark_theme)
+            .row(
+                "pref-theme",
+                RowText::new("Theme").options(choice_names(&THEMES)),
+                theme,
+            )
+            .row(
+                "pref-light-theme",
+                RowText::new("Light theme").options(light_names),
+                light_theme,
+            )
+            .row(
+                "pref-dark-theme",
+                RowText::new("Dark theme").options(dark_names),
+                dark_theme,
+            )
             .row(
                 "pref-ui-font-family",
-                RowText::new(FontRole::Ui.label()).keywords(["font", "typeface", "family"]),
+                self.font_text(FontRole::Ui, cx)
+                    .keywords(["font", "typeface", "family"]),
                 self.font_row(FontRole::Ui, &current, cx),
             )
             .row(
                 "pref-editor-font-family",
-                RowText::new(FontRole::Editor.label()).keywords([
+                self.font_text(FontRole::Editor, cx).keywords([
                     "font",
                     "typeface",
                     "family",
@@ -1384,10 +1424,18 @@ impl PreferencesView {
                 ]),
                 self.font_row(FontRole::Editor, &current, cx),
             )
-            .row("pref-orientation", "Response layout", orientation);
+            .row(
+                "pref-orientation",
+                RowText::new("Response layout").options(choice_names(&ORIENTATIONS)),
+                orientation,
+            );
         // Only Linux lets the app choose who draws the title bar.
         if cfg!(target_os = "linux") {
-            appearance = appearance.row("pref-title-bar", "Title bar", title_bar);
+            appearance = appearance.row(
+                "pref-title-bar",
+                RowText::new("Title bar").options(choice_names(&TITLE_BARS)),
+                title_bar,
+            );
         }
         let appearance = appearance
             .row(
@@ -1408,7 +1456,7 @@ impl PreferencesView {
             )
             .row(
                 "pref-density",
-                RowText::new("Density").keywords(["sidebar", "row height"]),
+                RowText::new("Density").options(choice_names(&DENSITIES)),
                 density,
             )
             .row_note("prefs-density-note", DENSITY_NOTE)
@@ -1465,7 +1513,11 @@ impl PreferencesView {
                     },
                 )),
             )
-            .row("pref-editor-keymap", "Editor key map", editor_keymap);
+            .row(
+                "pref-editor-keymap",
+                RowText::new("Editor key map").options(choice_names(&EDITOR_KEYMAPS)),
+                editor_keymap,
+            );
         let run_scripts = ui::segmented(
             "run-scripts",
             RUN_SCRIPTS.map(|(_, label)| label),
@@ -1528,21 +1580,28 @@ impl PreferencesView {
                     "body cap",
                     "size limit",
                     "no limit",
+                    "MB",
                 ]),
                 self.field(Field::BodyCap, window, cx),
             )
             .row(
                 "pref-request-timeout",
                 RowText::new("Request timeout")
-                    .keywords(["request", "timeout", "limit", "no limit"]),
+                    .keywords(["request", "timeout", "limit", "no limit", "seconds"]),
                 self.field(Field::RequestTimeout, window, cx),
             )
-            .row("pref-http-version", "HTTP version", http_version);
+            .row(
+                "pref-http-version",
+                RowText::new("HTTP version")
+                    .options(choice_names(&HTTP_VERSIONS))
+                    .help(HTTP_VERSION_HINT),
+                http_version,
+            );
         let network = self
             .proxy_rows(network, &current.proxy, window, cx)
             .row(
                 "pref-ca-file",
-                "CA certificate file (blank for none)",
+                RowText::new("CA certificate file (blank for none)").keywords(["Choose"]),
                 self.with_error(
                     Field::CaFile,
                     h_flex()
@@ -1599,10 +1658,15 @@ impl PreferencesView {
             )
             .note("prefs-network-note", NETWORK_NOTE);
         let scripts = PrefsSection::new("prefs-scripts", "Scripts")
-            .row("pref-run-scripts", "Run scripts", run_scripts)
+            .row(
+                "pref-run-scripts",
+                RowText::new("Run scripts").options(choice_names(&RUN_SCRIPTS)),
+                run_scripts,
+            )
             .row(
                 "pref-script-timeout",
-                RowText::new("Script time limit").keywords(["script", "timeout", "limit"]),
+                RowText::new("Script time limit")
+                    .keywords(["script", "timeout", "limit", "seconds"]),
                 self.field(Field::ScriptTimeout, window, cx),
             )
             .note("prefs-scripts-note", "Script settings apply at once.");
@@ -1623,7 +1687,7 @@ impl PreferencesView {
                 )
                 .row(
                     "pref-check-now",
-                    "Manual check",
+                    RowText::new("Manual check").keywords(["Check now"]),
                     Button::new("check-updates-now")
                         .solid_ring(cx)
                         .key_context(ui::DIALOG_FOOTER_CONTEXT)
@@ -1637,7 +1701,9 @@ impl PreferencesView {
         } else {
             updates.row(
                 "pref-updates-unavailable",
-                RowText::new("Check for updates").keywords(["check automatically", "check now"]),
+                RowText::new("Check for updates")
+                    .help(crate::updates::NOT_CONFIGURED)
+                    .keywords(["check automatically", "check now"]),
                 div()
                     .w_full()
                     .whitespace_normal()
@@ -1668,7 +1734,7 @@ impl PreferencesView {
             )
             .row(
                 "pref-clear-responses",
-                "Saved responses",
+                RowText::new("Saved responses").keywords(["Clear saved responses"]),
                 Button::new("clear-responses")
                     .solid_ring(cx)
                     .key_context(ui::DIALOG_FOOTER_CONTEXT)

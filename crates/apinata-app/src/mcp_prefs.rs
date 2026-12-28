@@ -23,7 +23,7 @@ pub const CONNECT_COMMAND: &str = "apinata mcp --collection <collection folder>"
 pub const APPROVAL_NOTE: &str = "Add the command to your AI assistant's MCP settings; it serves one collection over stdin and stdout. The assistant may read and edit the collection's files, which git tracks. A request it sends to a host other than localhost waits for your approval in this app, unless the collection's AI access lists the host as trusted.";
 
 // Search words for rows whose labels are collection names.
-const TERMS: [&str; 5] = ["ai", "agent", "mcp", "trust", "trusted hosts"];
+const TERMS: [&str; 5] = ["ai access", "agent", "mcp", "trust", "trusted hosts"];
 
 /// The section, listing the collections open in `shell`'s workspace.
 pub fn section(
@@ -39,7 +39,10 @@ pub fn section(
     let mut section = PrefsSection::new("prefs-mcp", "AI agents (MCP)")
         .row(
             "pref-mcp-command",
-            RowText::new("Connect an agent").keywords(TERMS),
+            RowText::new("Connect an agent")
+                .help(APPROVAL_NOTE)
+                .keywords(TERMS)
+                .keywords([CONNECT_COMMAND]),
             command,
         )
         .note("prefs-mcp-note", APPROVAL_NOTE);

@@ -357,7 +357,11 @@ impl KeyboardPrefs {
             .on_click(|_, window, cx| ask_reset_all(window, cx));
         section
             .list(list)
-            .row("pref-keys-reset-all", "All shortcuts", reset_all_button)
+            .row(
+                "pref-keys-reset-all",
+                RowText::new("All shortcuts").keywords(["Reset all"]),
+                reset_all_button,
+            )
             .note("prefs-keyboard-note", NOTE)
     }
 }

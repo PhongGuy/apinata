@@ -3,14 +3,18 @@
 
 use crate::support;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use apinata_app::app::AppState;
+use apinata_app::executor::proxy_password_key;
+use apinata_app::font_prefs;
 use apinata_app::preferences::PreferencesView;
 use apinata_app::settings::{ProxyMode, ProxyPrefs, Settings};
 use apinata_app::updates::{CheckResult, Checker};
+use gpui_kit::base::test_support::snapshots;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, Task, TestAppContext};
+use gpui_kit::{AppContext as _, ElementId, Entity, Task, TestAppContext};
 use support::*;
 
 const MODES: [ProxyMode; 4] = [
@@ -252,4 +256,173 @@ fn the_words_of_a_hidden_proxy_setting_find_the_proxy_row(cx: &mut TestAppContex
         look_up(cx, &s, &view, "socks5");
         assert!(found(cx, &s, "pref-proxy-protocol"), "{mode:?}");
     }
+}
+
+/// Each `pref-` row drawn now with each text in it: labels, choices, help, units and buttons.
+fn row_texts(cx: &mut TestAppContext, s: &Started) -> BTreeSet<(String, String)> {
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        snapshots(w)
+            .iter()
+            .filter_map(|e| {
+                let row = e.path().iter().find_map(|id| match id {
+                    ElementId::Name(n) if n.starts_with("pref-") => Some(n.to_string()),
+                    _ => None,
+                })?;
+                Some((row, e.label()?.to_owned()))
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+// A new row, choice or help text that the search does not know fails here.
+#[gpui_kit::test]
+fn every_text_a_row_shows_finds_that_row(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    cx.update(|cx| font_prefs::keep(vec!["Fira Code".into()], cx));
+    let view = open_prefs(cx, &s);
+    let mut seen = BTreeSet::new();
+    for updates in [false, true] {
+        if updates {
+            with_updates(cx);
+        }
+        for mode in MODES {
+            set(cx, |p| p.proxy.mode = mode);
+            look_up(cx, &s, &view, "");
+            for (row, text) in row_texts(cx, &s).difference(&seen.clone()) {
+                // A picker's name repeats its label and choice, and Reset is on many rows.
+                if text == "Reset" || text.contains(": ") {
+                    continue;
+                }
+                look_up(cx, &s, &view, text);
+                assert!(present(cx, s.win, row.clone()), "{text:?} finds {row}");
+                seen.insert((row.clone(), text.clone()));
+            }
+        }
+    }
+    for (row, text) in [
+        ("pref-proxy-protocol", "socks5"),
+        ("pref-editor-keymap", "Vim"),
+        ("pref-orientation", "Stacked"),
+        ("pref-proxy-password", "Forget"),
+    ] {
+        let pair = (row.to_owned(), text.to_owned());
+        assert!(seen.contains(&pair), "the rows were read: {pair:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn help_notes_and_the_choices_of_a_closed_list_are_searched(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    cx.update(|cx| font_prefs::keep(vec!["Fira Code".into()], cx));
+    set(cx, |p| p.proxy.mode = ProxyMode::System);
+    let view = open_prefs(cx, &s);
+    for (query, row) in [
+        ("height sidebar", "pref-density"),
+        ("environment variables", "pref-proxy-mode"),
+        ("supports secure", "pref-http-version"),
+        ("not configured", "pref-updates-unavailable"),
+        ("check automatically", "pref-updates-unavailable"),
+        ("contrast light", "pref-light-theme"),
+        ("contrast dark", "pref-dark-theme"),
+        ("fira", "pref-ui-font-family"),
+        ("code fira", "pref-editor-font-family"),
+        ("localhost", "pref-mcp-command"),
+    ] {
+        look_up(cx, &s, &view, query);
+        assert!(present(cx, s.win, row), "{query:?} finds {row}");
+        assert!(!present(cx, s.win, "pref-zoom"), "{query:?} still filters");
+    }
+}
+
+const MARKER: &str = "zqxmarker";
+
+fn assert_unfindable(
+    cx: &mut TestAppContext,
+    s: &Started,
+    view: &Entity<PreferencesView>,
+    when: &str,
+) {
+    for query in [MARKER, "zqx", "password zqxmarker"] {
+        look_up(cx, s, view, query);
+        assert!(present(cx, s.win, "prefs-no-match"), "{when}: {query:?}");
+    }
+    look_up(cx, s, view, "");
+}
+
+/// Types the marker over the text of field `id`, then presses `then` if it names a key.
+fn type_marker(cx: &mut TestAppContext, s: &Started, id: &str, then: &str) {
+    prefs_click(cx, s, id);
+    cx.update_window(s.win, |_, w, cx| {
+        w.press(&key("a"), cx);
+        w.press("backspace", cx);
+        w.input(MARKER, cx);
+        if !then.is_empty() {
+            w.press(then, cx);
+        }
+    })
+    .unwrap();
+    frame(cx, s.win);
+}
+
+#[gpui_kit::test]
+fn the_proxy_password_is_never_found(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    set(cx, |p| p.proxy.mode = ProxyMode::Manual);
+    let view = open_prefs(cx, &s);
+    let store = cx.update(|cx| cx.global::<AppState>().secrets.clone());
+    let saved = || store.get(&proxy_password_key()).unwrap();
+    type_marker(cx, &s, "global-proxy-password", "");
+    assert_eq!(saved(), None, "still only in the field");
+    assert_unfindable(cx, &s, &view, "typed");
+    prefs_click(cx, &s, "global-proxy-password");
+    cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(saved().as_deref(), Some(MARKER));
+    assert_unfindable(cx, &s, &view, "stored");
+}
+
+#[gpui_kit::test]
+fn what_a_field_holds_is_never_found(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    set(cx, |p| p.proxy.mode = ProxyMode::Manual);
+    let view = open_prefs(cx, &s);
+    // Numbers and the port refuse the marker and say so under the field, which is not searched
+    // either.
+    for id in [
+        "zoom",
+        "editor-font-size",
+        "response-font-size",
+        "body-cap",
+        "request-timeout",
+        "global-proxy-host",
+        "global-proxy-port",
+        "global-proxy-username",
+        "global-proxy-bypass",
+        "ca-file",
+        "script-timeout",
+        "history-limit",
+    ] {
+        type_marker(cx, &s, id, "enter");
+        let text = view.read_with(cx, |v, cx| v.input_text(id, cx));
+        assert_eq!(text.as_deref(), Some(MARKER), "{id}");
+    }
+    assert_unfindable(cx, &s, &view, "typed");
+    set(cx, |p| p.proxy.mode = ProxyMode::Pac);
+    type_marker(cx, &s, "global-proxy-pac", "enter");
+    assert_unfindable(cx, &s, &view, "a PAC file");
+    // Saved names that the pickers do not offer.
+    set(cx, |p| {
+        p.ui_font = Some(MARKER.into());
+        p.editor_font = Some(MARKER.into());
+        p.light_theme = Some(MARKER.into());
+        p.dark_theme = Some(MARKER.into());
+    });
+    assert_unfindable(cx, &s, &view, "a saved name");
 }
