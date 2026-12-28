@@ -407,6 +407,16 @@ async fn the_release_generators_notes_load_through_the_update_check() {
         notes.releases[0].groups[0].items[1].line(),
         "Add --json output to apinata run (#21)"
     );
+    let named: Vec<String> = (notes.releases[0].groups[0].items[0].issues.iter())
+        .map(|i| i.line())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "--json search keeps a hand-written filter (#15)",
+            "Search <b>everything</b> (#18)"
+        ]
+    );
 
     let a = offer_notes(GENERATED_NOTES, "0.0.1").await;
     assert_eq!(versions(&a), ["0.3.0", "0.2.0", "0.1.1", "0.1.0"]);
