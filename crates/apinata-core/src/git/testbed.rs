@@ -104,6 +104,32 @@ impl Bed {
         made.trim().to_owned()
     }
 
+    /// The options with a `git` that runs the shell lines `body` before the real one, whose path
+    /// is in `$real`.
+    #[cfg(unix)]
+    pub(super) fn with_git(&self, body: &str) -> GitOptions {
+        let sh = |script: &str, args: &[&str]| {
+            let mut cmd = Command::new("sh");
+            let out = cmd.args(["-c", script, "sh"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let real = sh("command -v git", &[]);
+        let bin = self.dir().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let text = format!(
+            "#!/bin/sh\nreal='{}'\n{body}\nexec \"$real\" \"$@\"\n",
+            real.trim()
+        );
+        // Another process writes it: a file this one still holds open could not be started.
+        let make = "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"";
+        sh(make, &[&text, bin.join("git").to_str().unwrap()]);
+        let mut path = bin.into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        self.opts.clone().env("PATH", path)
+    }
+
     /// The names in the git folder that start with `prefix`.
     pub(super) fn left(&self, prefix: &str) -> Vec<String> {
         fs::read_dir(self.root.join(".git"))

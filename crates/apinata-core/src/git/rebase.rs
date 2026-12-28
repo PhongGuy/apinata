@@ -14,7 +14,7 @@ use super::repo_lock::git_dir;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
-    held_lock, upstream_of, verify,
+    known_lock, upstream_of, verify,
 };
 use super::write::{has_identity, write_timeout};
 use super::{CommitError, GitOptions, SyncError, check_root, commit, redact_url, run, settle};
@@ -408,7 +408,7 @@ fn move_to(
     let dir =
         git_dir(root, opts).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
     let guard = settle::take_lock(dir).map_err(failed)?;
-    if let Some(lock) = held_lock(root, Some(branch), opts) {
+    if let Some(lock) = known_lock(root, Some(branch), opts).map_err(failed)? {
         return Err(SyncError::Busy { lock });
     }
     settle::prove(root, &guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
@@ -860,6 +860,21 @@ mod move_tests {
         bed.write(".git/refs/heads/main.lock", "");
         let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
         assert!(matches!(got, Err(SyncError::Busy { .. })), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        nothing_left(&bed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_cannot_be_looked_up_fails_before_anything_moves() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let opts = bed.with_git("case \"$*\" in *--git-path*) exit 1;; esac");
+        let got = move_to(&bed.root, "main", &local, &target, &opts);
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("its locks")),
+            "{got:?}"
+        );
         assert_eq!((bed.head(), bed.status()), (local, String::new()));
         nothing_left(&bed);
     }

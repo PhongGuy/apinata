@@ -514,11 +514,36 @@ fn configured_remote(root: &Path, remote: &str, opts: &GitOptions) -> Result<(),
 /// The first lock a move of `branch` and its files would need that some other process already
 /// holds; without a branch only the index and HEAD count.
 pub(super) fn held_lock(root: &Path, branch: Option<&str>, opts: &GitOptions) -> Option<PathBuf> {
-    let mut names = vec!["index.lock".to_owned(), "HEAD.lock".to_owned()];
-    names.extend(branch.map(|name| format!("refs/heads/{name}.lock")));
-    run::git_paths(root, opts, &names)?
+    run::git_paths(root, opts, &lock_names(branch))?
         .into_iter()
         .find(|lock| lock.exists())
+}
+
+/// As [`held_lock`], but `None` only when none of the locks is there. The error, git's or the
+/// disk's, means that nobody can tell, for a caller that must not write beside another git.
+pub(super) fn known_lock(
+    root: &Path,
+    branch: Option<&str>,
+    opts: &GitOptions,
+) -> Result<Option<PathBuf>, String> {
+    let names = lock_names(branch);
+    let locks = run::git_paths(root, opts, &names)
+        .filter(|locks| locks.len() == names.len())
+        .ok_or("git did not say where its locks are")?;
+    for lock in locks {
+        match lock.try_exists() {
+            Ok(true) => return Ok(Some(lock)),
+            Ok(false) => {}
+            Err(e) => return Err(format!("{} cannot be looked up: {e}", lock.display())),
+        }
+    }
+    Ok(None)
+}
+
+fn lock_names(branch: Option<&str>) -> Vec<String> {
+    let mut names = vec!["index.lock".to_owned(), "HEAD.lock".to_owned()];
+    names.extend(branch.map(|name| format!("refs/heads/{name}.lock")));
+    names
 }
 
 /// Why a failed fast-forward failed. Staged changes come first: a late lock refusal also

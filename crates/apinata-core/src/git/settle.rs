@@ -13,9 +13,9 @@ use super::rebase::clear_folders;
 use super::repo_lock::{FileLock, Polled, REPO_LOCK_WAIT, git_dir, poll_lock};
 use super::run::{self, Place};
 use super::stream::{CancelFlag, StreamError, git_stream_at};
-use super::sync::{current_branch, held_lock};
+use super::sync::{current_branch, known_lock};
 use super::write::write_timeout;
-use super::{GitError, GitOptions, redact_url};
+use super::{GitError, GitOptions, SyncError, redact_url};
 
 /// The ref that a move holds from before it touches a file until it is done. Git keeps one per
 /// worktree, and its two parents keep both ends from being collected.
@@ -70,7 +70,7 @@ enum Found {
     },
     /// Only on disk: a pipe, socket or device, which is never opened.
     Special,
-    /// Only on disk: this parent of the path is a link, or no folder.
+    /// Only on disk: this parent of the path is a link, no folder, or another repository.
     Behind(PathBuf),
 }
 
@@ -145,12 +145,8 @@ pub(super) fn finish(
 ) -> Result<(), GitError> {
     let top = &top_folder(root, options)?;
     // HEAD elsewhere: the move finished, or the user went on. Either way nothing is ours to undo.
-    if head_id(top, options)? != local {
+    if !stands(top, local, options)? {
         return drop_ref(top, id, options);
-    }
-    let branch = current_branch(top, options).ok();
-    if let Some(held) = held_lock(top, branch.as_deref(), options) {
-        return Err(locked(&held));
     }
     let modes = file_modes(top, options)?;
     let changes = changes(top, local, target, options).map_err(|e| cannot(&e))?;
@@ -171,25 +167,77 @@ pub(super) fn finish(
         None
     } else {
         let new = write_end(top, lock, target, &side(true), options).map_err(|e| cannot(&e))?;
+        // Filters ran for as long as they liked, and HEAD may have moved meanwhile.
+        if !stands(top, local, options)? {
+            return drop_ref(top, id, options);
+        }
         put_back(top, &changes, &old, &new, modes)?;
         Some(new)
     };
+    if !stands(top, local, options)? {
+        return match new {
+            None => drop_ref(top, id, options),
+            Some(_) => Err(unfinished(
+                "another program switched or committed while its files were put back",
+                "Compare the changed files with the last commit",
+            )),
+        };
+    }
     read_tree_reset(top, local, options)?;
     // The ref goes before the folders, which drop here.
     drop_ref(top, id, options)?;
     drop((old, new));
+    name_foreign(top, &changes);
     Ok(())
+}
+
+/// Whether HEAD is still at `local`. An error when another git holds a lock that a write here
+/// needs, or when nobody can tell.
+fn stands(top: &Path, local: &str, options: &GitOptions) -> Result<bool, GitError> {
+    if head_id(top, options)? != local {
+        return Ok(false);
+    }
+    let branch = match current_branch(top, options) {
+        Ok(name) => Some(name),
+        Err(SyncError::Detached) => None,
+        Err(e) => return Err(cannot(&e.to_string())),
+    };
+    match known_lock(top, branch.as_deref(), options) {
+        Ok(None) => Ok(true),
+        Ok(Some(held)) => Err(locked(&held)),
+        Err(why) => Err(cannot(&why)),
+    }
+}
+
+/// Log the files of the target that were left alone because they lie in another repository.
+fn name_foreign(top: &Path, changes: &[Change]) {
+    for change in changes.iter().filter(|c| c.old == Side::Absent) {
+        if let Ok(rel) = rel_path(&change.path)
+            && let Ok(Some(_)) = repository_above(top, &rel)
+            && top.join(&rel).symlink_metadata().is_ok()
+        {
+            tracing::warn!(
+                path = %shown(&rel),
+                "left alone while a team pull was undone: it lies in another repository"
+            );
+        }
+    }
 }
 
 /// The id the move ref holds, `None` without one. A git that fails here has no repository or
 /// refuses this one, which the caller's own git call reports.
 fn read_ref(root: &Path, options: &GitOptions) -> Result<Option<String>, GitError> {
-    full_id(root, MOVE_REF, options)
+    // Not `rev-parse`, which would also take a tag or branch of this name that a fetch brought.
+    printed_id(&["show-ref", "--verify", "--hash", MOVE_REF], root, options)
 }
 
 /// The full id `name` resolves to; `None` when git fails or prints anything but an id.
 fn full_id(cwd: &Path, name: &str, options: &GitOptions) -> Result<Option<String>, GitError> {
-    let out = run::git(&["rev-parse", "--verify", "-q", name], cwd, options)?;
+    printed_id(&["rev-parse", "--verify", "-q", name], cwd, options)
+}
+
+fn printed_id(args: &[&str], cwd: &Path, options: &GitOptions) -> Result<Option<String>, GitError> {
+    let out = run::git(args, cwd, options)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let id = text.trim();
     let whole = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
@@ -220,7 +268,9 @@ fn top_folder(root: &Path, options: &GitOptions) -> Result<PathBuf, GitError> {
     }
     let text = String::from_utf8(out.stdout)
         .map_err(|_| GitError::Malformed("the repository's path is not UTF-8".to_owned()))?;
-    Ok(PathBuf::from(text.trim_end_matches(['\n', '\r'])))
+    // One line ending and no more: a folder's name may end in one too.
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    Ok(PathBuf::from(text))
 }
 
 /// Whether git trusts this disk to keep the executable bit.
@@ -370,6 +420,34 @@ fn look(top: &Path, rel: &Path) -> Result<Found, GitError> {
     look_in(top, rel).map_err(|e| stuck(rel, &e))
 }
 
+/// What is on disk at `rel`, a path only the target has. In another repository's folder nothing
+/// is the move's.
+fn look_added(top: &Path, rel: &Path) -> Result<Found, GitError> {
+    let above = repository_above(top, rel).map_err(|e| stuck(rel, &e))?;
+    above.map_or_else(|| look(top, rel), |folder| Ok(Found::Behind(folder)))
+}
+
+/// The first folder above `rel`, below the top, that holds a `.git` of its own.
+fn repository_above(top: &Path, rel: &Path) -> io::Result<Option<PathBuf>> {
+    let parents = rel.ancestors().skip(1);
+    for parent in parents.take_while(|p| !p.as_os_str().is_empty()) {
+        match top.join(parent).join(".git").symlink_metadata() {
+            Ok(_) => return Ok(Some(parent.to_path_buf())),
+            Err(e) if not_there(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether nothing is at the path that was asked for; a file above it means the same.
+fn not_there(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// What is at `rel` in the folder `base`, following no link on the way or at the end.
 fn look_in(base: &Path, rel: &Path) -> io::Result<Found> {
     let mut parents: Vec<&Path> = rel.ancestors().skip(1).collect();
@@ -433,15 +511,14 @@ fn same(now: &Found, end: &Found, modes: bool) -> bool {
 fn all_at_local(top: &Path, changes: &[Change], old: &End, modes: bool) -> Result<bool, GitError> {
     for change in changes {
         let rel = rel_path(&change.path)?;
-        let now = look(top, &rel)?;
         let there = match change.old {
             // A folder here holds files of my own end, or is no work of the move.
-            Side::Absent => match now {
+            Side::Absent => match look_added(top, &rel)? {
                 Found::Absent | Found::Behind(_) | Found::Folder { empty: false } => true,
                 Found::Folder { empty: true } => change.new != Side::Submodule,
                 _ => false,
             },
-            side => same(&now, &old.found(side, &rel)?, modes),
+            side => same(&look(top, &rel)?, &old.found(side, &rel)?, modes),
         };
         if !there {
             return Ok(false);
@@ -498,10 +575,11 @@ fn put_back(
         let rel = rel_path(&change.path)?;
         let theirs = new.found(change.new, &rel)?;
         // Looked at again right here: a save since the first comparison must stay.
-        match judge(&look(top, &rel)?, &rel, &Found::Absent, &theirs, modes) {
+        let now = look_added(top, &rel)?;
+        match judge(&now, &rel, &Found::Absent, &theirs, modes) {
             Step::Undo => remove(top, &rel)?,
             Step::Leave => {}
-            // Behind a link or a file nothing is the move's, and no folder there is ours to remove.
+            // Behind a link, a file or another repository nothing is the move's, and no folder there is ours to remove.
             Step::InTheWay(_) => continue,
         }
         remove_empty_parents(top, &rel);
@@ -561,7 +639,12 @@ fn put(path: &Path, mine: &Found) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     match mine {
-        Found::File { bytes, exec } => create(path, *exec)?.write_all(bytes),
+        Found::File { bytes, exec } => {
+            let mut file = create(path, *exec)?;
+            file.write_all(bytes)?;
+            // On disk before the ref goes, or a power cut could leave it empty with no record.
+            file.sync_all()
+        }
         Found::Link(text) => link(text, path),
         Found::Submodule => fs::create_dir(path),
         // An end holds none of these.
@@ -670,13 +753,17 @@ pub(super) fn make_ref(
     }
     let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     // The empty old value makes git refuse when the ref exists.
-    write(&["update-ref", MOVE_REF, &id, ""], root, opts)?;
+    write(&["update-ref", "--no-deref", MOVE_REF, &id, ""], root, opts)?;
     Ok(id)
 }
 
 /// Delete the move ref while it still holds `id`.
 pub(super) fn drop_ref(cwd: &Path, id: &str, options: &GitOptions) -> Result<(), GitError> {
-    write(&["update-ref", "-d", MOVE_REF, id], cwd, options)
+    write(
+        &["update-ref", "--no-deref", "-d", MOVE_REF, id],
+        cwd,
+        options,
+    )
 }
 
 /// One call that changes the repository; a refusal naming a lock is `Busy`.
@@ -892,6 +979,249 @@ mod tests {
         assert_eq!(bed.read("x"), "saved\n");
         assert_eq!(bed.read("k.trig"), "mine\n");
         assert!(!marked(&bed));
+    }
+
+    /// Runs `sh` lines from a filter on `k.trig`, when git writes the target's end of it.
+    #[cfg(unix)]
+    fn while_the_target_is_written(bed: &Bed, lines: &str) {
+        let script = format!(
+            "text=$(cat)\necho \"$text\"\n[ \"$text\" = theirs ] || exit 0\n\
+             [ -e '{0}' ] && exit 0\n: > '{0}'\n\
+             unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX\ncd '{1}' || exit 1\n{lines}\n",
+            bed.dir().join("done").display(),
+            bed.root.display()
+        );
+        let filter = bed.dir().join("filter.sh");
+        fs::write(&filter, script).unwrap();
+        let smudge = format!("sh '{}'", filter.display());
+        bed.git(&["config", "filter.save.smudge", &smudge]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_head_that_moves_before_a_file_is_touched_ends_the_undo() {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            (".gitattributes", Some("k.trig filter=save\n")),
+            ("k.trig", Some("mine\n")),
+            ("x", Some("old text\n")),
+        ]);
+        let target = bed.commit(&[("k.trig", Some("theirs\n")), ("x", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("x", "new te");
+        while_the_target_is_written(&bed, &format!("git reset -q --hard {target} >&2"));
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!((bed.head(), bed.status()), (target, String::new()));
+        assert_eq!(bed.read("x"), "new text\n");
+        assert!(!marked(&bed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_taken_before_a_file_is_touched_stops_the_undo() {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            (".gitattributes", Some("k.trig filter=save\n")),
+            ("k.trig", Some("mine\n")),
+            ("x", Some("old text\n")),
+        ]);
+        let target = bed.commit(&[("k.trig", Some("theirs\n")), ("x", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("x", "new te");
+        while_the_target_is_written(&bed, ": > .git/index.lock");
+        let text = unfinished(settle_move(&bed.root, &bed.opts));
+        assert!(text.contains("index.lock is still there"), "{text}");
+        assert_eq!(bed.read("x"), "new te");
+        assert!(marked(&bed));
+    }
+
+    // The third look at HEAD is the one right before the index is reset.
+    #[cfg(unix)]
+    #[test]
+    fn a_head_that_moves_after_files_are_put_back_leaves_the_index() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("a.txt", "new text\n");
+        bed.git(&["add", "a.txt"]);
+        let staged = bed.git(&["ls-files", "-s"]);
+        let count = bed.dir().join("count");
+        let opts = bed.with_git(&format!(
+            "case \"$*\" in *'--verify -q HEAD') echo >> '{0}'\n\
+             [ $(wc -l < '{0}') = 3 ] && \"$real\" update-ref HEAD {target};; esac",
+            count.display()
+        ));
+        let text = unfinished(settle_move(&bed.root, &opts));
+        assert!(
+            text.contains("another program switched or committed"),
+            "{text}"
+        );
+        assert_eq!(bed.git(&["ls-files", "-s"]), staged);
+        assert_eq!(bed.head(), target);
+        assert!(marked(&bed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_cannot_be_looked_up_stops_the_undo() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("a.txt", "new te");
+        let opts = bed.with_git("case \"$*\" in *--git-path*) exit 1;; esac");
+        let text = unfinished(settle_move(&bed.root, &opts));
+        assert!(
+            text.contains("git did not say where its locks are"),
+            "{text}"
+        );
+        assert_eq!(bed.read("a.txt"), "new te");
+        assert!(marked(&bed));
+    }
+
+    #[test]
+    fn a_fetched_tag_or_branch_of_that_name_is_no_move() {
+        for kind in ["tags", "heads"] {
+            for two_parents in [false, true] {
+                let bed = Bed::new();
+                let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+                let target = bed.commit(&[("a.txt", Some("new text\n")), ("n", Some("n\n"))]);
+                let name = format!("refs/{kind}/{MOVE_REF}");
+                started(&bed, &local, &target);
+                let both = bed.git(&["rev-parse", MOVE_REF]);
+                bed.git(&["update-ref", "-d", MOVE_REF]);
+                let id = if two_parents { both.trim() } else { &target };
+                let origin = bed.dir().join("origin");
+                let origin = origin.to_str().unwrap();
+                bed.git(&["clone", "-q", "--bare", ".", origin]);
+                bed.git(&["-C", origin, "update-ref", &name, id]);
+                bed.git(&["fetch", "-q", origin, &format!("{name}:{name}")]);
+                // Both hold the target's text, as a half-done move would.
+                bed.write("a.txt", "new text\n");
+                bed.write("n", "n\n");
+                settle_move(&bed.root, &bed.opts).unwrap();
+                let what = format!("{kind}, two parents: {two_parents}");
+                assert_eq!(bed.read("a.txt"), "new text\n", "{what}");
+                assert_eq!(bed.status(), " M a.txt\n?? n\n", "{what}");
+                assert_eq!(bed.git(&["rev-parse", &name]).trim(), id, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ref_that_points_at_a_branch_goes_alone() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new\n"))]);
+        started(&bed, &local, &target);
+        let id = bed.git(&["rev-parse", MOVE_REF]);
+        bed.git(&["update-ref", "refs/heads/keep", id.trim()]);
+        bed.git(&["update-ref", "-d", MOVE_REF]);
+        bed.git(&["symbolic-ref", MOVE_REF, "refs/heads/keep"]);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(!marked(&bed));
+        assert_eq!(
+            bed.git(&["for-each-ref", "refs/heads/keep"])
+                .lines()
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_name_ends_in_a_line_break_is_settled() {
+        let mut bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        let root = bed.dir().join("repo\n");
+        fs::rename(&bed.root, &root).unwrap();
+        bed.root = root;
+        bed.write("a.txt", "new te");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("a.txt"), "old text\n");
+        assert!(!marked(&bed));
+    }
+
+    /// Every warning `f` logs on this thread, as text.
+    fn warnings(f: impl FnOnce()) -> String {
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing::span::{Attributes, Id, Record};
+
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<String>>);
+        impl Visit for Log {
+            fn record_debug(&mut self, _: &Field, value: &dyn std::fmt::Debug) {
+                self.0.lock().unwrap().push_str(&format!("{value:?}\n"));
+            }
+        }
+        impl tracing::Subscriber for Log {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                event.record(&mut self.clone());
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+        let log = Log::default();
+        tracing::subscriber::with_default(log.clone(), f);
+        log.0.lock().unwrap().clone()
+    }
+
+    // The target turns the submodule `sub` into ordinary files. They are the same as the ones
+    // checked out in it, which belong to that repository.
+    #[test]
+    fn files_inside_another_repository_stay() {
+        for cut in [false, true] {
+            let bed = Bed::new();
+            bed.git(&["init", "-q", "sub"]);
+            bed.write("sub/a", "same\n");
+            bed.git(&["-C", "sub", "add", "a"]);
+            let who = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+            bed.git(&[&["-C", "sub"], &who[..], &["commit", "-q", "-m", "a"]].concat());
+            let local = bed.commit(&[("x", Some("old text\n"))]);
+            let blob = |text: &str| {
+                bed.write("../blob", text);
+                let id = bed.git(&["hash-object", "-w", "--no-filters", "../blob"]);
+                id.trim().to_owned()
+            };
+            let (a, x) = (blob("same\n"), blob("new text\n"));
+            bed.git(&["update-index", "--force-remove", "sub"]);
+            for (id, path) in [(a, "sub/a"), (x, "x")] {
+                let entry = format!("100644,{id},{path}");
+                bed.git(&["update-index", "--add", "--cacheinfo", &entry]);
+            }
+            let tree = bed.git(&["write-tree"]);
+            let target = bed.git(&["commit-tree", tree.trim(), "-p", &local, "-m", "files"]);
+            // The index is at `local` first, or the reset would delete the files itself.
+            bed.git(&["read-tree", &local]);
+            started(&bed, &local, target.trim());
+            if cut {
+                bed.write("x", "new te");
+            }
+            let log = warnings(|| settle_move(&bed.root, &bed.opts).unwrap());
+            assert_eq!(bed.read("sub/a"), "same\n", "cut: {cut}");
+            assert_eq!(bed.git(&["-C", "sub", "status", "--porcelain"]), "");
+            assert_eq!(
+                (bed.read("x"), bed.status()),
+                ("old text\n".into(), String::new())
+            );
+            assert!(!marked(&bed));
+            assert!(
+                log.contains("sub/a"),
+                "the file left alone is named: {log:?}"
+            );
+        }
     }
 
     #[cfg(windows)]
