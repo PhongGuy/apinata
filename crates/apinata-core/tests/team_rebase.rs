@@ -38,7 +38,7 @@ pub fn teammate(sb: &Sandbox, edits: &[(&str, Option<&str>)]) -> String {
 }
 
 /// A clone whose `main` already holds `files`, pushed by the teammate and fast-forwarded.
-fn base_with(sb: &Sandbox, files: &[(&str, Option<&str>)]) -> PathBuf {
+pub fn base_with(sb: &Sandbox, files: &[(&str, Option<&str>)]) -> PathBuf {
     let col = cloned(sb);
     if !files.is_empty() {
         teammate(sb, files);

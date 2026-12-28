@@ -715,3 +715,91 @@ fn an_undo_that_fails_adds_no_env_rule() {
     assert!(matches!(got, Err(GitError::Unfinished(_))), "{got:?}");
     assert_eq!(text(&h.col, ".gitignore"), "target/\nno");
 }
+
+/// [`plain`] with a cut-off file, and a branch `side` that holds two edits of `gone.yml` and a
+/// file of its own.
+fn with_a_side_branch(sb: &Sandbox) -> Half {
+    let h = plain(sb);
+    sb.git(&h.col, &["switch", "-q", "-c", "side"]);
+    let edits = [("s.txt", Some("s\n")), ("gone.yml", Some("one\n"))];
+    edit(sb, &h.col, &edits);
+    edit(sb, &h.col, &[("gone.yml", Some("two\n"))]);
+    sb.git(&h.col, &["switch", "-q", "main"]);
+    write(&h.col, "f/r.yml", "new te");
+    h
+}
+
+fn told(got: Result<(), GitError>) -> String {
+    match got {
+        Err(GitError::Unfinished(text)) => text,
+        other => panic!("expected Unfinished, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_undo_waits_until_my_merge_is_aborted() {
+    let sb = Sandbox::new();
+    let h = with_a_side_branch(&sb);
+    sb.git(&h.col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    assert_eq!(
+        told(settle_move(&h.col, &sb.options())),
+        "A team pull was interrupted, and a merge is still open here. Nothing is lost. \
+         Abort the merge instead of committing it, then try again."
+    );
+    assert!(commit_all(&h.col, "m", &sb.options()).is_err());
+    assert!(h.col.join(".git/MERGE_HEAD").exists() && marked(&sb, &h.col));
+    assert_eq!(
+        (text(&h.col, "f/r.yml"), text(&h.col, "s.txt")),
+        ("new te".into(), "s\n".into())
+    );
+    sb.git(&h.col, &["merge", "--abort"]);
+    assert!(commit_all(&h.col, "m", &sb.options()).unwrap().is_none());
+    assert_eq!(rev(&sb, &h.col, "HEAD"), h.local);
+    assert_eq!(text(&h.col, "f/r.yml"), OLD);
+    assert!(!h.col.join("s.txt").exists() && !marked(&sb, &h.col));
+}
+
+#[test]
+fn an_undo_waits_until_my_conflicts_are_resolved() {
+    let sb = Sandbox::new();
+    let h = with_a_side_branch(&sb);
+    sb.git(
+        &h.col,
+        &[
+            "read-tree",
+            "-i",
+            "-m",
+            "--aggressive",
+            "side~1",
+            "HEAD",
+            "side",
+        ],
+    );
+    write(&h.col, "gone.yml", "mine\n");
+    assert_eq!(
+        told(settle_move(&h.col, &sb.options())),
+        "A team pull was interrupted, and some files still have conflicts from git. Nothing is \
+         lost. Resolve them, then try again."
+    );
+    assert!(!sb.git(&h.col, &["ls-files", "-u"]).is_empty());
+    sb.git(&h.col, &["add", "gone.yml"]);
+    settle_move(&h.col, &sb.options()).unwrap();
+    assert_eq!(
+        (text(&h.col, "f/r.yml"), text(&h.col, "gone.yml")),
+        (OLD.into(), "mine\n".into())
+    );
+    assert!(!marked(&sb, &h.col));
+}
+
+#[test]
+fn a_merge_without_a_cut_off_pull_blocks_nothing() {
+    let sb = Sandbox::new();
+    let h = with_a_side_branch(&sb);
+    write(&h.col, "f/r.yml", OLD);
+    sb.git(&h.col, &["update-ref", "-d", MOVE]);
+    sb.git(&h.col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    settle_move(&h.col, &sb.options()).unwrap();
+    write(&h.col, "own.txt", "mine\n");
+    commit_all(&h.col, "m", &sb.options()).unwrap().unwrap();
+    assert_eq!(rev(&sb, &h.col, "HEAD^2"), rev(&sb, &h.col, "side"));
+}

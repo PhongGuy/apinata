@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use super::branch::{self, Untracked, lines};
 use super::renames::is_ancestor;
 use super::repo_lock::git_dir;
+use super::settle::Open;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::sync::{
     UpstreamRef, config_value, counts, current_branch, failed, fast_forward, from_fetch, from_git,
@@ -80,8 +81,30 @@ pub enum ConflictKind {
 /// nothing is unpushed, otherwise a rebase of the unpushed commits. A rebase that stops falls
 /// back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
 /// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
-/// from before is kept at `refs/apinata/pre-sync`.
+/// from before is kept at `refs/apinata/pre-sync`. When another program moves the branch meanwhile,
+/// the pull starts over once.
 pub fn rebase_pull(
+    root: &Path,
+    copies: &Path,
+    cancel: &CancelFlag,
+    opts: &GitOptions,
+) -> Result<RebasePulled, SyncError> {
+    for _ in 0..2 {
+        match pull_once(root, copies, cancel, opts) {
+            // Dirty with a clean tree: HEAD moved, for one because another window finished the
+            // same pull first. That is no edit of the user's.
+            Err(SyncError::Dirty) => {
+                branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+            }
+            done => return done,
+        }
+    }
+    Err(failed(
+        "Another program keeps moving this branch. Try again in a moment.".to_owned(),
+    ))
+}
+
+fn pull_once(
     root: &Path,
     copies: &Path,
     cancel: &CancelFlag,
@@ -407,7 +430,8 @@ pub(super) fn clear_folders(dir: &Path, prefix: &str) {
 }
 
 /// Move `branch` and the user's files from `local` to `target`, or leave both as they were. A
-/// save, a commit or a switch in the way is `Dirty`.
+/// save, a commit or a switch in the way is `Dirty`; an edit that `status` does not show, or a
+/// merge the user has open, is `Failed`.
 fn move_to(
     root: &Path,
     branch: &str,
@@ -450,7 +474,11 @@ fn move_to(
         }
         Ok(done) if refused(&done.stderr) => {
             let _ = settle::drop_ref(root, &id, opts);
-            return Err(SyncError::Dirty);
+            // An edit git was told not to look at can't be committed, so only git's text helps.
+            return Err(match branch::ready(root, opts, Untracked::Refuse) {
+                Ok(()) => failed(redact_url(&done.text())),
+                Err(e) => from_switch(e),
+            });
         }
         Ok(done) => match run::refused_lock(&done.stderr, root) {
             Some(lock) => SyncError::Busy { lock },
@@ -464,25 +492,34 @@ fn move_to(
     Err(error)
 }
 
-/// `Dirty` unless HEAD is on `branch` and at `local`.
+/// `Dirty` unless HEAD is on `branch` and at `local`, and `Failed` while a merge or conflicts of
+/// the user's are open there, which a reset would drop.
 fn stands(root: &Path, branch: &str, local: &str, opts: &GitOptions) -> Result<(), SyncError> {
     match current_branch(root, opts) {
         Ok(name) if name == branch => {}
         Ok(_) | Err(SyncError::Detached) => return Err(SyncError::Dirty),
         Err(e) => return Err(e),
     }
-    match verify(root, "HEAD", opts)?.as_deref() == Some(local) {
-        true => Ok(()),
-        false => Err(SyncError::Dirty),
+    if verify(root, "HEAD", opts)?.as_deref() != Some(local) {
+        return Err(SyncError::Dirty);
     }
+    let text = match settle::open_work(root, opts).map_err(from_git)? {
+        None => return Ok(()),
+        Some(Open::Merge) => "A merge is still open here. Finish or abort it, then try again.",
+        Some(Open::Conflicts) => {
+            "Some files still have conflicts from git. Resolve them, then try again."
+        }
+    };
+    Err(failed(text.to_owned()))
 }
 
 /// Whether `reset --keep` refused over the user's work, which it does before it changes anything.
 fn refused(stderr: &str) -> bool {
-    const REFUSALS: [&str; 3] = [
+    const REFUSALS: [&str; 4] = [
         "error: Entry '",
         "error: Untracked working tree file '",
         "error: Updating '",
+        "fatal: Cannot do a keep reset in the middle of a merge.",
     ];
     let refusal = |line: &str| REFUSALS.iter().any(|start| line.starts_with(start));
     stderr.lines().any(refusal)

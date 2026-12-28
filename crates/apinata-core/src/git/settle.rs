@@ -58,6 +58,13 @@ struct Change {
     kept: bool,
 }
 
+/// Work of the user's in the index that no commit holds yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Open {
+    Merge,
+    Conflicts,
+}
+
 /// Paths of `local` by the entry of the disk each leads to.
 type Entries<'a> = HashMap<twins::Entry, Vec<&'a Path>>;
 
@@ -227,7 +234,7 @@ pub(super) fn finish(
 }
 
 /// Whether HEAD is still at `local`. An error when another git holds a lock that a write here
-/// needs, or when nobody can tell.
+/// needs, when the user has a merge or conflicts open, or when nobody can tell.
 fn stands(top: &Path, local: &str, options: &GitOptions) -> Result<bool, GitError> {
     if head_id(top, options)? != local {
         return Ok(false);
@@ -238,9 +245,43 @@ fn stands(top: &Path, local: &str, options: &GitOptions) -> Result<bool, GitErro
         Err(e) => return Err(cannot(&e.to_string())),
     };
     match known_lock(top, branch.as_deref(), options) {
-        Ok(None) => Ok(true),
-        Ok(Some(held)) => Err(locked(&held)),
-        Err(why) => Err(cannot(&why)),
+        Ok(None) => {}
+        Ok(Some(held)) => return Err(locked(&held)),
+        Err(why) => return Err(cannot(&why)),
+    }
+    // The undo would clear the index and with it what the merge brought. Only aborting is offered:
+    // a finished merge moves HEAD, and then what the pull left half written stays as an edit.
+    match open_work(top, options)? {
+        None => Ok(true),
+        Some(Open::Merge) => Err(unfinished(
+            "a merge is still open here",
+            "Abort the merge instead of committing it",
+        )),
+        Some(Open::Conflicts) => Err(unfinished(
+            "some files still have conflicts from git",
+            "Resolve them",
+        )),
+    }
+}
+
+/// The merge or the conflicts the user has open in the repository holding `root`.
+pub(super) fn open_work(root: &Path, options: &GitOptions) -> Result<Option<Open>, GitError> {
+    let named = run::git_paths(root, options, &["MERGE_HEAD"]);
+    let Some([merge]) = named.as_deref() else {
+        return Err(GitError::Malformed(
+            "git did not name its folder".to_owned(),
+        ));
+    };
+    if merge.try_exists()? {
+        return Ok(Some(Open::Merge));
+    }
+    // From the top, since git lists only what is below its folder.
+    let top = top_folder(root, options)?;
+    let args = ["ls-files", "-u", "-z"];
+    let out = run::git(&args, &top, options)?;
+    match out.status.success() {
+        true => Ok((!out.stdout.is_empty()).then_some(Open::Conflicts)),
+        false => Err(out.failed(&args)),
     }
 }
 

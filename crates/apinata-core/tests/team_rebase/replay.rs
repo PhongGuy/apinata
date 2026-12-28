@@ -356,3 +356,145 @@ fn a_fast_forward_still_checks_signatures_when_asked_to() {
     );
     untouched(&sb, &col, &local);
 }
+
+/// The real git, for the lines of a wrapper.
+#[cfg(unix)]
+fn real() -> String {
+    format!("'{}'", real_git().display())
+}
+
+// The ref is made between the two looks at HEAD, so the other window finishes in between.
+#[cfg(unix)]
+#[test]
+fn another_window_that_finishes_first_is_no_edit() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let tip = teammate(&sb, &[("x.txt", Some("x\n"))]);
+    let other = format!("{} merge -q --ff-only origin/main", real());
+    let (opts, _) = wrapped(&sb, "other", "commit-tree", &other, "");
+    assert_eq!(pull_with(&sb, &col, &opts).unwrap(), RebasePulled::UpToDate);
+    assert_eq!(rev(&sb, &col, "HEAD"), tip);
+    untouched(&sb, &col, &tip);
+}
+
+#[cfg(unix)]
+#[test]
+fn another_window_at_a_newer_tip_is_followed() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    let seed = sb.path().join("seed");
+    let newer = edit(&sb, &seed, &[("y.txt", Some("y\n"))]);
+    let git = real();
+    let other = format!(
+        "{git} -C '{}' push -q origin main; {git} pull -q --ff-only",
+        seed.display()
+    );
+    let (opts, _) = wrapped(&sb, "other", "commit-tree", &other, "");
+    pull_with(&sb, &col, &opts).unwrap();
+    assert_eq!(text(&col, "y.txt"), "y\n");
+    untouched(&sb, &col, &newer);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_branch_that_keeps_moving_ends_the_pull_after_one_repeat() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    let other = format!("{} commit -q --allow-empty -m other", real());
+    let (opts, log) = wrapped(&sb, "other", "commit-tree", &other, "");
+    let got = pull_with(&sb, &col, &opts);
+    let told = "Another program keeps moving this branch. Try again in a moment.";
+    assert!(
+        matches!(&got, Err(SyncError::Failed { stderr }) if stderr == told),
+        "{got:?}"
+    );
+    let tries = fs::read_to_string(log).unwrap();
+    assert_eq!(tries.matches(" commit-tree ").count(), 2, "{tries}");
+    assert!(clean(&sb, &col) && !marked(&sb, &col));
+}
+
+#[test]
+fn an_edit_git_does_not_look_at_is_kept_and_named() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("e.txt", Some("public\n"))]);
+        let local = rev(&sb, &col, "HEAD");
+        teammate(&sb, &[("e.txt", Some("changed\n"))]);
+        sb.git(&col, &["update-index", flag, "e.txt"]);
+        write(&col, "e.txt", "PRIVATE\n");
+        let got = pull(&sb, &col, &copies(&sb));
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("'e.txt'")),
+            "{flag}: {got:?}"
+        );
+        assert_eq!(text(&col, "e.txt"), "PRIVATE\n", "{flag}");
+        untouched(&sb, &col, &local);
+    }
+}
+
+/// My unpushed `c.txt` against a teammate's `b.txt`, which apply cleanly, and the wrapper that
+/// runs `lines` before every git call named `on`.
+#[cfg(unix)]
+fn beside_an_open_merge(sb: &Sandbox, on: &str, lines: &str) -> (PathBuf, GitOptions) {
+    let col = base_with(sb, &[("b.txt", Some("base\n"))]);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    edit(sb, &col, &[("b.txt", Some("side one\n"))]);
+    edit(sb, &col, &[("b.txt", Some("side two\n"))]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    edit(sb, &col, &[("c.txt", Some("c\n"))]);
+    teammate(sb, &[("b.txt", Some("theirs\n"))]);
+    let (opts, _) = wrapped(sb, "merging", on, lines, "");
+    (col, opts)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_opened_during_a_pull_is_left_alone() {
+    // Before the last look at HEAD, and after it.
+    for (on, sees) in [("update-index", true), ("reset", false)] {
+        let sb = Sandbox::new();
+        let merge = format!("{} merge -q --no-commit origin/main", real());
+        let (col, opts) = beside_an_open_merge(&sb, on, &merge);
+        let local = rev(&sb, &col, "HEAD");
+        let got = pull_with(&sb, &col, &opts);
+        let told = "A merge is still open here. Finish or abort it, then try again.";
+        match &got {
+            Err(SyncError::Failed { stderr }) if sees => assert_eq!(stderr, told, "{on}"),
+            Err(SyncError::Dirty) if !sees => {}
+            other => panic!("{on}: {other:?}"),
+        }
+        assert!(col.join(".git/MERGE_HEAD").exists(), "{on}");
+        assert_eq!(text(&col, "b.txt"), "theirs\n", "{on}");
+        assert_eq!(
+            sb.git(&col, &["diff", "--cached", "--name-only"]),
+            "b.txt\n"
+        );
+        assert!(!marked(&sb, &col), "{on}");
+        sb.git(&col, &["merge", "--abort"]);
+        assert_eq!(rev(&sb, &col, "HEAD"), local, "{on}");
+        let got = pull(&sb, &col, &copies(&sb)).unwrap();
+        assert!(
+            matches!(got, RebasePulled::Rebased { unpushed: 1, .. }),
+            "{on}: {got:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn conflicts_that_appear_during_a_pull_are_left_alone() {
+    let sb = Sandbox::new();
+    let conflict = format!("{} read-tree -i -m --aggressive side~1 HEAD side", real());
+    let (col, opts) = beside_an_open_merge(&sb, "update-index", &conflict);
+    let got = pull_with(&sb, &col, &opts);
+    let told = "Some files still have conflicts from git. Resolve them, then try again.";
+    assert!(
+        matches!(&got, Err(SyncError::Failed { stderr }) if stderr == told),
+        "{got:?}"
+    );
+    let open = sb.git(&col, &["ls-files", "-u"]);
+    assert_eq!(open.lines().count(), 3, "{open}");
+    assert!(!marked(&sb, &col));
+}
