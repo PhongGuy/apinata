@@ -493,11 +493,15 @@ fn nested_lines_become_the_issues_of_the_change_above() {
 #[test]
 fn a_nested_line_without_a_readable_change_above_is_ignored() {
     let got = parse_lists(&format!(
-        "  - Before anything #1\n* Good (#2)\n### Fixes\n  - Under a heading #3\n* {REPO}/pull/4\n  - Under an unreadable change #5\n* Fine (#6)\n"
+        "  - Before anything #1\n* Good (#2)\n### Fixes\n  - Under a heading #3\n* Fine (#4)\n  - Its own #5\n* {REPO}/pull/6\n  - Under an unreadable change #7\n* Last (#8)\n"
     ));
     assert_eq!(
         got,
-        [("Good".to_owned(), vec![]), ("Fine".to_owned(), vec![])]
+        [
+            ("Good".to_owned(), vec![]),
+            ("Fine".to_owned(), vec![("Its own".to_owned(), 5)]),
+            ("Last".to_owned(), vec![]),
+        ]
     );
 }
 
@@ -508,7 +512,9 @@ fn a_strangers_issue_title_becomes_plain_text_without_addresses() {
         "* Fix (#1)\n\
          \x20 - a \\@\u{2060}octocat \\#\u{2060}7 \\<b\\>x\\<\\/b\\> \\[l\\]\\(https\\:\u{2060}\\/\\/e\\.example\\) `code @x` \\` \\*\\*b\\*\\* \\\\ GH\\-\u{2060}7 \u{2060}\\$\u{2060}x #2\n\
          \x20 - See HTTPS\\:\u{2060}\\/\\/e\\.example\\/x now #3\n\
-         \x20 - https\\:\u{2060}\\/\\/e\\.example #4\n",
+         \x20 - https\\:\u{2060}\\/\\/e\\.example #4\n\
+         \x20 - Plain http\\:\u{2060}\\/\\/e\\.example too #5\n\
+         \x20 - Broken \\[https\\:\u{2060}\\/\\/e\\.example\\]\\(https\\:\u{2060}\\/\\/e\\.example\\) link #6\n",
     );
     let names: Vec<(&str, u64)> = got[0].1.iter().map(|(t, n)| (t.as_str(), *n)).collect();
     assert_eq!(
@@ -517,6 +523,8 @@ fn a_strangers_issue_title_becomes_plain_text_without_addresses() {
             (r"a @octocat #7 <b>x</b> [l] code @x ` **b** \ GH-7 $x", 2),
             ("See now", 3),
             ("Issue", 4),
+            ("Plain too", 5),
+            ("Broken link", 6),
         ]
     );
 }
@@ -530,17 +538,19 @@ fn a_name_with_nothing_to_see_reads_issue() {
         "\u{2800}",
         "\u{a0}",
         "",
+        "\u{fe0f}\u{e0100}",
     ];
     let lines: String = (blanks.iter().enumerate())
         .map(|(i, b)| format!("  - {b} #{}\n", i + 1))
         .collect();
     let got = parse_lists(&format!(
-        "* Fix (#9)\n{lines}  - \u{1f389} #7\n  - ??? #8\n"
+        "* Fix (#9)\n{lines}  - \u{1f389} #8\n  - ??? #9\n"
     ));
     let names: Vec<&str> = got[0].1.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
         names,
         [
+            "Issue",
             "Issue",
             "Issue",
             "Issue",

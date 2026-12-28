@@ -351,15 +351,17 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// `s` with every web address cut out, also one inside a word, so no terminal turns it into
-/// a link.
+/// `s` without its `http://` and `https://` addresses, also one inside a word, and without
+/// the opening bracket or quote left before each.
 fn without_urls(s: &str) -> String {
     let words = s.split_whitespace().filter_map(|word| {
         let lower = word.to_ascii_lowercase();
         let at = (["https://", "http://"].iter())
             .filter_map(|u| lower.find(u))
             .min();
-        let kept = at.map_or(word, |i| word[..i].trim_end_matches(['(', '<', '"', '\'']));
+        let kept = at.map_or(word, |i| {
+            word[..i].trim_end_matches(['(', '[', '<', '"', '\''])
+        });
         (!kept.is_empty()).then_some(kept)
     });
     words.collect::<Vec<_>>().join(" ")
