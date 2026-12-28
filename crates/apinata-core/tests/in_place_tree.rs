@@ -4,8 +4,8 @@
 use crate::tree_support;
 
 use apinata_core::{
-    Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, IgnorePolicy, ItemKind,
-    ItemPath, OpenOptions, Trash, TrashError, TrashHandle, TrashLog, TreeError, item_ops,
+    AdoptError, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, IgnorePolicy,
+    ItemKind, ItemPath, OpenOptions, Trash, TrashError, TrashHandle, TrashLog, TreeError, item_ops,
     restore_blocker,
 };
 use std::ffi::OsString;
@@ -1572,4 +1572,91 @@ fn a_folder_named_as_a_workspace_file_is_an_item() {
     assert_eq!(rows(&c), shown);
     c.delete(&ip("Workspace.yml")).expect("deletes");
     assert!(!exists(&dir, "Workspace.yml"));
+}
+
+/// A collection that still shows the row `item`, whose file is settings by now.
+fn stale_settings(item: &str) -> (TempDir, Collection) {
+    let (dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("g/x.yml", &request("x", 1)),
+        ("h/Environments/dev.yml", &request("dev", 1)),
+        ("Workspace.yml", &request("Workspace", 2)),
+        ("into/x.yml", &request("x", 1)),
+    ]);
+    match item {
+        "g/Folder.yml" => {
+            let made = c.create_request(&ip("g"), "Folder").expect("creates");
+            assert_eq!(made, ip(item));
+        }
+        "Workspace.yml" => fs::write(dir.path().join(item), WORKSPACE).expect("write"),
+        _ => {
+            let to = DropTarget::Inside(ItemPath::root());
+            c.move_item(&ip("h/Environments"), to).expect("moves");
+        }
+    }
+    assert!(rows(&c).iter().any(|row| row == item), "{item}");
+    (dir, c)
+}
+
+#[test]
+fn a_row_whose_file_is_settings_now_is_not_taken() {
+    let ways = [
+        ("delete", "deleted"),
+        ("for good", "deleted"),
+        ("trash", "deleted"),
+        ("logged", "deleted"),
+        ("rename", "renamed"),
+        ("move", "moved"),
+        ("place", "moved"),
+        ("cut", "deleted"),
+    ];
+    for item in [
+        "g/Folder.yml",
+        "Workspace.yml",
+        "Environments",
+        "Environments/dev.yml",
+    ] {
+        for (way, done) in ways {
+            let what = format!("{way} {item}");
+            let (dir, mut c) = stale_settings(item);
+            if !ignores_case(&dir) {
+                return;
+            }
+            let (_, cut) = c.paste_source(&ip(item)).expect("source").for_cut();
+            let before = listing(dir.path());
+            let err = take(&mut c, item, way, &cut).expect_err(&what);
+            assert_eq!(listing(dir.path()), before, "{what}: {err}");
+            // A logged delete reads only the folder's own entries again, before it asks for the row.
+            if way == "logged" {
+                c.reload();
+            } else {
+                let text = format!("it changed on disk, so nothing was {done}");
+                assert_eq!(err, text, "{what}");
+            }
+            assert_eq!(loaded(&c), as_opened(&dir), "{what}");
+            assert!(!rows(&c).iter().any(|row| row == item), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_conflict_copy_of_settings_does_not_open_as_a_request() {
+    for item in ["f/Folder.yml", "Workspace.yml", "Environments/dev.yml"] {
+        let (dir, mut c) = with_settings();
+        if !ignores_case(&dir) {
+            return;
+        }
+        for (old, new) in RESPELLED {
+            respell(&dir, old, new);
+        }
+        let before = loaded(&c);
+        let copy = request("copy", 1);
+        let result = c.adopt_conflict_copy(&ip(item), copy.as_bytes());
+        assert!(
+            matches!(result, Err(AdoptError::NotARequest)),
+            "{item}: {result:?}"
+        );
+        assert_eq!(loaded(&c), before, "{item}");
+    }
 }

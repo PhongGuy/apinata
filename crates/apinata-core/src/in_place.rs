@@ -1,8 +1,8 @@
 //! Tells an entry on disk from another one that has its name, or that a link leads to, and
 //! removes or renames an entry only while it is the one that was loaded.
 
-use crate::collection::settings_name::has_kind;
-use crate::collection::{ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE, WORKSPACE_FILE};
+use crate::collection::settings_name::{has_kind, settings_part};
+use crate::collection::{ENVIRONMENTS_DIR, FOLDER_FILE, Ignore, ROOT_FILE, WORKSPACE_FILE};
 use crate::error::{DiskAction, TreeError};
 use crate::item_path::ItemPath;
 use std::collections::{HashMap, HashSet};
@@ -37,6 +37,9 @@ pub(crate) enum Spot<'a> {
         root: &'a Path,
         item: &'a ItemPath,
         kind: Kind,
+        /// What the collection ignores, to refuse an item that is settings by now; `None` for
+        /// settings that are removed on purpose.
+        ignore: Option<&'a Ignore>,
     },
     /// The file of an environment, and the folder it was read from with every link resolved;
     /// `None` when that could not be told.
@@ -74,19 +77,31 @@ impl Refusal {
 
 impl Spot<'_> {
     /// Refuses what would reach another entry: a way through a linked folder, a name that its
-    /// folder lists in another spelling, or on Windows a name it reads as another. A linked file
-    /// passes, since only the link is acted on, and so does what is missing, which the caller
-    /// judges.
+    /// folder lists in another spelling, or on Windows a name it reads as another. Refuses what is
+    /// settings by now, too. A linked file passes, since only the link is acted on, and so does
+    /// what is missing, which the caller judges.
     pub(crate) fn check(&self) -> Result<(), Refusal> {
-        let (root, item, kind) = match *self {
-            Spot::Item { root, item, kind } => (root, item, kind),
+        let (root, item, kind, ignore) = match *self {
+            Spot::Item {
+                root,
+                item,
+                kind,
+                ignore,
+            } => (root, item, kind, ignore),
             Spot::Environment { path, parent } => return check_environment(path, parent),
         };
         check_kinds(root, item, kind)?;
         // Always a fresh listing, since an old answer could let the wrong entry go.
-        match Listings::default().alias(root, item)? {
-            Some(_) => Err(Refusal::Changed),
-            None => Ok(()),
+        if Listings::default().alias(root, item)?.is_some() {
+            return Err(Refusal::Changed);
+        }
+        match ignore.map_or(Ok(None), |ignore| settings_part(ignore, item)) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(Refusal::Changed),
+            Err(source) => Err(Refusal::Io {
+                path: item.to_path(root),
+                source,
+            }),
         }
     }
 
