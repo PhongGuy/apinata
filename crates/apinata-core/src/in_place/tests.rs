@@ -350,6 +350,8 @@ fn a_name_in_another_spelling_is_not_the_file() {
     let dir = dir_with(&["Notes.txt", "Folder.yml"]);
     fs::create_dir(dir.path().join("Sub")).expect("mkdir");
     fs::write(dir.path().join("Sub/n.txt"), "n").expect("write");
+    fs::create_dir(dir.path().join("f")).expect("mkdir");
+    fs::write(dir.path().join("f/Folder.yml"), "s").expect("write");
     let ignores_case = dir.path().join("NOTES.TXT").exists();
     assert!(ignores_case || !cfg!(windows), "names ignore case there");
     let other = |same| if ignores_case { same } else { FileAt::Missing };
@@ -358,8 +360,9 @@ fn a_name_in_another_spelling_is_not_the_file() {
         ("sub/n.txt", other(FileAt::Renamed)),
         // The folder's name decides, whether or not the file is there.
         ("sub/gone.txt", other(FileAt::Renamed)),
-        // A collection reads its settings under any spelling.
-        ("folder.yml", other(FileAt::File)),
+        // A collection reads its settings under any spelling, and the root has no `folder.yml`.
+        ("f/folder.yml", other(FileAt::File)),
+        ("folder.yml", other(FileAt::Renamed)),
         ("Notes.txt", FileAt::File),
         ("Sub/n.txt", FileAt::File),
     ] {

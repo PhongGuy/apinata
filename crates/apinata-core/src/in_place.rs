@@ -3,8 +3,10 @@
 
 use crate::collection::settings_name::{has_kind, settings_part};
 use crate::collection::{ENVIRONMENTS_DIR, FOLDER_FILE, Ignore, ROOT_FILE, WORKSPACE_FILE};
+use crate::document::read_regular_text;
 use crate::error::{DiskAction, TreeError};
 use crate::item_path::ItemPath;
+use crate::workspace_file::is_workspace_text;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -267,8 +269,7 @@ pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FileAt::Missing),
             Err(source) => return Err(Refusal::Io { path: full, source }),
         };
-        // Settings count under any spelling, but a folder called `Folder.yml` is none.
-        if !(found_by_lookup(&parts[..=ix]) && has_kind(name, &meta)) {
+        if !is_settings(&parts[..=ix], &full, &meta) {
             let names = names_in(&dir).map_err(|source| Refusal::Io { path: dir, source })?;
             if !names.contains(OsStr::new(name)) {
                 return Ok(FileAt::Renamed);
@@ -284,6 +285,20 @@ pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
         dir = full;
     }
     Ok(FileAt::File)
+}
+
+/// Whether the entry at `full`, which the disk finds as `parts` below the root, is settings that a
+/// collection reads under any spelling. What can't be told is none, so its exact name decides.
+fn is_settings(parts: &[&str], full: &Path, meta: &fs::Metadata) -> bool {
+    let is_read = match parts {
+        // The root has no `folder.yml`, and what lies in `environments` is no folder of the tree.
+        [FOLDER_FILE] => false,
+        [dir, _, ..] if dir.eq_ignore_ascii_case(ENVIRONMENTS_DIR) => false,
+        // A request may be called so too.
+        [WORKSPACE_FILE] => read_regular_text(full).is_ok_and(|text| is_workspace_text(&text)),
+        _ => found_by_lookup(parts),
+    };
+    is_read && parts.last().is_some_and(|name| has_kind(name, meta))
 }
 
 /// Whether Windows reads a name as another one. It drops a dot or a space at the end, so a delete
