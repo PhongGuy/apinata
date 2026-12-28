@@ -298,9 +298,14 @@ pub(crate) fn is_free(from: &Path, to: &Path) -> io::Result<bool> {
 /// Whether the folder of `path` lists that exact name; true when it can't be read, so that the
 /// name counts as taken.
 pub(crate) fn is_listed(path: &Path) -> bool {
+    lists(path).unwrap_or(true)
+}
+
+/// Whether the folder of `path` lists its exact name; an error when it can't be read.
+pub(crate) fn lists(path: &Path) -> io::Result<bool> {
     let name = path.file_name().unwrap_or(OsStr::new(""));
-    let names = path.parent().map(names_in);
-    names.is_none_or(|names| names.map_or(true, |names| names.contains(name)))
+    let names = path.parent().map(names_in).transpose()?;
+    Ok(names.is_none_or(|names| names.contains(name)))
 }
 
 /// The names the folder `dir` lists; an error when any of them can't be read.

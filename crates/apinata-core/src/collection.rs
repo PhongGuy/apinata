@@ -30,6 +30,7 @@ mod durable;
 mod ignore;
 mod paste;
 mod reload;
+pub(crate) mod settings_name;
 pub(crate) mod snapshot;
 mod tree;
 pub use dotenv_write::{DotenvBackup, dotenv_quotable};
@@ -40,6 +41,7 @@ pub(crate) use ignore::Ignore;
 pub use ignore::{IgnorePolicy, OpenOptions};
 pub use paste::PasteSource;
 pub use reload::{Change, ChangeKind, ItemKind};
+use settings_name::settings_part;
 pub use snapshot::{DraftSnapshot, SnapshotError};
 pub(crate) use tree::new_request_root;
 pub use tree::{DropTarget, SeqRecord, Trashed};
@@ -720,6 +722,11 @@ fn next_sub_dir(
             format!("{rel}/{file_name}")
         };
         if ignore.matches(&child_rel) {
+            continue;
+        }
+        // The disk not answering leaves the entry an item, which nothing removes unasked.
+        let item = ItemPath::new(&child_rel);
+        if item.is_some_and(|item| matches!(settings_part(ignore, &item), Ok(Some(_)))) {
             continue;
         }
         // lstat semantics: a symlink is neither a directory nor a file here.

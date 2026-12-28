@@ -2,6 +2,7 @@
 //! reports or over all of them. Bytes that match the last read or write are ignored, so
 //! Apinata's own writes never come back as changes; a dirty draft outlives its file.
 
+use super::settings_name::settings_part;
 use super::{
     Collection, ENVIRONMENTS_DIR, Environment, FOLDER_FILE, Folder, Ignore, ROOT_FILE,
     WORKSPACE_FILE, is_item_file, name_order, resolved_folder, sort_lists, walk,
@@ -187,7 +188,8 @@ impl Collection {
 
     /// [`Collection::fold_path`] with the listings of the pass it is part of. A path the disk
     /// finds only under another spelling reads as gone, and so does the folder above it that has
-    /// one. Folders above it that were kept for edits go once they hold nothing.
+    /// one. Settings spelled in another case are gone as an item too. Folders above it that were
+    /// kept for edits go once they hold nothing.
     #[must_use]
     fn fold_in_pass(&mut self, path: &Path, names: &mut Listings) -> Vec<Change> {
         let Some(rel) = self.item_path(path) else {
@@ -195,26 +197,29 @@ impl Collection {
         };
         // A folder that can't be listed says nothing about its names, so they count as they are.
         let alias = names.alias(&self.root, &rel).ok().flatten();
+        let settings = settings_part(&self.ignore, &rel).ok().flatten();
+        // Both lead up from `rel`, so the shorter one is the outermost row that has to go.
+        let no_item = (alias.into_iter().chain(settings)).min_by_key(|p| p.as_str().len());
         let mut changes = Vec::new();
-        if let Some(above) = alias.as_ref().filter(|above| **above != rel) {
+        if let Some(above) = no_item.as_ref().filter(|above| **above != rel) {
             changes = self.fold_entry(above, true, names);
         }
-        changes.extend(self.fold_entry(&rel, alias.is_some(), names));
+        changes.extend(self.fold_entry(&rel, no_item.is_some(), names));
         if let Some(parent) = rel.parent() {
             self.prune_removed(parent);
         }
         changes
     }
 
-    /// Folds the entry at `rel` alone; an `alias` reads as gone from disk.
-    fn fold_entry(&mut self, rel: &ItemPath, alias: bool, names: &mut Listings) -> Vec<Change> {
+    /// Folds the entry at `rel` alone; one that is `gone` as an item reads as gone from disk.
+    fn fold_entry(&mut self, rel: &ItemPath, gone: bool, names: &mut Listings) -> Vec<Change> {
         let Some(parent) = rel.parent() else {
             return Vec::new();
         };
         // The files that are not items: `opencollection.yml`, the root `workspace.yml`, `.env`
         // and `environments/*.yml`.
         let full = rel.to_path(&self.root);
-        let hidden = alias || self.is_ignored(&full);
+        let hidden = gone || self.is_ignored(&full);
         let segments: Vec<&str> = rel.segments().collect();
         match segments.as_slice() {
             [ROOT_FILE] => return self.reload_root_file(&full),
