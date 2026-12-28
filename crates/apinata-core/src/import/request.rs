@@ -5,6 +5,7 @@ use super::{ImportError, ImportNote, ImportedRequest, ImportedScripts, NoteKind}
 use crate::collection::Collection;
 use crate::edit::{AuthSpec, BodySpec, KeyValue};
 use crate::env_file::EnvVariable;
+use crate::env_ops;
 use crate::error::{EditError, TreeError};
 use crate::item_path::ItemPath;
 use crate::js;
@@ -186,6 +187,7 @@ fn keep_secret(
     store: &dyn SecretStore,
 ) -> Result<String, NotKept> {
     let env = target_environment(collection, prefer)?;
+    env_ops::check_in_place(collection, &env).map_err(|e| e.to_string())?;
     let environment = collection
         .environment_mut(&env)
         .ok_or_else(|| NotKept::Because("the environment is gone".to_owned()))?;

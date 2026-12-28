@@ -12,6 +12,7 @@ use crate::error::EnvError;
 use crate::git::{
     EnvChanges, GitError, GitOptions, blob_at, env_changes, is_ancestor, resolve_commit,
 };
+use crate::in_place::is_listed;
 use crate::secrets::{SecretKey, SecretStore};
 use crate::team::ConflictCopies;
 
@@ -245,6 +246,10 @@ impl Collection {
             return Vec::new();
         }
         let path = self.root().join(format!("environments/{stem}.yml"));
+        // Where names ignore case, a file is found under a name that no environment has.
+        if !is_listed(&path) {
+            return Vec::new();
+        }
         Document::load(&path)
             .map(|doc| secret_names(&Environment::from_parts(stem.to_owned(), doc)))
             .unwrap_or_default()

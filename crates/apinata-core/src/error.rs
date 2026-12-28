@@ -1140,6 +1140,8 @@ pub enum DiskAction {
     Moved,
     /// Brought back from a trash.
     Restored,
+    /// Written to its file or, as a secret's value, to the store.
+    Saved,
 }
 
 impl std::fmt::Display for DiskAction {
@@ -1149,6 +1151,7 @@ impl std::fmt::Display for DiskAction {
             DiskAction::Renamed => "renamed",
             DiskAction::Moved => "moved",
             DiskAction::Restored => "restored",
+            DiskAction::Saved => "saved",
         })
     }
 }

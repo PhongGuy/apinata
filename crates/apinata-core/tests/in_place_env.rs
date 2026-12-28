@@ -1,13 +1,18 @@
-//! An environment is deleted or renamed only where it was read, and a rename settles the file
-//! before it writes the name or moves a secret.
+//! An environment is deleted, renamed or written only where it was read and under the name its
+//! folder lists, and a rename settles the file before it writes the name or moves a secret.
 
 #[cfg(windows)]
 use crate::common::caseless_store::CaselessStore;
 use crate::common::write_tree;
 use crate::tree_support;
 
+use apinata_core::import::{
+    CollectionOptions, ImportedRequest, ImportedSecret, parse_collections, place_items,
+    store_request_secrets,
+};
 use apinata_core::{
-    ChangeKind, Collection, EnvError, GlobalEnvironments, MemoryStore, SaveError, SecretStore,
+    ChangeKind, Collection, DiskState, EnvError, EnvWarning, GlobalEnvironments, ItemPath,
+    MemoryStore, SaveError, SecretName, SecretStore,
 };
 use std::fs;
 use std::path::Path;
@@ -389,4 +394,319 @@ fn nothing_is_deleted_from_an_environment_folder_that_cannot_be_listed() {
     guard.restore();
     assert!(at.join("staging.yml").exists());
     c.delete_environment("staging", &store).expect("deletes");
+}
+
+const TWO_KINDS: &str = "name: staging\nvariables:\n  - secret: true\n    name: token\n  - name: host\n    value: mine\n";
+const SAVED: &str = "environment `staging` changed on disk, so nothing was saved";
+
+/// `TWO_KINDS` as `staging`, beside a `base` it can extend, in the folder `at`.
+fn two_kinds(at: &str) -> TempDir {
+    write_tree(&[
+        ("opencollection.yml", ROOT),
+        (&format!("{at}/base.yml"), "name: base\n"),
+        (&format!("{at}/staging.yml"), TWO_KINDS),
+    ])
+}
+
+type Write<T> = fn(&mut T, &dyn SecretStore) -> Result<(), EnvError>;
+
+/// Every call that writes the file of `staging` or stores a value for it, by name.
+macro_rules! writes {
+    ($ty:ty) => {{
+        let all: [(&str, Write<$ty>); 7] = [
+            ("a value", |e, s| {
+                e.set_secret_value("staging", "token", "typed", s)
+            }),
+            ("a new secret", |e, s| {
+                e.set_secret_value("staging", "extra", "typed", s)
+            }),
+            ("to plain", |e, s| {
+                e.set_variable_secret("staging", "token", false, s)
+                    .map(drop)
+            }),
+            ("to secret", |e, s| {
+                e.set_variable_secret("staging", "host", true, s).map(drop)
+            }),
+            ("text", |e, _| {
+                e.set_variable_text("staging", "host", "new").map(drop)
+            }),
+            ("removal", |e, s| {
+                e.remove_variable("staging", "token", true, s).map(drop)
+            }),
+            ("extends", |e, _| {
+                e.set_environment_extends("staging", Some("base"))
+            }),
+        ];
+        all
+    }};
+}
+
+/// What `store` holds for `c`, by environment and variable.
+fn held(store: &MemoryStore, c: &Collection) -> Vec<(String, String, String)> {
+    let root = c.secret_key("", "").collection;
+    let mut found: Vec<_> = (store.list(&root).expect("lists").into_iter())
+        .map(|key| {
+            let value = store.get(&key).expect("gets").expect("listed");
+            (key.environment, key.variable, value)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn names(c: &Collection) -> Vec<&str> {
+    c.environments().iter().map(|e| e.name()).collect()
+}
+
+#[test]
+fn nothing_is_stored_or_written_through_a_name_that_changed_its_case() {
+    let mut accepted = Vec::new();
+    for kept in [false, true] {
+        for (what, write) in writes!(Collection) {
+            let dir = two_kinds("environments");
+            if !ignores_case(&dir) {
+                return;
+            }
+            let mut c = Collection::open(dir.path()).expect("opens");
+            let store = MemoryStore::new();
+            put(&store, &c, "staging", "token");
+            if kept {
+                let env = c.environment_mut("staging").expect("loaded");
+                env.set_color(Some("#ff0000".into()));
+            }
+            respell(&dir, "environments/staging.yml", "environments/Staging.yml");
+            if kept {
+                c.reload();
+            }
+            let before = (listing(dir.path()), held(&store, &c));
+            let loaded = c.environment("staging").expect("listed").variables();
+            let Err(err) = write(&mut c, &store) else {
+                accepted.push(what);
+                continue;
+            };
+            assert_eq!(err.to_string(), SAVED, "{what}");
+            let after = (listing(dir.path()), held(&store, &c));
+            assert_eq!(after, before, "{what}, kept: {kept}");
+            if kept {
+                assert_eq!(names(&c), ["base", "Staging", "staging"], "{what}");
+                let env = c.environment("staging").expect("listed");
+                assert_eq!(env.variables(), loaded, "{what}");
+                assert_eq!(env.extends(), None, "{what}");
+                assert_eq!(env.color().as_deref(), Some("#ff0000"), "{what}");
+            } else {
+                assert_eq!(names(&c), ["base", "Staging"], "{what}: read again");
+            }
+            let real = c.environment("Staging").expect("listed");
+            assert_eq!((real.variables(), real.is_dirty()), (loaded, false));
+        }
+    }
+    assert_eq!(accepted, [""; 0]);
+}
+
+#[test]
+fn nothing_is_stored_or_written_for_a_global_environment_whose_name_changed_its_case() {
+    let mut accepted = Vec::new();
+    for (what, write) in writes!(GlobalEnvironments) {
+        let dir = two_kinds("globals");
+        if !ignores_case(&dir) {
+            return;
+        }
+        let at = dir.path().join("globals");
+        let mut globals = GlobalEnvironments::open(&at).expect("opens");
+        let store = MemoryStore::new();
+        let key = globals.secret_key("staging", "token");
+        store.set(&key, "s3cret").expect("sets");
+        respell(&dir, "globals/staging.yml", "globals/Staging.yml");
+        let before = listing(dir.path());
+        let loaded = globals.environment("staging").expect("listed").variables();
+        let Err(err) = write(&mut globals, &store) else {
+            accepted.push(what);
+            continue;
+        };
+        assert_eq!(err.to_string(), SAVED, "{what}");
+        assert_eq!(listing(dir.path()), before, "{what}");
+        let keys = store.list(&key.collection).expect("lists");
+        assert_eq!(keys, std::slice::from_ref(&key), "{what}");
+        assert_eq!(store.get(&key).expect("gets").as_deref(), Some("s3cret"));
+        let env = globals.environment("staging").expect("listed");
+        assert_eq!((env.variables(), env.is_dirty()), (loaded, false), "{what}");
+    }
+    assert_eq!(accepted, [""; 0]);
+}
+
+// A file that is gone has no other name, so its draft takes values as it always did.
+#[test]
+fn an_environment_whose_file_is_gone_still_takes_values() {
+    for noticed in [false, true] {
+        for (what, write) in writes!(Collection) {
+            let dir = two_kinds("environments");
+            let mut c = Collection::open(dir.path()).expect("opens");
+            let store = MemoryStore::new();
+            put(&store, &c, "staging", "token");
+            let at = dir.path().join("environments/staging.yml");
+            if noticed {
+                let env = c.environment_mut("staging").expect("loaded");
+                env.set_color(Some("#ff0000".into()));
+            }
+            fs::remove_file(&at).expect("rm");
+            if noticed {
+                c.reload();
+                let env = c.environment("staging").expect("kept");
+                assert_eq!(env.disk_state(), DiskState::Removed);
+            }
+            let result = write(&mut c, &store);
+            let mut values = vec![("staging", "token", "s3cret")];
+            match (noticed, what) {
+                // Only the store takes this one.
+                (_, "a value") => values = vec![("staging", "token", "typed")],
+                (false, _) => {
+                    let err = result.expect_err(what);
+                    let missing = matches!(&err, EnvError::Save(SaveError::Io { path, .. })
+                        if *path == at);
+                    assert!(missing, "{what}: {err:?}");
+                    assert_eq!(held(&store, &c), owned(&values), "{what}");
+                    assert!(!at.exists(), "{what}");
+                    continue;
+                }
+                (true, "a new secret") => values.insert(0, ("staging", "extra", "typed")),
+                (true, "to secret") => values.insert(0, ("staging", "host", "mine")),
+                (true, "to plain" | "removal") => values.clear(),
+                _ => {}
+            }
+            result.expect(what);
+            assert_eq!(held(&store, &c), owned(&values), "{what}");
+            assert_eq!(at.exists(), what != "a value", "{what}");
+        }
+    }
+}
+
+fn owned(values: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+    let all = values.iter();
+    all.map(|&(env, var, value)| (env.into(), var.into(), value.into()))
+        .collect()
+}
+
+#[test]
+fn an_imported_secret_is_not_kept_under_a_name_that_changed_its_case() {
+    for prefer in [None, Some("staging")] {
+        let (dir, mut c, store) = staging();
+        if !ignores_case(&dir) {
+            return;
+        }
+        respell(&dir, "environments/staging.yml", "environments/Staging.yml");
+        let before = (listing(dir.path()), held(&store, &c));
+        let mut request = ImportedRequest::new("GET", "");
+        request.secrets = vec![ImportedSecret::new("api_key", "typed", "auth")];
+        let mut notes = Vec::new();
+        store_request_secrets(&mut c, &request, prefer, &store, &mut notes);
+        assert_eq!((listing(dir.path()), held(&store, &c)), before);
+        let [note] = notes.as_slice() else {
+            panic!("{notes:?}")
+        };
+        let text = format!("the secret `api_key` was not stored ({SAVED})");
+        assert_eq!(note.detail, text);
+        assert_eq!(names(&c), ["Staging"], "the list was read again");
+    }
+}
+
+// The kept row sorts before the environment its file is now, which must not lose its value to it.
+#[test]
+fn an_import_leaves_a_kept_name_out_and_says_so() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/Prod.yml", "name: Prod\n"),
+    ]);
+    if !ignores_case(&dir) {
+        return;
+    }
+    let mut c = Collection::open(dir.path()).expect("opens");
+    let store = MemoryStore::new();
+    let env = c.environment_mut("Prod").expect("loaded");
+    env.set_color(Some("#ff0000".into()));
+    respell(&dir, "environments/Prod.yml", "environments/prod.yml");
+    let input = crate::import_secrets::postman(
+        r#"{"name":"one","request":{"method":"GET","url":"https://x.test/1",
+        "auth":{"type":"bearer","bearer":[{"key":"token","value":"tok-one-s3cret"}]}}}"#,
+    );
+    let options = CollectionOptions::default();
+    let bundles = parse_collections(None, input.as_bytes(), &options).expect("parses");
+    let placed = place_items(&mut c, &ItemPath::root(), &bundles[0], &store).expect("places");
+    assert_eq!(names(&c), ["Prod", "prod"]);
+    let missed = [("Prod".to_owned(), "one_token".to_owned())];
+    assert_eq!(placed.report.secrets_to_enter, missed);
+    let told = placed.report.notes.iter().map(|n| n.detail.as_str());
+    let why = "environment `Prod` changed on disk, so nothing was saved";
+    assert_eq!(told.filter(|text| text.contains(why)).count(), 1);
+    let kept = owned(&[("prod", "one_token", "tok-one-s3cret")]);
+    assert_eq!(held(&store, &c), kept);
+    let row = c.environment("Prod").expect("kept");
+    assert_eq!((row.variables().len(), row.is_dirty()), (0, true));
+    assert_eq!(c.environment("prod").expect("read").variables().len(), 1);
+    let preset = c.file().presets().default_environment().to_owned();
+    assert_eq!(preset, "prod", "a name the folder lists");
+}
+
+#[test]
+fn a_renamed_secret_is_not_moved_to_a_name_that_changed_its_case() {
+    let (dir, mut c, store) = staging();
+    if !ignores_case(&dir) {
+        return;
+    }
+    store.delete(&c.secret_key("staging", "token")).expect("rm");
+    put(&store, &c, "old", "token");
+    respell(&dir, "environments/staging.yml", "environments/Staging.yml");
+    let from = SecretName::new("old", "token");
+    let moved = c.move_renamed_secret(&from, &SecretName::new("staging", "token"), &store);
+    let err = moved.expect_err("refused");
+    assert!(matches!(err, EnvError::RenameRefused { .. }), "{err:?}");
+    assert!(stored(&store, &c, "old", "token"), "the value stays");
+    c.reload();
+    c.move_renamed_secret(&from, &SecretName::new("Staging", "token"), &store)
+        .expect("moves");
+    assert!(stored(&store, &c, "Staging", "token"));
+}
+
+const CHILD: &str = "name: child\nextends: staging\n";
+
+// The child's file is written under the name it has now, not through the old one.
+#[test]
+fn a_rename_finds_a_child_whose_name_changed_its_case() {
+    let (dir, _, store) = staging();
+    if !ignores_case(&dir) {
+        return;
+    }
+    fs::write(dir.path().join("environments/child.yml"), CHILD).expect("write");
+    let mut c = Collection::open(dir.path()).expect("opens");
+    respell(&dir, "environments/child.yml", "environments/Child.yml");
+    let warnings = c.rename_environment("staging", "live", &store);
+    assert_eq!(warnings.expect("renames"), []);
+    assert_eq!(names(&c), ["Child", "live"]);
+    let child = c.environment("Child").expect("listed");
+    assert_eq!(child.extends().as_deref(), Some("live"));
+    let text = fs::read_to_string(dir.path().join("environments/Child.yml")).expect("reads");
+    assert_eq!(text, "name: Child\nextends: live\n");
+}
+
+#[test]
+fn a_rename_leaves_a_global_child_whose_name_changed_its_case_and_says_so() {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("globals/child.yml", CHILD),
+        ("globals/staging.yml", STAGING),
+    ]);
+    if !ignores_case(&dir) {
+        return;
+    }
+    let at = dir.path().join("globals");
+    let mut globals = GlobalEnvironments::open(&at).expect("opens");
+    respell(&dir, "globals/child.yml", "globals/Child.yml");
+    let warnings = globals.rename_environment("staging", "live", &MemoryStore::new());
+    let warnings = warnings.expect("renames");
+    let [warning @ EnvWarning::Extends { .. }] = warnings.as_slice() else {
+        panic!("{warnings:?}")
+    };
+    let text = "environment `child` keeps its old `extends`: it changed on disk";
+    assert_eq!(warning.to_string(), text);
+    let read = fs::read_to_string(at.join("Child.yml")).expect("reads");
+    assert_eq!(read, CHILD);
 }

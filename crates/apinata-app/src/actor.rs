@@ -1682,13 +1682,17 @@ impl Actor {
     }
 
     /// Store a secret variable's value. It changes no file, so no view is rebuilt and nothing
-    /// turns dirty.
+    /// turns dirty. Refused where the environment's name changed on disk, which the notice says.
     fn set_secret_value(&mut self, env: &str, var: &str, value: &str) -> Result<(), NoticeKind> {
         let target = Target::Environment(env.to_owned());
         if self.collection.environment(env).is_none() {
             return Err(NoticeKind::NotFound(target));
         }
         let key = self.secret_key(env, var).map_err(|e| failed(&target, e))?;
+        (self.collection.check_environment_in_place(env)).map_err(|e| {
+            let text = format!("The value of {var} was not stored: {e}");
+            failed(&target, text)
+        })?;
         self.store.set(&key, value).map_err(|e| failed(&target, e))
     }
 

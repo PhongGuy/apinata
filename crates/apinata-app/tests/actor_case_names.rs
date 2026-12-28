@@ -262,3 +262,61 @@ fn deleting_an_environment_whose_file_is_gone_drops_its_edits_and_keeps_its_secr
     assert_eq!(s.selected_environment, None);
     assert_eq!(stored(&dir, &store, "dev", "token").as_deref(), Some("v"));
 }
+
+fn typed_token() -> Command {
+    let (env, var) = ("dev".into(), "token".into());
+    let value = "typed".into();
+    Command::Env(EnvOp::SetSecretValue { env, var, value })
+}
+
+const NOT_STORED: &str = "The value of token was not stored: environment `dev` changed on disk, \
+                          so nothing was saved";
+
+/// The messages of the failures among what was told since the last call; anything else told fails.
+fn failures(cx: &mut TestAppContext, model: &Entity<CollectionModel>) -> Vec<String> {
+    let told = notices(cx, model).into_iter().map(|kind| match kind {
+        NoticeKind::Failed { message, .. } => message,
+        other => panic!("{other:?}"),
+    });
+    told.collect()
+}
+
+#[gpui_kit::test]
+fn a_secret_typed_for_a_respelled_environment_is_not_stored_and_says_so(cx: &mut TestAppContext) {
+    let (dir, store) = (tree(), Arc::new(MemoryStore::new()));
+    if !ignores_case(&dir) {
+        return;
+    }
+    let model = open_with(cx, &dir, store.clone());
+    respell(&dir, "environments/dev.yml", "environments/Dev.yml");
+    let before = listing(dir.path());
+    run(cx, &model, typed_token());
+    assert_eq!(failures(cx, &model), [NOT_STORED]);
+    assert_eq!(stored(&dir, &store, "dev", "token"), None);
+    assert_eq!(listing(dir.path()), before);
+    let shown = environments(&snap(cx, &model));
+    assert_eq!(shown, [("Dev".into(), DiskState::Present)], "read again");
+}
+
+#[gpui_kit::test]
+fn a_held_secret_of_a_respelled_environment_is_not_stored_and_says_so(cx: &mut TestAppContext) {
+    let (dir, store) = (tree(), Arc::new(MemoryStore::new()));
+    if !ignores_case(&dir) {
+        return;
+    }
+    let model = open_with(cx, &dir, store.clone());
+    run(cx, &model, Command::SelectEnvironment(Some("dev".into())));
+    hold_typed_token(cx, &model);
+    respell(&dir, "environments/dev.yml", "environments/Dev.yml");
+    let before = listing(&dir.path().join("environments"));
+    notices(cx, &model);
+    run(cx, &model, Command::Save(Target::Request(ip("f/x.yml"))));
+    let found = notices(cx, &model);
+    let [NoticeKind::Warnings(told)] = found.as_slice() else {
+        panic!("{found:?}")
+    };
+    let text = "The secret x_token was not kept in the dev environment; enter its value there";
+    assert_eq!(told.as_slice(), [text]);
+    assert_eq!(stored(&dir, &store, "dev", "x_token"), None);
+    assert_eq!(listing(&dir.path().join("environments")), before);
+}

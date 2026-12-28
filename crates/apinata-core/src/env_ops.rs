@@ -153,7 +153,8 @@ impl Collection {
 
     /// Set or clear (`None`) which environment `name` extends, then save it. The parent is
     /// trimmed; one that is `name` itself, has no file, or leads back to `name` is refused
-    /// before anything changes. Clearing is never refused.
+    /// before anything changes. Clearing is refused only as
+    /// [`Collection::check_environment_in_place`] refuses.
     pub fn set_environment_extends(
         &mut self,
         name: &str,
@@ -200,7 +201,8 @@ impl Collection {
     /// the entry without it. Making it plain reads the stored value (empty when there is none),
     /// writes it to the file, then removes it from the store. A failed store read or write
     /// before the file change is [`EnvError::SecretStore`] and changes nothing on disk; a failed
-    /// removal after it is a warning. No change does nothing.
+    /// removal after it is a warning. No change does nothing. Refused first as
+    /// [`Collection::check_environment_in_place`] refuses.
     pub fn set_variable_secret(
         &mut self,
         env: &str,
@@ -213,6 +215,14 @@ impl Collection {
 }
 
 impl Collection {
+    /// Whether a value may be stored for environment `name` or its file written. Refused with
+    /// [`EnvError::ChangedOnDisk`] as a rename is, since what is written under a name that the
+    /// folder no longer lists is lost; the collection is then read again. A file that is gone is
+    /// not refused.
+    pub fn check_environment_in_place(&mut self, name: &str) -> Result<(), EnvError> {
+        check_in_place(self, name)
+    }
+
     /// The [`EnvError::NotFound`] for `name`, listing the environments this collection has.
     pub fn environment_not_found(&self, name: &str) -> EnvError {
         not_found(self, name)
@@ -220,7 +230,8 @@ impl Collection {
 
     /// Set plain variable `var` of environment `env` to `value` and save, adding it when absent.
     /// A typed variable keeps its type. Returns whether anything changed; an unchanged value
-    /// writes nothing. A secret variable is [`EnvError::SecretVariable`].
+    /// writes nothing. A secret variable is [`EnvError::SecretVariable`]. Refused first as
+    /// [`Collection::check_environment_in_place`] refuses.
     pub fn set_variable_text(
         &mut self,
         env: &str,
@@ -232,7 +243,8 @@ impl Collection {
 
     /// Remove variable `var` from environment `env` and save. A secret is refused with
     /// [`EnvError::SecretVariable`] unless `with_secret`, which also deletes its stored value;
-    /// a failed deletion after the save is a warning.
+    /// a failed deletion after the save is a warning. Refused first as
+    /// [`Collection::check_environment_in_place`] refuses.
     pub fn remove_variable(
         &mut self,
         env: &str,
@@ -246,7 +258,8 @@ impl Collection {
     /// Store `value` as the secret value of `var` in environment `env`, declaring the variable
     /// secret in the file (with no value) when it is plain or absent. The store is written
     /// first, so a refusal is [`EnvError::SecretStore`] and changes nothing on disk; a failed
-    /// save puts the store back.
+    /// save puts the store back. Refused before that as
+    /// [`Collection::check_environment_in_place`] refuses.
     pub fn set_secret_value(
         &mut self,
         env: &str,
@@ -264,6 +277,7 @@ pub(crate) fn set_variable_text<H: EnvHost + ?Sized>(
     var: &str,
     value: &str,
 ) -> Result<bool, EnvError> {
+    check_in_place(host, env)?;
     let Some(environment) = host.env_mut(env) else {
         return Err(not_found(host, env));
     };
@@ -293,6 +307,7 @@ pub(crate) fn remove_variable<H: EnvHost + ?Sized>(
     with_secret: bool,
     store: &dyn SecretStore,
 ) -> Result<Vec<EnvWarning>, EnvError> {
+    check_in_place(host, env)?;
     let Some(environment) = host.env_mut(env) else {
         return Err(not_found(host, env));
     };
@@ -378,6 +393,7 @@ pub(crate) fn set_secret_value<H: EnvHost + ?Sized>(
     value: &str,
     store: &dyn SecretStore,
 ) -> Result<(), EnvError> {
+    check_in_place(host, env)?;
     let key = host.env_secret_key(env, var);
     let Some(environment) = host.env_mut(env) else {
         return Err(not_found(host, env));
@@ -557,6 +573,18 @@ fn refused<H: EnvHost + ?Sized>(
     }
 }
 
+/// The body of [`Collection::check_environment_in_place`] for any [`EnvHost`].
+pub(crate) fn check_in_place<H: EnvHost + ?Sized>(
+    host: &mut H,
+    name: &str,
+) -> Result<(), EnvError> {
+    let env = host.env(name).ok_or_else(|| not_found(host, name))?;
+    if let Err(refusal) = env.spot().check() {
+        return Err(refused(host, refusal, name, DiskAction::Saved));
+    }
+    Ok(())
+}
+
 /// The unknown-name error, carrying the names `host` does have.
 pub(crate) fn not_found<H: EnvHost + ?Sized>(host: &H, name: &str) -> EnvError {
     EnvError::NotFound {
@@ -710,12 +738,21 @@ pub(crate) fn rename_environment<H: EnvHost + ?Sized>(
         .sort_by(|a, b| name_order(a.name(), b.name()));
 
     warnings.extend(move_secrets(host, from, to, secrets, store));
+    let extends_from = |e: &Environment| e.extends().as_deref() == Some(from);
+    // A child whose name changed its case is read again, to be written under the name it has.
+    if (host.envs().iter()).any(|e| extends_from(e) && e.spot().check().is_err()) {
+        host.changed_on_disk();
+    }
     // Bruno also rewrites each such file's `name` to its file stem.
-    for env in host.envs_mut() {
-        if env.extends().as_deref() != Some(from) {
+    for env in host.envs_mut().iter_mut().filter(|e| extends_from(e)) {
+        let stem = env.name().to_owned();
+        if env.spot().check().is_err() {
+            warnings.push(EnvWarning::Extends {
+                environment: stem,
+                message: "it changed on disk".to_owned(),
+            });
             continue;
         }
-        let stem = env.name().to_owned();
         env.set_extends(Some(to.to_owned()));
         env.document_mut()
             .set(&["name"], Value::from(stem.as_str()), &[ENV_TOP]);
@@ -924,6 +961,7 @@ pub(crate) fn set_environment_extends<H: EnvHost + ?Sized>(
     parent: Option<&str>,
 ) -> Result<(), EnvError> {
     check_environment_extends(host, name, parent)?;
+    check_in_place(host, name)?;
     // Checked above, so the environment is loaded.
     #[allow(clippy::expect_used)]
     let env = host.env_mut(name).expect("the environment was found above");
@@ -984,6 +1022,7 @@ pub(crate) fn set_variable_secret<H: EnvHost + ?Sized>(
     secret: bool,
     store: &dyn SecretStore,
 ) -> Result<Vec<EnvWarning>, EnvError> {
+    check_in_place(host, env)?;
     let key = host.env_secret_key(env, var);
     let Some(environment) = host.env_mut(env) else {
         return Err(not_found(host, env));
