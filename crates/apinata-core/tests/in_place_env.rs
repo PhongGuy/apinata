@@ -359,6 +359,8 @@ fn a_global_environment_whose_name_changed_its_case_is_refused_too() {
     fs::create_dir(&at).expect("mkdir");
     fs::write(at.join("staging.yml"), STAGING).expect("write");
     let mut globals = GlobalEnvironments::open(&at).expect("opens");
+    let key = globals.secret_key("staging", "token");
+    store.set(&key, "s3cret").expect("sets");
     respell(&home, "globals/staging.yml", "globals/Staging.yml");
     let before = listing(home.path());
     let err = globals.delete_environment("staging", &store);
@@ -372,6 +374,7 @@ fn a_global_environment_whose_name_changed_its_case_is_refused_too() {
         "{err:?}"
     );
     assert_eq!(listing(home.path()), before);
+    assert_eq!(store.get(&key).expect("gets").as_deref(), Some("s3cret"));
 }
 
 // A folder that can't be listed can't say what its files are called.

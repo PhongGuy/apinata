@@ -153,6 +153,9 @@ impl Collection {
             if !empty {
                 return;
             }
+            // Nothing looks below a folder the tree no longer has, so old errors there would stay.
+            let gone = dir.to_path(&self.root);
+            self.load_errors.retain(|e| !e.path().starts_with(&gone));
             let name = dir.file_name().to_owned();
             if let Some(parent) = self.folder_mut(&parent) {
                 parent.folders.retain(|f| f.dir_name != name);

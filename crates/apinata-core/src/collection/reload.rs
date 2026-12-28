@@ -73,7 +73,8 @@ impl Collection {
     /// Fold one path the watcher reported, under [`Collection::root`], into the collection. A
     /// path outside the collection or naming no item yields nothing; an ignored one
     /// ([`Collection::is_ignored`]) reads as gone from disk, so it only drops what the tree
-    /// still holds there. Failures to read or parse become load errors. Changes kept for
+    /// still holds there. Failures to read or parse become load errors. Other entries of its folder
+    /// can change too, as [`Collection::reload_paths`] says. Changes kept for
     /// [`Collection::take_changes`] come first, whatever `path` is.
     pub fn reload_path(&mut self, path: &Path) -> Vec<Change> {
         self.reload_paths(&[path])

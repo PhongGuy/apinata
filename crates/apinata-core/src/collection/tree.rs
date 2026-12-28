@@ -1117,8 +1117,9 @@ impl Collection {
     }
 
     /// Read `item` again, or the outermost folder above it that the tree dropped or keeps as
-    /// removed. What else changed on disk is left for the next reload to report, and so is the
-    /// item when that folder has its name in another case now.
+    /// removed. What else changed on disk is left for the next reload to report, and so is
+    /// `item` when that folder has its name in another case now. Only entries beside what is read
+    /// that have such a new name are read as well.
     fn catch_up_restored(&mut self, item: &ItemPath) {
         let mut top = item.clone();
         while let Some(up) = top

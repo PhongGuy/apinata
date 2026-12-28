@@ -98,6 +98,24 @@ fn reverting_the_last_draft_keeps_a_folder_that_shows_an_item_again() {
     assert!(c.opaque_item(&ip("f/o.yml")).is_some());
 }
 
+// The event for the folder may be missing, and nothing below it is looked at once it is dropped.
+#[test]
+fn a_folder_that_goes_takes_the_errors_of_its_files_with_it() {
+    let (dir, mut c) = open(&[("opencollection.yml", ROOT), ("f/a.yml", &request("a", 1))]);
+    c.request_mut(&ip("f/a.yml")).expect("a").set_method("POST");
+    fs::remove_dir_all(dir.path().join("f")).expect("rm");
+    reload(&dir, &mut c, "f");
+    c.save_overwrite(&dir.path().join("f/a.yml"))
+        .expect("saves");
+    write(&dir, "f/b.yml", BROKEN);
+    reload(&dir, &mut c, "f/b.yml");
+    assert_eq!(errors_for(&dir, &c, "f/b.yml"), 1);
+    fs::remove_dir_all(dir.path().join("f")).expect("rm");
+    c.reload();
+    assert!(c.folder(&ip("f")).is_none());
+    assert_eq!(errors_for(&dir, &c, "f/b.yml"), 0);
+}
+
 #[test]
 fn a_broken_request_is_reverted_away_or_overwritten() {
     let (dir, mut c) = dirty_a();
