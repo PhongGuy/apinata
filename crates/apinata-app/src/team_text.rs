@@ -4,8 +4,36 @@
 use std::path::Path;
 
 use apinata_core::team::{
-    Block, Finding, ServerUrl, TeamError, TeamState, TeamStatus, escape_hidden,
+    Block, ClashError, Finding, ServerUrl, TeamError, TeamState, TeamStatus, escape_hidden,
 };
+
+use crate::workspace::ClashAnswer;
+
+/// Why `answer` did not settle a clash and what to do about it; it follows "Could not settle
+/// <path>: ".
+pub fn clash_text(answer: ClashAnswer, error: &ClashError) -> String {
+    let deletes = matches!(
+        answer,
+        ClashAnswer::DeleteAgain | ClashAnswer::DeleteWithoutTrash
+    );
+    match error {
+        ClashError::Renamed if deletes => format!(
+            "{error}, so nothing was deleted. Rename it back and try again, or choose Keep theirs."
+        ),
+        ClashError::Renamed => format!(
+            "{error}, so nothing was written and your side is still kept. Rename it back and try \
+             again."
+        ),
+        ClashError::TrashCannotHold { why } => format!(
+            "{why}, so nothing was deleted. Delete it in your file manager, or choose Keep theirs."
+        ),
+        ClashError::Linked | ClashError::NotAFile | ClashError::UnsafeName => {
+            format!("{error}, so nothing was changed.")
+        }
+        // The file may be changed or gone after any other, so nothing is said about it.
+        _ => error.to_string(),
+    }
+}
 
 /// The user text for `e` anywhere outside sign-in.
 pub fn error_text(e: &TeamError) -> String {

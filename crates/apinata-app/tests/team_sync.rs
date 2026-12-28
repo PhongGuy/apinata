@@ -474,15 +474,15 @@ fn a_rename_held_back_by_a_clash_keeps_the_range_and_is_offered_after_keep_their
         pending(cx, &s).is_some(),
         "a held-back rename keeps its range"
     );
-    s.ws.update(cx, |w, cx| {
+    let task = s.ws.update(cx, |w, cx| {
         w.settle_clash(
             &s.root,
             "environments/dev.yml",
             apinata_app::workspace::ClashAnswer::KeepTheirs,
             cx,
         )
-    })
-    .unwrap();
+    });
+    cx.foreground_executor().block_test(task).unwrap();
     wait_for(cx, "the offer", |cx| {
         renames_of(cx, &s).is_some_and(|r| r.open_rows().len() == 1)
     });
