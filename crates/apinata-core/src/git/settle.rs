@@ -626,8 +626,56 @@ fn read_tree_reset(top: &Path, local: &str, options: &GitOptions) -> Result<(), 
     write(&args, top, options)
 }
 
+/// Write the target's end once, so a commit git cannot check out fails before anything moves.
+pub(super) fn prove(
+    root: &Path,
+    lock: &MoveLock,
+    local: &str,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<(), String> {
+    let top = &top_folder(root, opts).map_err(|e| e.to_string())?;
+    let changes = changes(top, local, target, opts)?;
+    let paths: Vec<&[u8]> = changes
+        .iter()
+        .filter(|c| matches!(c.new, Side::File | Side::Link))
+        .map(|c| c.path.as_slice())
+        .collect();
+    write_end(top, lock, target, &paths, opts).map(drop)
+}
+
+/// Record both ends; fails when a move is already recorded. Returns the ref's id.
+pub(super) fn make_ref(
+    root: &Path,
+    local: &str,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<String, GitError> {
+    let tree = format!("{target}^{{tree}}");
+    let args = [
+        "commit-tree",
+        "-p",
+        local,
+        "-p",
+        target,
+        "-m",
+        "A team pull moves the files between these two commits",
+        &tree,
+    ];
+    // An identity of its own: the user's may be missing, and nobody ever sees this commit.
+    let identity = ["user.name=Apinata", "user.email=apinata@localhost"];
+    let out = run::git_write(&args, &identity, root, opts)?;
+    if !out.status.success() {
+        return Err(out.failed(&args));
+    }
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    // The empty old value makes git refuse when the ref exists.
+    write(&["update-ref", MOVE_REF, &id, ""], root, opts)?;
+    Ok(id)
+}
+
 /// Delete the move ref while it still holds `id`.
-fn drop_ref(cwd: &Path, id: &str, options: &GitOptions) -> Result<(), GitError> {
+pub(super) fn drop_ref(cwd: &Path, id: &str, options: &GitOptions) -> Result<(), GitError> {
     write(&["update-ref", "-d", MOVE_REF, id], cwd, options)
 }
 

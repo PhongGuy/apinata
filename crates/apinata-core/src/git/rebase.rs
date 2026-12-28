@@ -14,10 +14,10 @@ use super::repo_lock::git_dir;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
-    upstream_of, verify,
+    held_lock, upstream_of, verify,
 };
 use super::write::{has_identity, write_timeout};
-use super::{CommitError, GitOptions, SyncError, check_root, commit, redact_url, run};
+use super::{CommitError, GitOptions, SyncError, check_root, commit, redact_url, run, settle};
 
 /// The ref that keeps the branch tip from before the last sync, so nothing local is unreachable.
 pub(super) const PRE_SYNC: &str = "refs/apinata/pre-sync";
@@ -391,6 +391,92 @@ pub(super) fn clear_folders(dir: &Path, prefix: &str) {
     }
 }
 
+/// Move `branch` and the user's files from `local` to `target`, or leave both as they were. A
+/// save, a commit or a switch in the way is `Dirty`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the pull starts using it later in this change")
+)]
+fn move_to(
+    root: &Path,
+    branch: &str,
+    local: &str,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let opts = &opts.clone().timeout(write_timeout(opts.timeout));
+    let dir =
+        git_dir(root, opts).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
+    let guard = settle::take_lock(dir).map_err(failed)?;
+    if let Some(lock) = held_lock(root, Some(branch), opts) {
+        return Err(SyncError::Busy { lock });
+    }
+    settle::prove(root, &guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
+    stands(root, branch, local, opts)?;
+    // A file touched but not changed would make the reset refuse; what git thinks of it is no
+    // matter.
+    let _ = run::git_write(&["update-index", "-q", "--refresh"], &[], root, opts);
+    let id = settle::make_ref(root, local, target, opts).map_err(from_git)?;
+    // Another program may have committed or switched since; the reset would drop that commit.
+    if let Err(e) = stands(root, branch, local, opts) {
+        let _ = settle::drop_ref(root, &id, opts);
+        return Err(e);
+    }
+    let args = [
+        "-c",
+        "submodule.recurse=false",
+        "reset",
+        "-q",
+        "--keep",
+        target,
+    ];
+    // A fresh flag: nothing may stop git while it writes files.
+    let error = match git_stream(&args, root, opts, &CancelFlag::new(), &mut |_| {}) {
+        // A ref that stays is dropped by the next settling call: HEAD is no longer `local`.
+        Ok(done) if done.success => {
+            let _ = settle::drop_ref(root, &id, opts);
+            return Ok(());
+        }
+        Ok(done) if refused(&done.stderr) => {
+            let _ = settle::drop_ref(root, &id, opts);
+            return Err(SyncError::Dirty);
+        }
+        Ok(done) => match run::refused_lock(&done.stderr, root) {
+            Some(lock) => SyncError::Busy { lock },
+            None => failed(redact_url(&done.text())),
+        },
+        Err(StreamError::Io(e)) => SyncError::Io(e),
+        Err(StreamError::Cancelled { .. }) => failed("reset cancelled".to_owned()),
+    };
+    // An undo that fails keeps the ref, and the next call repeats it; the first error says why.
+    let _ = settle::finish(root, &guard, &id, local, target, opts);
+    Err(error)
+}
+
+/// `Dirty` unless HEAD is on `branch` and at `local`.
+fn stands(root: &Path, branch: &str, local: &str, opts: &GitOptions) -> Result<(), SyncError> {
+    match current_branch(root, opts) {
+        Ok(name) if name == branch => {}
+        Ok(_) | Err(SyncError::Detached) => return Err(SyncError::Dirty),
+        Err(e) => return Err(e),
+    }
+    match verify(root, "HEAD", opts)?.as_deref() == Some(local) {
+        true => Ok(()),
+        false => Err(SyncError::Dirty),
+    }
+}
+
+/// Whether `reset --keep` refused over the user's work, which it does before it changes anything.
+fn refused(stderr: &str) -> bool {
+    const REFUSALS: [&str; 3] = [
+        "error: Entry '",
+        "error: Untracked working tree file '",
+        "error: Updating '",
+    ];
+    let refusal = |line: &str| REFUSALS.iter().any(|start| line.starts_with(start));
+    stderr.lines().any(refusal)
+}
+
 /// After an aborted rebase: copy out each conflicted path's local bytes, and only once they are
 /// all on disk reset to `remote` and re-apply every other local change as one commit.
 fn fall_back(
@@ -658,5 +744,183 @@ mod replay_tests {
         assert!(link.symlink_metadata().is_err(), "the link is gone");
         assert_eq!(fs::read_to_string(own.join("a.txt")).unwrap(), "a\n");
         assert_eq!(worktrees(&bed), 2, "the user's worktree is still known");
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::super::testbed::Bed;
+    use super::*;
+
+    const MOVE: &str = "refs/worktree/apinata-move";
+
+    /// `main` at the first commit; the second also adds `new.txt` and makes folder `d` a file.
+    fn two(bed: &Bed) -> (String, String) {
+        let local = bed.commit(&[("a.txt", Some("old text\n")), ("d/x", Some("x\n"))]);
+        fs::remove_dir_all(bed.root.join("d")).unwrap();
+        let target = bed.commit(&[
+            ("a.txt", Some("new text\n")),
+            ("d", Some("file\n")),
+            ("new.txt", Some("theirs\n")),
+        ]);
+        bed.git(&["reset", "-q", "--hard", &local]);
+        (local, target)
+    }
+
+    fn nothing_left(bed: &Bed) {
+        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
+        assert_eq!(bed.left("apinata-move-"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_move_takes_the_branch_and_the_files() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        move_to(&bed.root, "main", &local, &target, &bed.opts).unwrap();
+        assert_eq!((bed.head(), bed.status()), (target, String::new()));
+        assert_eq!(bed.git(&["symbolic-ref", "--short", "HEAD"]), "main\n");
+        assert_eq!(bed.read("a.txt"), "new text\n");
+        nothing_left(&bed);
+    }
+
+    #[test]
+    fn work_in_the_way_is_dirty_and_stays() {
+        type Do = fn(&Bed);
+        let rows: [(&str, Do, &str, &str); 4] = [
+            ("edited", |b| b.write("a.txt", "mine\n"), "a.txt", "mine\n"),
+            (
+                "staged",
+                |b| {
+                    b.write("a.txt", "mine\n");
+                    b.git(&["add", "a.txt"]);
+                },
+                "a.txt",
+                "mine\n",
+            ),
+            (
+                "new file",
+                |b| b.write("new.txt", "mine\n"),
+                "new.txt",
+                "mine\n",
+            ),
+            (
+                "new file in a folder",
+                |b| b.write("d/u", "mine\n"),
+                "d/u",
+                "mine\n",
+            ),
+        ];
+        for (name, change, rel, text) in rows {
+            let bed = Bed::new();
+            let (local, target) = two(&bed);
+            change(&bed);
+            let before = bed.status();
+            let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+            assert!(matches!(got, Err(SyncError::Dirty)), "{name}: {got:?}");
+            assert_eq!(bed.read(rel), text, "{name}");
+            assert_eq!((bed.head(), bed.status()), (local, before), "{name}");
+            nothing_left(&bed);
+        }
+    }
+
+    #[test]
+    fn another_branch_or_commit_is_dirty() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.git(&["switch", "-q", "-c", "other"]);
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        bed.git(&["switch", "-q", "main"]);
+        let newer = bed.commit(&[("late.txt", Some("late\n"))]);
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!(bed.head(), newer);
+        nothing_left(&bed);
+    }
+
+    #[test]
+    fn a_touched_file_does_not_stop_the_move() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let file = fs::File::options()
+            .write(true)
+            .open(bed.root.join("a.txt"))
+            .unwrap();
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        file.set_modified(past).unwrap();
+        drop(file);
+        move_to(&bed.root, "main", &local, &target, &bed.opts).unwrap();
+        assert_eq!(bed.head(), target);
+    }
+
+    #[test]
+    fn a_held_git_lock_is_busy_before_anything_moves() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.write(".git/refs/heads/main.lock", "");
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Busy { .. })), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        nothing_left(&bed);
+    }
+
+    #[test]
+    fn a_target_git_cannot_write_fails_before_a_ref_is_made() {
+        let bed = Bed::new();
+        let (local, _) = two(&bed);
+        let target = bed.with_name(&local, "a.txt", "git~1");
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        let Err(SyncError::Failed { stderr }) = got else {
+            panic!("git rejects the path: {got:?}");
+        };
+        assert!(stderr.contains("git~1"), "{stderr}");
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        nothing_left(&bed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_stops_halfway_is_undone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old\n")), ("ro/f", Some("old\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new\n")), ("ro/f", Some("new\n"))]);
+        bed.git(&["reset", "-q", "--hard", &local]);
+        let mode = |m| fs::set_permissions(bed.root.join("ro"), fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        mode(0o755).unwrap();
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("ro/f")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.read("a.txt"), "old\n");
+        nothing_left(&bed);
+    }
+
+    // Git runs this hook while the move ref is made, so the commit lands between both checks.
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_made_while_the_ref_is_written_is_kept() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let hook = bed.root.join(".git/hooks/reference-transaction");
+        let done = bed.dir().join("done");
+        let body = format!(
+            "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\ngrep -q {MOVE} || exit 0\n\
+             [ -e '{0}' ] && exit 0\n: > '{0}'\n\
+             echo late > late.txt && git add late.txt && git commit -q -m late\n",
+            done.display()
+        );
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, body).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!(bed.git(&["log", "-1", "--format=%s"]), "late\n");
+        assert_eq!(bed.read("a.txt"), "old text\n");
+        nothing_left(&bed);
     }
 }
