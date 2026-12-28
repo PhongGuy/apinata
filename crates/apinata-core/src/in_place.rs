@@ -112,7 +112,7 @@ impl Spot<'_> {
         self.check()?;
         // An environment stays in its folder, which was just checked.
         if let Spot::Item { root, item, .. } = *to {
-            if cfg!(windows) && windows_reads_another_name(item) {
+            if cfg!(windows) && windows_reads_another_name(item.segments()) {
                 return Err(Refusal::UnsafeName);
             }
             check_target(root, &item.parent().unwrap_or_else(ItemPath::root))?;
@@ -141,7 +141,7 @@ impl Spot<'_> {
 /// Refuses unless `item` is still a `kind` and each folder above it a real one. A missing entry
 /// passes, and so does another spelling of a name.
 fn check_kinds(root: &Path, item: &ItemPath, kind: Kind) -> Result<(), Refusal> {
-    if cfg!(windows) && windows_reads_another_name(item) {
+    if cfg!(windows) && windows_reads_another_name(item.segments()) {
         return Err(Refusal::UnsafeName);
     }
     let mut at = Some(item.clone());
@@ -221,10 +221,58 @@ pub(crate) fn check_target(root: &Path, dir: &ItemPath) -> Result<(), Refusal> {
     })
 }
 
-/// Whether a segment ends in a dot or a space. Windows drops that ending, so a delete of `x.`
-/// would take its neighbour `x`.
-fn windows_reads_another_name(item: &ItemPath) -> bool {
-    item.segments().any(|s| s.ends_with(['.', ' ']))
+/// What is at a path that is looked up name by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileAt {
+    /// Nothing, or a folder above it is missing.
+    Missing,
+    /// A file, under that exact name.
+    File,
+    /// The disk finds it, or a folder above it, although the folder lists another spelling.
+    Renamed,
+    /// It, or a folder above it, is a link.
+    Linked,
+    /// It is no file, or something above it is no folder.
+    NotAFile,
+}
+
+/// Looks up `rel`, separated by `/`, below `root`, always in fresh listings. It takes any name a
+/// file can have, also one that [`ItemPath`] refuses.
+pub(crate) fn file_at(root: &Path, rel: &str) -> Result<FileAt, Refusal> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if cfg!(windows) && windows_reads_another_name(parts.iter().copied()) {
+        return Err(Refusal::UnsafeName);
+    }
+    let mut dir = root.to_path_buf();
+    for (ix, name) in parts.iter().enumerate() {
+        let full = dir.join(name);
+        let meta = match fs::symlink_metadata(&full) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FileAt::Missing),
+            Err(source) => return Err(Refusal::Io { path: full, source }),
+        };
+        if !found_by_lookup(&parts[..=ix]) {
+            let names = names_in(&dir).map_err(|source| Refusal::Io { path: dir, source })?;
+            if !names.contains(OsStr::new(name)) {
+                return Ok(FileAt::Renamed);
+            }
+        }
+        if meta.is_symlink() {
+            return Ok(FileAt::Linked);
+        }
+        let last = ix + 1 == parts.len();
+        if !(if last { meta.is_file() } else { meta.is_dir() }) {
+            return Ok(FileAt::NotAFile);
+        }
+        dir = full;
+    }
+    Ok(FileAt::File)
+}
+
+/// Whether Windows reads a name as another one. It drops a dot or a space at the end, so a delete
+/// of `x.` would take its neighbour `x`, and a `\` or `:` inside a name leads to another place.
+fn windows_reads_another_name<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
+    names.any(|s| s.ends_with(['.', ' ']) || s.contains(['\\', ':']))
 }
 
 /// How the folders on the way to an entry are found on the disk.
@@ -326,7 +374,9 @@ impl Listings {
         item: &ItemPath,
     ) -> Result<Option<ItemPath>, Refusal> {
         let mut parts: Vec<ItemPath> = iter::successors(Some(item.clone()), ItemPath::parent)
-            .filter(|part| !part.is_root() && !found_by_lookup(part))
+            .filter(|part| {
+                !part.is_root() && !found_by_lookup(&part.segments().collect::<Vec<_>>())
+            })
             .collect();
         parts.reverse();
         for part in parts {
@@ -361,10 +411,9 @@ impl Listings {
 
 /// Whether opening a collection asks the disk for this name instead of taking it from a listing.
 /// Such an entry is loaded however it is spelled, so its spelling never makes it another one.
-fn found_by_lookup(item: &ItemPath) -> bool {
-    let segments: Vec<&str> = item.segments().collect();
+fn found_by_lookup(segments: &[&str]) -> bool {
     matches!(
-        segments.as_slice(),
+        segments,
         [ROOT_FILE | WORKSPACE_FILE | ".env" | ENVIRONMENTS_DIR] | [.., FOLDER_FILE]
     )
 }

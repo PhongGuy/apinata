@@ -1,12 +1,14 @@
 //! The workspace's team state: the read-only gate, clashes the editor cannot open, and problem events.
 
 use crate::git_support::{Sandbox, write};
+use crate::support::fake_trash::FakeTrash;
 use crate::support::team::*;
 use crate::support::*;
 use apinata_app::command::{Command, Target, TreeOp};
 use apinata_app::workspace::{Clash, ClashAnswer, ClashKind, WorkspaceEvent};
-use apinata_core::team::{Block, Role, TeamState};
+use apinata_core::team::{Block, ConflictCopies, Role, TeamState};
 use gpui_kit::TestAppContext;
+use std::sync::Arc;
 use std::time::Duration;
 
 const FAST: Duration = Duration::from_millis(50);
@@ -38,6 +40,38 @@ fn with_notes() -> tempfile::TempDir {
 fn put_copy(s: &Started, rel: &str, text: &str) {
     std::fs::create_dir_all(copies_of(s)).unwrap();
     std::fs::write(copies_of(s).join(rel), text).unwrap();
+}
+
+/// Settles the clash at `rel` with `answer` and waits for what came of it.
+fn answered(
+    cx: &mut TestAppContext,
+    s: &Started,
+    rel: &str,
+    answer: ClashAnswer,
+) -> Result<(), String> {
+    let task =
+        s.ws.update(cx, |w, cx| w.settle_clash(&s.root, rel, answer, cx));
+    cx.foreground_executor().block_test(task)
+}
+
+fn with_bin(cx: &mut TestAppContext, s: &Started, bin: FakeTrash) -> Arc<FakeTrash> {
+    let bin = Arc::new(bin);
+    s.ws.update(cx, |w, _| w.set_trash(bin.clone()));
+    bin
+}
+
+/// Marks `rel` as deleted here, as a pull does when a teammate changed it.
+fn put_mark(s: &Started, rel: &str) {
+    let marks = ConflictCopies::new(copies_of(s)).marks_dir();
+    std::fs::create_dir_all(&marks).unwrap();
+    std::fs::write(marks.join(rel), "").unwrap();
+}
+
+fn delete_clash(rel: &str) -> Clash {
+    Clash {
+        rel: rel.into(),
+        kind: ClashKind::DeletedLocally,
+    }
 }
 
 #[gpui_kit::test]
@@ -105,11 +139,7 @@ fn a_copy_the_editor_cannot_open_is_a_clash_and_use_mine_pushes_it(cx: &mut Test
     wait_for(cx, "the clash", |cx| {
         clashes(cx, &s) == [copy_clash("notes.txt")]
     });
-    let root = s.root.clone();
-    s.ws.update(cx, |w, cx| {
-        w.settle_clash(&root, "notes.txt", ClashAnswer::UseMine, cx)
-    })
-    .unwrap();
+    answered(cx, &s, "notes.txt", ClashAnswer::UseMine).unwrap();
     assert_eq!(
         std::fs::read_to_string(col.path().join("notes.txt")).unwrap(),
         "mine\n"
@@ -129,11 +159,7 @@ fn keep_theirs_drops_the_copy_and_leaves_the_file(cx: &mut TestAppContext) {
     put_copy(&s, "notes.txt", "mine\n");
     start_team_as(cx, &sb, &s, Role::Write, FAST);
     wait_for(cx, "the clash", |cx| clashes(cx, &s).len() == 1);
-    let root = s.root.clone();
-    s.ws.update(cx, |w, cx| {
-        w.settle_clash(&root, "notes.txt", ClashAnswer::KeepTheirs, cx)
-    })
-    .unwrap();
+    answered(cx, &s, "notes.txt", ClashAnswer::KeepTheirs).unwrap();
     assert_eq!(
         std::fs::read_to_string(col.path().join("notes.txt")).unwrap(),
         "theirs\n"
@@ -197,11 +223,9 @@ fn a_file_deleted_here_and_changed_there_offers_delete_again(cx: &mut TestAppCon
     };
     wait_for(cx, "the clash", |cx| clashes(cx, &s) == [deleted.clone()]);
     assert!(col.path().join("a.yml").exists(), "their file came back");
-    let root = s.root.clone();
-    s.ws.update(cx, |w, cx| {
-        w.settle_clash(&root, "a.yml", ClashAnswer::DeleteAgain, cx)
-    })
-    .unwrap();
+    let bin = with_bin(cx, &s, FakeTrash::new());
+    answered(cx, &s, "a.yml", ClashAnswer::DeleteAgain).unwrap();
+    assert_eq!(bin.len(), 1);
     assert!(!col.path().join("a.yml").exists());
     assert_eq!(clashes(cx, &s), []);
     wait_for(cx, "the delete pushed", |_| {
@@ -546,21 +570,16 @@ fn a_read_only_folder_only_keeps_theirs(cx: &mut TestAppContext) {
     let root = s.root.clone();
     s.ws.update(cx, |w, cx| w.set_team_role(&root, Role::Read, cx));
     for answer in [ClashAnswer::UseMine, ClashAnswer::DeleteAgain] {
-        let err =
-            s.ws.update(cx, |w, cx| w.settle_clash(&root, "notes.txt", answer, cx));
         assert_eq!(
-            err.unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
+            answered(cx, &s, "notes.txt", answer),
+            Err("you can only read this collection".to_owned())
         );
     }
     assert_eq!(
         std::fs::read_to_string(col.path().join("notes.txt")).unwrap(),
         "theirs\n"
     );
-    s.ws.update(cx, |w, cx| {
-        w.settle_clash(&root, "notes.txt", ClashAnswer::KeepTheirs, cx)
-    })
-    .unwrap();
+    answered(cx, &s, "notes.txt", ClashAnswer::KeepTheirs).unwrap();
     assert_eq!(clashes(cx, &s), []);
 }
 
@@ -584,11 +603,9 @@ fn an_open_delete_again_clash_survives_a_restart(cx: &mut TestAppContext) {
     start_team_as(cx, &sb, &s, Role::Write, FAST);
     settle(cx);
     assert_eq!(clashes(cx, &s), [deleted]);
-    let root = s.root.clone();
-    s.ws.update(cx, |w, cx| {
-        w.settle_clash(&root, "a.yml", ClashAnswer::DeleteAgain, cx)
-    })
-    .unwrap();
+    let bin = with_bin(cx, &s, FakeTrash::new());
+    answered(cx, &s, "a.yml", ClashAnswer::DeleteAgain).unwrap();
+    assert_eq!(bin.len(), 1);
     start_team_as(cx, &sb, &s, Role::Write, FAST);
     settle(cx);
     assert_eq!(clashes(cx, &s), []);
@@ -618,11 +635,7 @@ fn the_same_delete_clash_shows_again_after_it_was_dismissed(cx: &mut TestAppCont
     wait_for(cx, "the first clash", |cx| {
         clashes(cx, &s) == [deleted.clone()]
     });
-    let root = s.root.clone();
-    s.ws.update(cx, |w, cx| {
-        w.settle_clash(&root, "a.yml", ClashAnswer::KeepTheirs, cx)
-    })
-    .unwrap();
+    answered(cx, &s, "a.yml", ClashAnswer::KeepTheirs).unwrap();
     assert_eq!(clashes(cx, &s), []);
     settle(cx);
     // The second pull conflicts on the very same path, so its conflict list is unchanged.
@@ -649,11 +662,8 @@ fn use_mine_never_writes_through_a_symlink(cx: &mut TestAppContext) {
     std::fs::remove_file(col.path().join("notes.txt")).unwrap();
     std::os::unix::fs::symlink(outside.join("target.txt"), col.path().join("notes.txt")).unwrap();
     std::os::unix::fs::symlink(&outside, col.path().join("sub")).unwrap();
-    let root = s.root.clone();
     for rel in ["notes.txt", "sub/n.txt"] {
-        let done = s.ws.update(cx, |w, cx| {
-            w.settle_clash(&root, rel, ClashAnswer::UseMine, cx)
-        });
+        let done = answered(cx, &s, rel, ClashAnswer::UseMine);
         assert!(done.is_err(), "{rel}");
     }
     assert_eq!(
@@ -661,4 +671,173 @@ fn use_mine_never_writes_through_a_symlink(cx: &mut TestAppContext) {
         "outside\n"
     );
     assert!(!outside.join("n.txt").exists());
+}
+
+#[gpui_kit::test]
+fn a_clash_is_settled_later_and_only_by_its_first_answer(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), with_notes());
+    shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    let bin = with_bin(cx, &s, FakeTrash::new());
+    put_mark(&s, "notes.txt");
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    assert_eq!(clashes(cx, &s), [delete_clash("notes.txt")]);
+    let copies = ConflictCopies::new(copies_of(&s));
+    let mut settle = |answer| {
+        s.ws.update(cx, |w, cx| w.settle_clash(&s.root, "notes.txt", answer, cx))
+    };
+    let first = settle(ClashAnswer::KeepTheirs);
+    let second = settle(ClashAnswer::DeleteAgain);
+    assert_eq!(
+        copies.deleted().unwrap(),
+        ["notes.txt"],
+        "the call itself does not touch the disk"
+    );
+    // The mark goes, and a pull makes a new one before the app hears of the first answer.
+    while !copies.deleted().unwrap().is_empty() {
+        assert!(cx.executor().tick(), "the answer is still to run");
+    }
+    put_mark(&s, "notes.txt");
+    assert_eq!(cx.foreground_executor().block_test(first), Ok(()));
+    assert_eq!(cx.foreground_executor().block_test(second), Ok(()));
+    assert!(col.path().join("notes.txt").exists());
+    assert_eq!(bin.len(), 0);
+    assert_eq!(clashes(cx, &s), [delete_clash("notes.txt")]);
+    answered(cx, &s, "notes.txt", ClashAnswer::KeepTheirs).unwrap();
+    assert_eq!(clashes(cx, &s), []);
+}
+
+#[gpui_kit::test]
+fn a_trash_that_refuses_keeps_the_file_and_the_row(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), with_notes());
+    shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    put_mark(&s, "notes.txt");
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let file = col.path().join("notes.txt");
+    for (bin, why) in [
+        (FakeTrash::refusing("the bin is full"), "the bin is full"),
+        (
+            FakeTrash::broken(),
+            "the trash is not available: no trash here",
+        ),
+    ] {
+        with_bin(cx, &s, bin);
+        let want = format!(
+            "{why}, so nothing was deleted. Delete it in your file manager, or choose Keep theirs."
+        );
+        let done = answered(cx, &s, "notes.txt", ClashAnswer::DeleteAgain);
+        assert_eq!(done, Err(want));
+        assert!(file.exists());
+        assert_eq!(clashes(cx, &s), [delete_clash("notes.txt")]);
+    }
+    let bin = with_bin(cx, &s, FakeTrash::new());
+    answered(cx, &s, "notes.txt", ClashAnswer::DeleteAgain).unwrap();
+    assert!(!file.exists());
+    assert_eq!(bin.len(), 1);
+}
+
+#[gpui_kit::test]
+fn only_a_confirmed_answer_deletes_for_good(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), with_notes());
+    shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    let bin = with_bin(cx, &s, FakeTrash::broken());
+    put_mark(&s, "notes.txt");
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    answered(cx, &s, "notes.txt", ClashAnswer::DeleteWithoutTrash).unwrap();
+    assert!(!col.path().join("notes.txt").exists());
+    assert_eq!(bin.len(), 0);
+    assert_eq!(clashes(cx, &s), []);
+}
+
+#[gpui_kit::test]
+fn a_saved_side_cannot_be_answered_with_a_delete(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), with_notes());
+    shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    let bin = with_bin(cx, &s, FakeTrash::new());
+    put_copy(&s, "notes.txt", "mine\n");
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    wait_for(cx, "the clash", |cx| clashes(cx, &s).len() == 1);
+    for answer in [ClashAnswer::DeleteAgain, ClashAnswer::DeleteWithoutTrash] {
+        let why = "a saved side can't be deleted again, only used or dropped";
+        assert_eq!(answered(cx, &s, "notes.txt", answer), Err(why.to_owned()));
+    }
+    assert!(col.path().join("notes.txt").exists());
+    assert_eq!(bin.len(), 0);
+    assert_eq!(clashes(cx, &s), [copy_clash("notes.txt")]);
+}
+
+// Each round runs the tasks in another order; the push must never come before the write.
+#[gpui_kit::test(iterations = 6)]
+fn a_collection_closed_meanwhile_still_commits_the_answer(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), with_notes());
+    let bare = shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    put_copy(&s, "notes.txt", "mine\n");
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    wait_for(cx, "the clash", |cx| clashes(cx, &s).len() == 1);
+    let task = s.ws.update(cx, |w, cx| {
+        let task = w.settle_clash(&s.root, "notes.txt", ClashAnswer::UseMine, cx);
+        w.close(&s.root, cx);
+        task
+    });
+    assert_eq!(cx.foreground_executor().block_test(task), Ok(()));
+    wait_for(cx, "mine pushed", |_| {
+        origin_has(&sb, &bare, "notes.txt", "mine")
+    });
+}
+
+/// Only where names ignore case: elsewhere the old name is simply gone.
+#[gpui_kit::test]
+fn a_file_spelled_differently_now_is_refused_and_its_row_stays(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("notes.txt", "theirs\n"),
+        ("plan.txt", "theirs\n"),
+    ]);
+    if !col.path().join("OPENCOLLECTION.YML").exists() {
+        return;
+    }
+    let sb = Sandbox::new();
+    shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    let bin = with_bin(cx, &s, FakeTrash::new());
+    put_mark(&s, "notes.txt");
+    put_copy(&s, "plan.txt", "mine\n");
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let rows = [copy_clash("plan.txt"), delete_clash("notes.txt")];
+    wait_for(cx, "the clashes", |cx| clashes(cx, &s) == rows);
+    for (from, to) in [("notes.txt", "Notes.txt"), ("plan.txt", "Plan.txt")] {
+        // Through a third name, as Linux leaves the entry as it is otherwise.
+        std::fs::rename(col.path().join(from), col.path().join("aside")).unwrap();
+        std::fs::rename(col.path().join("aside"), col.path().join(to)).unwrap();
+    }
+    let differs = "its name or a folder's name is spelled differently on disk now, so nothing was";
+    for (rel, answer, rest) in [
+        (
+            "notes.txt",
+            ClashAnswer::DeleteAgain,
+            "deleted. Rename it back and try again, or choose Keep theirs.",
+        ),
+        (
+            "plan.txt",
+            ClashAnswer::UseMine,
+            "written and your side is still kept. Rename it back and try again.",
+        ),
+    ] {
+        let done = answered(cx, &s, rel, answer);
+        assert_eq!(done, Err(format!("{differs} {rest}")));
+    }
+    assert_eq!(bin.len(), 0);
+    for name in ["Notes.txt", "Plan.txt"] {
+        let text = std::fs::read_to_string(col.path().join(name)).unwrap();
+        assert_eq!(text, "theirs\n", "{name}");
+    }
+    assert_eq!(clashes(cx, &s), rows);
+    for rel in ["notes.txt", "plan.txt"] {
+        answered(cx, &s, rel, ClashAnswer::KeepTheirs).unwrap();
+    }
+    assert_eq!(clashes(cx, &s), []);
 }
