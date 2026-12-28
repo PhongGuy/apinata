@@ -1,6 +1,7 @@
-//! Pull by rebasing unpushed commits onto the upstream, with a fallback for a rebase that stops:
-//! the local bytes of every conflicted path are kept outside the repository before the branch is
-//! reset to the remote tip, and the local changes that did not conflict are committed on top.
+//! Pull by replaying unpushed commits on the upstream beside the user's files, then moving branch
+//! and files there in one step. A replay that stops takes a fallback: the local bytes of every
+//! conflicted path are kept outside the repository before the branch is reset to the remote tip,
+//! and the local changes that did not conflict are committed on top.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -8,13 +9,13 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::branch::{self, SwitchError, Untracked, lines};
+use super::branch::{self, Untracked, lines};
 use super::renames::is_ancestor;
 use super::repo_lock::git_dir;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::sync::{
-    UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
-    known_lock, upstream_of, verify,
+    UpstreamRef, config_value, counts, current_branch, failed, fast_forward, from_fetch, from_git,
+    from_switch, known_lock, upstream_of, verify,
 };
 use super::write::{has_identity, write_timeout};
 use super::{CommitError, GitOptions, SyncError, check_root, commit, redact_url, run, settle};
@@ -116,17 +117,30 @@ pub fn rebase_pull(
     match counts(root, &full, &tip, opts)? {
         (_, 0) => Ok(RebasePulled::UpToDate),
         (0, _) => {
-            fast_forward(root, &branch, &upstream, &tip, opts)?;
+            // Only a merge checks signatures, so a user who asks for that keeps git's own.
+            if verifies_signatures(root, opts)? {
+                fast_forward(root, &branch, &upstream, &tip, opts)?;
+            } else {
+                move_to(root, &branch, &local, &tip, opts)?;
+            }
             Ok(RebasePulled::FastForwarded { to: tip })
         }
-        _ => replay_onto(root, &local, &tip, copies, opts),
+        _ => replay_onto(root, &branch, &local, &tip, copies, opts),
     }
 }
 
-/// Replay the commits of `local` onto `remote`; a rebase that stops on a conflict takes the
-/// fallback that keeps the local bytes under `copies`. HEAD must be on a branch at `local`.
+/// Whether the user has every merged commit's signature checked.
+fn verifies_signatures(root: &Path, opts: &GitOptions) -> Result<bool, SyncError> {
+    let args = ["config", "--type=bool", "--get", "merge.verifySignatures"];
+    Ok(config_value(root, &args, opts)?.as_deref() == Some("true"))
+}
+
+/// Replay the commits of `local` onto `remote` and move `branch` and the files there; commits
+/// that conflict take the fallback that keeps the local bytes under `copies`. HEAD must be on
+/// `branch` at `local`, else it is `Dirty`.
 pub(super) fn replay_onto(
     root: &Path,
+    branch: &str,
     local: &str,
     remote: &str,
     copies: &Path,
@@ -136,49 +150,19 @@ pub(super) fn replay_onto(
     if !has_identity(root, opts).map_err(from_git)? {
         return Err(SyncError::NoIdentity);
     }
-    let args = [
-        "-c",
-        "user.useConfigOnly=true",
-        "rebase",
-        "--no-autostash",
-        "--no-autosquash",
-        "--no-update-refs",
-        remote,
-    ];
-    // A fresh flag: a rebase stopped halfway would leave the tree between two histories.
-    let done = match git_stream(&args, root, opts, &CancelFlag::new(), &mut |_| {}) {
-        Ok(done) => done,
-        Err(StreamError::Io(e)) => return Err(SyncError::Io(e)),
-        Err(StreamError::Cancelled { .. }) => return Err(failed("rebase cancelled".to_owned())),
+    let tip = match replay(root, local, remote, opts)? {
+        Replayed::Clean(tip) => tip,
+        Replayed::Stopped => return fall_back(root, branch, local, remote, copies, opts),
     };
-    if done.success {
-        let range = format!("{remote}..HEAD");
-        let count = lines(root, &["rev-list", "--count", &range], opts).map_err(from_git)?;
-        let unpushed = count
-            .trim()
-            .parse()
-            .map_err(|_| failed(format!("unexpected rev-list output: {}", count.trim())))?;
-        return Ok(RebasePulled::Rebased {
-            to: head(root, opts)?,
-            unpushed,
-        });
-    }
-    // Only a rebase that left its state folder stopped on a conflict; one refused before it
-    // began (a hook, a lock) changed nothing and is reported as it is.
-    let stopped = run::git_paths(root, opts, &["rebase-merge", "rebase-apply"])
-        .is_some_and(|paths| paths.iter().any(|p| p.exists()));
-    if !stopped {
-        // A save after the last check makes git refuse over the tree; that is still a dirty tree.
-        if let Err(SwitchError::Dirty) = branch::ready(root, opts, Untracked::Refuse) {
-            return Err(SyncError::Dirty);
-        }
-        return Err(match run::refused_lock(&done.stderr, root) {
-            Some(lock) => SyncError::Busy { lock },
-            None => failed(redact_url(&done.text())),
-        });
-    }
-    write_step(&["rebase", "--abort"], root, opts)?;
-    fall_back(root, local, remote, copies, opts)
+    // Counted before the move, so nothing can fail once the files are at the new tip.
+    let range = format!("{remote}..{tip}");
+    let count = lines(root, &["rev-list", "--count", &range], opts).map_err(from_git)?;
+    let unpushed = count
+        .trim()
+        .parse()
+        .map_err(|_| failed(format!("unexpected rev-list output: {}", count.trim())))?;
+    move_to(root, branch, local, &tip, opts)?;
+    Ok(RebasePulled::Rebased { to: tip, unpushed })
 }
 
 /// How the names of the temporary worktrees in the git dir start.
@@ -211,10 +195,6 @@ enum Replayed {
 
 /// Replay `local`'s commits onto `remote` in a temporary worktree inside the git dir. HEAD, the
 /// branch, the index and the user's files stay as they are, and the worktree is gone afterwards.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pull starts using it later in this change")
-)]
 fn replay(
     root: &Path,
     local: &str,
@@ -410,10 +390,6 @@ pub(super) fn clear_folders(dir: &Path, prefix: &str) {
 
 /// Move `branch` and the user's files from `local` to `target`, or leave both as they were. A
 /// save, a commit or a switch in the way is `Dirty`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pull starts using it later in this change")
-)]
 fn move_to(
     root: &Path,
     branch: &str,
@@ -494,10 +470,11 @@ fn refused(stderr: &str) -> bool {
     stderr.lines().any(refusal)
 }
 
-/// After an aborted rebase: copy out each conflicted path's local bytes, and only once they are
-/// all on disk reset to `remote` and re-apply every other local change as one commit.
+/// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
+/// are all on disk reset to `remote` and re-apply every other local change as one commit.
 fn fall_back(
     root: &Path,
+    branch: &str,
     local: &str,
     remote: &str,
     copies: &Path,
@@ -535,6 +512,9 @@ fn fall_back(
             kind,
         });
     }
+    // The reset overwrites every tracked file, so a save or commit made since must stop it.
+    stands(root, branch, local, opts)?;
+    branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     write_step(&["reset", "-q", "--hard", remote], root, opts)?;
 
     // Every local change outside the conflicts goes back on top of the remote tip.

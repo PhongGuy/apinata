@@ -287,7 +287,7 @@ pub fn sync_targets(
 }
 
 /// The value git config prints for `args`, `None` when it is unset.
-fn config_value(
+pub(super) fn config_value(
     root: &Path,
     args: &[&str],
     opts: &GitOptions,

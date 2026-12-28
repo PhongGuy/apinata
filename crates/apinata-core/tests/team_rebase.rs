@@ -3,6 +3,7 @@
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 pub mod half_done;
+mod replay;
 
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, write};

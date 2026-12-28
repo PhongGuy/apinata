@@ -108,7 +108,7 @@ pub fn squash_unpushed(
             unpushed: 1,
         });
     }
-    replay_onto(root, &squashed, &tip, copies, opts)
+    replay_onto(root, &branch, &squashed, &tip, copies, opts)
 }
 
 /// The server's tip of the upstream branch, read with `ls-remote` under the call's time limit;
