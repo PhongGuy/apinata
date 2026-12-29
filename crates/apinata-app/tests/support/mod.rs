@@ -3684,3 +3684,35 @@ pub fn release_held(
         .unwrap();
     cx.run_until_parked();
 }
+
+/// Hides the sidebar under a drag held at `at`, releases it there and shows the sidebar again,
+/// so no row or space of it hears the drag end. Then drags a folder from outside the app to `at`.
+pub fn file_drag_after_a_hidden_release(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+) {
+    use gpui_kit::{AppContext as _, ExternalPaths, FileDropEvent, InputEvent as _};
+    let toggle = |cx: &mut gpui_kit::TestAppContext| {
+        cx.update_window(win, |_, w, cx| {
+            w.dispatch_action(Box::new(apinata_app::keymap::ToggleSidebar), cx)
+        })
+        .unwrap();
+        frame(cx, win);
+    };
+    toggle(cx);
+    assert!(!present(cx, win, "sidebar-view"), "the sidebar is hidden");
+    release_held(cx, win, at);
+    toggle(cx);
+    assert!(present(cx, win, "sidebar-view"), "the sidebar is back");
+    let paths = ExternalPaths([std::env::temp_dir()].into_iter().collect());
+    cx.update_window(win, |_, w, cx| {
+        let entered = FileDropEvent::Entered {
+            position: at,
+            paths,
+        };
+        w.dispatch_event(entered.to_platform_input(), cx);
+        assert!(cx.has_active_drag());
+    })
+    .unwrap();
+}

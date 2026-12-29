@@ -1557,8 +1557,7 @@ impl Sidebar {
     // The empty space below the last row, which takes a drop, and the line showing where one
     // lands. There is space only while every row fits, so no scroll offset is subtracted.
     fn drop_space_layer(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        // A drag can end where nothing tells this view.
-        let mark = self.space.as_ref().filter(|_| cx.has_active_drag());
+        let mark = self.space.as_ref();
         let tree = self.tree.read(cx);
         let rows = (0..).take_while(|ix| tree.entry(*ix).is_some()).count();
         let line = mark.and_then(|m| tree.index_of(m.under.as_ref()?));
@@ -3278,6 +3277,12 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        // A drag can end where no row or space hears of it, as while the sidebar is hidden; its
+        // marks would show again in the next drag.
+        if !cx.has_active_drag() {
+            self.hover = None;
+            self.space = None;
+        }
         let rows = Rc::clone(&self.rows);
         let collections = self.workspace.read(cx).listed_collections(cx).len();
         while self.button_focus.len() < collections {

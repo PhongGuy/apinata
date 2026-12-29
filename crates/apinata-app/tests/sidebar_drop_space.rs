@@ -631,3 +631,17 @@ fn a_folder_from_the_desktop_dropped_there_still_opens(cx: &mut TestAppContext) 
     assert!(roots.contains(&other.path().to_path_buf()), "{roots:?}");
     assert_eq!(files_of(&s.root), before);
 }
+
+// The space never hears of this release, so nothing but the end of the drag can clear its mark.
+#[gpui_kit::test]
+fn a_mark_left_by_a_hidden_release_does_not_come_back_in_a_later_drag(cx: &mut TestAppContext) {
+    let col = tree_of(&sidebar_files());
+    let s = started(cx, &col);
+    let at = space(cx, s.win);
+    hold_drag(cx, s.win, row("health.yml"), at);
+    assert!(present(cx, s.win, LINE));
+    file_drag_after_a_hidden_release(cx, s.win, at);
+    let fill = cx.update(|cx| cx.theme().drop_target);
+    assert!(!present(cx, s.win, LINE), "no line");
+    assert!(!mark_paint(cx, s.win, SPACE).0.contains(&fill), "no fill");
+}

@@ -169,3 +169,45 @@ fn a_nested_rows_line_spans_the_row(cx: &mut TestAppContext) {
     hold_drag(cx, h.win, row("f/x.yml"), at);
     assert_line_on_edge(cx, &h, row("f/z.yml"), DropZone::After);
 }
+
+#[gpui_kit::test]
+fn a_rows_line_does_not_come_back_after_a_hidden_release(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("A", "http://x/a")),
+        ("b.yml", &request("B", "http://x/b")),
+    ]);
+    let s = started(cx, &col);
+    let at = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            let b = w.find(row("b.yml")).bounds();
+            point(b.center().x, b.top() + b.size.height * 0.9)
+        })
+        .unwrap();
+    hold_drag(cx, s.win, row("a.yml"), at);
+    assert!(present(cx, s.win, LINE));
+    file_drag_after_a_hidden_release(cx, s.win, at);
+    assert!(!present(cx, s.win, LINE));
+}
+
+#[gpui_kit::test]
+fn a_folders_fill_does_not_come_back_after_a_hidden_release(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", &folder("F")),
+        ("a.yml", &request("A", "http://x/a")),
+    ]);
+    let s = started(cx, &col);
+    let at = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            w.find(row("f")).bounds().center()
+        })
+        .unwrap();
+    let fill = cx.update(|cx| cx.theme().drop_target);
+    hold_drag(cx, s.win, row("a.yml"), at);
+    assert!(filled(cx, s.win, row("f"), fill));
+    file_drag_after_a_hidden_release(cx, s.win, at);
+    assert!(!filled(cx, s.win, row("f"), fill));
+}
