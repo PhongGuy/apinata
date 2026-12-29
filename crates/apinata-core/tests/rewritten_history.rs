@@ -1087,20 +1087,3 @@ fn what_others_do_with_their_branches_stops_nothing() {
         assert!(sent(&sb).contains("mine.txt"));
     }
 }
-
-#[test]
-fn zz_probe() {
-    let Ok(repo) = std::env::var("PROBE_REPO") else {
-        return;
-    };
-    let sb = Sandbox::new();
-    let col = PathBuf::from(repo);
-    for _ in 0..8 {
-        let t = std::time::Instant::now();
-        hand(&sb, &col).unwrap();
-        let a = t.elapsed();
-        let t = std::time::Instant::now();
-        send(&sb, &col).unwrap();
-        eprintln!("PROBE pull {a:?} push {:?}", t.elapsed());
-    }
-}
