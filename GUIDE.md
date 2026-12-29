@@ -3255,10 +3255,11 @@ Know these limits:
 - Apinata knows only what was fetched. If nobody fetched here since a branch was
   replaced, or the branch was deleted or renamed after that, its removed commits
   can still go along with another branch.
-- With three remotes or more, a push also stops for commits that one of them removed
-  while a third one still has them, for example because a teammate set their fork
-  back. The named command would take these commits out of your branch. If they are
-  fine to send, use `git push` in a terminal instead.
+- With more than one remote, a push also stops for commits that a branch of one of
+  them lost while a branch of another still has them, for example when a teammate set
+  their fork back, or when you use a branch name again after your work was merged into
+  the main project. The named command would take these commits out of your branch. If
+  they are fine to send, use `git push` in a terminal instead.
 - If a team collection has merged a branch and that one is replaced before your
   changes have reached the server, its removed commits can go along too.
 - If you push to another address than you fetch from, Apinata only notices a
@@ -3288,7 +3289,9 @@ time and an id of your old state; names that share that id belong together. Name
 under `refs/apinata/dropped` are the last commits of the team's old state.
 
 This lists the files that you had changed and not sent, except changes made only
-inside a merge commit. With several `/team` names, give them all:
+inside a merge commit. It also leaves out a commit of yours that had been on another
+branch or remote and was removed there; `git log` with the `/mine` name shows
+everything. With several `/team` names, give them all:
 
 ```sh
 git log --no-merges --name-only --format= refs/apinata/rewritten/.../mine --not refs/apinata/rewritten/.../team --remotes

@@ -45,6 +45,7 @@ pub use stream::CancelFlag;
 mod sync;
 mod team_tips;
 pub use team_tips::WayOut;
+pub(crate) use team_tips::keep_unsent;
 #[cfg(test)]
 mod testbed;
 mod twins;

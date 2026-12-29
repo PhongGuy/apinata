@@ -1060,39 +1060,52 @@ fn team_sync_stops_when_another_branch_was_replaced() {
     assert!(!sent(&sb).contains(PURGED));
 }
 
-/// Sync commits what I save by itself, so the commits that are kept for me have to follow.
+/// Sync commits what I save by itself, so the commits that are kept for me have to follow, also while
+/// the server can't be reached.
 #[test]
 fn what_i_save_while_sync_is_stopped_is_kept_too() {
-    let sb = Sandbox::new();
-    let a = took_in_main(&sb, "purged", false);
-    let sync = start(config(&sb, &a, Role::Write));
-    let command = || match sync.status().state {
-        TeamState::Blocked(Block::Failed { message }) => {
-            let (_, rest) = message.split_once("git reset --keep ")?;
-            Some(rest.lines().next().unwrap().to_owned())
+    for offline in [false, true] {
+        let sb = Sandbox::new();
+        let a = took_in_main(&sb, "purged", false);
+        let url = sb.git(&a, &["remote", "get-url", "origin"]);
+        let sync = start(config(&sb, &a, Role::Write));
+        let command = || match sync.status().state {
+            TeamState::Blocked(Block::Failed { message }) => {
+                let (_, rest) = message.split_once("git reset --keep ")?;
+                Some(rest.lines().next().unwrap().to_owned())
+            }
+            _ => None,
+        };
+        wait("the refusal", || command().is_some());
+        let command = command().unwrap();
+        if offline {
+            let nowhere = "http://127.0.0.1:1/x.git";
+            sb.git(&a, &["remote", "set-url", "origin", nowhere]);
+            sync.retry();
+            wait("offline", || sync.status().state == TeamState::Offline);
         }
-        _ => None,
-    };
-    wait("the refusal", || command().is_some());
-    write(&a, "later.txt", "l\n");
-    sync.changed();
-    let mut mine = String::new();
-    wait("my file among the kept commits", || {
-        let names = kept(&sb, &a);
-        let held = names.iter().find(|name| {
-            let args = ["ls-tree", "--name-only", name, "later.txt"];
-            name.ends_with("/mine") && !sb.git(&a, &args).is_empty()
-        });
-        mine = held.cloned().unwrap_or_default();
-        !mine.is_empty()
-    });
-    wait("the refusal again", || command().is_some());
-    sb.git(&a, &["reset", "-q", "--keep", &command().unwrap()]);
-    sync.retry();
-    wait("idle", || settled(&sync));
-    assert!(!a.join("later.txt").exists());
-    for name in ["before.txt", "mine.txt", "later.txt"] {
-        sb.git(&a, &["show", &format!("{mine}:{name}")]);
+        for name in ["one.txt", "two.txt"] {
+            write(&a, name, "l\n");
+            sync.changed();
+            wait("my file among the kept commits", || {
+                kept(&sb, &a).iter().any(|kept| {
+                    let args = ["ls-tree", "--name-only", kept, name];
+                    kept.ends_with("/mine") && !sb.git(&a, &args).is_empty()
+                })
+            });
+        }
+        let head = rev(&sb, &a, "HEAD");
+        sb.git(&a, &["reset", "-q", "--keep", &command]);
+        sb.git(&a, &["remote", "set-url", "origin", url.trim()]);
+        sync.reachable();
+        sync.retry();
+        wait("idle", || settled(&sync));
+        assert!(!a.join("one.txt").exists());
+        let mine = kept(&sb, &a);
+        let mine = mine.iter().find(|name| rev(&sb, &a, name) == head);
+        for name in ["before.txt", "mine.txt", "one.txt", "two.txt"] {
+            sb.git(&a, &["show", &format!("{}:{name}", mine.unwrap())]);
+        }
+        assert!(!sent(&sb).contains(PURGED));
     }
-    assert!(!sent(&sb).contains(PURGED));
 }

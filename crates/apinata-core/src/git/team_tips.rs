@@ -14,7 +14,7 @@ use super::branch::{self, lines};
 use super::own_files::lost_to_a_command;
 use super::rebase::write_step;
 use super::renames::is_ancestor;
-use super::sync::{failed, from_git, verify};
+use super::sync::{current_branch, failed, from_git, upstream_of, verify};
 use super::url::{RemoteHost, remote_host};
 use super::{GitOptions, SyncError, run};
 
@@ -326,7 +326,10 @@ pub(super) fn look(
     }
     let last = bases.iter().map(|(_, base)| base.clone()).collect();
     let last = independent(root, last, opts)?;
-    bases.retain(|(_, base)| last.contains(base));
+    // A later one from elsewhere can have commits below it that my own upstream never had, which are
+    // not to be left out unasked. So what my own upstream dropped stays beside it.
+    let mine = own.map(|own| own.tracking.as_slice());
+    bases.retain(|(of, base)| last.contains(base) || Some(of.as_slice()) == mine);
     let team = match own {
         Some(own) if !other => Some(own),
         _ => teams
@@ -1061,6 +1064,24 @@ pub(super) fn refusal(
         },
         Err(e) => e,
     }
+}
+
+/// Keep the checked-out branch as it is now when it still holds dropped commits, as a refusal does.
+/// Asks no server, so it goes by what was fetched last.
+pub(crate) fn keep_unsent(root: &Path, opts: &GitOptions) -> Result<(), SyncError> {
+    let branch = current_branch(root, opts)?;
+    let up = upstream_of(root, &branch, opts)?;
+    let tip = verify(root, &format!("{}^{{commit}}", up.tracking), opts)?;
+    let (Some(local), Some(tip)) = (verify(root, "HEAD", opts)?, tip) else {
+        return Ok(());
+    };
+    let own = team(root, &up.remote, up.tracking, tip, opts)?;
+    if let Some(found) = look(root, &up.remote, &local, Some(&own), opts)? {
+        for (tracking, base) in &found.bases {
+            keep(root, tracking, base, &local, opts)?;
+        }
+    }
+    Ok(())
 }
 
 /// Keep what `found` names, and the command that is safe for `local`.

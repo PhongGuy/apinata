@@ -1190,3 +1190,40 @@ fn remotes_that_differ_stop_nothing() {
         assert!(kept(&sb, &col).is_empty());
     }
 }
+
+/// `backup` had a commit that I never sent to my own upstream, and was then set to the new history.
+#[test]
+fn work_that_only_a_backup_dropped_is_not_left_out_silently() {
+    for other_remote in [false, true] {
+        for go in [team, squash] {
+            let sb = Sandbox::new();
+            let col = shared(&sb);
+            local_commit(&sb, &col, "one.txt");
+            let (remote, branch) = if other_remote {
+                let args = ["clone", "-q", "--bare", "origin.git", "backup.git"];
+                sb.git(sb.path(), &args);
+                let url = sb.path().join("backup.git");
+                let args = ["remote", "add", "backup", url.to_str().unwrap()];
+                sb.git(&col, &args);
+                ("backup", "main")
+            } else {
+                ("origin", "backup")
+            };
+            let to = |from: &str| format!("{from}:refs/heads/{branch}");
+            sb.git(&col, &["push", "-q", remote, &to("main")]);
+            local_commit(&sb, &col, "two.txt");
+            let head = rev(&sb, &col, "HEAD");
+            rewrite(&sb, "purged");
+            sb.git(&col, &["fetch", "-q", "origin"]);
+            sb.git(&col, &["push", "-q", "--force", remote, &to("origin/main")]);
+            assert_eq!(refused(go(&sb, &col)).1.len(), 2, "{remote}");
+            assert_eq!(rev(&sb, &col, "HEAD"), head);
+            for got in [send(&sb, &col).map(|_| ()), hand(&sb, &col).map(|_| ())] {
+                let (way, _) = refused(got);
+                assert!(matches!(way, WayOut::Reset { .. }), "{way:?}");
+            }
+            let mine = kept(&sb, &col);
+            assert!(mine[0].ends_with("/mine") && rev(&sb, &col, &mine[0]) == head);
+        }
+    }
+}
