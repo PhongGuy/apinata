@@ -3236,8 +3236,8 @@ Know these limits:
   can still go along with another branch.
 - If a team collection has merged a branch and that one is replaced before your
   changes have reached the server, its removed commits can go along too.
-- If you push to another server than you fetch from, Apinata only notices a
-  rewrite once a fetch shows it.
+- If you push to another address than you fetch from, Apinata only notices a
+  rewrite once Apinata itself has pulled or fetched there.
 - In a clone made with `--depth`, a replaced history can go unnoticed.
 - Older versions of Apinata, and git itself, don't check for this. Ask everyone to
   update.

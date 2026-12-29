@@ -10,6 +10,7 @@ use serde::Serialize;
 use super::own_files::{named, path_list, refuse_switch};
 use super::redact_url;
 use super::stream::{CancelFlag, StreamError, git_stream};
+use super::team_tips;
 use super::{GitError, GitOptions, busy_message, check_root, head_paths, run, settle_move};
 
 /// A branch on a remote and the local branch that tracks it, if any.
@@ -114,6 +115,18 @@ pub(crate) fn origin_url(root: &Path, opts: &GitOptions) -> Option<String> {
 /// `git fetch --prune` from `remote`, stopping on `cancel`. Only the name of a configured remote
 /// is accepted; anything else is refused without running the fetch.
 pub fn fetch(
+    root: &Path,
+    remote: &str,
+    cancel: &CancelFlag,
+    opts: &GitOptions,
+) -> Result<(), FetchError> {
+    fetch_only(root, remote, cancel, opts)?;
+    team_tips::fetched(root, remote, opts);
+    Ok(())
+}
+
+/// [`fetch`] without a note of what the team has now; the caller makes it.
+pub(super) fn fetch_only(
     root: &Path,
     remote: &str,
     cancel: &CancelFlag,

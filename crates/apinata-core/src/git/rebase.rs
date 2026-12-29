@@ -142,10 +142,11 @@ fn pull_once(
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     write_step(&["update-ref", PRE_SYNC, &local], root, opts)?;
     team_tips::remember_last(root, &local, &remote, &tracking, opts);
-    branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
+    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
     if cancel.is_cancelled() {
         return Err(SyncError::Cancelled);
     }
+    team_tips::fetched(root, &remote, opts);
     // A save can land while the fetch runs; it reads as a dirty tree the caller retries, not a
     // failure git's own refusal would report.
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;

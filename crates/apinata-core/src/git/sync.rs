@@ -273,11 +273,12 @@ pub fn pull_reporting(
     } = upstream_of(root, &branch, opts)?;
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     team_tips::remember_last(root, &head, &remote, &tracking, opts);
-    branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
+    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
     if cancel.is_cancelled() {
         return Err(SyncError::Cancelled);
     }
     fetched();
+    team_tips::fetched(root, &remote, opts);
     let Some(oid) = verify(root, &format!("{tracking}^{{commit}}"), opts)? else {
         return Err(SyncError::NoUpstream {
             branch,
@@ -538,10 +539,11 @@ pub fn push(
     let publishes = set_upstream.is_some();
     if publishes {
         // Nobody may have fetched here since another branch was replaced.
-        branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
+        branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
         if cancel.is_cancelled() {
             return Err(SyncError::Cancelled);
         }
+        team_tips::fetched(root, &remote, opts);
     }
     let team = checked(root, &remote, &tracking, publishes, &branch, &to, opts)?;
     // The commit that was looked at, so a branch that moves meanwhile sends nothing else.

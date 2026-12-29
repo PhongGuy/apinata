@@ -17,7 +17,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apinata_core::{
-    CancelFlag, GitOptions, SyncError, WayOut, pull, push, rebase_pull, squash_unpushed,
+    CancelFlag, GitOptions, SyncError, WayOut, fetch, pull, push, rebase_pull, squash_unpushed,
 };
 
 fn bare(sb: &Sandbox) -> PathBuf {
@@ -679,5 +679,31 @@ fn team_sync_leaves_a_file_that_my_commits_held_alone() {
                 assert_eq!(env, now, "{replaced}");
             }
         }
+    }
+}
+
+/// Pushes go to the same server under another address, so only a fetch tells what the team has.
+#[test]
+fn a_purge_behind_another_address_is_seen_after_a_fetch() {
+    for publishes in [false, true] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        alias(&sb, &col);
+        write(&col, "own.yml", "token: own-secret\n");
+        sb.commit_all(&col, "own secret");
+        send(&sb, &col).unwrap();
+        if publishes {
+            sb.git(&col, &["switch", "-q", "-c", "topic", "main~1"]);
+            publish(&sb, &col).unwrap();
+            sb.git(&col, &["switch", "-q", "main"]);
+        } else {
+            fetch(&col, "origin", &CancelFlag::new(), &sb.options()).unwrap();
+        }
+        sb.git(&bare(&sb), &["update-ref", "refs/heads/main", "main~1"]);
+        // A second fetch must not move the note past the purge.
+        fetch(&col, "origin", &CancelFlag::new(), &sb.options()).unwrap();
+        local_commit(&sb, &col, "later.txt");
+        refused(send(&sb, &col));
+        assert!(!on_server(&sb).contains("own-secret"), "{publishes}");
     }
 }

@@ -155,10 +155,11 @@ pub fn squash_unpushed(
     } = upstream_of(root, &branch, opts)?;
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     team_tips::remember_last(root, &local, &remote, &tracking, opts);
-    branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
+    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
     if cancel.is_cancelled() {
         return Err(SyncError::Cancelled);
     }
+    team_tips::fetched(root, &remote, opts);
     let Some(tip) = verify(root, &format!("{tracking}^{{commit}}"), opts)? else {
         return Err(SyncError::NoUpstream {
             branch,

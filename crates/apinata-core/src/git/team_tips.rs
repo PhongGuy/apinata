@@ -703,6 +703,37 @@ pub(super) fn remember_last(
     }
 }
 
+/// After our own fetch from `remote`: [`remember`] its tips for all local branches that have them.
+/// With two servers nothing else tells them.
+pub(super) fn fetched(root: &Path, remote: &str, opts: &GitOptions) {
+    let _ = note_fetched(root, remote, opts);
+}
+
+fn note_fetched(root: &Path, remote: &str, opts: &GitOptions) -> Result<(), SyncError> {
+    let format = "--format=%(objectname)%00%(upstream)%00%(upstream:track)";
+    let args = ["for-each-ref", format, "refs/heads/"];
+    let mine = answer(root, &args, Vec::new(), opts)?;
+    let args = ["for-each-ref", "--format=%(refname) %(objectname)", NOTES];
+    let notes = lines(root, &args, opts).map_err(from_git)?;
+    let notes: HashSet<&str> = notes.lines().collect();
+    let teams = fetched_from(root, remote, opts)?.branches;
+    for line in rows(&mine) {
+        let [local, tracking, track] = line.split(|&b| b == 0).collect::<Vec<_>>()[..] else {
+            return Err(unexpected("for-each-ref", line));
+        };
+        // A branch that is behind holds no new tip.
+        if String::from_utf8_lossy(track).contains("behind") {
+            continue;
+        }
+        if let Some(team) = teams.iter().find(|team| team.tracking == tracking)
+            && !notes.contains(format!("{NOTES}{} {}", hash(tracking), team.tip).as_str())
+        {
+            remember(root, &String::from_utf8_lossy(local), team, true, opts);
+        }
+    }
+    Ok(())
+}
+
 /// After a pull that worked: [`remember`] the tip it fetched for the branch as it is now, and clean up
 /// what is old enough.
 pub(super) fn pulled(root: &Path, team: &Team, opts: &GitOptions) {
