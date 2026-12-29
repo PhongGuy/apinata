@@ -795,6 +795,7 @@ mod sidebar_menu;
 mod sidebar_menu_keys;
 mod sidebar_model;
 mod sidebar_move_selection;
+mod sidebar_move_undo;
 mod sidebar_multi;
 mod sidebar_multi_clicks;
 mod sidebar_multi_delete;

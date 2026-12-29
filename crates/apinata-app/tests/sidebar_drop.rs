@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use support::*;
 
-fn drag_onto(
+pub(crate) fn drag_onto(
     cx: &mut TestAppContext,
     h: &SidebarHarness,
     from: gpui_kit::SharedString,
@@ -35,7 +35,7 @@ fn drag_onto(
     cx.run_until_parked();
 }
 
-fn top_level(cx: &mut TestAppContext, h: &SidebarHarness) -> Vec<String> {
+pub(crate) fn top_level(cx: &mut TestAppContext, h: &SidebarHarness) -> Vec<String> {
     let s = h.ws.read_with(cx, |w, cx| w.snapshot(&h.root, cx)).unwrap();
     s.content
         .rows
