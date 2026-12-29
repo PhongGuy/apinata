@@ -13,7 +13,10 @@ use apinata_core::ItemPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    AppContext as _, Focusable as _, Modifiers, Pixels, Point, TestAppContext, VisualTestContext,
+    point, px, size,
+};
 use support::*;
 
 const STRIP: &[&str] = &[
@@ -468,4 +471,281 @@ fn an_unrelated_setting_never_redraws_the_strip(cx: &mut TestAppContext) {
     set_prefs(cx, |p| p.theme = ThemeChoice::Dark);
     next_frame(cx, s.win);
     assert!(renders(cx) > before, "the theme choice does");
+}
+
+fn press(cx: &mut TestAppContext, s: &Started, k: &str) {
+    platform_press(cx, s.win, k);
+    // A scroll to the focused button takes a frame to see it and one to apply.
+    for _ in 0..3 {
+        frame(cx, s.win);
+    }
+}
+
+fn at(cx: &mut TestAppContext, s: &Started) -> Option<&'static str> {
+    STRIP.iter().copied().find(|id| holds_focus(cx, s.win, *id))
+}
+
+// An active window with a.yml open: focus listeners run only in an active one.
+fn ready(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    room(cx, &s, 1280., 800., 1.);
+    (col, s)
+}
+
+#[gpui_kit::test]
+fn the_arrows_walk_the_strip_and_wrap(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    tab_to(cx, s.win, "strip-search");
+    for want in [
+        "strip-history",
+        "strip-cookies",
+        "strip-preferences",
+        "strip-theme",
+        "strip-search",
+    ] {
+        press(cx, &s, "down");
+        assert_eq!(at(cx, &s), Some(want));
+    }
+    for (k, want) in [
+        ("up", "strip-theme"),
+        ("home", "strip-search"),
+        ("end", "strip-theme"),
+        ("ctrl-up", "strip-theme"),
+        ("escape", "strip-theme"),
+    ] {
+        press(cx, &s, k);
+        assert_eq!(at(cx, &s), Some(want), "{k}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_strip_is_one_tab_stop_before_the_filter(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let filter = s
+        .shell
+        .read_with(cx, |sh, _| sh.sidebar().clone())
+        .read_with(cx, |v, _| v.filter().clone());
+    let on_filter = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| {
+            filter.read(cx).focus_handle(cx).is_focused(w)
+        })
+        .unwrap()
+    };
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, "tab");
+    assert!(on_filter(cx), "Tab leaves the strip for the filter");
+    press(cx, &s, "shift-tab");
+    assert_eq!(at(cx, &s), Some("strip-search"));
+    press(cx, &s, "shift-tab");
+    assert_eq!(at(cx, &s), None, "the title bar comes before the strip");
+    // The strip remembers the button the arrows reached.
+    press(cx, &s, "tab");
+    press(cx, &s, "end");
+    press(cx, &s, "tab");
+    assert!(on_filter(cx));
+    press(cx, &s, "shift-tab");
+    assert_eq!(at(cx, &s), Some("strip-theme"));
+}
+
+#[gpui_kit::test]
+fn the_arrows_skip_locked_buttons(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    room(cx, &s, 1280., 800., 1.);
+    tab_to(cx, s.win, "strip-cookies");
+    press(cx, &s, "up");
+    assert_eq!(
+        at(cx, &s),
+        Some("strip-theme"),
+        "up wraps past the locked two"
+    );
+    press(cx, &s, "home");
+    assert_eq!(at(cx, &s), Some("strip-cookies"));
+}
+
+#[gpui_kit::test]
+fn a_click_leaves_the_focus_in_the_editor(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    click(cx, &s, "url");
+    assert!(holds_focus(cx, s.win, "url"));
+    click(cx, &s, "strip-theme");
+    assert_eq!(
+        label(cx, &s, "strip-theme"),
+        "Theme: Dark",
+        "the click landed"
+    );
+    assert!(holds_focus(cx, s.win, "url"));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    click(cx, &s, "strip-preferences");
+    assert!(present(cx, s.win, "preferences"));
+    close_with_escape(cx, &s);
+    assert!(
+        holds_focus(cx, s.win, "url"),
+        "closing gives the focus back"
+    );
+}
+
+#[gpui_kit::test]
+fn a_dialog_opened_by_enter_returns_to_its_button(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, "down");
+    press(cx, &s, "down");
+    press(cx, &s, "down");
+    assert_eq!(at(cx, &s), Some("strip-preferences"));
+    press(cx, &s, "enter");
+    assert!(present(cx, s.win, "preferences"));
+    close_with_escape(cx, &s);
+    assert_eq!(at(cx, &s), Some("strip-preferences"));
+}
+
+fn close_with_escape(cx: &mut TestAppContext, s: &Started) {
+    press(cx, s, "escape");
+    for _ in 0..4 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        frame(cx, s.win);
+    }
+    let open = cx
+        .update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
+        .unwrap();
+    assert!(!open, "Escape closes the dialog");
+}
+
+fn press_point(cx: &mut TestAppContext, s: &Started, at: Point<Pixels>) {
+    VisualTestContext::from_window(s.win, cx).simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+    frame(cx, s.win);
+}
+
+#[gpui_kit::test]
+fn a_click_beside_the_buttons_leaves_the_focus_in_the_editor(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    click(cx, &s, "url");
+    assert!(holds_focus(cx, s.win, "url"));
+    let gap = bounds_of(cx, s.win, "strip-gap").center();
+    press_point(cx, &s, gap);
+    assert!(holds_focus(cx, s.win, "url"), "the gap");
+    let strip = bounds_of(cx, s.win, "icon-strip");
+    press_point(cx, &s, strip.origin + point(px(2.), px(2.)));
+    assert!(holds_focus(cx, s.win, "url"), "the background");
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_locked_button_moves_no_focus(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    tab_to(cx, s.win, "app-menu");
+    click(cx, &s, "strip-search");
+    assert!(holds_focus(cx, s.win, "app-menu"));
+    assert!(!present(cx, s.win, "collection-search"));
+}
+
+// The strip's button goes with the narrow window, or is locked as the last collection closes.
+#[gpui_kit::test]
+fn the_keyboard_is_never_stranded_by_the_strip(cx: &mut TestAppContext) {
+    let drawn = |cx: &mut TestAppContext, s: &Started| {
+        cx.update_window(s.win, |_, w, cx| {
+            w.focused(cx).is_some_and(|f| f.is_rendered(w))
+        })
+        .unwrap()
+    };
+    let (_col, s) = ready(cx);
+    tab_to(cx, s.win, "strip-search");
+    room(cx, &s, 700., 800., 1.);
+    assert!(!present(cx, s.win, "icon-strip"));
+    assert!(drawn(cx, &s), "narrowed");
+    room(cx, &s, 1280., 800., 1.);
+    tab_to(cx, s.win, "strip-search");
+    s.ws.update(cx, |w, cx| w.close(&s.root, cx));
+    for _ in 0..3 {
+        frame(cx, s.win);
+    }
+    assert!(drawn(cx, &s), "closed");
+    tab_to(cx, s.win, "strip-cookies");
+}
+
+// Between the bars of a 480 px high window at 200% there is less room than five buttons need.
+#[gpui_kit::test]
+fn a_short_window_scrolls_the_focused_button_into_view(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    room(cx, &s, 1440., 480., 2.);
+    let strip = bounds_of(cx, s.win, "icon-strip");
+    let inside = |cx: &mut TestAppContext, id: &'static str| {
+        let b = bounds_of(cx, s.win, id);
+        b.top() >= strip.top() - px(0.5) && b.bottom() <= strip.bottom() + px(0.5)
+    };
+    assert!(!inside(cx, "strip-theme"), "the case needs an overflow");
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, "end");
+    assert!(inside(cx, "strip-theme"), "End shows the last button");
+    press(cx, &s, "home");
+    assert!(inside(cx, "strip-search"), "Home shows the first button");
+}
+
+// Whether the focused button's ring is painted with none of it cut off.
+fn ring_whole(cx: &mut TestAppContext, s: &Started, id: &'static str) -> bool {
+    use gpui_kit::component::ActiveTheme as _;
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let (ring, scale) = (cx.theme().ring, w.scale_factor());
+        let b = w.find(id).bounds();
+        whole_quads(w).into_iter().any(|q| {
+            let (at, shown) = (q.bounds, q.content_mask.bounds);
+            q.border_color == ring
+                && q.border_widths.left.0 > 0.
+                && (at.origin.y.0 - b.top().as_f32() * scale).abs() < 1.
+                && (at.size.height.0 - b.size.height.as_f32() * scale).abs() < 1.
+                && at.intersect(&shown) == at
+        })
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_ring_is_whole_on_every_button_in_a_short_window(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    cx.update(|cx| apinata_app::focus_mode::set(apinata_app::focus_mode::Modality::Keyboard, cx));
+    room(cx, &s, 1440., 480., 2.);
+    tab_to(cx, s.win, "strip-search");
+    for k in ["down", "up"] {
+        for _ in STRIP {
+            press(cx, &s, k);
+            let id = at(cx, &s).expect("an arrow stays in the strip");
+            assert!(ring_whole(cx, &s, id), "{id} after {k}");
+        }
+    }
+}
+
+// The remembered button is locked while focus is elsewhere: the next one that works is the stop
+// until it opens again.
+#[gpui_kit::test]
+fn a_remembered_button_that_gets_locked_is_no_tab_stop(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let stops = |cx: &mut TestAppContext| {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..60 {
+            seen.extend(at(cx, &s));
+            cx.update_window(s.win, |_, w, cx| w.focus_next(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        seen.into_iter().collect::<Vec<_>>()
+    };
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, "down");
+    assert_eq!(at(cx, &s), Some("strip-history"));
+    press(cx, &s, "tab");
+    s.ws.update(cx, |w, cx| w.close(&s.root, cx));
+    cx.run_until_parked();
+    assert_eq!(stops(cx), ["strip-cookies"]);
+    s.ws.update(cx, |w, cx| w.open(s.root.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(stops(cx), ["strip-history"]);
 }

@@ -5,12 +5,16 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Placement, Sizable as _, Size, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Action, App, Context, Entity, Subscription, TestSupportExt as _, Window, div};
+use gpui_kit::{
+    Action, App, Context, Entity, FocusHandle, KeyDownEvent, Orientation, Role, ScrollHandle,
+    Subscription, TestSupportExt as _, Window, div,
+};
 
 use crate::app::AppState;
 use crate::history_palette::OpenHistory;
 use crate::keymap::ToggleTheme;
 use crate::preferences::{self, OpenPreferences};
+use crate::scroll_follow::{FocusFollow, Followed};
 use crate::search_dialog::OpenCollectionSearch;
 use crate::settings::ThemeChoice;
 use crate::shell::OpenCookies;
@@ -40,12 +44,39 @@ struct Locks {
     history: bool,
 }
 
+// How many buttons the strip has, and the places of the two that can lock, from the top.
+const BUTTONS: usize = 5;
+const SEARCH: usize = 0;
+const HISTORY: usize = 1;
+
+impl Locks {
+    fn open(self, ix: usize) -> bool {
+        match ix {
+            SEARCH => !self.search,
+            HISTORY => !self.history,
+            _ => true,
+        }
+    }
+
+    // The first button that works from `from` on, `step` places at a time, wrapping.
+    fn next_open(self, from: usize, step: usize) -> Option<usize> {
+        (0..BUTTONS)
+            .map(|n| (from + n * step) % BUTTONS)
+            .find(|ix| self.open(*ix))
+    }
+}
+
 /// The column of icon buttons left of the sidebar.
 pub struct IconStrip {
     workspace: Entity<Workspace>,
     sidebar: Entity<Sidebar>,
     locks: Locks,
     theme: ThemeChoice,
+    buttons: [FocusHandle; BUTTONS],
+    // The button the arrow keys last reached, where Tab comes back to.
+    last: usize,
+    scroll: ScrollHandle,
+    follow: FocusFollow,
     renders: usize,
     _subscriptions: Vec<Subscription>,
 }
@@ -83,6 +114,10 @@ impl IconStrip {
             sidebar,
             locks,
             theme,
+            buttons: std::array::from_fn(|_| cx.focus_handle()),
+            last: 0,
+            scroll: ScrollHandle::new(),
+            follow: FocusFollow::default(),
             renders: 0,
             _subscriptions: subscriptions,
         }
@@ -107,6 +142,31 @@ impl IconStrip {
         let now = Self::locks(&self.workspace, &self.sidebar, cx);
         if now != self.locks {
             self.locks = now;
+            cx.notify();
+        }
+    }
+
+    // Up and Down step from the focused button and wrap, Home and End go to the first and last;
+    // all pass over locked buttons. Any other key, or one with a modifier, goes on its way.
+    fn walk(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let Some(at) = self.buttons.iter().position(|b| b.is_focused(window)) else {
+            return;
+        };
+        let back = BUTTONS - 1;
+        let to = match event.keystroke.key.as_str() {
+            "down" => self.locks.next_open(at + 1, 1),
+            "up" => self.locks.next_open(at + back, back),
+            "home" => self.locks.next_open(0, 1),
+            "end" => self.locks.next_open(back, back),
+            _ => return,
+        };
+        cx.stop_propagation();
+        if let Some(to) = to {
+            self.last = to;
+            self.buttons[to].focus(window, cx);
             cx.notify();
         }
     }
@@ -165,19 +225,30 @@ impl Render for IconStrip {
             window,
             cx,
         );
-        v_flex()
-            .id("icon-strip")
-            .test_support()
-            .size_full()
+        // A lock moves the one Tab stop on to the next button that works.
+        let stop = self.locks.next_open(self.last, 1);
+        let mut ix = 0;
+        let mut place = |id: &'static str, button: Button| {
+            let button = button
+                .track_focus(&self.buttons[ix])
+                .tab_stop(stop == Some(ix));
+            ix += 1;
+            // The wrapper would take the focus of a click on a locked button.
+            let held = div()
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .child(button);
+            Followed::new(id, &self.follow, held)
+        };
+        let column = v_flex()
+            .w_full()
+            .flex_none()
+            .min_h_full()
             .items_center()
             .py(style::SPACE_1)
             .gap(style::SPACE_1)
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .child(search)
-            .child(history)
-            .child(cookies)
+            .child(place("strip-search-follow", search))
+            .child(place("strip-history-follow", history))
+            .child(place("strip-cookies-follow", cookies))
             // Takes the spare height, so the buttons below it sit at the bottom.
             .child(
                 div()
@@ -186,8 +257,25 @@ impl Render for IconStrip {
                     .flex_1()
                     .min_h(style::SPACE_2),
             )
-            .child(preferences)
-            .child(theme)
+            .child(place("strip-preferences-follow", preferences))
+            .child(place("strip-theme-follow", theme));
+        v_flex()
+            .id("icon-strip")
+            .role(Role::Toolbar)
+            .aria_orientation(Orientation::Vertical)
+            .aria_label("App tools")
+            .test_support()
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().sidebar_border)
+            // A click in the strip leaves the focus where the user is working.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_key_down(cx.listener(Self::walk))
+            .child(column)
+            .child(self.follow.watch(&self.scroll))
     }
 }
 

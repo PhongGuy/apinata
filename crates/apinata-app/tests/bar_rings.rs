@@ -1,4 +1,4 @@
-//! The focus ring of the title-bar and status-bar controls: solid, opaque, and 3:1 against
+//! The focus ring of the title-bar, icon-strip and status-bar controls: solid, opaque, and 3:1 against
 //! the bar it is drawn on, in both themes, drawn for keyboard focus only.
 
 use crate::git_support;
@@ -87,13 +87,14 @@ pub fn one_changed(cx: &mut TestAppContext, sb: &Sandbox) -> (tempfile::TempDir,
     (col, s)
 }
 
-const CONTROLS: [(&str, &str); 10] = [
+const CONTROLS: [(&str, &str); 11] = [
     ("title-bar", "git-branch"),
     ("title-bar", "git-changes"),
     ("title-bar", "collection-switcher"),
     ("title-bar", "env-select"),
     ("title-bar", "environments"),
     ("title-bar", "app-menu"),
+    ("icon-strip", "strip-search"),
     ("status-bar", "toggle-sidebar"),
     ("status-bar", "app-version"),
     ("status-bar", "toggle-console"),
@@ -113,15 +114,19 @@ fn bar_controls_draw_a_solid_ring_at_three_to_one(cx: &mut TestAppContext) {
             set_mode(mode, None, cx);
             set(Modality::Keyboard, cx);
         });
-        let (ring, title, status) = cx.update(|cx| {
+        let (ring, title, strip, status) = cx.update(|cx| {
             let t = cx.theme();
-            (t.ring, t.title_bar, t.status_bar)
+            (t.ring, t.title_bar, t.sidebar, t.status_bar)
         });
         for (scope, id) in CONTROLS {
             tab_to(cx, s.win, id);
             let rings = rings_around(cx, &s, scope, id);
             assert!(!rings.is_empty(), "{mode:?} {id}: no ring is drawn");
-            let bar = if scope == "title-bar" { title } else { status };
+            let bar = match scope {
+                "title-bar" => title,
+                "icon-strip" => strip,
+                _ => status,
+            };
             for (colour, style) in rings {
                 assert_eq!(style, BorderStyle::Solid, "{mode:?} {id}");
                 assert_eq!(colour, ring, "{mode:?} {id}: not the tab ring colour");
