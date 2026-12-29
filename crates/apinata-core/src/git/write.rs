@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use super::settle::{unmerged_among, unmerged_paths};
 use super::{
     FileStatus, GitError, GitOptions, StageState, check_root, is_not_a_repo, run, settle_move,
     show_prefix, status,
@@ -276,6 +277,141 @@ pub(super) fn write_timeout(configured: Duration) -> Duration {
     configured.max(MIN_WRITE_TIMEOUT)
 }
 
+/// The files below `paths` (relative to the collection `root`) that git lists as unmerged, less
+/// those a path names exactly. Path rules as for [`stage`]. Changes nothing.
+pub fn conflicts_under(
+    root: &Path,
+    paths: &[impl AsRef<Path>],
+    options: &GitOptions,
+) -> Result<Vec<PathBuf>, GitError> {
+    let Some(specs) = checked(root, paths)? else {
+        return Ok(Vec::new());
+    };
+    let given: Vec<PathBuf> = paths.iter().map(|p| plain(p.as_ref())).collect();
+    // Git does the matching: on macOS it composes the names in its arguments, so a folder that
+    // looks unrelated here may be the one that `add` takes.
+    let files = unmerged_among(root, &specs, options)?;
+    Ok(files
+        .iter()
+        .map(|name| os_path(name))
+        .filter(|file| !given.contains(file))
+        .collect())
+}
+
+/// Why a commit that would stage `files`, which [`conflicts_under`] found, is refused; `None`
+/// without any.
+pub fn conflict_refusal(files: &[PathBuf]) -> Option<String> {
+    let (first, more) = files.split_first()?;
+    let first = first.display();
+    let others = match more.len() {
+        0 => {
+            return Some(format!(
+                "{first} still has a conflict from git, so nothing was staged or committed. \
+                 Resolve it, then commit it by its own name."
+            ));
+        }
+        1 => "1 more file".to_owned(),
+        n => format!("{n} more files"),
+    };
+    Some(format!(
+        "{first} and {others} still have conflicts from git, so nothing was staged or \
+         committed. Resolve them, then name each file."
+    ))
+}
+
+/// `path` without a leading `./`; empty for the collection itself.
+fn plain(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect()
+}
+
+/// The files in the NUL-separated list `out`, as git names them.
+fn listed(out: &[u8]) -> impl Iterator<Item = PathBuf> + '_ {
+    out.split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(os_path)
+}
+
+/// A name from git as one of this system's.
+fn os_path(name: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name).into();
+    #[cfg(not(unix))]
+    let path = String::from_utf8_lossy(name).into_owned().into();
+    path
+}
+
+/// `specs` split into the folders that hold a file of `left`, and the rest.
+fn split_wide(specs: Vec<OsString>, left: &[PathBuf]) -> (Vec<OsString>, Vec<OsString>) {
+    specs.into_iter().partition(|spec| {
+        let spec = plain(Path::new(spec));
+        left.iter().any(|file| file.starts_with(&spec))
+    })
+}
+
+/// The files that the git call `list` finds in `folders`, less those above, below or equal to one
+/// of `left`. Git's own exclusions cannot do this: `add` stages an unmerged file that is excluded
+/// by its exact name.
+fn beside(
+    root: &Path,
+    list: &[&str],
+    folders: &[OsString],
+    left: &[PathBuf],
+    options: &GitOptions,
+) -> Result<Vec<OsString>, GitError> {
+    if folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<OsString> = vec!["--literal-pathspecs".into()];
+    args.extend(list.iter().map(OsString::from));
+    args.push("--".into());
+    args.extend(folders.iter().cloned());
+    // Telling a changed file from a touched one may run its filters, so the write's limit applies.
+    let options = options.clone().timeout(write_timeout(options.timeout));
+    let out = run::git(&args, root, &options)?;
+    if !out.status.success() {
+        return Err(out.failed(&args));
+    }
+    let mut found: Vec<OsString> = listed(&out.stdout)
+        .filter(|path| {
+            !left
+                .iter()
+                .any(|l| path.starts_with(l) || l.starts_with(path))
+        })
+        .map(PathBuf::into_os_string)
+        .collect();
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// Like [`run_write`], with `paths` on stdin, since a whole collection may not fit in argv. Does
+/// nothing without paths: to git an empty list means everything.
+fn run_listed(
+    args: &[&str],
+    paths: &[OsString],
+    root: &Path,
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args = args.to_vec();
+    args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_encoded_bytes());
+        input.push(0);
+    }
+    let options = options.clone().timeout(write_timeout(options.timeout));
+    let out = run::git_write_input(&args, input, root, &options)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(out.failed(&args)),
+    }
+}
+
 /// Stage `paths` (relative to the collection `root`), including deletions and new files, as
 /// `git add -A`. A path that is absolute, empty or contains `..` is `Malformed` and git does not
 /// run; names are literal, never pathspec patterns. No paths is a no-op. A path gone from disk
@@ -283,15 +419,19 @@ pub(super) fn write_timeout(configured: Duration) -> Duration {
 /// rest; if that leaves nothing the call is a no-op. A path under a symlink is dropped from the
 /// index, since to git it is gone whatever the link's target holds. A team pull that was cut
 /// off is undone first.
+///
+/// Returns the unmerged files it left out because a folder among `paths` holds them. A path that
+/// names an unmerged file exactly stages it, which tells git it is resolved.
 pub fn stage(
     root: &Path,
     paths: &[impl AsRef<Path>],
     options: &GitOptions,
-) -> Result<(), GitError> {
+) -> Result<Vec<PathBuf>, GitError> {
     let Some(mut specs) = checked(root, paths)? else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     settle_move(root, options)?;
+    let left = conflicts_under(root, paths, options)?;
     let gone = |path: &Path| {
         matches!(root.join(path).symlink_metadata(),
             Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
@@ -306,13 +446,18 @@ pub fn stage(
         };
         specs.retain(|spec| !settled(Path::new(spec)));
         if specs.is_empty() {
-            return Ok(());
+            return Ok(left);
         }
     }
     // `git add` refuses a path beyond a symlink, and with it the whole call, so those go apart.
-    let (linked, specs): (Vec<OsString>, Vec<OsString>) = specs
+    let (mut linked, specs): (Vec<OsString>, Vec<OsString>) = specs
         .into_iter()
         .partition(|spec| under_link(root, Path::new(spec)));
+    if !left.is_empty() {
+        // Letting go of a whole folder would also settle the conflicts below it, so git names the
+        // files one by one.
+        linked = beside(root, &["ls-files", "-z", "-c"], &linked, &left, options)?;
+    }
     if !specs.is_empty() {
         // Git waits on a pipe where it reads attributes or ignore rules. Reads of those rules
         // that open no file's content and run no filters end that wait under the caller's own
@@ -343,9 +488,13 @@ pub fn stage(
             root,
             options,
         )?;
-        let mut args: Vec<OsString> = vec!["add".into(), "-A".into(), "--".into()];
-        args.extend(specs);
-        run_write(&args, root, options)?;
+        if left.is_empty() {
+            let mut args: Vec<OsString> = vec!["add".into(), "-A".into(), "--".into()];
+            args.extend(specs);
+            run_write(&args, root, options)?;
+        } else {
+            linked.extend(stage_beside(root, specs, &left, options)?);
+        }
     }
     if !linked.is_empty() {
         // `-f` lets go of staged content nothing else holds; `--cached` leaves the disk alone.
@@ -354,7 +503,31 @@ pub fn stage(
         args.extend(linked);
         run_write(&args, root, options)?;
     }
-    Ok(())
+    Ok(left)
+}
+
+/// Stage `specs` where a folder among them may hold a file of `left`, which stay unmerged. Returns
+/// the tracked files found under a symlink, which are still to be dropped from the index.
+fn stage_beside(
+    root: &Path,
+    specs: Vec<OsString>,
+    left: &[PathBuf],
+    options: &GitOptions,
+) -> Result<Vec<OsString>, GitError> {
+    let (folders, rest) = split_wide(specs, left);
+    // The paths as given go first, so a wrong one is refused before anything is staged.
+    run_listed(&["add", "-A"], &rest, root, options)?;
+    let find = |list: &[&str]| beside(root, list, &folders, left, options);
+    // Listed only now: a deletion staged above is no longer a path that `add -u` knows.
+    let (linked, tracked): (Vec<OsString>, Vec<OsString>) = find(&["ls-files", "-z", "-m"])?
+        .into_iter()
+        .partition(|path| under_link(root, Path::new(path)));
+    let untracked = find(&["ls-files", "-z", "-o", "--exclude-standard"])?;
+    // `-u` takes a tracked file in an ignored folder, which `-A` refuses. Neither is forced, so a
+    // file ignored since the listing stays out.
+    run_listed(&["add", "-u"], &tracked, root, options)?;
+    run_listed(&["add", "-A"], &untracked, root, options)?;
+    Ok(linked)
 }
 
 /// Whether a parent of `path`, inside `root`, is a symlink.
@@ -371,6 +544,8 @@ pub(super) fn under_link(root: &Path, path: &Path) -> bool {
 
 /// Unstage `paths` (relative to the collection `root`) as `git reset -q`; the old name of a
 /// staged rename among them is reset too, so the pair separates. Path rules as for [`stage`].
+/// An unmerged file is never touched, named or not, since a reset would make git forget the
+/// conflict.
 /// Outside a repository the error is `Failed`; without git, `Io` of kind `NotFound`.
 pub fn unstage(
     root: &Path,
@@ -403,9 +578,29 @@ pub fn unstage(
             specs.push(from.clone().into_os_string());
         }
     }
-    let mut args: Vec<OsString> = vec!["reset".into(), "-q".into(), "--".into()];
-    args.extend(specs);
-    run_write(&args, root, options)
+    let left: Vec<PathBuf> = unmerged_paths(root, options)?
+        .iter()
+        .map(|name| os_path(name))
+        .collect();
+    if left.is_empty() {
+        let mut args: Vec<OsString> = vec!["reset".into(), "-q".into(), "--".into()];
+        args.extend(specs);
+        return run_write(&args, root, options);
+    }
+    specs.retain(|spec| !left.contains(&plain(Path::new(spec))));
+    let (folders, mut files) = split_wide(specs, &left);
+    // Git's settings can hide a staged submodule from the list, so it is asked for by option.
+    let list = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--relative",
+        "-z",
+    ];
+    files.extend(beside(root, &list, &folders, &left, options)?);
+    run_listed(&["reset", "-q"], &files, root, options)
 }
 
 /// The pathspecs for `paths` after the root and path checks; `None` when there are none.

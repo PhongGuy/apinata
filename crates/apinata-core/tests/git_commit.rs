@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use apinata_core::{
     CommitError, CommitOutcome, FileStatus, GitError, GitOptions, GitState, StageState,
-    collection_status_with, commit, stage, unstage,
+    collection_status_with, commit, conflict_refusal, conflicts_under, stage, unstage,
 };
 use git_support::{Sandbox, assert_no_ambient_identity, write};
 
@@ -365,7 +365,7 @@ fn escaping_or_empty_paths_are_malformed_and_run_nothing() {
     let absolute = outside.to_string_lossy().into_owned();
     for bad in ["..", "../other/o.txt", "sub/../../x", "", absolute.as_str()] {
         for result in [
-            stage(&col, &["a.yml", bad], &sb.options()),
+            stage(&col, &["a.yml", bad], &sb.options()).map(drop),
             unstage(&col, &["a.yml", bad], &sb.options()),
         ] {
             assert!(matches!(result, Err(GitError::Malformed(_))), "{bad:?}");
@@ -762,7 +762,7 @@ mod pipes {
 
     // Git waits on a pipe where it reads attributes or ignore rules; the stage ends at the
     // configured limit, not the longer one a write is given.
-    fn stage_under_a_pipe(rel: &str) -> Result<(), GitError> {
+    fn stage_under_a_pipe(rel: &str) -> Result<Vec<PathBuf>, GitError> {
         let sb = Sandbox::new();
         let (repo, col) = committed(&sb);
         write(&col, "a.yml", "changed\n");
@@ -1009,4 +1009,363 @@ mod windows_stop {
             "the stubborn child survived"
         );
     }
+}
+
+/// Leaves each of `files` in `col` unmerged: both sides of a merge changed or added it.
+fn conflict_in(sb: &Sandbox, repo: &Path, col: &Path, files: &[&str]) {
+    let all = |text: &str| files.iter().for_each(|f| write(col, f, text));
+    sb.git(repo, &["checkout", "-q", "-b", "side"]);
+    all("side\n");
+    sb.commit_all(repo, "side");
+    sb.git(repo, &["checkout", "-q", "main"]);
+    all("main\n");
+    sb.commit_all(repo, "main");
+    sb.git_fails(repo, &["merge", "side"]);
+}
+
+/// The files of `col` that git lists as unmerged.
+fn unmerged(sb: &Sandbox, col: &Path) -> Vec<String> {
+    let listed = sb.git(col, &["ls-files", "-u"]);
+    let mut files: Vec<String> = listed
+        .lines()
+        .map(|line| line.split_once('\t').expect("a path").1.to_owned())
+        .collect();
+    files.dedup();
+    files
+}
+
+/// The files of `col` with something staged, conflicts aside.
+fn staged(sb: &Sandbox, col: &Path) -> Vec<String> {
+    let args = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "--relative",
+        "--diff-filter=AMD",
+    ];
+    sb.git(col, &args).lines().map(str::to_owned).collect()
+}
+
+fn paths(names: &[&str]) -> Vec<PathBuf> {
+    names.iter().map(PathBuf::from).collect()
+}
+
+#[test]
+fn staging_a_folder_leaves_conflicts_out_and_names_them() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml", "sub/x.yml"]);
+    write(&col, "b.yml", "changed\n");
+    fs::remove_file(col.join("c.yml")).unwrap();
+    write(&col, "sub/new.yml", "new\n");
+    let left = stage(&col, &["."], &sb.options()).expect("stage");
+    assert_eq!(left, paths(&["a.yml", "sub/x.yml"]));
+    assert_eq!(unmerged(&sb, &col), ["a.yml", "sub/x.yml"]);
+    assert_eq!(staged(&sb, &col), ["b.yml", "c.yml", "sub/new.yml"]);
+    let err = commit_err(commit(&col, "msg", &sb.options()));
+    assert!(matches!(err, CommitError::Conflicted), "{err:?}");
+}
+
+#[test]
+fn a_folder_with_nothing_but_a_conflict_stages_nothing() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["sub/x.yml"]);
+    let left = stage(&col, &["sub"], &sb.options()).expect("stage");
+    assert_eq!(left, paths(&["sub/x.yml"]));
+    assert_eq!(unmerged(&sb, &col), ["sub/x.yml"]);
+    assert_eq!(staged(&sb, &col), [""; 0]);
+}
+
+#[test]
+fn staging_a_conflicted_file_by_name_resolves_it() {
+    for named in [vec!["a.yml"], vec!["./a.yml"], vec![".", "a.yml"]] {
+        let sb = Sandbox::new();
+        let (repo, col) = committed(&sb);
+        conflict_in(&sb, &repo, &col, &["a.yml"]);
+        write(&col, "a.yml", "both\n");
+        let left = stage(&col, &named, &sb.options()).expect("stage");
+        assert_eq!(left, paths(&[]), "{named:?}");
+        assert_eq!(unmerged(&sb, &col), [""; 0], "{named:?}");
+        assert_eq!(staged(&sb, &col), ["a.yml"], "{named:?}");
+    }
+}
+
+#[test]
+fn a_conflicted_deletion_is_skipped_in_bulk_and_staged_by_name() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["d.yml"]);
+    fs::remove_file(col.join("d.yml")).unwrap();
+    let left = stage(&col, &["."], &sb.options()).expect("in bulk");
+    assert_eq!(left, paths(&["d.yml"]));
+    assert_eq!(unmerged(&sb, &col), ["d.yml"]);
+    let left = stage(&col, &["d.yml"], &sb.options()).expect("by name");
+    assert_eq!(left, paths(&[]));
+    assert_eq!(unmerged(&sb, &col), [""; 0]);
+    assert_eq!(staged(&sb, &col), ["d.yml"]);
+}
+
+#[test]
+fn a_name_with_glob_characters_is_skipped_literally() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["x[1].yml"]);
+    write(&col, "x1.yml", "new\n");
+    let left = stage(&col, &["."], &sb.options()).expect("stage");
+    assert_eq!(left, paths(&["x[1].yml"]));
+    assert_eq!(unmerged(&sb, &col), ["x[1].yml"]);
+    assert_eq!(staged(&sb, &col), ["x1.yml"]);
+}
+
+#[test]
+fn a_missing_path_beside_a_conflict_stages_nothing() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml"]);
+    write(&col, "b.yml", "changed\n");
+    let err = stage(&col, &[".", "typo.yml"], &sb.options()).unwrap_err();
+    assert!(err.to_string().contains("typo.yml"), "{err}");
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+    assert_eq!(staged(&sb, &col), [""; 0]);
+}
+
+#[test]
+fn conflicts_under_lists_only_what_a_folder_holds() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml", "sub/x.yml"]);
+    let cases: [(&[&str], &[&str]); 6] = [
+        (&["."], &["a.yml", "sub/x.yml"]),
+        (&["sub"], &["sub/x.yml"]),
+        (&[".", "a.yml"], &["sub/x.yml"]),
+        (&["a.yml"], &[]),
+        (&["su", "b.yml"], &[]),
+        (&[], &[]),
+    ];
+    for (given, want) in cases {
+        let got = conflicts_under(&col, given, &sb.options()).expect("conflicts");
+        assert_eq!(got, paths(want), "{given:?}");
+    }
+    let bad = conflicts_under(&col, &["../other"], &sb.options());
+    assert!(matches!(bad, Err(GitError::Malformed(_))), "{bad:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_over_a_conflict_is_left_out() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["sub/x.yml"]);
+    fs::remove_dir_all(col.join("sub")).unwrap();
+    write(&col, "real/x.yml", "elsewhere\n");
+    std::os::unix::fs::symlink("real", col.join("sub")).unwrap();
+    let left = stage(&col, &["."], &sb.options()).expect("stage");
+    assert_eq!(left, paths(&["sub/x.yml"]));
+    assert_eq!(unmerged(&sb, &col), ["sub/x.yml"]);
+    assert_eq!(staged(&sb, &col), ["real/x.yml"]);
+}
+
+#[test]
+fn a_tracked_file_in_an_ignored_folder_stages_beside_a_conflict() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    write(&col, "ig/t.yml", "t\n");
+    write(&col, "ig/gone.yml", "gone\n");
+    write(&col, ".gitignore", "ig/\n");
+    sb.git(&col, &["add", "-f", "ig"]);
+    sb.commit_all(&repo, "ignored folder");
+    conflict_in(&sb, &repo, &col, &["a.yml"]);
+    write(&col, "ig/t.yml", "changed\n");
+    fs::remove_file(col.join("ig/gone.yml")).unwrap();
+    write(&col, "ig/.env", "KEY=secret\n");
+    write(&col, "new.yml", "new\n");
+    let left = stage(&col, &["."], &sb.options()).expect("stage");
+    assert_eq!(left, paths(&["a.yml"]));
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+    assert_eq!(staged(&sb, &col), ["ig/gone.yml", "ig/t.yml", "new.yml"]);
+}
+
+// The wrapped git ignores `.env` right after it listed the untracked files.
+#[cfg(unix)]
+#[test]
+fn a_file_ignored_after_the_listing_is_not_forced_in() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml"]);
+    write(&col, "b.yml", "changed\n");
+    write(&col, ".env", "KEY=secret\n");
+    let git = git_support::real_git();
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *'ls-files -z -o'*) '{git}' \"$@\"; rc=$?; \
+         echo .env > '{rules}'; exit $rc ;; esac\nexec '{git}' \"$@\"\n",
+        git = git.display(),
+        rules = col.join(".gitignore").display()
+    );
+    let bin = sb.fake_git("late-rule", &body);
+    let options = sb.options().env("PATH", git_support::path_with(&bin));
+    let err = stage(&col, &["."], &options).unwrap_err();
+    assert!(err.to_string().contains("ignored"), "{err}");
+    assert_eq!(sb.git(&col, &["ls-files", ".env"]), "");
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+    // The tracked files went in before; the same call again completes the work.
+    assert_eq!(staged(&sb, &col), ["b.yml"]);
+    let left = stage(&col, &["."], &sb.options()).expect("again");
+    assert_eq!(left, paths(&["a.yml"]));
+    assert_eq!(staged(&sb, &col), [".gitignore", "b.yml"]);
+}
+
+// Only Linux file systems surely take such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_conflict_whose_name_is_not_utf8_is_left_out_and_can_be_named() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    let odd = Path::new(std::ffi::OsStr::from_bytes(b"n\xff.yml"));
+    sb.git(&repo, &["checkout", "-q", "-b", "side"]);
+    fs::write(col.join(odd), "side\n").unwrap();
+    sb.commit_all(&repo, "side");
+    sb.git(&repo, &["checkout", "-q", "main"]);
+    fs::write(col.join(odd), "main\n").unwrap();
+    sb.commit_all(&repo, "main");
+    sb.git_fails(&repo, &["merge", "side"]);
+    write(&col, "b.yml", "changed\n");
+    let left = stage(&col, &["."], &sb.options()).expect("in bulk");
+    assert_eq!(left, [odd.to_path_buf()]);
+    assert_eq!(staged(&sb, &col), ["b.yml"]);
+    let left = stage(&col, &[odd], &sb.options()).expect("by name");
+    assert_eq!(left, paths(&[]));
+    assert_eq!(sb.git(&col, &["ls-files", "-u"]), "");
+}
+
+#[test]
+fn unstaging_everything_keeps_conflicts_open() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml", "sub/x.yml"]);
+    write(&col, "b.yml", "changed\n");
+    write(&col, "sub/new.yml", "new\n");
+    sb.git(&col, &["add", "b.yml", "sub/new.yml"]);
+    sb.git(&col, &["mv", "c.yml", "c2.yml"]);
+    assert_eq!(
+        staged(&sb, &col),
+        ["b.yml", "c.yml", "c2.yml", "sub/new.yml"]
+    );
+    unstage(&col, &["."], &sb.options()).expect("unstage");
+    assert_eq!(staged(&sb, &col), [""; 0]);
+    assert_eq!(unmerged(&sb, &col), ["a.yml", "sub/x.yml"]);
+}
+
+#[test]
+fn unstaging_a_conflicted_file_by_name_changes_nothing() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml"]);
+    write(&col, "b.yml", "changed\n");
+    sb.git(&col, &["add", "b.yml"]);
+    unstage(&col, &["a.yml"], &sb.options()).expect("nothing to do");
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+    assert_eq!(staged(&sb, &col), ["b.yml"]);
+    unstage(&col, &["a.yml", "b.yml"], &sb.options()).expect("the other one");
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+    assert_eq!(staged(&sb, &col), [""; 0]);
+}
+
+#[test]
+fn unstaging_everything_beside_a_conflict_takes_a_hidden_submodule_too() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml"]);
+    sb.git(&repo, &["config", "diff.ignoreSubmodules", "all"]);
+    let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{},col/module", head.trim());
+    sb.git(&repo, &["update-index", "--add", "--cacheinfo", &link]);
+    unstage(&col, &["."], &sb.options()).expect("unstage");
+    assert_eq!(sb.git(&col, &["ls-files", "module"]), "");
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+}
+
+#[test]
+fn the_refusal_names_the_first_conflict_and_counts_the_rest() {
+    assert_eq!(conflict_refusal(&[]), None);
+    let text = |names: &[&str]| conflict_refusal(&paths(names)).expect("a refusal");
+    assert_eq!(
+        text(&["a.yml"]),
+        "a.yml still has a conflict from git, so nothing was staged or committed. Resolve it, \
+         then commit it by its own name."
+    );
+    assert_eq!(
+        text(&["a.yml", "b.yml"]),
+        "a.yml and 1 more file still have conflicts from git, so nothing was staged or \
+         committed. Resolve them, then name each file."
+    );
+    assert_eq!(
+        text(&["a.yml", "b.yml", "c.yml"]),
+        "a.yml and 2 more files still have conflicts from git, so nothing was staged or \
+         committed. Resolve them, then name each file."
+    );
+}
+
+/// A folder name in composed form, and the same name decomposed.
+#[cfg(unix)]
+const SPELLINGS: [&str; 2] = ["For\u{e5}r", "Fora\u{30a}r"];
+
+/// A git that composes its arguments but not its stdin, as git on macOS does.
+#[cfg(unix)]
+fn composing(sb: &Sandbox) -> GitOptions {
+    let [composed, decomposed] = SPELLINGS;
+    let body = format!(
+        "#!/bin/sh\nfor a; do\n  shift\n  case \"$a\" in *{decomposed}*) \
+         a=$(printf '%s' \"$a\" | sed 's/{decomposed}/{composed}/g') ;; esac\n  \
+         set -- \"$@\" \"$a\"\ndone\nexec '{}' \"$@\"\n",
+        git_support::real_git().display()
+    );
+    let bin = sb.fake_git("composing", &body);
+    sb.options().env("PATH", git_support::path_with(&bin))
+}
+
+#[cfg(unix)]
+#[test]
+fn conflicts_under_finds_a_folder_given_in_decomposed_spelling() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    let [composed, decomposed] = SPELLINGS;
+    let file = format!("{composed}/x.yml");
+    conflict_in(&sb, &repo, &col, &[&file]);
+    let found = conflicts_under(&col, &[decomposed], &composing(&sb)).expect("conflicts");
+    assert_eq!(found, paths(&[&file]));
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_a_folder_in_decomposed_spelling_keeps_its_conflict_open() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    let [composed, decomposed] = SPELLINGS;
+    conflict_in(&sb, &repo, &col, &[&format!("{composed}/x.yml")]);
+    write(&col, &format!("{composed}/new.yml"), "new\n");
+    let index = sb.git(&col, &["ls-files", "-s"]);
+    let result = stage(&col, &[decomposed], &composing(&sb));
+    assert_eq!(sb.git(&col, &["ls-files", "-s"]), index);
+    let err = result.expect_err("git does not know the name").to_string();
+    assert!(err.contains("did not match"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_decomposed_folder_under_a_link_keeps_its_conflict_open() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    let [composed, decomposed] = SPELLINGS;
+    let file = format!("sub/{composed}/x.yml");
+    conflict_in(&sb, &repo, &col, &[&file]);
+    fs::rename(col.join("sub"), col.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", col.join("sub")).unwrap();
+    let index = sb.git(&col, &["ls-files", "-s"]);
+    let given = format!("sub/{decomposed}");
+    let left = stage(&col, &[&given], &composing(&sb)).expect("stage");
+    assert_eq!(sb.git(&col, &["ls-files", "-s"]), index);
+    assert_eq!(left, paths(&[&file]));
 }

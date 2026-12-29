@@ -347,11 +347,33 @@ pub enum Notice {
     Committed(String),
     /// Git refused or failed; its text, verbatim.
     Failed(String),
+    /// Stage all left these files out, since each still has a conflict.
+    LeftOut(Vec<PathBuf>),
     /// Git has no name and email; the identity form shows, with why the last Save was refused.
     NeedsIdentity {
         /// Why the name or email was not saved, in plain words.
         error: Option<String>,
     },
+}
+
+/// What the dialog says about the conflicted `files` that Stage all left out.
+pub fn left_out_text(files: &[PathBuf]) -> String {
+    let first = files.first().map(|f| f.display().to_string());
+    let first = first.unwrap_or_default();
+    let others = match files.len().saturating_sub(1) {
+        0 => {
+            return format!(
+                "{first} still has a conflict, so Stage all left it out. Resolve it, then tick \
+                 its box."
+            );
+        }
+        1 => "1 more file".to_owned(),
+        n => format!("{n} more files"),
+    };
+    format!(
+        "{first} and {others} still have conflicts, so Stage all left them out. Resolve them, \
+         then tick their boxes."
+    )
 }
 
 impl ChangesView {
@@ -600,11 +622,12 @@ impl ChangesView {
             .collect()
     }
 
-    // Whether every row Stage all takes is wholly staged, so the bulk button unstages.
+    // Whether every row Stage all takes is wholly staged, so the bulk button unstages. It takes
+    // neither the `.env` rows held out nor a conflict.
     fn all_staged(&self) -> bool {
         let held = self.held_out();
         let mut taken = (self.files.iter().zip(&self.stages))
-            .filter(|((path, _), _)| !held.contains(path))
+            .filter(|((path, change), _)| *change != GitChange::Conflicted && !held.contains(path))
             .peekable();
         taken.peek().is_some() && taken.all(|(_, stage)| stage.is_full())
     }
@@ -698,6 +721,7 @@ impl ChangesView {
                 self.clear_message = true;
             }
             GitWriteDone::Failed(text) => self.notice = Some(Notice::Failed(text)),
+            GitWriteDone::LeftOut(files) => self.notice = Some(Notice::LeftOut(files)),
             GitWriteDone::NeedsIdentity => {
                 self.notice = Some(Notice::NeedsIdentity { error: None })
             }
@@ -1301,6 +1325,7 @@ impl ChangesView {
         let staged = self.stages.iter().filter(|s| s.is_full()).count();
         let total = self.files.len();
         let all = self.all_staged();
+        let count = SharedString::from(format!("{staged} staged of {total}"));
         let this = cx.entity();
         Some(
             h_flex()
@@ -1310,16 +1335,23 @@ impl ChangesView {
                 .flex_none()
                 .justify_between()
                 .child(
+                    // The count gives way, so the buttons stay inside the list and never move
+                    // from under the pointer; hovering it shows it whole.
                     div()
                         .id("changes-summary")
                         .test_support()
-                        .aria_label(format!("{staged} staged of {total}"))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .aria_label(count.clone())
+                        .tooltip(ui::text_tooltip("changes-summary-tooltip", count.clone()))
                         .text_size(style::TEXT_SMALL)
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("{staged} staged of {total}")),
+                        .child(count),
                 )
                 .child(
                     h_flex()
+                        .flex_none()
                         .gap(style::SPACE_1)
                         .child({
                             let this = this.clone();
@@ -1528,6 +1560,7 @@ impl Render for ChangesView {
         let notice_room = self.notice.as_ref().map_or(px(0.), |n| match n {
             Notice::Committed(_) => row + gap,
             Notice::Failed(_) => notice_cap + gap,
+            Notice::LeftOut(_) => left_out_cap(notice_cap, row) + gap,
             // The note, the fields and the scope row, plus the error line when there is one.
             Notice::NeedsIdentity { error } => {
                 let lines = if error.is_some() { 4. } else { 3. };
@@ -1597,6 +1630,11 @@ impl Render for ChangesView {
     }
 }
 
+// The most height the left-out notice takes, so a long path cannot push the footer out.
+fn left_out_cap(notice_cap: Pixels, row: Pixels) -> Pixels {
+    notice_cap.min(row * 3.)
+}
+
 impl ChangesView {
     // The message field, the no-push note and the last commit's notice, above the footer.
     fn commit_area(
@@ -1628,6 +1666,20 @@ impl ChangesView {
                 .text_color(theme.warning)
                 .child(text.clone())
                 .into_any_element(),
+            Notice::LeftOut(files) => {
+                let text = ui::display_safe(left_out_text(files));
+                let row = style::resolve(style::ROW_HEIGHT, window);
+                div()
+                    .id("changes-notice")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .max_h(left_out_cap(notice_cap, row))
+                    .overflow_y_scroll()
+                    .text_size(style::TEXT_SMALL)
+                    .text_color(theme.warning)
+                    .child(text)
+                    .into_any_element()
+            }
             Notice::NeedsIdentity { error } => self.identity_form(error.as_deref(), window, cx),
         });
         v_flex()

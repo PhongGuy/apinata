@@ -158,8 +158,8 @@ fn a_write_call_carries_literal_pathspecs_and_the_same_environment() {
     let bin = sb.fake_git("rec", RECORDER);
     let root = sb.path().join("col");
     fs::create_dir_all(&root).unwrap();
-    // On disk, so `stage` has no gone path to look up: its calls are the move ref, three probes,
-    // then `add`.
+    // On disk, so `stage` has no gone path to look up: its calls are the move ref, the unmerged
+    // files, three probes, then `add`.
     for name in ["a b.yml", "*"] {
         fs::write(root.join(name), "x\n").unwrap();
     }
@@ -209,14 +209,15 @@ fn a_write_call_carries_literal_pathspecs_and_the_same_environment() {
     // The attributes of every listed path, fed on stdin rather than argv.
     let attrs = prefixed(&["check-attr", "-a", "--stdin", "-z", "END"]);
     let add = call(&["--literal-pathspecs", "add", "-A"]);
-    assert_eq!(lines, [moved, ignore, walk, attrs, add].concat());
+    let conflicts = call(&["--literal-pathspecs", "ls-files", "-u", "-z"]);
+    assert_eq!(lines, [moved, conflicts, ignore, walk, attrs, add].concat());
     assert_eq!(
         fs::read_to_string(bin.join("stdin")).unwrap(),
         "a b.yml\0*\0"
     );
     let env = fs::read_to_string(bin.join("env")).unwrap();
-    assert_eq!(values(&env, "GIT_TERMINAL_PROMPT"), ["0"; 5]);
-    assert_eq!(values(&env, "GIT_OPTIONAL_LOCKS"), ["0"; 5]);
-    assert_eq!(values(&env, "LC_ALL"), ["C"; 5]);
+    assert_eq!(values(&env, "GIT_TERMINAL_PROMPT"), ["0"; 6]);
+    assert_eq!(values(&env, "GIT_OPTIONAL_LOCKS"), ["0"; 6]);
+    assert_eq!(values(&env, "LC_ALL"), ["C"; 6]);
     assert!(values(&env, "GIT_INDEX_FILE").is_empty(), "{env}");
 }

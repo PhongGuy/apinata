@@ -694,6 +694,19 @@ fn commit(
             return ExitCode::from(EXIT_USAGE);
         }
     }
+    // Asked before staging: a person who commits everything has not said a conflict is resolved.
+    match apinata_core::conflicts_under(&root, &specs, &options) {
+        Ok(files) => {
+            if let Some(why) = apinata_core::conflict_refusal(&files) {
+                eprintln!("error: {why}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    }
     if let Err(e) = apinata_core::stage(&root, &specs, &options) {
         eprintln!("error: {e}");
         return ExitCode::from(EXIT_USAGE);

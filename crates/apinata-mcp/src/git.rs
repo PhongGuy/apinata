@@ -9,8 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use apinata_core::{
     ApprovalInbox, Branch, CancelFlag, Collection, FileDiff, FileStatus, GitError, GitOptions,
     GitState, PullRange, RemoteHost, RenameStatus, SecretRename, SecretStore, StageState,
-    SyncDirection, TargetState, Upstream, branches, collection_status_with, commit, file_diff_with,
-    proxy_host, pull, push, remote_host, settle_move, stage, switch_branch, sync_targets,
+    SyncDirection, TargetState, Upstream, branches, collection_status_with, commit,
+    conflict_refusal, conflicts_under, file_diff_with, proxy_host, pull, push, remote_host,
+    settle_move, stage, switch_branch, sync_targets,
 };
 use schemars::JsonSchema;
 
@@ -176,6 +177,10 @@ pub(crate) fn commit_paths(
                  first, unstage them, or leave out `paths`.",
                 others.join(", ")
             ));
+        }
+        let open = conflicts_under(root, &wanted, options).map_err(|e| e.to_string())?;
+        if let Some(why) = conflict_refusal(&open) {
+            return Err(why);
         }
         stage(root, &wanted, options).map_err(|e| e.to_string())?;
     }
