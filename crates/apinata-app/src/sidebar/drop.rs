@@ -3,11 +3,14 @@
 use std::path::PathBuf;
 
 use apinata_core::{DropTarget, ItemPath};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Bounds, Context, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Window, div,
+    Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render,
+    SharedString, Styled, TestSupportExt as _, Window, div,
 };
 
 use super::model::NodeKind;
+use crate::snapshot::{Row, RowKind};
 use crate::stale::is_within;
 use crate::style;
 
@@ -107,6 +110,56 @@ pub fn multi_drop(items: &[ItemPath], target: &ItemPath, kind: NodeKind) -> Opti
     (!moving.is_empty()).then_some(moving)
 }
 
+/// A drop on the empty space below the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceDrop {
+    /// The items to send to the end of the top level, in sidebar order.
+    pub items: Vec<ItemPath>,
+    /// The top-level row they land after, when they all land in one known place.
+    pub after: Option<ItemPath>,
+}
+
+/// What dropping `items` there does; `rows` are all rows of their collection. None when nothing
+/// would move.
+pub fn space_drop(items: &[ItemPath], rows: &[Row]) -> Option<SpaceDrop> {
+    let is_folder = |r: &Row| r.kind == RowKind::Folder;
+    // Without an order, a top-level item has no other place at the top level to go to.
+    let dragged: Vec<&Row> = (rows.iter())
+        .filter(|r| items.contains(&r.path) && (r.depth > 0 || r.orderable))
+        .collect();
+    // Folders and the rest each have an order of their own, so each kind has its own end.
+    let settled = |folders: bool| {
+        let of_kind = |r: &&Row| is_folder(r) == folders;
+        let paths = |rows: Vec<&Row>| rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        let ordered = (rows.iter().filter(of_kind)).filter(|r| r.depth == 0 && r.orderable);
+        let items = dragged.iter().copied().filter(of_kind);
+        paths(ordered.collect()).ends_with(&paths(items.collect()))
+    };
+    let (folders_stay, others_stay) = (settled(true), settled(false));
+    let moving: Vec<&Row> = (dragged.iter().copied())
+        .filter(|r| {
+            !if is_folder(r) {
+                folders_stay
+            } else {
+                others_stay
+            }
+        })
+        .collect();
+    let folders = is_folder(moving.first()?);
+    let one_place = (moving.iter()).all(|r| r.orderable && is_folder(r) == folders);
+    let last = |folders: bool| (rows.iter()).rfind(|r| r.depth == 0 && is_folder(r) == folders);
+    let after = match last(folders) {
+        // An item may land on either side of a last row without an order.
+        Some(row) => row.orderable.then_some(row),
+        // The first request stands below the folders, whatever order they have.
+        None => last(true),
+    };
+    Some(SpaceDrop {
+        items: moving.iter().map(|r| r.path.clone()).collect(),
+        after: after.filter(|_| one_place).map(|r| r.path.clone()),
+    })
+}
+
 /// The payload of a row being dragged.
 #[derive(Clone)]
 pub struct DraggedRow {
@@ -166,13 +219,35 @@ impl DraggedRow {
 }
 
 /// The label that follows the pointer during a drag.
-pub(crate) struct DragPreview(pub SharedString);
+pub(crate) struct DragPreview {
+    pub name: SharedString,
+    /// Where in the row the drag took hold; gpui draws the preview at the row's corner.
+    pub grab: Point<Pixels>,
+}
 
 impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(style::SPACE_2)
-            .py(style::SPACE_0)
-            .child(self.0.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn outside the window's root, so the label sets the font and colour it would inherit.
+        // It stands off the pointer, or it would cover the line it is aiming at.
+        let theme = cx.theme();
+        div().pl(self.grab.x).pt(self.grab.y).child(
+            div()
+                .id("sidebar-drag-label")
+                .test_support()
+                .ml(style::SPACE_3)
+                .mt(style::SPACE_3)
+                .px(style::SPACE_2)
+                .py(style::SPACE_0)
+                .max_w(style::TAB_MAX_WIDTH)
+                .truncate()
+                .rounded(style::POPOVER_RADIUS)
+                .border_1()
+                .border_color(theme.input)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .font_family(theme.font_family.clone())
+                .text_size(style::TEXT_UI)
+                .child(self.name.clone()),
+        )
     }
 }

@@ -51,16 +51,20 @@ use crate::keymap::{
     NewWebsocketRequest, OpenCollectionSettings, RunCollection, RunFolder, SHELL_CONTEXT,
 };
 use crate::menu_focus;
+use crate::row_move::drop_line;
 use crate::settings::{self, Density};
 use crate::shell::collection_row;
 use crate::snapshot::{CollectionSnapshot, Content, DiskState, RowKind, Unsupported};
 use crate::stale::rebase;
 use crate::tab_area::{ConvertToGraphql, ConvertToHttp, CopyAsCurl, GenerateCode};
-use crate::tabs::{TabId, TabKind};
+use crate::tabs::{Side, TabId, TabKind};
 use crate::workspace::{Workspace, WorkspaceEvent};
 use crate::{style, ui};
 use batch::{Batch, UndoClaim, Verb, bulk_delete_ask, permanent_delete_ask, single_delete_ask};
-use drop::{DragPreview, DraggedRow, DropRow, DropZone, drop_target, drop_zone, multi_drop};
+use drop::{
+    DragPreview, DraggedRow, DropRow, DropZone, SpaceDrop, drop_target, drop_zone, multi_drop,
+    space_drop,
+};
 pub use history::RedoInTree;
 use history::{Step, TreeStep};
 use menu::{BulkEntry, MenuEntry, NEW_FOLDER_NAME, bulk_entries, clone_name, menu_entries};
@@ -255,6 +259,16 @@ struct Hover {
     to: DropTarget,
 }
 
+/// The mark on the empty space below the tree while a drag is over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceMark {
+    /// The shown row the line is under; None fills the space without a line.
+    pub under: Option<SharedString>,
+}
+
+// The line where a drop lands, on a row's edge or over the empty space.
+const DROP_LINE: &str = "sidebar-drop-line";
+
 /// A create or clone this view sent: whether its new row renames, and the notice its success
 /// shows.
 #[derive(Clone, Copy)]
@@ -337,6 +351,8 @@ pub struct Sidebar {
     pending: HashMap<Tracked, PendingRow>,
     // The row a drag is over, for the drop indicator and the drop itself.
     hover: Option<Hover>,
+    // The mark on the empty space below the tree, while a drag is over it.
+    space: Option<SpaceMark>,
     // The colour each request row's method tag painted, refilled on every render.
     tag_paints: ui::TagPaints,
     // The density the rows were last drawn at; see `follow_density`.
@@ -480,6 +496,7 @@ impl Sidebar {
             live_keys: HashSet::new(),
             pending: HashMap::new(),
             hover: None,
+            space: None,
             tag_paints: ui::TagPaints::default(),
             density: settings::density(cx),
             _subscriptions: subscriptions,
@@ -1469,6 +1486,105 @@ impl Sidebar {
         self.send_placing(&target.root, vec![(item, op)], Step::Forward, cx);
     }
 
+    /// The mark on the empty space, while a drag that a release there would move is over it.
+    pub fn drop_space(&self) -> Option<SpaceMark> {
+        self.space.clone()
+    }
+
+    // What a release of `dragged` on the empty space moves, asked of the rows as they are now,
+    // and the mark that shows it.
+    fn space_landing(&self, dragged: &DraggedRow, cx: &App) -> Option<(SpaceDrop, SpaceMark)> {
+        let snapshot = self.workspace.read(cx).snapshot(&dragged.root, cx)?;
+        let rows = &snapshot.content.rows;
+        let landing = space_drop(&dragged.items(), rows)?;
+        let tree = self.tree.read(cx);
+        let collection = self
+            .find(&dragged.root, &dragged.path)
+            .map(|n| n.collection);
+        let shown = |path: &ItemPath| tree.index_of(&model::node_id(collection?, path));
+        // A filter can hide the row the items land after; the line then goes under the nearest
+        // shown one above it, and below all that row shows.
+        let under = landing.after.as_ref().and_then(|after| {
+            let end = rows.iter().position(|r| r.path == *after)?;
+            let mut above = rows[..=end].iter().rev().filter(|r| r.depth == 0);
+            let first = above.find_map(|r| shown(&r.path))?;
+            let depth = tree.entry(first)?.depth();
+            let last = (first + 1..)
+                .map_while(|ix| tree.entry(ix))
+                .take_while(|e| e.depth() > depth)
+                .last();
+            Some(last.or(tree.entry(first))?.item().id.clone())
+        });
+        Some((landing, SpaceMark { under }))
+    }
+
+    // Marks the empty space while the pointer is inside it, and forgets the mark once it leaves.
+    fn drag_over_space(&mut self, e: &DragMoveEvent<DraggedRow>, cx: &mut Context<Self>) {
+        let mark = (e.bounds.contains(&e.event.position))
+            .then(|| self.space_landing(e.drag(cx), cx))
+            .flatten()
+            .map(|(_, mark)| mark);
+        if mark != self.space {
+            self.space = mark;
+            cx.notify();
+        }
+    }
+
+    // Moves what is dragged to the end of its own collection's top level.
+    fn drop_on_space(&mut self, dragged: &DraggedRow, cx: &mut Context<Self>) {
+        self.hover = None;
+        self.space = None;
+        cx.notify();
+        let Some((landing, _)) = self.space_landing(dragged, cx) else {
+            return;
+        };
+        let ops: Vec<_> = (landing.items.into_iter())
+            .map(|item| {
+                let op = TreeOp::Move {
+                    item: item.clone(),
+                    to: DropTarget::End(ItemPath::root()),
+                };
+                (item, op)
+            })
+            .collect();
+        if ops.len() == 1 {
+            self.send_placing(&dragged.root, ops, Step::Forward, cx);
+        } else {
+            self.send_set(&dragged.root, ops, cx);
+        }
+    }
+
+    // The empty space below the last row, which takes a drop, and the line showing where one
+    // lands. There is space only while every row fits, so no scroll offset is subtracted.
+    fn drop_space_layer(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mark = self.space.as_ref();
+        let tree = self.tree.read(cx);
+        let rows = (0..).take_while(|ix| tree.entry(*ix).is_some()).count();
+        let line = mark.and_then(|m| tree.index_of(m.under.as_ref()?));
+        // The list rounds each row to a device pixel before it stacks them.
+        let row = window.pixel_snap(style::resolve(style::sidebar_row(cx), window));
+        let below = |rows: usize| row * rows as f32;
+        let line = line.map(|ix| {
+            (div().absolute().left_0().right_0().top(below(ix + 1)))
+                .child(drop_line(DROP_LINE, Side::Before, cx))
+                .into_any_element()
+        });
+        let space =
+            (div().id("sidebar-drop-space").test_support())
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .top(below(rows))
+                .when(mark.is_some(), |d| d.bg(cx.theme().drop_target))
+                .on_drag_move(cx.listener(|this, e: &DragMoveEvent<DraggedRow>, _, cx| {
+                    this.drag_over_space(e, cx)
+                }))
+                .on_drop(cx.listener(|this, d: &DraggedRow, _, cx| this.drop_on_space(d, cx)))
+                .into_any_element();
+        std::iter::once(space).chain(line).collect()
+    }
+
     fn drop_set(&mut self, target: &Node, dragged: &DraggedRow, cx: &mut Context<Self>) {
         let root = target.root.clone();
         let Some(snapshot) = self.workspace.read(cx).snapshot(&root, cx) else {
@@ -1500,14 +1616,19 @@ impl Sidebar {
                 (item, op)
             })
             .collect();
-        let sent = self.send_placing(&root, ops, Step::Forward, cx);
+        self.send_set(&root, ops, cx);
+    }
+
+    // Sends the moves of a dragged set as one gesture and one batch with a single summary.
+    fn send_set(&mut self, root: &Path, ops: Vec<(ItemPath, TreeOp)>, cx: &mut Context<Self>) {
+        let sent = self.send_placing(root, ops, Step::Forward, cx);
         if sent.is_empty() {
             return;
         }
         let ids: Vec<u64> = sent.iter().map(|(id, _)| *id).collect();
-        self.workspace.update(cx, |w, _| w.track_batch(&root, &ids));
-        let generation = self.generation(&root, cx).unwrap_or(u64::MAX);
-        (self.batches).push(Batch::new(Verb::Move, root, generation, sent));
+        self.workspace.update(cx, |w, _| w.track_batch(root, &ids));
+        let generation = self.generation(root, cx).unwrap_or(u64::MAX);
+        (self.batches).push(Batch::new(Verb::Move, root.to_path_buf(), generation, sent));
     }
 
     /// The collection root and item path being renamed, if any.
@@ -1729,6 +1850,7 @@ impl Sidebar {
                 // A delivery closes the update a hand-off was made in, so one with no Moved
                 // notice, such as a delete on disk, never gives the selection back.
                 self.handed_off.take_if(|(wanted, _)| wanted.0 == *root);
+                self.settle_batches(root, *generation, *acked, window, cx);
                 self.settle_gestures(root, *generation, *acked, cx);
                 self.drop_gone(root, *generation, cx);
                 return self.forget_tracked(|r, g, id| {
@@ -2178,6 +2300,27 @@ impl Sidebar {
                 batch.settle(acked);
             }
         }
+        self.finish_batches(window, cx);
+    }
+
+    // Moves that keep their paths answer with no notice, so a batch of them ends here, once
+    // every command up to `acked` is answered.
+    fn settle_batches(
+        &mut self,
+        root: &Path,
+        generation: u64,
+        acked: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ours = |b: &&mut Batch| b.root() == root && b.generation() == generation;
+        for batch in self.batches.iter_mut().filter(ours) {
+            batch.settle(acked);
+        }
+        self.finish_batches(window, cx);
+    }
+
+    fn finish_batches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (mut done, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.batches)
             .into_iter()
             .partition(Batch::is_finished);
@@ -3134,6 +3277,12 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        // A drag can end where no row or space hears of it, as while the sidebar is hidden; its
+        // marks would show again in the next drag.
+        if !cx.has_active_drag() {
+            self.hover = None;
+            self.space = None;
+        }
         let rows = Rc::clone(&self.rows);
         let collections = self.workspace.read(cx).listed_collections(cx).len();
         while self.button_focus.len() < collections {
@@ -3206,6 +3355,7 @@ impl Render for Sidebar {
         let view = cx.entity().downgrade();
         let menu_view = view.clone();
         let hover = self.hover();
+        let drop_space = self.drop_space_layer(window, cx);
         let renaming = self.rename.as_ref().map(|r| {
             (
                 self.rename_row(),
@@ -3414,6 +3564,8 @@ impl Render for Sidebar {
                     .track_focus(&self.tree_focus)
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .flex_col()
                     .when(scratch_only, |d| {
                         d.child(
                             div()
@@ -3457,6 +3609,14 @@ impl Render for Sidebar {
                             let item = item.when(member && !selected, |i| i.bg(list_active));
                             // A row already lit as selected or in the set needs no second mark.
                             let target = menu_target.as_ref() == Some(&id) && !selected && !member;
+                            let zone = hover.as_ref().filter(|(h, _)| *h == id).map(|(_, z)| *z);
+                            // The drop line shares that slot too: the content's own box starts
+                            // at the indent and is not as high as the row.
+                            let line = match zone {
+                                Some(DropZone::Before) => Some(Side::Before),
+                                Some(DropZone::After) => Some(Side::After),
+                                _ => None,
+                            };
                             let item = item.when(target, |i| i.bg(list_hover)).suffix({
                                 let (id, depth) = (id.clone(), entry.depth());
                                 let edge = (selected || member).then_some(selected && tree_focused);
@@ -3467,6 +3627,7 @@ impl Render for Sidebar {
                                         .children((0..depth).map(|k| guide_line(&id, k, cx)))
                                         .children(edge.map(|on| selection_overlay(&id, on, cx)))
                                         .children(target.then(|| menu_target_overlay(&id, cx)))
+                                        .children(line.map(|side| drop_line(DROP_LINE, side, cx)))
                                 }
                             });
                             // Only the set being active gives rows a role, so single selection
@@ -3536,7 +3697,6 @@ impl Render for Sidebar {
                                     ),
                                 );
                             }
-                            let zone = hover.as_ref().filter(|(h, _)| *h == id).map(|(_, z)| *z);
                             let item = drag_and_drop(item, n, zone, drag_set.as_ref(), &view, cx);
                             match n.kind {
                                 NodeKind::Collection => {
@@ -3986,54 +4146,58 @@ impl Render for Sidebar {
                                 }
                             }
                         })
-                        .context_menu(
-                            move |_, entry, menu, window, cx| {
-                                // The kit's dismissal can leave focus on the closed menu; put
-                                // it back where it was, or on the tree if that is gone. A rename
-                                // the item started owns focus through its input instead.
-                                let before = menu_focus::held(window, cx);
-                                let (idle, tree_owner) = (menu_view.clone(), menu_view.clone());
-                                let marked = entry.item().id.clone();
-                                {
-                                    let (view, marked) = (menu_view.clone(), marked.clone());
-                                    window.defer(cx, move |_, cx| {
-                                        view.update(cx, |s, cx| {
-                                            s.menu_target = Some(marked);
+                        .context_menu(move |_, entry, menu, window, cx| {
+                            // The kit's dismissal can leave focus on the closed menu; put
+                            // it back where it was, or on the tree if that is gone. A rename
+                            // the item started owns focus through its input instead.
+                            let before = menu_focus::held(window, cx);
+                            let (idle, tree_owner) = (menu_view.clone(), menu_view.clone());
+                            let marked = entry.item().id.clone();
+                            {
+                                let (view, marked) = (menu_view.clone(), marked.clone());
+                                window.defer(cx, move |_, cx| {
+                                    view.update(cx, |s, cx| {
+                                        s.menu_target = Some(marked);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                });
+                            }
+                            menu_focus::watch_built(
+                                &menu,
+                                cx,
+                                move |cx| {
+                                    // A later menu may have marked its own row already.
+                                    let idle = idle.update(cx, |s, cx| {
+                                        if s.menu_target.take_if(|t| *t == marked).is_some() {
                                             cx.notify();
+                                        }
+                                        s.rename.is_none()
+                                    });
+                                    match (before, idle.unwrap_or(false)) {
+                                        (None, _) => menu_focus::Before::Nothing,
+                                        (Some(held), true) => menu_focus::Before::Held(held),
+                                        (Some(_), false) => menu_focus::Before::Gone,
+                                    }
+                                },
+                                move |window, cx| {
+                                    tree_owner
+                                        .update(cx, |s, cx| {
+                                            if s.rename.is_none() {
+                                                s.tree().update(cx, |t, cx| t.focus(window, cx))
+                                            }
                                         })
                                         .ok();
-                                    });
-                                }
-                                menu_focus::watch_built(
-                                    &menu,
-                                    cx,
-                                    move |cx| {
-                                        // A later menu may have marked its own row already.
-                                        let idle = idle.update(cx, |s, cx| {
-                                            if s.menu_target.take_if(|t| *t == marked).is_some() {
-                                                cx.notify();
-                                            }
-                                            s.rename.is_none()
-                                        });
-                                        match (before, idle.unwrap_or(false)) {
-                                            (None, _) => menu_focus::Before::Nothing,
-                                            (Some(held), true) => menu_focus::Before::Held(held),
-                                            (Some(_), false) => menu_focus::Before::Gone,
-                                        }
-                                    },
-                                    move |window, cx| {
-                                        tree_owner
-                                            .update(cx, |s, cx| {
-                                                if s.rename.is_none() {
-                                                    s.tree().update(cx, |t, cx| t.focus(window, cx))
-                                                }
-                                            })
-                                            .ok();
-                                    },
-                                );
-                                fill_row_menu(&menu_view, &entry.item().id, menu, window, cx)
-                            },
-                        ),
+                                },
+                            );
+                            fill_row_menu(&menu_view, &entry.item().id, menu, window, cx)
+                        })
+                        .map(|tree| {
+                            // The hint and the empty text above keep their own height.
+                            (div().relative().flex_1().min_h_0())
+                                .child(tree)
+                                .children(drop_space)
+                        }),
                     ),
             )
     }
@@ -4330,7 +4494,7 @@ struct DragSet {
     members: std::collections::HashSet<ItemPath>,
 }
 
-/// Makes `item` a drop target with `zone`'s indicator drawn, and a drag source when its row
+/// Makes `item` a drop target, filled when `zone` is its inside, and a drag source when its row
 /// can move; invalid and example rows take neither part, and an Empty row is a target only.
 fn drag_and_drop(
     item: ListItem,
@@ -4351,20 +4515,13 @@ fn drag_and_drop(
     ) {
         return item;
     }
-    let line = || {
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .h(px(2.0))
-            .bg(cx.theme().drag_border)
-    };
-    let item = match zone {
-        Some(DropZone::Before) => item.relative().child(line().top_0()),
-        Some(DropZone::After) => item.relative().child(line().bottom_0()),
-        Some(DropZone::Inside) => item.bg(cx.theme().drop_target),
-        None => item,
-    };
+    // The kit paints the selected row's own fill over the first of these, but not over a
+    // drag-over style, which in turn goes while a key press hides what the pointer is over.
+    let item = item.when(zone == Some(DropZone::Inside), |i| {
+        let fill = cx.theme().drop_target;
+        i.bg(fill)
+            .drag_over::<DraggedRow>(move |style, _, _, _| style.bg(fill))
+    });
     let item = if matches!(
         n.kind,
         NodeKind::Folder | NodeKind::Request | NodeKind::Opaque
@@ -4386,11 +4543,14 @@ fn drag_and_drop(
         };
         let ends_set = set.is_some() && member.is_none();
         let owner = view.clone();
-        item.on_drag(dragged, move |d: &DraggedRow, _, _, cx| {
+        item.on_drag(dragged, move |d: &DraggedRow, grab, _, cx| {
             if ends_set {
                 owner.update(cx, |s, cx| s.clear_multi(cx)).ok();
             }
-            cx.new(|_| DragPreview(ui::display_safe_shared(d.name.clone())))
+            cx.new(|_| DragPreview {
+                name: ui::display_safe_shared(d.name.clone()),
+                grab,
+            })
         })
     } else {
         item
