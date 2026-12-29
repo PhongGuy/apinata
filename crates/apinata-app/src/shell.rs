@@ -26,15 +26,15 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, ThemeStyled as _,
-    TitleBar, WindowExt, h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Icon, ResizablePanelEvent, ResizableState, Sizable as _, TitleBar, WindowExt,
+    h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Action, AnyElement, App, AppContext, AsyncWindowContext, ClickEvent, Context, Decorations, Div,
     DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, Image,
-    ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, NavigationDirection,
-    ParentElement, PathPromptOptions, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
+    ImageFormat, InteractiveElement, IntoElement, MouseButton, NavigationDirection, ParentElement,
+    PathPromptOptions, Pixels, Rems, Render, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, TestSupportExt, WeakEntity,
     Window, WindowControls, actions, canvas, div, img, px, relative,
 };
@@ -2205,15 +2205,23 @@ impl Shell {
             move |_: &_, _: &mut Window, cx: &mut App| updates.update(cx, f)
         };
         let page = offer.download_page.clone();
-        let buttons = div()
-            .flex()
-            .flex_row()
-            .gap_2()
-            .child(format!("Apinata {} is available", offer.version))
+        // One row that breaks where the window ends, so no button is ever cut off.
+        let buttons = h_flex()
+            .flex_none()
+            .flex_wrap()
+            .gap_x(style::SPACE_2)
+            .gap_y(style::SPACE_1)
+            .child(
+                div()
+                    .id("update-notice-text")
+                    .test_support()
+                    .child(format!("Apinata {} is available", offer.version)),
+            )
             .when(offer.has_notes(), |el| {
                 el.child(
                     Button::new("update-notes")
                         .solid_ring(cx)
+                        .small()
                         .label("View notes")
                         .on_click(on(Updates::toggle_notes)),
                 )
@@ -2221,35 +2229,48 @@ impl Shell {
             .child(
                 Button::new("update-download")
                     .solid_ring(cx)
+                    .small()
                     .label("Open download page")
                     .on_click(move |_, _, cx| cx.open_url(&page)),
             )
             .child(
                 Button::new("update-later")
                     .solid_ring(cx)
+                    .small()
                     .label("Later")
                     .on_click(on(Updates::later)),
             )
             .child(
                 Button::new("update-skip")
                     .solid_ring(cx)
+                    .small()
                     .label("Skip this version")
                     .on_click(on(Updates::skip)),
             )
-            .children(update_install::install_controls(
+            .children(update_install::install_button(
                 &updates,
                 &self.workspace,
                 cx,
             ));
+        let error = update_install::install_error(&updates, window, cx);
         let notes = notes_shown.then(|| update_notes(&offer, window, cx));
         Some(
-            div()
+            v_flex()
                 .id("update-notice")
-                .test_support()
-                .flex()
-                .flex_col()
+                .relative()
+                .flex_none()
+                .gap(style::SPACE_1)
+                .px(style::SPACE_2)
+                .py(style::SPACE_1)
+                .border_b_1()
+                .border_color(cx.theme().border)
                 .child(buttons)
-                .children(notes),
+                .children(error)
+                .map(|notice| match notes {
+                    Some((notes, scroll)) => notes_share(notice, notes, scroll, window, cx),
+                    None => notice,
+                })
+                .test_support(),
         )
     }
 
@@ -4877,19 +4898,39 @@ fn renamed_secrets_toast(
         )
 }
 
-// The offer's notes as plain grouped lists, newest release first, in a box of at most half the
-// window that scrolls, with the download page offered under it for older releases only when the
-// list stops short of this build.
-fn update_notes(offer: &Offer, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    // Keyed by the version, so another offer's notes start at the top.
-    let key = SharedString::from(format!("update-notes-{}", offer.version));
-    let state = window.use_keyed_state(key, cx, |_, cx| {
-        (ScrollHandle::default(), cx.focus_handle())
-    });
-    let (scroll, focus) = state.read(cx).clone();
-    let overflows = ui::overflows_down(&scroll);
-    let focus = focus.tab_stop(overflows);
-    let focused = focus.is_focused(window);
+// `notice` with the notes in what its other rows leave of half the window, and at least two lines
+// of them: in the smallest window those rows take that half alone.
+fn notes_share(
+    notice: Stateful<Div>,
+    notes: Div,
+    scroll: ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let others = window.use_keyed_state("update-notice-others", cx, |_, _| Cell::new(px(0.)));
+    let known = others.read(cx).get();
+    let least = known + window.line_height() * 2.;
+    let half = dialog_frame::window_view_height(window) / 2.;
+    // Drawn last, once the notes have their place; a new height counts from the next frame.
+    let measure = canvas(
+        move |notice, window, cx| {
+            let height = notice.size.height - scroll.bounds().size.height;
+            if f32::from(height - known).abs() > 0.5 {
+                others.read(cx).set(height);
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0();
+    notice.max_h(half.max(least)).child(notes).child(measure)
+}
+
+// The offer's notes as plain grouped lists, newest release first, in a box that scrolls, with
+// the download page offered under it for older releases only when the list stops short of this
+// build. Comes with the box's scroll state.
+fn update_notes(offer: &Offer, window: &mut Window, cx: &mut App) -> (Div, ScrollHandle) {
     let lines = offer.notes_lines();
     let spoken = SharedString::from(
         (lines.iter())
@@ -4907,22 +4948,14 @@ fn update_notes(offer: &Offer, window: &mut Window, cx: &mut App) -> impl IntoEl
     );
     let muted = cx.theme().muted_foreground;
     let page = offer.download_page.clone();
-    let keys = scroll.clone();
+    // Keyed by the version, so another offer's notes start at the top.
+    let key = SharedString::from(format!("update-notes-{}", offer.version));
     let text = v_flex()
         .id("update-notes-text")
-        .test_support()
-        // A press focuses whatever is tracked, so text that fits is left out: a click on it must
-        // not take the keyboard. Text that has focus keeps it when a taller window fits it.
-        .when(overflows || focused, |text| text.track_focus(&focus))
-        .on_key_down(move |event, window, cx| scroll_notes(&keys, event, window, cx))
         .role(Role::Label)
         .aria_label(spoken.clone())
         // Screen readers name a `Label` node by its value.
         .aria_value(spoken)
-        .max_h(dialog_frame::window_view_height(window) / 2.)
-        .when(overflows, |text| text.pr(style::SCROLLBAR_GUTTER))
-        .overflow_y_scroll()
-        .track_scroll(&scroll)
         .children(lines.into_iter().enumerate().map(|(ix, line)| {
             let row = match line {
                 NotesLine::Heading(t) => div().pt_1().font_weight(FontWeight::SEMIBOLD).child(t),
@@ -4934,18 +4967,12 @@ fn update_notes(offer: &Offer, window: &mut Window, cx: &mut App) -> impl IntoEl
             };
             row.flex_none().id(("update-notes-line", ix)).test_support()
         }));
-    v_flex()
-        // Room on every edge, so the window's own edge spares the ring.
+    let (text, scroll) = ui::scrolled_text(text, key, "update-notes-bar", window, cx);
+    let notes = v_flex()
+        .min_h_0()
+        // Room on every edge, so the notice's own edge spares the ring.
         .p(style::FOCUS_RING_ROOM)
-        .child(
-            div()
-                .relative()
-                .child(text)
-                .children(ui::scroll_bar_y("update-notes-bar", &scroll))
-                .when(focused, |frame| {
-                    frame.child(div().absolute().inset_0().focus_ring_style(window, cx))
-                }),
-        )
+        .child(text)
         .when(offer.older_not_listed(), |el| {
             el.child(
                 div().pt_1().child(
@@ -4957,30 +4984,6 @@ fn update_notes(offer: &Offer, window: &mut Window, cx: &mut App) -> impl IntoEl
                         .on_click(move |_, _, cx| cx.open_url(&page)),
                 ),
             )
-        })
-}
-
-// Up and Down scroll the notes by a line, the page keys by a little less than the box, so the
-// last line read stays in sight, and Home and End go to the ends.
-fn scroll_notes(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
-    if event.keystroke.modifiers.modified() || !ui::overflows_down(scroll) {
-        return;
-    }
-    let line = window.line_height();
-    let page = scroll.bounds().size.height * 0.9;
-    let end = -scroll.max_offset().y;
-    let mut offset = scroll.offset();
-    let y = match event.keystroke.key.as_str() {
-        "up" => offset.y + line,
-        "down" => offset.y - line,
-        "pageup" => offset.y + page,
-        "pagedown" => offset.y - page,
-        "home" => px(0.),
-        "end" => end,
-        _ => return,
-    };
-    cx.stop_propagation();
-    offset.y = y.clamp(end, px(0.));
-    scroll.set_offset(offset);
-    window.refresh();
+        });
+    (notes, scroll)
 }

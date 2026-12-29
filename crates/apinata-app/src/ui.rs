@@ -37,11 +37,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, Anchor, AnyElement, App, AppContext as _, BorderStyle, Bounds, BoxShadow, ClickEvent,
     Context, Corners, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyContext, Keystroke, ListState, MouseButton,
-    ParentElement as _, Pixels, Rems, Render, RenderOnce, ScrollEvent, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, actions,
-    canvas, div, fill, linear_color_stop, linear_gradient, outline, px, relative, svg,
-    transparent_black,
+    InteractiveElement as _, IntoElement, KeyContext, KeyDownEvent, Keystroke, ListState,
+    MouseButton, ParentElement as _, Pixels, Rems, Render, RenderOnce, ScrollEvent, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, actions, canvas, div, fill, linear_color_stop, linear_gradient, outline, px, relative,
+    svg, transparent_black,
 };
 
 use crate::app::AppState;
@@ -2604,6 +2604,70 @@ pub fn scroll_bar_x(id: &'static str, scroll: &ScrollHandle) -> Vec<AnyElement> 
 /// Whether the box `scroll` tracks is taller than its viewport, from the last layout.
 pub fn overflows_down(scroll: &ScrollHandle) -> bool {
     scroll.max_offset().y > px(1.)
+}
+
+/// `text` as a box that scrolls once it is taller than its caller lets it be: a Tab stop with a
+/// ring only then, scrolled by the arrow, page, Home and End keys, with a scrollbar named `bar`.
+/// It shrinks inside a column. `key` names its scroll state, which is returned with the box.
+pub fn scrolled_text(
+    text: Stateful<Div>,
+    key: impl Into<ElementId>,
+    bar: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Div, ScrollHandle) {
+    let state = window.use_keyed_state(key, cx, |_, cx| {
+        (ScrollHandle::default(), cx.focus_handle())
+    });
+    let (scroll, focus) = state.read(cx).clone();
+    let overflows = overflows_down(&scroll);
+    let focus = focus.tab_stop(overflows);
+    let focused = focus.is_focused(window);
+    let keys = scroll.clone();
+    let text = text
+        .test_support()
+        // A press focuses whatever is tracked, so text that fits is left out: a click on it must
+        // not take the keyboard. Text that has focus keeps it when a taller window fits it.
+        .when(overflows || focused, |text| text.track_focus(&focus))
+        .on_key_down(move |event, window, cx| scroll_text(&keys, event, window, cx))
+        .when(overflows, |text| text.pr(crate::style::SCROLLBAR_GUTTER))
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&scroll);
+    let frame = v_flex()
+        .relative()
+        .min_h_0()
+        .child(text)
+        .children(scroll_bar_y(bar, &scroll))
+        .when(focused, |frame| {
+            frame.child(div().absolute().inset_0().focus_ring_style(window, cx))
+        });
+    (frame, scroll)
+}
+
+// Up and Down scroll the text by a line, the page keys by a little less than the box, so the
+// last line read stays in sight, and Home and End go to the ends.
+fn scroll_text(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if event.keystroke.modifiers.modified() || !overflows_down(scroll) {
+        return;
+    }
+    let line = window.line_height();
+    let page = scroll.bounds().size.height * 0.9;
+    let end = -scroll.max_offset().y;
+    let mut offset = scroll.offset();
+    let y = match event.keystroke.key.as_str() {
+        "up" => offset.y + line,
+        "down" => offset.y - line,
+        "pageup" => offset.y + page,
+        "pagedown" => offset.y - page,
+        "home" => px(0.),
+        "end" => end,
+        _ => return,
+    };
+    cx.stop_propagation();
+    offset.y = y.clamp(end, px(0.));
+    scroll.set_offset(offset);
+    window.refresh();
 }
 
 /// The cue that a box scrolls down: an always-visible scrollbar (id `id`) over its right edge
