@@ -56,8 +56,9 @@ pub(super) fn refuse_own(
 
 /// `WouldOverwrite` when a switch from HEAD to `target` would write at a submodule's path where the
 /// disk has a file or link, or has one in the place of a folder above it. Git replaces that without
-/// a look, whatever flag it gets, and shows no change there when submodules are hidden. Changes
-/// nothing.
+/// a look, whatever flag it gets, and shows no change there when submodules are hidden. The same for
+/// a file in the submodule's folder that nothing tracks, when the switch puts a file or link in its
+/// place. Changes nothing.
 pub(super) fn refuse_over_submodule(
     root: &Path,
     target: &str,
@@ -101,11 +102,21 @@ fn in_place_of_submodules(
         }
         let new = New {
             rel: rel_path(&sub.path)?,
-            submodule: true,
+            submodule: sub.letter != b'T',
             file: None,
         };
-        let there = in_place(&top, &new)?;
-        paths.extend(there.map(|(rel, _)| shown(&rel)));
+        let Some((rel, _)) = in_place(&top, &new)? else {
+            continue;
+        };
+        let meta = top.join(&rel).symlink_metadata();
+        if meta.map_err(|e| no_look(&rel, &e))?.is_dir() {
+            let mut index = Index::read(&top, &[], opts)?;
+            // As git has it for every other file that a switch would replace.
+            index.system_files_count = true;
+            paths.extend(own_at(&top, &rel, &index)?);
+        } else {
+            paths.push(shown(&rel));
+        }
     }
     // One link can stand above several submodules.
     paths.dedup();
@@ -312,7 +323,7 @@ fn own_at(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>, S
     for folder in above {
         if index.tracked(top, folder)?.is_some() {
             let rest = rel.strip_prefix(folder).unwrap_or(rel);
-            return own_in_submodule(top, folder, rest, index.opts);
+            return own_in_submodule(top, folder, rest, index);
         }
     }
     first_own(top, rel, index)
@@ -324,16 +335,17 @@ fn own_in_submodule(
     top: &Path,
     folder: &Path,
     rest: &Path,
-    opts: &GitOptions,
+    outer: &Index<'_>,
 ) -> Result<Option<String>, SyncError> {
-    let at = top.join(folder);
-    let index = match at.join(".git").symlink_metadata() {
+    let (at, opts) = (top.join(folder), outer.opts);
+    let mut index = match at.join(".git").symlink_metadata() {
         Ok(meta) if meta.is_file() => Index::of_submodule(&at, opts)?,
         Ok(_) => return Ok(Some(shown(folder))),
         // Git started there would answer for the repository above, and nothing there is tracked.
         Err(e) if twins::not_there(&e) => Index::new(&[], opts),
         Err(e) => return Err(no_look(folder, &e)),
     };
+    index.system_files_count = outer.system_files_count;
     let own = match rest.as_os_str().is_empty() {
         true => first_inside(&at, rest, &index)?,
         false => own_at(&at, rest, &index)?,
@@ -357,7 +369,7 @@ fn first_own(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>
         Err(e) => return Err(no_look(rel, &e)),
     }
     if index.tracked(top, rel)?.is_some() {
-        return own_in_submodule(top, rel, Path::new(""), index.opts);
+        return own_in_submodule(top, rel, Path::new(""), index);
     }
     if entry(top, &rel.join(".git"))?.is_some() {
         return Ok(Some(shown(rel)));

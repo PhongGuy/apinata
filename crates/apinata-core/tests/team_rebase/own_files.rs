@@ -6,7 +6,7 @@ use super::*;
 
 use std::collections::BTreeMap;
 
-use apinata_core::{commit_all, pull as plain_pull};
+use apinata_core::{Branch, SwitchError, branches, commit_all, pull as plain_pull, switch_branch};
 
 const SECRET: &str = "TOKEN=mine-only\n";
 const TEAMS: &str = "TOKEN=team\n";
@@ -939,5 +939,119 @@ fn my_link_in_the_place_of_a_folder_above_a_hidden_submodule_is_refused() {
             refused(go, &sb, &col, &["p.own"]);
             assert_eq!(text(sb.path(), "outside/f"), SECRET);
         }
+    }
+}
+
+/// Moves the teammate's commit to the branch `topic`, here or only on the remote, and gives its
+/// row in the list. With `link` the branch has a link where `sub` was.
+fn topic_row(sb: &Sandbox, col: &Path, remote: bool, link: bool) -> Branch {
+    if link {
+        on_main(sb, |seed| {
+            let entry = format!("120000,{},sub", rev(sb, seed, "HEAD:a.txt"));
+            sb.git(seed, &["update-index", "--cacheinfo", &entry]);
+        });
+    }
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["push", "-q", "origin", "main:topic"]);
+    sb.git(col, &["fetch", "-q", "origin"]);
+    if !remote {
+        sb.git(
+            col,
+            &["branch", "-q", "--no-track", "topic", "origin/topic"],
+        );
+    }
+    let rows = branches(col, &sb.options()).unwrap();
+    let mut rows = rows
+        .into_iter()
+        .filter(|row| match (&row.local, &row.upstream) {
+            (Some(local), _) => !remote && local == "topic",
+            (None, Some(upstream)) => remote && upstream.name == "topic",
+            _ => false,
+        });
+    rows.next().unwrap()
+}
+
+/// The branches and their settings, the index and the files.
+fn all_of(sb: &Sandbox, col: &Path) -> impl PartialEq + use<> {
+    (state(sb, col), text(col, ".git/config"))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_keeps_my_files_in_the_folder_of_a_submodule() {
+    // My file, whether it stands in the place of a submodule in `sub`, whether it is a link.
+    let rows = [
+        ("sub/w.log", false, false),
+        ("sub/new", false, false),
+        ("sub/.DS_Store", false, false),
+        ("sub/in", true, false),
+        ("sub/in", true, true),
+    ];
+    let mut lost = Vec::new();
+    for (mine, nested, link) in rows {
+        for (remote, to_link) in [(false, false), (true, false), (false, true)] {
+            let sb = Sandbox::new();
+            let col = match nested {
+                true => checked_out_twice(&sb),
+                false => checked_out(&sb, false),
+            };
+            // An ignored file is never shown; the others only while submodules are hidden.
+            if mine != "sub/w.log" {
+                hide_submodules(&sb, &col);
+            }
+            if nested {
+                fs::remove_dir_all(col.join(mine)).unwrap();
+            }
+            put_mine(&sb, &col, mine, link);
+            let row = topic_row(&sb, &col, remote, to_link);
+            let before = all_of(&sb, &col);
+            let got = switch_branch(&col, &row, &sb.options());
+            let told =
+                matches!(&got, Err(SwitchError::WouldOverwrite { paths }) if *paths == [mine]);
+            if !told || all_of(&sb, &col) != before {
+                lost.push(format!(
+                    "{mine}, link: {link}, remote: {remote}, to a link: {to_link}: {got:?}"
+                ));
+            } else if link {
+                assert_eq!(text(sb.path(), "outside/f"), SECRET);
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn a_clean_submodule_does_not_stop_a_switch() {
+    for remote in [false, true] {
+        for nested in [false, true] {
+            let sb = Sandbox::new();
+            let col = match nested {
+                true => checked_out_twice(&sb),
+                false => checked_out(&sb, false),
+            };
+            let row = topic_row(&sb, &col, remote, false);
+            switch_branch(&col, &row, &sb.options()).unwrap();
+            assert_eq!(text(&col, "sub"), "a\n", "nested: {nested}");
+            assert!(clean(&sb, &col));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_look_into_a_submodule_refuses_the_switch() {
+    for remote in [false, true] {
+        let sb = Sandbox::new();
+        let col = checked_out(&sb, false);
+        let row = topic_row(&sb, &col, remote, false);
+        let before = all_of(&sb, &col);
+        let fail = "echo broken >&2; exit 1";
+        let (opts, _) = crate::git_sync::wrapped(&sb, "fail", "ls-files -v", fail, "");
+        let got = switch_branch(&col, &row, &opts);
+        assert!(
+            matches!(&got, Err(SwitchError::Failed { stderr }) if stderr.contains("broken")),
+            "{got:?}"
+        );
+        assert!(all_of(&sb, &col) == before);
     }
 }

@@ -310,8 +310,8 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// Switch to `row`: a local branch is checked out as it is, its upstream untouched; a remote
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
 /// or a branch gone since the listing refuse the switch before git writes anything; an untracked
-/// file the branch holds, ignored or not, or one in the place of a submodule that the branch
-/// changes, refuses with [`SwitchError::WouldOverwrite`].
+/// file the branch holds, ignored or not, or one in the place or the folder of a submodule that the
+/// branch changes, refuses with [`SwitchError::WouldOverwrite`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
