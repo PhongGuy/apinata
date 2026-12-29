@@ -10,7 +10,7 @@ use apinata_core::{
     ApprovalInbox, Branch, CancelFlag, Collection, FileDiff, FileStatus, GitError, GitOptions,
     GitState, PullRange, RemoteHost, RenameStatus, SecretRename, SecretStore, StageState,
     SyncDirection, TargetState, Upstream, branches, collection_status_with, commit, file_diff_with,
-    proxy_host, pull, push, remote_host, stage, switch_branch, sync_targets,
+    proxy_host, pull, push, remote_host, settle_move, stage, switch_branch, sync_targets,
 };
 use schemars::JsonSchema;
 
@@ -120,6 +120,11 @@ pub(crate) fn commit_paths(
 ) -> Result<CommitDoc, String> {
     if args.message.trim().is_empty() {
         return Err("the commit message is empty".to_owned());
+    }
+    // The status decides what may be staged, so a cut-off team pull is undone before it. Any
+    // other failure of git gets its own text from the status.
+    if let Err(e @ GitError::Unfinished(_)) = settle_move(root, options) {
+        return Err(e.to_string());
     }
     let state = collection_status_with(root, options).map_err(|e| e.to_string())?;
     let repo = match state {

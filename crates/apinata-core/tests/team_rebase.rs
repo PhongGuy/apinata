@@ -2,6 +2,10 @@
 //! keeps local bytes outside the repository before it resets.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
+mod env_guard;
+pub mod half_done;
+mod replay;
+
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, write};
 use crate::git_sync::{clean, rev};
@@ -35,7 +39,7 @@ pub fn teammate(sb: &Sandbox, edits: &[(&str, Option<&str>)]) -> String {
 }
 
 /// A clone whose `main` already holds `files`, pushed by the teammate and fast-forwarded.
-fn base_with(sb: &Sandbox, files: &[(&str, Option<&str>)]) -> PathBuf {
+pub fn base_with(sb: &Sandbox, files: &[(&str, Option<&str>)]) -> PathBuf {
     let col = cloned(sb);
     if !files.is_empty() {
         teammate(sb, files);

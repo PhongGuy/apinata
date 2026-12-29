@@ -11,7 +11,8 @@ use super::write::{check_relative, run_write, under_link};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    FileStatus, GitError, GitOptions, StageState, check_root, git_stdout, show_prefix, status,
+    FileStatus, GitError, GitOptions, StageState, check_root, git_stdout, settle_move, show_prefix,
+    status,
 };
 use crate::trash::{Trash, TrashError, TrashHandle};
 
@@ -96,7 +97,8 @@ pub enum DiscardError {
 /// rename restores its old path and drops its new one. Untracked files only go to the trash.
 /// Refused before any change: a path leaving the collection or under a symlink (`Malformed`),
 /// one git lists no change for, a conflicted one, and, without a usable trash, any file not in
-/// `HEAD`. Without a trash a file in `HEAD` is overwritten and the result is not undoable.
+/// `HEAD`. Without a trash a file in `HEAD` is overwritten and the result is not undoable. A
+/// team pull that was cut off is undone before the files are looked at.
 pub fn discard(
     root: &Path,
     paths: &[impl AsRef<Path>],
@@ -105,8 +107,12 @@ pub fn discard(
 ) -> Result<Discarded, DiscardError> {
     check_root(root)?;
     for path in paths {
+        check_relative(path.as_ref())?;
+    }
+    // The undo may put back a folder where a path now runs through a link.
+    settle_move(root, options)?;
+    for path in paths {
         let path = path.as_ref();
-        check_relative(path)?;
         if under_link(root, path) {
             return Err(malformed(path, "is behind a symbolic link"));
         }

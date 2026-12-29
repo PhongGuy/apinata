@@ -396,3 +396,62 @@ fn a_flush_while_busy_commits_as_soon_as_the_step_settles() {
     let (mut m, _) = run(Role::Write, vec![E::RemoteMoved, E::Flush]);
     assert_eq!(m.handle(pulled(0)), [A::CancelDebounce, A::Commit]);
 }
+
+#[test]
+fn a_commit_that_could_not_be_tried_blocks_in_every_state_and_retry_pulls() {
+    let failed = || E::CommitFailed {
+        message: "in the way".into(),
+    };
+    let offline = || {
+        E::PullFailed(SyncFailure::Offline {
+            message: "down".into(),
+        })
+    };
+    let states = [
+        ("idle", vec![]),
+        ("committing", vec![E::Changed, E::DebounceElapsed]),
+        ("pushing", pushing()),
+        ("pulling", vec![E::RemoteMoved]),
+        ("offline", vec![E::RemoteMoved, offline()]),
+        ("signed out", vec![E::SignedOut]),
+        (
+            "refused",
+            [pushing(), vec![E::PushFailed(secret())]].concat(),
+        ),
+        (
+            "squashing",
+            [pushing(), vec![E::PushFailed(secret()), E::Retry]].concat(),
+        ),
+        (
+            "hook",
+            vec![
+                E::Changed,
+                E::DebounceElapsed,
+                E::CommitRefused {
+                    output: "no".into(),
+                },
+            ],
+        ),
+    ];
+    for (name, mut events) in states {
+        events.push(failed());
+        let (mut m, _) = run(Role::Write, events);
+        let blocked = S::Blocked(Block::Failed {
+            message: "in the way".into(),
+        });
+        assert_eq!(m.state(), &blocked, "{name}");
+        assert_eq!(m.handle(E::Retry), [A::Pull], "{name}");
+        assert_eq!(m.state(), &S::Pulling, "{name}");
+    }
+}
+
+#[test]
+fn a_reader_ignores_a_commit_that_could_not_be_tried() {
+    let (m, last) = run(
+        Role::Read,
+        vec![E::CommitFailed {
+            message: "late".into(),
+        }],
+    );
+    assert_eq!((m.state(), last), (&S::ReadOnly { paused: false }, vec![]));
+}

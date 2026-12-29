@@ -3,11 +3,12 @@
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use crate::git_branch::cloned;
-use crate::git_support::{Sandbox, write};
-use crate::git_sync::rev;
+use crate::git_support::{Sandbox, real_git, write};
+use crate::git_sync::{rev, wrapped};
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
-use crate::team_rebase::teammate;
+use crate::team_rebase::half_done::{NEW, plain, text};
+use crate::team_rebase::{base_with, teammate};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -484,4 +485,72 @@ fn a_rename_held_back_by_a_clash_survives_a_later_pull_and_is_offered_once_settl
             ("qa/key".to_owned(), vec!["qa/qa_key".to_owned()]),
         ]
     );
+}
+
+#[test]
+fn a_pull_that_cannot_be_undone_blocks_as_failed_and_never_as_a_hook() {
+    let sb = Sandbox::new();
+    let h = plain(&sb);
+    write(&h.col, "f/r.yml", "new te");
+    let lock = std::fs::File::create(h.col.join(".git/apinata-move.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let hooks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&hooks);
+    let sync = TeamSync::start(
+        config(&sb, &h.col, Role::Write),
+        Box::new(move |status| {
+            if matches!(status.state, TeamState::Blocked(Block::Hook { .. })) {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }),
+    );
+    write(&h.col, "own.txt", "mine\n");
+    sync.changed();
+    let blocked = || {
+        matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+            if message.starts_with("Another Apinata window or command"))
+    };
+    wait("the block", blocked);
+    assert_eq!(rev(&sb, &h.col, "HEAD"), h.local, "nothing was committed");
+    lock.unlock().unwrap();
+    sync.retry();
+    wait("my save on the server", || {
+        origin_has(&sb, "own.txt", "mine")
+    });
+    wait("idle", || settled(&sync));
+    assert_eq!(text(&h.col, "f/r.yml"), NEW);
+    assert_eq!(hooks.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_goes_on_when_another_window_finishes_first() {
+    let sb = Sandbox::new();
+    let a = cloned(&sb);
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    let other = format!("'{}' merge -q --ff-only origin/main", real_git().display());
+    let (opts, _) = wrapped(&sb, "other", "commit-tree", &other, "");
+    let sync = start(config(&sb, &a, Role::Read).base_options(opts));
+    let rest = || sync.status().state == TeamState::ReadOnly { paused: false };
+    wait("the start pull", || a.join("x.txt").is_file() && rest());
+    teammate(&sb, &[("y.txt", Some("y\n"))]);
+    sync.remote_moved(None);
+    wait("the next pull", || a.join("y.txt").is_file() && rest());
+}
+
+#[test]
+fn a_reader_is_not_told_to_discard_an_edit_git_hides() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let sb = Sandbox::new();
+        let a = base_with(&sb, &[("e.txt", Some("public\n"))]);
+        teammate(&sb, &[("e.txt", Some("changed\n"))]);
+        sb.git(&a, &["update-index", flag, "e.txt"]);
+        write(&a, "e.txt", "PRIVATE\n");
+        let sync = start(config(&sb, &a, Role::Read));
+        wait("the block", || {
+            matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+                if message.contains("'e.txt'"))
+        });
+        assert_eq!(text(&a, "e.txt"), "PRIVATE\n", "{flag}");
+    }
 }

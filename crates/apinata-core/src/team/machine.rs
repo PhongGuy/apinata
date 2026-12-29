@@ -122,6 +122,12 @@ pub enum TeamEvent {
         /// The hook's output.
         output: String,
     },
+    /// The commit could not be tried: a cut-off pull could not be undone, or a new `.env` could
+    /// not be kept out.
+    CommitFailed {
+        /// What is in the way and what to do.
+        message: String,
+    },
     /// The server accepted the push.
     PushAccepted,
     /// The push failed.
@@ -229,15 +235,9 @@ impl TeamMachine {
             E::Gone => self.stop(S::Blocked(Block::Gone)),
             E::SignedOut => self.stop(S::Blocked(Block::SignedOut)),
             // The read role never commits, so a refusal arriving after the role dropped is stale.
-            E::CommitRefused { .. } if !writes => Vec::new(),
-            // A refused flush inside a pull or squash keeps that pull owed until a commit lands.
-            E::CommitRefused { output } => {
-                let pull_owed =
-                    self.pending_pull || matches!(self.state, S::Pulling | S::Squashing);
-                let actions = self.stop(S::Blocked(Block::Hook { output }));
-                self.pending_pull = pull_owed;
-                actions
-            }
+            E::CommitRefused { .. } | E::CommitFailed { .. } if !writes => Vec::new(),
+            E::CommitRefused { output } => self.no_commit(Block::Hook { output }),
+            E::CommitFailed { message } => self.no_commit(Block::Failed { message }),
             E::RoleChanged(role) => self.role_changed(role),
             // A busy step owns the tree, so work arriving meanwhile waits for it to settle.
             E::Flush if self.busy() => {
@@ -373,6 +373,16 @@ impl TeamMachine {
             }];
         }
         Vec::new()
+    }
+
+    /// Blocks after a commit that did not land. Inside a pull or squash that pull stays owed until
+    /// one does.
+    fn no_commit(&mut self, block: Block) -> Vec<TeamAction> {
+        let pull_owed =
+            self.pending_pull || matches!(self.state, TeamState::Pulling | TeamState::Squashing);
+        let actions = self.stop(TeamState::Blocked(block));
+        self.pending_pull = pull_owed;
+        actions
     }
 
     /// Enters a state that waits on the user or the network. A pending pull is moot there, but a

@@ -382,3 +382,52 @@ async fn git_commit_refuses_parent_and_absolute_paths() {
     }
     assert_eq!(head_subject(&sb, server.root()), "base");
 }
+
+/// `edited`, with the edit turned into the target of a move that was cut off in the file.
+async fn cut_off(sb: &Sandbox) -> TestServer {
+    let server = edited(sb).await;
+    let root = server.root();
+    let id = |rev: &str| sb.git(root, &["rev-parse", rev]).trim().to_owned();
+    let local = id("HEAD");
+    sb.commit_all(root, "target");
+    let target = id("HEAD");
+    sb.git(root, &["reset", "-q", "--hard", &local]);
+    let tree = format!("{target}^{{tree}}");
+    let both = sb.git(
+        root,
+        &["commit-tree", &tree, "-p", &local, "-p", &target, "-m", "x"],
+    );
+    sb.git(
+        root,
+        &["update-ref", "refs/worktree/apinata-move", both.trim()],
+    );
+    let whole = std::fs::read_to_string(root.join("users/get.yml")).unwrap();
+    server.write("users/get.yml", &whole[..whole.len() / 2]);
+    server.write("other.yml", "info:\n  name: other\n");
+    server
+}
+
+#[tokio::test]
+async fn git_commit_undoes_a_cut_off_team_pull_first() {
+    let sb = Sandbox::new();
+    let server = cut_off(&sb).await;
+    let args = json!({"message": "m", "paths": ["other.yml"]});
+    server.ok("git_commit", args).await;
+    let names = sb.git(server.root(), &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(names, "other.yml\n");
+    assert_eq!(sb.git(server.root(), &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn git_commit_says_when_a_team_pull_cannot_be_undone() {
+    let sb = Sandbox::new();
+    let server = cut_off(&sb).await;
+    server.write(".git/index.lock", "");
+    let args = json!({"message": "m", "paths": ["other.yml"]});
+    let err = server.err("git_commit", args).await;
+    assert!(
+        err.contains("A team pull was interrupted, and git's lock "),
+        "{err}"
+    );
+    assert_eq!(head_subject(&sb, server.root()), "base");
+}
