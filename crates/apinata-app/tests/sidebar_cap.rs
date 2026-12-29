@@ -128,7 +128,6 @@ fn a_saved_width_below_the_minimum_shows_at_the_minimum(cx: &mut TestAppContext)
     let width = sidebar_width(cx, &s);
     assert!((width - min).abs() < px(0.5), "{width:?} vs {min:?}");
     let room = cx.update(|cx| cx.global::<apinata_app::request_editor::TabAreaRoom>().0);
-    let left = px(1280. - 40.) - min;
-    assert!((room - left).abs() < px(0.5), "{room:?} vs {left:?}");
+    assert_eq!(room, px(1280. - 40.) - min);
     assert_eq!(saved(cx, &s), Some(100.));
 }

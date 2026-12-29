@@ -46,8 +46,10 @@ fn start_restores_the_window_the_split_and_the_collections(cx: &mut TestAppConte
         1
     );
     // The saved 300 px count the 40 px icon strip.
-    let panel = shell.read_with(cx, |v, cx| v.split().read(cx).sizes()[0]);
-    assert!((panel - px(260.)).abs() < px(0.5), "{panel:?}");
+    assert_eq!(
+        shell.read_with(cx, |v, cx| v.split().read(cx).sizes()[0]),
+        px(260.)
+    );
     assert_eq!(
         cx.update_window(win, |_, w, cx| w.notifications(cx).len())
             .unwrap(),
