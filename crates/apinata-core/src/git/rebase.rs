@@ -1191,7 +1191,7 @@ mod move_tests {
         let (local, target) = two(&bed);
         bed.write(".git/info/exclude", "new.txt\n");
         bed.write("new.txt", "mine\n");
-        let opts = bed.with_git("case \"$*\" in *'ls-files -z') echo broken >&2; exit 1;; esac");
+        let opts = bed.with_git("case \"$*\" in *'ls-files -s -z') echo broken >&2; exit 1;; esac");
         let got = move_to(&bed.root, "main", &local, &target, &opts);
         assert!(
             matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("broken")),

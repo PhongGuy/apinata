@@ -31,6 +31,12 @@ fn state(sb: &Sandbox, col: &Path) -> (String, String, String, BTreeMap<PathBuf,
 
 /// `go` names exactly `want`, changes nothing, and leaves nothing that a commit would send.
 fn stopped(go: Go, sb: &Sandbox, col: &Path, want: &[&str]) {
+    refused(go, sb, col, want);
+    assert!(commit_all(col, "m", &sb.options()).unwrap().is_none());
+}
+
+/// `go` names exactly `want` and changes nothing.
+fn refused(go: Go, sb: &Sandbox, col: &Path, want: &[&str]) {
     let before = state(sb, col);
     match go(sb, col) {
         Err(SyncError::InTheWay { paths }) => assert_eq!(paths, want),
@@ -42,7 +48,6 @@ fn stopped(go: Go, sb: &Sandbox, col: &Path, want: &[&str]) {
     for left in ["copies", "copies.deleted"] {
         assert!(!sb.path().join(left).exists(), "{left}");
     }
-    assert!(commit_all(col, "m", &sb.options()).unwrap().is_none());
 }
 
 #[test]
@@ -493,23 +498,28 @@ fn a_file_git_cannot_read_is_in_the_way() {
 
 #[test]
 fn system_files_do_not_stop_a_pull() {
-    let names = [".DS_Store", "Thumbs.db", "desktop.ini"];
-    let sb = Sandbox::new();
-    let col = clone_with(&sb, &[("d/r.yml", Some("r\n"))]);
-    write(&col, ".git/info/exclude", &names.join("\n"));
-    let mut added = vec![("d/r.yml", None), ("d", Some("file\n"))];
-    for name in names {
-        write(&col, name, "mine\n");
-        write(&col, &format!("d/{name}"), "mine\n");
-        added.push((name, Some("theirs\n")));
+    // The usual names, then other spellings of them.
+    for names in [
+        [".DS_Store", "Thumbs.db", "desktop.ini"],
+        [".ds_store", "thumbs.db", "Desktop.INI"],
+    ] {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[("d/r.yml", Some("r\n"))]);
+        write(&col, ".git/info/exclude", &names.join("\n"));
+        let mut added = vec![("d/r.yml", None), ("d", Some("file\n"))];
+        for name in names {
+            write(&col, name, "mine\n");
+            write(&col, &format!("d/{name}"), "mine\n");
+            added.push((name, Some("theirs\n")));
+        }
+        theirs(&sb, &added);
+        pulled(&sb, &col).unwrap();
+        for name in names {
+            assert_eq!(text(&col, name), "theirs\n");
+        }
+        assert_eq!(text(&col, "d"), "file\n");
+        assert!(clean(&sb, &col));
     }
-    theirs(&sb, &added);
-    pulled(&sb, &col).unwrap();
-    for name in names {
-        assert_eq!(text(&col, name), "theirs\n");
-    }
-    assert_eq!(text(&col, "d"), "file\n");
-    assert!(clean(&sb, &col));
 }
 
 fn by_hand(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
@@ -682,4 +692,224 @@ fn a_file_saved_after_the_copies_takes_them_back() {
     for left in ["copies", "copies.deleted"] {
         assert!(!sb.path().join(left).exists(), "{left}");
     }
+}
+
+// Git takes the word HEAD for a path too when a file or folder has that name.
+#[test]
+fn a_folder_named_head_does_not_stop_a_pull() {
+    for folder in ["HEAD", "head"] {
+        for (go, unpushed) in [
+            (by_hand as Go, false),
+            (squashed as Go, false),
+            (squashed as Go, true),
+        ] {
+            let sb = Sandbox::new();
+            let rel = format!("{folder}/a.yml");
+            let col = clone_with(&sb, &[(&rel, Some("a\n"))]);
+            if unpushed {
+                there_and_back(&sb, &col);
+            }
+            write(&col, ".env", SECRET);
+            teammate(&sb, &[("x.txt", Some("x\n")), (".env", Some(TEAMS))]);
+            stopped(go, &sb, &col, &[".env"]);
+            fs::remove_file(col.join(".env")).unwrap();
+            go(&sb, &col).unwrap();
+            assert_eq!(text(&col, "x.txt"), "x\n", "{folder}, unpushed: {unpushed}");
+            assert!(clean(&sb, &col));
+        }
+    }
+}
+
+/// What a teammate does to the submodule `sub`.
+#[derive(Clone, Copy, Debug)]
+enum Theirs {
+    File,
+    NewCommit,
+    Folder,
+    Gone,
+}
+
+fn change_sub(sb: &Sandbox, what: Theirs) {
+    match what {
+        Theirs::File => file_for_sub(sb),
+        Theirs::NewCommit => {
+            on_main(sb, |seed| add_submodule(sb, seed, "sub", &"2".repeat(40)));
+        }
+        Theirs::Folder | Theirs::Gone => {
+            on_main(sb, |seed| {
+                let entry = format!("100644,{},sub/x", rev(sb, seed, "HEAD:a.txt"));
+                sb.git(seed, &["update-index", "--force-remove", "sub"]);
+                if matches!(what, Theirs::Folder) {
+                    sb.git(seed, &["update-index", "--add", "--cacheinfo", &entry]);
+                }
+            });
+        }
+    }
+}
+
+/// How git was told not to show what is at a submodule: here, or by the team for everybody.
+#[derive(Clone, Copy, Debug)]
+enum Hidden {
+    Here,
+    ByTheTeam,
+}
+
+/// A clone with the submodule `sub`, never filled, that git does not look at.
+fn with_hidden_sub(sb: &Sandbox, hidden: Hidden) -> PathBuf {
+    let modules = "[submodule \"sub\"]\n\tpath = sub\n\turl = ./lib\n\tignore = all\n";
+    let base = [(".gitmodules", Some(modules))];
+    let col = match hidden {
+        Hidden::Here => clone_with(sb, &[]),
+        Hidden::ByTheTeam => clone_with(sb, &base),
+    };
+    on_main(sb, |seed| add_submodule(sb, seed, "sub", &"1".repeat(40)));
+    sb.git(&col, &["pull", "-q", "--ff-only"]);
+    if matches!(hidden, Hidden::Here) {
+        hide_submodules(sb, &col);
+    }
+    col
+}
+
+/// Puts a file of mine, or a link to a folder outside, at `rel`.
+fn put_mine(sb: &Sandbox, col: &Path, rel: &str, link: bool) {
+    #[cfg(unix)]
+    if link {
+        write(sb.path(), "outside/f", SECRET);
+        std::os::unix::fs::symlink(sb.path().join("outside"), col.join(rel)).unwrap();
+        return;
+    }
+    let _ = (sb, link);
+    write(col, rel, SECRET);
+}
+
+const FILE_OR_LINK: &[bool] = if cfg!(unix) { &[false, true] } else { &[false] };
+
+#[test]
+fn my_file_in_the_place_of_a_hidden_submodule_is_refused() {
+    let mut lost = Vec::new();
+    for what in [Theirs::File, Theirs::NewCommit, Theirs::Folder] {
+        for hidden in [Hidden::Here, Hidden::ByTheTeam] {
+            for (route, go) in [("automatic", pulled as Go), ("by hand", by_hand as Go)] {
+                for &link in FILE_OR_LINK {
+                    let sb = Sandbox::new();
+                    let col = with_hidden_sub(&sb, hidden);
+                    fs::remove_dir(col.join("sub")).unwrap();
+                    put_mine(&sb, &col, "sub", link);
+                    change_sub(&sb, what);
+                    let row = format!("{what:?}, {hidden:?}, {route}, link: {link}");
+                    let before = state(&sb, &col);
+                    let got = go(&sb, &col);
+                    let named =
+                        matches!(&got, Err(SyncError::InTheWay { paths }) if *paths == ["sub"]);
+                    if !named || state(&sb, &col) != before {
+                        lost.push(format!("{row}: {got:?}"));
+                        continue;
+                    }
+                    refused(go, &sb, &col, &["sub"]);
+                    if link {
+                        assert_eq!(text(sb.path(), "outside/f"), SECRET);
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn my_file_in_the_place_of_a_submodule_in_a_submodule_is_refused() {
+    for go in [pulled as Go, by_hand as Go] {
+        for &link in FILE_OR_LINK {
+            let sb = Sandbox::new();
+            let col = checked_out_twice(&sb);
+            hide_submodules(&sb, &col);
+            fs::remove_dir_all(col.join("sub/in")).unwrap();
+            put_mine(&sb, &col, "sub/in", link);
+            refused(go, &sb, &col, &["sub/in"]);
+        }
+    }
+}
+
+#[test]
+fn a_hidden_submodule_that_loses_nothing_does_not_stop_a_pull() {
+    for go in [pulled as Go, by_hand as Go] {
+        // Nothing there, as in a sparse checkout.
+        for what in [
+            Theirs::File,
+            Theirs::NewCommit,
+            Theirs::Folder,
+            Theirs::Gone,
+        ] {
+            let sb = Sandbox::new();
+            let col = with_hidden_sub(&sb, Hidden::Here);
+            let sparse = ["sparse-checkout", "set", "--no-cone", "/*", "!/sub"];
+            sb.git(&col, &sparse);
+            let _ = fs::remove_dir(col.join("sub"));
+            change_sub(&sb, what);
+            go(&sb, &col).unwrap();
+            assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "@{u}"), "{what:?}");
+        }
+        // Only its commit moves, so the folder stays with all that is in it.
+        let sb = Sandbox::new();
+        let col = with_hidden_sub(&sb, Hidden::Here);
+        write(&col, "sub/work", SECRET);
+        change_sub(&sb, Theirs::NewCommit);
+        go(&sb, &col).unwrap();
+        assert_eq!(text(&col, "sub/work"), SECRET);
+        // Git leaves a file alone where the team only took the submodule away.
+        let sb = Sandbox::new();
+        let col = with_hidden_sub(&sb, Hidden::Here);
+        fs::remove_dir(col.join("sub")).unwrap();
+        write(&col, "sub", SECRET);
+        change_sub(&sb, Theirs::Gone);
+        go(&sb, &col).unwrap();
+        assert_eq!(text(&col, "sub"), SECRET);
+    }
+}
+
+#[test]
+fn my_file_at_a_submodule_the_team_respells_is_refused() {
+    for go in [pulled as Go, by_hand as Go] {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[]);
+        if !ignores_case(&col) {
+            return;
+        }
+        on_main(&sb, |seed| add_submodule(&sb, seed, "Sub", &"1".repeat(40)));
+        sb.git(&col, &["pull", "-q", "--ff-only"]);
+        hide_submodules(&sb, &col);
+        fs::remove_dir(col.join("Sub")).unwrap();
+        write(&col, "Sub", SECRET);
+        theirs(&sb, &[("Sub", None), ("sub/x", Some("x\n"))]);
+        refused(go, &sb, &col, &["sub"]);
+    }
+}
+
+/// By hand, since an automatic pull stops at two such names by itself: git has `had`, and a
+/// teammate adds `added`, which is the same file on a disk that ignores case, after `deleted`.
+fn respelled_by_the_team(had: &str, deleted: Option<&str>, added: &str) {
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[(had, Some("base\n"))]);
+    if !ignores_case(&col) {
+        return;
+    }
+    assert!(col.join(added).exists(), "one file for the disk");
+    let mut files: Vec<_> = deleted.map(|name| (name, None)).into_iter().collect();
+    files.push((added, Some("theirs\n")));
+    let tip = theirs(&sb, &files);
+    by_hand(&sb, &col).unwrap();
+    assert_eq!(rev(&sb, &col, "HEAD"), tip);
+    assert_eq!(text(&col, added), "theirs\n");
+}
+
+#[test]
+fn a_second_name_for_a_tracked_file_is_not_mine() {
+    respelled_by_the_team("Foo.own", None, "foo.own");
+}
+
+// Only the disk knows that both ways to write the accent are one name.
+#[test]
+fn a_tracked_file_whose_accent_the_team_writes_otherwise_is_not_mine() {
+    let had = "caf\u{e9}.own";
+    respelled_by_the_team(had, Some(had), "cafe\u{301}.own");
 }

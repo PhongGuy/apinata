@@ -96,14 +96,14 @@ struct Blob {
     id: String,
 }
 
-/// Where a move may write something git does not have there yet.
+/// Where a move may write something git does not have there yet, or changes a submodule: git
+/// replaces what is at one without a look.
 struct New {
     rel: PathBuf,
     /// What is written: a submodule leaves a folder in its place alone.
     submodule: bool,
-    /// What it takes the place of: git then deletes the submodule's folder with all that is in it.
-    over_submodule: bool,
-    /// Set when a regular file is written.
+    /// Set when a regular file is written, but not where git has a submodule: whatever file is
+    /// there is the person's.
     file: Option<Blob>,
 }
 
@@ -124,6 +124,8 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
         "--ignore-submodules=none",
         local,
         target,
+        // Or git asks whether `HEAD` means a file of that name.
+        "--",
     ];
     let raw = printed(&args, top, opts).map_err(from_git)?;
     let mut fields = fields(&raw);
@@ -136,14 +138,14 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
             return Err(failed(text.to_owned()));
         };
         let old = old.strip_prefix(b":").unwrap_or(old);
-        let (submodule, over_submodule) = (*mode == SUBMODULE, old == SUBMODULE);
+        let over_submodule = old == SUBMODULE;
+        let is_file = matches!(*mode, b"100644" | b"100755") && !over_submodule;
         match *letter {
-            b"T" if !over_submodule => {}
-            b"A" | b"T" => new.push(New {
+            b"T" | b"M" if !over_submodule => {}
+            b"A" | b"T" | b"M" => new.push(New {
                 rel: rel_path(path)?,
-                submodule,
-                over_submodule,
-                file: matches!(*mode, b"100644" | b"100755").then(|| Blob {
+                submodule: *mode == SUBMODULE,
+                file: is_file.then(|| Blob {
                     name: path.to_vec(),
                     id: String::from_utf8_lossy(id).into_owned(),
                 }),
@@ -166,8 +168,6 @@ fn in_place(top: &Path, new: &New) -> Result<Option<(PathBuf, bool)>, SyncError>
     for part in above.into_iter().chain([rel]) {
         match top.join(part).symlink_metadata() {
             Ok(meta) if meta.is_dir() && (part != rel || new.submodule) => {}
-            // Git compares what else is there with its index and refuses by itself.
-            Ok(meta) if new.over_submodule && !meta.is_dir() => return Ok(None),
             Ok(meta) => return Ok(Some((part.to_owned(), part == rel && meta.is_file()))),
             Err(e) if twins::not_there(&e) => return Ok(None),
             Err(e) => return Err(no_look(part, &e)),
@@ -220,7 +220,7 @@ fn own_at(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>, S
     let mut above: Vec<&Path> = twins::above(rel).collect();
     above.reverse();
     for folder in above {
-        if index.has(top, folder)? {
+        if index.tracked(top, folder)?.is_some() {
             let rest = rel.strip_prefix(folder).unwrap_or(rel);
             return own_in_submodule(top, folder, rest, index.opts);
         }
@@ -258,11 +258,15 @@ fn first_own(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>
     match at.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) if from_system(rel) => return Ok(None),
-        Ok(_) => return Ok((!index.has(top, rel)?).then(|| shown(rel))),
+        // Git does not track what is there instead of a submodule's folder.
+        Ok(_) => {
+            let tracked = index.tracked(top, rel)? == Some(Kind::File);
+            return Ok((!tracked).then(|| shown(rel)));
+        }
         Err(e) if twins::not_there(&e) => return Ok(None),
         Err(e) => return Err(no_look(rel, &e)),
     }
-    if index.has(top, rel)? {
+    if index.tracked(top, rel)?.is_some() {
         return own_in_submodule(top, rel, Path::new(""), index.opts);
     }
     if entry(top, &rel.join(".git"))?.is_some() {
@@ -291,25 +295,32 @@ fn first_inside(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<Stri
     Ok(None)
 }
 
+/// What git has at a path; a link counts as a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Submodule,
+}
+
 /// What git tracks in the files at one top folder.
 struct Index<'a> {
     opts: &'a GitOptions,
-    paths: HashSet<PathBuf>,
+    paths: HashMap<PathBuf, Kind>,
     /// The paths by [`twins::key`], for a disk that ignores case.
     by_key: HashMap<String, Vec<PathBuf>>,
-    /// Where the disk keeps the paths that the move deletes.
+    /// Where the disk keeps the files that the move deletes.
     gone: HashSet<Entry>,
 }
 
 impl<'a> Index<'a> {
-    fn new(names: &[&[u8]], opts: &'a GitOptions) -> Index<'a> {
-        let (mut paths, mut by_key) = (HashSet::new(), HashMap::<_, Vec<_>>::new());
-        for name in names {
+    fn new(names: &[(Kind, &[u8])], opts: &'a GitOptions) -> Index<'a> {
+        let (mut paths, mut by_key) = (HashMap::new(), HashMap::<_, Vec<_>>::new());
+        for (kind, name) in names {
             let Ok(rel) = settle::rel_path(name) else {
                 continue;
             };
             // A file with conflicts is listed once for each side.
-            if paths.insert(rel.clone()) {
+            if paths.insert(rel.clone(), *kind).is_none() {
                 by_key.entry(twins::key(name)).or_default().push(rel);
             }
         }
@@ -322,10 +333,13 @@ impl<'a> Index<'a> {
     }
 
     fn read(top: &Path, deleted: &[PathBuf], opts: &'a GitOptions) -> Result<Index<'a>, SyncError> {
-        let raw = printed(&["ls-files", "-z"], top, opts).map_err(from_git)?;
-        let mut index = Index::new(&fields(&raw).collect::<Vec<_>>(), opts);
+        let raw = printed(&["ls-files", "-s", "-z"], top, opts).map_err(from_git)?;
+        let names: Vec<_> = fields(&raw).filter_map(staged).collect();
+        let mut index = Index::new(&names, opts);
         for rel in deleted {
-            index.gone.extend(entry(top, rel)?);
+            if index.paths.get(rel) != Some(&Kind::Submodule) {
+                index.gone.extend(entry(top, rel)?);
+            }
         }
         Ok(index)
     }
@@ -333,7 +347,7 @@ impl<'a> Index<'a> {
     /// The files of the submodule at `top` that are as its index has them. A mark that tells git
     /// not to look at a file hides an edit from `status`, so such a file is left out too.
     fn of_submodule(top: &Path, opts: &'a GitOptions) -> Result<Index<'a>, SyncError> {
-        let marked = printed(&["ls-files", "-v", "-z"], top, opts).map_err(from_git)?;
+        let marked = printed(&["ls-files", "-v", "-s", "-z"], top, opts).map_err(from_git)?;
         let args = [
             "status",
             "--porcelain=v1",
@@ -345,31 +359,41 @@ impl<'a> Index<'a> {
         let status = printed(&args, top, opts).map_err(from_git)?;
         // Two letters and a space, then the path.
         let edited: HashSet<_> = fields(&status).filter_map(|line| line.get(3..)).collect();
-        let names = fields(&marked).filter_map(|line| line.strip_prefix(b"H "));
-        let names: Vec<_> = names.filter(|name| !edited.contains(name)).collect();
+        let names = fields(&marked).filter_map(|line| staged(line.strip_prefix(b"H ")?));
+        let names: Vec<_> = names.filter(|(_, name)| !edited.contains(name)).collect();
         Ok(Index::new(&names, opts))
     }
 
-    /// Whether git tracks what the disk has at `rel`, under this name or, on a disk that takes
+    /// What git has for the entry of the disk at `rel`, under this name or, on a disk that takes
     /// both for one, under another.
-    fn has(&self, top: &Path, rel: &Path) -> Result<bool, SyncError> {
-        if self.paths.contains(rel) {
-            return Ok(true);
+    fn tracked(&self, top: &Path, rel: &Path) -> Result<Option<Kind>, SyncError> {
+        if let Some(kind) = self.paths.get(rel) {
+            return Ok(Some(*kind));
         }
         let Some(there) = entry(top, rel)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if self.gone.contains(&there) {
-            return Ok(true);
+            return Ok(Some(Kind::File));
         }
         let key = twins::key(shown(rel).as_bytes());
         for other in self.by_key.get(&key).into_iter().flatten() {
             if entry(top, other)?.as_ref() == Some(&there) {
-                return Ok(true);
+                return Ok(self.paths.get(other).copied());
             }
         }
-        Ok(false)
+        Ok(None)
     }
+}
+
+/// The kind and the path in a line of `ls-files -s`: `<mode> <id> <stage>`, a tab, the path.
+fn staged(line: &[u8]) -> Option<(Kind, &[u8])> {
+    let tab = line.iter().position(|&b| b == b'\t')?;
+    let kind = match line.starts_with(SUBMODULE) {
+        true => Kind::Submodule,
+        false => Kind::File,
+    };
+    Some((kind, &line[tab + 1..]))
 }
 
 /// The parts of what git prints under `-z`.
