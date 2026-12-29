@@ -838,3 +838,84 @@ fn a_pull_that_checks_signatures_brings_no_pair() {
     theirs(&sb, &[("foo.yml", Some("theirs\n"))]);
     refused(&sb, &col, &rename_mine("Foo.yml", "foo.yml"));
 }
+
+/// A clone where both sides changed `b.txt` and I deleted `gone.txt`, which they changed, so the
+/// pull conflicts. `mine` and `added` are new on either side. `None` where the disk minds case.
+fn conflicting(
+    sb: &Sandbox,
+    mine: &[(&str, Option<&str>)],
+    added: &[(&str, Option<&str>)],
+) -> Option<PathBuf> {
+    let base = [("b.txt", Some("base\n")), ("gone.txt", Some("base\n"))];
+    let col = base_with(sb, &base);
+    if !ignores_case(&col) {
+        return None;
+    }
+    let edits = [("b.txt", Some("mine\n")), ("gone.txt", None)];
+    edit(sb, &col, &[&edits[..], mine].concat());
+    let edits = [("b.txt", Some("theirs\n")), ("gone.txt", Some("theirs\n"))];
+    theirs(sb, &[&edits[..], added].concat());
+    Some(col)
+}
+
+#[test]
+fn a_conflict_beside_a_pair_changes_nothing() {
+    let both = [("Foo.yml", Some("one\n")), ("foo.yml", Some("two\n"))];
+    for (mine, added, want) in [
+        (&[][..], &both[..], ask("Foo.yml", "foo.yml")),
+        (&both[1..], &both[..1], rename_mine("foo.yml", "Foo.yml")),
+    ] {
+        let sb = Sandbox::new();
+        let Some(col) = conflicting(&sb, mine, added) else {
+            return;
+        };
+        refused(&sb, &col, &want);
+        for left in ["copies", "copies.deleted"] {
+            assert!(!sb.path().join(left).exists(), "{left}");
+        }
+    }
+}
+
+#[test]
+fn a_conflict_after_i_rename_my_file_goes_through() {
+    let sb = Sandbox::new();
+    let mine = [("foo.yml", Some("mine\n"))];
+    let added = [("Foo.yml", Some("theirs\n"))];
+    let Some(col) = conflicting(&sb, &mine, &added) else {
+        return;
+    };
+    assert_eq!(told(pulled(&sb, &col)), rename_mine("foo.yml", "Foo.yml"));
+    fs::rename(col.join("foo.yml"), col.join("Mine.yml")).unwrap();
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+    let RebasePulled::Conflicted { paths, .. } = pulled(&sb, &col).unwrap() else {
+        panic!("expected a conflict");
+    };
+    assert_eq!(
+        kinds(&paths),
+        [
+            ("b.txt", ConflictKind::BothChanged),
+            ("gone.txt", ConflictKind::DeletedLocally)
+        ]
+    );
+    assert_eq!(text(&col, "Mine.yml"), "mine\n");
+    assert_eq!(text(&col, "Foo.yml"), "theirs\n");
+    assert!(clean(&sb, &col));
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+}
+
+#[test]
+fn a_conflict_with_their_case_rename_is_no_pair() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("Foo.yml", Some("base\n"))]);
+    edit(&sb, &col, &[("Foo.yml", Some("mine\n"))]);
+    let tip = theirs(&sb, &[("Foo.yml", None), ("foo.yml", Some("theirs\n"))]);
+    let RebasePulled::Conflicted { to, paths } = pulled(&sb, &col).unwrap() else {
+        panic!("expected a conflict");
+    };
+    assert_eq!(to, tip);
+    assert_eq!(kinds(&paths), [("Foo.yml", ConflictKind::DeletedRemotely)]);
+    assert_eq!(text(&col, "foo.yml"), "theirs\n");
+    let copy = sb.path().join("copies").join("Foo.yml");
+    assert_eq!(fs::read_to_string(copy).unwrap(), "mine\n");
+    assert!(clean(&sb, &col));
+}

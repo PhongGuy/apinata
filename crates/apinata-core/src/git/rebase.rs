@@ -562,7 +562,8 @@ fn refused(stderr: &str) -> bool {
 }
 
 /// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
-/// are all on disk reset to `remote` and re-apply every other local change as one commit.
+/// are all on disk reset to `remote` and re-apply every other local change as one commit. `Twins`,
+/// with nothing changed, when that would end in two names that are one file here.
 fn fall_back(
     root: &Path,
     branch: &str,
@@ -575,6 +576,20 @@ fn fall_back(
     let base = base.trim();
     let mine = changed(root, base, local, opts)?;
     let theirs = changed(root, base, remote, opts)?;
+    let top = settle::top_folder(root, opts).map_err(from_git)?;
+    if twins::folds(&top, opts).map_err(from_git)? {
+        // The names of the result: a path that both sides changed ends as the remote has it.
+        let only_mine = |name: &Vec<u8>| {
+            std::str::from_utf8(name)
+                .is_ok_and(|name| mine.contains(name) && !theirs.contains(name))
+        };
+        let names = |commit| twins::names(&top, commit, opts).map_err(from_git);
+        let mut result: BTreeSet<Vec<u8>> = names(remote)?.into_iter().collect();
+        result.retain(|name| !only_mine(name));
+        result.extend(names(local)?.into_iter().filter(only_mine));
+        let found = twins::pair(result.iter().map(Vec::as_slice));
+        refuse_twins(root, local, found, opts)?;
+    }
     let mut paths = Vec::new();
     for path in mine.intersection(&theirs) {
         let (l, r) = (

@@ -111,7 +111,11 @@ fn pairs<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> Vec<Pair> {
 }
 
 /// The path of every file in `commit`, as git's own bytes and in its order.
-fn names(top: &Path, commit: &str, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
+pub(super) fn names(
+    top: &Path,
+    commit: &str,
+    options: &GitOptions,
+) -> Result<Vec<Vec<u8>>, GitError> {
     let args = ["ls-tree", "-r", "-z", "--full-tree", "--name-only", commit];
     listed_names(&args, top, options)
 }
