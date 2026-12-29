@@ -154,6 +154,10 @@ pub(super) fn fetch_only(
         &[
             "-c",
             "http.followRedirects=false",
+            // Git may tidy up right after the fetch. It would forget the tips that this one shows
+            // to be removed when they were fetched long ago, before anything could keep them.
+            "-c",
+            "gc.refs/remotes/*.reflogExpireUnreachable=never",
             "fetch",
             "--prune",
             "--no-recurse-submodules",

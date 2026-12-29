@@ -57,3 +57,27 @@ fn git_is_started_in_known_places_only() {
         ]
     );
 }
+
+/// Git may tidy up right after a fetch, and would forget the tips that this one shows to be removed.
+/// A second place that fetches would need the same setting.
+#[test]
+fn only_one_place_fetches_and_it_forgets_no_removed_tip() {
+    let git = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/git");
+    let mut files = Vec::new();
+    sources(&git, &mut files);
+    let mut fetching = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+        for part in code.split("\"fetch\"").skip(1).zip(code.split("\"fetch\"")) {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let (_, before) = part;
+            let near = before.lines().rev().take(4).collect::<String>();
+            fetching.push((name, near.contains("reflogExpireUnreachable=never")));
+        }
+    }
+    assert_eq!(fetching, [("branch.rs".to_owned(), true)]);
+    for other in ["remote-update", "\"pull\", \"-", "fetch-pack"] {
+        assert!(holding(other).is_empty(), "{other}");
+    }
+}

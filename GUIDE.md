@@ -3238,21 +3238,25 @@ Know these limits:
   changes have reached the server, its removed commits can go along too.
 - If you push to another address than you fetch from, Apinata only notices a
   rewrite once Apinata itself has pulled or fetched there.
+- Git forgets a removed commit about 30 days after the fetch that brought it. If no
+  pull, push or publish of Apinata ran since the history was replaced, Apinata can
+  miss the rewrite. Fetching alone, in the branch picker or a terminal, doesn't look.
 - In a clone made with `--depth`, a replaced history can go unnoticed.
 - Older versions of Apinata, and git itself, don't check for this. Ask everyone to
   update.
 
 **Getting your old files back.** Apinata keeps the old commits on your computer for
-90 days. The team's old state stays longer while one of your branches still holds
-commits from it. List them:
+90 days. The team's old commits stay longer while one of your branches still holds
+some of them. List them:
 
 ```sh
-git for-each-ref refs/apinata/rewritten
+git for-each-ref refs/apinata/rewritten refs/apinata/dropped
 ```
 
-Names that end in `/team` are the team's old state, and those in `/mine` are your
-own. The last part before that starts with the time and an id of your old state;
-names that share that id belong together. This lists the files that you had changed
+Names that end in `/team` are the last commit you shared with the old state, and
+those in `/mine` are your own old state. The last part before that starts with the
+time and an id of your old state; names that share that id belong together. Names
+under `refs/apinata/dropped` are the last commits of the team's old state. This lists the files that you had changed
 and not sent, except changes made only inside a merge commit. With several `/team`
 names, give them all:
 
@@ -3273,18 +3277,20 @@ team collection, a file that you copy back is sent to everyone.
 
 **After a server was restored by mistake or from an old backup,** someone who may
 write to the branch can put the old state back, as long as nobody has added
-anything since:
+anything since. Look at each name under `refs/apinata/dropped` with `git log -1`
+and send the one you want back:
 
 ```sh
-git push origin refs/apinata/rewritten/.../team:main
+git push origin refs/apinata/dropped/...:main
 ```
 
 Everyone else gets it with their next pull.
 
 Apinata never sends these kept commits to the server. They do go along when you run
 `git push --mirror` or push `refs/*` yourself, clone the folder with
-`git clone --mirror`, or copy the whole folder. To delete them earlier, run
-`git update-ref -d` with each name.
+`git clone --mirror`, or copy the whole folder. To delete them earlier, first
+take the removed commits out of your own branches, then run `git update-ref -d` with
+each name; otherwise Apinata may keep them again.
 
 ## Importing and exporting
 

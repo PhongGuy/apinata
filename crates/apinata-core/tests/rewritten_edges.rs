@@ -2,10 +2,10 @@
 //! they are sent, a git that fails, and files of mine that a command would replace.
 #![cfg(unix)]
 
-use crate::git_support::{Sandbox, path_with, real_git, write};
-use crate::git_sync::{local_commit, rev, wrapped};
+use crate::git_support::{Sandbox, packs, path_with, real_git, write};
+use crate::git_sync::{local_commit, rev, unborn, wrapped};
 use crate::rewritten_history::{
-    KINDS, SECRET, disagree, hand, kept, merge_zed, publish, purge_zed, refused, rewrite,
+    KINDS, SECRET, disagree, hand, kept, merge_zed, mirror, publish, purge_zed, refused, rewrite,
     run_named, send, sent, shared, squash, team,
 };
 use crate::team_rebase::{edit, teammate};
@@ -706,4 +706,206 @@ fn a_purge_behind_another_address_is_seen_after_a_fetch() {
         refused(send(&sb, &col));
         assert!(!on_server(&sb).contains("own-secret"), "{publishes}");
     }
+}
+
+fn forget_logs(sb: &Sandbox, col: &Path) {
+    sb.git(col, &["reflog", "expire", "--expire=all", "--all"]);
+}
+
+fn old_tips(sb: &Sandbox, col: &Path) -> Vec<String> {
+    let args = ["for-each-ref", "--format=%(objectname)"];
+    let text = sb.git(col, &[&args[..], &["refs/apinata/dropped/"]].concat());
+    text.lines().map(str::to_owned).collect()
+}
+
+/// A clone whose `main` is at the first secret and its branch `topic` at the second one. The team
+/// takes both out, `main` follows, and git has forgotten what the server had. I am on `topic` with a
+/// commit of my own.
+fn a_branch_from_before(sb: &Sandbox) -> (PathBuf, String) {
+    let col = shared(sb);
+    hand(sb, &col).unwrap();
+    let old = teammate(sb, &[("k2.yml", Some("token: second-secret\n"))]);
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git(&col, &["branch", "--no-track", "topic", "origin/main"]);
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~3"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    let (way, _) = refused(hand(sb, &col));
+    run_named(sb, &col, &way);
+    hand(sb, &col).unwrap();
+    forget_logs(sb, &col);
+    sb.git(&col, &["switch", "-q", "topic"]);
+    local_commit(sb, &col, "mine.txt");
+    (col, old)
+}
+
+fn only_mine_is_on_the_server(sb: &Sandbox) {
+    let all = on_server(sb);
+    assert!(all.contains("mine.txt"));
+    assert!(!all.contains(SECRET) && !all.contains("second-secret"));
+}
+
+#[test]
+fn a_second_branch_after_the_log_is_gone_is_not_laundered() {
+    let sb = Sandbox::new();
+    let (col, old) = a_branch_from_before(&sb);
+    let (way, bases) = refused(publish(&sb, &col));
+    assert_eq!(bases, [old.as_str()]);
+    assert!(matches!(way, WayOut::Rebase { .. }), "{way:?}");
+    run_named(&sb, &col, &way);
+    publish(&sb, &col).unwrap();
+    only_mine_is_on_the_server(&sb);
+}
+
+#[test]
+fn a_team_pull_after_the_log_is_gone_replays_only_mine() {
+    for go in [team, squash] {
+        let sb = Sandbox::new();
+        let (col, _) = a_branch_from_before(&sb);
+        sb.git(&col, &["branch", "-q", "--set-upstream-to", "origin/main"]);
+        go(&sb, &col).unwrap();
+        assert!(col.join("mine.txt").is_file() && !col.join("k2.yml").exists());
+        let got = push(&col, Some("origin"), &CancelFlag::new(), &sb.options());
+        got.unwrap();
+        only_mine_is_on_the_server(&sb);
+    }
+}
+
+/// `main` stays below what the team removes, so nothing is refused while git still knows. A note
+/// that cannot be written neither stops the pull nor hides the commits.
+#[test]
+fn a_branch_i_was_not_on_is_remembered() {
+    for writes in [true, false] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        let old = teammate(&sb, &[("k2.yml", Some("token: second-secret\n"))]);
+        sb.git(&col, &["fetch", "-q"]);
+        sb.git(&col, &["branch", "--no-track", "topic", "origin/main"]);
+        let seed = sb.path().join("seed");
+        sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+        sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+        if !writes {
+            let hook = "#!/bin/sh\n\
+                        [ \"$1\" = prepared ] && grep -q refs/apinata/dropped/ && exit 1\nexit 0\n";
+            sb.fake_tool("dest/col/.git/hooks", "reference-transaction", hook);
+        }
+        hand(&sb, &col).unwrap();
+        if writes {
+            assert_eq!(old_tips(&sb, &col), [old.as_str()]);
+            forget_logs(&sb, &col);
+        } else {
+            assert!(old_tips(&sb, &col).is_empty());
+        }
+        sb.git(&col, &["switch", "-q", "topic"]);
+        assert_eq!(refused(publish(&sb, &col)).1, [old.as_str()], "{writes}");
+        assert!(!on_server(&sb).contains("second-secret"));
+    }
+}
+
+/// Set the time of each entry in git's log of `origin/main`: `last` days ago for the newest one,
+/// `rest` days ago for the others.
+fn aged_log(col: &Path, rest: u64, last: u64) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let ago = |days: u64| now.as_secs() - days * 24 * 60 * 60;
+    let log = col.join(".git/logs/refs/remotes/origin/main");
+    let text = fs::read_to_string(&log).unwrap();
+    let count = text.lines().count();
+    assert!(count > 1, "{text}");
+    let mut aged = String::new();
+    for (n, line) in text.lines().enumerate() {
+        let (who, rest_of) = line.split_once("> ").unwrap();
+        let (_, zone) = rest_of.split_once(' ').unwrap();
+        let time = ago(if n + 1 == count { last } else { rest });
+        aged.push_str(&format!("{who}> {time} {zone}\n"));
+    }
+    fs::write(&log, aged).unwrap();
+}
+
+/// Git may tidy up during the very fetch that shows the purge, and forgets removed tips after 30
+/// days. An older entry of the log then hides the gap.
+#[test]
+fn a_clean_up_during_the_fetch_forgets_nothing() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    teammate(&sb, &[("k2.yml", Some("token: second-secret\n"))]);
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git(
+        &col,
+        &["switch", "-q", "-c", "topic", "--no-track", "origin/main"],
+    );
+    aged_log(&col, 40, 31);
+    let loose = sb.path().join("loose");
+    let names: Vec<String> = (0..3000).map(|n| n.to_string()).collect();
+    for name in &names {
+        write(&loose, name, name);
+    }
+    let git_dir = format!("--git-dir={}", col.join(".git").display());
+    let mut args = vec![git_dir.as_str(), "hash-object", "-w"];
+    args.extend(names.iter().map(String::as_str));
+    sb.git(&loose, &args);
+    for (name, value) in [
+        ("gc.auto", "1"),
+        ("gc.autoDetach", "false"),
+        ("maintenance.autoDetach", "false"),
+        ("maintenance.strategy", "gc"),
+    ] {
+        sb.git(&col, &["config", name, value]);
+    }
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    let before = packs(&col);
+    let got = publish(&sb, &col);
+    assert!(packs(&col) > before, "git did not tidy up: {got:?}");
+    refused(got);
+    assert!(!on_server(&sb).contains("second-secret"));
+}
+
+#[test]
+fn ordinary_work_keeps_no_old_tip() {
+    let sb = Sandbox::new();
+    let first = unborn(&sb);
+    local_commit(&sb, &first, "first.txt");
+    publish(&sb, &first).unwrap();
+    local_commit(&sb, &first, "second.txt");
+    send(&sb, &first).unwrap();
+    hand(&sb, &first).unwrap();
+    assert!(old_tips(&sb, &first).is_empty());
+
+    let col = shared(&sb);
+    let seed = sb.path().join("seed");
+    // A revert, and a branch that is merged and deleted.
+    sb.git(&seed, &["revert", "--no-edit", "HEAD~1"]);
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+    hand(&sb, &col).unwrap();
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    local_commit(&sb, &col, "topic.txt");
+    publish(&sb, &col).unwrap();
+    sb.git(&col, &["switch", "-q", "main"]);
+    sb.git(&col, &["merge", "-q", "--no-ff", "-m", "topic", "topic"]);
+    send(&sb, &col).unwrap();
+    sb.git(&col, &["push", "-q", "origin", ":topic"]);
+    hand(&sb, &col).unwrap();
+    // My own amend, which no other branch has under it.
+    sb.git(&col, &["switch", "-q", "-c", "amended"]);
+    local_commit(&sb, &col, "a.txt");
+    publish(&sb, &col).unwrap();
+    sb.git(&col, &["commit", "-q", "--amend", "-m", "again"]);
+    sb.git(&col, &["push", "-q", "--force", "origin", "amended"]);
+    local_commit(&sb, &col, "b.txt");
+    send(&sb, &col).unwrap();
+    // A second remote, and pushes that go to a mirror.
+    let args = ["clone", "-q", "--bare", "origin.git", "fork.git"];
+    sb.git(sb.path(), &args);
+    let fork = sb.path().join("fork.git");
+    sb.git(&col, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    push(&col, Some("fork"), &CancelFlag::new(), &sb.options()).unwrap();
+    sb.git(&col, &["branch", "-q", "--set-upstream-to", "origin/main"]);
+    mirror(&sb, &col);
+    local_commit(&sb, &col, "c.txt");
+    send(&sb, &col).unwrap();
+    sb.git(&col, &["fetch", "-q"]);
+    hand(&sb, &col).unwrap();
+    assert!(old_tips(&sb, &col).is_empty(), "{:?}", old_tips(&sb, &col));
 }

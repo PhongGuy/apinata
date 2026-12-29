@@ -1,7 +1,7 @@
 //! What the team's branches have been: the tips each one had, and the commits of mine that a
 //! replaced history no longer holds.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -26,6 +26,9 @@ const NOTES: &str = "refs/apinata/team/";
 
 /// Where the commits a replaced history dropped are kept.
 const KEPT: &str = "refs/apinata/rewritten/";
+
+/// Where the last tips from before a rewrite are kept while a local branch shares commits with them.
+const DROPPED: &str = "refs/apinata/dropped/";
 
 /// How long the kept commits stay, in seconds.
 const KEEP_FOR: u64 = 90 * 24 * 60 * 60;
@@ -369,21 +372,30 @@ fn dropped_by(
     }
     // The list goes by commit dates. When clocks disagree it can hold too much, never too little, so
     // an empty one is an answer and anything else is settled by `merge-base`.
-    let mut input = known.join("\n");
+    let tips = ids(&known);
+    let mut input = tips.join("\n");
     for team in present {
         input.push_str("\n^");
         input.push_str(&team.tip);
     }
-    let args = ["rev-list", "--ignore-missing", "--stdin"];
-    let listed = answer(root, &args, input.into_bytes(), opts)?;
-    let listed: HashSet<&[u8]> = rows(&listed).collect();
+    let args = ["rev-list", "--parents", "--ignore-missing", "--stdin"];
+    let text = answer(root, &args, input.into_bytes(), opts)?;
+    let mut listed: HashMap<String, Vec<String>> = HashMap::new();
+    for line in String::from_utf8_lossy(&text).lines() {
+        let mut ids = line.split(' ').map(str::to_owned);
+        if let Some(id) = ids.next() {
+            listed.insert(id, ids.collect());
+        }
+    }
     if listed.is_empty() {
         return Ok(Vec::new());
     }
     let present: Vec<String> = present.iter().map(|team| team.tip.clone()).collect();
+    // What cannot be kept is still found below.
+    let _ = keep_old(root, &known, &listed, &present, opts);
     let mut last = Vec::new();
-    for commit in shared(root, local, &known, part, opts)? {
-        if listed.contains(commit.as_bytes())
+    for commit in shared(root, local, &tips, part, opts)? {
+        if listed.contains_key(&commit)
             && !shared(root, &commit, &present, part, opts)?.contains(&commit)
         {
             last.push(commit);
@@ -471,8 +483,16 @@ fn shared(
     Ok(found)
 }
 
-/// Every tip that the branches `of` are known to have had, each once.
-fn known_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String>, SyncError> {
+/// A tip that a team's branch is known to have had.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Known {
+    /// The [`hash`] of its tracking ref.
+    of: String,
+    id: String,
+}
+
+/// Every tip that the branches `of` are known to have had, each once for a branch.
+fn known_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<Known>, SyncError> {
     // Without a ref, git would read the log of HEAD.
     if of.is_empty() {
         return Ok(Vec::new());
@@ -480,23 +500,117 @@ fn known_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String>
     let mut tips = logged_tips(root, of, opts)?;
     let hashes: HashSet<String> = of.iter().map(|team| hash(&team.tracking)).collect();
     let args = ["for-each-ref", "--format=%(objectname) %(refname)"];
-    let ours = lines(root, &[&args[..], &[NOTES, KEPT]].concat(), opts).map_err(from_git)?;
+    let args = [&args[..], &[NOTES, KEPT, DROPPED]].concat();
+    let ours = lines(root, &args, opts).map_err(from_git)?;
     for (id, name) in ours.lines().filter_map(|l| l.split_once(' ')) {
-        let of_team = match name.strip_prefix(NOTES) {
-            Some(hash) => hashes.contains(hash),
-            None => kept_team(name).is_some_and(|hash| hashes.contains(hash)),
-        };
-        if of_team {
-            tips.push(id.to_owned());
+        let of = name.strip_prefix(NOTES).or_else(|| kept_team(name));
+        let of = of.or_else(|| Some(name.strip_prefix(DROPPED)?.split_once('/')?.0));
+        if let Some(of) = of.filter(|of| hashes.contains(*of)) {
+            tips.push(Known {
+                of: of.to_owned(),
+                id: id.to_owned(),
+            });
         }
     }
     let mut seen = HashSet::new();
-    tips.retain(|id| seen.insert(id.clone()));
+    tips.retain(|tip| seen.insert(tip.clone()));
     Ok(tips)
 }
 
+/// The commits of `known`, each once.
+fn ids(known: &[Known]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let ids = known.iter().map(|tip| &tip.id);
+    ids.filter(|id| seen.insert(*id)).cloned().collect()
+}
+
+/// Keep the last of the `known` tips whose dropped commits a local branch still shares: git forgets a
+/// removed tip after a while, and the look needs it for as long as the branch lives. `listed` holds
+/// the dropped commits with their parents. Best effort; the next look tries again.
+fn keep_old(
+    root: &Path,
+    known: &[Known],
+    listed: &HashMap<String, Vec<String>>,
+    present: &[String],
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let mut input = String::new();
+    for tip in present {
+        input.push_str(&format!("^{tip}\n"));
+    }
+    let args = ["rev-list", "--branches", "--ignore-missing", "--stdin"];
+    let mine = answer(root, &args, input.into_bytes(), opts)?;
+    let mine = String::from_utf8_lossy(&mine);
+    let shared: Vec<&str> = mine.lines().filter(|id| listed.contains_key(*id)).collect();
+    if shared.is_empty() {
+        return Ok(());
+    }
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (id, parents) in listed {
+        for parent in parents {
+            children.entry(parent).or_default().push(id);
+        }
+    }
+    let after = reached(shared, |id| children.get(id).cloned().unwrap_or_default());
+    let parents_of = |id: &str| -> Vec<&str> {
+        let parents = listed.get(id).into_iter().flatten();
+        parents.map(String::as_str).collect()
+    };
+    let mut teams: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for tip in known.iter().filter(|tip| listed.contains_key(&tip.id)) {
+        teams.entry(&tip.of).or_default().push(&tip.id);
+    }
+    let args = ["for-each-ref", "--format=%(refname) %(objectname)", DROPPED];
+    let there = lines(root, &args, opts).map_err(from_git)?;
+    let there: HashSet<(&str, &str)> = there
+        .lines()
+        .filter_map(|line| {
+            let (name, id) = line.split_once(' ')?;
+            Some((name.strip_prefix(DROPPED)?.split_once('/')?.0, id))
+        })
+        .collect();
+    let mut input = String::new();
+    for (of, tips) in teams {
+        let below = reached(
+            tips.iter().flat_map(|tip| parents_of(tip)).collect(),
+            parents_of,
+        );
+        for tip in tips {
+            if after.contains(tip) && !below.contains(tip) && !there.contains(&(of, tip)) {
+                let name = format!("{DROPPED}{of}/{}-{}", now(), short(tip));
+                input.push_str(&format!("create {name} {tip}\n"));
+            }
+        }
+    }
+    match input.is_empty() {
+        true => Ok(()),
+        false => update_refs(root, input, opts),
+    }
+}
+
+/// `from` and everything that can be reached from there by `next`.
+fn reached<'a>(from: Vec<&'a str>, next: impl Fn(&str) -> Vec<&'a str>) -> HashSet<&'a str> {
+    let (mut found, mut open) = (HashSet::new(), from);
+    while let Some(id) = open.pop() {
+        if found.insert(id) {
+            open.extend(next(id));
+        }
+    }
+    found
+}
+
+/// Change all refs that `input` names, or none.
+fn update_refs(root: &Path, input: String, opts: &GitOptions) -> Result<(), SyncError> {
+    let args = ["update-ref", "--stdin"];
+    let out = run::git_write_input(&args, input.into_bytes(), root, opts).map_err(from_git)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(from_git(out.failed(&args))),
+    }
+}
+
 /// What git's own logs of the branches `of` say about the team's tips.
-fn logged_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String>, SyncError> {
+fn logged_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<Known>, SyncError> {
     let mut tips = Vec::new();
     let mut refs = Vec::new();
     for team in of {
@@ -528,7 +642,10 @@ fn logged_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String
         let name = &entry[..end.unwrap_or(entry.len())];
         let theirs = !(pushed_elsewhere.contains(name) && why.starts_with(b"update by push"));
         if theirs {
-            tips.push(String::from_utf8_lossy(id).into_owned());
+            tips.push(Known {
+                of: hash(name),
+                id: String::from_utf8_lossy(id).into_owned(),
+            });
         }
         logged.insert(name.to_vec(), theirs);
     }
@@ -543,8 +660,14 @@ fn logged_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String
         }
         let args = ["cat-file", "--batch-check=%(objectname)"];
         let text = answer(root, &args, asked, opts)?;
+        // One line for each name.
         let ids = String::from_utf8_lossy(&text);
-        tips.extend(ids.lines().filter(|l| is_id(l)).map(str::to_owned));
+        for (name, id) in logged.keys().zip(ids.lines()).filter(|(_, id)| is_id(id)) {
+            tips.push(Known {
+                of: hash(name),
+                id: id.to_owned(),
+            });
+        }
     }
     Ok(tips)
 }
@@ -660,15 +783,10 @@ fn rename_pair(
             input.push_str(&format!("delete {from}/{part} {id}\n"));
         }
     }
-    let args = ["update-ref", "--stdin"];
-    let out = run::git_write_input(&args, input.into_bytes(), root, opts).map_err(from_git)?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err(from_git(out.failed(&args))),
-    }
+    update_refs(root, input, opts)
 }
 
-/// The time at the start of a pair's name, in unix seconds.
+/// The time at the start of the name of a pair or an old tip, in unix seconds.
 fn made_at(name: &str) -> Option<u64> {
     name.split('-').next()?.parse().ok()
 }
@@ -776,17 +894,19 @@ fn is_kept(root: &Path, tracking: &[u8], tip: &str, opts: &GitOptions) -> Result
         .any(|(id, name)| id == tip && name.ends_with("/team")))
 }
 
-/// Clean up the pairs that are 90 days old at `now` (unix seconds). Best effort.
+/// Clean up the pairs and the old tips that are 90 days old at `now` (unix seconds). Best effort.
 pub(super) fn forget_old(root: &Path, now: u64, opts: &GitOptions) {
     let format = "--format=%(objectname) %(committerdate:unix) %(refname)";
-    let Ok(text) = lines(root, &["for-each-ref", format, KEPT], opts) else {
+    let Ok(text) = lines(root, &["for-each-ref", format, KEPT, DROPPED], opts) else {
         return;
     };
     for line in text.lines() {
         let [id, date, name] = line.splitn(3, ' ').collect::<Vec<_>>()[..] else {
             continue;
         };
-        let Some((hash, rest)) = name.strip_prefix(KEPT).and_then(|n| n.split_once('/')) else {
+        let old_tip = name.strip_prefix(DROPPED);
+        let below = old_tip.or_else(|| name.strip_prefix(KEPT));
+        let Some((hash, rest)) = below.and_then(|n| n.split_once('/')) else {
             continue;
         };
         let Some(made) = made_at(rest) else {
@@ -796,7 +916,8 @@ pub(super) fn forget_old(root: &Path, now: u64, opts: &GitOptions) {
             continue;
         }
         // Nothing is kept before it was committed, so the clock was wrong then; the days start now.
-        if (made == 0 || date.parse::<u64>().is_ok_and(|date| date > made))
+        if old_tip.is_none()
+            && (made == 0 || date.parse::<u64>().is_ok_and(|date| date > made))
             && let Some((dir, part)) = name.rsplit_once('/')
             && let Some((_, pair)) = rest.split_once('-')
             && let Some((pair, _)) = pair.split_once('/')
@@ -805,9 +926,10 @@ pub(super) fn forget_old(root: &Path, now: u64, opts: &GitOptions) {
             let _ = rename_pair(root, &[dir.to_owned()], &to, &[(part, id)], opts);
             continue;
         }
-        // My own old tip only helps me; the team's keeps a branch of mine from sending it back.
+        // My own old commits only help me; the team's keep a branch of mine from sending it back.
         let goes = rest.ends_with("/mine")
-            || rest.ends_with("/team") && still_held(root, hash, id, opts).is_ok_and(|held| !held);
+            || (old_tip.is_some() || rest.ends_with("/team"))
+                && still_held(root, hash, id, opts).is_ok_and(|held| !held);
         if goes {
             let _ = write_step(&["update-ref", "-d", name, id], root, opts);
         }
@@ -853,7 +975,7 @@ fn only_mine(
 ) -> Result<bool, SyncError> {
     let Fetched { branches, others } = fetched_from(root, remote, opts)?;
     let teams = with_own([branches, others].concat(), own);
-    let mut tips = known_tips(root, &teams, opts)?;
+    let mut tips = ids(&known_tips(root, &teams, opts)?);
     tips.extend(teams.into_iter().map(|team| team.tip));
     // Not by counting commits, which goes wrong when clocks disagree.
     for commit in shared(root, local, &tips, PART, opts)? {
@@ -1070,7 +1192,8 @@ mod tests {
 
     #[test]
     fn a_push_to_another_server_is_no_tip_of_the_team() {
-        for first_is_a_push in [false, true] {
+        let cases = [(false, false), (false, true), (true, false), (true, true)];
+        for (first_is_a_push, one_server) in cases {
             let bed = Bed::new();
             let a = bed.commit(&[("a", Some("a"))]);
             let mine = bed.commit(&[("b", Some("b"))]);
@@ -1079,13 +1202,14 @@ mod tests {
             }
             bed.git(&["update-ref", "-m", "update by push", MAIN, &mine]);
             let mut team = fetched(&bed, &a);
-            let ask = |team: &Team| {
-                let team = std::slice::from_ref(team);
-                dropped(&bed.root, &mine, team, team, &bed.opts).unwrap()
-            };
-            assert_eq!(ask(&team), [mine.as_str()], "one server");
-            team.two_servers = true;
-            assert!(ask(&team).is_empty(), "two servers");
+            team.two_servers = !one_server;
+            let of = std::slice::from_ref(&team);
+            let got = dropped(&bed.root, &mine, of, of, &bed.opts).unwrap();
+            if one_server {
+                assert_eq!(got, [mine.as_str()], "one server");
+                continue;
+            }
+            assert!(got.is_empty(), "two servers");
             remember(&bed.root, &mine, &team, false, &bed.opts);
             assert!(refs(&bed, "refs/apinata/team").is_empty());
             remember(&bed.root, &mine, &team, true, &bed.opts);
@@ -1116,7 +1240,7 @@ mod tests {
             two_servers: true,
         };
         let teams = [team(MAIN), team(side)];
-        assert_eq!(known_tips(&bed.root, &teams, &bed.opts).unwrap(), [a]);
+        assert_eq!(ids(&known_tips(&bed.root, &teams, &bed.opts).unwrap()), [a]);
     }
 
     #[test]
@@ -1317,6 +1441,94 @@ mod tests {
             let name = format!("refs/remotes/origin/{name}");
             let got = setting(values).takes_a_branch(name.as_bytes());
             assert_eq!(got, branch, "{values:?} {name}");
+        }
+    }
+
+    /// The old tips that are kept, after a look for each of `mine`.
+    fn old_tips(bed: &Bed, team: &Team, mine: &[&str]) -> Vec<String> {
+        let team = std::slice::from_ref(team);
+        for local in mine {
+            dropped(&bed.root, local, team, team, &bed.opts).unwrap();
+        }
+        refs(bed, "refs/apinata/dropped")
+    }
+
+    #[test]
+    fn an_old_tip_stays_while_a_branch_holds_part_of_it() {
+        let bed = Bed::new();
+        let old = aged(&bed);
+        let team = fetched(&bed, &bed.head());
+        assert_eq!(old_tips(&bed, &team, &["topic", "topic"]), [old.as_str()]);
+        forget_old(&bed.root, after(91), &bed.opts);
+        assert_eq!(refs(&bed, "refs/apinata/dropped"), [old.as_str()]);
+        bed.git(&["branch", "-D", "topic"]);
+        forget_old(&bed.root, after(89), &bed.opts);
+        assert_eq!(refs(&bed, "refs/apinata/dropped"), [old.as_str()]);
+        forget_old(&bed.root, after(91), &bed.opts);
+        assert!(refs(&bed, "refs/apinata/dropped").is_empty());
+    }
+
+    #[test]
+    fn an_old_tip_with_a_wrong_time_stays_while_needed() {
+        for made in [0, after(1000)] {
+            let bed = Bed::new();
+            let old = aged(&bed);
+            let team = fetched(&bed, &bed.head());
+            old_tips(&bed, &team, &["topic"]);
+            let below = "refs/apinata/dropped";
+            let name = bed.git(&["for-each-ref", "--format=%(refname)", below]);
+            let (dir, pair) = name.trim().rsplit_once('/').unwrap();
+            let (_, tip) = pair.split_once('-').unwrap();
+            bed.git(&["update-ref", &format!("{dir}/{made}-{tip}"), &old]);
+            bed.git(&["update-ref", "-d", name.trim()]);
+            for day in [0, 91, 2000] {
+                forget_old(&bed.root, after(day), &bed.opts);
+                assert_eq!(refs(&bed, below), [old.as_str()], "{made} {day}");
+            }
+            bed.git(&["branch", "-D", "topic"]);
+            forget_old(&bed.root, after(2000), &bed.opts);
+            assert!(refs(&bed, below).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_the_last_old_tip_is_kept() {
+        for fork in [false, true] {
+            let bed = Bed::new();
+            let a = bed.commit(&[("a", Some("a"))]);
+            let b = bed.commit(&[("b", Some("b"))]);
+            bed.git(&["branch", "topic"]);
+            let c = bed.commit(&[("c", Some("c"))]);
+            if fork {
+                bed.git(&["reset", "-q", "--hard", &b]);
+            }
+            let d = bed.commit(&[("d", Some("d"))]);
+            for tip in [&b, &c, &d] {
+                fetched(&bed, tip);
+            }
+            let team = fetched(&bed, &a);
+            bed.git(&["reset", "-q", "--hard", &a]);
+            let mut want = if fork { vec![c, d] } else { vec![d] };
+            want.sort();
+            let mut got = old_tips(&bed, &team, &["topic"]);
+            got.sort();
+            assert_eq!(got, want);
+        }
+    }
+
+    /// What was removed while both addresses were one server stays removed.
+    #[test]
+    fn a_new_push_address_brings_no_removed_commit_back() {
+        let bed = Bed::new();
+        let a = bed.commit(&[("a", Some("a"))]);
+        let mine = bed.commit(&[("b", Some("b"))]);
+        bed.git(&["update-ref", "-m", "update by push", MAIN, &mine]);
+        let mut team = fetched(&bed, &a);
+        for two_servers in [false, true] {
+            team.two_servers = two_servers;
+            let of = std::slice::from_ref(&team);
+            let got = dropped(&bed.root, &mine, of, of, &bed.opts).unwrap();
+            assert_eq!(got, [mine.as_str()], "{two_servers}");
         }
     }
 }
