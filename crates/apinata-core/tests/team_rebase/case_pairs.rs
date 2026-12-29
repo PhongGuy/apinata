@@ -6,6 +6,7 @@ use super::*;
 use crate::git_support::SCRUBBED;
 use crate::team_auth::TOKEN;
 
+use std::collections::BTreeMap;
 use std::fmt::{Debug, Display};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -1044,29 +1045,41 @@ fn a_conflict_after_i_rename_my_file_goes_through() {
     assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
 }
 
-/// The remote holds `Foo.yml` and `foo.yml`, `col` only the second or neither, and `b.txt`
-/// conflicts. The pull is refused until a teammate renames `Foo.yml`, and then loses nothing.
-fn refused_until_parted(sb: &Sandbox, col: &Path, own: &str, team: &str) {
-    refused(sb, col, &ask("Foo.yml", "foo.yml"));
-    for left in ["copies", "copies.deleted"] {
-        assert!(!sb.path().join(left).exists(), "{left}");
-    }
-    theirs(sb, &[("Foo.yml", None), ("Theirs.yml", Some("one\n"))]);
-    let RebasePulled::Conflicted { paths, .. } = pulled(sb, col).unwrap() else {
-        panic!("expected a conflict");
+/// The conflict in `paths` is on `b.txt` alone.
+fn on_b(got: Result<RebasePulled, SyncError>, row: &str) {
+    let Ok(RebasePulled::Conflicted { paths, .. }) = &got else {
+        panic!("{row}: expected a conflict, got {got:?}");
     };
-    assert_eq!(kinds(&paths), [("b.txt", ConflictKind::BothChanged)]);
-    assert!(clean(sb, col));
+    let want = [("b.txt", ConflictKind::BothChanged)];
+    assert_eq!(kinds(paths), want, "{row}");
+}
+
+/// The remote holds `Foo.yml` and `foo.yml`, `col` has the first as `own`, and `b.txt`
+/// conflicts. The pull ends with both texts here, and a push takes nothing but my rename along.
+fn parted_goes_through(sb: &Sandbox, col: &Path, own: &str, team: &str) {
+    on_b(pulled(sb, col), own);
+    assert!(clean(sb, col) && !marked(sb, col));
     assert!(commit_all(col, "m", &sb.options()).unwrap().is_none());
-    for (name, want) in [(own, "one\n"), ("Theirs.yml", "one\n"), ("foo.yml", team)] {
+    for (name, want) in [(own, "one\n"), ("foo.yml", team), ("b.txt", "theirs\n")] {
         assert_eq!(text(col, name), want, "{name}");
         assert_eq!(sb.git(col, &["show", &format!("HEAD:{name}")]), want);
     }
+    let sent = [
+        "diff",
+        "--name-status",
+        "--no-renames",
+        "origin/main",
+        "HEAD",
+    ];
+    let sent = sb.git(col, &sent);
+    let mut sent: Vec<&str> = sent.lines().collect();
+    sent.sort_unstable();
+    assert_eq!(sent, [format!("A\t{own}").as_str(), "D\tFoo.yml"]);
 }
 
-// Going to the remote first would write both names into one file, although the result has one.
+// Only the result reaches the disk, so the remote may hold a pair that my rename parts.
 #[test]
-fn a_conflict_after_i_rename_what_the_remote_still_holds_is_refused() {
+fn a_conflict_after_i_rename_what_the_remote_still_holds_goes_through() {
     for team in ["one\n", "two\n"] {
         let sb = Sandbox::new();
         let base = [("b.txt", Some("base\n")), ("Foo.yml", Some("one\n"))];
@@ -1078,12 +1091,12 @@ fn a_conflict_after_i_rename_what_the_remote_still_holds_is_refused() {
         theirs(&sb, &[("b.txt", Some("theirs\n")), ("foo.yml", Some(team))]);
         fs::rename(col.join("Foo.yml"), col.join("Mine.yml")).unwrap();
         assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
-        refused_until_parted(&sb, &col, "Mine.yml", team);
+        parted_goes_through(&sb, &col, "Mine.yml", team);
     }
 }
 
 #[test]
-fn a_conflict_after_the_guides_steps_is_refused() {
+fn a_conflict_after_the_guides_steps_goes_through() {
     let sb = Sandbox::new();
     base_with(&sb, &[("b.txt", Some("base\n"))]);
     let pair = [("Foo.yml", Some("one\n")), ("foo.yml", Some("two\n"))];
@@ -1097,7 +1110,24 @@ fn a_conflict_after_the_guides_steps_is_refused() {
     sb.git(&col, &["commit", "-q", "-m", "Rename one"]);
     edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
     theirs(&sb, &[("b.txt", Some("theirs\n"))]);
-    refused_until_parted(&sb, &col, "Foo-2.yml", "two\n");
+    parted_goes_through(&sb, &col, "Foo-2.yml", "two\n");
+}
+
+/// A clone where I renamed `from` to `to` and both sides changed `b.txt`.
+fn renamed_beside_a_conflict(sb: &Sandbox, from: &str, to: &str) -> PathBuf {
+    let base = [("b.txt", Some("base\n")), (from, Some("text\n"))];
+    let col = base_with(sb, &base);
+    edit(sb, &col, &[("b.txt", Some("mine\n"))]);
+    // Through a third name, so that git sees the new spelling.
+    for (old, new) in [(from, "between"), ("between", to)] {
+        fs::remove_file(col.join(old)).unwrap();
+        if let Some((folder, _)) = old.split_once('/') {
+            fs::remove_dir(col.join(folder)).unwrap();
+        }
+        edit(sb, &col, &[(new, Some("text\n"))]);
+    }
+    theirs(sb, &[("b.txt", Some("theirs\n"))]);
+    col
 }
 
 // Removed after the new name is written, the old one would take the only file with it.
@@ -1114,18 +1144,7 @@ fn a_conflict_after_i_respell_a_file_keeps_it() {
         ("c/x.yml", "c"),
     ] {
         let sb = Sandbox::new();
-        let base = [("b.txt", Some("base\n")), (from, Some("text\n"))];
-        let col = base_with(&sb, &base);
-        edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
-        // Through a third name, so that git sees the new spelling.
-        for (old, new) in [(from, "between"), ("between", to)] {
-            fs::remove_file(col.join(old)).unwrap();
-            if let Some((folder, _)) = old.split_once('/') {
-                fs::remove_dir(col.join(folder)).unwrap();
-            }
-            edit(&sb, &col, &[(new, Some("text\n"))]);
-        }
-        theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+        let col = renamed_beside_a_conflict(&sb, from, to);
 
         let pull = match pulled(&sb, &col) {
             Ok(RebasePulled::Conflicted { paths, .. }) => format!("{:?}", kinds(&paths)),
@@ -1167,4 +1186,469 @@ fn a_conflict_with_their_case_rename_is_no_pair() {
     let copy = sb.path().join("copies").join("Foo.yml");
     assert_eq!(fs::read_to_string(copy).unwrap(), "mine\n");
     assert!(clean(&sb, &col));
+}
+
+/// Nothing of the conflict was kept outside the repository.
+#[cfg(unix)]
+fn no_copies(sb: &Sandbox) -> bool {
+    let left = ["copies", "copies.deleted"];
+    left.iter().all(|left| !sb.path().join(left).exists())
+}
+
+/// A pull that meets git's lock, from the start or from the first step that writes files, sends
+/// no deletion while the lock is held or after, and ends whole once it is gone.
+#[cfg(unix)]
+fn a_held_lock_loses_no_rename(from_the_start: bool) {
+    for (from, to) in [
+        ("Foo.yml", "Mine.yml"),
+        ("Foo.yml", "foo.yml"),
+        (UPPER, LOWER),
+        ("a", "A/x.yml"),
+        ("A/x.yml", "a"),
+    ] {
+        let row = format!("{from} to {to}");
+        let sb = Sandbox::new();
+        let col = renamed_beside_a_conflict(&sb, from, to);
+        let before = (rev(&sb, &col, "HEAD"), snapshot(&col));
+        let lock = col.join(".git/index.lock");
+        let opts = if from_the_start {
+            fs::write(&lock, "").unwrap();
+            sb.options()
+        } else {
+            let take = format!(": > '{}'", lock.display());
+            crate::git_sync::wrapped(&sb, "locking", "checkout \"*|*\" --keep", &take, "").0
+        };
+        let copies = sb.path().join("copies");
+        let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+        assert!(got.is_err(), "{row}: {got:?}");
+        assert!(lock.exists(), "{row}");
+        let held = commit_all(&col, "m", &sb.options());
+        assert!(!matches!(held, Ok(Some(_))), "{row}: {held:?}");
+        assert_eq!(rev(&sb, &col, "HEAD"), before.0, "{row}");
+        fs::remove_file(&lock).unwrap();
+        let free = commit_all(&col, "m", &sb.options());
+        assert!(matches!(free, Ok(None)), "{row}: {free:?}");
+        assert_eq!((rev(&sb, &col, "HEAD"), snapshot(&col)), before, "{row}");
+        assert!(!marked(&sb, &col) && no_copies(&sb), "{row}");
+
+        on_b(pulled(&sb, &col), &row);
+        assert_eq!(in_commit(&sb, &col).len(), 4, "{row}");
+        assert_eq!(sb.git(&col, &["show", &format!("HEAD:{to}")]), "text\n");
+        assert_eq!(
+            (text(&col, to), text(&col, "b.txt")),
+            ("text\n".into(), "theirs\n".into())
+        );
+        assert_eq!(fs::read_to_string(copies.join("b.txt")).unwrap(), "mine\n");
+        assert!(clean(&sb, &col), "{row}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_that_appears_during_the_move_loses_no_rename() {
+    a_held_lock_loses_no_rename(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_that_is_there_from_the_start_loses_no_rename() {
+    a_held_lock_loses_no_rename(true);
+}
+
+// As arguments these names would pass the length that Windows allows for one command.
+#[cfg(unix)]
+#[test]
+fn a_big_renamed_folder_beside_a_conflict_goes_through() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("b.txt", Some("base\n"))]);
+    for number in 0..1500 {
+        write(
+            &col,
+            &format!("Users/Get the thing number {number}.yml"),
+            "x\n",
+        );
+    }
+    sb.commit_all(&col, "many");
+    sb.git(&col, &["push", "-q", "origin", "HEAD:main"]);
+    fs::rename(col.join("Users"), col.join("Users and permissions")).unwrap();
+    edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+    theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+    let (opts, log) = crate::git_sync::wrapped(&sb, "logging", "none", ":", "");
+    let copies = sb.path().join("copies");
+    on_b(
+        rebase_pull(&col, &copies, &CancelFlag::new(), &opts),
+        "1500 files",
+    );
+    let names = in_commit(&sb, &col);
+    let moved = names
+        .iter()
+        .filter(|n| n.starts_with("Users and permissions/"));
+    assert_eq!((names.len(), moved.count()), (1503, 1500));
+    assert!(clean(&sb, &col));
+    let calls = fs::read_to_string(log).unwrap();
+    assert!(!calls.contains("Get the thing"), "a path was an argument");
+}
+
+#[test]
+fn a_failed_move_leaves_older_copies_and_marks_alone() {
+    let sb = Sandbox::new();
+    let names = ["b.txt", "deep/n.txt", "gone.txt", "m.txt"];
+    let col = base_with(&sb, &names.map(|name| (name, Some("base\n"))));
+    let mine = |name| (name, (name != "gone.txt").then_some("mine\n"));
+    edit(&sb, &col, &names.map(mine));
+    theirs(&sb, &names.map(|name| (name, Some("theirs\n"))));
+    let [copies, marks] = ["copies", "copies.deleted"].map(|dir| sb.path().join(dir));
+    write(&copies, "b.txt", "older\n");
+    write(&copies, "other.txt", "older\n");
+    write(&marks, "m.txt", "");
+    let before = (snapshot(&copies), snapshot(&marks));
+    let lock = col.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let got = pulled(&sb, &col);
+    assert!(matches!(got, Err(SyncError::Busy { .. })), "{got:?}");
+    let bytes = |all: BTreeMap<PathBuf, String>| -> Vec<_> {
+        let bare = |text: String| text.split_once(' ').map(|(_, t)| t.to_owned());
+        all.into_iter()
+            .map(|(path, text)| (path, bare(text)))
+            .collect()
+    };
+    let after = (snapshot(&copies), snapshot(&marks));
+    assert_eq!(
+        (bytes(after.0), bytes(after.1)),
+        (bytes(before.0), bytes(before.1))
+    );
+
+    fs::remove_file(&lock).unwrap();
+    assert!(matches!(
+        pulled(&sb, &col),
+        Ok(RebasePulled::Conflicted { .. })
+    ));
+    for (name, want) in [
+        ("b.txt", "mine\n"),
+        ("deep/n.txt", "mine\n"),
+        ("m.txt", "mine\n"),
+        ("other.txt", "older\n"),
+    ] {
+        assert_eq!(text(&copies, name), want, "{name}");
+    }
+    assert!(marks.join("gone.txt").exists() && !marks.join("m.txt").exists());
+}
+
+// Git takes the new name for a file of the user's where it folds only plain letters.
+#[test]
+fn their_accented_case_rename_beside_a_conflict_is_whole_or_nothing() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("b.txt", Some("base\n")), (UPPER, Some("text\n"))]);
+    edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+    let renamed = [
+        (UPPER, None),
+        (LOWER, Some("text\n")),
+        ("b.txt", Some("theirs\n")),
+    ];
+    theirs(&sb, &renamed);
+    if ignores_case(&col) {
+        let before = (rev(&sb, &col, "HEAD"), snapshot(&col));
+        let said = told(pulled(&sb, &col));
+        assert!(said.contains(LOWER), "{said}");
+        assert_eq!((rev(&sb, &col, "HEAD"), snapshot(&col)), before);
+        assert!(clean(&sb, &col) && !marked(&sb, &col));
+        for left in ["copies", "copies.deleted"] {
+            assert!(!sb.path().join(left).exists(), "{left}");
+        }
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+    } else {
+        on_b(pulled(&sb, &col), LOWER);
+        assert_eq!(text(&col, LOWER), "text\n");
+    }
+}
+
+/// Commits in `col` are signed by a program that runs `lines`.
+#[cfg(unix)]
+fn signs_with(sb: &Sandbox, col: &Path, lines: &str) {
+    let body = format!("#!/bin/sh\ncat > /dev/null\n{lines}");
+    let gpg = sb.fake_tool("signer", "gpg", &body).join("gpg");
+    sb.git(col, &["config", "gpg.program", gpg.to_str().unwrap()]);
+    sb.git(col, &["config", "commit.gpgSign", "true"]);
+}
+
+/// No folder of a move or of an index of its own is left in the git dir.
+fn no_folders(col: &Path) -> bool {
+    let entries = fs::read_dir(col.join(".git")).unwrap();
+    let mut names = entries.map(|entry| entry.unwrap().file_name());
+    !names.any(|name| name.to_string_lossy().starts_with("apinata-move-"))
+}
+
+// The commit is made without `git commit`, which would follow this setting by itself.
+#[cfg(unix)]
+#[test]
+fn the_commit_after_a_conflict_is_signed_and_keeps_a_new_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("b.txt", Some("base\n")), ("run.sh", Some("x\n"))]);
+    edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+    fs::set_permissions(col.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    sb.commit_all(&col, "mode");
+    theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+    signs_with(
+        &sb,
+        &col,
+        "printf '\\n[GNUPG:] SIG_CREATED x\\n' >&2\n\
+         printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' x '-----END PGP SIGNATURE-----'\n",
+    );
+    on_b(pulled(&sb, &col), "signed");
+    let made = sb.git(&col, &["cat-file", "commit", "HEAD"]);
+    assert!(made.contains("\ngpgsig "), "{made}");
+    assert!(
+        made.contains("Keep local changes after a sync conflict"),
+        "{made}"
+    );
+    let listed = sb.git(&col, &["ls-files", "-s", "run.sh"]);
+    assert!(listed.starts_with("100755 "), "{listed}");
+    assert!(clean(&sb, &col) && no_folders(&col));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_that_cannot_be_signed_changes_nothing() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("b.txt", Some("base\n"))]);
+    edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+    edit(&sb, &col, &[("c.txt", Some("mine\n"))]);
+    theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+    signs_with(&sb, &col, "echo 'no such key' >&2; exit 2\n");
+    let before = (rev(&sb, &col, "HEAD"), snapshot(&col));
+    let said = told(pulled(&sb, &col));
+    assert!(said.contains("no such key"), "{said}");
+    assert_eq!((rev(&sb, &col, "HEAD"), snapshot(&col)), before);
+    assert!(clean(&sb, &col) && !marked(&sb, &col));
+    assert!(no_copies(&sb) && no_folders(&col));
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_submodules_of_mine_are_in_the_commit_after_a_conflict() {
+    let sb = Sandbox::new();
+    let col = base_with(
+        &sb,
+        &[("b.txt", Some("base\n")), ("link", Some("a file\n"))],
+    );
+    edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+    fs::remove_file(col.join("link")).unwrap();
+    std::os::unix::fs::symlink("b.txt", col.join("link")).unwrap();
+    sb.git(&col, &["init", "-q", "-b", "main", "sub"]);
+    let inner = edit(&sb, &col.join("sub"), &[("in.txt", Some("in\n"))]);
+    sb.commit_all(&col, "link and submodule");
+    theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+    let want = sb.git(&col, &["ls-tree", "HEAD", "link", "sub"]);
+    assert!(want.contains("120000 ") && want.contains(&format!("160000 commit {inner}")));
+    on_b(pulled(&sb, &col), "link and submodule");
+    assert_eq!(sb.git(&col, &["ls-tree", "HEAD", "link", "sub"]), want);
+    assert_eq!(fs::read_link(col.join("link")).unwrap(), Path::new("b.txt"));
+    assert_eq!(text(&col, "sub/in.txt"), "in\n");
+    assert!(clean(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_on_disk_never_gets_into_the_commit_after_a_conflict() {
+    let sb = Sandbox::new();
+    let base = [("b.txt", Some("base\n")), (".gitignore", Some(".env\n"))];
+    let col = base_with(&sb, &base);
+    edit(
+        &sb,
+        &col,
+        &[("b.txt", Some("mine\n")), ("c.txt", Some("mine\n"))],
+    );
+    write(&col, ".env", "KEY=1\n");
+    theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+    // First while the commit is made, then right before git moves the files.
+    let save = format!("echo late > '{}'", col.join("late.txt").display());
+    let opts = crate::git_sync::wrapped(&sb, "saving", "commit-tree", &save, "").0;
+    let copies = sb.path().join("copies");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+    assert!(no_copies(&sb));
+    fs::remove_file(col.join("late.txt")).unwrap();
+    let opts = crate::git_sync::wrapped(&sb, "later", "--keep", &save, "").0;
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+    on_b(got, "saved during the move");
+    let want = [
+        ".gitignore",
+        "a.txt",
+        "b.txt",
+        "c.txt",
+        "opencollection.yml",
+    ];
+    assert_eq!(in_commit(&sb, &col), want);
+    assert_eq!(text(&col, "late.txt"), "late\n");
+    assert_eq!(text(&col, ".env"), "KEY=1\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_that_was_changed_meanwhile_is_not_taken_back() {
+    let sb = Sandbox::new();
+    let names = ["b.txt", "deep/n.txt", "gone.txt", "m.txt"];
+    let col = base_with(&sb, &names.map(|name| (name, Some("base\n"))));
+    let mine = |name| (name, (name != "gone.txt").then_some("mine\n"));
+    edit(&sb, &col, &names.map(mine));
+    theirs(&sb, &names.map(|name| (name, Some("theirs\n"))));
+    let [copies, marks] = ["copies", "copies.deleted"].map(|dir| sb.path().join(dir));
+    write(&copies, "b.txt", "older\n");
+    write(&marks, "m.txt", "");
+    let lines = format!(
+        "echo edited > '{0}/b.txt'; echo edited > '{0}/deep/n.txt'; echo edited > '{1}/m.txt'; \
+         : > '{2}/.git/index.lock'",
+        copies.display(),
+        marks.display(),
+        col.display()
+    );
+    let opts = crate::git_sync::wrapped(&sb, "editing", "--keep", &lines, "").0;
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+    assert!(matches!(got, Err(SyncError::Busy { .. })), "{got:?}");
+    for (dir, name) in [
+        (&copies, "b.txt"),
+        (&copies, "deep/n.txt"),
+        (&marks, "m.txt"),
+    ] {
+        assert_eq!(text(dir, name), "edited\n", "{name}");
+    }
+    assert!(!copies.join("m.txt").exists() && !marks.join("gone.txt").exists());
+}
+
+// Shown as text, both names are the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_not_utf8_are_kept_and_committed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    let sb = Sandbox::new();
+    base_with(&sb, &[]);
+    let (both, alone) = (
+        OsStr::from_bytes(b"n\xff.yml"),
+        OsStr::from_bytes(b"n\xfe.yml"),
+    );
+    // The first is quoted as git reads it.
+    let team = |text| theirs(&sb, &[("\"n\\377.yml\"", Some(text))]);
+    team("base\n");
+    let col = fresh(&sb);
+    fs::write(col.join(both), "mine\n").unwrap();
+    fs::write(col.join(alone), "alone\n").unwrap();
+    sb.commit_all(&col, "mine");
+    team("theirs\n");
+    let Ok(RebasePulled::Conflicted { paths, .. }) = pulled(&sb, &col) else {
+        panic!("expected a conflict");
+    };
+    assert_eq!(
+        kinds(&paths),
+        [("n\u{fffd}.yml", ConflictKind::BothChanged)]
+    );
+    let read = |at: PathBuf| fs::read_to_string(at).unwrap();
+    assert_eq!(read(sb.path().join("copies").join(both)), "mine\n");
+    assert_eq!(read(col.join(both)), "theirs\n");
+    assert_eq!(read(col.join(alone)), "alone\n");
+    assert!(clean(&sb, &col));
+    let sent = sb.git(&col, &["diff", "--name-status", "origin/main", "HEAD"]);
+    assert_eq!(sent, "A\t\"n\\376.yml\"\n");
+}
+
+/// Set in the process that is killed: the clone it pulls into.
+#[cfg(unix)]
+const KILLED: &str = "APINATA_TEST_KILLED_PULL";
+
+#[cfg(unix)]
+#[test]
+fn a_pull_killed_after_its_first_copies_loses_no_work() {
+    use std::os::unix::process::ExitStatusExt as _;
+    if let Some(col) = std::env::var_os(KILLED) {
+        let col = PathBuf::from(col);
+        let copies = col.join("../../copies");
+        let opts = apinata_core::GitOptions::new();
+        let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+        panic!("the pull was not killed: {got:?}");
+    }
+    let sb = Sandbox::new();
+    let col = renamed_beside_a_conflict(&sb, "Foo.yml", "Mine.yml");
+    let index = || fs::read(col.join(".git/index")).unwrap();
+    let before = (rev(&sb, &col, "HEAD"), snapshot(&col), index());
+    // Git refreshes the index after the copies and right before the move.
+    let kill = "kill -9 $PPID; exit 1";
+    let (_, log) = crate::git_sync::wrapped(&sb, "killing", "update-index -q", kill, "");
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "team_rebase::case_pairs::a_pull_killed_after_its_first_copies_loses_no_work",
+        ])
+        .envs(sb.env())
+        .env("PATH", crate::git_support::path_with(log.parent().unwrap()))
+        .env(KILLED, &col)
+        .output()
+        .unwrap();
+    let said = [child.stdout, child.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert_eq!(child.status.signal(), Some(9), "{said}");
+    let copy = sb.path().join("copies/b.txt");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "mine\n");
+    assert_eq!((rev(&sb, &col, "HEAD"), snapshot(&col), index()), before);
+    assert!(!marked(&sb, &col));
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+    on_b(pulled(&sb, &col), "after the kill");
+    assert_eq!(text(&col, "Mine.yml"), "text\n");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "mine\n");
+    assert!(clean(&sb, &col) && no_folders(&col));
+}
+
+// Another window may have finished the same pull, and then its report points at this copy.
+#[cfg(unix)]
+#[test]
+fn a_pull_that_lost_to_another_window_keeps_its_copy() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("b.txt", Some("base\n"))]);
+    edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+    theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+    let git = crate::git_support::real_git();
+    let other = format!("'{}' commit -q --allow-empty -m other", git.display());
+    let opts = crate::git_sync::wrapped(&sb, "other", "update-index -q", &other, "").0;
+    let copies = sb.path().join("copies");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+    assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+    assert_eq!(text(&copies, "b.txt"), "mine\n");
+    assert_eq!(text(&col, "b.txt"), "mine\n");
+    assert!(clean(&sb, &col) && !marked(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_move_lock_stops_before_any_copy() {
+    use std::os::unix::fs::MetadataExt as _;
+    let sb = Sandbox::new();
+    let names = ["b.txt", "n.txt"];
+    let col = base_with(&sb, &names.map(|name| (name, Some("base\n"))));
+    edit(&sb, &col, &names.map(|name| (name, Some("mine\n"))));
+    theirs(&sb, &names.map(|name| (name, Some("theirs\n"))));
+    let copies = sb.path().join("copies");
+    write(&copies, "b.txt", "older\n");
+    // A copy that was written and put back has another file number.
+    let file = || fs::metadata(copies.join("b.txt")).unwrap().ino();
+    let state = || {
+        (
+            rev(&sb, &col, "HEAD"),
+            snapshot(&col),
+            snapshot(&copies),
+            file(),
+        )
+    };
+    let before = state();
+    let lock = fs::File::create(col.join(".git/apinata-move.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let said = told(pulled(&sb, &col));
+    assert!(said.contains("Another Apinata window"), "{said}");
+    assert_eq!(state(), before);
+    assert!(!marked(&sb, &col) && !sb.path().join("copies.deleted").exists());
+    lock.unlock().unwrap();
+    assert!(matches!(
+        pulled(&sb, &col),
+        Ok(RebasePulled::Conflicted { .. })
+    ));
+    assert_eq!(text(&copies, "b.txt"), "mine\n");
 }

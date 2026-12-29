@@ -1,9 +1,9 @@
 //! Pull by replaying unpushed commits on the upstream beside the user's files, then moving branch
 //! and files there in one step. A replay that stops takes a fallback: the local bytes of every
-//! conflicted path are kept outside the repository before the branch is reset to the remote tip,
-//! and the local changes that did not conflict are committed on top.
+//! conflicted path are kept outside the repository, and the same step goes to the remote tip, with
+//! the local changes that did not conflict in one commit on top.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use super::branch::{self, Untracked, lines};
 use super::renames::is_ancestor;
 use super::repo_lock::git_dir;
-use super::settle::Open;
+use super::run::Place;
+use super::settle::{MoveLock, Open};
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::sync::{
     UpstreamRef, config_value, counts, current_branch, failed, fast_forward, from_fetch, from_git,
@@ -20,7 +21,7 @@ use super::sync::{
 };
 use super::twins::{self, Pair};
 use super::write::{has_identity, write_timeout};
-use super::{CommitError, GitOptions, SyncError, check_root, commit, redact_url, run, settle};
+use super::{GitOptions, SyncError, check_root, redact_url, run, settle};
 
 /// The ref that keeps the branch tip from before the last sync, so nothing local is unreachable.
 pub(super) const PRE_SYNC: &str = "refs/apinata/pre-sync";
@@ -441,15 +442,32 @@ fn move_to(
     target: &str,
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
+    move_under(&lock_moves(root, opts)?, root, branch, local, target, opts)
+}
+
+/// The lock that every move and undo in this repository takes.
+fn lock_moves(root: &Path, opts: &GitOptions) -> Result<MoveLock, SyncError> {
     let opts = &opts.clone().timeout(write_timeout(opts.timeout));
     let dir =
         git_dir(root, opts).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
-    let guard = settle::take_lock(dir).map_err(failed)?;
+    settle::take_lock(dir).map_err(failed)
+}
+
+/// `move_to` for a caller that holds the lock.
+fn move_under(
+    guard: &MoveLock,
+    root: &Path,
+    branch: &str,
+    local: &str,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let opts = &opts.clone().timeout(write_timeout(opts.timeout));
     if let Some(lock) = known_lock(root, Some(branch), opts).map_err(failed)? {
         return Err(SyncError::Busy { lock });
     }
     refuse_pair(root, local, target, opts)?;
-    settle::prove(root, &guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
+    settle::prove(root, guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
     stands(root, branch, local, opts)?;
     // A file touched but not changed would make the reset refuse; what git thinks of it is no
     // matter.
@@ -491,7 +509,7 @@ fn move_to(
         Err(StreamError::Cancelled { .. }) => failed("reset cancelled".to_owned()),
     };
     // An undo that fails keeps the ref, and the next call repeats it; the first error says why.
-    let _ = settle::finish(root, &guard, &id, local, target, opts);
+    let _ = settle::finish(root, guard, &id, local, target, opts);
     Err(error)
 }
 
@@ -505,16 +523,6 @@ pub(super) fn refuse_pair(
 ) -> Result<(), SyncError> {
     let top = settle::top_folder(root, opts).map_err(from_git)?;
     let found = twins::pair_in(&top, target, opts).map_err(from_git)?;
-    refuse_twins(root, local, found, opts)
-}
-
-/// `Twins` for the pair that was `found`; asks `local` which name is here.
-fn refuse_twins(
-    root: &Path,
-    local: &str,
-    found: Option<Pair>,
-    opts: &GitOptions,
-) -> Result<(), SyncError> {
     let Some(Pair { first, second }) = found else {
         return Ok(());
     };
@@ -562,9 +570,8 @@ fn refused(stderr: &str) -> bool {
 }
 
 /// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
-/// are all on disk reset to `remote` and re-apply every other local change as one commit. `Twins`,
-/// with nothing changed, when that would end in two names that are one file here, or go through
-/// such a pair in `remote`.
+/// are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
+/// when that holds two names that are one file here. An error leaves the copies as they were.
 fn fall_back(
     root: &Path,
     branch: &str,
@@ -577,142 +584,204 @@ fn fall_back(
     let base = base.trim();
     let mine = changed(root, base, local, opts)?;
     let theirs = changed(root, base, remote, opts)?;
-    let top = settle::top_folder(root, opts).map_err(from_git)?;
-    if twins::folds(&top, opts).map_err(from_git)? {
-        let names = |commit| twins::names(&top, commit, opts).map_err(from_git);
-        let mut result: BTreeSet<Vec<u8>> = names(remote)?.into_iter().collect();
-        // The reset below would write both into one file. No rename here can part them there.
-        if let Some(Pair { first, second }) = twins::pair(result.iter().map(Vec::as_slice)) {
-            return Err(SyncError::Twins {
-                name: first,
-                other: second,
-                here: false,
-            });
-        }
-        // The names of the result: a path that both sides changed ends as the remote has it.
-        let only_mine = |name: &Vec<u8>| {
-            std::str::from_utf8(name)
-                .is_ok_and(|name| mine.contains(name) && !theirs.contains(name))
-        };
-        result.retain(|name| !only_mine(name));
-        result.extend(names(local)?.into_iter().filter(only_mine));
-        let found = twins::pair(result.iter().map(Vec::as_slice));
-        refuse_twins(root, local, found, opts)?;
-    }
-    let mut paths = Vec::new();
-    for path in mine.intersection(&theirs) {
-        let (l, r) = (
-            blob(root, local, path, opts)?,
-            blob(root, remote, path, opts)?,
-        );
-        let kind = match (&l, &r) {
-            _ if l == r => continue,
-            (None, _) => ConflictKind::DeletedLocally,
-            (_, None) => ConflictKind::DeletedRemotely,
-            _ => ConflictKind::BothChanged,
-        };
-        match &l {
-            // The newest conflict on a path wins, so a copy replaces an older delete's mark.
-            Some(id) => {
-                keep_copy(root, id, &copies.join(path), opts)?;
-                match fs::remove_file(deleted_marks(copies).join(path)) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
-                }
-            }
-            None => mark_deleted(&deleted_marks(copies).join(path))?,
-        }
-        paths.push(ConflictPath {
-            path: path.clone(),
-            kind,
-        });
-    }
-    // The reset overwrites every tracked file, so a save or commit made since must stop it.
+    // Held to the end: another window's pull must not meet copies that this one may take back.
+    let guard = lock_moves(root, opts)?;
+    let alone = |(path, _): &(&Vec<u8>, &Entry)| !theirs.contains_key(*path);
+    let alone: Vec<_> = mine.iter().filter(alone).collect();
+    let target = match alone.is_empty() {
+        true => remote.to_owned(),
+        false => commit_on(&guard, root, remote, &alone, opts)?,
+    };
+    refuse_pair(root, local, &target, opts)?;
+    // A save or commit made since must stop the move before anything is kept.
     stands(root, branch, local, opts)?;
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
-    write_step(&["reset", "-q", "--hard", remote], root, opts)?;
-
-    // Every local change outside the conflicts goes back on top of the remote tip.
-    let (mut restore, mut remove) = (vec![], vec![]);
-    for path in mine.iter().filter(|p| !paths.iter().any(|c| &c.path == *p)) {
-        match (
-            blob(root, local, path, opts)?,
-            blob(root, remote, path, opts)?,
-        ) {
-            (l, r) if l == r => {}
-            (Some(_), _) => restore.push(path.as_str()),
-            (None, Some(_)) => remove.push(path.as_str()),
-            (None, None) => {}
+    let mut kept = Kept::default();
+    let mut paths = Vec::new();
+    for (path, l) in &mine {
+        let Some(r) = theirs.get(path) else { continue };
+        let kind = match (l.mode == GONE, r.mode == GONE) {
+            _ if l.id == r.id => continue,
+            (true, _) => ConflictKind::DeletedLocally,
+            (_, true) => ConflictKind::DeletedRemotely,
+            _ => ConflictKind::BothChanged,
+        };
+        let name = String::from_utf8_lossy(path).into_owned();
+        let rel = settle::rel_path(path)
+            .map_err(|_| failed(format!("{name} is no file name on this computer")))?;
+        let mark = deleted_marks(copies).join(&rel);
+        // The mark is empty, its path is the whole message.
+        if kind == ConflictKind::DeletedLocally {
+            kept.put(mark, Some(Vec::new()))?;
+        } else {
+            // The newest conflict on a path wins, so a copy replaces an older delete's mark.
+            kept.put(copies.join(&rel), Some(contents(root, &l.id, opts)?))?;
+            kept.put(mark, None)?;
         }
+        paths.push(ConflictPath { path: name, kind });
     }
-    // The old names go first: where one is the same file as a new name, it would take that along.
-    if !remove.is_empty() {
-        write_step(&[&["rm", "-q", "--"], &remove[..]].concat(), root, opts)?;
+    let moved = move_under(&guard, root, branch, local, &target, opts);
+    // Once HEAD has left my commit, or may have, these can be the only copies in sight.
+    if moved.is_ok() || !head(root, opts).is_ok_and(|at| at == local) {
+        kept.files.clear();
+        kept.folders.clear();
     }
-    if !restore.is_empty() {
-        write_step(
-            &[&["checkout", local, "--"], &restore[..]].concat(),
-            root,
-            opts,
-        )?;
-    }
-    if !restore.is_empty() || !remove.is_empty() {
-        commit(root, FALLBACK_MESSAGE, opts).map_err(|e| match e {
-            CommitError::Git(e) => from_git(e),
-            other => failed(other.to_string()),
-        })?;
-    }
-    Ok(RebasePulled::Conflicted {
-        to: head(root, opts)?,
-        paths,
-    })
+    moved.map(|()| RebasePulled::Conflicted { to: target, paths })
 }
 
-/// The paths that differ between `from` and `to`, renames counted as a delete and an add.
+type Bytes = Option<Vec<u8>>;
+
+/// The copies and marks one pull wrote: each path with what it held before and what it was given,
+/// `None` for no file. Dropped, it takes back those that nobody has changed since.
+#[derive(Default)]
+struct Kept {
+    files: Vec<(PathBuf, Bytes, Bytes)>,
+    folders: Vec<PathBuf>,
+}
+
+impl Kept {
+    fn put(&mut self, at: PathBuf, new: Option<Vec<u8>>) -> io::Result<()> {
+        let old = held(&at)?;
+        if new.is_some() {
+            let parents = at.ancestors().skip(1);
+            let missing: Vec<_> = parents.take_while(|dir| !dir.exists()).collect();
+            let missing = missing.into_iter().rev().map(Path::to_owned);
+            self.folders.extend(missing);
+        }
+        let done = set(&at, new.as_deref());
+        self.files.push((at, old, new));
+        done
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        for (at, old, new) in self.files.drain(..).rev() {
+            if held(&at).is_ok_and(|now| now == new) {
+                let _ = set(&at, old.as_deref());
+            }
+        }
+        // Only an empty folder can be removed this way.
+        for folder in self.folders.drain(..).rev() {
+            let _ = fs::remove_dir(folder);
+        }
+    }
+}
+
+fn held(at: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(at) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    }
+}
+
+/// Write `bytes` to `at` through a synced temporary file beside it; `None` removes the file.
+fn set(at: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
+    let Some(bytes) = bytes else {
+        return match fs::remove_file(at) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        };
+    };
+    let dir = at
+        .parent()
+        .ok_or_else(|| io::Error::other("a copy needs a parent folder"))?;
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    crate::file_replace::persist_over(tmp, at)
+}
+
+/// A commit on `remote` with `changes` on top, made in an index of its own: the user's index and
+/// files are not touched, and no path is an argument.
+fn commit_on(
+    guard: &MoveLock,
+    root: &Path,
+    remote: &str,
+    changes: &[(&Vec<u8>, &Entry)],
+    opts: &GitOptions,
+) -> Result<String, SyncError> {
+    let opts = &opts.clone().timeout(write_timeout(opts.timeout));
+    // Without the lock another holder would clear the folder, and git takes a missing index for
+    // an empty one.
+    let mut folder = tempfile::Builder::new();
+    let folder = folder.prefix(settle::FOLDER).tempdir_in(&guard.dir)?;
+    let index = folder.path().join("index");
+    let place = Place {
+        index: Some(&index),
+        work_tree: None,
+    };
+    let git = |args: &[&str], input| {
+        let args = [&NO_HOOKS[..], args].concat();
+        let out = run::git_at(&args, &place, input, root, opts).map_err(from_git)?;
+        match out.status.success() {
+            true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
+            false => Err(from_git(out.failed(&args))),
+        }
+    };
+    // Removals go first: such a name may be the folder of a new one.
+    let mut changes = changes.to_vec();
+    changes.sort_by_key(|(_, entry)| entry.mode != GONE);
+    let mut input = Vec::new();
+    for (path, Entry { mode, id }) in changes {
+        input.extend_from_slice(format!("{mode} {id}\t").as_bytes());
+        input.extend_from_slice(path);
+        input.push(0);
+    }
+    git(&["read-tree", remote], None)?;
+    git(&["update-index", "-z", "--index-info"], Some(input))?;
+    let tree = git(&["write-tree"], None)?;
+    // Only `git commit` follows this setting by itself.
+    let sign = settle::config_bool(root, "commit.gpgSign", false, opts).map_err(from_git)?;
+    let sign = if sign { &["-S"][..] } else { &[] };
+    let args = ["-p", remote, "-m", FALLBACK_MESSAGE, &tree];
+    git(&[&["commit-tree"], sign, &args].concat(), None)
+}
+
+/// Git's mode and id of a path in a commit; `GONE` and zeros where the commit lacks it.
+struct Entry {
+    mode: String,
+    id: String,
+}
+
+const GONE: &str = "000000";
+
+/// The paths that differ between `from` and `to`, renames counted as a delete and an add, each
+/// as it is in `to`.
 fn changed(
     root: &Path,
     from: &str,
     to: &str,
     opts: &GitOptions,
-) -> Result<BTreeSet<String>, SyncError> {
-    let args = ["diff", "--name-only", "--no-renames", "-z", from, to];
+) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
+    let args = ["diff-tree", "-r", "-z", "--no-renames", from, to];
     let out = run::git(&args, root, opts).map_err(from_git)?;
     if !out.status.success() {
         return Err(from_git(out.failed(&args)));
     }
-    Ok(out
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .collect())
-}
-
-/// The blob id of `path` in `tip`, `None` when the path is not there.
-fn blob(
-    root: &Path,
-    tip: &str,
-    path: &str,
-    opts: &GitOptions,
-) -> Result<Option<String>, SyncError> {
-    verify(root, &format!("{tip}:{path}"), opts)
-}
-
-/// Write blob `id` to `dest` through a synced temporary file beside it, replacing an older copy.
-fn keep_copy(root: &Path, id: &str, dest: &Path, opts: &GitOptions) -> Result<(), SyncError> {
-    let out = run::git(&["cat-file", "blob", id], root, opts).map_err(from_git)?;
-    if !out.status.success() {
-        return Err(from_git(out.failed(&["cat-file", "blob", id])));
+    let mut fields = out.stdout.split(|&b| b == 0);
+    let mut changed = BTreeMap::new();
+    while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+        // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
+        let meta = String::from_utf8_lossy(meta);
+        let [_, mode, _, id, _] = meta.split(' ').collect::<Vec<_>>()[..] else {
+            return Err(failed(format!("unexpected diff-tree output: {meta}")));
+        };
+        let (mode, id) = (mode.to_owned(), id.to_owned());
+        changed.insert(path.to_vec(), Entry { mode, id });
     }
-    let dir = dest
-        .parent()
-        .ok_or_else(|| io::Error::other("a copy needs a parent folder"))?;
-    fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(&out.stdout)?;
-    tmp.as_file().sync_all()?;
-    crate::file_replace::persist_over(tmp, dest)?;
-    Ok(())
+    Ok(changed)
+}
+
+/// The bytes of blob `id`.
+fn contents(root: &Path, id: &str, opts: &GitOptions) -> Result<Vec<u8>, SyncError> {
+    let args = ["cat-file", "blob", id];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    match out.status.success() {
+        true => Ok(out.stdout),
+        false => Err(from_git(out.failed(&args))),
+    }
 }
 
 /// The folder beside `copies` that remembers each conflicted local delete as an empty file at
@@ -721,16 +790,6 @@ pub(crate) fn deleted_marks(copies: &Path) -> PathBuf {
     let mut name = copies.as_os_str().to_owned();
     name.push(".deleted");
     PathBuf::from(name)
-}
-
-/// Record one conflicted local delete; the mark is empty, its path is the whole message.
-fn mark_deleted(mark: &Path) -> Result<(), SyncError> {
-    let dir = mark
-        .parent()
-        .ok_or_else(|| io::Error::other("a mark needs a parent folder"))?;
-    fs::create_dir_all(dir)?;
-    fs::File::create(mark)?.sync_all()?;
-    Ok(())
 }
 
 /// The full id of HEAD.
