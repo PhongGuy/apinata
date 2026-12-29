@@ -8,10 +8,11 @@ use std::path::Path;
 
 use super::branch::{self, Untracked, lines};
 use super::dotenv::{
-    Exposed, exclude_dotenv, folder_in_the_way, hide_dotenv, release_dotenv, unstage_dotenv,
+    Exposed, Linked, exclude_dotenv, first_to_go, folder_in_the_way, hide_dotenv, linked_dotenv,
+    release_dotenv, unstage_dotenv,
 };
 use super::rebase::{PRE_SYNC, head, refuse_pair, replay_onto, write_step};
-use super::settle::{full_id, top_folder, unmerged};
+use super::settle::{full_id, shown, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
@@ -263,6 +264,11 @@ pub fn discard_changes(root: &Path, opts: &GitOptions) -> Result<(), GitError> {
     check_root(root)?;
     let top = &top_folder(root, opts)?;
     exclude_dotenv(root, opts).map_err(no_rule)?;
+    let mut links = linked_dotenv(top, opts).map_err(undiscarded)?;
+    if let Some(linked) = first_to_go(top, &links, opts).map_err(undiscarded)? {
+        let (why, advice) = loses(linked);
+        return Err(nothing_discarded(&why, &advice));
+    }
     if let Some((folder, file)) = folder_in_the_way(top, opts).map_err(undiscarded)? {
         return Err(nothing_discarded(
             &format!(
@@ -274,6 +280,14 @@ pub fn discard_changes(root: &Path, opts: &GitOptions) -> Result<(), GitError> {
     }
     release_dotenv(top, opts).map_err(undiscarded)?;
     write(&["reset", "-q", "--hard", "HEAD"], root, opts)?;
+    // Looked at again: the reset may have brought a link back, and the clean goes by what is on
+    // disk now. The links from before count too, since the reset may have deleted one.
+    let unclear = |e: GitError| new_files_left(&e.to_string(), "Fix this");
+    links.extend(linked_dotenv(top, opts).map_err(unclear)?);
+    if let Some(linked) = first_to_go(top, &links, opts).map_err(unclear)? {
+        let (why, advice) = loses(linked);
+        return Err(new_files_left(&why, &advice));
+    }
     // The reset can bring back a rule that shows a `.env` to git again.
     hide_dotenv(top, opts).map_err(still_shown)?;
     // Without `-e` a `.env` saved since that look would go.
@@ -297,6 +311,15 @@ fn no_rule(e: GitError) -> GitError {
 
 fn undiscarded(e: GitError) -> GitError {
     nothing_discarded(&e.to_string(), "Fix this")
+}
+
+/// What is wrong when the end of a `.env` link would go, and the one thing that helps: a link moved
+/// away in its stead would leave the file it led to unprotected.
+fn loses(linked: &Linked) -> (String, String) {
+    let Linked { link, target } = linked;
+    let target = shown(target);
+    let why = format!("{link} is a link to {target}, which would be deleted and may hold secrets");
+    (why, format!("Move {target} out of the collection"))
 }
 
 fn still_shown(e: Exposed) -> GitError {

@@ -955,3 +955,296 @@ fn discard_stops_where_a_folder_with_env_took_a_files_place() {
         assert_eq!(text(&col, "a.txt"), "a\n");
     }
 }
+
+#[cfg(unix)]
+fn link(col: &Path, at: &str, to: &str) {
+    std::os::unix::fs::symlink(to, col.join(at)).unwrap();
+}
+
+#[cfg(unix)]
+const BEFORE: &str = "Nothing was discarded: ";
+#[cfg(unix)]
+const AFTER: &str = "Your edits were undone, but new files were left, because ";
+
+/// A Discard refuses because of `link`. Then the person does what the text says, and the next one
+/// works while the secret is where they put it.
+#[cfg(unix)]
+fn refused_until_moved(sb: &Sandbox, col: &Path, start: &str, link: &str, target: &str) {
+    assert_eq!(
+        stopped(discard_changes(col, &sb.options())),
+        format!(
+            "{start}{link} is a link to {target}, which would be deleted and may hold secrets. \
+             Move {target} out of the collection, choose Retry, then Discard again."
+        )
+    );
+    let away = sb.path().join("away");
+    fs::rename(col.join(target), &away).unwrap();
+    discard_changes(col, &sb.options()).unwrap();
+    let file = if away.is_dir() {
+        away.join("key")
+    } else {
+        away
+    };
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        SECRET,
+        "{link} to {target}"
+    );
+    assert!(clean(sb, col), "{link} to {target}");
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_stops_when_env_links_to_a_file_it_would_delete() {
+    type Setup = fn(&Sandbox, &Path);
+    let cases: [(&str, &str, Setup); 12] = [
+        (".env", ".env.local", |_, col| {
+            write(col, ".env.local", SECRET);
+            link(col, ".env", ".env.local");
+        }),
+        (".env", "staged", |sb, col| {
+            write(col, "staged", SECRET);
+            link(col, ".env", "staged");
+            sb.git(col, &["add", "staged"]);
+        }),
+        // The link is the team's, the file is mine.
+        (".env", "mine", |sb, col| {
+            link(col, ".env", "mine");
+            sb.git(col, &["add", "-f", ".env"]);
+            sb.git(col, &["commit", "-q", "-m", "link"]);
+            write(col, "mine", SECRET);
+        }),
+        (".env", "c", |_, col| {
+            write(col, "c", SECRET);
+            link(col, "b", "c");
+            link(col, ".env", "b");
+        }),
+        (".env", "real/e", |_, col| {
+            write(col, "real/e", SECRET);
+            link(col, "by-link", "real");
+            link(col, ".env", "by-link/e");
+        }),
+        (".env", "conf", |_, col| {
+            write(col, "conf/key", SECRET);
+            link(col, ".env", "conf");
+        }),
+        ("api/.env", "mine", |_, col| {
+            write(col, "mine", SECRET);
+            fs::create_dir(col.join("api")).unwrap();
+            link(col, "api/.env", "../mine");
+        }),
+        (".env", "c", |sb, col| {
+            write(col, "c", SECRET);
+            let outside = sb.path().join("outside");
+            std::os::unix::fs::symlink(col.join("c"), &outside).unwrap();
+            link(col, ".env", outside.to_str().unwrap());
+        }),
+        // Git lists none of the next three files, and the reset deletes them.
+        (".env", "team/key", |sb, col| {
+            fs::remove_file(col.join("team")).unwrap();
+            sb.git(col, &["init", "-q", "-b", "main", "team"]);
+            write(col, "team/key", SECRET);
+            link(col, ".env", "team/key");
+        }),
+        (".env", "team/target/e", |_, col| {
+            fs::remove_file(col.join("team")).unwrap();
+            write(col, "team/target/e", SECRET);
+            link(col, ".env", "team/target/e");
+        }),
+        (".env", "q", |_, col| {
+            fs::remove_dir_all(col.join("q")).unwrap();
+            write(col, ".git/info/exclude", "/q\n");
+            write(col, "q", SECRET);
+            link(col, ".env", "q");
+        }),
+        // Task 3 passes over this link.
+        ("team/.env", "mine", |_, col| {
+            write(col, "mine", SECRET);
+            fs::remove_file(col.join("team")).unwrap();
+            fs::create_dir(col.join("team")).unwrap();
+            link(col, "team/.env", "../mine");
+        }),
+    ];
+    for (from, target, setup) in cases {
+        let sb = Sandbox::new();
+        let team = [
+            (".gitignore", Some("target/\n")),
+            ("team", Some("team\n")),
+            ("q/t", Some("t\n")),
+        ];
+        let col = base_with(&sb, &team);
+        setup(&sb, &col);
+        refused_until_moved(&sb, &col, BEFORE, from, target);
+        assert_eq!(text(&col, "team"), "team\n");
+        assert_eq!(text(&col, "q/t"), "t\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_file_that_only_my_edit_ignored_stops_the_discard() {
+    // In the second case the reset would delete the link too.
+    for (from, to) in [(".env", "my.local"), ("team/.env", "../my.local")] {
+        let sb = Sandbox::new();
+        let team = [(".gitignore", Some("target/\n")), ("team", Some("team\n"))];
+        let col = base_with(&sb, &team);
+        write(&col, ".gitignore", "target/\n*.local\n");
+        write(&col, "my.local", SECRET);
+        if from == "team/.env" {
+            fs::remove_file(col.join("team")).unwrap();
+            fs::create_dir(col.join("team")).unwrap();
+        }
+        link(&col, from, to);
+        write(&col, "new.txt", "n\n");
+        // Asking again without moving the file changes nothing.
+        let first = stopped(discard_changes(&col, &sb.options()));
+        assert_eq!(stopped(discard_changes(&col, &sb.options())), first);
+        assert_eq!(text(&col, ".gitignore"), "target/\n*.local\n");
+        assert_eq!(text(&col, "my.local"), SECRET);
+        refused_until_moved(&sb, &col, BEFORE, from, "my.local");
+        assert!(!col.join("new.txt").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_git_shows_names_its_file_first() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[(".gitignore", Some("!.env\n"))]);
+    write(&col, ".gitignore", "!.env\n*.local\n");
+    write(&col, "my.local", SECRET);
+    link(&col, ".env", "my.local");
+    let told = stopped(discard_changes(&col, &sb.options()));
+    assert!(
+        told.contains(" Move my.local out of the collection,"),
+        "{told}"
+    );
+    let away = sb.path().join("away");
+    fs::rename(col.join("my.local"), &away).unwrap();
+    // Now only the link is left, and the next text is about that.
+    let told = stopped(discard_changes(&col, &sb.options()));
+    assert!(told.contains("git does not ignore .env,"), "{told}");
+    fs::rename(col.join(".env"), sb.path().join("away.env")).unwrap();
+    discard_changes(&col, &sb.options()).unwrap();
+    assert_eq!(fs::read_to_string(&away).unwrap(), SECRET);
+    assert!(clean(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_goes_on_when_the_linked_file_stays() {
+    // The file, the text it has in HEAD, and what it holds afterwards.
+    for (target, team, after) in [
+        (".env.local", None, SECRET),
+        ("target/e", None, SECRET),
+        ("p/.env", None, SECRET),
+        ("shared", Some(TEAMS), TEAMS),
+    ] {
+        let sb = Sandbox::new();
+        let rule = (".gitignore", Some("target/\n*.local\n"));
+        let col = match team {
+            Some(team) => base_with(&sb, &[rule, (target, Some(team))]),
+            None => base_with(&sb, &[rule]),
+        };
+        // An edit of the same ignore file changes nothing about the team's rule.
+        write(&col, ".gitignore", "target/\n*.local\n.env\n");
+        write(&col, target, SECRET);
+        link(&col, ".env", target);
+        write(&col, "new.txt", "n\n");
+        discard_changes(&col, &sb.options()).unwrap();
+        assert_eq!(text(&col, ".env"), after, "{target}");
+        assert!(fs::symlink_metadata(col.join(".env")).unwrap().is_symlink());
+        assert!(!col.join("new.txt").exists());
+        assert!(clean(&sb, &col));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_goes_on_when_a_link_leads_to_nothing() {
+    for to in ["nowhere", ".env", "a.txt/x"] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        link(&col, ".env", to);
+        write(&col, "new.txt", "n\n");
+        discard_changes(&col, &sb.options()).unwrap();
+        assert!(!col.join("new.txt").exists(), "{to}");
+        assert!(clean(&sb, &col), "{to}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_file_that_only_a_new_ignore_file_hides_stops_the_discard() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[(".env", Some(TEAMS))]);
+    fs::remove_file(col.join(".env")).unwrap();
+    link(&col, ".env", "my.local");
+    write(&col, ".gitignore", "*.local\n");
+    write(&col, "my.local", SECRET);
+    for _ in 0..2 {
+        let told = stopped(discard_changes(&col, &sb.options()));
+        assert!(told.starts_with(BEFORE), "{told}");
+        assert_eq!(text(&col, "my.local"), SECRET);
+        assert_eq!(
+            fs::read_link(col.join(".env")).unwrap(),
+            Path::new("my.local")
+        );
+    }
+    refused_until_moved(&sb, &col, BEFORE, ".env", "my.local");
+    assert_eq!(text(&col, ".env"), TEAMS);
+}
+
+/// A clone whose HEAD holds the link `.env` to `to`, which is gone from the disk.
+#[cfg(unix)]
+fn without_the_teams_link(sb: &Sandbox, to: &str) -> PathBuf {
+    let col = base_with(sb, &[(".gitignore", Some("target/\n"))]);
+    link(&col, ".env", to);
+    sb.git(&col, &["add", "-f", ".env"]);
+    sb.git(&col, &["commit", "-q", "-m", "link"]);
+    fs::remove_file(col.join(".env")).unwrap();
+    write(&col, "new.txt", "n\n");
+    col
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_the_reset_brings_back_stops_the_clean() {
+    let sb = Sandbox::new();
+    let col = without_the_teams_link(&sb, "my.local");
+    write(&col, ".gitignore", "target/\n*.local\n");
+    write(&col, "my.local", SECRET);
+    refused_until_moved(&sb, &col, AFTER, ".env", "my.local");
+    assert!(!col.join("new.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_cannot_be_followed_is_named() {
+    use std::os::unix::fs::PermissionsExt as _;
+    // Whether the link is there before the reset or comes back with it.
+    for start in [BEFORE, AFTER] {
+        let sb = Sandbox::new();
+        let col = without_the_teams_link(&sb, "locked/key");
+        if start == BEFORE {
+            link(&col, ".env", "locked/key");
+        }
+        let locked = col.join("locked");
+        write(&col, "locked/key", SECRET);
+        let mode = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        // Root may read it anyway.
+        if fs::read_dir(&locked).is_ok() {
+            return;
+        }
+        let told = stopped(discard_changes(&col, &sb.options()));
+        mode(0o755);
+        let start = format!("{start}.env is a link that can't be followed: ");
+        assert!(told.starts_with(&start), "{told}");
+        let end = ". Fix this, choose Retry, then Discard again.";
+        assert!(told.ends_with(end), "{told}");
+        assert_eq!(text(&col, "new.txt"), "n\n");
+        // The way out that the text names leads to the text about the file.
+        refused_until_moved(&sb, &col, BEFORE, ".env", "locked/key");
+    }
+}

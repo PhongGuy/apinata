@@ -683,3 +683,28 @@ fn a_discard_that_cannot_write_the_rule_is_shown_and_can_be_repeated() {
     assert_eq!(text(&a, ".env"), SECRET);
     assert_eq!(text(&a, ".gitignore"), "target/\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_refused_discard_is_refused_again_after_retry() {
+    let sb = Sandbox::new();
+    let team = [(".gitignore", Some("target/\n")), ("team", Some("team\n"))];
+    let a = base_with(&sb, &team);
+    write(&a, ".gitignore", "target/\n*.local\n");
+    write(&a, "my.local", SECRET);
+    std::fs::remove_file(a.join("team")).unwrap();
+    std::fs::create_dir(a.join("team")).unwrap();
+    std::os::unix::fs::symlink("../my.local", a.join("team/.env")).unwrap();
+    let sync = start(config(&sb, &a, Role::Read));
+    for _ in 0..2 {
+        wait("the pause", || read_only(&sync, true));
+        sync.discard();
+        wait("the block", || {
+            matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+                if message.starts_with("Nothing was discarded: team/.env is a link to my.local,"))
+        });
+        assert_eq!(text(&a, "my.local"), SECRET);
+        assert!(a.join("team/.env").is_symlink());
+        sync.retry();
+    }
+}
