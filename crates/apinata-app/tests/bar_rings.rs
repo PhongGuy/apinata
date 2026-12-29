@@ -1,5 +1,5 @@
-//! The focus ring of the title-bar, icon-strip and status-bar controls: solid, opaque, and 3:1 against
-//! the bar it is drawn on, in both themes, drawn for keyboard focus only.
+//! The focus ring of the title-bar, icon-strip and status-bar controls: solid, opaque, and
+//! 3:1 against the bar it is drawn on, in both themes, drawn for keyboard focus only.
 
 use crate::git_support;
 use crate::support;

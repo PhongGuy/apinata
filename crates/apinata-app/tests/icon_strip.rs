@@ -4,7 +4,7 @@
 use crate::support;
 
 use apinata_app::command::{Command, TreeOp};
-use apinata_app::icon_strip::theme_icon;
+use apinata_app::icon_strip::{HISTORY_LOCKED_TIP, SEARCH_LOCKED_TIP, theme_icon};
 use apinata_app::request_editor::TabAreaRoom;
 use apinata_app::settings::ThemeChoice;
 use apinata_app::style::{SideRoom, side_room};
@@ -14,8 +14,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Focusable as _, Modifiers, Pixels, Point, TestAppContext, VisualTestContext,
-    point, px, size,
+    AppContext as _, Bounds, Focusable as _, Modifiers, Pixels, Point, TestAppContext,
+    VisualTestContext, point, px, rems, size,
 };
 use support::*;
 
@@ -701,15 +701,32 @@ fn a_press_on_a_locked_button_never_takes_the_focus(cx: &mut TestAppContext) {
     assert!(press_keeps_focus(cx, &s, locked));
 }
 
+// Whether the focus is on something the last frame drew.
+fn drawn(cx: &mut TestAppContext, s: &Started) -> bool {
+    cx.update_window(s.win, |_, w, cx| {
+        w.focused(cx).is_some_and(|f| f.is_rendered(w))
+    })
+    .unwrap()
+}
+
+// Hiding the sidebar hands the focus on to the open tab, from the strip as from elsewhere.
+#[gpui_kit::test]
+fn hiding_the_sidebar_from_the_strip_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let shows = |cx: &mut TestAppContext| s.shell.read_with(cx, |sh, _| sh.sidebar_visible());
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, &key("b"));
+    assert!(!shows(cx));
+    assert!(drawn(cx, &s));
+    assert_eq!(at(cx, &s), None, "the open tab has the focus");
+    press(cx, &s, &key("b"));
+    assert!(shows(cx), "the same key shows it again");
+    assert!(drawn(cx, &s));
+}
+
 // The strip's button goes with the narrow window, or is locked as the last collection closes.
 #[gpui_kit::test]
 fn the_keyboard_is_never_stranded_by_the_strip(cx: &mut TestAppContext) {
-    let drawn = |cx: &mut TestAppContext, s: &Started| {
-        cx.update_window(s.win, |_, w, cx| {
-            w.focused(cx).is_some_and(|f| f.is_rendered(w))
-        })
-        .unwrap()
-    };
     let (_col, s) = ready(cx);
     tab_to(cx, s.win, "strip-search");
     room(cx, &s, 700., 800., 1.);
@@ -802,4 +819,100 @@ fn a_remembered_button_that_gets_locked_is_no_tab_stop(cx: &mut TestAppContext) 
     s.ws.update(cx, |w, cx| w.open(s.root.clone(), cx));
     cx.run_until_parked();
     assert_eq!(stops(cx), ["strip-history"]);
+}
+
+// The boxes painted in the raised fill, a tooltip's among them.
+fn raised(cx: &mut TestAppContext, s: &Started) -> Vec<Bounds<Pixels>> {
+    use gpui_kit::component::ActiveTheme as _;
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let fill: gpui_kit::Background = cx.theme().popover.into();
+        let scale = w.scale_factor();
+        whole_quads(w)
+            .into_iter()
+            .filter(|q| q.background == fill)
+            .map(|q| {
+                let (at, of) = (q.bounds.origin, q.bounds.size);
+                Bounds::new(
+                    point(px(at.x.0 / scale), px(at.y.0 / scale)),
+                    size(px(of.width.0 / scale), px(of.height.0 / scale)),
+                )
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+// The box of the tooltip `id` shows under a resting pointer. The kit's tooltip has no id to
+// find it by, so it is the raised box that was not there before.
+fn tip_of(cx: &mut TestAppContext, s: &Started, id: &'static str) -> Bounds<Pixels> {
+    let rest = |cx: &mut TestAppContext, id: &'static str| {
+        let to = bounds_of(cx, s.win, id).center();
+        VisualTestContext::from_window(s.win, cx).simulate_mouse_move(
+            to,
+            None,
+            Modifiers::default(),
+        );
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            frame(cx, s.win);
+        }
+    };
+    rest(cx, "strip-gap");
+    let before = raised(cx, s);
+    rest(cx, id);
+    let mut new = raised(cx, s);
+    new.retain(|b| !before.contains(b));
+    new.into_iter()
+        .max_by(|a, b| f32::from(a.size.width).total_cmp(&f32::from(b.size.width)))
+        .unwrap_or_else(|| panic!("{id} shows no tooltip"))
+}
+
+#[gpui_kit::test]
+fn a_tooltip_opens_right_of_its_button(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    for id in STRIP.iter().copied() {
+        let tip = tip_of(cx, &s, id);
+        let button = bounds_of(cx, s.win, id);
+        assert!(tip.left() >= button.right(), "{id}: {tip:?} {button:?}");
+        let middle = button.center().y;
+        assert!(
+            tip.top() <= middle && middle <= tip.bottom(),
+            "{id}: {tip:?} {button:?}"
+        );
+    }
+}
+
+// A kit tooltip's words cannot be read back, but the two reasons differ in width, and the
+// tooltip is as wide as its words and its own padding.
+#[gpui_kit::test]
+fn a_locked_button_says_why_in_its_tooltip(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    let mut wide = Vec::new();
+    for (id, reason) in [
+        ("strip-search", SEARCH_LOCKED_TIP),
+        ("strip-history", HISTORY_LOCKED_TIP),
+    ] {
+        let tip = tip_of(cx, &s, id).size.width;
+        let want = cx
+            .update_window(s.win, |_, w, cx| {
+                let rem = w.rem_size();
+                let mut run = w.text_style().to_run(reason.len());
+                run.font.family = cx.theme().font_family.clone();
+                let size = rems(0.875).to_pixels(rem);
+                let words = w
+                    .text_system()
+                    .shape_line(reason.into(), size, &[run], None)
+                    .width;
+                // Half a rem of padding and a 1 px border on either side.
+                words + rems(1.).to_pixels(rem) + px(2.)
+            })
+            .unwrap();
+        assert!((tip - want).abs() < px(2.), "{id}: {tip:?}, not {want:?}");
+        wide.push(want);
+    }
+    assert!((wide[0] - wide[1]).abs() > px(8.), "told apart: {wide:?}");
 }

@@ -177,18 +177,20 @@ fn the_filter_field_stays_left_of_the_buttons(cx: &mut TestAppContext) {
     assert!(bad.is_empty(), "overlaps:\n{}", bad.join("\n"));
 }
 
-// Wherever the hint shows, from the narrowest to the default width, the placeholder fits in
-// the room left of it and in the box typed text shows in.
+// Wherever the hint shows, the placeholder fits in the room left of it and in the box typed
+// text shows in. At the smallest zoom the hint first shows past the default panel, so the
+// widths go on to the whole side region's.
 #[gpui_kit::test]
 fn the_placeholder_fits_wherever_the_hint_shows(cx: &mut TestAppContext) {
-    use apinata_app::style::sidebar_min_at;
+    use apinata_app::style::{SIDEBAR_WIDTH, at_zoom, sidebar_min_at};
     let mut bad = Vec::new();
     for zoom in ZOOMS {
         let h = zoomed(cx, zoom);
-        let (lo, hi) = (sidebar_min_at(zoom), default_panel(zoom));
-        let mut width = lo;
+        let (lo, hi) = (sidebar_min_at(zoom), at_zoom(SIDEBAR_WIDTH, zoom));
+        let (mut width, mut shown) = (lo, 0);
         while width <= hi {
             let row = measure(cx, &h, width);
+            shown += usize::from(row.kbd.is_some());
             if let Some(room) = row.room
                 && (row.text > room || row.text > row.area.size.width)
             {
@@ -199,8 +201,15 @@ fn the_placeholder_fits_wherever_the_hint_shows(cx: &mut TestAppContext) {
             }
             width += gpui_kit::px(1.);
         }
+        if shown == 0 {
+            bad.push(format!("z={zoom}: no hint from {lo:?} to {hi:?}"));
+        }
     }
-    assert!(bad.is_empty(), "squeezed:\n{}", bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "squeezed or never shown:\n{}",
+        bad.join("\n")
+    );
 }
 
 // The hint still shows at the default width at 100%.
