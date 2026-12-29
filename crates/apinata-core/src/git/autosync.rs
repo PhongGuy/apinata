@@ -284,7 +284,9 @@ pub fn discard_changes(root: &Path, opts: &GitOptions) -> Result<(), GitError> {
         ));
     }
     release_dotenv(top, opts).map_err(undiscarded)?;
-    write(&["reset", "-q", "--hard", "HEAD"], root, opts)?;
+    // A submodule is another repository, and a setting could have the reset empty its index too.
+    let alone = "submodule.recurse=false";
+    write(&["-c", alone, "reset", "-q", "--hard", "HEAD"], root, opts)?;
     // Looked at again: the reset may have brought a link back, and the clean goes by what is on
     // disk now. The links from before count too, since the reset may have deleted one.
     let unclear = |e: GitError| new_files_left(&e.to_string(), "Fix this");

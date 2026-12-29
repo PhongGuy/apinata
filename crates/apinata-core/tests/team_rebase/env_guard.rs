@@ -1106,6 +1106,47 @@ fn a_linked_file_that_only_my_edit_ignored_stops_the_discard() {
     }
 }
 
+/// A clone with a submodule `sub`; git is set to have a reset change submodules as well.
+#[cfg(unix)]
+fn with_submodule(sb: &Sandbox) -> PathBuf {
+    let col = base_with(sb, &[]);
+    let other = sb.repo("other");
+    write(&other, "o", "o\n");
+    sb.commit_all(&other, "o");
+    let allowed = ["-c", "protocol.file.allow=always"];
+    let add = [
+        "submodule",
+        "--quiet",
+        "add",
+        other.to_str().unwrap(),
+        "sub",
+    ];
+    sb.git(&col, &[&allowed[..], &add[..]].concat());
+    sb.commit_all(&col, "sub");
+    sb.git(&col, &["config", "submodule.recurse", "true"]);
+    col
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_leaves_what_is_staged_in_a_submodule() {
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    for file in ["sub/.env", "sub/key"] {
+        write(&col, file, SECRET);
+    }
+    sb.git(&col.join("sub"), &["add", "-f", ".env", "key"]);
+    link(&col, ".env", "sub/key");
+    write(&col, "new.txt", "n\n");
+    discard_changes(&col, &sb.options()).unwrap();
+    for file in ["sub/.env", "sub/key", ".env"] {
+        assert_eq!(text(&col, file), SECRET, "{file}");
+    }
+    let staged = sb.git(&col.join("sub"), &["diff", "--cached", "--name-only"]);
+    assert_eq!(staged, ".env\nkey\n");
+    assert!(!col.join("new.txt").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_that_git_shows_names_its_file_first() {
