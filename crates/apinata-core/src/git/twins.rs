@@ -204,14 +204,23 @@ pub(super) fn unstage_twins(
             "{same} such a rename can't be sent to your team. Go back to {had} or choose another \
              name, then try again."
         ),
-        // Left staged, the next call takes the pair for one that git staged, so trying again is
-        // not enough.
-        Err(why) => format!(
-            "{same} git's index could not be corrected: {}. Run git restore --staged \"{new}\" in \
-             the repository's folder, then try again.",
-            why.to_string().trim_end().trim_end_matches('.')
-        ),
+        Err(why) => format!("{same} {}", stuck(&why.to_string(), new)),
     }))
+}
+
+/// The end of the text when `new` could not be taken out of the index. Left staged, the next call
+/// takes the pair for one that git staged, so it names a command, or the guide when a shell could
+/// read more than a name in `new`.
+fn stuck(why: &str, new: &str) -> String {
+    let why = why.trim_end().trim_end_matches('.');
+    let harmless = |c: char| c.is_alphanumeric() || " ._-/".contains(c);
+    let way_out = match !new.starts_with('-') && new.chars().all(harmless) {
+        true => format!(
+            "Run git restore --staged \"{new}\" in the repository's folder, then try again."
+        ),
+        false => "See the guide.".to_owned(),
+    };
+    format!("git's index could not be corrected: {why}. {way_out}")
 }
 
 /// The folders above git's `path`, the highest first, then `path` itself.
@@ -402,6 +411,28 @@ mod tests {
             ("Foo.yml", "foo.yml", ("Foo.yml", "foo.yml")),
         ] {
             assert_eq!(differing(one, two), want);
+        }
+    }
+
+    // The command is there to be pasted, so a shell must read the name as nothing but a name.
+    #[test]
+    fn a_command_is_shown_only_for_a_plain_name() {
+        let start = "git's index could not be corrected: it is locked.";
+        for name in ["\u{e9}.yml", "My folder/\u{e9}.yml"] {
+            let command = format!("Run git restore --staged \"{name}\" in the repository's folder");
+            let want = format!("{start} {command}, then try again.");
+            assert_eq!(stuck("it is locked.\n", name), want);
+        }
+        for name in [
+            "$(x).yml",
+            "`x`.yml",
+            "\"x.yml",
+            "x\\.yml",
+            "%A%.yml",
+            "-\u{e9}.yml",
+        ] {
+            let want = format!("{start} See the guide.");
+            assert_eq!(stuck("it is locked.\n", name), want, "{name}");
         }
     }
 
