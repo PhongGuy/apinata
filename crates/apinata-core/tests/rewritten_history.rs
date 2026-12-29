@@ -590,7 +590,7 @@ pub fn merge_zed(sb: &Sandbox, col: &Path) {
     sb.git(&seed, &["switch", "-q", "-c", "zed", "main~2"]);
     edit(sb, &seed, &[("k.yml", Some("key: zed-secret\n"))]);
     sb.git(&seed, &["push", "-q", "origin", "zed"]);
-    sb.git(col, &["fetch", "-q"]);
+    sb.git(col, &["fetch", "-q", "origin"]);
     let args = ["merge", "-q", "--no-ff", "-m", "zed", "origin/zed"];
     sb.git(col, &args);
 }
@@ -1085,5 +1085,108 @@ fn what_others_do_with_their_branches_stops_nothing() {
         send(&sb, &col).unwrap();
         assert!(kept(&sb, &col).is_empty());
         assert!(sent(&sb).contains("mine.txt"));
+    }
+}
+
+/// On `work`, which goes to my fork, with the first remote's `main` merged in.
+fn on_a_fork(sb: &Sandbox) -> PathBuf {
+    let col = shared(sb);
+    let args = ["clone", "-q", "--bare", "origin.git", "fork.git"];
+    sb.git(sb.path(), &args);
+    let fork = sb.path().join("fork.git");
+    sb.git(&fork, &["update-ref", "refs/heads/main", "main~2"]);
+    sb.git(&col, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    sb.git(&col, &["fetch", "-q", "fork"]);
+    let args = ["switch", "-q", "-c", "work", "--track", "fork/main"];
+    sb.git(&col, &args);
+    local_commit(sb, &col, "mine.txt");
+    sb.git(&col, &["merge", "-q", "--no-ff", "-m", "take main", "main"]);
+    col
+}
+
+fn only_mine_is_on_the_fork(sb: &Sandbox) {
+    let fork = sb.path().join("fork.git");
+    let all = sb.git(&fork, &["log", "-p", "--format=", "--branches"]);
+    assert!(all.contains("mine.txt") && !all.contains(SECRET));
+}
+
+#[test]
+fn an_upstream_purge_stops_a_push_to_the_fork() {
+    let sb = Sandbox::new();
+    send(&sb, &on_a_fork(&sb)).unwrap();
+
+    let sb = Sandbox::new();
+    let col = on_a_fork(&sb);
+    rewrite(&sb, "purged");
+    sb.git(&col, &["fetch", "-q", "origin"]);
+    let head = rev(&sb, &col, "HEAD");
+    refused_for("origin/main", team(&sb, &col));
+    let (text, way) = refused_for("origin/main", send(&sb, &col));
+    assert!(text.starts_with("The history of origin/main was replaced, and work still"));
+    assert_eq!(rev(&sb, &col, "HEAD"), head);
+    run_named(&sb, &col, &way);
+    send(&sb, &col).unwrap();
+    only_mine_is_on_the_fork(&sb);
+}
+
+/// Only a pull on another branch looked before git forgot what the first remote had.
+#[test]
+fn an_upstream_purge_is_remembered_for_the_fork() {
+    let sb = Sandbox::new();
+    let col = on_a_fork(&sb);
+    rewrite(&sb, "purged");
+    sb.git(&col, &["fetch", "-q", "origin"]);
+    let args = ["switch", "-q", "-c", "clean", "--track", "fork/main"];
+    sb.git(&col, &args);
+    hand(&sb, &col).unwrap();
+    assert!(kept(&sb, &col).is_empty());
+    sb.git(&col, &["reflog", "expire", "--expire=all", "--all"]);
+    sb.git(&col, &["switch", "-q", "work"]);
+    refused_for("origin/main", team(&sb, &col));
+    let (_, way) = refused_for("origin/main", send(&sb, &col));
+    assert!(matches!(way, WayOut::Rebase { .. }), "{way:?}");
+    run_named(&sb, &col, &way);
+    send(&sb, &col).unwrap();
+    only_mine_is_on_the_fork(&sb);
+}
+
+/// `zed` could still be purged on the first remote, and a rebase would have hidden its commits.
+#[test]
+fn a_live_branch_of_another_remote_names_the_reset() {
+    let sb = Sandbox::new();
+    let col = on_a_fork(&sb);
+    merge_zed(&sb, &col);
+    rewrite(&sb, "purged");
+    sb.git(&col, &["fetch", "-q", "origin"]);
+    let (_, way) = refused_for("origin/main", send(&sb, &col));
+    assert!(matches!(way, WayOut::Reset { .. }), "{way:?}");
+    run_named(&sb, &col, &way);
+    assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "fork/main"));
+    let files = unsent(&sb, &col);
+    assert_eq!(files, "mine.txt");
+}
+
+/// The fork is behind, has a branch of its own, and is set to the first remote's state by force.
+#[test]
+fn remotes_that_differ_stop_nothing() {
+    for go in [team, squash] {
+        let sb = Sandbox::new();
+        let col = on_a_fork(&sb);
+        sb.git(&col, &["push", "-q", "fork", "main:theirs"]);
+        sb.git(&col, &["config", "remote.old.proxy", ""]);
+        go(&sb, &col).unwrap();
+        send(&sb, &col).unwrap();
+        sb.git(&col, &["switch", "-q", "main"]);
+        teammate(&sb, &[("t.txt", Some("t\n"))]);
+        go(&sb, &col).unwrap();
+        sb.git(&col, &["push", "-q", "--force", "fork", "main"]);
+        local_commit(&sb, &col, "own.txt");
+        go(&sb, &col).unwrap();
+        hand(&sb, &col).unwrap();
+        send(&sb, &col).unwrap();
+        sb.git(&col, &["switch", "-q", "-c", "topic"]);
+        publish(&sb, &col).unwrap();
+        push(&col, Some("fork"), &CancelFlag::new(), &sb.options()).unwrap();
+        assert!(kept(&sb, &col).is_empty());
     }
 }

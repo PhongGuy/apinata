@@ -3236,10 +3236,14 @@ pull or push once more: Apinata looks again and names a new command if one is ne
   stops with this command too when several histories were replaced; press Retry
   after you ran it.
 
-Publishing a new branch stops too when it still holds commits that were removed
-from another branch of that server, even if you replaced that history yourself.
-This also happens when your branch was made from one that you amended since. Git
-itself doesn't check this, so `git push` in a terminal sends the branch as it is.
+A push also stops when your branch still holds commits that were removed from
+another branch, even if you replaced that history yourself. This happens when you
+merged the other branch into yours, or made yours from it, before it was replaced
+or amended. The other branch can also be one of another remote, such as the project
+you made a fork of; the message then names it as `upstream/main`. A team collection
+stops in the same way, with the command in the Team sync dialog; press Retry after
+you ran it. A pull by hand still works. Git itself doesn't check this, so `git push`
+in a terminal sends the branch as it is.
 
 Know these limits:
 
@@ -3248,13 +3252,13 @@ Know these limits:
   you had edited the file and choose Use mine, or when you copy the file back.
   With `merge=union` in `.gitattributes`, git keeps both sides without asking, so a
   removed line right beside one that you had edited can be sent again.
-- For a branch that is already on the server, Apinata checks only that branch's
-  own history. If you merged another branch into it and that one was replaced
-  since, take the removed commits out yourself before you push. The same goes for a
-  branch of another remote.
 - Apinata knows only what was fetched. If nobody fetched here since a branch was
   replaced, or the branch was deleted or renamed after that, its removed commits
   can still go along with another branch.
+- With three remotes or more, a push also stops for commits that one of them removed
+  while a third one still has them, for example because a teammate set their fork
+  back. The named command would take these commits out of your branch. If they are
+  fine to send, use `git push` in a terminal instead.
 - If a team collection has merged a branch and that one is replaced before your
   changes have reached the server, its removed commits can go along too.
 - If you push to another address than you fetch from, Apinata only notices a

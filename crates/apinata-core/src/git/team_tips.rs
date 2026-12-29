@@ -119,9 +119,13 @@ fn fetched_from(root: &Path, remote: &str, opts: &GitOptions) -> Result<Fetched,
     let below = format!("refs/remotes/{remote}/");
     let format = "--format=%(objectname)%00%(refname)%00%(symref)";
     let text = answer(root, &["for-each-ref", format, &below], Vec::new(), opts)?;
+    let (mut branches, mut others) = (Vec::new(), Vec::new());
+    // A remote that was never fetched may lack an address too, and has nothing to say.
+    if text.is_empty() {
+        return Ok(Fetched { branches, others });
+    }
     let two_servers = two_servers(root, remote, opts)?;
     let setting = FetchSetting::read(root, remote, opts)?;
-    let (mut branches, mut others) = (Vec::new(), Vec::new());
     for line in rows(&text) {
         let [tip, name, symref] = line.split(|&b| b == 0).collect::<Vec<_>>()[..] else {
             return Err(unexpected("for-each-ref", line));
@@ -278,7 +282,8 @@ fn hash(tracking: &[u8]) -> String {
 
 /// What a look found.
 pub(super) struct Found {
-    /// The branch to name: my own upstream if it dropped something, else the first other one by name.
+    /// The branch to name: my own upstream if it dropped something, else the first other one by name,
+    /// those of the remote that is pushed to before the rest.
     pub(super) team: Team,
     /// Whether my own upstream dropped nothing.
     pub(super) other: bool,
@@ -287,8 +292,9 @@ pub(super) struct Found {
     pub(super) bases: Vec<(Vec<u8>, String)>,
 }
 
-/// Look for commits in `local` that were dropped: by `own`, the branch mine is tied to, or by the
-/// branches of `remote` together, so that none of them holds these now.
+/// Look for commits in `local` that were dropped: by `own`, the branch mine is tied to, by the
+/// branches of `remote` together, or by those of another remote. No branch of either remote holds
+/// these now. `remote` is the one that is pushed to.
 pub(super) fn look(
     root: &Path,
     remote: &str,
@@ -305,23 +311,18 @@ pub(super) fn look(
         }
     }
     let other = bases.is_empty();
-    let teams = with_own(fetched_from(root, remote, opts)?.branches, own);
-    let mut open = dropped(root, local, &teams, &teams, opts)?;
-    open.retain(|id| !bases.iter().any(|(_, base)| base == id));
-    for team in &teams {
-        if open.is_empty() {
-            break;
+    let mut teams = with_own(fetched_from(root, remote, opts)?.branches, own);
+    dropped_together(root, local, &teams, &teams, &mut bases, opts)?;
+    let here = teams.clone();
+    for name in other_remotes(root, remote, opts)? {
+        let mut theirs = fetched_from(root, &name, opts)?.branches;
+        // What the remote that is pushed to still holds is no news to it.
+        let present = [&theirs[..], &here].concat();
+        dropped_together(root, local, &theirs, &present, &mut bases, opts)?;
+        for team in &mut theirs {
+            team.name = format!("{name}/{}", team.name);
         }
-        for base in dropped(root, local, std::slice::from_ref(team), &teams, opts)? {
-            if let Some(at) = open.iter().position(|id| *id == base) {
-                bases.push((team.tracking.clone(), open.swap_remove(at)));
-            }
-        }
-    }
-    if !open.is_empty() {
-        return Err(failed(
-            "The team's branches changed during the check. Try again.".to_owned(),
-        ));
+        teams.append(&mut theirs);
     }
     let last = bases.iter().map(|(_, base)| base.clone()).collect();
     let last = independent(root, last, opts)?;
@@ -333,6 +334,43 @@ pub(super) fn look(
             .find(|team| bases.iter().any(|(tracking, _)| *tracking == team.tracking)),
     };
     Ok(team.cloned().map(|team| Found { team, other, bases }))
+}
+
+/// Add to `bases` what the branches `of` dropped and no tip in `present` holds, each with the branch
+/// that dropped it.
+fn dropped_together(
+    root: &Path,
+    local: &str,
+    of: &[Team],
+    present: &[Team],
+    bases: &mut Vec<(Vec<u8>, String)>,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let mut open = dropped(root, local, of, present, opts)?;
+    open.retain(|id| !bases.iter().any(|(_, base)| base == id));
+    for team in of {
+        if open.is_empty() {
+            break;
+        }
+        for base in dropped(root, local, std::slice::from_ref(team), present, opts)? {
+            if let Some(at) = open.iter().position(|id| *id == base) {
+                bases.push((team.tracking.clone(), open.swap_remove(at)));
+            }
+        }
+    }
+    match open.is_empty() {
+        true => Ok(()),
+        false => Err(failed(
+            "The team's branches changed during the check. Try again.".to_owned(),
+        )),
+    }
+}
+
+/// The names of all remotes but `remote`.
+fn other_remotes(root: &Path, remote: &str, opts: &GitOptions) -> Result<Vec<String>, SyncError> {
+    let mut names = branch::remotes(root, opts).map_err(from_git)?;
+    names.retain(|name| name != remote);
+    Ok(names)
 }
 
 /// `teams` with `own` among them, which a remote may keep outside its usual place.
@@ -966,7 +1004,7 @@ fn still_held(root: &Path, hash: &str, tip: &str, opts: &GitOptions) -> Result<b
 }
 
 /// Whether nothing in `<base>..<local>` was ever on the server: no known and no present tip of
-/// `own` or of anything fetched from `remote` holds a commit of it.
+/// `own` or of anything fetched from `remote` or another remote holds a commit of it.
 fn only_mine(
     root: &Path,
     remote: &str,
@@ -975,8 +1013,13 @@ fn only_mine(
     local: &str,
     opts: &GitOptions,
 ) -> Result<bool, SyncError> {
-    let Fetched { branches, others } = fetched_from(root, remote, opts)?;
-    let teams = with_own([branches, others].concat(), own);
+    let mut teams = Vec::new();
+    for name in std::iter::once(remote.to_owned()).chain(other_remotes(root, remote, opts)?) {
+        let Fetched { branches, others } = fetched_from(root, &name, opts)?;
+        teams.extend(branches);
+        teams.extend(others);
+    }
+    let teams = with_own(teams, own);
     let mut tips = ids(&known_tips(root, &teams, opts)?);
     tips.extend(teams.into_iter().map(|team| team.tip));
     // Not by counting commits, which goes wrong when clocks disagree.

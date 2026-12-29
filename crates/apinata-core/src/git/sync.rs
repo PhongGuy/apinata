@@ -132,7 +132,8 @@ pub enum SyncError {
     /// moved or sent.
     #[error("{}", rewritten_text(branch, local, way, *other, paths))]
     Rewritten {
-        /// The replaced branch, without the remote's name.
+        /// The replaced branch. The remote's name is in front only when it is another one than my
+        /// branch goes to.
         branch: String,
         /// My branch.
         local: String,
@@ -492,10 +493,10 @@ pub(super) fn fast_forward(
 /// remote and make it the upstream. A push to the upstream only ever adds to the tip that was last
 /// fetched: it is `Rejected` when the branch lacks that tip or the server's is another. Publishing
 /// fetches first. Either is `Rewritten` when the branch holds commits that the upstream dropped, or
-/// that another branch of the remote dropped and none of them holds now. A detached HEAD, an unborn
-/// branch, a missing or gone upstream or an unknown remote refuses before git pushes. Uncommitted
-/// changes do not matter. A branch that was sent, but whose upstream could not be set, is no error;
-/// `Pushed` tells why.
+/// that another branch of any remote dropped and no branch there or at the target holds now. A
+/// detached HEAD, an unborn branch, a missing or gone upstream or an unknown remote refuses before git
+/// pushes. Uncommitted changes do not matter. A branch that was sent, but whose upstream could not be
+/// set, is no error; `Pushed` tells why.
 pub fn push(
     root: &Path,
     set_upstream: Option<&str>,
