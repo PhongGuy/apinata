@@ -541,6 +541,7 @@ mod resolve_settings;
 mod resolve_url;
 mod resolve_wsse_edgegrid;
 mod restore_parts;
+mod rewritten_edges;
 mod rewritten_history;
 mod run_isolation;
 mod runner_body_files;

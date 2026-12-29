@@ -502,7 +502,8 @@ pub(super) fn holds(
     is_ancestor(root, tip, local, opts).map_err(from_git)
 }
 
-/// Keep the `base` that the branch behind `tracking` dropped and my tip `local`, once per pair.
+/// Keep the `base` that the branch behind `tracking` dropped and my tip `local`, once per pair. The
+/// days of a pair that is there already start again.
 pub(super) fn keep(
     root: &Path,
     tracking: &str,
@@ -512,26 +513,60 @@ pub(super) fn keep(
 ) -> Result<(), SyncError> {
     let below = format!("{KEPT}{}/", hash(tracking));
     let pair = format!("-{}-{}", short(local), short(base));
-    let text =
-        lines(root, &["for-each-ref", "--format=%(refname)", &below], opts).map_err(from_git)?;
-    let names: HashSet<&str> = text.lines().collect();
-    let kept = |name: &&str| {
-        let dir = name.strip_suffix("/team");
-        dir.is_some_and(|dir| {
-            dir.ends_with(&pair) && names.contains(format!("{dir}/mine").as_str())
-        })
+    let dirs = || -> Result<Vec<String>, SyncError> {
+        let args = ["for-each-ref", "--format=%(refname)", &below];
+        let text = lines(root, &args, opts).map_err(from_git)?;
+        let names: HashSet<&str> = text.lines().collect();
+        let dirs = names.iter().filter_map(|name| name.strip_suffix("/team"));
+        let whole = dirs
+            .filter(|dir| dir.ends_with(&pair) && names.contains(format!("{dir}/mine").as_str()));
+        Ok(whole.map(str::to_owned).collect())
     };
-    if names.iter().any(kept) {
+    let old = dirs()?;
+    // A time that is ahead of a wrong clock stays.
+    let made = old
+        .iter()
+        .filter_map(|dir| made_at(dir.strip_prefix(&below)?));
+    let dir = format!("{below}{}{pair}", made.fold(now(), u64::max));
+    if old.contains(&dir) {
         return Ok(());
     }
-    let dir = format!("{below}{}{pair}", now());
-    let input = format!("create {dir}/team {base}\ncreate {dir}/mine {local}\n");
+    let refs = [("team", base), ("mine", local)];
+    let moved = rename_pair(root, &old, &dir, &refs, opts);
+    // Another window may have been faster.
+    if moved.is_err() && dirs()?.iter().any(|dir| !old.contains(dir)) {
+        return Ok(());
+    }
+    moved
+}
+
+/// Make `refs` (each a last part and an id) below `to` and delete them below each of `from`, all of
+/// it or nothing.
+fn rename_pair(
+    root: &Path,
+    from: &[String],
+    to: &str,
+    refs: &[(&str, &str)],
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let mut input = String::new();
+    for (part, id) in refs {
+        input.push_str(&format!("create {to}/{part} {id}\n"));
+        for from in from {
+            input.push_str(&format!("delete {from}/{part} {id}\n"));
+        }
+    }
     let args = ["update-ref", "--stdin"];
     let out = run::git_write_input(&args, input.into_bytes(), root, opts).map_err(from_git)?;
     match out.status.success() {
         true => Ok(()),
         false => Err(from_git(out.failed(&args))),
     }
+}
+
+/// The time at the start of a pair's name, in unix seconds.
+fn made_at(name: &str) -> Option<u64> {
+    name.split('-').next()?.parse().ok()
 }
 
 /// Unix seconds; 0 when the clock is before 1970, which makes nothing look old.
@@ -608,16 +643,31 @@ fn is_kept(root: &Path, tracking: &str, tip: &str, opts: &GitOptions) -> Result<
 
 /// Clean up the pairs that are 90 days old at `now` (unix seconds). Best effort.
 pub(super) fn forget_old(root: &Path, now: u64, opts: &GitOptions) {
-    let args = ["for-each-ref", "--format=%(objectname) %(refname)", KEPT];
-    let Ok(text) = lines(root, &args, opts) else {
+    let format = "--format=%(objectname) %(committerdate:unix) %(refname)";
+    let Ok(text) = lines(root, &["for-each-ref", format, KEPT], opts) else {
         return;
     };
-    for (id, name) in text.lines().filter_map(|l| l.split_once(' ')) {
+    for line in text.lines() {
+        let [id, date, name] = line.splitn(3, ' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
         let Some((hash, rest)) = name.strip_prefix(KEPT).and_then(|n| n.split_once('/')) else {
             continue;
         };
-        let made = rest.split('-').next().and_then(|t| t.parse::<u64>().ok());
-        if made.is_none_or(|made| made.saturating_add(KEEP_FOR) > now) {
+        let Some(made) = made_at(rest) else {
+            continue;
+        };
+        if made.saturating_add(KEEP_FOR) > now {
+            continue;
+        }
+        // Nothing is kept before it was committed, so the clock was wrong then; the days start now.
+        if (made == 0 || date.parse::<u64>().is_ok_and(|date| date > made))
+            && let Some((dir, part)) = name.rsplit_once('/')
+            && let Some((_, pair)) = rest.split_once('-')
+            && let Some((pair, _)) = pair.split_once('/')
+        {
+            let to = format!("{KEPT}{hash}/{now}-{pair}");
+            let _ = rename_pair(root, &[dir.to_owned()], &to, &[(part, id)], opts);
             continue;
         }
         // My own old tip only helps me; the team's keeps a branch of mine from sending it back.
@@ -1028,5 +1078,57 @@ mod tests {
         };
         assert!(!ask(&c[1]), "the team holds the commit after it");
         assert!(ask(&c[2]));
+    }
+
+    /// Move what is kept to the time `made`, as a clock that showed it would have named it.
+    fn made_then(bed: &Bed, made: u64) {
+        let format = "--format=%(objectname) %(refname)";
+        for line in bed.git(&["for-each-ref", format, KEPT]).lines() {
+            let (id, name) = line.split_once(' ').unwrap();
+            let (dir, part) = name.rsplit_once('/').unwrap();
+            let (below, named) = dir.rsplit_once('/').unwrap();
+            let (_, pair) = named.split_once('-').unwrap();
+            bed.git(&["update-ref", &format!("{below}/{made}-{pair}/{part}"), id]);
+            bed.git(&["update-ref", "-d", name]);
+        }
+    }
+
+    #[test]
+    fn a_pair_that_is_kept_again_stays_for_another_90_days() {
+        let bed = Bed::new();
+        let old = aged(&bed);
+        bed.git(&["branch", "-D", "topic"]);
+        let made = after(0) - 91 * DAY;
+        made_then(&bed, made);
+        keep(
+            &bed.root,
+            &fetched(&bed, &old).tracking,
+            &old,
+            &old,
+            &bed.opts,
+        )
+        .unwrap();
+        assert_eq!(refs(&bed, KEPT).len(), 2);
+        let names = bed.git(&["for-each-ref", "--format=%(refname)", KEPT]);
+        assert!(!names.contains(&format!("/{made}-")), "{names}");
+        forget_old(&bed.root, after(89), &bed.opts);
+        assert_eq!(refs(&bed, KEPT).len(), 2);
+        forget_old(&bed.root, after(91), &bed.opts);
+        assert!(refs(&bed, KEPT).is_empty());
+    }
+
+    /// The first clock is at its start, the second one shows a day before the commits were made.
+    #[test]
+    fn a_pair_from_a_wrong_clock_does_not_go_at_once() {
+        for made in [0, 1_000_000_000] {
+            let bed = Bed::new();
+            aged(&bed);
+            bed.git(&["branch", "-D", "topic"]);
+            made_then(&bed, made);
+            for (day, left) in [(0, 2), (89, 2), (91, 0)] {
+                forget_old(&bed.root, after(day), &bed.opts);
+                assert_eq!(refs(&bed, KEPT).len(), left, "{made} day {day}");
+            }
+        }
     }
 }

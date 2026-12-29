@@ -49,7 +49,7 @@ pub fn rewrite(sb: &Sandbox, how: &str) {
     git(&["push", "-q", "--force", "origin", "main"]);
 }
 
-fn hand(sb: &Sandbox, col: &Path) -> Result<Pulled, SyncError> {
+pub fn hand(sb: &Sandbox, col: &Path) -> Result<Pulled, SyncError> {
     pull(col, &CancelFlag::new(), &sb.options())
 }
 
@@ -203,7 +203,7 @@ pub fn sent(sb: &Sandbox) -> String {
     sb.git(&sb.path().join("origin.git"), &args)
 }
 
-fn send(sb: &Sandbox, col: &Path) -> Result<Pushed, SyncError> {
+pub fn send(sb: &Sandbox, col: &Path) -> Result<Pushed, SyncError> {
     push(col, None, &CancelFlag::new(), &sb.options())
 }
 
@@ -215,7 +215,7 @@ fn reason<T: std::fmt::Debug>(got: Result<T, SyncError>) -> String {
 }
 
 /// Push from `col` to a second server that is one commit behind, and still fetch from the first.
-fn mirror(sb: &Sandbox, col: &Path) -> PathBuf {
+pub fn mirror(sb: &Sandbox, col: &Path) -> PathBuf {
     let args = ["clone", "-q", "--bare", "origin.git", "mirror.git"];
     sb.git(sb.path(), &args);
     let mirror = sb.path().join("mirror.git");
@@ -373,7 +373,7 @@ fn the_kept_commits_and_the_note_are_never_sent() {
     assert!(!sent(&sb).contains(SECRET));
 }
 
-fn publish(sb: &Sandbox, col: &Path) -> Result<Pushed, SyncError> {
+pub fn publish(sb: &Sandbox, col: &Path) -> Result<Pushed, SyncError> {
     push(col, Some("origin"), &CancelFlag::new(), &sb.options())
 }
 
@@ -680,7 +680,7 @@ fn two_replaced_branches_name_the_reset() {
     assert!(!all.contains(SECRET) && !all.contains("zed-secret"));
 }
 
-fn team(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+pub fn team(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
     let copies = sb.path().join("copies");
     rebase_pull(col, &copies, &CancelFlag::new(), &sb.options())
 }
@@ -829,7 +829,7 @@ fn a_kept_tip_put_back_reaches_everyone() {
     assert_eq!(rev(&sb, &col, "HEAD"), before);
 }
 
-fn squash(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+pub fn squash(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
     let copies = sb.path().join("copies");
     let cancel = CancelFlag::new();
     squash_unpushed(col, "Save changes", &copies, &cancel, &sb.options())
