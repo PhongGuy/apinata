@@ -900,3 +900,84 @@ fn old_tips_that_disagree_stop_sync_until_the_team_copy_is_taken() {
     wait("idle", || settled(&sync));
     assert!(!sent(&sb).contains(PURGED));
 }
+
+/// Our own refs without the time in their names, which a refusal that comes again renews.
+fn own_refs(sb: &Sandbox, col: &Path) -> Vec<String> {
+    let args = [
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        "refs/apinata/",
+    ];
+    let untimed = |line: &str| {
+        let mut parts: Vec<&str> = line.split('/').collect();
+        if let Some(pair) = parts.get_mut(4) {
+            *pair = pair.split_once('-').unwrap().1;
+        }
+        parts.join("/")
+    };
+    sb.git(col, &args).lines().map(untimed).collect()
+}
+
+fn refused_for_a_replaced_history(sync: &TeamSync) -> bool {
+    matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+        if message.contains("only yours")
+            && message.contains("\nFirst move your own .env to another folder: ")
+            && message.contains("git reset --keep "))
+}
+
+/// Sync waits for the person, who then changes a file outside the app, presses Retry and Discard.
+#[test]
+fn a_discard_does_not_take_a_refusal_away() {
+    let sb = Sandbox::new();
+    let a = disagree(&sb);
+    teammate(&sb, &[(".env", Some("TOKEN=team\n"))]);
+    write(&a, ".env", SECRET);
+    let head = rev(&sb, &a, "HEAD");
+    let server = origin(&sb, &["for-each-ref"]);
+    let sync = start(config(&sb, &a, Role::Read));
+    wait("the refusal", || refused_for_a_replaced_history(&sync));
+    let refs = own_refs(&sb, &a);
+    assert!(refs.iter().filter(|r| r.contains("/rewritten/")).count() >= 4);
+    for _ in 0..2 {
+        write(&a, "z.txt", "edited\n");
+        write(&a, "new.txt", "new\n");
+        sync.retry();
+        wait("the pause", || read_only(&sync, true));
+        sync.discard();
+        wait("the refusal again", || {
+            refused_for_a_replaced_history(&sync)
+        });
+        assert!(text(&a, "z.txt") == "z\n" && !a.join("new.txt").exists());
+        let now = own_refs(&sb, &a);
+        for name in &refs {
+            assert!(now.contains(name), "{name} is gone from {now:#?}");
+        }
+        assert_eq!(rev(&sb, &a, "HEAD"), head);
+        assert!(a.join("mine.txt").is_file());
+        assert_eq!(text(&a, ".env"), SECRET);
+    }
+    assert_eq!(origin(&sb, &["for-each-ref"]), server);
+}
+
+#[test]
+fn a_reader_follows_a_replaced_history_after_a_discard() {
+    let sb = Sandbox::new();
+    let a = shared(&sb);
+    write(&a, "mine.txt", "m\n");
+    sb.commit_all(&a, "mine");
+    let head = rev(&sb, &a, "HEAD");
+    rewrite(&sb, "purged");
+    let server = origin(&sb, &["for-each-ref"]);
+    write(&a, "z.txt", "edited\n");
+    let sync = start(config(&sb, &a, Role::Read));
+    wait("the pause", || read_only(&sync, true));
+    sync.discard();
+    wait("the new history", || {
+        read_only(&sync, false) && sync.status().replaced.is_some()
+    });
+    assert!(!a.join("s.yml").exists());
+    assert!(text(&a, "z.txt") == "z\n" && text(&a, "mine.txt") == "m\n");
+    let mine = |r: &String| r.starts_with(&head) && r.ends_with("/mine");
+    assert!(own_refs(&sb, &a).iter().any(mine));
+    assert_eq!(origin(&sb, &["for-each-ref"]), server);
+}
