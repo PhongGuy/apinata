@@ -63,7 +63,7 @@ use crate::history_palette::{OpenHistory, OpenHistoryEntry, OpenHistoryFailure};
 use crate::icon_strip::IconStrip;
 use crate::keymap::{
     NewRequest, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments,
-    OpenScriptSettings, ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive,
+    OpenScriptSettings, RedoActive, ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive,
     ToggleConsole, ToggleLineNumbers, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive,
     ZoomIn, ZoomOut,
 };
@@ -82,7 +82,7 @@ use crate::runner_view::OpenRunResult;
 use crate::search_dialog::{OpenCollectionSearch, OpenSearchHit};
 use crate::session::{SavedBounds, Session};
 use crate::settings::{LinuxTitleBar, Orientation, ThemeChoice};
-use crate::sidebar::{FocusFilter, Sidebar, SidebarEvent, UndoDelete};
+use crate::sidebar::{FocusFilter, RedoInTree, Sidebar, SidebarEvent, UndoDelete};
 use crate::stand_in::StandIn;
 use crate::style;
 use crate::tab_area::{ActivateTab, GoBack, GoForward, TabArea, WsPhaseChanged};
@@ -4145,7 +4145,16 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(to_sidebar(Sidebar::redo_in_tree)))
-            .on_action(cx.listener(to_tabs(TabArea::redo_active)))
+            // Redo follows Undo edit to the sidebar, or a step undone there could not come back.
+            .on_action(cx.listener(|this, a: &RedoActive, window, cx| {
+                if this.workspace.read(cx).tabs().active().is_none() {
+                    this.sidebar
+                        .update(cx, |s, cx| s.redo_in_tree(&RedoInTree, window, cx));
+                } else {
+                    this.tab_area
+                        .update(cx, |t, cx| t.redo_active(a, window, cx));
+                }
+            }))
             .on_action(cx.listener(to_tabs(TabArea::stop_active)))
             .on_action(cx.listener(to_tabs(TabArea::cancel_active)))
             .on_action(cx.listener(to_tabs(TabArea::copy_active_as_curl)))
