@@ -5,7 +5,7 @@
 use crate::git_support::{Sandbox, path_with, real_git};
 use crate::git_sync::{local_commit, rev, wrapped};
 use crate::rewritten_history::{
-    SECRET, disagree, hand, kept, publish, refused, rewrite, run_named, send, shared,
+    SECRET, disagree, hand, kept, publish, refused, rewrite, run_named, send, sent, shared,
 };
 use crate::team_rebase::edit;
 
@@ -250,4 +250,39 @@ fn a_branch_name_in_latin1_stops_nobody_and_is_looked_at() {
         assert!(named, "{encoding}: {got:?}");
         assert!(!on_server(&sb).contains("zed-secret"));
     }
+}
+
+fn fetches_pull_requests(sb: &Sandbox, col: &Path) {
+    sb.git(&bare(sb), &["update-ref", "refs/pull/1/head", "main"]);
+    let spec = "+refs/pull/*/head:refs/remotes/origin/pr/*";
+    sb.git(col, &["config", "--add", "remote.origin.fetch", spec]);
+}
+
+/// The server keeps the commits of a pull request whatever happens to its branches.
+#[test]
+fn a_pull_request_does_not_hide_a_purge() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    fetches_pull_requests(&sb, &col);
+    rewrite(&sb, "last");
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    refused(publish(&sb, &col));
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn a_branch_made_from_a_pull_request_is_published() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let seed = sb.path().join("seed");
+    fetches_pull_requests(&sb, &col);
+    sb.git(&seed, &["switch", "-q", "-c", "theirs"]);
+    local_commit(&sb, &seed, "theirs.txt");
+    sb.git(&seed, &["push", "-q", "origin", "theirs:refs/pull/2/head"]);
+    sb.git(&col, &["fetch", "-q"]);
+    let args = ["switch", "-q", "-c", "topic", "--no-track", "origin/pr/2"];
+    sb.git(&col, &args);
+    local_commit(&sb, &col, "mine.txt");
+    publish(&sb, &col).unwrap();
+    assert!(sent(&sb).contains("theirs.txt"));
 }

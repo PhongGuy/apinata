@@ -103,13 +103,21 @@ fn named_team(remote: &str, tracking: Vec<u8>, tip: String, two_servers: bool) -
     }
 }
 
-/// Every branch of `remote` as last fetched.
-fn teams_of(root: &Path, remote: &str, opts: &GitOptions) -> Result<Vec<Team>, SyncError> {
+/// What was last fetched from a remote.
+struct Fetched {
+    branches: Vec<Team>,
+    /// Refs that the remote's fetch setting takes from elsewhere, such as pull requests. They outlive
+    /// a purge, so they say nothing about what a branch holds.
+    others: Vec<Team>,
+}
+
+fn fetched_from(root: &Path, remote: &str, opts: &GitOptions) -> Result<Fetched, SyncError> {
     let below = format!("refs/remotes/{remote}/");
     let format = "--format=%(objectname)%00%(refname)%00%(symref)";
     let text = answer(root, &["for-each-ref", format, &below], Vec::new(), opts)?;
     let two_servers = two_servers(root, remote, opts)?;
-    let mut teams = Vec::new();
+    let setting = FetchSetting::read(root, remote, opts)?;
+    let (mut branches, mut others) = (Vec::new(), Vec::new());
     for line in rows(&text) {
         let [tip, name, symref] = line.split(|&b| b == 0).collect::<Vec<_>>()[..] else {
             return Err(unexpected("for-each-ref", line));
@@ -117,10 +125,76 @@ fn teams_of(root: &Path, remote: &str, opts: &GitOptions) -> Result<Vec<Team>, S
         let tip = String::from_utf8_lossy(tip).into_owned();
         // `origin/HEAD` only points at another branch.
         if symref.is_empty() {
-            teams.push(named_team(remote, name.to_vec(), tip, two_servers));
+            let team = named_team(remote, name.to_vec(), tip, two_servers);
+            match setting.takes_a_branch(name) {
+                true => branches.push(team),
+                false => others.push(team),
+            }
         }
     }
-    Ok(teams)
+    Ok(Fetched { branches, others })
+}
+
+/// The `fetch` values of a remote.
+struct FetchSetting {
+    /// What is taken, and the ref here that it goes to.
+    takes: Vec<(Vec<u8>, Vec<u8>)>,
+    leaves_out: Vec<Vec<u8>>,
+}
+
+impl FetchSetting {
+    fn read(root: &Path, remote: &str, opts: &GitOptions) -> Result<FetchSetting, SyncError> {
+        let key = format!("remote.{remote}.fetch");
+        let args = ["config", "-z", "--get-all", &key];
+        let out = run::git(&args, root, opts).map_err(from_git)?;
+        // Exit 1 is no value at all.
+        if !matches!(out.status.code(), Some(0 | 1)) {
+            return Err(from_git(out.failed(&args)));
+        }
+        let (mut takes, mut leaves_out) = (Vec::new(), Vec::new());
+        for value in out.stdout.split(|&b| b == 0) {
+            if let Some(left_out) = value.strip_prefix(b"^") {
+                leaves_out.push(left_out.to_vec());
+            } else if let Some(colon) = value.iter().position(|&b| b == b':') {
+                let from = value[..colon].strip_prefix(b"+").unwrap_or(&value[..colon]);
+                takes.push((from.to_vec(), value[colon + 1..].to_vec()));
+            }
+        }
+        Ok(FetchSetting { takes, leaves_out })
+    }
+
+    /// Whether the ref `name` here comes from a branch there. `origin/*` also matches what a second
+    /// value puts at `origin/pr/*`, so nothing else may lead to it.
+    fn takes_a_branch(&self, name: &[u8]) -> bool {
+        let left_out = |from: &[u8]| {
+            let mut patterns = self.leaves_out.iter();
+            patterns.any(|pattern| through(pattern, pattern, from).is_some())
+        };
+        let from = self
+            .takes
+            .iter()
+            .filter_map(|(from, to)| through(to, from, name));
+        let mut from = from.filter(|from| !left_out(from)).peekable();
+        from.peek().is_some() && from.all(|from| is_a_branch(&from))
+    }
+}
+
+/// What `name`, matched by `pattern`, is in `other`: a `*` is the same text in both.
+fn through(pattern: &[u8], other: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    let star = |text: &[u8]| text.iter().position(|&b| b == b'*');
+    let Some(at) = star(pattern) else {
+        return (pattern == name).then(|| other.to_vec());
+    };
+    let text = name.strip_prefix(&pattern[..at])?;
+    let text = text.strip_suffix(&pattern[at + 1..])?;
+    let at = star(other)?;
+    Some([&other[..at], text, &other[at + 1..]].concat())
+}
+
+/// Whether a fetch takes `from` from the branches; git also knows them by a shorter name.
+fn is_a_branch(from: &[u8]) -> bool {
+    let short = !from.contains(&b'/') && from != b"HEAD";
+    short || from.starts_with(b"refs/heads/") || from.starts_with(b"heads/")
 }
 
 /// Whether any push to `remote` goes to another server than the one that is fetched from.
@@ -192,8 +266,7 @@ fn hash(tracking: &[u8]) -> String {
 
 /// What a look found.
 pub(super) struct Found {
-    /// The branch to name: my own upstream if it dropped something, else the first other one in the
-    /// order of `teams_of`.
+    /// The branch to name: my own upstream if it dropped something, else the first other one by name.
     pub(super) team: Team,
     /// Whether my own upstream dropped nothing.
     pub(super) other: bool,
@@ -220,7 +293,7 @@ pub(super) fn look(
         }
     }
     let other = bases.is_empty();
-    let teams = with_own(teams_of(root, remote, opts)?, own);
+    let teams = with_own(fetched_from(root, remote, opts)?.branches, own);
     let mut open = dropped(root, local, &teams, &teams, opts)?;
     open.retain(|id| !bases.iter().any(|(_, base)| base == id));
     for team in &teams {
@@ -706,12 +779,13 @@ pub(super) fn forget_old(root: &Path, now: u64, opts: &GitOptions) {
 fn still_held(root: &Path, hash: &str, tip: &str, opts: &GitOptions) -> Result<bool, SyncError> {
     let mut present = Vec::new();
     for remote in branch::remotes(root, opts).map_err(from_git)? {
-        let teams = teams_of(root, &remote, opts)?;
-        let its_own = teams.iter().any(|t| self::hash(&t.tracking) == hash);
+        let Fetched { branches, others } = fetched_from(root, &remote, opts)?;
+        let mut all = branches.iter().chain(&others);
+        let its_own = all.any(|t| self::hash(&t.tracking) == hash);
         if its_own {
             present.clear();
         }
-        present.extend(teams.into_iter().map(|t| t.tip));
+        present.extend(branches.into_iter().map(|t| t.tip));
         if its_own {
             break;
         }
@@ -728,7 +802,7 @@ fn still_held(root: &Path, hash: &str, tip: &str, opts: &GitOptions) -> Result<b
 }
 
 /// Whether nothing in `<base>..<local>` was ever on the server: no known and no present tip of
-/// `own` or of the branches of `remote` holds a commit of it.
+/// `own` or of anything fetched from `remote` holds a commit of it.
 fn only_mine(
     root: &Path,
     remote: &str,
@@ -737,7 +811,8 @@ fn only_mine(
     local: &str,
     opts: &GitOptions,
 ) -> Result<bool, SyncError> {
-    let teams = with_own(teams_of(root, remote, opts)?, own);
+    let Fetched { branches, others } = fetched_from(root, remote, opts)?;
+    let teams = with_own([branches, others].concat(), own);
     let mut tips = known_tips(root, &teams, opts)?;
     tips.extend(teams.into_iter().map(|team| team.tip));
     // Not by counting commits, which goes wrong when clocks disagree.
@@ -1158,5 +1233,37 @@ mod tests {
     #[test]
     fn a_branch_keeps_its_place_among_our_refs() {
         assert_eq!(hash(MAIN.as_bytes()), "463eb9639a36dd41");
+    }
+
+    #[test]
+    fn only_what_comes_from_a_branch_is_one() {
+        let setting = |values: &[&str]| {
+            let bed = Bed::new();
+            for value in values {
+                bed.git(&["config", "--add", "remote.origin.fetch", value]);
+            }
+            FetchSetting::read(&bed.root, "origin", &bed.opts).unwrap()
+        };
+        let usual = "+refs/heads/*:refs/remotes/origin/*";
+        let pulls = "+refs/pull/*/head:refs/remotes/origin/pr/*";
+        let one = "refs/heads/main:refs/remotes/origin/main";
+        let all = "+refs/*:refs/remotes/origin/*";
+        for (values, name, branch) in [
+            (&[usual][..], "main", true),
+            (&[usual], "pr/1", true),
+            (&[usual, pulls], "pr/1", false),
+            (&[usual, pulls], "feat/x", true),
+            (&[one], "main", true),
+            (&["main:refs/remotes/origin/main"], "main", true),
+            (&[one], "old", false),
+            (&[all], "heads/main", true),
+            (&[all], "pull/1/head", false),
+            (&[usual, "^refs/heads/tmp/*"], "tmp/x", false),
+            (&[], "main", false),
+        ] {
+            let name = format!("refs/remotes/origin/{name}");
+            let got = setting(values).takes_a_branch(name.as_bytes());
+            assert_eq!(got, branch, "{values:?} {name}");
+        }
     }
 }
