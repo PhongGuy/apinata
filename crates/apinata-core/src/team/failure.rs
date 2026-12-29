@@ -114,6 +114,13 @@ pub fn classify(err: &SyncError) -> SyncFailure {
         let paths = paths.clone();
         return SyncFailure::InTheWay { paths };
     }
+    // A pull takes one replaced history over by itself. Anything else needs the person.
+    if let SyncError::Rewritten { bases, other, .. } = err
+        && bases.len() == 1
+        && !other
+    {
+        return SyncFailure::NonFastForward;
+    }
     let stderr = match err {
         SyncError::Failed { stderr }
         | SyncError::Partial { stderr, .. }

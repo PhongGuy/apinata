@@ -10,6 +10,7 @@ use serde::Serialize;
 use super::own_files::{named, path_list, refuse_switch};
 use super::redact_url;
 use super::stream::{CancelFlag, StreamError, git_stream};
+use super::team_tips;
 use super::{GitError, GitOptions, busy_message, check_root, head_paths, run, settle_move};
 
 /// A branch on a remote and the local branch that tracks it, if any.
@@ -119,6 +120,18 @@ pub fn fetch(
     cancel: &CancelFlag,
     opts: &GitOptions,
 ) -> Result<(), FetchError> {
+    fetch_only(root, remote, cancel, opts)?;
+    team_tips::fetched(root, remote, opts);
+    Ok(())
+}
+
+/// [`fetch`] without a note of what the team has now; the caller makes it.
+pub(super) fn fetch_only(
+    root: &Path,
+    remote: &str,
+    cancel: &CancelFlag,
+    opts: &GitOptions,
+) -> Result<(), FetchError> {
     if remote.is_empty() || remote.starts_with('-') {
         return Err(FetchError::Failed {
             stderr: "invalid remote name".to_owned(),
@@ -141,6 +154,10 @@ pub fn fetch(
         &[
             "-c",
             "http.followRedirects=false",
+            // Git may tidy up right after the fetch. It would forget the tips that this one shows
+            // to be removed when they were fetched long ago, before anything could keep them.
+            "-c",
+            "gc.refs/remotes/*.reflogExpireUnreachable=never",
             "fetch",
             "--prune",
             "--no-recurse-submodules",

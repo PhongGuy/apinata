@@ -628,6 +628,9 @@ fn push(collection: Option<&Path>, set_upstream: Option<&str>, json: bool) -> Ex
                 line.push_str(&format!("; {b} now tracks {u}"));
             }
             outln!("{line}");
+            if let Some(why) = &p.upstream_error {
+                eprintln!("note: {b} was sent, but {u} could not be made its upstream: {why}");
+            }
         },
     )
 }

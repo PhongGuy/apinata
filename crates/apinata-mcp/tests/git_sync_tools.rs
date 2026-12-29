@@ -566,3 +566,23 @@ async fn a_pull_and_a_switch_leave_an_ignored_file_alone() {
     let mine = std::fs::read_to_string(root.join(".env")).unwrap();
     assert_eq!(mine, "TOKEN=mine\n");
 }
+
+#[tokio::test]
+async fn a_replaced_history_is_neither_pulled_nor_pushed() {
+    let sb = Sandbox::new();
+    let (server, bare) = tracking(&sb).await;
+    let root = server.root();
+    let base = rev(&sb, root, "HEAD");
+    write(root, "secret.txt", "s\n");
+    sb.commit_all(root, "secret");
+    server.ok("git_push", json!({})).await;
+    sb.git(&bare, &["update-ref", "refs/heads/main", &base]);
+    let head = rev(&sb, root, "HEAD");
+    for tool in ["git_pull", "git_push"] {
+        let said = server.err(tool, json!({})).await;
+        let start = "Your team replaced the history of main. Nothing was changed or sent.";
+        assert!(said.contains(start), "{tool}: {said}");
+    }
+    assert_eq!(rev(&sb, root, "HEAD"), head);
+    assert_eq!(rev(&sb, &bare, "refs/heads/main"), base);
+}

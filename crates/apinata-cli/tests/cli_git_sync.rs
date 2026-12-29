@@ -227,3 +227,25 @@ fn a_switch_leaves_my_files_around_a_submodule_alone() {
         assert_eq!(text, "mine\n");
     }
 }
+
+/// Another program takes the config while the server works on the push.
+#[cfg(unix)]
+#[test]
+fn a_push_whose_upstream_cannot_be_set_says_so() {
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    local_commit(&sb, &col, "t.txt");
+    let lock = col.join(".git/config.lock");
+    let hook = format!("#!/bin/sh\n: > '{}'\n", lock.display());
+    sb.fake_tool("origin.git/hooks", "post-receive", &hook);
+    let args = ["git", "push", "--set-upstream", "origin"];
+    let out = cli(&sb, &col).args(args).assert().code(0);
+    assert_eq!(
+        out_text(&out),
+        "Pushed topic to origin/topic (new branch)\n"
+    );
+    let err = err_text(&out);
+    let note = "note: topic was sent, but origin/topic could not be made its upstream: ";
+    assert!(err.contains(note) && err.contains("config"), "{err}");
+}
