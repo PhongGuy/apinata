@@ -589,3 +589,25 @@ fn a_replaced_history_is_explained_and_nothing_moves(cx: &mut TestAppContext) {
         assert_eq!(r.head(), head);
     }
 }
+
+/// Another program takes the config while the server works on the push.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_publish_whose_upstream_cannot_be_set_says_so(cx: &mut TestAppContext) {
+    let r = rig(cx, Sandbox::new(), |_| {});
+    r.sb.git(r.root(), &["switch", "-q", "-c", "topic"]);
+    write(r.root(), "t.txt", "t\n");
+    r.sb.commit_all(r.root(), "topic");
+    push(cx, &r);
+    let lock = r.root().join(".git/config.lock");
+    let hook = format!("#!/bin/sh\n: > '{}'\n", lock.display());
+    r.sb.fake_tool("origin.git/hooks", "post-receive", &hook);
+    r.picker.update(cx, |p, cx| p.publish(cx));
+    idle(cx, &r);
+    let said = synced(&r);
+    let part = "(new branch); origin/topic could not be made the upstream of topic: ";
+    assert!(
+        matches!(said.as_slice(), [m] if m.contains(part)),
+        "{said:?}"
+    );
+}

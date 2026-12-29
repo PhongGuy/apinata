@@ -52,6 +52,11 @@ pub fn pushed(p: &Pushed) -> String {
     if p.upstream_set {
         line.push_str(&format!("; {b} now tracks {u}"));
     }
+    if let Some(why) = &p.upstream_error {
+        line.push_str(&format!(
+            "; {u} could not be made the upstream of {b}: {why}"
+        ));
+    }
     line
 }
 

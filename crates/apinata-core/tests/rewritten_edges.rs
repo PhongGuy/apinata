@@ -2,13 +2,26 @@
 //! they are sent, a git that fails, and files of mine that a command would replace.
 #![cfg(unix)]
 
-use crate::git_support::Sandbox;
-use crate::git_sync::rev;
-use crate::rewritten_history::{disagree, hand, kept, refused, run_named};
+use crate::git_support::{Sandbox, real_git};
+use crate::git_sync::{local_commit, rev, wrapped};
+use crate::rewritten_history::{
+    SECRET, disagree, hand, kept, publish, refused, rewrite, run_named, shared,
+};
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apinata_core::WayOut;
+use apinata_core::{CancelFlag, GitOptions, WayOut, push};
+
+fn bare(sb: &Sandbox) -> PathBuf {
+    sb.path().join("origin.git")
+}
+
+/// All commits and contents on the server, under any ref.
+fn on_server(sb: &Sandbox) -> String {
+    sb.git(&bare(sb), &["log", "--all", "-m", "-p"])
+}
 
 /// The refusal comes, nobody acts on it for `days`, then it comes again and I run its reset.
 #[test]
@@ -38,5 +51,92 @@ fn a_reset_named_today_keeps_my_work_for_another_90_days() {
         sb.git(&col, &["gc", "-q", "--prune=now"]);
         sb.git(&col, &["cat-file", "-e", &format!("{head}:mine.txt")]);
         assert_eq!(kept(&sb, &col).len(), 4, "{days}");
+    }
+}
+
+/// Options whose git runs `git -C <col> <what>` right before it pushes.
+fn moved_before_the_push(sb: &Sandbox, col: &Path, what: &str) -> GitOptions {
+    let hop = format!("'{}' -C '{}' {what}", real_git().display(), col.display());
+    wrapped(sb, "hop", "push", &hop, "").0
+}
+
+/// `topic` is on the server already, so publishing it carries a lease.
+#[test]
+fn a_branch_that_moves_while_it_is_published_overwrites_nothing() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "-c", "topic"]);
+    local_commit(&sb, &seed, "teammates.txt");
+    sb.git(&seed, &["push", "-q", "origin", "topic"]);
+    sb.git(&col, &["fetch", "-q"]);
+    let args = ["switch", "-q", "-c", "topic", "--no-track", "origin/topic"];
+    sb.git(&col, &args);
+    local_commit(&sb, &col, "mine.txt");
+    let looked_at = rev(&sb, &col, "HEAD");
+    let opts = moved_before_the_push(&sb, &col, "reset -q --hard main");
+    let done = push(&col, Some("origin"), &CancelFlag::new(), &opts).unwrap();
+    assert!(done.to == looked_at && done.upstream_set, "{done:?}");
+    assert_eq!(rev(&sb, &bare(&sb), "topic"), looked_at);
+}
+
+#[test]
+fn a_branch_that_moves_while_it_is_first_published_sends_no_purged_commit() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let old = rev(&sb, &col, "HEAD");
+    rewrite(&sb, "last");
+    sb.git(&col, &["fetch", "-q"]);
+    let args = ["switch", "-q", "-c", "topic", "--no-track", "origin/main"];
+    sb.git(&col, &args);
+    let opts = moved_before_the_push(&sb, &col, &format!("reset -q --hard {old}"));
+    push(&col, Some("origin"), &CancelFlag::new(), &opts).unwrap();
+    assert!(!on_server(&sb).contains(SECRET));
+}
+
+/// Another program takes the config while the server works on the push.
+#[test]
+fn a_push_whose_upstream_cannot_be_set_still_counts() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    local_commit(&sb, &col, "mine.txt");
+    let lock = col.join(".git/config.lock");
+    let hook = format!("#!/bin/sh\n: > '{}'\n", lock.display());
+    sb.fake_tool("origin.git/hooks", "post-receive", &hook);
+    let done = publish(&sb, &col).unwrap();
+    assert!(!done.upstream_set);
+    assert!(format!("{done:?}").contains("could not lock config file"));
+    assert_eq!(rev(&sb, &bare(&sb), "topic"), done.to);
+    fs::remove_file(&lock).unwrap();
+    fs::remove_file(bare(&sb).join("hooks/post-receive")).unwrap();
+    assert!(publish(&sb, &col).unwrap().upstream_set);
+}
+
+/// Also in a clone of one branch, whose remote leaves the new one out of its fetch setting.
+#[test]
+fn the_upstream_is_set_as_git_sets_it() {
+    for narrow in [false, true] {
+        for rebases in ["never", "local", "remote", "always"] {
+            let sb = Sandbox::new();
+            let col = shared(&sb);
+            if narrow {
+                let spec = "+refs/heads/main:refs/remotes/origin/main";
+                sb.git(&col, &["config", "remote.origin.fetch", spec]);
+            }
+            sb.git(&col, &["config", "branch.autoSetupRebase", rebases]);
+            sb.git(&col, &["switch", "-q", "-c", "git"]);
+            sb.git(&col, &["push", "-q", "--set-upstream", "origin", "git"]);
+            sb.git(&col, &["switch", "-q", "-c", "ours", "--no-track"]);
+            let opts = moved_before_the_push(&sb, &col, "switch -q main");
+            let done = push(&col, Some("origin"), &CancelFlag::new(), &opts);
+            assert!(done.unwrap().upstream_set, "{narrow} {rebases}");
+            let set = |branch: &str| {
+                let of = format!("^branch\\.{branch}\\.");
+                let text = sb.git(&col, &["config", "--get-regexp", &of]);
+                text.replace(branch, "<it>")
+            };
+            assert_eq!(set("ours"), set("git"), "{narrow} {rebases}");
+        }
     }
 }

@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
 use super::own_files::{path_list, refuse_own};
+use super::rebase::write_step;
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
 use super::team_tips::{self, Team, WayOut};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
@@ -42,6 +43,9 @@ pub struct Pushed {
     pub to: String,
     /// Whether `--set-upstream` made it the branch's upstream.
     pub upstream_set: bool,
+    /// Why the upstream could not be set, although the branch was sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_error: Option<String>,
 }
 
 /// Why a pull or push did not finish.
@@ -465,7 +469,8 @@ pub(super) fn fast_forward(
 /// fetched: it is `Rewritten` when the branch holds commits the upstream dropped, and `Rejected` when
 /// it lacks that tip or the server's is another. Publishing fetches first, and is `Rewritten` when any
 /// branch of the remote dropped commits that the branch holds. A detached HEAD, an unborn branch, a missing or gone
-/// upstream or an unknown remote refuses before git pushes. Uncommitted changes do not matter.
+/// upstream or an unknown remote refuses before git pushes. Uncommitted changes do not matter. A
+/// branch that was sent, but whose upstream could not be set, is no error; `Pushed` tells why.
 pub fn push(
     root: &Path,
     set_upstream: Option<&str>,
@@ -516,12 +521,8 @@ pub fn push(
         }
     }
     let team = checked(root, &remote, &tracking, publishes, &branch, &to, opts)?;
-    // The commit that was looked at, so a branch that moves meanwhile sends nothing else. With an id,
-    // git would silently set no upstream, so publishing keeps the name.
-    let refspec = match publishes {
-        true => format!("{full}:{dst}"),
-        false => format!("{to}:{dst}"),
-    };
+    // The commit that was looked at, so a branch that moves meanwhile sends nothing else.
+    let refspec = format!("{to}:{dst}");
     // Always with the id: git would else compare with a ref that any fetch may move.
     let lease = team
         .as_ref()
@@ -536,9 +537,6 @@ pub fn push(
         "--no-recurse-submodules",
         "--no-follow-tags",
     ];
-    if set_upstream.is_some() {
-        args.push("--set-upstream");
-    }
     args.extend(lease.as_deref());
     args.extend(["--", &remote, &refspec]);
     let done = match git_stream_capture(&args, root, opts, cancel, &mut |_| {}) {
@@ -591,14 +589,41 @@ pub fn push(
         }
         (false, _) => return Err(failed(redact_url(&done.stderr))),
     };
+    // With an id, git itself would silently set no upstream.
+    let upstream_error = match publishes {
+        true => track(root, &branch, &remote, &dst, opts).err(),
+        false => None,
+    };
     team_tips::remember_last(root, &to, &remote, &tracking, opts);
     Ok(Pushed {
         branch,
         upstream,
         from,
         to,
-        upstream_set: set_upstream.is_some(),
+        upstream_set: publishes && upstream_error.is_none(),
+        upstream_error: upstream_error.map(|e| e.to_string()),
     })
+}
+
+/// Make `dst` on `remote` the upstream of `branch`, with what `git push --set-upstream` writes. `git
+/// branch --set-upstream-to` refuses a branch that the remote's fetch setting leaves out.
+fn track(
+    root: &Path,
+    branch: &str,
+    remote: &str,
+    dst: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let rebases = config_value(root, &["config", "--get", "branch.autoSetupRebase"], opts)?;
+    let mut values = vec![("remote", remote), ("merge", dst)];
+    if matches!(rebases.as_deref(), Some("always" | "remote")) {
+        values.push(("rebase", "true"));
+    }
+    for (name, value) in values {
+        let key = format!("branch.{branch}.{name}");
+        write_step(&["config", "--replace-all", &key, value], root, opts)?;
+    }
+    Ok(())
 }
 
 /// Look before a push of my `branch` at `local`. Commits that the upstream behind `tracking` dropped
@@ -676,8 +701,8 @@ fn rejection_reason(summary: &str) -> &str {
     inner.strip_suffix(')').unwrap_or(inner)
 }
 
-/// A push stopped by the cancel flag. A killed git may have left the tracking-ref lock, or the
-/// config lock when setting the upstream; report the first one still held and never delete it.
+/// A push stopped by the cancel flag. A killed git may have left the tracking-ref lock, and a held
+/// config lock is in the way of setting the upstream; report the first one still held and never delete it.
 fn killed_push(
     root: &Path,
     tracking: &str,
