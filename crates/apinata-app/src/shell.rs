@@ -1852,6 +1852,17 @@ impl Shell {
                     window.push_toast(crate::ui::warning_toast(text), cx);
                 }
             }
+            WorkspaceEvent::TeamReplaced { root } => {
+                let status = self.workspace.read(cx).team_status(root);
+                if let Some(replaced) = status.and_then(|s| s.replaced) {
+                    let text = team_text::replaced_text(replaced.files);
+                    let text = format!("{}: {text}", display_name(root));
+                    // It stays until it is closed: it may be the only sign that a file is gone.
+                    window.push_toast(ui::info_toast(text).autohide(false), cx);
+                    let workspace = self.workspace.read(cx);
+                    workspace.team_replaced_told(root, &replaced);
+                }
+            }
             WorkspaceEvent::SecretRenames { root } => {
                 let note = renamed_secrets_toast(&self.workspace, root, cx);
                 window.push_toast(note, cx);

@@ -51,6 +51,7 @@ and a quick start, see the [README](README.md).
   - [Recent notices](#recent-notices)
   - [Logs and diagnostic info](#logs-and-diagnostic-info)
   - [Team workspaces](#team-workspaces)
+  - [When a team replaces its history](#when-a-team-replaces-its-history)
 - [Importing and exporting](#importing-and-exporting)
 - [Legacy .bru collections](#legacy-bru-collections)
 - [MCP server](#mcp-server)
@@ -138,9 +139,11 @@ the [exit codes](#exit-codes)). `apinata git clone` clones a repository into a
 new folder, `apinata git branches` lists the remote branches and
 `apinata git switch` checks one out. `apinata git pull` fetches and
 fast-forwards the current branch, and `apinata git push` pushes it to its
-upstream; neither merges, rebases or forces. A pull that would replace your own
-file stops with exit code 3: it names one that git ignores, and a new one counts
-as an uncommitted change. A switch stops too and names both kinds.
+upstream; neither merges, rebases or forces. If the history of a branch was
+replaced, both can stop with exit code 3 and name
+[the command to go on](#when-a-team-replaces-its-history). A pull that would
+replace your own file stops with exit code 3: it names one that git ignores, and a
+new one counts as an uncommitted change. A switch stops too and names both kinds.
 
 A new branch with no upstream yet takes `--set-upstream <REMOTE>`, which
 publishes it under its own name on that remote and tracks it from then on:
@@ -148,6 +151,8 @@ publishes it under its own name on that remote and tracks it from then on:
 ```sh
 apinata git push --set-upstream origin --collection ./my-api
 ```
+
+Publishing fetches from that remote first.
 
 `apinata git delete-branch NAME` deletes a local branch. It refuses the branch
 you are on, a branch checked out in another worktree, and a branch with commits
@@ -3185,6 +3190,102 @@ When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
 so. Remove the secrets or fix what it names, save, then choose Retry.
 
+### When a team replaces its history
+
+A team sometimes replaces the history of its repository, for example to take out
+a secret that was committed by mistake. A server restored from a backup looks the
+same: the newest changes are gone. Apinata notices, and does not send the removed
+commits back.
+
+A team collection goes over to the new history by itself. What you had not sent
+yet is kept, and a file that both sides changed is settled as usual. The app says
+how many files changed or went away, and the Team sync dialog repeats it.
+
+In any other collection, pull and push stop, change nothing and name a command.
+Run it in the collection's folder, while that branch is checked out and before you
+commit or fetch again. After that, pull or push once more: Apinata looks again and
+names a new command if one is needed.
+
+- `git rebase --onto` takes over the new history and puts your own commits on top.
+  If git reports a conflict, `git rebase --abort` takes you back. When you solve
+  it instead, don't keep a file that the team removed. What you changed only inside
+  a merge commit is not carried over; get it back as described below.
+- `git reset --keep` goes back to a state without the removed commits. Apinata names
+  it when it can't tell which commits are only yours, for example because you had
+  merged the new history or another branch by hand. Your commits are kept aside,
+  and you copy back what you had not sent, as described below. Files that git
+  doesn't track, such as your own `.env`, stay. A team collection stops with this
+  command too when several histories were replaced; press Retry after you ran it.
+
+Publishing a new branch stops too when it still holds commits that were removed
+from another branch of that server, even if you replaced that history yourself.
+This also happens when your branch was made from one that you amended since. Git
+itself doesn't check this, so `git push` in a terminal sends the branch as it is.
+
+Know these limits:
+
+- **Replace the secret.** It is still in older clones and backups.
+- A secret can still be sent again when you had renamed or copied its file, when
+  you had edited the file and choose Use mine, or when you copy the file back.
+- For a branch that is already on the server, Apinata checks only that branch's
+  own history. If you merged another branch into it and that one was replaced
+  since, take the removed commits out yourself before you push. The same goes for a
+  branch of another remote.
+- Apinata knows only what was fetched. If nobody fetched here since a branch was
+  replaced, or the branch was deleted or renamed after that, its removed commits
+  can still go along with another branch.
+- If a team collection has merged a branch and that one is replaced before your
+  changes have reached the server, its removed commits can go along too.
+- If you push to another server than you fetch from, Apinata only notices a
+  rewrite once a fetch shows it.
+- In a clone made with `--depth`, a replaced history can go unnoticed.
+- Older versions of Apinata, and git itself, don't check for this. Ask everyone to
+  update.
+
+**Getting your old files back.** Apinata keeps the old commits on your computer for
+90 days. The team's old state stays longer while one of your branches still holds
+commits from it. List them:
+
+```sh
+git for-each-ref refs/apinata/rewritten
+```
+
+Names that end in `/team` are the team's old state, and those in `/mine` are your
+own. The last part before that starts with the time and an id of your old state;
+names that share that id belong together. This lists the files that you had changed
+and not sent, except changes made only inside a merge commit. With several `/team`
+names, give them all:
+
+```sh
+git log --no-merges --name-only --format= refs/apinata/rewritten/.../mine --not refs/apinata/rewritten/.../team --remotes
+```
+
+Put the files of one into a folder beside the collection's repository, copy
+what you need, and remove the folder again:
+
+```sh
+git worktree add --detach ../old-files refs/apinata/rewritten/.../mine
+git worktree remove ../old-files
+```
+
+Copy back only what you changed yourself, and check it for the secret first: in a
+team collection, a file that you copy back is sent to everyone.
+
+**After a server was restored by mistake or from an old backup,** someone who may
+write to the branch can put the old state back, as long as nobody has added
+anything since:
+
+```sh
+git push origin refs/apinata/rewritten/.../team:main
+```
+
+Everyone else gets it with their next pull.
+
+Apinata never sends these kept commits to the server. They do go along when you run
+`git push --mirror` or push `refs/*` yourself, clone the folder with
+`git clone --mirror`, or copy the whole folder. To delete them earlier, run
+`git update-ref -d` with each name.
+
 ## Importing and exporting
 
 Collections come in from Postman v2.0 and v2.1, OpenAPI 3 and Swagger 2.0,
@@ -3514,11 +3615,12 @@ local branches and the remote branches as of the last fetch, and never fetches.
 Untracked files are carried over, unless the branch holds one of them; then the
 switch is refused with the files named. `git_pull`
 fast-forwards the current branch to its upstream, and `git_push` pushes it to
-its existing upstream, never forced and never setting a new upstream. Pull and
-push follow the same trust rule as sends: a remote on a host other than a local
-path, a `file://` URL, `localhost` or a loopback address needs that host
-trusted for the collection, and an untrusted one is refused before git runs and
-waits for your approval in the desktop app.
+its existing upstream, never forced and never setting a new upstream. Both stop
+when the team replaced the history of the branch. Pull and push follow the same
+trust rule as sends: a remote on a host other than a local path, a `file://` URL,
+`localhost` or a loopback address needs that host trusted for the collection, and
+an untrusted one is refused before git runs and waits for your approval in the
+desktop app.
 
 The desktop app and the MCP server share a lock on the repository, `apinata.lock`
 in its git dir. The app holds it while it pulls or switches branch, and every

@@ -2,11 +2,13 @@
 
 use apinata_app::team_text::{
     SyncKind, clash_text, clone_stopped_text, error_text, finding_line, folder_exists_text,
-    problem_lines, problem_toast, read_only_toast, server_warning, sign_in_error_text, sync_status,
-    unopenable_text,
+    problem_lines, problem_toast, read_only_toast, replaced_text, server_warning,
+    sign_in_error_text, sync_status, unopenable_text,
 };
 use apinata_app::workspace::ClashAnswer;
-use apinata_core::team::{Block, ClashError, Finding, ServerUrl, TeamError, TeamState, TeamStatus};
+use apinata_core::team::{
+    Block, ClashError, Finding, Replaced, ServerUrl, TeamError, TeamState, TeamStatus,
+};
 
 fn all() -> Vec<TeamError> {
     vec![
@@ -617,4 +619,19 @@ fn a_file_in_the_way_shows_its_own_text() {
             "problem: your file is in the way".to_owned()
         )
     );
+}
+
+#[test]
+fn a_replaced_history_says_what_changed_and_where_the_old_files_are() {
+    let text = replaced_text(3);
+    assert_eq!(
+        text,
+        "Your team replaced its history, and 3 files changed or went away here. What you had \
+         not sent yet is kept. The old files stay on this computer for 90 days; the guide says \
+         how to get one back."
+    );
+    assert!(replaced_text(1).contains("and 1 file changed or went away here."));
+    let mut status = TeamStatus::new(TeamState::Idle, 0, Vec::new());
+    status.replaced = Some(Replaced::new(3, "a1".into()));
+    assert_eq!(problem_lines(&status, 0, 0), ["In sync.".to_owned(), text]);
 }
