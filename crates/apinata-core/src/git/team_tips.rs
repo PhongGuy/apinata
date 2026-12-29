@@ -251,9 +251,17 @@ impl<'a> Address<'a> {
         let (authority, rest) = rest.split_once('/').unwrap_or((rest, ""));
         let host = authority.rsplit('@').next().unwrap_or("");
         let after = host.rsplit(']').next().unwrap_or("");
+        let scheme = scheme.to_ascii_lowercase();
+        let usual = match scheme.as_str() {
+            "ssh" => "22",
+            "https" => "443",
+            "http" => "80",
+            _ => "",
+        };
+        let port = after.split_once(':').map(|(_, port)| port);
         Address {
-            scheme: scheme.to_ascii_lowercase(),
-            port: after.split_once(':').map(|(_, port)| port),
+            scheme,
+            port: port.filter(|port| *port != usual),
             path: path(rest),
         }
     }
@@ -1082,6 +1090,10 @@ mod tests {
                 "ssh://team.invalid:22/a",
                 true,
             ),
+            (main, "https://team.invalid:443/core/api.git", true),
+            ("ssh://git@team.invalid:22/a", "git@team.invalid:a", true),
+            ("http://team.invalid:80/a", "http://team.invalid/a", true),
+            ("ssh://team.invalid:2222/a", "git@team.invalid:a", false),
             (main, "https://team.invalid:8443/core/api.git", false),
             (main, "https://other.invalid/core/api.git", false),
             (main, "https://team.invalid/core/web.git", false),
