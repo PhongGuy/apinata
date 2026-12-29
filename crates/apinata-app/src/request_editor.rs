@@ -80,7 +80,7 @@ use crate::script_section::{
 use crate::scroll_follow::FocusFollow;
 use crate::section::SectionEdit;
 use crate::send_model::{Restored, SendModel, SendState};
-use crate::settings::Orientation;
+use crate::settings::{self, Orientation};
 use crate::settings_section::{DocsSection, SettingsSection};
 use crate::sidebar::model::UNSAVED_LABEL;
 use crate::sio_messages_section::{SioEmit, SioMessagesSection};
@@ -1125,6 +1125,7 @@ impl RequestEditor {
         if let Some(app) = cx.try_global::<AppState>() {
             subs.push(cx.observe(&app.settings.clone(), |_, _, cx| cx.notify()));
         }
+        subs.extend(ui::on_density(cx, |e, _| e.follow.reveal()));
         let split = cx.new(|_| ResizableState::default());
         let split_sub = Self::watch_split(&split, cx);
         let split_axis = Self::orientation_in(cx);
@@ -3864,7 +3865,7 @@ impl Render for RequestEditor {
                 div()
                     .relative()
                     .flex_1()
-                    .min_h(style::SECTION_BODY_MIN)
+                    .min_h(style::section_body_min(cx))
                     .child(
                         // The body grows into the column's ring room, so its first controls
                         // keep their rings without moving.
@@ -3924,12 +3925,14 @@ impl Render for RequestEditor {
         // An untouched split favours the request on a short room, up to the height its
         // editor rows need, while the response keeps RESPONSE_FLOOR; where that floor does
         // not fit, or the ratio was dragged, the ratio rules.
+        let pane_needed =
+            style::request_pane_needed(settings::density(cx), crate::zoom::current(cx));
         let ratio = if axis == Orientation::Vertical
             && room > Pixels::ZERO
             && (ratio - style::DEFAULT_SPLIT_RATIO).abs() < f32::EPSILON
-            && room - style::resolve(style::REQUEST_PANE_NEEDED, window) >= style::RESPONSE_FLOOR
+            && room - pane_needed >= style::RESPONSE_FLOOR
         {
-            ratio.max(style::resolve(style::REQUEST_PANE_NEEDED, window) / room)
+            ratio.max(pane_needed / room)
         } else {
             ratio
         };
@@ -3944,7 +3947,7 @@ impl Render for RequestEditor {
             Orientation::Vertical => match rows_used {
                 Some(rows) => {
                     let need = rows
-                        + style::resolve(style::ROW_HEIGHT, window)
+                        + style::resolve(style::table_row(cx), window)
                         + style::resolve(style::SPACE_2, window);
                     if need <= room - floor {
                         need.max(min)
@@ -5272,7 +5275,7 @@ impl RequestEditor {
         // when this frame's layout disagrees.
         let overflows = ui::strip_overflows(&self.section_scroll);
         let editor = this.clone();
-        let bar = ui::tab_strip("sections")
+        let bar = ui::tab_strip("sections", cx)
             .track_scroll(&self.section_scroll)
             .selected_index(selected)
             .children(tabs)

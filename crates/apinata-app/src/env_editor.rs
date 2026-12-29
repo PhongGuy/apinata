@@ -284,7 +284,7 @@ impl EnvEditor {
         let extends = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
         let name_input =
             crate::hidden_tokens::input(window, cx, |s| s.placeholder("Environment name"));
-        let subs = vec![
+        let mut subs = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx)
             }),
@@ -343,6 +343,7 @@ impl EnvEditor {
                 },
             ),
         ];
+        subs.extend(ui::on_density(cx, |e, _| e.follow.reveal()));
         let mut editor = EnvEditor {
             workspace,
             compare: None,

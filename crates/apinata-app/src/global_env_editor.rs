@@ -130,7 +130,7 @@ impl GlobalEnvEditor {
         });
         let name_input =
             crate::hidden_tokens::input(window, cx, |s| s.placeholder("Environment name"));
-        let subs = vec![
+        let mut subs = vec![
             cx.observe_in(&workspace, window, |this, _, window, cx| {
                 this.refresh(window, cx);
                 let active = this.active(cx);
@@ -163,6 +163,7 @@ impl GlobalEnvEditor {
                 },
             ),
         ];
+        subs.extend(ui::on_density(cx, |e, _| e.follow.reveal()));
         let mut editor = GlobalEnvEditor {
             workspace,
             selected: None,

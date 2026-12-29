@@ -3,11 +3,11 @@
 use crate::support;
 
 use apinata_app::app::AppState;
-use apinata_app::settings::Settings;
+use apinata_app::settings::{Density, Settings};
 use apinata_app::sidebar::marker_id;
 use apinata_app::style::{
     FOCUS_RING_ROOM, METHOD_COLUMN, ROW_HEIGHT, SPACE_3, STATUS_BAR_HEIGHT, STRIP_CAP,
-    TAB_LINE_HEIGHT, TAB_SIZE, TEXT_CONTROL, at_zoom, sidebar_row, tab_strip_height, ui,
+    TAB_LINE_HEIGHT, TEXT_CONTROL, at_zoom, sidebar_row, tab_size, tab_strip_height, ui,
 };
 use gpui_kit::component::Size;
 use gpui_kit::test::TestWindowExt as _;
@@ -160,7 +160,7 @@ fn section_tab_labels_fit_their_strip_at_every_zoom(cx: &mut TestAppContext) {
     );
     assert!(heights[3] > heights[1], "strip grows by 200%: {heights:?}");
     assert!(
-        near(heights[1], tab_strip_height(1.0)),
+        near(heights[1], tab_strip_height(Density::Default, 1.0)),
         "100% keeps the default strip: {heights:?}"
     );
 }
@@ -175,9 +175,9 @@ fn the_kit_draws_the_strip_at_tab_strip_height_at_every_zoom(cx: &mut TestAppCon
         set(cx, |p| p.zoom = z);
         let strip = bounds(cx, &s, "section-strip");
         assert!(
-            near(strip.size.height, tab_strip_height(z)),
+            near(strip.size.height, tab_strip_height(Density::Default, z)),
             "{z}: {strip:?} against {:?}",
-            tab_strip_height(z)
+            tab_strip_height(Density::Default, z)
         );
     }
 }
@@ -187,7 +187,10 @@ fn the_kit_draws_the_strip_at_tab_strip_height_at_every_zoom(cx: &mut TestAppCon
 #[test]
 fn the_strip_height_never_falls_across_the_zoom_steps() {
     let steps: Vec<f32> = (5..=20).map(|tenth| tenth as f32 / 10.).collect();
-    let heights: Vec<Pixels> = steps.iter().map(|z| tab_strip_height(*z)).collect();
+    let heights: Vec<Pixels> = steps
+        .iter()
+        .map(|z| tab_strip_height(Density::Default, *z))
+        .collect();
     assert!(heights.windows(2).all(|p| p[0] <= p[1]), "{heights:?}");
     for (z, h) in steps.iter().zip(&heights) {
         let ringed = at_zoom(rems(2.), *z) + FOCUS_RING_ROOM * 2.;
@@ -244,8 +247,10 @@ fn tab_labels_draw_at_the_control_text_size(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn every_tab_bar_has_one_tab_size_at_every_zoom() {
-    assert_eq!(TAB_SIZE, Size::Large);
+fn only_compact_has_a_smaller_tab() {
+    assert_eq!(tab_size(Density::Compact), Size::Medium);
+    assert_eq!(tab_size(Density::Default), Size::Large);
+    assert_eq!(tab_size(Density::Comfortable), Size::Large);
 }
 
 #[gpui_kit::test]

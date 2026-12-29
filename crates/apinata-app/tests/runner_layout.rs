@@ -487,3 +487,23 @@ fn a_divider_parts_the_options_from_the_list(cx: &mut TestAppContext) {
     );
     assert!(divider.size.height > px(0.), "{divider:?}");
 }
+
+#[gpui_kit::test]
+fn result_rows_sit_closer_or_wider_with_the_density(cx: &mut TestAppContext) {
+    use apinata_app::settings::Density;
+    let (s, _) = ran(cx, 3, 1280., 900.);
+    let mut heights = Vec::new();
+    for (density, gap) in [
+        (Density::Compact, 2.5),
+        (Density::Default, 6.5),
+        (Density::Comfortable, 10.5),
+    ] {
+        set_prefs(cx, |p| p.density = density);
+        let a = bounds_of(cx, s.win, ("run-row", 0usize));
+        let b = bounds_of(cx, s.win, ("run-row", 1usize));
+        let got = f32::from(b.top() - a.bottom());
+        assert!((got - gap).abs() <= 0.5, "{density:?}: {a:?} then {b:?}");
+        heights.push(a.size.height);
+    }
+    assert!(heights.windows(2).all(|h| h[0] == h[1]), "{heights:?}");
+}

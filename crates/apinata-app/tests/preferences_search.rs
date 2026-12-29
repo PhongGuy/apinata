@@ -70,7 +70,7 @@ fn density_is_found_by_what_it_changes(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
-    for term in ["sidebar", "row height"] {
+    for term in ["sidebar", "row height", "sidebar, tabs", "tabs and tables"] {
         search(cx, &s, term);
         assert!(present(cx, s.win, "pref-density"), "{term}");
         assert!(!present(cx, s.win, "pref-zoom"), "{term}: still filtered");

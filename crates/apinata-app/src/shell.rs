@@ -3776,7 +3776,7 @@ impl Render for Shell {
         let mut dock_height = dock_height;
         // Collapsing is a view rule, so the open toggle is untouched; a change of layout
         // clears the split, as a toggle does, so the panel takes its new size.
-        let header = style::dock_header(crate::zoom::current(cx));
+        let header = style::dock_header(crate::settings::density(cx), crate::zoom::current(cx));
         let short = style::dock_collapses(
             between_bars,
             style::resolve(style::TAB_VIEW_MIN, window),
