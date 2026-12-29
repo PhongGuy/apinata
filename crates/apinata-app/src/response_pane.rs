@@ -776,7 +776,7 @@ struct EventsDrawn {
 fn at_end(list: &UniformListScrollHandle) -> Option<bool> {
     let state = list.0.borrow();
     let max = f32::from(state.base_handle.max_offset().y);
-    (max > 0.).then(|| max + f32::from(state.base_handle.offset().y) <= 1.)
+    (max > 0.).then(|| max + f32::from(state.base_handle.offset().y) <= 0.1)
 }
 
 /// Shows one `SendModel`'s state: a placeholder while idle or sending, else the result.

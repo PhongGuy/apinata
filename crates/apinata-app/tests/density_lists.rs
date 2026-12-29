@@ -542,7 +542,7 @@ fn assert_the_end_stays_through_the_zoom_keys(
     cx.simulate_window_resize(s.win, gpui_kit::size(px(1280.), px(800.)));
     frame(cx, s.win);
     for _ in 0..5 {
-        press_key(cx, s.win, "ctrl--");
+        press_key(cx, s.win, &secondary("-"));
     }
     for by in [2000., -30_000.] {
         let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
@@ -551,7 +551,7 @@ fn assert_the_end_stays_through_the_zoom_keys(
         frame(cx, s.win);
     }
     assert!(at_end(cx), "after the wheel");
-    press_key(cx, s.win, "ctrl-0");
+    press_key(cx, s.win, &secondary("0"));
     assert!(at_end(cx), "after the zoom");
 }
 
@@ -584,6 +584,58 @@ fn a_live_body_at_its_end_stays_through_the_zoom_keys(cx: &mut TestAppContext) {
     assert_the_end_stays_through_the_zoom_keys(cx, &s, "live-body", |cx| {
         present(cx, s.win, ("live-row", last))
     });
+    let model = editor.read_with(cx, |e, _| e.send_model().clone());
+    model.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &model);
+}
+
+// A slow touchpad scroll moves less than a pixel at a time, and must not be pulled back.
+fn assert_a_slow_scroll_leaves_the_end(
+    cx: &mut TestAppContext,
+    s: &Started,
+    list: &'static str,
+    last: (&'static str, usize),
+) {
+    let wheel = |cx: &mut TestAppContext, by| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+        cx.update_window(s.win, |_, w, cx| w.scroll(list, delta, cx))
+            .unwrap();
+        frame(cx, s.win);
+    };
+    wheel(cx, -100_000.);
+    // A finished list holds its end after this, a live one always does.
+    change(cx, s, |p| p.density = Density::Comfortable);
+    let before = bounds_of(cx, s.win, last).top();
+    for _ in 0..20 {
+        wheel(cx, 0.5);
+    }
+    let after = bounds_of(cx, s.win, last).top();
+    assert!(after - before >= px(9.), "{before:?} {after:?}");
+}
+
+#[gpui_kit::test]
+fn a_slow_scroll_leaves_the_end_of_finished_events(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    assert_a_slow_scroll_leaves_the_end(cx, &s, LIST, (ROW, 199));
+}
+
+#[gpui_kit::test]
+fn a_slow_scroll_leaves_the_end_of_live_events(cx: &mut TestAppContext) {
+    let (_col, s, editor) = many_events(cx, true);
+    assert_a_slow_scroll_leaves_the_end(cx, &s, LIST, (ROW, 199));
+    let model = editor.read_with(cx, |e, _| e.send_model().clone());
+    model.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &model);
+}
+
+#[gpui_kit::test]
+fn a_slow_scroll_leaves_the_end_of_a_live_body(cx: &mut TestAppContext) {
+    let (_col, s, editor) = many_events(cx, true);
+    let pane = editor.read_with(cx, |e, _| e.response().clone());
+    pane.update(cx, |p, cx| p.set_tab(ResponseTab::Body, cx));
+    frame(cx, s.win);
+    let last = pane.read_with(cx, |p, cx| p.live_rows(cx).len()) - 1;
+    assert_a_slow_scroll_leaves_the_end(cx, &s, "live-body", ("live-row", last));
     let model = editor.read_with(cx, |e, _| e.send_model().clone());
     model.update(cx, |m, cx| m.cancel(cx));
     finished(cx, &model);
