@@ -510,6 +510,7 @@ mod prompt_labels;
 mod prompt_resolve;
 mod prompt_runner;
 mod protobuf_config;
+mod push_routes;
 mod query_mismatch;
 mod ran_request_warnings;
 mod readable_saves;

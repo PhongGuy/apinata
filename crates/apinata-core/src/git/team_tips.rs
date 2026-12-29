@@ -373,7 +373,12 @@ fn answer(
 }
 
 /// Whether `local` holds the commit `tip`.
-fn holds(root: &Path, local: &str, tip: &str, opts: &GitOptions) -> Result<bool, SyncError> {
+pub(super) fn holds(
+    root: &Path,
+    local: &str,
+    tip: &str,
+    opts: &GitOptions,
+) -> Result<bool, SyncError> {
     let without = format!("^{local}");
     let args = ["rev-list", "--max-count=1", tip, &without];
     // Clocks that disagree can only make this list too long, so an empty one settles it.

@@ -1,4 +1,5 @@
-//! Pull (fetch, then fast-forward only) and push (never forced) for the branch HEAD is on.
+//! Pull (fetch, then fast-forward only) and push (only ever adding to what is there) for the branch
+//! HEAD is on.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use serde::Serialize;
 use super::branch::{self, SwitchError, Untracked, lines};
 use super::own_files::{path_list, refuse_own};
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
-use super::team_tips::{self, WayOut};
+use super::team_tips::{self, Team, WayOut};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
 
 /// What a pull did to the current branch.
@@ -424,9 +425,10 @@ pub(super) fn fast_forward(
 }
 
 /// Push the branch HEAD is on to its upstream, or with `set_upstream` to the same name on that
-/// remote and make it the upstream. The refspec carries no `+`, so a push is never forced; a
-/// detached HEAD, an unborn branch, a missing or gone upstream or an unknown remote refuses
-/// before git pushes. Uncommitted changes do not matter.
+/// remote and make it the upstream. A push to the upstream only ever adds to the tip that was last
+/// fetched: it is `Rewritten` when the branch holds commits the upstream dropped, and `Rejected` when
+/// it lacks that tip or the server's is another. A detached HEAD, an unborn branch, a missing or gone
+/// upstream or an unknown remote refuses before git pushes. Uncommitted changes do not matter.
 pub fn push(
     root: &Path,
     set_upstream: Option<&str>,
@@ -468,7 +470,20 @@ pub fn push(
     {
         return Err(SyncError::Busy { lock });
     }
-    let refspec = format!("{full}:{dst}");
+    let team = match set_upstream {
+        Some(_) => None,
+        None => Some(own_team(root, &remote, &tracking, &branch, &to, opts)?),
+    };
+    // The commit that was looked at, so a branch that moves meanwhile sends nothing else.
+    let refspec = match &team {
+        Some(_) => format!("{to}:{dst}"),
+        None => format!("{full}:{dst}"),
+    };
+    // Always with the id: git would else compare with a ref that any fetch may move.
+    let lease = team
+        .as_ref()
+        .filter(|team| !team.two_servers)
+        .map(|team| format!("--force-with-lease={dst}:{}", team.tip));
     // A remote reached over http must not hand the push on to another host.
     let mut args = vec![
         "-c",
@@ -481,6 +496,7 @@ pub fn push(
     if set_upstream.is_some() {
         args.push("--set-upstream");
     }
+    args.extend(lease.as_deref());
     args.extend(["--", &remote, &refspec]);
     let done = match git_stream_capture(&args, root, opts, cancel, &mut |_| {}) {
         Ok(done) => done,
@@ -501,8 +517,13 @@ pub fn push(
     if !done.success
         && let Some(('!', summary)) = line
     {
+        // Git's words for a server tip other than the leased one; a pull comes first there too.
+        let reason = match rejection_reason(summary) {
+            "stale info" => "fetch first",
+            reason => reason,
+        };
         return Err(SyncError::Rejected {
-            reason: rejection_reason(summary).to_owned(),
+            reason: reason.to_owned(),
             stderr: redact_url(&done.stderr),
         });
     }
@@ -527,6 +548,10 @@ pub fn push(
         }
         (false, _) => return Err(failed(redact_url(&done.stderr))),
     };
+    if let Some(team) = team {
+        let tip = to.clone();
+        team_tips::remember(root, &to, &Team { tip, ..team }, false, opts);
+    }
     Ok(Pushed {
         branch,
         upstream,
@@ -534,6 +559,35 @@ pub fn push(
         to,
         upstream_set: set_upstream.is_some(),
     })
+}
+
+/// The upstream behind `tracking`, as last fetched, that a push of my `branch` at `local` adds to:
+/// `Rewritten` when the branch holds commits it dropped, `Rejected` when it lacks the upstream's tip.
+fn own_team(
+    root: &Path,
+    remote: &str,
+    tracking: &str,
+    branch: &str,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<Team, SyncError> {
+    let tip = verify(root, &format!("{tracking}^{{commit}}"), opts)?
+        .ok_or_else(|| failed(format!("{tracking} does not name a commit")))?;
+    let team = team_tips::team(root, remote, tracking.to_owned(), tip, opts)?;
+    let own = std::slice::from_ref(&team);
+    let bases = team_tips::dropped(root, local, own, own, opts)?;
+    if !bases.is_empty() {
+        return Err(team_tips::refusal(root, &team, branch, local, bases, opts));
+    }
+    // A leased push would overwrite what the branch lacks. Another server's tip is not known here,
+    // so there git itself refuses.
+    if !team.two_servers && !team_tips::holds(root, local, &team.tip, opts)? {
+        return Err(SyncError::Rejected {
+            reason: "non-fast-forward".to_owned(),
+            stderr: String::new(),
+        });
+    }
+    Ok(team)
 }
 
 /// The flag and summary of the one ref line in `push --porcelain` output: the line whose second
