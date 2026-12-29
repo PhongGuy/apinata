@@ -62,7 +62,7 @@ use crate::tabs::{TabId, TabKind};
 use crate::workspace::{Workspace, WorkspaceEvent};
 use crate::{style, ui};
 use batch::{Batch, UndoClaim, Verb, bulk_delete_ask, permanent_delete_ask, single_delete_ask};
-use drop::{DragPreview, DraggedRow, DropZone, drop_target, drop_zone, multi_drop};
+use drop::{DragPreview, DraggedRow, DropRow, DropZone, drop_target, drop_zone, multi_drop};
 pub use history::RedoInTree;
 use history::{Step, TreeStep};
 use menu::{BulkEntry, MenuEntry, NEW_FOLDER_NAME, bulk_entries, clone_name, menu_entries};
@@ -1351,32 +1351,69 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// The row a drag is over and the zone of it, if any.
+    /// The row a drag is over and the zone of it the item lands in, if it lands there.
     pub fn hover(&self) -> Option<(SharedString, DropZone)> {
         self.hover.clone()
     }
 
-    // Records the zone under the pointer while it is inside the target's row, and forgets this
-    // row's zone once the pointer leaves it, so a drag released elsewhere leaves no indicator.
-    // A row from another collection shows none, since a drop moves only within one, and a set
-    // payload shows one only where `multi_drop` would accept it.
+    // The row of `n` as the drop rule sees it. The kept nodes have no children of their own, so
+    // what an open folder holds is found by path.
+    fn drop_row<'a>(&self, n: &'a Node) -> DropRow<'a> {
+        let holds = |r: &Node| {
+            r.kind != NodeKind::Empty
+                && r.root == n.root
+                && r.path.parent().as_ref() == Some(&n.path)
+        };
+        let open = n.kind == NodeKind::Folder && n.expanded && self.rows.values().any(holds);
+        DropRow {
+            path: &n.path,
+            kind: n.kind,
+            orderable: n.orderable,
+            open,
+        }
+    }
+
+    // The move that dropping the one row `dragged` in `zone` of `target` means, asked of the
+    // rows as they are now, since the tree can change during a drag.
+    fn single_drop(
+        &self,
+        target: &Node,
+        dragged: &DraggedRow,
+        zone: DropZone,
+    ) -> Option<DropTarget> {
+        let from = self.find(&dragged.root, &dragged.path)?;
+        drop_target(self.drop_row(from), self.drop_row(target), zone)
+    }
+
+    // The zone of `target` that what is dragged lands in when it is released in `zone`; `None`
+    // where a release moves nothing, as for a row from another collection.
+    fn landing(&self, target: &Node, dragged: &DraggedRow, zone: DropZone) -> Option<DropZone> {
+        if dragged.root != target.root {
+            return None;
+        }
+        if !dragged.also.is_empty() {
+            return multi_drop(&dragged.items(), &target.path, target.kind)
+                .map(|_| DropZone::Inside);
+        }
+        Some(match self.single_drop(target, dragged, zone)? {
+            DropTarget::Before(_) => DropZone::Before,
+            DropTarget::After(_) => DropZone::After,
+            _ => DropZone::Inside,
+        })
+    }
+
+    // Records the zone of the target's row the dragged row lands in while the pointer is inside
+    // that row, and forgets it once the pointer leaves, so a drag released elsewhere leaves no
+    // indicator. A place where a release moves nothing shows none.
     fn drag_over(&mut self, target: &Node, e: &DragMoveEvent<DraggedRow>, cx: &mut Context<Self>) {
         let id = &target.id;
-        let over = e.bounds.contains(&e.event.position);
-        let zone = match target.kind {
-            NodeKind::Empty => DropZone::Inside,
-            _ => drop_zone(e.event.position.y, e.bounds),
-        };
-        let dragged = e.drag(cx);
-        let allowed = dragged.root == target.root
-            && (dragged.also.is_empty()
-                || multi_drop(&dragged.items(), &target.path, target.kind, zone).is_some());
-        let hover = if over && allowed {
-            Some((id.clone(), zone))
-        } else if self.hover.as_ref().is_some_and(|(h, _)| h == id) {
-            None
-        } else {
-            return;
+        let zone = (e.bounds.contains(&e.event.position))
+            .then(|| drop_zone(e.event.position.y, e.bounds))
+            .and_then(|zone| self.landing(target, e.drag(cx), zone));
+        let hover = match zone {
+            Some(zone) => Some((id.clone(), zone)),
+            None if self.hover.as_ref().is_some_and(|(h, _)| h == id) => None,
+            None => return,
         };
         if hover != self.hover {
             self.hover = hover;
@@ -1408,10 +1445,10 @@ impl Sidebar {
             return;
         }
         if !dragged.also.is_empty() {
-            self.drop_set(target, dragged, zone, cx);
+            self.drop_set(target, dragged, cx);
             return;
         }
-        if let Some(to) = drop_target(&dragged.path, &target.path, target.kind, zone) {
+        if let Some(to) = self.single_drop(target, dragged, zone) {
             let item = dragged.path.clone();
             let op = TreeOp::Move {
                 item: item.clone(),
@@ -1422,13 +1459,7 @@ impl Sidebar {
         }
     }
 
-    fn drop_set(
-        &mut self,
-        target: &Node,
-        dragged: &DraggedRow,
-        zone: DropZone,
-        cx: &mut Context<Self>,
-    ) {
+    fn drop_set(&mut self, target: &Node, dragged: &DraggedRow, cx: &mut Context<Self>) {
         let root = target.root.clone();
         let Some(snapshot) = self.workspace.read(cx).snapshot(&root, cx) else {
             return;
@@ -1442,7 +1473,7 @@ impl Sidebar {
             .map(|(i, r)| (r.path.clone(), i))
             .collect();
         items.sort_by_key(|p| order.get(p).copied().unwrap_or(usize::MAX));
-        let Some(moving) = multi_drop(&items, &target.path, target.kind, zone) else {
+        let Some(moving) = multi_drop(&items, &target.path, target.kind) else {
             return;
         };
         let dir = if target.kind == NodeKind::Collection {

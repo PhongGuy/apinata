@@ -134,6 +134,8 @@ pub struct Row {
     pub disk: DiskState,
     /// The kind of an opaque row the app cannot send yet.
     pub unsupported: Option<Unsupported>,
+    /// Whether the item can take a place among its siblings, as `Sibling::is_orderable` says.
+    pub orderable: bool,
 }
 
 /// A request's editable state.
@@ -706,6 +708,7 @@ impl Walk<'_> {
             let Some(path) = self.collection.item_path(sibling.path()) else {
                 continue;
             };
+            let orderable = sibling.is_orderable();
             match sibling {
                 Sibling::Folder(sub) => {
                     let target = Target::Folder(path.clone());
@@ -726,6 +729,7 @@ impl Walk<'_> {
                         dirty: view.dirty,
                         disk: mark(self.changed, &target, sub.disk_state().into()),
                         unsupported: None,
+                        orderable,
                     });
                     self.folders.insert(path, view);
                     self.folder(sub, depth + 1);
@@ -744,6 +748,7 @@ impl Walk<'_> {
                         depth,
                         dirty: request.is_dirty(),
                         unsupported: unopenable(request),
+                        orderable,
                     });
                 }
                 Sibling::Request(request) => {
@@ -756,6 +761,7 @@ impl Walk<'_> {
                         dirty: view.dirty,
                         disk: view.disk,
                         unsupported: None,
+                        orderable,
                     });
                     self.requests.insert(path, view);
                 }
@@ -771,6 +777,7 @@ impl Walk<'_> {
                     depth,
                     dirty: item.is_dirty(),
                     unsupported: Unsupported::from_type(item.kind()),
+                    orderable,
                 }),
                 _ => {}
             }
