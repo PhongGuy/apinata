@@ -58,6 +58,15 @@ fn fresh(sb: &Sandbox) -> PathBuf {
     sb.path().join("fresh")
 }
 
+/// The guide's steps up to the commit: `from` becomes `to`, and both files get their own text back.
+/// The one file on disk may hold the text of `kept`, and git can take it for `to` when size and
+/// time agree, so it is deleted first.
+fn part(sb: &Sandbox, col: &Path, from: &str, to: &str, kept: &str) {
+    sb.git(col, &["mv", from, to]);
+    fs::remove_file(col.join(to)).unwrap();
+    sb.git(col, &["restore", to, kept]);
+}
+
 fn ignores_case(col: &Path) -> bool {
     col.join(".GIT").exists()
 }
@@ -207,8 +216,7 @@ fn a_pair_in_head_blocks_sync_until_the_guides_steps_are_done() {
         };
         wait_for(&sync, Some(&text));
         assert_eq!(rev(&sb, &origin, "refs/heads/main"), tip);
-        sb.git(&col, &["mv", moved, to]);
-        sb.git(&col, &["restore", to, kept]);
+        part(&sb, &col, moved, to, kept);
         sb.git(&col, &["commit", "-q", "-m", "Rename one"]);
         sync.retry();
         wait_for(&sync, None);
@@ -222,6 +230,35 @@ fn a_pair_in_head_blocks_sync_until_the_guides_steps_are_done() {
         });
         assert_eq!(texts, ["one\n", "two\n"]);
     }
+}
+
+// Windows has no inode or change time for git to compare. This clone is told to do without them
+// too, and its index is made newer than both files, as it is after a slower clone.
+#[test]
+fn the_guides_steps_give_two_files_of_one_size_and_time_their_own_text() {
+    let sb = Sandbox::new();
+    base_with(&sb, &[]);
+    let pair = [("Foo.yml", Some("one\n")), ("foo.yml", Some("two\n"))];
+    theirs(&sb, &pair);
+    let col = fresh(&sb);
+    if !ignores_case(&col) {
+        return;
+    }
+    sb.git(&col, &["config", "core.trustctime", "false"]);
+    sb.git(&col, &["config", "core.checkStat", "minimal"]);
+    let index = fs::File::options()
+        .write(true)
+        .open(col.join(".git/index"))
+        .unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3);
+    index.set_modified(later).unwrap();
+    drop(index);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    part(&sb, &col, "Foo.yml", "Foo-2.yml", "foo.yml");
+
+    assert_eq!(text(&col, "Foo-2.yml"), "one\n");
+    assert_eq!(text(&col, "foo.yml"), "two\n");
 }
 
 fn listed(sb: &Sandbox, col: &Path, args: &[&str]) -> Vec<String> {
@@ -328,8 +365,7 @@ fn the_guides_steps_finish_an_open_merge() {
             sb.git(&col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
         }
         told(commit_all(&col, "m", &sb.options()));
-        sb.git(&col, &["mv", "Foo.yml", "Foo-2.yml"]);
-        sb.git(&col, &["restore", "Foo-2.yml", "foo.yml"]);
+        part(&sb, &col, "Foo.yml", "Foo-2.yml", "foo.yml");
         if rebase {
             sb.git(&col, &["-c", "core.editor=true", "rebase", "--continue"]);
             assert_eq!(sb.git(&col, &["branch", "--show-current"]), "clash\n");
@@ -1105,8 +1141,7 @@ fn a_conflict_after_the_guides_steps_goes_through() {
     if !ignores_case(&col) {
         return;
     }
-    sb.git(&col, &["mv", "Foo.yml", "Foo-2.yml"]);
-    sb.git(&col, &["restore", "Foo-2.yml", "foo.yml"]);
+    part(&sb, &col, "Foo.yml", "Foo-2.yml", "foo.yml");
     sb.git(&col, &["commit", "-q", "-m", "Rename one"]);
     edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
     theirs(&sb, &[("b.txt", Some("theirs\n"))]);

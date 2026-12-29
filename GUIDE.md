@@ -3127,13 +3127,16 @@ folder:
 
 ```sh
 git mv Foo.yml Foo-2.yml
+rm Foo-2.yml
 git restore Foo-2.yml foo.yml
 git commit -m "Rename Foo.yml"
 ```
 
-For a file and a folder, `git mv` takes the one you see on disk, and
-`git restore` the new name and the other one. Then choose Retry in the Team sync
-dialog. If a teammate already renamed one, and you have no changes that aren't
+Don't leave out the second line (`del Foo-2.yml` in Command Prompt): the file can
+hold the text of `foo.yml`, and git doesn't always notice. For a file and a
+folder, `git mv` takes the one you see on disk. Delete it under its new name,
+then `git restore` that name and the other one. Then choose Retry in the Team
+sync dialog. If a teammate already renamed one, and you have no changes that aren't
 saved and pushed, close Apinata, run `git fetch` and then
 `git reset --hard "@{u}"` twice, and open Apinata again: the first run can leave
 one of the files missing.
