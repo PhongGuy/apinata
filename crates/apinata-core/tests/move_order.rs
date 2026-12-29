@@ -37,6 +37,14 @@ fn shown(c: &Collection, dir: &ItemPath) -> Vec<String> {
         .collect()
 }
 
+/// Every row of `dir` in the order shown, those that take no place too.
+fn rows(c: &Collection, dir: &ItemPath) -> Vec<String> {
+    let rows = c.folder(dir).expect("a folder").siblings();
+    (rows.iter())
+        .map(|s| c.item_path(s.path()).expect("inside").to_string())
+        .collect()
+}
+
 fn root() -> ItemPath {
     ItemPath::root()
 }
@@ -417,7 +425,18 @@ fn every_move_on_disk_lands_where_it_was_put() {
                     Some(t) => DropTarget::Before(ip(t)),
                 };
                 let case = format!("{pattern:?} {item} {to:?}");
-                c.move_item(&ip(item), to).expect("moves");
+                let (was, before) = (shown(&c, &root()), listing(dir.path()));
+                if let Err(err) = c.move_item(&ip(item), to) {
+                    // Only a row without an order stands between the item and its place.
+                    let TreeError::Unorderable { item: row } = &err else {
+                        panic!("{case}: {err:?}")
+                    };
+                    assert!(["x", "s.yml"].contains(&row.as_str()), "{case}: {row:?}");
+                    assert_eq!(was, want, "{case}: refused");
+                    assert_eq!(listing(dir.path()), before, "{case}: refused");
+                    moves += 1;
+                    continue;
+                }
                 assert_eq!(shown(&c, &root()), want, "{case}");
                 let again = Collection::open(dir.path()).expect("opens");
                 assert_eq!(shown(&again, &root()), want, "{case}: reopened");
@@ -434,4 +453,122 @@ fn every_move_on_disk_lands_where_it_was_put() {
         }
     }
     assert_eq!(moves, 225);
+}
+
+#[test]
+fn a_drop_across_a_row_without_an_order_moves_the_item() {
+    let (_dir, mut c) = open_files(&[
+        ("a/folder.yml", file("folder", "a", Some(1))),
+        ("b/folder.yml", BROKEN.to_owned()),
+        ("c/folder.yml", file("folder", "c", Some(3))),
+    ]);
+    assert_eq!(rows(&c, &root()), ["a", "b", "c"]);
+    c.move_item(&ip("c"), DropTarget::After(ip("a")))
+        .expect("moves");
+    assert_eq!(rows(&c, &root()), ["a", "c", "b"]);
+
+    let (_dir, mut c) = open_files(&[
+        ("a.yml", file("http", "a", Some(1))),
+        ("s.yml", file("soap", "s", Some(4))),
+        ("z.yml", file("http", "z", Some(5))),
+    ]);
+    assert_eq!(rows(&c, &root()), ["a.yml", "s.yml", "z.yml"]);
+    c.move_item(&ip("z.yml"), DropTarget::After(ip("a.yml")))
+        .expect("moves");
+    assert_eq!(rows(&c, &root()), ["a.yml", "z.yml", "s.yml"]);
+}
+
+#[test]
+fn a_drop_that_a_row_without_an_order_keeps_in_place_is_refused() {
+    let cases = [
+        ("z.yml", DropTarget::After(ip("a.yml"))),
+        ("a.yml", DropTarget::Before(ip("z.yml"))),
+    ];
+    for (from, to) in cases {
+        let (dir, mut c) = open_files(&[
+            ("a.yml", file("http", "a", Some(1))),
+            ("s.yml", file("soap", "s", Some(2))),
+            ("z.yml", file("http", "z", Some(2))),
+        ]);
+        assert_eq!(rows(&c, &root()), ["a.yml", "s.yml", "z.yml"]);
+        let before = listing(dir.path());
+        let err = c.move_item(&ip(from), to.clone()).expect_err("cannot move");
+        let TreeError::Unorderable { item } = &err else {
+            panic!("{from} {to:?}: {err:?}")
+        };
+        assert_eq!(item, &ip("s.yml"), "{from} {to:?}");
+        assert_eq!(listing(dir.path()), before, "{from} {to:?}");
+    }
+}
+
+/// Requests around a folder that gets a first number: in the folder of the drop, and in the one
+/// the item leaves.
+fn beside_a_plain_folder(o: &[(&str, String)]) -> (TempDir, Collection) {
+    let mut files = vec![
+        ("a.yml", file("http", "a", Some(1))),
+        ("b.yml", file("http", "b", Some(2))),
+        ("o/x.yml", request("x", 1)),
+        ("f/folder.yml", file("folder", "f", Some(3))),
+        ("f/p.yml", file("http", "p", Some(1))),
+    ];
+    files.extend(o.iter().cloned());
+    open_files(&files)
+}
+
+/// Both moves write a number for the folder `o`, after some for the requests.
+fn past_the_plain_folder() -> [DropTarget; 2] {
+    [
+        DropTarget::Before(ip("a.yml")),
+        DropTarget::Before(ip("f/p.yml")),
+    ]
+}
+
+#[test]
+fn a_folder_to_number_that_changed_on_disk_stops_the_move() {
+    for to in past_the_plain_folder() {
+        for gone in [false, true] {
+            let (dir, mut c) = beside_a_plain_folder(&[]);
+            if gone {
+                fs::remove_dir_all(dir.path().join("o")).expect("rm");
+            } else {
+                write(&dir, "o/folder.yml", &file("folder", "o", Some(4)));
+            }
+            let before = listing(dir.path());
+            let err = c
+                .move_item(&ip("b.yml"), to.clone())
+                .expect_err("o cannot be numbered");
+            assert!(
+                matches!(err, TreeError::Conflict { .. }),
+                "{to:?} gone {gone}: {err:?}"
+            );
+            assert_eq!(listing(dir.path()), before, "{to:?} gone {gone}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_to_number_that_became_a_link_stops_the_move() {
+    for to in past_the_plain_folder() {
+        for own_file in [false, true] {
+            let text = file("folder", "o", Some(9));
+            let own = [("o/folder.yml", text.clone())];
+            let (dir, mut c) = beside_a_plain_folder(if own_file { &own } else { &[] });
+            let outside = TempDir::new().expect("temp dir");
+            if own_file {
+                fs::write(outside.path().join("folder.yml"), &text).expect("write");
+            }
+            tree_support::swap(&dir, "o", outside.path());
+            let (before, theirs) = (listing(dir.path()), listing(outside.path()));
+            let err = c
+                .move_item(&ip("b.yml"), to.clone())
+                .expect_err("o is a link");
+            assert!(
+                matches!(err, TreeError::Conflict { .. }),
+                "{to:?} own {own_file}: {err:?}"
+            );
+            assert_eq!(listing(dir.path()), before, "{to:?} own {own_file}");
+            assert_eq!(listing(outside.path()), theirs, "{to:?} own {own_file}");
+        }
+    }
 }

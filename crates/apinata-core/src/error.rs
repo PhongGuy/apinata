@@ -1186,7 +1186,8 @@ pub enum TreeError {
         /// The item the operation was refused for.
         item: ItemPath,
     },
-    /// The item, or the sibling it was to go beside, takes no number, so nothing was moved.
+    /// The item, the sibling it was to go beside, or a row between the item and its place takes
+    /// no number, so nothing was moved.
     #[error(
         "`{item}` cannot be put in order: its file is broken, missing or of an unknown type, \
          so nothing was moved"

@@ -14,7 +14,7 @@ use crate::in_place::{
 };
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
-use crate::move_order::{Listed, Numbers, Slot, close_up, place};
+use crate::move_order::{Listed, Numbers, Slot, close_up, landing, place};
 use crate::naming::{
     create_unique, create_unique_numbered, next_unique, sanitize_name, suffixed,
     unique_rename_target, validate_name,
@@ -26,6 +26,7 @@ use crate::sequence::{
     SeqItem, place_restored, reorder_source, reset_order, return_ranked, sort_names,
 };
 use crate::trash::{Trash, TrashError, TrashHandle};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
@@ -1276,10 +1277,11 @@ impl Collection {
     /// a path the ignore rule hides, and `Conflict`, `ChangedOnDisk`, `UnsafeName` or `Io` like
     /// [`Collection::delete`], also for a drop in the item's own folder. `TargetChangedOnDisk`
     /// means the folder it was to go to is no longer a real one. `Unorderable` means the item or
-    /// the sibling takes no number; such an item still moves `Inside` or to the `End` of another
-    /// folder, as it is. `Refused` means a file to number holds an edit its kind refuses. All of
-    /// these come before the first write. `Renumber` means the item moved but a seq could not be
-    /// written, and `OrderNotSaved` that a move within one folder stopped while writing.
+    /// the sibling takes no number, or that a row without one keeps the item where it is; an item
+    /// without one still moves `Inside` or to the `End` of another folder, as it is. `Refused`
+    /// means a file to number holds an edit its kind refuses. All of these come before the first
+    /// write. `Renumber` means the item moved but a seq could not be written, and `OrderNotSaved`
+    /// that a move within one folder stopped while writing.
     pub fn move_item(&mut self, item: &ItemPath, to: DropTarget) -> Result<ItemPath, TreeError> {
         let invalid = || TreeError::InvalidMove { item: item.clone() };
         let source_dir = item.parent().ok_or_else(invalid)?;
@@ -1319,7 +1321,14 @@ impl Collection {
             (self.orderable_rows(&dir), left)
         };
         let rows: Vec<Listed> = others.iter().map(|(_, row)| *row).collect();
-        let from = from.filter(|_| stays);
+        // Past a row without an order the item is not in its place yet, though no row that takes
+        // a number stands between.
+        let between = if stays {
+            self.row_between(item, &to)
+        } else {
+            None
+        };
+        let from = from.filter(|_| stays && between.is_none());
         let unorderable = |path: &ItemPath| TreeError::Unorderable { item: path.clone() };
         let beside = |sibling: &ItemPath| {
             let at = others.iter().position(|(path, _)| path == sibling);
@@ -1341,6 +1350,12 @@ impl Collection {
                 place(&rows, row, from, Slot::Last { next })
             }
         };
+        // Numbers cannot take the item past that row, so it would stay where it is.
+        if let Some(row) = between
+            && numbers == Numbers::default()
+        {
+            return Err(unorderable(&row));
+        }
         let named = |list: &[(ItemPath, Listed)], numbers: Vec<(usize, u64)>| {
             let paths = numbers
                 .into_iter()
@@ -1355,6 +1370,7 @@ impl Collection {
         let own = |path: &ItemPath| numbers.item.map(|seq| (path.clone(), seq));
         let mut checked = changes.clone();
         checked.extend(own(item));
+        self.check_folder_files(&checked)?;
         self.check_targets(&checked)?;
         // An edit its kind refuses would stop the writing halfway.
         for doc in checked.iter().filter_map(|(path, _)| self.seq_file(path)) {
@@ -1431,8 +1447,17 @@ impl Collection {
 
     /// The items of `dir` that take a place, in the order it shows them.
     fn orderable_rows(&self, dir: &ItemPath) -> Vec<(ItemPath, Listed)> {
+        self.rows_where(dir, |row| row.is_orderable())
+    }
+
+    /// The items of `dir` that `keep` holds for, in the order it shows them.
+    fn rows_where(
+        &self,
+        dir: &ItemPath,
+        keep: impl Fn(&Sibling<'_>) -> bool,
+    ) -> Vec<(ItemPath, Listed)> {
         let rows = self.folder(dir).map(Folder::siblings).unwrap_or_default();
-        (rows.iter().filter(|row| row.is_orderable()))
+        (rows.iter().filter(|row| keep(row)))
             .filter_map(|row| {
                 let listed = Listed {
                     folder: matches!(row, Sibling::Folder(_)),
@@ -1441,6 +1466,28 @@ impl Collection {
                 Some((self.item_path(row.path())?, listed))
             })
             .collect()
+    }
+
+    /// The row next to `item` on the way to its place at `to` in the folder it is in, of all the
+    /// rows shown; `None` when it is in that place.
+    fn row_between(&self, item: &ItemPath, to: &DropTarget) -> Option<ItemPath> {
+        let mut rows = self.rows_where(&item.parent()?, |_| true);
+        let from = rows.iter().position(|(path, _)| path == item)?;
+        let (_, dragged) = rows.remove(from);
+        let at = |target: &ItemPath| rows.iter().position(|(path, _)| path == target);
+        let slot = match to {
+            DropTarget::Inside(_) => return None,
+            DropTarget::Before(t) => Slot::Before(at(t)?),
+            DropTarget::After(t) => Slot::After(at(t)?),
+            DropTarget::End(_) => Slot::Last { next: 0 },
+        };
+        let listed: Vec<Listed> = rows.iter().map(|(_, row)| *row).collect();
+        let next = match landing(&listed, dragged, slot).cmp(&from) {
+            Ordering::Equal => return None,
+            Ordering::Less => from - 1,
+            Ordering::Greater => from,
+        };
+        Some(rows.swap_remove(next).0)
     }
 
     /// The siblings in `dir` a sort renumbers: every numbered one but a broken folder.
@@ -1459,6 +1506,32 @@ impl Collection {
     fn check_targets(&self, changes: &[(ItemPath, u64)]) -> Result<(), TreeError> {
         for doc in changes.iter().filter_map(|(path, _)| self.seq_file(path)) {
             doc.check_unchanged()?;
+        }
+        Ok(())
+    }
+
+    /// `Conflict` before any write when a folder to number is gone or no longer a real one, or
+    /// has a `folder.yml` that was not there when it was loaded. Asked before its file is read,
+    /// which could be one outside the collection by now.
+    fn check_folder_files(&self, changes: &[(ItemPath, u64)]) -> Result<(), TreeError> {
+        for (path, _) in changes.iter().filter(|(p, _)| self.folder(p).is_some()) {
+            let dir = path.to_path(&self.root);
+            check_folders(&self.root, path).map_err(|refusal| match refusal {
+                Refusal::Changed => TreeError::Conflict { path: dir.clone() },
+                refusal => refusal.for_item(path, DiskAction::Moved),
+            })?;
+            let there = |path: &Path| match fs::symlink_metadata(path) {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(io_error(path, e)),
+            };
+            if !there(&dir)? {
+                return Err(TreeError::Conflict { path: dir });
+            }
+            let file = dir.join(FOLDER_FILE);
+            if self.seq_file(path).is_none() && there(&file)? {
+                return Err(TreeError::Conflict { path: file });
+            }
         }
         Ok(())
     }

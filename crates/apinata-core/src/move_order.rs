@@ -28,21 +28,32 @@ pub(crate) struct Numbers {
     pub(crate) item: Option<u64>,
 }
 
-/// The numbers that show `item` at `to` among `others`. `from` is the index in `others` it stood
-/// at when it is already in this folder; a move that leaves the order as it is writes nothing.
-/// Folders are shown first, so one put beside a request goes last of the folders, and a request
-/// put beside a folder goes first of the requests.
-pub(crate) fn place(others: &[Listed], item: Listed, from: Option<usize>, to: Slot) -> Numbers {
+/// The index at which `item` goes in when it lands at `to` among `others`.
+pub(crate) fn landing(others: &[Listed], item: Listed, to: Slot) -> usize {
     let folders = others.iter().take_while(|o| o.folder).count();
     let at = match to {
         Slot::Before(t) => t,
         Slot::After(t) => t + 1,
         Slot::Last { .. } => others.len(),
     };
-    let (at, own) = if item.folder {
-        (at.min(folders), 0..folders)
+    if item.folder {
+        at.min(folders)
     } else {
-        (at.max(folders), folders..others.len())
+        at.max(folders)
+    }
+}
+
+/// The numbers that show `item` at `to` among `others`. `from` is the index in `others` it stood
+/// at when it is already in this folder; a move that leaves the order as it is writes nothing.
+/// Folders are shown first, so one put beside a request goes last of the folders, and a request
+/// put beside a folder goes first of the requests.
+pub(crate) fn place(others: &[Listed], item: Listed, from: Option<usize>, to: Slot) -> Numbers {
+    let folders = others.iter().take_while(|o| o.folder).count();
+    let at = landing(others, item, to);
+    let own = if item.folder {
+        0..folders
+    } else {
+        folders..others.len()
     };
     if from == Some(at) {
         return Numbers::default();
