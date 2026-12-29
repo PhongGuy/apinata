@@ -7,7 +7,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use super::branch::{self, Untracked, lines};
-use super::dotenv::{Exposed, exclude_dotenv, hide_dotenv, release_dotenv, unstage_dotenv};
+use super::dotenv::{
+    Exposed, exclude_dotenv, folder_in_the_way, hide_dotenv, release_dotenv, unstage_dotenv,
+};
 use super::rebase::{PRE_SYNC, head, refuse_pair, replay_onto, write_step};
 use super::settle::{full_id, top_folder, unmerged};
 use super::stream::CancelFlag;
@@ -261,6 +263,15 @@ pub fn discard_changes(root: &Path, opts: &GitOptions) -> Result<(), GitError> {
     check_root(root)?;
     let top = &top_folder(root, opts)?;
     exclude_dotenv(root, opts).map_err(no_rule)?;
+    if let Some((folder, file)) = folder_in_the_way(top, opts).map_err(undiscarded)? {
+        return Err(nothing_discarded(
+            &format!(
+                "{folder} is a file in your team's collection, and putting it back would delete \
+                 {file}, which may hold secrets"
+            ),
+            "Move that file out of the collection",
+        ));
+    }
     release_dotenv(top, opts).map_err(undiscarded)?;
     write(&["reset", "-q", "--hard", "HEAD"], root, opts)?;
     // The reset can bring back a rule that shows a `.env` to git again.

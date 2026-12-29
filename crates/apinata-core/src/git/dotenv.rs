@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::settle::sync_folder;
+use super::settle::{self, rel_path, sync_folder};
 use super::{
     GitError, GitOptions, check_root, is_not_a_repo, run, settle_move, show_prefix, twins,
 };
@@ -285,6 +285,71 @@ pub(super) fn release_dotenv(top: &Path, options: &GitOptions) -> Result<(), Git
             Err(GitError::Malformed(why))
         }
     }
+}
+
+/// The first folder that holds a `.env` where HEAD has a file, and that `.env`: a hard reset
+/// deletes such a folder whole, ignored files and repositories in it included.
+pub(super) fn folder_in_the_way(
+    top: &Path,
+    options: &GitOptions,
+) -> Result<Option<(String, String)>, GitError> {
+    let replaced = replaced_folders(top, options)?;
+    let mut held = (replaced.iter()).filter_map(|r| Some((&r.folder, r.dotenv.first()?)));
+    Ok(held
+        .next()
+        .map(|(folder, file)| (settle::shown(folder), settle::shown(file))))
+}
+
+/// A real folder on disk where HEAD has a file, relative to the repository.
+struct Replaced {
+    folder: PathBuf,
+    /// Every file and folder named `.env` below it. A link by that name holds nothing itself.
+    dotenv: Vec<PathBuf>,
+}
+
+/// The disk is asked: git lists nothing of a repository in such a folder, and the disk knows
+/// whether it ignores case.
+fn replaced_folders(top: &Path, options: &GitOptions) -> Result<Vec<Replaced>, GitError> {
+    let mut found = Vec::new();
+    for path in head_files(top, options)? {
+        // A name that is refused can't be on this disk.
+        let Ok(folder) = rel_path(&path) else {
+            continue;
+        };
+        match top.join(&folder).symlink_metadata() {
+            Ok(meta) if meta.is_dir() => found.push(replaced(top, folder)?),
+            Ok(_) => {}
+            Err(e) if twins::not_there(&e) || e.kind() == io::ErrorKind::InvalidFilename => {}
+            Err(e) => return Err(unreadable(&folder, &e)),
+        }
+    }
+    Ok(found)
+}
+
+fn replaced(top: &Path, folder: PathBuf) -> Result<Replaced, GitError> {
+    let mut dotenv = Vec::new();
+    let mut open = vec![folder.clone()];
+    while let Some(folder) = open.pop() {
+        let failed = |e: io::Error| unreadable(&folder, &e);
+        for entry in fs::read_dir(top.join(&folder)).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let kind = entry.file_type().map_err(failed)?;
+            let path = folder.join(entry.file_name());
+            if entry.file_name().eq_ignore_ascii_case(".env") {
+                if !kind.is_symlink() {
+                    dotenv.push(path);
+                }
+            } else if kind.is_dir() {
+                open.push(path);
+            }
+        }
+    }
+    dotenv.sort();
+    Ok(Replaced { folder, dotenv })
+}
+
+fn unreadable(path: &Path, e: &io::Error) -> GitError {
+    GitError::Malformed(format!("{} cannot be read: {e}", settle::shown(path)))
 }
 
 /// Something unfinished that takes files from commits which HEAD does not have.

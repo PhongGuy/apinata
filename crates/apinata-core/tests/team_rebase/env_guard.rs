@@ -929,3 +929,29 @@ fn a_discard_that_was_cut_off_is_finished_by_the_next_one() {
         assert!(clean(&sb, &col), "{done}");
     }
 }
+
+#[test]
+fn discard_stops_where_a_folder_with_env_took_a_files_place() {
+    for repository in [false, true] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("api", Some("team\n"))]);
+        fs::remove_file(col.join("api")).unwrap();
+        if repository {
+            sb.git(&col, &["init", "-q", "-b", "main", "api"]);
+        }
+        write(&col, "api/v1/.env", SECRET);
+        write(&col, "a.txt", "mine\n");
+        assert_eq!(
+            stopped(discard_changes(&col, &sb.options())),
+            "Nothing was discarded: api is a file in your team's collection, and putting it back \
+             would delete api/v1/.env, which may hold secrets. Move that file out of the \
+             collection, choose Retry, then Discard again."
+        );
+        assert_eq!(text(&col, "api/v1/.env"), SECRET);
+        assert_eq!(text(&col, "a.txt"), "mine\n");
+        fs::rename(col.join("api/v1/.env"), sb.path().join("away.env")).unwrap();
+        discard_changes(&col, &sb.options()).unwrap();
+        assert_eq!(text(&col, "api"), "team\n");
+        assert_eq!(text(&col, "a.txt"), "a\n");
+    }
+}
