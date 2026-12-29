@@ -766,6 +766,17 @@ struct EventsDrawn {
     count: usize,
     // Whether the list stays at its end after its rows changed height there.
     hold_end: bool,
+    // The scroll offset the list last sat at its end with.
+    end: Option<Pixels>,
+    picked: Option<u64>,
+}
+
+// Whether `list` is scrolled to its end, or `None` when all of it fits. The kit rounds the
+// furthest offset but not the one it stops a scroll at, so the two can differ by a hair.
+fn at_end(list: &UniformListScrollHandle) -> Option<bool> {
+    let state = list.0.borrow();
+    let max = f32::from(state.base_handle.max_offset().y);
+    (max > 0.).then(|| max + f32::from(state.base_handle.offset().y) <= 1.)
 }
 
 /// Shows one `SendModel`'s state: a placeholder while idle or sending, else the result.
@@ -5260,9 +5271,6 @@ impl ResponsePane {
 
     // Picks stream event `ix` for the detail panel; picking it again closes the panel.
     fn select_event(&mut self, ix: u64, cx: &mut Context<Self>) {
-        // The details take room from the list; the picked row must not scroll out for them.
-        let drawn = self.events_drawn.get_mut();
-        drawn.hold_end = false;
         self.selected_event = (self.selected_event != Some(ix)).then_some(ix);
         cx.notify();
     }
@@ -5358,14 +5366,19 @@ impl ResponsePane {
     fn keep_events_place(&self, row: Pixels, count: usize) {
         let drawn = self.events_drawn.get();
         let changed = row != drawn.row && drawn.count > 0 && count > 0;
-        let at_end = self.events_scroll.is_scrolled_to_end() == Some(true);
-        // The panes around the list can settle a frame after the rows, so it holds its end until
-        // something else moves it.
-        let hold_end = at_end && (changed || (drawn.hold_end && drawn.count == count));
+        let offset = self.events_scroll.0.borrow().base_handle.offset().y;
+        // The list's box can change height a frame before or after its rows, so a list nobody
+        // has scrolled since is still at its end, and holds it until something else moves it.
+        let at_end = at_end(&self.events_scroll) == Some(true) || drawn.end == Some(offset);
+        // The details of a picked event take room from the list; its row must not scroll out.
+        let same = drawn.count == count && drawn.picked == self.selected_event;
+        let hold_end = at_end && (changed || (drawn.hold_end && same));
         self.events_drawn.set(EventsDrawn {
             row,
             count,
             hold_end,
+            end: (at_end && same).then_some(offset),
+            picked: self.selected_event,
         });
         let state = self.events_scroll.0.borrow();
         if hold_end {
@@ -5397,13 +5410,13 @@ impl ResponsePane {
         let count = shown.as_ref().map_or(total, |s| s.len());
         let row = style::resolve(style::table_row(cx), window);
         // Stay on the newest event only while a live list already sat at its end.
-        if live && count > 0 && self.events_scroll.is_scrolled_to_end().unwrap_or(true) {
+        if live && count > 0 && at_end(&self.events_scroll).unwrap_or(true) {
             self.events_scroll
                 .scroll_to_item(count - 1, ScrollStrategy::Bottom);
             self.events_drawn.set(EventsDrawn {
                 row,
                 count,
-                hold_end: false,
+                ..EventsDrawn::default()
             });
         } else {
             self.keep_events_place(row, count);
@@ -5863,7 +5876,7 @@ impl ResponsePane {
             .live()
             .map_or((0, 0), |l| (l.row_count(), l.skipped_lines()));
         // Stay on the newest row only while the list already sat at its end.
-        if count > 0 && self.live_scroll.is_scrolled_to_end().unwrap_or(true) {
+        if count > 0 && at_end(&self.live_scroll).unwrap_or(true) {
             self.live_scroll
                 .scroll_to_item(count - 1, ScrollStrategy::Bottom);
         }

@@ -445,6 +445,150 @@ fn live_events_at_their_end_stay_there(cx: &mut TestAppContext) {
     finished(cx, &model);
 }
 
+const SCALES: [f32; 4] = [1., 1.25, 1.5, 2.];
+const SMALL_ZOOMS: [f32; 5] = [0.5, 0.6, 0.7, 0.8, 0.9];
+
+// Runs `check` with the list wheeled to its end at each small zoom on each display scale, where
+// a row's height is seldom a whole number of pixels.
+fn at_the_end_of_each_small_zoom(
+    cx: &mut TestAppContext,
+    s: &Started,
+    list: &'static str,
+    mut check: impl FnMut(&mut TestAppContext, &str),
+) {
+    cx.simulate_window_resize(s.win, gpui_kit::size(px(1280.), px(800.)));
+    frame(cx, s.win);
+    for scale in SCALES {
+        cx.simulate_window_scale_factor_change(s.win, scale);
+        for zoom in SMALL_ZOOMS {
+            change(cx, s, |p| p.zoom = zoom);
+            frame(cx, s.win);
+            for by in [300., -100_000.] {
+                let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+                cx.update_window(s.win, |_, w, cx| w.scroll(list, delta, cx))
+                    .unwrap();
+                frame(cx, s.win);
+            }
+            check(cx, &format!("zoom {zoom}, scale {scale}"));
+        }
+    }
+}
+
+fn assert_events_wheeled_to_their_end_stay(cx: &mut TestAppContext, s: &Started) {
+    let mut lost = Vec::new();
+    at_the_end_of_each_small_zoom(cx, s, LIST, |cx, at| {
+        assert!(ends_with_last(cx, s.win, LIST, ROW), "{at}");
+        change(cx, s, |p| p.density = Density::Comfortable);
+        if !ends_with_last(cx, s.win, LIST, ROW) {
+            lost.push(format!("{at}, density"));
+        }
+        change(cx, s, |p| p.density = Density::Default);
+        wheel_events(cx, s, 300.);
+        wheel_events(cx, s, -100_000.);
+        change(cx, s, |p| p.zoom = 1.);
+        if !ends_with_last(cx, s.win, LIST, ROW) {
+            lost.push(format!("{at}, zoom"));
+        }
+    });
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[gpui_kit::test]
+fn finished_events_wheeled_to_their_end_stay_at_any_zoom(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    assert_events_wheeled_to_their_end_stay(cx, &s);
+}
+
+#[gpui_kit::test]
+fn live_events_wheeled_to_their_end_stay_at_any_zoom(cx: &mut TestAppContext) {
+    let (_col, s, editor) = many_events(cx, true);
+    assert_events_wheeled_to_their_end_stay(cx, &s);
+    let model = editor.read_with(cx, |e, _| e.send_model().clone());
+    model.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &model);
+}
+
+#[gpui_kit::test]
+fn a_live_body_wheeled_to_its_end_stays_at_any_zoom(cx: &mut TestAppContext) {
+    let (_col, s, editor) = many_events(cx, true);
+    let pane = editor.read_with(cx, |e, _| e.response().clone());
+    pane.update(cx, |p, cx| p.set_tab(ResponseTab::Body, cx));
+    frame(cx, s.win);
+    let last = pane.read_with(cx, |p, cx| p.live_rows(cx).len()) - 1;
+    let mut lost = Vec::new();
+    at_the_end_of_each_small_zoom(cx, &s, "live-body", |cx, at| {
+        assert!(present(cx, s.win, ("live-row", last)), "{at}");
+        change(cx, &s, |p| p.zoom = 1.);
+        frame(cx, s.win);
+        if !present(cx, s.win, ("live-row", last)) {
+            lost.push(at.to_owned());
+        }
+    });
+    let model = editor.read_with(cx, |e, _| e.send_model().clone());
+    model.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &model);
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+// The keys change the zoom as a person does: the box of the list gets its new height a frame
+// before the rows get theirs.
+fn assert_the_end_stays_through_the_zoom_keys(
+    cx: &mut TestAppContext,
+    s: &Started,
+    list: &'static str,
+    at_end: impl Fn(&mut TestAppContext) -> bool,
+) {
+    cx.simulate_window_scale_factor_change(s.win, 1.);
+    cx.simulate_window_resize(s.win, gpui_kit::size(px(1280.), px(800.)));
+    frame(cx, s.win);
+    for _ in 0..5 {
+        press_key(cx, s.win, "ctrl--");
+    }
+    for by in [2000., -30_000.] {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+        cx.update_window(s.win, |_, w, cx| w.scroll(list, delta, cx))
+            .unwrap();
+        frame(cx, s.win);
+    }
+    assert!(at_end(cx), "after the wheel");
+    press_key(cx, s.win, "ctrl-0");
+    assert!(at_end(cx), "after the zoom");
+}
+
+#[gpui_kit::test]
+fn finished_events_at_their_end_stay_through_the_zoom_keys(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    assert_the_end_stays_through_the_zoom_keys(cx, &s, LIST, |cx| {
+        ends_with_last(cx, s.win, LIST, ROW)
+    });
+}
+
+#[gpui_kit::test]
+fn live_events_at_their_end_stay_through_the_zoom_keys(cx: &mut TestAppContext) {
+    let (_col, s, editor) = many_events(cx, true);
+    assert_the_end_stays_through_the_zoom_keys(cx, &s, LIST, |cx| {
+        ends_with_last(cx, s.win, LIST, ROW)
+    });
+    let model = editor.read_with(cx, |e, _| e.send_model().clone());
+    model.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &model);
+}
+
+#[gpui_kit::test]
+fn a_live_body_at_its_end_stays_through_the_zoom_keys(cx: &mut TestAppContext) {
+    let (_col, s, editor) = many_events(cx, true);
+    let pane = editor.read_with(cx, |e, _| e.response().clone());
+    pane.update(cx, |p, cx| p.set_tab(ResponseTab::Body, cx));
+    frame(cx, s.win);
+    let last = pane.read_with(cx, |p, cx| p.live_rows(cx).len()) - 1;
+    assert_the_end_stays_through_the_zoom_keys(cx, &s, "live-body", |cx| {
+        present(cx, s.win, ("live-row", last))
+    });
+    let model = editor.read_with(cx, |e, _| e.send_model().clone());
+    model.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &model);
+}
+
 // The density can change while another tab of the response shows.
 #[gpui_kit::test]
 fn events_keep_their_top_row_while_another_tab_shows(cx: &mut TestAppContext) {
@@ -473,6 +617,19 @@ fn an_event_picked_at_the_end_stays_in_view_after_a_density_change(cx: &mut Test
     frame(cx, s.win);
     assert!(present(cx, s.win, (ROW, top)));
     assert!(top_row(cx, s.win, LIST, ROW) <= top);
+}
+
+#[gpui_kit::test]
+fn an_event_picked_at_the_end_stays_in_view_when_the_rows_grow(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    wheel_events(cx, &s, -100_000.);
+    let top = top_row(cx, s.win, LIST, ROW) + 1;
+    cx.update_window(s.win, |_, w, cx| w.click((ROW, top), cx))
+        .unwrap();
+    frame(cx, s.win);
+    change(cx, &s, |p| p.density = Density::Comfortable);
+    assert!(top_row(cx, s.win, LIST, ROW) <= top);
+    assert!(present(cx, s.win, (ROW, top)));
 }
 
 #[gpui_kit::test]
