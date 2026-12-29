@@ -313,12 +313,28 @@ pub(super) fn open_work(root: &Path, options: &GitOptions) -> Result<Option<Open
     }
     // From the top, since git lists only what is below its folder.
     let top = top_folder(root, options)?;
+    Ok(unmerged(&top, options)?.map(|_| Open::Conflicts))
+}
+
+/// The first unmerged file in the repository at `top`, and how many more there are.
+pub(super) fn unmerged(
+    top: &Path,
+    options: &GitOptions,
+) -> Result<Option<(String, usize)>, GitError> {
     let args = ["ls-files", "-u", "-z"];
-    let out = run::git(&args, &top, options)?;
-    match out.status.success() {
-        true => Ok((!out.stdout.is_empty()).then_some(Open::Conflicts)),
-        false => Err(out.failed(&args)),
+    let out = run::git(&args, top, options)?;
+    if !out.status.success() {
+        return Err(out.failed(&args));
     }
+    // A line per side that has the file, those of one file together, each path after a tab.
+    let mut paths: Vec<&[u8]> = (out.stdout.split(|b| *b == 0))
+        .filter_map(|entry| entry.splitn(2, |b| *b == b'\t').nth(1))
+        .collect();
+    paths.dedup();
+    let first = paths
+        .first()
+        .map(|p| String::from_utf8_lossy(p).into_owned());
+    Ok(first.map(|first| (first, paths.len() - 1)))
 }
 
 /// Log the files of the target that were left alone because they lie in another repository.
@@ -2023,5 +2039,60 @@ mod tests {
         drop(holder);
         settle_move(&bed.root, &bed.opts).unwrap();
         assert_eq!(bed.read("a.txt"), "old text\n");
+    }
+
+    /// `main` and `side` disagree about each of `files`, and the index holds both; `side` deletes
+    /// `b.txt`.
+    fn disagree(bed: &Bed, files: &[&str]) {
+        let all = |text: &'static str| files.iter().map(|f| (*f, Some(text))).collect::<Vec<_>>();
+        let base = bed.commit(&all("base\n"));
+        bed.git(&["switch", "-q", "-c", "side"]);
+        let theirs: Vec<_> = (files.iter())
+            .map(|f| (*f, (*f != "b.txt").then_some("side\n")))
+            .collect();
+        let side = bed.commit(&theirs);
+        bed.git(&["switch", "-q", "main"]);
+        let main = bed.commit(&all("main\n"));
+        bed.git(&["read-tree", "-m", &base, &main, &side]);
+    }
+
+    // Git lists a file once for each side that has it.
+    #[test]
+    fn each_unmerged_file_counts_once() {
+        let cases: [(&[&str], (&str, usize)); 3] = [
+            (&["a.txt"], ("a.txt", 0)),
+            (&["b.txt"], ("b.txt", 0)),
+            (&["a.txt", "b.txt", "d/c.txt"], ("a.txt", 2)),
+        ];
+        for (files, (first, more)) in cases {
+            let bed = Bed::new();
+            disagree(&bed, files);
+            let got = unmerged(&bed.root, &bed.opts).unwrap();
+            assert_eq!(got, Some((first.to_owned(), more)), "{files:?}");
+            let text = match crate::commit_all(&bed.root, "m", &bed.opts) {
+                Err(crate::CommitError::Held(text)) => text,
+                other => panic!("expected Held, got {other:?}"),
+            };
+            let start = match more {
+                0 => format!("{first} has a conflict from git"),
+                _ => format!("{first} and {more} more files have conflicts from git"),
+            };
+            assert!(text.starts_with(&start), "{text}");
+            bed.git(&["add", "-A"]);
+            assert_eq!(unmerged(&bed.root, &bed.opts).unwrap(), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_cannot_list_conflicts_commits_nothing() {
+        let bed = Bed::new();
+        disagree(&bed, &["a.txt"]);
+        let (head, index) = (bed.head(), bed.git(&["ls-files", "-s"]));
+        let opts =
+            bed.with_git("case \"$*\" in *\"ls-files -u\"*) echo broken >&2; exit 3 ;; esac");
+        let got = crate::commit_all(&bed.root, "m", &opts);
+        assert!(matches!(got, Err(crate::CommitError::Git(_))), "{got:?}");
+        assert_eq!((bed.head(), bed.git(&["ls-files", "-s"])), (head, index));
     }
 }

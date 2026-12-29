@@ -64,6 +64,10 @@ pub enum CommitError {
     /// Git has no author or committer name and email, so the commit did not run.
     #[error("git needs your name and email before it can commit")]
     NoIdentity,
+    /// An automatic commit waits for the person: a file has an unresolved conflict, or no branch is
+    /// checked out. Nothing was staged or written.
+    #[error("{0}")]
+    Held(String),
     /// A preflight git call failed.
     #[error(transparent)]
     Git(#[from] GitError),
