@@ -373,6 +373,16 @@ fn the_kept_commits_and_the_note_are_never_sent() {
     assert!(!sent(&sb).contains(SECRET));
 }
 
+/// A clone `cut` with one commit. Without `--no-local`, git ignores the depth for a path.
+fn shallow(sb: &Sandbox) -> PathBuf {
+    let args = ["clone", "-q", "--no-local", "--depth", "1"];
+    sb.git(sb.path(), &[&args[..], &["origin.git", "cut"]].concat());
+    let cut = sb.path().join("cut");
+    let asked = ["rev-parse", "--is-shallow-repository"];
+    assert_eq!(sb.git(&cut, &asked).trim(), "true");
+    cut
+}
+
 pub fn publish(sb: &Sandbox, col: &Path) -> Result<Pushed, SyncError> {
     push(col, Some("origin"), &CancelFlag::new(), &sb.options())
 }
@@ -491,9 +501,7 @@ fn what_is_no_rewrite_is_sent() {
     send(&sb, &first).unwrap();
 
     let col = shared(&sb);
-    let url = format!("file://{}", sb.path().join("origin.git").display());
-    sb.git(sb.path(), &["clone", "-q", "--depth", "1", &url, "cut"]);
-    let cut = sb.path().join("cut");
+    let cut = shallow(&sb);
     local_commit(&sb, &cut, "cut.txt");
     send(&sb, &cut).unwrap();
 
@@ -802,9 +810,7 @@ fn a_file_deleted_after_my_merge_stays_gone() {
 fn a_cut_in_a_shallow_clone_is_no_rewrite() {
     let sb = Sandbox::new();
     shared(&sb);
-    let url = format!("file://{}", sb.path().join("origin.git").display());
-    sb.git(sb.path(), &["clone", "-q", "--depth", "1", &url, "cut"]);
-    let cut = sb.path().join("cut");
+    let cut = shallow(&sb);
     teammate(&sb, &[("x.txt", Some("x\n"))]);
     hand(&sb, &cut).unwrap();
     teammate(&sb, &[("y.txt", Some("y\n"))]);
