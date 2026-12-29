@@ -5,7 +5,7 @@
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
 use crate::git_sync::{rev, wrapped};
-use crate::rewritten_history::{SECRET as PURGED, disagree, rewrite, sent, shared};
+use crate::rewritten_history::{KINDS, SECRET as PURGED, disagree, rewrite, sent, shared};
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
@@ -980,4 +980,44 @@ fn a_reader_follows_a_replaced_history_after_a_discard() {
     let mine = |r: &String| r.starts_with(&head) && r.ends_with("/mine");
     assert!(own_refs(&sb, &a).iter().any(mine));
     assert_eq!(origin(&sb, &["for-each-ref"]), server);
+}
+
+/// Another program fetched the rewrite already, so my own look before the push refuses, not the
+/// server.
+#[test]
+fn a_rewrite_that_was_fetched_already_is_followed_after_a_push() {
+    for how in KINDS {
+        let sb = Sandbox::new();
+        let a = shared(&sb);
+        let sync = start(config(&sb, &a, Role::Write));
+        wait("the start pull", || at_rest(&sync));
+        rewrite(&sb, how);
+        sb.git(&a, &["fetch", "-q"]);
+        write(&a, "mine.txt", "m\n");
+        sync.changed();
+        wait("my file", || {
+            origin_has(&sb, "mine.txt", "m") && at_rest(&sync)
+        });
+        assert!(sync.status().replaced.is_some(), "{how}");
+        assert!(!sent(&sb).contains(PURGED), "{how}");
+    }
+}
+
+/// Only the message of the last commit changed.
+#[test]
+fn a_rewrite_without_a_changed_file_tells_nothing() {
+    let sb = Sandbox::new();
+    let a = shared(&sb);
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("the start pull", || at_rest(&sync));
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["commit", "-q", "--amend", "-m", "other words"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    let tip = rev(&sb, &seed, "HEAD");
+    sync.remote_moved(None);
+    wait("the new history", || {
+        at_rest(&sync) && rev(&sb, &a, "HEAD") == tip
+    });
+    assert_eq!(sync.status().replaced, None);
+    assert!(!sb.path().join("copies/col.replaced").exists());
 }
