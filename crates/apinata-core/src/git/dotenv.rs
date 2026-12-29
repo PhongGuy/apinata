@@ -129,7 +129,8 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
 
 /// Take every `.env` that HEAD does not have out of the index again; the files stay. One saved
 /// after [`hide_dotenv`] looked can still have got in. One that an open merge, cherry-pick or
-/// revert brings is the team's own and stays staged.
+/// revert has with the same content is in the history already and stays staged; one with other
+/// content is an error that leaves the index alone, since either side may be the one to lose.
 pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exposed> {
     let mut staged = new_dotenv(top, options).map_err(unknown)?;
     let Some(first) = staged.first() else {
@@ -137,7 +138,7 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
     };
     // Without an answer it is neither committed nor unstaged: the next commit would then delete
     // the team's file for everybody.
-    let theirs = brought_in(top, options).map_err(|why| Exposed {
+    let unclear = |why: GitError| Exposed {
         what: format!(
             "{}, which may hold secrets, is new here, and it is unclear whether your team shares \
              it: {why}",
@@ -145,8 +146,34 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
         ),
         advice: "Fix this",
         found: true,
-    })?;
-    staged.retain(|path| !theirs.contains(path));
+    };
+    let mut theirs = Vec::new();
+    for operation in OPERATIONS {
+        let blobs = operation.dotenv(top, options).map_err(unclear)?;
+        theirs.push((operation, blobs));
+    }
+    if theirs.iter().any(|(_, blobs)| !blobs.is_empty()) {
+        let args = ["ls-files", "--stage", "-z"];
+        let mine = dotenv_blobs(&args, top, options).map_err(unclear)?;
+        let shared = |path: &Vec<u8>| {
+            let mut same = mine.iter().filter(|blob| blob.path == *path);
+            same.any(|blob| theirs.iter().any(|(_, blobs)| blobs.contains(blob)))
+        };
+        staged.retain(|path| !shared(path));
+        for (operation, blobs) in &theirs {
+            if let Some(blob) = blobs.iter().find(|blob| staged.contains(&blob.path)) {
+                return Err(Exposed {
+                    what: format!(
+                        "{}, which may hold secrets, differs from the one that the open {} has",
+                        shown(&blob.path),
+                        operation.name
+                    ),
+                    advice: operation.advice,
+                    found: true,
+                });
+            }
+        }
+    }
     let Some(file) = staged.first() else {
         return Ok(());
     };
@@ -199,28 +226,105 @@ fn unstage(top: &Path, paths: &[Vec<u8>], options: &GitOptions) -> Result<(), Gi
     }
 }
 
-/// Every `.env` in the commits that an unfinished merge, cherry-pick or revert takes files from.
-fn brought_in(top: &Path, options: &GitOptions) -> Result<BTreeSet<Vec<u8>>, GitError> {
-    let names = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
-    let named = run::git_paths(top, options, &names);
-    let Some([merge, pick, revert]) = named.as_deref() else {
-        let why = "git did not name its folder";
-        return Err(GitError::Malformed(why.to_owned()));
-    };
-    let mut commits = commits_in(merge)?;
-    commits.extend(commits_in(pick)?);
-    // A revert brings back what was there before the commit it names.
-    for id in commits_in(revert)? {
-        let parents = printed(&["rev-parse", &format!("{id}^@")], top, options)?;
-        let parents = String::from_utf8_lossy(&parents);
-        commits.extend(parents.lines().map(str::to_owned));
+/// Something unfinished that takes files from commits which HEAD does not have.
+struct Operation {
+    name: &'static str,
+    /// The file in the git dir that names the commits.
+    head: &'static str,
+    /// Whether the files come from the parents of those commits: a revert brings back what was
+    /// there before.
+    parents: bool,
+    advice: &'static str,
+}
+
+const OPERATIONS: [Operation; 3] = [
+    Operation {
+        name: "merge",
+        head: "MERGE_HEAD",
+        parents: false,
+        advice: "Check what is staged and finish the merge by hand",
+    },
+    Operation {
+        name: "cherry-pick",
+        head: "CHERRY_PICK_HEAD",
+        parents: false,
+        advice: "Check what is staged and finish the cherry-pick by hand",
+    },
+    Operation {
+        name: "revert",
+        head: "REVERT_HEAD",
+        parents: true,
+        advice: "Check what is staged and finish the revert by hand",
+    },
+];
+
+/// A path with the id of its content.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Blob {
+    path: Vec<u8>,
+    id: Vec<u8>,
+}
+
+impl Operation {
+    /// Every `.env` in the commits this operation takes files from; none when it is not open.
+    fn dotenv(&self, top: &Path, options: &GitOptions) -> Result<BTreeSet<Blob>, GitError> {
+        let named = run::git_paths(top, options, &[self.head]);
+        let Some([head]) = named.as_deref() else {
+            let why = "git did not name its folder";
+            return Err(GitError::Malformed(why.to_owned()));
+        };
+        let mut commits = commits_in(head)?;
+        if self.parents {
+            let mut before = Vec::new();
+            for id in commits {
+                let parents = printed(&["rev-parse", &format!("{id}^@")], top, options)?;
+                let parents = String::from_utf8_lossy(&parents);
+                before.extend(parents.lines().map(str::to_owned));
+            }
+            commits = before;
+        }
+        let mut found = BTreeSet::new();
+        for id in &commits {
+            let args = ["ls-tree", "-r", "-z", "--full-tree", id];
+            found.extend(dotenv_blobs(&args, top, options)?);
+        }
+        Ok(found)
     }
+}
+
+/// The entries named `.env` that `ls-tree` or `ls-files --stage` lists: some fields with the id
+/// among them, a tab, then the path.
+fn dotenv_blobs(
+    args: &[&str],
+    top: &Path,
+    options: &GitOptions,
+) -> Result<BTreeSet<Blob>, GitError> {
+    let listed = printed(args, top, options)?;
     let mut found = BTreeSet::new();
-    for id in &commits {
-        let args = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", id];
-        found.extend(dotenv_among(&args, top, options)?);
+    for entry in listed.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
+        let mut halves = entry.splitn(2, |&b| b == b'\t');
+        let (Some(fields), Some(path)) = (halves.next(), halves.next()) else {
+            let why = "git listed its files in an unknown way";
+            return Err(GitError::Malformed(why.to_owned()));
+        };
+        if !last_name(path).eq_ignore_ascii_case(b".env") {
+            continue;
+        }
+        let id = fields.split(|&b| b == b' ').find(|field| is_id(field));
+        let Some(id) = id else {
+            let why = "git listed a file without its id";
+            return Err(GitError::Malformed(why.to_owned()));
+        };
+        found.insert(Blob {
+            path: path.to_vec(),
+            id: id.to_vec(),
+        });
     }
     Ok(found)
+}
+
+fn is_id(text: &[u8]) -> bool {
+    matches!(text.len(), 40 | 64) && text.iter().all(u8::is_ascii_hexdigit)
 }
 
 /// The commits that git's state file at `path` names, one a line; none without the file.
@@ -233,9 +337,7 @@ fn commits_in(path: &Path) -> Result<Vec<String>, GitError> {
             return Err(GitError::Malformed(why));
         }
     };
-    let id =
-        |line: &str| matches!(line.len(), 40 | 64) && line.bytes().all(|b| b.is_ascii_hexdigit());
-    match !text.is_empty() && text.lines().all(id) {
+    match !text.is_empty() && text.lines().all(|line| is_id(line.as_bytes())) {
         true => Ok(text.lines().map(str::to_owned).collect()),
         false => {
             let why = format!("{} names no commit", path.display());

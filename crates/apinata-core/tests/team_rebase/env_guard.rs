@@ -6,15 +6,15 @@ use super::*;
 use crate::git_sync::wrapped;
 
 use apinata_core::{
-    Collection, CommitError, CommitOutcome, GitError, commit_all, discard_changes, ignore_dotenv,
-    settle_move,
+    Collection, CommitError, CommitOutcome, GitError, GitOptions, commit_all, discard_changes,
+    ignore_dotenv, settle_move,
 };
 
 const SECRET: &str = "TOKEN=s3cret-value\n";
 
 /// No commit on any ref and no index holds the secret, and the file still has it.
 fn safe(sb: &Sandbox, col: &Path, file: &str) {
-    let log = sb.git(col, &["log", "--all", "HEAD", "-p", "--format="]);
+    let log = sb.git(col, &["log", "--all", "HEAD", "-p", "-m", "--format="]);
     assert!(!log.contains("s3cret-value"), "{log}");
     // Against the empty tree this is the whole index.
     let empty = sb.git(col, &["hash-object", "-t", "tree", "--stdin", "-w"]);
@@ -467,4 +467,102 @@ fn an_undo_that_cannot_hide_env_ends_once_the_file_is_away() {
     write(&h.col, ".gitignore", "a/\n");
     commit_all(&h.col, "m", &sb.options()).unwrap().unwrap();
     safe(&sb, &h.col, ".env");
+}
+
+/// What `commit_all` says about a `.env` that is not the one of the open `operation`.
+fn differs(operation: &str) -> String {
+    format!(
+        "Nothing was committed: .env, which may hold secrets, differs from the one that the open \
+         {operation} has. Check what is staged and finish the {operation} by hand, then try again."
+    )
+}
+
+/// `main` has dropped the team's `.env`, and the branch `old` still tracks it. Both edited
+/// `b.txt`, so whatever takes from `old` stops there.
+fn old_branch_tracks_env(sb: &Sandbox) -> PathBuf {
+    let col = base_with(sb, &[("b.txt", Some("base\n")), (".env", Some(TEAMS))]);
+    sb.git(&col, &["switch", "-q", "-c", "old"]);
+    edit(sb, &col, &[("b.txt", Some("old\n"))]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    edit(sb, &col, &[("b.txt", Some("mine\n")), (".env", None)]);
+    col
+}
+
+/// Two calls refuse and leave the index alone, and no commit has the secret.
+fn refused_twice(sb: &Sandbox, col: &Path, opts: &GitOptions, operation: &str) {
+    let head = rev(sb, col, "HEAD");
+    for _ in 0..2 {
+        assert_eq!(refusal(commit_all(col, "m", opts)), differs(operation));
+        assert_eq!(rev(sb, col, "HEAD"), head);
+        assert_eq!(sb.git(col, &["show", ":.env"]), SECRET);
+        assert_eq!(text(col, ".env"), SECRET);
+        assert_eq!(rules(col), 0);
+    }
+}
+
+#[test]
+fn my_env_does_not_pass_for_one_an_old_branch_tracks() {
+    for (command, operation) in [("merge", "merge"), ("cherry-pick", "cherry-pick")] {
+        let sb = Sandbox::new();
+        let col = old_branch_tracks_env(&sb);
+        sb.git_fails(&col, &[command, "old"]);
+        write(&col, "b.txt", "both\n");
+        write(&col, ".env", SECRET);
+        sb.git(&col, &["add", "-f", ".env"]);
+        refused_twice(&sb, &col, &sb.options(), operation);
+        // By hand: mine out of the index, the rest committed. Sync then goes on.
+        sb.git(&col, &["rm", "-q", "--cached", ".env"]);
+        sb.git(&col, &["commit", "-q", "-m", "by hand"]);
+        write(&col, "own.txt", "mine\n");
+        commit_all(&col, "m", &sb.options()).unwrap().unwrap();
+        let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(names, "own.txt\n");
+        assert_eq!(rules(&col), 1);
+        safe(&sb, &col, ".env");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn my_env_saved_while_git_adds_does_not_pass_either() {
+    for (command, operation) in [("merge", "merge"), ("cherry-pick", "cherry-pick")] {
+        let sb = Sandbox::new();
+        let col = old_branch_tracks_env(&sb);
+        sb.git_fails(&col, &[command, "old"]);
+        write(&col, "b.txt", "both\n");
+        let env = col.join(".env");
+        let save = format!("echo TOKEN=s3cret-value > '{}'", env.display());
+        let (opts, _) = wrapped(&sb, "late", "add", &save, "");
+        refused_twice(&sb, &col, &opts, operation);
+    }
+}
+
+#[test]
+fn an_edit_of_the_env_a_merge_brings_is_neither_committed_nor_dropped() {
+    let sb = Sandbox::new();
+    let col = theirs_adds_env(&sb, false);
+    sb.git(&col, &["merge", "-q", "--no-commit", "theirs"]);
+    write(&col, ".env", SECRET);
+    refused_twice(&sb, &col, &sb.options(), "merge");
+    // With their text back the merge goes through by itself.
+    write(&col, ".env", TEAMS);
+    commits_only_theirs(&sb, &col);
+}
+
+#[test]
+fn a_merge_with_an_edited_env_can_be_finished_by_hand() {
+    let sb = Sandbox::new();
+    let col = theirs_adds_env(&sb, false);
+    sb.git(&col, &["merge", "-q", "--no-commit", "theirs"]);
+    write(&col, ".env", "HOST=both\n");
+    assert_eq!(
+        refusal(commit_all(&col, "m", &sb.options())),
+        differs("merge")
+    );
+    sb.git(&col, &["commit", "-q", "-m", "by hand"]);
+    write(&col, "own.txt", "mine\n");
+    commit_all(&col, "m", &sb.options()).unwrap().unwrap();
+    assert_eq!(sb.git(&col, &["show", "HEAD:.env"]), "HOST=both\n");
+    assert_eq!(rev(&sb, &col, "HEAD^^2"), rev(&sb, &col, "theirs"));
+    assert_eq!(rules(&col), 0);
 }
