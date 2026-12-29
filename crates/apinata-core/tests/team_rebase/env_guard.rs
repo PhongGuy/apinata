@@ -317,6 +317,7 @@ fn a_merge_keeps_the_env_of_the_team() {
     let col = theirs_adds_env(&sb, true);
     sb.git_fails(&col, &["merge", "-q", "theirs"]);
     write(&col, "b.txt", "both\n");
+    sb.git(&col, &["add", "b.txt"]);
     commits_only_theirs(&sb, &col);
     assert_eq!(rev(&sb, &col, "HEAD^2"), rev(&sb, &col, "theirs"));
 }
@@ -333,6 +334,7 @@ fn a_cherry_pick_and_a_revert_keep_the_env_of_the_team() {
     let col = theirs_adds_env(&sb, true);
     sb.git_fails(&col, &["cherry-pick", "theirs"]);
     write(&col, "b.txt", "both\n");
+    sb.git(&col, &["add", "b.txt"]);
     commits_only_theirs(&sb, &col);
 
     let sb = Sandbox::new();
@@ -342,6 +344,7 @@ fn a_cherry_pick_and_a_revert_keep_the_env_of_the_team() {
     edit(&sb, &col, &[("b.txt", Some("two\n"))]);
     sb.git_fails(&col, &["revert", "--no-edit", "HEAD~1"]);
     write(&col, "b.txt", "both\n");
+    sb.git(&col, &["add", "b.txt"]);
     commits_only_theirs(&sb, &col);
 }
 
@@ -507,6 +510,7 @@ fn my_env_does_not_pass_for_one_an_old_branch_tracks() {
         let col = old_branch_tracks_env(&sb);
         sb.git_fails(&col, &[command, "old"]);
         write(&col, "b.txt", "both\n");
+        sb.git(&col, &["add", "b.txt"]);
         write(&col, ".env", SECRET);
         sb.git(&col, &["add", "-f", ".env"]);
         refused_twice(&sb, &col, &sb.options(), operation);
@@ -530,6 +534,7 @@ fn my_env_saved_while_git_adds_does_not_pass_either() {
         let col = old_branch_tracks_env(&sb);
         sb.git_fails(&col, &[command, "old"]);
         write(&col, "b.txt", "both\n");
+        sb.git(&col, &["add", "b.txt"]);
         let env = col.join(".env");
         let save = format!("echo TOKEN=s3cret-value > '{}'", env.display());
         let (opts, _) = wrapped(&sb, "late", "add", &save, "");

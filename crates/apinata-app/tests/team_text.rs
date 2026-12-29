@@ -125,13 +125,28 @@ fn a_busy_team_file_asks_to_try_again() {
 
 #[test]
 fn no_text_uses_a_double_dash_an_emoji_or_another_client_name() {
-    for e in all() {
-        for text in [error_text(&e), sign_in_error_text(&e)] {
-            assert!(!text.is_empty(), "{e:?}");
-            assert!(!text.contains(" -- "), "{text}");
-            assert!(!text.to_lowercase().contains("bruno"), "{text}");
-            assert!(text.chars().all(|c| (c as u32) < 0x2000), "{text}");
-        }
+    let mut texts: Vec<String> = (all().iter())
+        .flat_map(|e| [error_text(e), sign_in_error_text(e)])
+        .collect();
+    for message in [
+        "a.yml has a conflict from git that is not resolved yet, so nothing is sent to your team. \
+         Resolve it, then stage it in Changes or run git add. Sync goes on by itself.",
+        "No branch is checked out here, as in the middle of a rebase, so nothing is sent to your \
+         team. Finish the rebase or switch to a branch. Sync goes on by itself.",
+    ] {
+        let block = Block::Held {
+            message: message.into(),
+        };
+        texts.push(problem_toast("api", &block));
+        let status = TeamStatus::new(TeamState::Blocked(block), 1, vec![]);
+        texts.extend(problem_lines(&status, 0, 0));
+        texts.push(sync_status(&status, false, 0, 0).1);
+    }
+    for text in texts {
+        assert!(!text.is_empty());
+        assert!(!text.contains(" -- "), "{text}");
+        assert!(!text.to_lowercase().contains("bruno"), "{text}");
+        assert!(text.chars().all(|c| (c as u32) < 0x2000), "{text}");
     }
 }
 
@@ -546,4 +561,24 @@ fn a_clash_on_a_path_windows_reads_as_another_names_every_reason() {
              which Windows reads as another path, so nothing was changed."
         );
     }
+}
+
+#[test]
+fn a_held_sync_shows_its_own_text_and_waits_for_the_person() {
+    let block = Block::Held {
+        message: "a.yml has a conflict from git.".into(),
+    };
+    assert_eq!(
+        problem_toast("api", &block),
+        "Sync of api stopped: something in git is waiting for you."
+    );
+    let status = TeamStatus::new(TeamState::Blocked(block), 0, vec![]);
+    assert_eq!(
+        problem_lines(&status, 0, 0),
+        ["a.yml has a conflict from git."]
+    );
+    assert_eq!(
+        sync_status(&status, false, 0, 0),
+        (SyncKind::Problem, "problem: waiting for you".to_owned())
+    );
 }

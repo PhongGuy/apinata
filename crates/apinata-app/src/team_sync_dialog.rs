@@ -272,7 +272,10 @@ impl Render for SyncView {
         let retry = matches!(
             state,
             Some(TeamState::Blocked(
-                Block::Refused { .. } | Block::Hook { .. } | Block::Failed { .. }
+                Block::Refused { .. }
+                    | Block::Hook { .. }
+                    | Block::Held { .. }
+                    | Block::Failed { .. }
             ))
         )
         .then(|| {

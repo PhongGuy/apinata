@@ -7,7 +7,7 @@ use std::path::Path;
 use super::branch::{self, Untracked, lines};
 use super::dotenv::{Exposed, hide_dotenv, unstage_dotenv};
 use super::rebase::{PRE_SYNC, head, replay_onto, write_step};
-use super::settle::top_folder;
+use super::settle::{top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
@@ -21,7 +21,8 @@ use super::{
 /// Stage every change in the repository (`add -A`, so ignored files stay out) and commit it with
 /// git's own identity and hooks. `None` when nothing was left to commit. A `.env` that HEAD does
 /// not have is never committed: git is made to ignore it, and where that fails nothing is
-/// committed and the error is `Unfinished`.
+/// committed and the error is `Unfinished`. While a file has an unresolved conflict, or no branch
+/// is checked out, nothing is staged or written either, and the error is `Held`.
 pub fn commit_all(
     root: &Path,
     message: &str,
@@ -31,6 +32,7 @@ pub fn commit_all(
     // `add -A` would take in whatever a cut-off pull left half written.
     settle_move(root, opts)?;
     let top = &top_folder(root, opts)?;
+    waits_for_the_person(top, opts)?;
     hide_dotenv(top, opts).map_err(uncommitted)?;
     write(&["add", "-A"], root, opts)?;
     unstage_dotenv(top, opts).map_err(uncommitted)?;
@@ -42,6 +44,35 @@ pub fn commit_all(
         Some(1) => commit(root, message, opts).map(Some),
         _ => Err(out.failed(&args).into()),
     }
+}
+
+/// Answers `Held` while a file has an unresolved conflict or no branch is checked out. A finished
+/// merge passes, since git lists no unmerged file once each one was added.
+fn waits_for_the_person(top: &Path, opts: &GitOptions) -> Result<(), CommitError> {
+    let text = match unmerged(top, opts)? {
+        // Any other error is left for the push to report.
+        None => match current_branch(top, opts) {
+            Err(SyncError::Detached) => {
+                "No branch is checked out here, as in the middle of a rebase, so nothing is sent to \
+                 your team. Finish the rebase or switch to a branch. Sync goes on by itself."
+                    .to_owned()
+            }
+            _ => return Ok(()),
+        },
+        Some((path, 0)) => format!(
+            "{path} has a conflict from git that is not resolved yet, so nothing is sent to your \
+             team. Resolve it, then stage it in Changes or run git add. Sync goes on by itself."
+        ),
+        Some((path, more)) => {
+            let files = if more == 1 { "file" } else { "files" };
+            format!(
+                "{path} and {more} more {files} have conflicts from git that are not resolved \
+                 yet, so nothing is sent to your team. Resolve them, then stage them in Changes \
+                 or run git add. Sync goes on by itself."
+            )
+        }
+    };
+    Err(CommitError::Held(text))
 }
 
 fn uncommitted(e: Exposed) -> GitError {

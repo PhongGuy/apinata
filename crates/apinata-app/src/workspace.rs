@@ -4231,8 +4231,8 @@ impl Workspace {
     // Turns a watcher message into a reload through `send`. A failure drops only the watcher:
     // this runs inside the pump, which ends by itself once the finished loop closes its channel.
     fn on_watch(&mut self, root: &Path, msg: WatchMsg, cx: &mut Context<Self>) {
-        // A pull leaves a half-moved tree, and a team pull or squash conflict markers or a stopped
-        // rebase, which a reload would show as vanished requests; it is read once it is done.
+        // A pull, a team pull and a team squash leave a half-moved tree while git writes files,
+        // which a reload would show as vanished requests; it is read once it is done.
         let pulling = self.held_by(root, Hold::Pull);
         if !matches!(msg, WatchMsg::Failed(_))
             && let Some(entry) = self.entry_mut(root)
@@ -4256,7 +4256,16 @@ impl Workspace {
                 self.refresh_git(root, cx);
                 self.team_changed(root, cx);
             }
-            WatchMsg::Git => self.refresh_git(root, cx),
+            WatchMsg::Git => {
+                self.refresh_git(root, cx);
+                // Resolving a conflict may change only git's own files. A held commit writes
+                // nothing, so it can't wake itself; a refused one stages files and would loop.
+                if let Some(team) = self.entry(root).and_then(|e| e.team.as_ref())
+                    && matches!(team.status.state, TeamState::Blocked(Block::Held { .. }))
+                {
+                    team.sync.changed();
+                }
+            }
             WatchMsg::Rescan => {
                 self.send(root, Command::ReloadAll, cx);
                 self.refresh_git(root, cx);
@@ -5747,11 +5756,12 @@ fn carry_clashes(
 }
 
 // Whether `next` is the block `last` already announced. A commit hook's output may change on
-// every retry (a timestamp, a counter), so any two hook refusals are one problem; the other
-// blocks compare whole, since a secret refusal's findings are parsed fields, not raw output.
+// every retry (a timestamp, a counter), so any two hook refusals are one problem, and so are two
+// holds, since files are resolved one by one; the other blocks compare whole, since a secret
+// refusal's findings are parsed fields, not raw output.
 fn same_problem(last: &Block, next: &Block) -> bool {
     match (last, next) {
-        (Block::Hook { .. }, Block::Hook { .. }) => true,
+        (Block::Hook { .. }, Block::Hook { .. }) | (Block::Held { .. }, Block::Held { .. }) => true,
         _ => last == next,
     }
 }

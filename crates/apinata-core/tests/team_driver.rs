@@ -554,3 +554,71 @@ fn a_reader_is_not_told_to_discard_an_edit_git_hides() {
         assert_eq!(text(&a, "e.txt"), "PRIVATE\n", "{flag}");
     }
 }
+
+/// A clone whose `main`, which is pushed, and `side` changed the same line of `a.txt`.
+fn split(sb: &Sandbox) -> PathBuf {
+    let a = cloned(sb);
+    sb.git(&a, &["switch", "-q", "-c", "side"]);
+    write(&a, "a.txt", "side\n");
+    sb.commit_all(&a, "side");
+    sb.git(&a, &["switch", "-q", "main"]);
+    write(&a, "a.txt", "main\n");
+    sb.commit_all(&a, "main");
+    sb.git(&a, &["push", "-q", "origin", "main"]);
+    a
+}
+
+fn held(sync: &TeamSync) -> bool {
+    matches!(&sync.status().state, TeamState::Blocked(Block::Held { message })
+        if message.starts_with("a.txt has a conflict from git"))
+}
+
+// A cherry-pick, since its one commit is replayed whole when the push finds a newer remote.
+#[test]
+fn sync_waits_for_a_conflict_and_then_pushes() {
+    let sb = Sandbox::new();
+    let a = split(&sb);
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("the start pull", || settled(&sync));
+    sb.git_fails(&a, &["cherry-pick", "side"]);
+    write(&a, "c.txt", "c\n");
+    let head = rev(&sb, &a, "HEAD");
+    sync.changed();
+    wait("the hold", || held(&sync));
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.remote_moved(None);
+    assert!(sync.flush(Duration::from_secs(20)));
+    assert!(held(&sync), "{:?}", sync.status());
+    assert_eq!(rev(&sb, &a, "HEAD"), head);
+    assert!(!a.join("x.txt").exists(), "a pull waits too");
+    assert!(!origin_has(&sb, "c.txt", "c"));
+
+    write(&a, "a.txt", "both\n");
+    sb.git(&a, &["add", "a.txt"]);
+    sync.changed();
+    wait("the push", || {
+        origin_has(&sb, "a.txt", "both") && origin_has(&sb, "c.txt", "c")
+    });
+    wait("idle", || settled(&sync));
+    assert_eq!(text(&a, "x.txt"), "x\n");
+    let sent = origin(&sb, &["log", "-p", "--all"]).unwrap();
+    assert!(!sent.contains("<<<<<<<"), "{sent}");
+}
+
+#[test]
+fn stopping_the_merge_lets_the_owed_pull_run() {
+    let sb = Sandbox::new();
+    let a = split(&sb);
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("the start pull", || settled(&sync));
+    sb.git_fails(&a, &["merge", "-q", "side"]);
+    sync.changed();
+    wait("the hold", || held(&sync));
+    let tip = teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.remote_moved(None);
+    assert!(sync.flush(Duration::from_secs(20)));
+    sb.git(&a, &["merge", "--abort"]);
+    sync.changed();
+    wait("the pull", || rev(&sb, &a, "HEAD") == tip && settled(&sync));
+    assert_eq!(text(&a, "a.txt"), "main\n");
+}

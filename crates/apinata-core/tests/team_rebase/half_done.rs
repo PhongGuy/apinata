@@ -70,7 +70,7 @@ pub fn text(col: &Path, rel: &str) -> String {
 }
 
 /// Every file, link and empty folder outside `.git`, as text that also names an executable.
-fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
+pub fn snapshot(dir: &Path) -> BTreeMap<PathBuf, String> {
     let (mut all, mut open) = (BTreeMap::new(), vec![dir.to_path_buf()]);
     while let Some(folder) = open.pop() {
         for entry in fs::read_dir(&folder).unwrap() {

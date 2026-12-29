@@ -3107,6 +3107,12 @@ server is back. Syncing needs git 2.31 or newer.
 Automatic sync never sends a new `.env`, since it may hold secrets; to share one
 on purpose, commit it by hand with `git add -f`.
 
+If you can write to the workspace, automatic sync sends and fetches nothing
+while a file has a conflict from a merge, rebase, cherry-pick or stash of your
+own, or no branch is checked out, and the Team sync dialog says what it waits
+for. Resolve the file, then stage it in Changes or run `git add`, and sync goes
+on by itself.
+
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
 so. Remove the secrets or fix what it names, save, then choose Retry.
