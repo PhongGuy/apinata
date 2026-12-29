@@ -1,5 +1,5 @@
 //! Bruno's sibling ordering and renumbering at `1301ea17`: `sortByNameThenSequence`
-//! (bruno-common), `resetSequencesInFolder` and the two `getReordered*` helpers (bruno-app
+//! (bruno-common), `resetSequencesInFolder` and `getReorderedItemsInSourceDirectory` (bruno-app
 //! `utils/collections`), over display names and seqs.
 
 use crate::collection::name_order;
@@ -146,38 +146,6 @@ pub(crate) fn reorder_source(items: &[SeqItem]) -> Vec<(usize, u64)> {
     changed(&stored, &reset_order(items))
 }
 
-/// `getReorderedItemsInTargetDirectory`: renumber, move `dragged` above or below `target`,
-/// renumber again. `items[dragged].seq` places the item (the target's seq for a
-/// cross-directory drop, as Bruno lists it); `dragged_stored`, its seq on disk, decides
-/// whether it is rewritten.
-pub(crate) fn reorder_target(
-    items: &[SeqItem],
-    target: usize,
-    dragged: usize,
-    below: bool,
-    dragged_stored: Option<u64>,
-) -> Vec<(usize, u64)> {
-    let mut stored: Vec<Option<u64>> = items.iter().map(|i| i.seq).collect();
-    stored[dragged] = dragged_stored;
-    let mut order = reset_order(items);
-    // `reset_order` lists every item index once.
-    #[allow(clippy::expect_used)]
-    let position = |i| {
-        order
-            .iter()
-            .position(|&x| x == i)
-            .expect("reset_order lists every index")
-    };
-    let (t, d) = (position(target), position(dragged));
-    let mut at = if below { t + 1 } else { t };
-    if d < at {
-        at -= 1;
-    }
-    let moved = order.remove(d);
-    order.insert(at, moved);
-    changed(&stored, &order)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,42 +203,6 @@ mod tests {
         assert!(reorder_source(&items(&[("a", Some(1)), ("b", Some(2))])).is_empty());
     }
 
-    #[test]
-    fn a_drop_above_moves_the_item_before_the_target() {
-        let list = items(&[("a", Some(1)), ("b", Some(2)), ("c", Some(3))]);
-        assert_eq!(
-            reorder_target(&list, 0, 2, false, Some(3)),
-            [(0, 2), (1, 3), (2, 1)]
-        );
-    }
-
-    #[test]
-    fn a_drop_below_moves_the_item_after_the_target() {
-        let list = items(&[("a", Some(1)), ("b", Some(2)), ("c", Some(3))]);
-        assert_eq!(
-            reorder_target(&list, 2, 0, true, Some(1)),
-            [(0, 3), (1, 1), (2, 2)]
-        );
-    }
-
-    #[test]
-    fn a_drop_also_closes_gaps_around_it() {
-        let list = items(&[("a", Some(2)), ("b", Some(5)), ("c", None)]);
-        assert_eq!(
-            reorder_target(&list, 1, 2, true, None),
-            [(0, 1), (1, 2), (2, 3)]
-        );
-    }
-
-    #[test]
-    fn a_dragged_item_is_compared_with_its_stored_seq_not_the_targets() {
-        // A cross-directory drop above `y`: `a` is placed with y's seq but stored as 7.
-        let list = items(&[("x", Some(1)), ("y", Some(2)), ("a", Some(2))]);
-        assert_eq!(
-            reorder_target(&list, 1, 2, false, Some(7)),
-            [(1, 3), (2, 2)]
-        );
-    }
     /// One restored item and its tail, in its old listed order.
     fn back(item: &'static str, tail: &[&'static str]) -> (&'static str, Vec<&'static str>) {
         (item, tail.to_vec())

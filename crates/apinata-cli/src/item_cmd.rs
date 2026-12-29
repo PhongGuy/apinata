@@ -26,6 +26,13 @@ struct PathDoc<'a> {
     path: &'a str,
 }
 
+/// Where `mv` left its item: the MCP tool's `Moved`.
+#[derive(Serialize)]
+struct MovedDoc<'a> {
+    path: &'a str,
+    changed: bool,
+}
+
 /// What `rm` removed, named the way `import --prune` names the trash.
 #[derive(Serialize)]
 struct RemovedDoc<'a> {
@@ -148,7 +155,16 @@ fn go(args: &ItemArgs) -> anyhow::Result<()> {
             let into = into.as_deref().map(|f| folder(Some(f)));
             let moved =
                 item_ops::move_item(&mut c, path, into, before.as_deref(), after.as_deref())?;
-            (format!("moved {path} to"), moved)
+            let (to, changed) = (moved.path().to_string(), moved.changed());
+            if json {
+                let doc = MovedDoc { path: &to, changed };
+                outln!("{}", serde_json::to_string(&doc)?);
+            } else if changed {
+                outln!("moved {path} to {to}");
+            } else {
+                outln!("{to} is already there, so nothing changed");
+            }
+            return Ok(());
         }
         ItemAction::Rm { path } => return remove(&mut c, path, &SystemTrash::new(), json),
         ItemAction::Restore { pruned: false, .. } => return restore(&mut c, json),

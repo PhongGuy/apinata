@@ -98,6 +98,7 @@ mod mcp_edit;
 mod method;
 mod mime_table;
 pub mod mock;
+mod move_order;
 mod multipart;
 mod naming;
 mod network;
@@ -303,7 +304,8 @@ pub use http_version::{HttpVersion, HttpVersionPolicy};
 pub use in_place::restore_blocker;
 pub use interpolate::{placeholders, unclosed_placeholder};
 pub use item_ops::{
-    FolderPatch, FolderSections, FolderUpdate, ItemError, NewRequest, Restored, RestoredAll,
+    FolderPatch, FolderSections, FolderUpdate, ItemError, MovedItem, NewRequest, Restored,
+    RestoredAll,
 };
 pub use item_path::ItemPath;
 pub use iteration_data::{DataFileError, IterationData, iteration_total};

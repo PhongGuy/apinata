@@ -468,11 +468,19 @@ fn the_filter_matches_draft_names() {
 
 #[test]
 fn draft_rows_are_neither_dragged_nor_dropped_on() {
-    use apinata_app::sidebar::drop::{DropZone, drop_target};
+    use apinata_app::sidebar::drop::{DropRow, DropZone, drop_target};
+    let (item, draft) = (ip("a.yml"), ip("untitled-1.draft"));
+    // Orderable on both sides, so only the kind can refuse.
+    let row = |path, kind| DropRow {
+        path,
+        kind,
+        orderable: true,
+        open: false,
+    };
     for kind in [NodeKind::Draft, NodeKind::UnsavedGroup] {
         for zone in [DropZone::Before, DropZone::Inside, DropZone::After] {
             assert_eq!(
-                drop_target(&ip("a.yml"), &ip("untitled-1.draft"), kind, zone),
+                drop_target(row(&item, NodeKind::Request), row(&draft, kind), zone),
                 None,
                 "{kind:?}"
             );

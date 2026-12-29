@@ -522,6 +522,7 @@ fn paste_greys_out_while_nothing_is_cut_or_copied(cx: &mut TestAppContext) {
         example: None,
         hint: None,
         unsupported: None,
+        orderable: true,
     };
     let sb = sidebar(cx, &s);
     let rows = [
@@ -625,6 +626,7 @@ fn the_sidebar_blocks_paste_on_rows_inside_the_copied_folder(cx: &mut TestAppCon
         example: None,
         hint: None,
         unsupported: None,
+        orderable: true,
     };
     let sb = sidebar(cx, &s);
     plain(cx, &s, "f");

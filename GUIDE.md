@@ -355,7 +355,11 @@ from the collection's presets (`--in <folder>`, `--kind`, `--method`, `--url`), 
 <name>` creates a folder, `cp <path> <name>` copies a request, or a folder with
 everything in it, beside itself, `rename <path> <name>` renames a request or folder
 with its file, and `mv <path>` moves one `--into` a folder (`.` is the root) or
-`--before` or `--after` a sibling, renumbering both places. `rm <path>` moves the item
+`--before` or `--after` a sibling, renumbering both places. The item lands where the list
+shows it. Folders always list above requests, so a folder put beside a request goes last of
+the folders, and a request put beside a folder goes first of the requests. A move to where
+it already is writes nothing and says so, and a place beside an item of an unknown type or a
+broken file is refused. `rm <path>` moves the item
 to the system trash and fails, leaving it in place, when there is none or the trash cannot
 take it, and `restore` puts back the newest item
 `rm` (or the MCP `delete_item` tool) trashed in this collection, refusing when something
@@ -366,7 +370,7 @@ a refusal lists; if any of them clashes with what is there now, nothing is resto
 and, with `--write`, removes them from those URLs; the requests' own URLs stay as they are.
 A name already taken in the folder
 gets a number, as `Find 1.yml`. Each prints the item's new path; `--format json` prints
-it as data. A request file that fails to load can still be renamed and removed:
+it as data, with `changed` for a move. A request file that fails to load can still be renamed and removed:
 `rename` renames only its file, since the name inside a file that does not parse
 cannot be rewritten, and neither changes the `seq` of the requests beside it.
 

@@ -4549,6 +4549,8 @@ pub fn notice_message(kind: &NoticeKind) -> Option<String> {
         | NoticeKind::Created(_)
         | NoticeKind::EnvironmentCreated(_)
         | NoticeKind::Moved { .. }
+        | NoticeKind::Unmoved(_)
+        | NoticeKind::Halfway(_)
         | NoticeKind::Deleted(_)
         | NoticeKind::Trashed { .. }
         | NoticeKind::ExampleDeleted { .. }

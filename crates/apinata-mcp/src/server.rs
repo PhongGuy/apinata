@@ -3399,13 +3399,15 @@ impl ApinataServer {
     #[tool(
         description = "Move the item at `path` into the folder `inside` (empty for the root), \
                        or above the sibling `before`, or below the sibling `after`; give exactly \
-                       one. Siblings are renumbered. Returns the new path.",
+                       one. Siblings are renumbered. Returns the new path and whether anything \
+                       changed; a place beside an item of an unknown type or a broken file is \
+                       refused.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn move_item(
         &self,
         Parameters(args): Parameters<MoveArgs>,
-    ) -> Result<Json<ItemPathResult>, String> {
+    ) -> Result<Json<tree::Moved>, String> {
         self.with_collection_write(move |c| tree::move_item(c, &args).map(Json))
             .await
     }

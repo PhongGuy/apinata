@@ -474,6 +474,8 @@ mod mock_limits;
 mod mock_scenarios;
 mod mock_server;
 mod module_changes;
+mod move_order;
+mod move_order_parity;
 mod nested_userinfo;
 mod network_ack;
 mod network_fixtures;
