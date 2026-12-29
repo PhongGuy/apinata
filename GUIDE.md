@@ -497,10 +497,10 @@ stays out of shell history. `--password` and `--passphrase` accept only a
 `{{variable}}` reference. `--password-stdin` and `--passphrase-stdin` read the value
 from one line of stdin, or a hidden prompt on a terminal, store it in the collection's
 `.env` (as `APINATA_PROXY_PASSWORD` or `APINATA_CERT_PASSPHRASE_<n>`, adding `.env` to
-`.gitignore`) and write a `{{process.env.NAME}}` reference to the file. `apinata
-network move-secrets` does the same for literal secrets already in the file. `show` and
-`list` print references as written and never a literal value. These settings are CLI
-and app only: the MCP server cannot change them.
+`.gitignore` unless git ignores it already) and write a `{{process.env.NAME}}` reference
+to the file. `apinata network move-secrets` does the same for literal secrets already in
+the file. `show` and `list` print references as written and never a literal value.
+These settings are CLI and app only: the MCP server cannot change them.
 
 ### Certificate checks and HTTP version
 
@@ -3116,6 +3116,18 @@ server is back. Syncing needs git 2.31 or newer.
 
 Automatic sync never sends a new `.env`, since it may hold secrets; to share one
 on purpose, commit it by hand with `git add -f`.
+
+In a team collection the app tells git on this computer to ignore every `.env`,
+in `.git/info/exclude`. Saving a secret there therefore doesn't change
+`.gitignore`, and your teammates don't get that rule from you.
+
+With read-only access, files you changed hold back updates. Discard in the Team
+sync dialog undoes your edits and deletes your new files, without the trash. It
+keeps every `.env` that your team doesn't share; one that your team shares goes
+back to the team's version. When Discard can't keep a `.env`, or would delete the
+file that a `.env` links to, it stops and names that file. Move the file itself,
+not the link, out of the collection, choose Retry, then Discard again. If a `.env`
+links to a file your team shares, edits in that file are undone like any other.
 
 Windows and most Macs take `Foo.yml` and `foo.yml`, or a folder `A` and a file
 `a`, for the same file. When a teammate's change would put two such names side by
