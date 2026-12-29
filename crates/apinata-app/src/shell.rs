@@ -1,6 +1,7 @@
 //! The window's root view: a title bar over a resizable sidebar and tab-area split, the
 //! open-collection flow, and the dialogs and notifications for workspace and save errors.
 
+use crate::theme;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::cell::Cell;
@@ -1065,20 +1066,16 @@ impl Shell {
         });
     }
 
-    // The choice flips against the mode on screen, so a System choice becomes the opposite
-    // fixed theme; `theme::follow` applies the write.
-    fn toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+    // The one writer behind the palette, a bound key and the strip's button;
+    // `theme::follow` applies the write.
+    fn toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = cx.try_global::<AppState>().map(|s| s.settings.clone()) else {
             return;
         };
-        let dark = gpui_kit::component::Theme::global(cx).mode.is_dark();
+        let system = theme::mode_for(ThemeChoice::System, window.appearance());
         settings.update(cx, |p, cx| {
             p.update(cx, |s| {
-                s.theme = if dark {
-                    ThemeChoice::Light
-                } else {
-                    ThemeChoice::Dark
-                }
+                s.theme = theme::next_theme(s.theme, system.is_dark())
             })
         });
     }

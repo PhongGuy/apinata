@@ -4,9 +4,13 @@
 use crate::support;
 
 use apinata_app::command::{Command, TreeOp};
+use apinata_app::icon_strip::theme_icon;
 use apinata_app::request_editor::TabAreaRoom;
+use apinata_app::settings::ThemeChoice;
 use apinata_app::style::{SideRoom, side_room};
+use apinata_app::theme::next_theme;
 use apinata_core::ItemPath;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Pixels, TestAppContext, VisualTestContext, px, size};
@@ -17,6 +21,7 @@ const STRIP: &[&str] = &[
     "strip-history",
     "strip-cookies",
     "strip-preferences",
+    "strip-theme",
 ];
 
 fn room(cx: &mut TestAppContext, s: &Started, w: f32, h: f32, zoom: f32) {
@@ -385,4 +390,82 @@ fn history_opens_with_only_the_scratch_pad_listed(cx: &mut TestAppContext) {
         frame(cx, s.win);
         present(cx, s.win, "history-palette")
     });
+}
+
+#[test]
+fn the_theme_goes_round_and_its_first_step_shows() {
+    use ThemeChoice::{Dark, Light, System};
+    let round = |dark: bool| {
+        let mut at = System;
+        [(); 3].map(|()| {
+            at = next_theme(at, dark);
+            at
+        })
+    };
+    assert_eq!(round(false), [Dark, Light, System]);
+    assert_eq!(round(true), [Light, Dark, System]);
+}
+
+#[test]
+fn the_theme_icon_follows_the_choice() {
+    assert_eq!(theme_icon(ThemeChoice::System), IconName::SunMoon);
+    assert_eq!(theme_icon(ThemeChoice::Light), IconName::Sun);
+    assert_eq!(theme_icon(ThemeChoice::Dark), IconName::Moon);
+}
+
+// The test window's system is light.
+#[gpui_kit::test]
+fn the_theme_button_cycles_and_says_which_is_on(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    let dark = |cx: &mut TestAppContext| {
+        cx.update(|cx| gpui_kit::component::Theme::global(cx).mode.is_dark())
+    };
+    assert_eq!(label(cx, &s, "strip-theme"), "Theme: System");
+    assert!(!dark(cx));
+    for (name, is_dark) in [
+        ("Theme: Dark", true),
+        ("Theme: Light", false),
+        ("Theme: System", false),
+    ] {
+        click(cx, &s, "strip-theme");
+        assert_eq!(label(cx, &s, "strip-theme"), name);
+        assert_eq!(dark(cx), is_dark, "{name}");
+    }
+}
+
+// Going from System to Light under a light system changes no colour, so only the strip's own
+// notice can redraw its name.
+#[gpui_kit::test]
+fn a_choice_made_in_preferences_shows_in_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    set_prefs(cx, |p| p.theme = ThemeChoice::Light);
+    next_frame(cx, s.win);
+    let name = cx
+        .update_window(s.win, |_, w, _| {
+            w.find("strip-theme").label().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(name.as_deref(), Some("Theme: Light"));
+}
+
+// A settings write redraws the strip only when the theme choice moved.
+#[gpui_kit::test]
+fn an_unrelated_setting_never_redraws_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    let strip = s.shell.read_with(cx, |sh, _| sh.icon_strip().clone());
+    let renders = |cx: &mut TestAppContext| strip.read_with(cx, |v, _| v.renders());
+    next_frame(cx, s.win);
+    let before = renders(cx);
+    set_prefs(cx, |p| p.line_numbers = !p.line_numbers);
+    next_frame(cx, s.win);
+    assert_eq!(renders(cx), before);
+    set_prefs(cx, |p| p.theme = ThemeChoice::Dark);
+    next_frame(cx, s.win);
+    assert!(renders(cx) > before, "the theme choice does");
 }

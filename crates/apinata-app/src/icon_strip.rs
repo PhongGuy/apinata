@@ -7,9 +7,12 @@ use gpui_kit::component::{ActiveTheme as _, Placement, Sizable as _, Size, v_fle
 use gpui_kit::prelude::*;
 use gpui_kit::{Action, App, Context, Entity, Subscription, TestSupportExt as _, Window, div};
 
+use crate::app::AppState;
 use crate::history_palette::OpenHistory;
-use crate::preferences::OpenPreferences;
+use crate::keymap::ToggleTheme;
+use crate::preferences::{self, OpenPreferences};
 use crate::search_dialog::OpenCollectionSearch;
+use crate::settings::ThemeChoice;
 use crate::shell::OpenCookies;
 use crate::sidebar::Sidebar;
 use crate::ui::LockButton as _;
@@ -20,6 +23,15 @@ use crate::{commands, style, ui};
 pub const SEARCH_LOCKED_TIP: &str = "Open a collection to search it";
 /// The tooltip of the locked History button.
 pub const HISTORY_LOCKED_TIP: &str = "Open a collection to see its history";
+
+/// The icon that stands for `choice` on the theme button.
+pub fn theme_icon(choice: ThemeChoice) -> IconName {
+    match choice {
+        ThemeChoice::System => IconName::SunMoon,
+        ThemeChoice::Light => IconName::Sun,
+        ThemeChoice::Dark => IconName::Moon,
+    }
+}
 
 // Which buttons have nothing to act on.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,28 +45,44 @@ pub struct IconStrip {
     workspace: Entity<Workspace>,
     sidebar: Entity<Sidebar>,
     locks: Locks,
+    theme: ThemeChoice,
     renders: usize,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl IconStrip {
     /// A strip whose Search follows `workspace`'s current collection and whose History follows
-    /// the rows `sidebar` lists.
+    /// the rows `sidebar` lists. The theme button follows the app's settings, when it has any.
     pub fn new(
         workspace: Entity<Workspace>,
         sidebar: Entity<Sidebar>,
         cx: &mut Context<Self>,
     ) -> Self {
         // The sidebar rebuilds its rows after the workspace's notice, so its own is needed too.
-        let subscriptions = [
+        let mut subscriptions = vec![
             cx.observe(&workspace, |this, _, cx| this.follow_locks(cx)),
             cx.observe(&sidebar, |this, _, cx| this.follow_locks(cx)),
         ];
         let locks = Self::locks(&workspace, &sidebar, cx);
+        let settings = cx.try_global::<AppState>().map(|s| s.settings.clone());
+        let theme = settings
+            .as_ref()
+            .map_or(ThemeChoice::System, |s| s.read(cx).get().theme);
+        // Every setting notifies here, so only a changed theme choice redraws the strip.
+        subscriptions.extend(settings.map(|settings| {
+            cx.observe(&settings, |this, settings, cx| {
+                let now = settings.read(cx).get().theme;
+                if now != this.theme {
+                    this.theme = now;
+                    cx.notify();
+                }
+            })
+        }));
         Self {
             workspace,
             sidebar,
             locks,
+            theme,
             renders: 0,
             _subscriptions: subscriptions,
         }
@@ -124,6 +152,19 @@ impl Render for IconStrip {
             window,
             cx,
         );
+        let choice = preferences::THEMES
+            .iter()
+            .find(|(choice, _)| *choice == self.theme)
+            .map_or("", |(_, name)| *name);
+        let theme = strip_button(
+            "strip-theme",
+            theme_icon(self.theme),
+            &format!("Theme: {choice}"),
+            &ToggleTheme,
+            None,
+            window,
+            cx,
+        );
         v_flex()
             .id("icon-strip")
             .test_support()
@@ -146,6 +187,7 @@ impl Render for IconStrip {
                     .min_h(style::SPACE_2),
             )
             .child(preferences)
+            .child(theme)
     }
 }
 

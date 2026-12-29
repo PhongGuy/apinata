@@ -63,6 +63,18 @@ fn the_window_has_a_title_bar_a_sidebar_and_a_tab_area(cx: &mut TestAppContext) 
     assert_eq!(sizes[0], px(200.));
 }
 
+// A shell without the app's settings still draws the strip, with the theme read as System.
+#[gpui_kit::test]
+fn a_bare_shell_reads_the_theme_as_system(cx: &mut TestAppContext) {
+    let (_files, win, _view) = shell(cx, Session::default());
+    let name = cx
+        .update_window(win, |_, w, _| {
+            w.find("strip-theme").label().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(name.as_deref(), Some("Theme: System"));
+}
+
 #[gpui_kit::test]
 fn the_sidebar_width_is_restored_and_saved(cx: &mut TestAppContext) {
     let start = Session {

@@ -73,7 +73,8 @@ pub const KEY_CONTEXT: &str = "Preferences";
 const MB: u64 = 1024 * 1024;
 /// The page the dialog opens at.
 const FIRST_PAGE: &str = "prefs-general";
-const THEMES: [(ThemeChoice, &str); 3] = [
+/// The theme choices with the names the app shows for them.
+pub(crate) const THEMES: [(ThemeChoice, &str); 3] = [
     (ThemeChoice::System, "System"),
     (ThemeChoice::Light, "Light"),
     (ThemeChoice::Dark, "Dark"),
