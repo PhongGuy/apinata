@@ -4,7 +4,7 @@ use crate::git_branch::cloned;
 use crate::git_support;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use apinata_core::{
     Branch, GitError, GitOptions, RemoteBranch, SwitchError, Upstream, branches, commit,
@@ -639,7 +639,7 @@ fn an_untracked_file_the_remote_branch_holds_refuses_the_switch_by_name() {
     assert_eq!(paths, &["b.txt"]);
     assert_eq!(
         e.to_string(),
-        "Switching would overwrite the untracked file b.txt. Move or remove it, then switch again."
+        "Switching would overwrite the untracked file b.txt. Move it, then switch again."
     );
     assert_eq!(head(&sb, &root), "main");
     assert!(
@@ -672,10 +672,319 @@ fn untracked_files_a_local_branch_holds_refuse_the_switch_by_name() {
     assert_eq!(
         e.to_string(),
         "Switching would overwrite these untracked files: b.txt, d/c.txt. \
-         Move or remove them, then switch again."
+         Move them, then switch again."
     );
     assert_eq!(head(&sb, &root), "main");
     assert_eq!(tip(&sb, &root, "HEAD"), before);
     assert_eq!(fs::read(root.join("b.txt")).unwrap(), LOOSE);
     assert_eq!(fs::read_to_string(root.join("d/c.txt")).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_switch_keeps_an_ignored_file() {
+    for remote in [false, true] {
+        let sb = Sandbox::new();
+        let root = cloned(&sb);
+        sb.git(&root, &["switch", "-q", "-c", "topic"]);
+        write(&root, ".env", "theirs\n");
+        write(&root, "d.own", "theirs\n");
+        sb.commit_all(&root, "topic");
+        sb.git(&root, &["switch", "-q", "main"]);
+        if remote {
+            sb.git(&root, &["push", "-q", "origin", "topic"]);
+            sb.git(&root, &["branch", "-q", "-D", "topic"]);
+        }
+        write(&root, ".git/info/exclude", ".env\n*.own\n");
+        write(&root, ".env", "mine\n");
+        write(&root, "d.own/deep/mine", "mine\n");
+        let row = listed(&sb, &root, "topic", !remote);
+        let r = switch_branch(&root, &row, &sb.options());
+        let Err(SwitchError::WouldOverwrite { paths }) = &r else {
+            panic!("expected WouldOverwrite, got {r:?}");
+        };
+        assert_eq!(paths, &["d.own/deep/mine", ".env"]);
+        assert_eq!(head(&sb, &root), "main");
+        assert_eq!(has_branch(&sb, &root, "topic"), !remote);
+
+        fs::remove_dir_all(root.join("d.own")).unwrap();
+        let told = switch_branch(&root, &row, &sb.options()).unwrap_err();
+        assert_eq!(
+            told.to_string(),
+            "Switching would overwrite the untracked file .env. Move it, then switch again."
+        );
+        for rel in [".env", "opencollection.yml"] {
+            assert!(root.join(rel).is_file(), "{rel}");
+        }
+        assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), "mine\n");
+    }
+}
+
+#[test]
+fn a_folder_in_the_way_is_never_called_a_file() {
+    // What my folder holds, and the file in it that I am told.
+    for (files, told) in [
+        (&[".DS_Store"][..], "s.own/.DS_Store"),
+        (&["deep/.DS_Store"], "s.own/deep/.DS_Store"),
+        (&[".DS_Store", "z"], "s.own/z"),
+    ] {
+        let sb = Sandbox::new();
+        let root = cloned(&sb);
+        sb.git(&root, &["switch", "-q", "-c", "topic"]);
+        write(&root, "s.own", "theirs\n");
+        sb.commit_all(&root, "topic");
+        sb.git(&root, &["switch", "-q", "main"]);
+        write(&root, ".git/info/exclude", "*.own\n");
+        for file in files {
+            write(&root, &format!("s.own/{file}"), "mine\n");
+        }
+        let topic = listed(&sb, &root, "topic", true);
+        let r = switch_branch(&root, &topic, &sb.options());
+        let Err(SwitchError::WouldOverwrite { paths }) = &r else {
+            panic!("expected WouldOverwrite, got {r:?}");
+        };
+        assert_eq!(paths, &[told]);
+        assert_eq!(head(&sb, &root), "main");
+    }
+}
+
+/// What the branch `topic` has where `main` has the submodule `sub`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Topic {
+    File,
+    NewCommit,
+    Folder,
+    Gone,
+    Same,
+}
+
+/// How git was told not to show what is at a submodule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hidden {
+    ByTheTeam,
+    Here,
+    No,
+}
+
+fn with_submodule(sb: &Sandbox, topic: Topic, hidden: Hidden, remote: bool) -> PathBuf {
+    with_submodule_at(sb, "sub", topic, hidden, remote)
+}
+
+/// A clone on `main`, which has a submodule at `at`, with nothing on disk there. `topic` is a
+/// branch here, or only on the remote.
+fn with_submodule_at(
+    sb: &Sandbox,
+    at: &str,
+    topic: Topic,
+    hidden: Hidden,
+    remote: bool,
+) -> PathBuf {
+    let root = cloned(sb);
+    let git = |args: &[&str]| sb.git(&root, args);
+    let submodule = |digit: &str| {
+        let entry = format!("160000,{},{at}", digit.repeat(40));
+        git(&["update-index", "--add", "--cacheinfo", &entry]);
+    };
+    if hidden == Hidden::ByTheTeam {
+        let text = format!("[submodule \"sub\"]\n\tpath = {at}\n\turl = ./lib\n\tignore = all\n");
+        write(&root, ".gitmodules", &text);
+        git(&["add", ".gitmodules"]);
+    }
+    submodule("1");
+    git(&["commit", "-q", "-m", "sub"]);
+    git(&["switch", "-q", "-c", "topic"]);
+    let blob = tip(sb, &root, "HEAD:a.txt");
+    match topic {
+        Topic::NewCommit => submodule("2"),
+        Topic::Same => {
+            write(&root, "t.txt", "t\n");
+            git(&["add", "t.txt"]);
+        }
+        Topic::File | Topic::Folder | Topic::Gone => {
+            git(&["update-index", "--force-remove", at]);
+            let rel = match topic {
+                Topic::File => at.to_owned(),
+                _ => format!("{at}/x"),
+            };
+            if topic != Topic::Gone {
+                let entry = format!("100644,{blob},{rel}");
+                git(&["update-index", "--add", "--cacheinfo", &entry]);
+            }
+        }
+    }
+    git(&["commit", "-q", "-m", "topic"]);
+    // Without a checkout, since the files on disk never followed the index.
+    git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git(&["read-tree", "main"]);
+    let _ = fs::remove_file(root.join("t.txt"));
+    if remote {
+        git(&["push", "-q", "origin", "topic"]);
+        git(&["branch", "-q", "-D", "topic"]);
+    }
+    if hidden == Hidden::Here {
+        git(&["config", "diff.ignoreSubmodules", "all"]);
+    }
+    let _ = fs::remove_dir(root.join("sub"));
+    root
+}
+
+/// Puts a file of mine, or a link to a folder outside, at `sub`.
+#[cfg(unix)]
+fn put_mine(sb: &Sandbox, root: &Path, link: bool) {
+    write(sb.path(), "outside/f", "mine\n");
+    match link {
+        true => std::os::unix::fs::symlink(sb.path().join("outside"), root.join("sub")).unwrap(),
+        false => write(root, "sub", "mine\n"),
+    }
+}
+
+#[cfg(unix)]
+fn mine_is_there(sb: &Sandbox, root: &Path, link: bool) -> bool {
+    let outside = sb.path().join("outside");
+    assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), "mine\n");
+    match link {
+        true => fs::read_link(root.join("sub")).is_ok_and(|to| to == outside),
+        false => fs::read_to_string(root.join("sub")).is_ok_and(|text| text == "mine\n"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_keeps_my_file_in_the_place_of_a_hidden_submodule() {
+    let mut lost = Vec::new();
+    for topic in [Topic::File, Topic::NewCommit, Topic::Folder] {
+        for hidden in [Hidden::ByTheTeam, Hidden::Here] {
+            for (link, remote) in [(false, false), (false, true), (true, false), (true, true)] {
+                let sb = Sandbox::new();
+                let root = with_submodule(&sb, topic, hidden, remote);
+                put_mine(&sb, &root, link);
+                assert_eq!(sb.git(&root, &["status", "--porcelain"]), "");
+                let state = || {
+                    let index = sb.git(&root, &["ls-files", "-s"]);
+                    (head(&sb, &root), tip(&sb, &root, "HEAD"), index)
+                };
+                let before = state();
+                let row = listed(&sb, &root, "topic", !remote);
+                let got = switch_branch(&root, &row, &sb.options());
+                let told =
+                    matches!(&got, Err(SwitchError::WouldOverwrite { paths }) if *paths == ["sub"]);
+                if !told || state() != before || !mine_is_there(&sb, &root, link) {
+                    lost.push(format!(
+                        "{topic:?}, {hidden:?}, link: {link}, remote: {remote}: {got:?}"
+                    ));
+                    continue;
+                }
+                assert_eq!(has_branch(&sb, &root, "topic"), !remote);
+                assert!(branch_keys(&sb, &root, "topic").is_empty());
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_submodule_that_loses_nothing_does_not_stop_a_switch() {
+    let switched = |sb: &Sandbox, root: &Path, remote: bool| {
+        let row = listed(sb, root, "topic", !remote);
+        switch_branch(root, &row, &sb.options()).unwrap();
+        assert_eq!(head(sb, root), "topic");
+    };
+    for remote in [false, true] {
+        // A folder stays, with all that is in it, when only the submodule's commit moves.
+        for hidden in [Hidden::No, Hidden::Here] {
+            let sb = Sandbox::new();
+            let root = with_submodule(&sb, Topic::NewCommit, hidden, remote);
+            fs::create_dir(root.join("sub")).unwrap();
+            if hidden == Hidden::Here {
+                write(&root, "sub/work", "mine\n");
+            }
+            switched(&sb, &root, remote);
+            assert!(root.join("sub").is_dir());
+            assert_eq!(root.join("sub/work").exists(), hidden == Hidden::Here);
+        }
+        // Nothing is there.
+        for topic in [Topic::File, Topic::NewCommit, Topic::Folder, Topic::Gone] {
+            let sb = Sandbox::new();
+            let root = with_submodule(&sb, topic, Hidden::Here, remote);
+            switched(&sb, &root, remote);
+        }
+        // The branch writes nothing where my file is.
+        for topic in [Topic::Same, Topic::Gone] {
+            for link in [false, true] {
+                let sb = Sandbox::new();
+                let root = with_submodule(&sb, topic, Hidden::Here, remote);
+                put_mine(&sb, &root, link);
+                switched(&sb, &root, remote);
+                assert!(mine_is_there(&sb, &root, link), "{topic:?}, link: {link}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_look_at_the_submodules_refuses_the_switch() {
+    for remote in [false, true] {
+        let sb = Sandbox::new();
+        let root = with_submodule(&sb, Topic::File, Hidden::Here, remote);
+        let row = listed(&sb, &root, "topic", !remote);
+        let opts = wrapped(&sb, "diff-tree", "echo broken >&2; exit 1");
+        let got = switch_branch(&root, &row, &opts);
+        assert!(
+            matches!(&got, Err(SwitchError::Failed { stderr }) if stderr.contains("broken")),
+            "{got:?}"
+        );
+        assert_eq!(head(&sb, &root), "main");
+        assert_eq!(has_branch(&sb, &root, "topic"), !remote);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_keeps_my_link_in_the_place_of_a_folder_above_a_hidden_submodule() {
+    let mut lost = Vec::new();
+    for topic in [Topic::File, Topic::NewCommit, Topic::Folder] {
+        for hidden in [Hidden::ByTheTeam, Hidden::Here] {
+            for remote in [false, true] {
+                let sb = Sandbox::new();
+                let root = with_submodule_at(&sb, "d/sub", topic, hidden, remote);
+                let _ = fs::remove_dir(root.join("d"));
+                // The link leads to a folder that has a `sub` of its own.
+                let outside = sb.path().join("outside");
+                write(&outside, "sub", "mine\n");
+                std::os::unix::fs::symlink(&outside, root.join("d")).unwrap();
+                let row = listed(&sb, &root, "topic", !remote);
+                let before = (tip(&sb, &root, "HEAD"), sb.git(&root, &["ls-files", "-s"]));
+                let got = switch_branch(&root, &row, &sb.options());
+                let after = (tip(&sb, &root, "HEAD"), sb.git(&root, &["ls-files", "-s"]));
+                let told =
+                    matches!(&got, Err(SwitchError::WouldOverwrite { paths }) if *paths == ["d"]);
+                let kept = fs::read_link(root.join("d")).is_ok_and(|to| to == outside);
+                if !told || !kept || before != after {
+                    lost.push(format!("{topic:?}, {hidden:?}, remote: {remote}: {got:?}"));
+                    continue;
+                }
+                assert_eq!(fs::read_to_string(outside.join("sub")).unwrap(), "mine\n");
+                assert_eq!(head(&sb, &root), "main");
+                assert_eq!(has_branch(&sb, &root, "topic"), !remote);
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn a_tracking_branch_that_is_gone_is_named_as_such() {
+    let sb = Sandbox::new();
+    let root = cloned(&sb);
+    sb.git(&root, &["branch", "--track", "work", "origin/feature"]);
+    let feature = find(&sb, &root, "feature");
+    assert_eq!(feature.local.as_deref(), Some("work"));
+    sb.git(&root, &["branch", "-q", "-D", "work"]);
+    write(&root, "b.txt", "mine\n");
+    let got = switch_to_remote(&root, &feature, &sb.options());
+    assert!(
+        matches!(&got, Err(SwitchError::Failed { stderr }) if stderr == "no local branch named work"),
+        "{got:?}"
+    );
 }

@@ -138,9 +138,12 @@ the [exit codes](#exit-codes)). `apinata git clone` clones a repository into a
 new folder, `apinata git branches` lists the remote branches and
 `apinata git switch` checks one out. `apinata git pull` fetches and
 fast-forwards the current branch, and `apinata git push` pushes it to its
-upstream; neither merges, rebases or forces. A new branch with no upstream yet
-takes `--set-upstream <REMOTE>`, which publishes it under its own name on that
-remote and tracks it from then on:
+upstream; neither merges, rebases or forces. A pull that would replace your own
+file stops with exit code 3: it names one that git ignores, and a new one counts
+as an uncommitted change. A switch stops too and names both kinds.
+
+A new branch with no upstream yet takes `--set-upstream <REMOTE>`, which
+publishes it under its own name on that remote and tracks it from then on:
 
 ```sh
 apinata git push --set-upstream origin --collection ./my-api
@@ -3156,6 +3159,21 @@ own `foo.yml` by mistake, `git restore --staged -- foo.yml` takes it out again.
 Run the same command with the new name when sync says that git's index could not
 be corrected. Put a name with special characters in single quotes, or in Command
 Prompt in double quotes.
+
+A pull never replaces a file of yours that git doesn't track, such as your own
+`.env`, when a teammate shares one with the same name. If you have no `.env`, or
+the same one, the shared one arrives and git tracks it from then on. If yours
+differs, sync stops and the Team sync dialog names the file; Show in file
+manager opens the collection's folder. Move your file out of the collection
+folder and sync goes on by itself; choose Retry if it doesn't. Renaming isn't
+enough: automatic sync may send the renamed file to your team.
+
+From then on the shared `.env` belongs to the team. What you change in it is
+sent to everyone, also a secret that the app saves there. If you can only read
+the workspace, a change pauses sync and Discard brings the team's version back.
+When the team removes the file, it is deleted here too. So keep personal values
+in secret variables instead. A shell variable doesn't help, because `.env` wins
+over it.
 
 If you can write to the workspace, automatic sync sends and fetches nothing
 while a file has a conflict from a merge, rebase, cherry-pick or stash of your

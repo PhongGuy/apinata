@@ -22,7 +22,7 @@ const LOWER: &str = "\u{e9}.yml";
 
 /// A teammate whose disk keeps all names apart commits `files` (`None` deletes) to origin's
 /// `main`, made without a disk that may not hold them. Returns the new tip.
-fn theirs(sb: &Sandbox, files: &[(&str, Option<&str>)]) -> String {
+pub(super) fn theirs(sb: &Sandbox, files: &[(&str, Option<&str>)]) -> String {
     let mut input = String::from(
         "commit refs/heads/main\ncommitter T <t@example.com> 1 +0000\ndata 1\nx\n\
          from refs/heads/main^0\n",
@@ -67,7 +67,7 @@ fn part(sb: &Sandbox, col: &Path, from: &str, to: &str, kept: &str) {
     sb.git(col, &["restore", to, kept]);
 }
 
-fn ignores_case(col: &Path) -> bool {
+pub(super) fn ignores_case(col: &Path) -> bool {
     col.join(".GIT").exists()
 }
 
@@ -773,7 +773,7 @@ fn ask(name: &str, other: &str) -> String {
     )
 }
 
-fn pulled(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+pub(super) fn pulled(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
     pull(sb, col, &sb.path().join("copies"))
 }
 
@@ -960,13 +960,13 @@ fn the_team_sees_the_whole_text_of_a_refused_pull() {
     assert_eq!(classify(&error(false)), SyncFailure::Other { message });
 }
 
-fn squashed(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+pub(super) fn squashed(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
     let copies = sb.path().join("copies");
     squash_unpushed(col, "m", &copies, &CancelFlag::new(), &sb.options())
 }
 
 /// Two unpushed commits that cancel out.
-fn there_and_back(sb: &Sandbox, col: &Path) {
+pub(super) fn there_and_back(sb: &Sandbox, col: &Path) {
     edit(sb, col, &[("c.txt", Some("c\n"))]);
     edit(sb, col, &[("c.txt", None)]);
 }

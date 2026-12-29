@@ -240,7 +240,9 @@ fn block_lines(block: &Block, lines: &mut Vec<String>) {
             lines.push("Sync failed:".into());
             lines.push(message.trim().into());
         }
-        Block::Held { message } => lines.push(message.trim().into()),
+        Block::Held { message } | Block::InTheWay { message } => {
+            lines.push(message.trim().into());
+        }
         _ => lines.push("Sync stopped.".into()),
     }
 }
@@ -300,6 +302,7 @@ pub fn sync_status(
             Block::Hook { .. } => "commit hook refused",
             Block::Failed { .. } => "sync failed",
             Block::Held { .. } => "waiting for you",
+            Block::InTheWay { .. } => "your file is in the way",
             _ => "sync stopped",
         }),
         TeamState::ReadOnly { paused: true } => problem("outside edits"),
@@ -327,6 +330,7 @@ pub fn problem_toast(name: &str, block: &Block) -> String {
         Block::Hook { .. } => "a commit hook refused the commit",
         Block::Failed { .. } => "git failed",
         Block::Held { .. } => "something in git is waiting for you",
+        Block::InTheWay { .. } => "your file is in the way",
         _ => "it needs you",
     };
     format!("Sync of {name} stopped: {reason}.")

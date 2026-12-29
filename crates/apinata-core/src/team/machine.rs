@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Finding, SyncFailure};
+use crate::git::path_list;
 
 /// What the signed-in user may do on the team server, ordered from least to most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -75,7 +76,13 @@ pub enum Block {
         /// What is waiting and what to do.
         message: String,
     },
-    /// Any other failure; Retry pulls.
+    /// The team's changes would replace files of the person's that git does not track. Ends by
+    /// itself: a change on disk, a new remote tip, another role and Retry all pull again.
+    InTheWay {
+        /// What is in the way and what to do.
+        message: String,
+    },
+    /// Any other failure; only Retry pulls again.
     Failed {
         /// Git's text.
         message: String,
@@ -266,6 +273,12 @@ impl TeamMachine {
                 self.pending_pull = true;
                 Vec::new()
             }
+            // Any change can be the file going away. A reader waits for the debounce here too, or
+            // a file that is written all the time would start a fetch each time.
+            E::Changed if self.in_the_way() => vec![A::StartDebounce],
+            E::DebounceElapsed | E::RemoteMoved | E::Retry if self.in_the_way() => self.pull(),
+            // The debounce runs on, since the pull that a change asked for is still to come.
+            E::Flush if writes && self.in_the_way() => vec![A::Commit],
             E::Changed => match self.state {
                 S::ReadOnly { paused: false } => vec![A::CheckDirty],
                 _ if writes => vec![A::StartDebounce],
@@ -373,6 +386,10 @@ impl TeamMachine {
         )
     }
 
+    fn in_the_way(&self) -> bool {
+        matches!(self.state, TeamState::Blocked(Block::InTheWay { .. }))
+    }
+
     /// Starts a pull, which under a write role commits the tree first and so covers a flush.
     fn pull(&mut self) -> Vec<TeamAction> {
         self.state = TeamState::Pulling;
@@ -408,22 +425,30 @@ impl TeamMachine {
         Vec::new()
     }
 
-    /// Blocks after a commit that did not land. Inside a pull or squash that pull stays owed until
-    /// one does.
+    /// Blocks after a commit that did not land. Inside a pull or squash, or after a pull that a file
+    /// was in the way of, that pull stays owed until one does.
     fn no_commit(&mut self, block: Block) -> Vec<TeamAction> {
-        let pull_owed =
-            self.pending_pull || matches!(self.state, TeamState::Pulling | TeamState::Squashing);
+        let pulling = matches!(self.state, TeamState::Pulling | TeamState::Squashing);
+        let pull_owed = self.pending_pull || pulling || self.in_the_way();
         let actions = self.stop(TeamState::Blocked(block));
         self.pending_pull = pull_owed;
         actions
     }
 
     /// Enters a state that waits on the user or the network. A pending pull is moot there, but a
-    /// pending flush still commits locally at once and a pending change still debounces.
+    /// pending flush still commits locally at once and a pending change still debounces. With a file
+    /// in the way the change also counts for a reader and beside a flush: it asks for a new pull.
     fn stop(&mut self, state: TeamState) -> Vec<TeamAction> {
         self.state = state;
         self.pending_pull = false;
         let writes = self.role != Role::Read;
+        if self.in_the_way() {
+            let flush = std::mem::take(&mut self.pending_flush) && writes;
+            let change = std::mem::take(&mut self.pending_change);
+            let commit = flush.then_some(TeamAction::Commit);
+            let debounce = change.then_some(TeamAction::StartDebounce);
+            return commit.into_iter().chain(debounce).collect();
+        }
         if std::mem::take(&mut self.pending_flush) && writes {
             self.pending_change = false;
             return vec![TeamAction::CancelDebounce, TeamAction::Commit];
@@ -463,6 +488,10 @@ impl TeamMachine {
             SyncFailure::Refused { findings, more } => {
                 self.stop(TeamState::Blocked(Block::Refused { findings, more }))
             }
+            SyncFailure::InTheWay { paths } => {
+                let message = in_the_way(self.role, &paths);
+                self.stop(TeamState::Blocked(Block::InTheWay { message }))
+            }
             SyncFailure::Other { message } => {
                 self.stop(TeamState::Blocked(Block::Failed { message }))
             }
@@ -470,9 +499,14 @@ impl TeamMachine {
     }
 
     /// A lowered role turns read-only from rest, a commit or a block only a write could clear;
-    /// a raised one leaves read-only by pulling, so the commits kept while read-only push.
+    /// a raised one leaves read-only by pulling, so the commits kept while read-only push. With a
+    /// file in the way any other role pulls again, for the text that fits it; the same role, which
+    /// the app may send at any time, changes nothing.
     fn role_changed(&mut self, role: Role) -> Vec<TeamAction> {
-        self.role = role;
+        let old = std::mem::replace(&mut self.role, role);
+        if self.in_the_way() && old != role {
+            return self.pull();
+        }
         match self.state {
             TeamState::Idle
             | TeamState::Committing
@@ -484,5 +518,28 @@ impl TeamMachine {
             TeamState::ReadOnly { .. } if role != Role::Read => self.pull(),
             _ => Vec::new(),
         }
+    }
+}
+
+/// What to do about `paths`, by what becomes of a file here that is only renamed.
+fn in_the_way(role: Role, paths: &[String]) -> String {
+    let (it, they, versions) = match paths.len() {
+        1 => ("it", "it", "version takes its"),
+        _ => ("them", "they", "versions take their"),
+    };
+    let start = format!(
+        "Your team's changes would replace your own {}, which git does not track. Nothing was \
+         changed. Move {it} out of the collection folder; if you only rename {it},",
+        path_list(paths)
+    );
+    let go_on = "Sync then goes on by itself, or choose Retry.";
+    match role {
+        Role::Read => {
+            format!("{start} sync may pause and Discard would delete {it}. {go_on}")
+        }
+        Role::Write | Role::Admin => format!(
+            "{start} {they} may be sent to your team. {go_on} The team's {versions} place, and \
+             what you change there is sent to everyone."
+        ),
     }
 }

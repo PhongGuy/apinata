@@ -275,6 +275,7 @@ impl Render for SyncView {
                 Block::Refused { .. }
                     | Block::Hook { .. }
                     | Block::Held { .. }
+                    | Block::InTheWay { .. }
                     | Block::Failed { .. }
             ))
         )
@@ -284,6 +285,16 @@ impl Render for SyncView {
                 .label("Retry")
                 .on_click(cx.listener(|this, _, _, cx| this.with_sync(cx, TeamSync::retry)))
         });
+        // The file must leave the collection's folder, so the dialog leads there.
+        let show_files =
+            matches!(state, Some(TeamState::Blocked(Block::InTheWay { .. }))).then(|| {
+                Button::new("team-show-files")
+                    .solid_ring(cx)
+                    .label(crate::commands::label("request.show_in_file_manager"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        crate::open_external::show_in_file_manager(&this.root, window, cx)
+                    }))
+            });
         let discard = matches!(state, Some(TeamState::ReadOnly { paused: true })).then(|| {
             Button::new("team-discard")
                 .solid_ring(cx)
@@ -334,7 +345,10 @@ impl Render for SyncView {
             .on_click(|_, window, cx| window.close_dialog(cx));
         // The fix is the primary button when there is one, then Move all; otherwise Close is.
         let footer = match (retry.or(discard).or(sign_in), move_all) {
-            (Some(fix), move_all) => dialog_footer(Some(close), move_all, fix.primary()),
+            (Some(fix), move_all) => {
+                let others = show_files.into_iter().chain(move_all);
+                dialog_footer(Some(close), others, fix.primary())
+            }
             (None, Some(move_all)) => dialog_footer(Some(close), [], move_all.primary()),
             (None, None) => dialog_footer(None, [], close.primary()),
         };

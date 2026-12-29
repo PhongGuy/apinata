@@ -1253,7 +1253,7 @@ fn write(args: &[&str], cwd: &Path, options: &GitOptions) -> Result<(), GitError
 }
 
 /// `rel` as the user reads it, with `/` on every platform.
-fn shown(rel: &Path) -> String {
+pub(super) fn shown(rel: &Path) -> String {
     let text = rel.to_string_lossy();
     if cfg!(windows) {
         text.replace('\\', "/")

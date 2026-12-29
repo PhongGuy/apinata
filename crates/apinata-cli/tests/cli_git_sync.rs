@@ -148,3 +148,82 @@ fn refusals_and_a_missing_collection_exit_three() {
     fails(&sb, &plain, &["git", "pull"]);
     fails(&sb, &plain, &["git", "push"]);
 }
+
+#[test]
+fn a_pull_and_a_switch_leave_my_ignored_file_alone() {
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    local_commit(&sb, &col, ".env");
+    sb.git(&col, &["push", "-q", "origin", "topic"]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    advance(&sb, ".env");
+    write(&col, ".git/info/exclude", ".env\n");
+    write(&col, ".env", "TOKEN=mine\n");
+    let before = head(&sb, &col);
+
+    let pull = "error: Nothing was pulled: it would replace your own .env, which git does not \
+                track. Move it to another folder, then pull again.\n";
+    let err = fails(&sb, &col, &["git", "pull"]);
+    assert!(err.contains(pull), "{err}");
+    let out = cli(&sb, &col)
+        .args(["git", "pull", "--json"])
+        .assert()
+        .code(3);
+    assert_eq!(out_text(&out), "");
+    assert!(err_text(&out).contains(pull), "{}", err_text(&out));
+
+    let err = fails(&sb, &col, &["git", "switch", "topic"]);
+    let switch = "error: Switching would overwrite the untracked file .env. Move it, then switch \
+                  again.\n";
+    assert!(err.contains(switch), "{err}");
+    assert_eq!(head(&sb, &col), before);
+    assert_eq!(
+        std::fs::read_to_string(col.join(".env")).unwrap(),
+        "TOKEN=mine\n"
+    );
+}
+
+#[test]
+fn a_switch_leaves_my_files_around_a_submodule_alone() {
+    // Where the submodule is, the file the branch has in its place, my ignored file.
+    for (at, file, mine) in [
+        ("d/sub", "d", "d/sub/w.log"),
+        ("sub", "sub/x", "sub/x/f.log"),
+    ] {
+        let sb = Sandbox::new();
+        let col = cloned(&sb);
+        let lib = sb.repo("lib");
+        write(&lib, ".gitignore", "*.log\n");
+        sb.commit_all(&lib, "lib");
+        let git = |args: &[&str]| sb.git(&col, args);
+        let sub = format!("160000,{},{at}", head(&sb, &lib));
+        git(&["update-index", "--add", "--cacheinfo", &sub]);
+        git(&["commit", "-q", "-m", "sub"]);
+        let apart = format!("--separate-git-dir={}", sb.path().join("sub.git").display());
+        git(&["clone", "-q", &apart, lib.to_str().unwrap(), at]);
+        git(&["switch", "-q", "-c", "topic"]);
+        let blob = git(&["rev-parse", "HEAD:a.txt"]);
+        let entry = format!("100644,{},{file}", blob.trim());
+        git(&["update-index", "--force-remove", at]);
+        git(&["update-index", "--add", "--cacheinfo", &entry]);
+        git(&["commit", "-q", "-m", "topic"]);
+        git(&["push", "-q", "origin", "topic"]);
+        // Without a checkout, since the files on disk never followed the index.
+        git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&["read-tree", "main"]);
+        write(&col, mine, "mine\n");
+        assert_eq!(git(&["status", "--porcelain"]), "");
+
+        let before = head(&sb, &col);
+        let err = fails(&sb, &col, &["git", "switch", "topic"]);
+        let told = format!(
+            "error: Switching would overwrite the untracked file {mine}. Move it, then switch \
+             again.\n"
+        );
+        assert!(err.contains(&told), "{err}");
+        assert_eq!(head(&sb, &col), before);
+        let text = std::fs::read_to_string(col.join(mine)).unwrap();
+        assert_eq!(text, "mine\n");
+    }
+}
