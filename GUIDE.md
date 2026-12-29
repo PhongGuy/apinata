@@ -3127,9 +3127,12 @@ keeps every `.env` that your team doesn't share; one that your team shares goes
 back to the team's version. When Discard can't keep a `.env`, or would delete the
 file that a `.env` links to, it stops and names that file. Move the file itself,
 not the link, out of the collection, choose Retry, then Discard again. It asks the
-same when it would remove or change a link to a file your team doesn't have, even
-if git ignores that file: say you put the link in place of your team's `.env`. If a
+same when it would remove or change a link on the way from a `.env` to a file your
+team doesn't have, even if git ignores that file: say you put the link in place of
+your team's `.env`, or `.env` leads to the file through a second new link. If a
 `.env` links to a file your team shares, edits in that file are undone like any other.
+When `.git/info/exclude` is the file it names, make that one writable, or replace the
+link there with a copy, and leave it where it is.
 
 Windows and most Macs take `Foo.yml` and `foo.yml`, or a folder `A` and a file
 `a`, for the same file. When a teammate's change would put two such names side by
