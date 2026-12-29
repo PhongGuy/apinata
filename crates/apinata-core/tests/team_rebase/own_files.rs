@@ -117,3 +117,110 @@ fn the_text_names_up_to_five_files() {
          does not track. Move them to another folder, then pull again."
     );
 }
+
+type Files<'a> = &'a [(&'a str, Option<&'a str>)];
+
+/// A teammate's commit of what `stage` put into the seed's index; returns the new tip.
+fn on_main(sb: &Sandbox, stage: impl Fn(&Path)) -> String {
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "main"]);
+    sb.git(&seed, &["pull", "-q", "--ff-only", "origin", "main"]);
+    stage(&seed);
+    sb.git(&seed, &["commit", "-q", "-m", "theirs"]);
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+    rev(sb, &seed, "HEAD")
+}
+
+#[test]
+fn a_folder_and_a_file_in_each_others_place_are_refused() {
+    // The base, my file, what a teammate commits, the name I am told.
+    let rows: [(Files<'_>, &str, Files<'_>, &str); 4] = [
+        (
+            &[("d/r.yml", Some("r\n"))],
+            "d/.env",
+            &[("d/r.yml", None), ("d", Some("file\n"))],
+            "d/.env",
+        ),
+        (
+            &[],
+            "ig/deep/mine",
+            &[("ig", Some("file\n"))],
+            "ig/deep/mine",
+        ),
+        (&[], "x.own", &[("x.own/a.yml", Some("a\n"))], "x.own"),
+        (&[], "ig/y", &[("ig/y/deep/a.yml", Some("a\n"))], "ig/y"),
+    ];
+    for (base, mine, added, told) in rows {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, base);
+        write(&col, mine, SECRET);
+        theirs(&sb, added);
+        stopped(pulled, &sb, &col, &[told]);
+    }
+}
+
+#[test]
+fn a_folder_that_loses_nothing_does_not_stop_a_pull() {
+    let sb = Sandbox::new();
+    let base = [("d/r.yml", Some("r\n")), ("f", Some("f\n"))];
+    let col = clone_with(&sb, &base);
+    write(&col, "ig/mine", SECRET);
+    fs::create_dir_all(col.join("e.own/empty")).unwrap();
+    theirs(
+        &sb,
+        &[
+            ("ig/a.yml", Some("a\n")),
+            ("e.own", Some("file\n")),
+            ("d/r.yml", None),
+            ("d", Some("file\n")),
+            ("f", None),
+            ("f/r.yml", Some("r\n")),
+        ],
+    );
+    pulled(&sb, &col).unwrap();
+    assert_eq!(text(&col, "ig/mine"), SECRET);
+    for (rel, now) in [("ig/a.yml", "a\n"), ("e.own", "file\n"), ("d", "file\n")] {
+        assert_eq!(text(&col, rel), now);
+    }
+    assert_eq!(text(&col, "f/r.yml"), "r\n");
+    assert!(clean(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_refused_and_never_followed() {
+    use std::os::unix::fs::symlink;
+    // My link, what it leads to, what a teammate adds.
+    for (mine, to, added) in [
+        ("l.own", "outside/a", "l.own"),
+        ("p.own", "outside", "p.own/a"),
+        ("gone.own", "nowhere", "gone.own"),
+    ] {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[]);
+        write(sb.path(), "outside/a", "same\n");
+        symlink(sb.path().join(to), col.join(mine)).unwrap();
+        // The same text as the file behind the link, which is not what would be replaced.
+        teammate(&sb, &[(added, Some("same\n"))]);
+        stopped(pulled, &sb, &col, &[mine]);
+    }
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[]);
+    write(&col, "k.own", "a.txt");
+    on_main(&sb, |seed| {
+        symlink("a.txt", seed.join("k.own")).unwrap();
+        sb.git(seed, &["add", "k.own"]);
+    });
+    stopped(pulled, &sb, &col, &["k.own"]);
+}
+
+#[test]
+fn a_repository_of_mine_is_refused_by_its_folder() {
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[]);
+    sb.git(&col, &["init", "-q", "-b", "main", "n.own"]);
+    write(&col, "n.own/a", "a\n");
+    sb.commit_all(&col.join("n.own"), "a");
+    teammate(&sb, &[("n.own", Some("file\n"))]);
+    stopped(pulled, &sb, &col, &["n.own"]);
+}

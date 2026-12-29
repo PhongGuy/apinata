@@ -1,6 +1,9 @@
 //! The person's own files that git does not track here, which a pull must never replace.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::branch::{self, Untracked};
@@ -31,9 +34,7 @@ pub(super) fn refuse_own(
     let index = Index::read(&top, &deleted, opts)?;
     let mut own = BTreeSet::new();
     for rel in hits {
-        if !index.has(&top, &rel)? {
-            own.insert(shown(&rel));
-        }
+        own.extend(first_own(&top, &rel, &index)?);
     }
     if own.is_empty() {
         return Ok(());
@@ -93,17 +94,49 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
     Ok(Moved { added, deleted })
 }
 
-/// What has to go before `rel` can be written: the file or link at it, or the highest one that is
+/// What has to go before a file can be written at `rel`: what is there, or the highest file or link
 /// in the place of a folder above it. No link is followed.
 fn in_place(top: &Path, rel: &Path) -> Result<Option<PathBuf>, SyncError> {
     let mut above: Vec<&Path> = twins::above(rel).collect();
     above.reverse();
     for part in above.into_iter().chain([rel]) {
         match top.join(part).symlink_metadata() {
-            Ok(meta) if meta.is_dir() => {}
+            Ok(meta) if meta.is_dir() && part != rel => {}
             Ok(_) => return Ok(Some(part.to_owned())),
             Err(e) if twins::not_there(&e) => return Ok(None),
             Err(e) => return Err(no_look(part, &e)),
+        }
+    }
+    Ok(None)
+}
+
+/// The first file at or below `rel` that the index does not have; a repository of its own there is
+/// named by its folder. `None` when nothing would be lost. No link is followed.
+fn first_own(top: &Path, rel: &Path, index: &Index) -> Result<Option<String>, SyncError> {
+    let at = top.join(rel);
+    match at.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok((!index.has(top, rel)?).then(|| shown(rel))),
+        Err(e) if twins::not_there(&e) => return Ok(None),
+        Err(e) => return Err(no_look(rel, &e)),
+    }
+    if entry(top, &rel.join(".git"))?.is_some() {
+        return Ok(Some(shown(rel)));
+    }
+    first_inside(top, rel, index)
+}
+
+/// [`first_own`] for everything in the folder `rel`, in the order of the names.
+fn first_inside(top: &Path, rel: &Path, index: &Index) -> Result<Option<String>, SyncError> {
+    let list = || -> io::Result<Vec<OsString>> {
+        let names = fs::read_dir(top.join(rel))?.map(|entry| Ok(entry?.file_name()));
+        names.collect()
+    };
+    let mut names = list().map_err(|e| no_look(rel, &e))?;
+    names.sort();
+    for name in names {
+        if let Some(own) = first_own(top, &rel.join(name), index)? {
+            return Ok(Some(own));
         }
     }
     Ok(None)
@@ -176,6 +209,6 @@ fn rel_path(path: &[u8]) -> Result<PathBuf, SyncError> {
     })
 }
 
-fn no_look(rel: &Path, why: &std::io::Error) -> SyncError {
+fn no_look(rel: &Path, why: &io::Error) -> SyncError {
     failed(format!("{} cannot be looked up: {why}", shown(rel)))
 }
