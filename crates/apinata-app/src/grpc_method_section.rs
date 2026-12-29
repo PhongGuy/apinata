@@ -2,7 +2,7 @@
 //! method picker, and the chosen method's example message.
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -16,7 +16,7 @@ use crate::section::SectionEdit;
 use crate::sentence_case::sentence_case;
 use crate::snapshot::GrpcView;
 use crate::style::{self, SPACE_1, SPACE_2};
-use crate::ui::{IdItem, LockButton as _, SolidRing as _, wrapped_text_tooltip};
+use crate::ui::{self, IdItem, LockButton as _, SolidRing as _, wrapped_text_tooltip};
 
 /// The label of the source row that stands for server reflection.
 const REFLECTION: &str = "Server reflection";
@@ -280,12 +280,12 @@ impl Render for GrpcMethodSection {
             .aria_label(source_label)
             .w(style::FORM_STACK_WIDTH)
             .child(
-                Select::new(&self.source)
+                ui::select_field(&self.source)
                     .id("grpc-source")
                     .accessibility_label("Source")
                     .small(),
             );
-        let method = Select::new(&self.method)
+        let method = ui::select_field(&self.method)
             .id("grpc-method")
             .accessibility_label("Method")
             .search_placeholder("Search methods")

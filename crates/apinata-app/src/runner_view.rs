@@ -19,7 +19,7 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
@@ -1517,7 +1517,7 @@ impl Render for RunnerView {
                         "Fail on status",
                         cx,
                     )),
-                    Select::new(&fail_select)
+                    ui::select_field(&fail_select)
                         .id("run-fail-on-status")
                         .w(style::FORM_INPUT_WIDTH),
                 )),
@@ -1535,7 +1535,7 @@ impl Render for RunnerView {
                 option_row()
                     .child(option_slot(
                         Some(option_label("run-cookies-label", "Cookies", cx)),
-                        Select::new(&cookie_select)
+                        ui::select_field(&cookie_select)
                             .id("run-cookies")
                             .w(style::FORM_INPUT_WIDTH),
                     ))

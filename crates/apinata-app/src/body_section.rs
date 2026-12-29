@@ -15,7 +15,7 @@ use gpui_kit::component::input::{
     Editor, EditorState, Input, InputEvent, RangeDecoration, RangeDecorationCollection,
     RangeDecorationStyle, TextDecoration, TextDecorationCollection,
 };
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::v_flex;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, ThemeMode, h_flex};
 use gpui_kit::prelude::*;
@@ -33,7 +33,7 @@ use crate::kv_table::{
 use crate::section::SectionEdit;
 use crate::style;
 use crate::theme::{VarKind, var_tint};
-use crate::ui::{IdItem, IdSelect};
+use crate::ui::{self, IdItem, IdSelect};
 use crate::var_tokens::{VarField, tokens};
 
 /// JSON bodies larger than this are neither parsed nor marked, so typing in a huge body stays cheap.
@@ -930,7 +930,7 @@ impl Render for BodySection {
                         div()
                             .w(style::MODE_SELECT_WIDTH)
                             .max_w_full()
-                            .child(Select::new(&self.select).id("body-mode")),
+                            .child(ui::select_field(&self.select).id("body-mode")),
                     )
                     .children(beautify)
                     .children(minify)

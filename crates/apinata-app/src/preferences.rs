@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode, ThemeStyled as _, h_flex, v_flex,
 };
@@ -689,7 +689,7 @@ impl PreferencesView {
             FontRole::Ui => &self.ui_font,
             FontRole::Editor => &self.editor_family,
         };
-        let select = Select::new(state)
+        let select = ui::select_field(state)
             .id(role.id())
             .accessibility_label(role.label())
             .placeholder(shown)

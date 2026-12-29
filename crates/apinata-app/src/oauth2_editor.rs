@@ -11,7 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -952,7 +952,7 @@ impl OAuth2Editor {
             SharedString::from(format!("{id}-row")),
             label,
             div().w(style::MODE_SELECT_WIDTH).max_w_full().child(
-                Select::new(state)
+                ui::select_field(state)
                     .id(id)
                     .when_some(unknown, |s, p| s.placeholder(p)),
             ),
@@ -1269,7 +1269,7 @@ impl OAuth2Editor {
                             .flex_none()
                             .w(style::PARAM_STAGE_WIDTH)
                             .max_w_full()
-                            .child(Select::new(&row.stage).id(("oauth2-param-stage", ix))),
+                            .child(ui::select_field(&row.stage).id(("oauth2-param-stage", ix))),
                     )
                     .child(cell(&row.name, "oauth2-param-name"))
                     .child(cell(&row.value, "oauth2-param-value"))
@@ -1278,7 +1278,9 @@ impl OAuth2Editor {
                             .flex_none()
                             .w(style::PARAM_PLACEMENT_WIDTH)
                             .max_w_full()
-                            .child(Select::new(&row.placement).id(("oauth2-param-placement", ix))),
+                            .child(
+                                ui::select_field(&row.placement).id(("oauth2-param-placement", ix)),
+                            ),
                     )
                     .child(
                         ui::icon_button(

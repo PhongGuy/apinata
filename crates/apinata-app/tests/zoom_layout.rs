@@ -305,3 +305,97 @@ fn the_active_tab_stays_visible_at_200(cx: &mut TestAppContext) {
         .unwrap();
     assert!(tab_inside(cx, &s, 9), "a request opened at 200% is in view");
 }
+
+// Every field the app draws at the kit's middle size is 2 rem high.
+const FIELD: gpui_kit::Rems = gpui_kit::Rems(2.);
+const DENSITIES: [Density; 3] = [Density::Compact, Density::Default, Density::Comfortable];
+
+fn assert_field(b: Bounds<Pixels>, id: &str, z: f32, density: Density) {
+    assert!(
+        near(b.size.height, at_zoom(FIELD, z)),
+        "{id} at {z}, {density:?}: {b:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_filter_the_url_and_the_method_keep_to_their_rows_at_every_zoom(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, col.path(), "a.yml");
+    for z in [0.5, 0.6, 1.0, 2.0] {
+        for density in DENSITIES {
+            set(cx, |p| {
+                p.zoom = z;
+                p.density = density;
+            });
+            for id in ["sidebar-filter-input", "url", "method"] {
+                assert_field(bounds(cx, &s, id), id, z, density);
+            }
+            let filter = bounds(cx, &s, "sidebar-filter-input");
+            let first = bounds(cx, &s, "0:");
+            assert!(
+                filter.bottom() <= first.top() + px(0.5),
+                "{z} {density:?}: {filter:?} covers {first:?}"
+            );
+            let url = bounds(cx, &s, "url");
+            let strip = bounds(cx, &s, "section-strip");
+            assert!(
+                url.bottom() <= strip.top() + px(0.5),
+                "{z} {density:?}: {url:?} covers {strip:?}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_extends_box_keeps_to_its_row_at_every_zoom(cx: &mut TestAppContext) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        (
+            "environments/dev.yml",
+            "name: dev\nvariables:\n  - name: host\n    value: x\n",
+        ),
+    ]);
+    let s = started(cx, &col);
+    cx.update_window(s.win, |_, w, cx| {
+        w.within("title-bar").click("environments", cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    for z in [0.5, 0.6, 1.0, 2.0] {
+        for density in DENSITIES {
+            set(cx, |p| {
+                p.zoom = z;
+                p.density = density;
+            });
+            let extends = bounds(cx, &s, "env-extends");
+            assert_field(extends, "env-extends", z, density);
+            let table = bounds(cx, &s, "env-table");
+            assert!(
+                extends.bottom() <= table.top() + px(0.5),
+                "{z} {density:?}: {extends:?} covers {table:?}"
+            );
+        }
+    }
+}
+
+// The text of a field sits in the middle of its frame at every zoom, inside it.
+#[gpui_kit::test]
+fn the_url_text_stays_in_the_middle_of_its_field(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let tab = open_tab(cx, &s.ws, col.path(), "a.yml");
+    let url = editor_of(cx, &s, tab).read_with(cx, |e, _| e.url_input().clone());
+    for z in [0.5, 0.6, 1.0, 2.0] {
+        set(cx, |p| p.zoom = z);
+        let field = bounds(cx, &s, "url");
+        let text = url.read_with(cx, |u, _| u.input_bounds());
+        println!("{z}: field {field:?} text {text:?}");
+        let off = text.center().y - field.center().y;
+        assert!(off.abs() <= px(0.5), "{z}: {off:?} off, {text:?} {field:?}");
+        assert!(
+            text.top() >= field.top() && text.bottom() <= field.bottom(),
+            "{z}: {text:?} in {field:?}"
+        );
+    }
+}

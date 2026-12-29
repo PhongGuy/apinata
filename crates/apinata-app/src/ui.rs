@@ -26,6 +26,7 @@ use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
@@ -687,14 +688,31 @@ fn replay_padding_press(
 
 /// `input` with [`forward_padding_press`] applied across its whole frame. The wrapper is a
 /// transparent element: it lends the input's layout as its own, so the sizing a caller put on
-/// the input still decides how it lays out. Every input the app draws goes through it.
+/// the input still decides how it lays out. Every input the app draws goes through it. The kit's
+/// vertical padding goes: it doesn't shrink with the zoom, and the text is centred without it.
 pub fn padded_input(input: Input, state: &Entity<InputState>) -> PaddedInput {
     use gpui_kit::component::FocusableExt as _;
+    let input = input.py_0();
     PaddedInput {
         ring: input.is_focus_ring_enabled(),
         child: input.into_any_element(),
         state: state.clone(),
     }
+}
+
+/// The kit's select over `state` without its vertical padding, which doesn't shrink with the zoom
+/// and would hold the field open below about 70 %; the text is centred without it. Every select
+/// the app draws is made here.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that makes a select, as clippy.toml asks"
+)]
+pub fn select_field<D>(state: &Entity<SelectState<D>>) -> Select<D>
+where
+    D: SelectDelegate + 'static,
+    <D::Item as SelectItem>::Value: PartialEq + Clone,
+{
+    Select::new(state).py_0()
 }
 
 /// The danger-coloured CircleAlert that marks an invalid input at its trailing edge.

@@ -8,7 +8,7 @@ use crate::ui::SolidRing as _;
 use apinata_core::ItemPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -409,7 +409,7 @@ impl Render for SaveDraftForm {
                     .into_any_element()
             } else {
                 ui::dialog_select(
-                    Select::new(&c.select)
+                    ui::select_field(&c.select)
                         .id("save-draft-collection")
                         .placeholder("Choose a collection")
                         .w_full(),
@@ -456,7 +456,7 @@ impl Render for SaveDraftForm {
                     "save-draft-folder-row",
                     "Folder",
                     ui::dialog_select(
-                        Select::new(&self.folder)
+                        ui::select_field(&self.folder)
                             .id("save-draft-folder")
                             .disabled(no_pick)
                             .w_full(),
