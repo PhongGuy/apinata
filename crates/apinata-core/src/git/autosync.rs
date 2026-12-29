@@ -2,6 +2,7 @@
 //! refused blob leaves history, read the server's and the last fetch's tip, count unpushed
 //! commits, and check or throw away the working tree.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::branch::{self, Untracked, lines};
@@ -37,14 +38,15 @@ pub fn commit_all(
     settle_move(root, opts)?;
     let top = &top_folder(root, opts)?;
     no_pair_in_head(top, opts)?;
-    no_pair_in_index(top, opts)?;
+    let before = no_pair_in_index(top, opts)?;
     waits_for_the_person(top, opts)?;
     hide_dotenv(top, opts).map_err(uncommitted)?;
-    write(&["add", "-A"], root, opts)?;
-    // Both run before either error counts: a pair of ours left staged would pass for one that git
-    // staged from then on.
+    // All three run before an error counts, since an `add` that fails may have written the index: a
+    // pair of ours left staged would pass for one that git staged from then on.
+    let staged = write(&["add", "-A"], root, opts);
     let secrets = unstage_dotenv(top, opts);
-    let twins = twins::unstage_twins(top, opts);
+    let twins = twins::unstage_twins(top, before.as_ref(), opts);
+    staged?;
     secrets.map_err(uncommitted)?;
     twins?;
     // Exit 1 from a quiet cached diff is the only sign that something is staged.
@@ -71,10 +73,14 @@ fn no_pair_in_head(top: &Path, opts: &GitOptions) -> Result<(), CommitError> {
 
 /// Answers `Unfinished` while the index holds two names that are one file on this disk. Before
 /// `add -A` they come from a merge, a pick, a rebase or a person, and taking one out would make
-/// the next commit delete that file for everybody.
-fn no_pair_in_index(top: &Path, opts: &GitOptions) -> Result<(), GitError> {
-    let Some(Pair { first, second }) = twins::pairs_in_index(top, opts)?.into_iter().next() else {
-        return Ok(());
+/// the next commit delete that file for everybody. Returns the index's names otherwise, `None`
+/// where the disk keeps names apart.
+fn no_pair_in_index(top: &Path, opts: &GitOptions) -> Result<Option<HashSet<Vec<u8>>>, GitError> {
+    let Some(names) = twins::index_names(top, opts)? else {
+        return Ok(None);
+    };
+    let Some(Pair { first, second }) = twins::pair(names.iter().map(Vec::as_slice)) else {
+        return Ok(Some(names.into_iter().collect()));
     };
     Err(GitError::Unfinished(format!(
         "Nothing was committed: {first} and {second} are both in git's index and are the same \

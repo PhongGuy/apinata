@@ -196,19 +196,17 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
     })
 }
 
-/// Lists the names in the index that HEAD does not have.
-pub(super) const ADDED: [&str; 6] = [
-    "diff",
-    "--cached",
-    "--name-only",
-    "--no-renames",
-    "--diff-filter=A",
-    "-z",
-];
-
 /// Every `.env` in the index that HEAD does not have.
 fn new_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
-    dotenv_among(&ADDED, top, options)
+    let args = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=A",
+        "-z",
+    ];
+    dotenv_among(&args, top, options)
 }
 
 /// Take the `.env` files `paths` out of the index and look whether they are gone.

@@ -426,6 +426,14 @@ fn index(sb: &Sandbox, col: &Path) -> Vec<String> {
     listed(sb, col, &["ls-files", "-z"])
 }
 
+fn own_rename(from: &str, to: &str) -> String {
+    format!(
+        "Nothing was committed: {from} and {to} are the same name on this computer's disk, and \
+         such a rename can't be sent to your team. Go back to {from} or choose another name, then \
+         try again."
+    )
+}
+
 /// A clone in which the rename, an edit of the first file and a new file were refused; `None`
 /// where the disk keeps both names.
 fn refused_rename(row: &Rename) -> Option<(Sandbox, PathBuf)> {
@@ -443,15 +451,8 @@ fn refused_rename(row: &Rename) -> Option<(Sandbox, PathBuf)> {
     let new = row.files_at(row.to);
     write(&col, &new[0], "edited\n");
     write(&col, "unrelated.txt", "new\n");
-    let (from, to) = (row.from, row.to);
-    assert_eq!(
-        told(commit_all(&col, "m", &sb.options())),
-        format!(
-            "Nothing was committed: {from} and {to} are the same name on this computer's disk, \
-             and such a rename can't be sent to your team. Go back to {from} or choose another \
-             name, then try again."
-        )
-    );
+    let said = told(commit_all(&col, "m", &sb.options()));
+    assert_eq!(said, own_rename(row.from, row.to));
     assert_eq!(rev(&sb, &col, "HEAD"), local);
     staged.push("unrelated.txt".to_owned());
     staged.sort();
@@ -579,6 +580,146 @@ fn a_failing_env_check_still_takes_my_rename_out() {
         );
     }
     assert_eq!(rev(&sb, &col, "HEAD"), local);
+}
+
+/// The clone's HEAD and its index with every id.
+fn kept(sb: &Sandbox, col: &Path) -> (String, String) {
+    (rev(sb, col, "HEAD"), sb.git(col, &["ls-files", "-s"]))
+}
+
+// Taken out, the file would be missing from the next commit, under the name the team has.
+#[test]
+fn a_respelled_file_that_git_staged_stays_staged() {
+    for bring in [
+        &["merge", "-q", "--no-commit", "--no-ff", "side"][..],
+        &["cherry-pick", "-n", "side"],
+    ] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        if !ignores_case(&col) {
+            return;
+        }
+        sb.git(&col, &["switch", "-q", "-c", "side"]);
+        let added = [(UPPER, Some("theirs\n")), ("other.yml", Some("theirs\n"))];
+        edit(&sb, &col, &added);
+        sb.git(&col, &["switch", "-q", "main"]);
+        sb.git(&col, bring);
+        let before = kept(&sb, &col);
+        respell(&col, UPPER, LOWER);
+        for time in 1..=2 {
+            let got = commit_all(&col, "m", &sb.options());
+            assert_eq!(
+                told(got),
+                own_rename(UPPER, LOWER),
+                "{bring:?}, time {time}"
+            );
+            assert_eq!(kept(&sb, &col), before, "{bring:?}, time {time}");
+        }
+        respell(&col, LOWER, "third.yml");
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+        let want = ["a.txt", "opencollection.yml", "other.yml", "third.yml"];
+        assert_eq!(in_commit(&sb, &col), want);
+    }
+}
+
+// With this setting git goes on after a file it can't add, and writes the index.
+#[test]
+fn a_failing_add_still_takes_my_rename_out() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[(UPPER, Some("mine\n"))]);
+    if !ignores_case(&col) {
+        return;
+    }
+    sb.git(&col, &["config", "add.ignoreErrors", "true"]);
+    // Git can't add a repository without a commit.
+    sb.git(&col, &["init", "-q", "empty"]);
+    let before = kept(&sb, &col);
+    respell(&col, UPPER, LOWER);
+    let said = told(commit_all(&col, "m", &sb.options()));
+    assert!(said.contains("empty/"), "{said}");
+    assert_eq!(kept(&sb, &col), before);
+    fs::remove_dir_all(col.join("empty")).unwrap();
+    let said = told(commit_all(&col, "m", &sb.options()));
+    assert_eq!(said, own_rename(UPPER, LOWER));
+    respell(&col, LOWER, "third.yml");
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+    let want = ["a.txt", "opencollection.yml", "third.yml"];
+    assert_eq!(in_commit(&sb, &col), want);
+}
+
+#[test]
+fn the_text_about_a_stuck_index_names_a_way_out() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[(UPPER, Some("mine\n"))]);
+    if !ignores_case(&col) {
+        return;
+    }
+    let before = kept(&sb, &col);
+    // Another program takes the lock as soon as `add` has let go of it.
+    let hook = "#!/bin/sh\n: > .git/index.lock\n";
+    #[cfg(unix)]
+    sb.fake_tool("dest/col/.git/hooks", "post-index-change", hook);
+    #[cfg(not(unix))]
+    write(&col, ".git/hooks/post-index-change", hook);
+    respell(&col, UPPER, LOWER);
+    let said = told(commit_all(&col, "m", &sb.options()));
+    let start = format!(
+        "Nothing was committed: {UPPER} and {LOWER} are the same name on this computer's disk, \
+         and git's index could not be corrected: "
+    );
+    let way_out = format!(
+        ". Run git restore --staged \"{LOWER}\" in the repository's folder, then try again."
+    );
+    assert!(
+        said.starts_with(&start) && said.ends_with(&way_out),
+        "{said}"
+    );
+    fs::remove_file(col.join(".git/hooks/post-index-change")).unwrap();
+    fs::remove_file(col.join(".git/index.lock")).unwrap();
+    assert_ne!(kept(&sb, &col), before, "the new name is still staged");
+
+    sb.git(&col, &["restore", "--staged", LOWER]);
+    assert_eq!(kept(&sb, &col), before);
+    let said = told(commit_all(&col, "m", &sb.options()));
+    assert_eq!(said, own_rename(UPPER, LOWER));
+    respell(&col, LOWER, "third.yml");
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+    let want = ["a.txt", "opencollection.yml", "third.yml"];
+    assert_eq!(in_commit(&sb, &col), want);
+}
+
+// Git leaves a file with this mark in the index although a folder is in its place.
+#[test]
+fn a_new_folder_in_place_of_a_file_is_taken_out() {
+    for (file, folder) in [("a", "A"), ("\u{e9}", "\u{c9}")] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[(file, Some("mine\n"))]);
+        if !ignores_case(&col) {
+            return;
+        }
+        sb.git(&col, &["update-index", "--skip-worktree", file]);
+        let before = kept(&sb, &col);
+        fs::remove_file(col.join(file)).unwrap();
+        write(&col, &format!("{folder}/x.yml"), "new\n");
+        write(&col, &format!("{folder}/sub/y.yml"), "new\n");
+        for time in 1..=2 {
+            let got = commit_all(&col, "m", &sb.options());
+            assert_eq!(told(got), own_rename(file, folder), "time {time}");
+            assert_eq!(kept(&sb, &col), before, "time {time}");
+        }
+        fs::rename(col.join(folder), col.join("other")).unwrap();
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+        let mut want = [
+            "a.txt",
+            "opencollection.yml",
+            "other/sub/y.yml",
+            "other/x.yml",
+        ]
+        .to_vec();
+        want.push(file);
+        want.sort_unstable();
+        assert_eq!(in_commit(&sb, &col), want);
+    }
 }
 
 fn rename_mine(name: &str, other: &str) -> String {
