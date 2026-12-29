@@ -476,6 +476,21 @@ pub fn mode_for(choice: ThemeChoice, appearance: WindowAppearance) -> ThemeMode 
     }
 }
 
+/// The choice after `now`. From System it goes to the mode the system does not show, so the
+/// first step is always seen, then to the other fixed mode, then back to System.
+pub fn next_theme(now: ThemeChoice, system_is_dark: bool) -> ThemeChoice {
+    let (first, second) = if system_is_dark {
+        (ThemeChoice::Light, ThemeChoice::Dark)
+    } else {
+        (ThemeChoice::Dark, ThemeChoice::Light)
+    };
+    match now {
+        ThemeChoice::System => first,
+        fixed if fixed == first => second,
+        _ => ThemeChoice::System,
+    }
+}
+
 /// The names of the registry themes of `mode`, the bundled default first and the rest
 /// alphabetical ignoring case.
 pub fn choices(mode: ThemeMode, cx: &App) -> Vec<SharedString> {

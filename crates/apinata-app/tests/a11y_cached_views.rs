@@ -1,4 +1,4 @@
-//! A screen reader keeps the sidebar and the status bar after the shell redraws around them,
+//! A screen reader keeps the sidebar, status bar and icon strip after a redraw of the shell,
 //! and with no assistive technology connected those views are still reused from the last
 //! frame. Frames are drawn the way the platform draws them; only the reference tree is refreshed.
 
@@ -63,8 +63,13 @@ fn cached_views_keep_their_nodes_when_the_shell_redraws(cx: &mut TestAppContext)
     })
     .unwrap();
     let full = tree(cx, s.win);
-    // The request's sidebar row, and a button of the status bar part.
-    for node in [r#""TreeItem" "a""#, "toggle-console"] {
+    // The request's sidebar row, a button of the status bar part, and the icon strip.
+    for node in [
+        r#""TreeItem" "a""#,
+        "toggle-console",
+        "strip-search",
+        r#""Toolbar" "App tools""#,
+    ] {
         assert!(full.iter().any(|n| n.contains(node)), "{node} in {full:#?}");
     }
     redraw_shell(cx, &s);
@@ -79,11 +84,13 @@ fn without_a_screen_reader_cached_views_are_reused(cx: &mut TestAppContext) {
     let (s, _col) = launched(cx);
     let sidebar = s.shell.read_with(cx, |sh, _| sh.sidebar().clone());
     let status = s.shell.read_with(cx, |sh, _| sh.status_part().clone());
+    let strip = s.shell.read_with(cx, |sh, _| sh.icon_strip().clone());
     redraw_shell(cx, &s);
     let renders = |cx: &mut TestAppContext| {
         (
             sidebar.read_with(cx, |v, _| v.renders()),
             status.read_with(cx, |v, _| v.renders()),
+            strip.read_with(cx, |v, _| v.renders()),
         )
     };
     let before = renders(cx);
@@ -92,6 +99,6 @@ fn without_a_screen_reader_cached_views_are_reused(cx: &mut TestAppContext) {
     assert_eq!(
         renders(cx),
         before,
-        "the sidebar and status bar were rebuilt"
+        "the sidebar, status bar or icon strip was rebuilt"
     );
 }

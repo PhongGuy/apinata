@@ -1,6 +1,7 @@
 //! The window's root view: a title bar over a resizable sidebar and tab-area split, the
 //! open-collection flow, and the dialogs and notifications for workspace and save errors.
 
+use crate::theme;
 use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use std::cell::Cell;
@@ -59,6 +60,7 @@ use crate::export::ExportFormat;
 use crate::git_status::{GitChanges, branch_text};
 use crate::global_env_editor::open_global_env_editor;
 use crate::history_palette::{OpenHistory, OpenHistoryEntry, OpenHistoryFailure};
+use crate::icon_strip::IconStrip;
 use crate::keymap::{
     NewRequest, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments,
     OpenScriptSettings, ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive,
@@ -197,9 +199,12 @@ pub(crate) static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
 pub struct Shell {
     workspace: Entity<Workspace>,
     split: Entity<ResizableState>,
-    // The shown sidebar width, viewport width and sidebar visibility the split was last
-    // laid out with.
-    sidebar_applied: (Pixels, Pixels, bool),
+    // The shown panel width, viewport width, and whether strip and sidebar show, as the split
+    // was last laid out with.
+    sidebar_applied: (Pixels, Pixels, bool, bool),
+    icon_strip: Entity<IconStrip>,
+    // The strip's width at the current zoom; a saved sidebar width counts it, shown or not.
+    strip_width: Pixels,
     sidebar: Entity<Sidebar>,
     tab_area: Entity<TabArea>,
     autosave: Entity<Autosave>,
@@ -274,6 +279,7 @@ impl Shell {
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let split = cx.new(|_| ResizableState::default());
         let sidebar = cx.new(|cx| Sidebar::new(workspace.clone(), window, cx));
+        let icon_strip = cx.new(|cx| IconStrip::new(workspace.clone(), sidebar.clone(), cx));
         let tab_area = cx.new(|cx| TabArea::new(workspace.clone(), window, cx));
         let tree = sidebar.read(cx).tree().clone();
         tab_area.update(cx, |a, _| a.set_empty_focus(tree));
@@ -425,7 +431,10 @@ impl Shell {
                 if !this.sidebar_visible {
                     return;
                 }
-                let width = split.read(cx).sizes().first().map(|w| f32::from(*w));
+                // Strip and panel together, also where the strip is hidden, so the panel keeps
+                // the dragged width when the strip comes or goes.
+                let width = (split.read(cx).sizes().first())
+                    .map(|panel| f32::from(*panel + this.strip_width));
                 this.save_session(cx, move |s| s.sidebar_width = width);
             }),
         ];
@@ -597,7 +606,9 @@ impl Shell {
         let mut shell = Shell {
             workspace,
             split,
-            sidebar_applied: (px(0.), px(0.), true),
+            sidebar_applied: (px(0.), px(0.), true, true),
+            icon_strip,
+            strip_width: px(0.),
             sidebar,
             tab_area,
             autosave,
@@ -777,6 +788,11 @@ impl Shell {
     /// Whether the sidebar panel is shown; hiding it is not saved in the session.
     pub fn sidebar_visible(&self) -> bool {
         self.sidebar_visible
+    }
+
+    /// The icon strip along the left edge, drawn while the window is wide enough.
+    pub fn icon_strip(&self) -> &Entity<IconStrip> {
+        &self.icon_strip
     }
 
     /// The sidebar and tab-area split.
@@ -1050,20 +1066,16 @@ impl Shell {
         });
     }
 
-    // The choice flips against the mode on screen, so a System choice becomes the opposite
-    // fixed theme; `theme::follow` applies the write.
-    fn toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+    // The one writer behind the palette, a bound key and the strip's button;
+    // `theme::follow` applies the write.
+    fn toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = cx.try_global::<AppState>().map(|s| s.settings.clone()) else {
             return;
         };
-        let dark = gpui_kit::component::Theme::global(cx).mode.is_dark();
+        let system = theme::mode_for(ThemeChoice::System, window.appearance());
         settings.update(cx, |p, cx| {
             p.update(cx, |s| {
-                s.theme = if dark {
-                    ThemeChoice::Light
-                } else {
-                    ThemeChoice::Dark
-                }
+                s.theme = theme::next_theme(s.theme, system.is_dark())
             })
         });
     }
@@ -3676,16 +3688,13 @@ struct StatusInputs(
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.session(cx).read(cx).get().sidebar_width;
-        // The sidebar shows its preferred width capped at two fifths of the window. The split
-        // keeps a panel's first laid-out width, so it is laid out afresh whenever the shown
-        // width (zoom, cap, drag), the window width or the sidebar's visibility changes; only
-        // a drag saves a width.
+        // Strip and sidebar show their preferred width capped at two fifths of the window. The
+        // split keeps a panel's first laid-out width, so it is laid out afresh whenever the
+        // panel's width (zoom, cap, drag), the window width or what shows changes; only a drag
+        // saves a width.
         let viewport = window.viewport_size().width;
         let cap = viewport * style::SIDEBAR_MAX_SHARE;
         let preferred = width.map_or_else(|| style::resolve(style::SIDEBAR_WIDTH, window), px);
-        // A width saved under an older, smaller minimum shows at today's.
-        let sidebar_range = style::sidebar_min(window).min(cap)..cap;
-        let shown = preferred.max(sidebar_range.start).min(cap);
         // Resizes and zoom changes both re-render, so a crossing of the auto-hide width is
         // caught here and applied to this very frame; only the focus move out of a hidden
         // sidebar, below, waits until after the draw. Only an auto-hidden sidebar comes back.
@@ -3704,6 +3713,18 @@ impl Render for Shell {
             // nothing else catches that.
             cx.defer_in(window, Self::take_stranded_focus);
         }
+        // The strip leaves with the sidebar's own auto-hide. A saved width counts it either
+        // way, and one saved under an older, smaller minimum shows at today's.
+        let strip = style::resolve(style::STRIP_WIDTH, window);
+        let strip_shown = !self.narrow;
+        self.strip_width = strip;
+        let side = style::side_room(
+            preferred,
+            strip,
+            strip_shown,
+            style::sidebar_min(window),
+            cap,
+        );
         // The bar swaps the global select and its button at this width, and whichever goes
         // takes focus with it; a released button's focus leaves no loss to catch.
         let global_button = viewport < style::resolve(style::TITLE_GLOBAL_BUTTON_BELOW, window);
@@ -3713,13 +3734,18 @@ impl Render for Shell {
         }
         // A tab area measured beside a hidden sidebar would keep that width on reveal, so
         // visibility counts too, read after this frame's auto-hide crossing.
-        let beside = if self.sidebar_visible { shown } else { px(0.) };
+        let beside = if strip_shown { strip } else { px(0.) }
+            + if self.sidebar_visible {
+                side.panel
+            } else {
+                px(0.)
+            };
         let drawn = self.sidebar_visible;
         self.sidebar.update(cx, |s, _| s.set_drawn(drawn));
         cx.set_global(crate::request_editor::TabAreaRoom(viewport - beside));
-        let applied = (shown, viewport, self.sidebar_visible);
+        let applied = (side.panel, viewport, strip_shown, self.sidebar_visible);
         if applied != self.sidebar_applied {
-            if self.sidebar_applied.2 && !self.sidebar_visible {
+            if self.sidebar_applied.3 && !self.sidebar_visible {
                 cx.defer_in(window, Self::leave_hidden_sidebar);
             }
             self.sidebar_applied = applied;
@@ -4209,49 +4235,73 @@ impl Render for Shell {
             })
             .children(self.update_notice(window, cx))
             // The split takes the height left between the title bar and the status bar; the
-            // dock spans its full width under the sidebar and tab area.
+            // dock spans the width right of the icon strip, under the sidebar and tab area.
             .child(
-                div().flex_1().min_h_0().child(
-                    v_resizable("shell-dock")
-                        .with_state(&self.dock_split)
-                        .child(
-                            resizable_panel().size_range(tab_range).child(
-                                h_resizable("shell-split")
-                                    .with_state(&self.split)
-                                    .child(
-                                        resizable_panel()
-                                            .visible(self.sidebar_visible)
-                                            .size(shown)
-                                            .size_range(sidebar_range)
-                                            .child(
-                                                div()
-                                                    .id("sidebar")
-                                                    .test_support()
-                                                    .size_full()
-                                                    .child(ui::cached(&self.sidebar, window)),
-                                            ),
-                                    )
-                                    .child(resizable_panel().child(
-                                        div().id("tab-area").test_support().size_full().map(
-                                            |pane| {
-                                                if no_collection {
-                                                    pane.child(self.no_collection(window, cx))
-                                                } else {
-                                                    pane.child(self.tab_area.clone())
-                                                }
-                                            },
-                                        ),
-                                    )),
-                            ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(strip_shown, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .w(style::STRIP_WIDTH)
+                                .h_full()
+                                .child(ui::cached(&self.icon_strip, window)),
                         )
-                        .child(
-                            resizable_panel()
-                                .visible(self.dock_open)
-                                .size(dock_height)
-                                .size_range(dock_range)
-                                .child(ui::cached(&self.dock, window)),
+                    })
+                    .child(
+                        div().flex_1().min_w_0().h_full().child(
+                            v_resizable("shell-dock")
+                                .with_state(&self.dock_split)
+                                .child(
+                                    resizable_panel().size_range(tab_range).child(
+                                        h_resizable("shell-split")
+                                            .with_state(&self.split)
+                                            .child(
+                                                resizable_panel()
+                                                    .visible(self.sidebar_visible)
+                                                    .size(side.panel)
+                                                    .size_range(side.range)
+                                                    .child(
+                                                        div()
+                                                            .id("sidebar")
+                                                            .test_support()
+                                                            .size_full()
+                                                            .child(ui::cached(
+                                                                &self.sidebar,
+                                                                window,
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                resizable_panel().child(
+                                                    div()
+                                                        .id("tab-area")
+                                                        .test_support()
+                                                        .size_full()
+                                                        .map(|pane| {
+                                                            if no_collection {
+                                                                pane.child(
+                                                                    self.no_collection(window, cx),
+                                                                )
+                                                            } else {
+                                                                pane.child(self.tab_area.clone())
+                                                            }
+                                                        }),
+                                                ),
+                                            ),
+                                    ),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .visible(self.dock_open)
+                                        .size(dock_height)
+                                        .size_range(dock_range)
+                                        .child(ui::cached(&self.dock, window)),
+                                ),
                         ),
-                ),
+                    ),
             )
             .child(status_bar)
             // Painted last, so its capture listener runs after the response body's: a

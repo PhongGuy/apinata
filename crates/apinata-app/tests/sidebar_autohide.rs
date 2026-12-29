@@ -241,8 +241,9 @@ fn sidebar_width(cx: &mut TestAppContext, s: &Started) -> gpui_kit::Pixels {
     .unwrap()
 }
 
-// At 700 px the cap is 280 px, so every way back shows the preferred 240 px.
-fn reveals_at_240(
+// At 700 px the cap is 280 px, so every way back shows the preferred 240 px less
+// the 40 px that saved widths count for the icon strip.
+fn reveals_at_200(
     cx: &mut TestAppContext,
     how: &str,
     reveal: impl FnOnce(&mut TestAppContext, &Started),
@@ -255,22 +256,22 @@ fn reveals_at_240(
     frame(cx, s.win);
     assert!(visible(cx, &s), "{how}");
     let shown = sidebar_width(cx, &s);
-    assert!((shown - px(240.)).abs() < px(1.), "{how}: {shown:?}");
+    assert!((shown - px(200.)).abs() < px(1.), "{how}: {shown:?}");
 }
 
 #[gpui_kit::test]
 fn the_toggle_reveals_at_the_preferred_width(cx: &mut TestAppContext) {
-    reveals_at_240(cx, "toggle", click_toggle);
+    reveals_at_200(cx, "toggle", click_toggle);
 }
 
 #[gpui_kit::test]
 fn secondary_f_reveals_at_the_preferred_width(cx: &mut TestAppContext) {
-    reveals_at_240(cx, "Ctrl+F", |cx, s| press_in_shell(cx, s, &key("f")));
+    reveals_at_200(cx, "Ctrl+F", |cx, s| press_in_shell(cx, s, &key("f")));
 }
 
 #[gpui_kit::test]
 fn the_filter_requests_button_reveals_at_the_preferred_width(cx: &mut TestAppContext) {
-    reveals_at_240(cx, "Filter requests", |cx, s| {
+    reveals_at_200(cx, "Filter requests", |cx, s| {
         use gpui_kit::AppContext as _;
         use gpui_kit::test::TestWindowExt as _;
         cx.update_window(s.win, |_, w, cx| {

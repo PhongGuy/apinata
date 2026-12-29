@@ -37,12 +37,13 @@ gpui_kit::assets::icon_assets!(
         Funnel,
         Pencil,
         FileCheck,
+        SunMoon,
         Trash
     ]
 );
 
 /// The icons `AppAssets` adds to the kit's default set, in `ExtraIcons` order.
-pub const EXTRA: [IconName; 29] = [
+pub const EXTRA: [IconName; 30] = [
     IconName::FilePlus,
     IconName::FolderPlus,
     IconName::GitBranch,
@@ -71,6 +72,7 @@ pub const EXTRA: [IconName; 29] = [
     IconName::Funnel,
     IconName::Pencil,
     IconName::FileCheck,
+    IconName::SunMoon,
     IconName::Trash,
 ];
 

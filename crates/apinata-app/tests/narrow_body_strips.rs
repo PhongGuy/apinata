@@ -91,6 +91,11 @@ fn photos(bytes: usize) -> String {
 // The app `width` px wide with the sidebar shown, after the large JSON response arrived.
 fn narrow(cx: &mut TestAppContext, width: f32) -> (Started, wiremock::MockServer) {
     let (s, server) = sent(cx, width, photos(1_000_000), "application/json");
+    // A 240 px panel: the saved width counts the 40 px icon strip.
+    s.ws.update(cx, |w, cx| {
+        w.session()
+            .update(cx, |p, cx| p.update(cx, |st| st.sidebar_width = Some(280.)))
+    });
     if !s.shell.read_with(cx, |sh, _| sh.sidebar_visible()) {
         press_in_shell(cx, &s, &key("b"));
     }

@@ -2388,6 +2388,17 @@ found". The values of secret variables are kept in the system keychain, never in
 YAML files; a collection's proxy password or certificate passphrase goes to its
 git-ignored `.env`. Check for updates looks for a newer release.
 
+The icon strip along the left edge opens Search collection, History, Cookies and
+Preferences, and its last button switches the theme between System, Light and
+Dark; its tooltip says which is on. Search waits until a collection or a scratch
+request is open; History works with only the scratch pad listed too. Tab reaches
+the strip once, and Up, Down, Home and End move inside it. The strip stays when
+you hide the sidebar and goes when the window is narrow. The command palette has
+its entries at any width, Search collection only once a collection or scratch work
+is open. Where the strip shows, it takes its room from the sidebar, so at 100%
+zoom the tabs stay where they are at the default width and wider saved widths. In
+a narrow window a sidebar you open by hand is 200 px wide by default.
+
 Ctrl+Enter sends the open request from anywhere in its tab, and cancels it while
 it runs. Enter in the URL field sends it too, but leaves a running request alone;
 when the variable list is open, Enter picks the variable instead.
