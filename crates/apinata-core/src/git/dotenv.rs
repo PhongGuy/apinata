@@ -459,9 +459,9 @@ fn links_on_the_way(top: &Path, link: &Path) -> io::Result<Vec<(PathBuf, PathBuf
     Ok(found)
 }
 
-/// The first of `links` whose end a reset or a clean would delete now, or that the reset would lead
-/// elsewhere, so that nothing protects its end later. A file that HEAD holds at an end only goes
-/// back to the team's version, so it never counts.
+/// The first of `links` whose end a reset or a clean would delete now, or that would no longer lead
+/// to its end after them, since nothing would protect that later. A file that HEAD holds at an end
+/// only goes back to the team's version, so it never counts.
 pub(super) fn first_to_go<'a>(
     top: &Path,
     links: &'a [Linked],
@@ -514,11 +514,13 @@ pub(super) fn first_to_go<'a>(
             && !named.iter().any(|name| name.starts_with(&at))
     };
 
-    // Whether the reset takes away the link at `place` or makes it say something else.
+    // Whether the reset or the clean takes away the link at `place`, or the reset makes it say
+    // something else.
     let changes = |place: &Path, says: &Path| -> Result<bool, GitError> {
         let at = spelled(place);
         if respelled(place)
             || staged.contains(&at)
+            || open.contains(&at)
             || replaced.iter().any(|folder| at.starts_with(folder))
         {
             return Ok(true);

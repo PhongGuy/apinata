@@ -1222,6 +1222,27 @@ fn a_link_that_the_reset_takes_away_stops_the_discard_whatever_hides_its_file() 
     }
 }
 
+// The clean deletes such a link, and `.env` would then lead nowhere while its file is still there.
+#[cfg(unix)]
+#[test]
+fn a_new_link_between_env_and_its_file_stops_the_discard() {
+    for (at, says, target) in [
+        ("mid", "my.local", "my.local"),
+        ("by", "real", "real/my.local"),
+        ("new/mid", "../my.local", "my.local"),
+    ] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        write(&col, ".gitignore", "*.local\n");
+        write(&col, target, SECRET);
+        fs::create_dir_all(col.join("new")).unwrap();
+        link(&col, at, says);
+        let to = if at == "by" { "by/my.local" } else { at };
+        link(&col, ".env", to);
+        refused_every_time(&sb, &col, ".env", target);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_in_place_of_the_teams_env_goes_when_its_file_is_the_teams() {
