@@ -3132,9 +3132,10 @@ automatic sync would delete it for everybody. Even if another message says to
 abort, close Apinata first and restore afterwards: after `git merge --abort` run
 `git restore Foo.yml`, and after `git rebase --abort` restore the file that
 `git status` lists as deleted. If no merge or rebase is open and you staged your
-own `foo.yml` by mistake, `git restore --staged foo.yml` takes it out again. Run
-the same command with the new name when sync says that git's index could not be
-corrected. Put a name with special characters in single quotes.
+own `foo.yml` by mistake, `git restore --staged -- foo.yml` takes it out again.
+Run the same command with the new name when sync says that git's index could not
+be corrected. Put a name with special characters in single quotes, or in Command
+Prompt in double quotes.
 
 If you can write to the workspace, automatic sync sends and fetches nothing
 while a file has a conflict from a merge, rebase, cherry-pick or stash of your
