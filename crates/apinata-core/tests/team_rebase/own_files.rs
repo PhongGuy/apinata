@@ -425,3 +425,89 @@ fn an_edit_that_git_was_told_not_to_look_at_in_a_submodule_is_kept() {
         stopped(pulled, &sb, &col, &["sub/s.txt"]);
     }
 }
+
+#[test]
+fn the_same_content_passes() {
+    // The last row: a teammate stored the line endings of Windows, which `git add` here would not.
+    for (autocrlf, mine, theirs) in [
+        ("false", "HOST=a\n", "HOST=a\n"),
+        ("true", "HOST=a\r\n", "HOST=a\n"),
+        ("true", "HOST=a\r\n", "HOST=a\r\n"),
+    ] {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[]);
+        sb.git(&col, &["config", "core.autocrlf", autocrlf]);
+        let mut names = vec![".env", " lead.own", "caf\u{e9}.own", "ig/a b.own"];
+        // Windows allows none of these in a name.
+        if cfg!(unix) {
+            names.extend(["q\"t.own", "back\\slash.own", "new\nline.own", "end\r.own"]);
+        }
+        for name in &names {
+            write(&col, name, mine);
+        }
+        write(&col, "z.own", mine);
+        let mut added: Vec<_> = names.iter().map(|n| (*n, Some(theirs))).collect();
+        added.push(("z.own", Some("HOST=b\n")));
+        let tip = teammate(&sb, &added);
+        stopped(pulled, &sb, &col, &["z.own"]);
+
+        fs::remove_file(col.join("z.own")).unwrap();
+        pulled(&sb, &col).unwrap();
+        assert_eq!(rev(&sb, &col, "HEAD"), tip, "autocrlf {autocrlf}");
+        for name in &names {
+            assert_eq!(text(&col, name), mine, "{name}");
+        }
+        assert!(clean(&sb, &col), "autocrlf {autocrlf}");
+    }
+}
+
+// Only Linux keeps such a name on every disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf8_is_compared_too() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[]);
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.own");
+    fs::write(col.join(name), "same\n").unwrap();
+    on_main(&sb, |seed| {
+        fs::write(seed.join(name), "same\n").unwrap();
+        sb.git(seed, &["add", "-A"]);
+    });
+    pulled(&sb, &col).unwrap();
+    assert!(clean(&sb, &col));
+}
+
+#[test]
+fn a_file_git_cannot_read_is_in_the_way() {
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[]);
+    for (key, value) in [("clean", "false"), ("smudge", "cat"), ("required", "true")] {
+        sb.git(&col, &["config", &format!("filter.bad.{key}"), value]);
+    }
+    write(&col, ".git/info/attributes", "x.own filter=bad\n");
+    write(&col, "x.own", "mine\n");
+    teammate(&sb, &[("x.own", Some("theirs\n"))]);
+    stopped(pulled, &sb, &col, &["x.own"]);
+}
+
+#[test]
+fn system_files_do_not_stop_a_pull() {
+    let names = [".DS_Store", "Thumbs.db", "desktop.ini"];
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[("d/r.yml", Some("r\n"))]);
+    write(&col, ".git/info/exclude", &names.join("\n"));
+    let mut added = vec![("d/r.yml", None), ("d", Some("file\n"))];
+    for name in names {
+        write(&col, name, "mine\n");
+        write(&col, &format!("d/{name}"), "mine\n");
+        added.push((name, Some("theirs\n")));
+    }
+    theirs(&sb, &added);
+    pulled(&sb, &col).unwrap();
+    for name in names {
+        assert_eq!(text(&col, name), "theirs\n");
+    }
+    assert_eq!(text(&col, "d"), "file\n");
+    assert!(clean(&sb, &col));
+}

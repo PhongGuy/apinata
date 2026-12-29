@@ -1,6 +1,7 @@
 //! The person's own files that git does not track here, which a pull must never replace.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -11,7 +12,7 @@ use super::dotenv::printed;
 use super::settle::{self, shown};
 use super::sync::{failed, from_git, from_switch};
 use super::twins::{self, Entry};
-use super::{GitOptions, SyncError};
+use super::{GitOptions, SyncError, run};
 
 /// `InTheWay` when moving the files from `local` to `target` would replace a file of the person's
 /// that git does not track here; `Dirty` when git also shows changes. Changes nothing.
@@ -23,9 +24,11 @@ pub(super) fn refuse_own(
 ) -> Result<(), SyncError> {
     let top = settle::top_folder(root, opts).map_err(from_git)?;
     let moved = moved(&top, local, target, opts)?;
-    let mut hits = BTreeSet::new();
+    let mut hits = BTreeMap::new();
     for new in &moved.new {
-        hits.extend(in_place(&top, new)?);
+        if let Some((rel, file)) = in_place(&top, new)? {
+            hits.insert(rel, new.file.as_ref().filter(|_| file));
+        }
     }
     // Nearly every pull ends here, so the index is read only when something is there.
     if hits.is_empty() {
@@ -33,9 +36,14 @@ pub(super) fn refuse_own(
     }
     let index = Index::read(&top, &moved.deleted, opts)?;
     let mut own = BTreeSet::new();
-    for rel in hits {
-        own.extend(own_at(&top, &rel, &index)?);
+    let mut files = Vec::new();
+    for (rel, file) in hits {
+        match (own_at(&top, &rel, &index)?, file) {
+            (Some(_), Some(file)) => files.push(file),
+            (name, _) => own.extend(name),
+        }
     }
+    own.extend(differing(&top, files, opts)?);
     if own.is_empty() {
         return Ok(());
     }
@@ -59,6 +67,12 @@ pub(crate) fn path_list(paths: &[String]) -> String {
 /// The mode of a submodule.
 const SUBMODULE: &[u8] = b"160000";
 
+/// A regular file of the target: its path as git has it, and the id of its content.
+struct Blob {
+    name: Vec<u8>,
+    id: String,
+}
+
 /// Where a move may write something git does not have there yet.
 struct New {
     rel: PathBuf,
@@ -66,6 +80,8 @@ struct New {
     submodule: bool,
     /// What it takes the place of: git then deletes the submodule's folder with all that is in it.
     over_submodule: bool,
+    /// Set when a regular file is written.
+    file: Option<Blob>,
 }
 
 struct Moved {
@@ -92,7 +108,7 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
     while let Some(meta) = fields.next() {
         // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
         let parts: Vec<_> = meta.split(|&b| b == b' ').collect();
-        let ([old, mode, _, _, letter], Some(path)) = (&parts[..], fields.next()) else {
+        let ([old, mode, _, id, letter], Some(path)) = (&parts[..], fields.next()) else {
             let text = "git listed the changed files in an unknown way";
             return Err(failed(text.to_owned()));
         };
@@ -104,6 +120,10 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
                 rel: rel_path(path)?,
                 submodule,
                 over_submodule,
+                file: matches!(*mode, b"100644" | b"100755").then(|| Blob {
+                    name: path.to_vec(),
+                    id: String::from_utf8_lossy(id).into_owned(),
+                }),
             }),
             // A name this system cannot have is at no path here.
             b"D" => deleted.extend(settle::rel_path(path)),
@@ -114,8 +134,9 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
 }
 
 /// What has to go before `new` can be written: what is there, or the highest file or link in the
-/// place of a folder above it. No link is followed.
-fn in_place(top: &Path, new: &New) -> Result<Option<PathBuf>, SyncError> {
+/// place of a folder above it, and whether that is a regular file at the very path of `new`. No
+/// link is followed.
+fn in_place(top: &Path, new: &New) -> Result<Option<(PathBuf, bool)>, SyncError> {
     let rel = new.rel.as_path();
     let mut above: Vec<&Path> = twins::above(rel).collect();
     above.reverse();
@@ -124,12 +145,51 @@ fn in_place(top: &Path, new: &New) -> Result<Option<PathBuf>, SyncError> {
             Ok(meta) if meta.is_dir() && (part != rel || new.submodule) => {}
             // Git compares what else is there with its index and refuses by itself.
             Ok(meta) if new.over_submodule && !meta.is_dir() => return Ok(None),
-            Ok(_) => return Ok(Some(part.to_owned())),
+            Ok(meta) => return Ok(Some((part.to_owned(), part == rel && meta.is_file()))),
             Err(e) if twins::not_there(&e) => return Ok(None),
             Err(e) => return Err(no_look(part, &e)),
         }
     }
     Ok(None)
+}
+
+/// Whether the system writes this file by itself, over and over, and nobody would miss it.
+fn from_system(rel: &Path) -> bool {
+    rel.file_name().is_some_and(|name| {
+        [".DS_Store", "Thumbs.db", "desktop.ini"]
+            .iter()
+            .any(|own| name.eq_ignore_ascii_case(own))
+    })
+}
+
+/// The names of the `files` whose content on disk is not the one git has for them, neither as it
+/// is nor as `git add` would store it. One that git cannot read counts too.
+fn differing(
+    top: &Path,
+    mut files: Vec<&Blob>,
+    opts: &GitOptions,
+) -> Result<Vec<String>, SyncError> {
+    let as_it_is = ["hash-object", "--no-filters", "--stdin-paths"];
+    let as_added = ["hash-object", "--stdin-paths"];
+    for args in [&as_it_is[..], &as_added] {
+        if files.is_empty() {
+            break;
+        }
+        let names = files.iter().flat_map(|file| quoted(&file.name)).collect();
+        // Git stops at the first file it cannot read, with the ids so far already printed.
+        let out = run::git_input(args, names, top, opts).map_err(from_git)?;
+        let ids = String::from_utf8_lossy(&out.stdout);
+        let mut ids = ids.lines();
+        files.retain(|file| ids.next() != Some(file.id.as_str()));
+    }
+    let names = files.iter().map(|file| String::from_utf8_lossy(&file.name));
+    Ok(names.map(Cow::into_owned).collect())
+}
+
+/// `name` as a quoted line that git reads back exactly, whatever is in it.
+fn quoted(name: &[u8]) -> Vec<u8> {
+    let bytes: String = name.iter().map(|byte| format!("\\{byte:03o}")).collect();
+    format!("\"{bytes}\"\n").into_bytes()
 }
 
 /// [`first_own`], asked of the submodule when `rel` is inside one.
@@ -174,6 +234,7 @@ fn first_own(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>
     let at = top.join(rel);
     match at.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
+        Ok(_) if from_system(rel) => return Ok(None),
         Ok(_) => return Ok((!index.has(top, rel)?).then(|| shown(rel))),
         Err(e) if twins::not_there(&e) => return Ok(None),
         Err(e) => return Err(no_look(rel, &e)),
