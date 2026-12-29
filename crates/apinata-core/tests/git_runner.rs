@@ -209,7 +209,7 @@ fn a_write_call_carries_literal_pathspecs_and_the_same_environment() {
     // The attributes of every listed path, fed on stdin rather than argv.
     let attrs = prefixed(&["check-attr", "-a", "--stdin", "-z", "END"]);
     let add = call(&["--literal-pathspecs", "add", "-A"]);
-    let conflicts = prefixed(&["ls-files", "-u", "-z", "END"]);
+    let conflicts = call(&["--literal-pathspecs", "ls-files", "-u", "-z"]);
     assert_eq!(lines, [moved, conflicts, ignore, walk, attrs, add].concat());
     assert_eq!(
         fs::read_to_string(bin.join("stdin")).unwrap(),

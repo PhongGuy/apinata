@@ -2,6 +2,7 @@
 //! such move, so what git left half written is told apart from what the user saved since.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -330,10 +331,34 @@ pub(super) fn unmerged(
 
 /// The unmerged files git lists below `cwd`, relative to it, each once.
 pub(super) fn unmerged_paths(cwd: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
-    let args = ["ls-files", "-u", "-z"];
-    let out = run::git(&args, cwd, options)?;
+    list_unmerged(&["ls-files", "-u", "-z"].map(OsString::from), cwd, options)
+}
+
+/// Like [`unmerged_paths`], only those that git matches with one of `paths`, each taken literally.
+pub(super) fn unmerged_among(
+    cwd: &Path,
+    paths: &[OsString],
+    options: &GitOptions,
+) -> Result<Vec<Vec<u8>>, GitError> {
+    // To git no path means every path.
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = ["--literal-pathspecs", "ls-files", "-u", "-z", "--"];
+    let mut args: Vec<OsString> = list.into_iter().map(OsString::from).collect();
+    args.extend(paths.iter().cloned());
+    list_unmerged(&args, cwd, options)
+}
+
+/// What the `ls-files -u -z` call `args` prints, as the names of the files.
+fn list_unmerged(
+    args: &[OsString],
+    cwd: &Path,
+    options: &GitOptions,
+) -> Result<Vec<Vec<u8>>, GitError> {
+    let out = run::git(args, cwd, options)?;
     if !out.status.success() {
-        return Err(out.failed(&args));
+        return Err(out.failed(args));
     }
     // A line per side that has the file, those of one file together, each path after a tab.
     let mut paths: Vec<Vec<u8>> = (out.stdout.split(|b| *b == 0))

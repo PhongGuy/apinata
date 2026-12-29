@@ -1307,3 +1307,65 @@ fn the_refusal_names_the_first_conflict_and_counts_the_rest() {
          committed. Resolve them, then name each file."
     );
 }
+
+/// A folder name in composed form, and the same name decomposed.
+#[cfg(unix)]
+const SPELLINGS: [&str; 2] = ["For\u{e5}r", "Fora\u{30a}r"];
+
+/// A git that composes its arguments but not its stdin, as git on macOS does.
+#[cfg(unix)]
+fn composing(sb: &Sandbox) -> GitOptions {
+    let [composed, decomposed] = SPELLINGS;
+    let body = format!(
+        "#!/bin/sh\nfor a; do\n  shift\n  case \"$a\" in *{decomposed}*) \
+         a=$(printf '%s' \"$a\" | sed 's/{decomposed}/{composed}/g') ;; esac\n  \
+         set -- \"$@\" \"$a\"\ndone\nexec '{}' \"$@\"\n",
+        git_support::real_git().display()
+    );
+    let bin = sb.fake_git("composing", &body);
+    sb.options().env("PATH", git_support::path_with(&bin))
+}
+
+#[cfg(unix)]
+#[test]
+fn conflicts_under_finds_a_folder_given_in_decomposed_spelling() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    let [composed, decomposed] = SPELLINGS;
+    let file = format!("{composed}/x.yml");
+    conflict_in(&sb, &repo, &col, &[&file]);
+    let found = conflicts_under(&col, &[decomposed], &composing(&sb)).expect("conflicts");
+    assert_eq!(found, paths(&[&file]));
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_a_folder_in_decomposed_spelling_keeps_its_conflict_open() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    let [composed, decomposed] = SPELLINGS;
+    conflict_in(&sb, &repo, &col, &[&format!("{composed}/x.yml")]);
+    write(&col, &format!("{composed}/new.yml"), "new\n");
+    let index = sb.git(&col, &["ls-files", "-s"]);
+    let result = stage(&col, &[decomposed], &composing(&sb));
+    assert_eq!(sb.git(&col, &["ls-files", "-s"]), index);
+    let err = result.expect_err("git does not know the name").to_string();
+    assert!(err.contains("did not match"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_decomposed_folder_under_a_link_keeps_its_conflict_open() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    let [composed, decomposed] = SPELLINGS;
+    let file = format!("sub/{composed}/x.yml");
+    conflict_in(&sb, &repo, &col, &[&file]);
+    fs::rename(col.join("sub"), col.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", col.join("sub")).unwrap();
+    let index = sb.git(&col, &["ls-files", "-s"]);
+    let given = format!("sub/{decomposed}");
+    let left = stage(&col, &[&given], &composing(&sb)).expect("stage");
+    assert_eq!(sb.git(&col, &["ls-files", "-s"]), index);
+    assert_eq!(left, paths(&[&file]));
+}

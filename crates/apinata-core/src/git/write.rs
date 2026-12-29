@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use super::settle::unmerged_paths;
+use super::settle::{unmerged_among, unmerged_paths};
 use super::{
     FileStatus, GitError, GitOptions, StageState, check_root, is_not_a_repo, run, settle_move,
     show_prefix, status,
@@ -284,15 +284,17 @@ pub fn conflicts_under(
     paths: &[impl AsRef<Path>],
     options: &GitOptions,
 ) -> Result<Vec<PathBuf>, GitError> {
-    if checked(root, paths)?.is_none() {
+    let Some(specs) = checked(root, paths)? else {
         return Ok(Vec::new());
-    }
+    };
     let given: Vec<PathBuf> = paths.iter().map(|p| plain(p.as_ref())).collect();
-    let files = unmerged_paths(root, options)?;
+    // Git does the matching: on macOS it composes the names in its arguments, so a folder that
+    // looks unrelated here may be the one that `add` takes.
+    let files = unmerged_among(root, &specs, options)?;
     Ok(files
         .iter()
         .map(|name| os_path(name))
-        .filter(|file| !given.contains(file) && given.iter().any(|p| file.starts_with(p)))
+        .filter(|file| !given.contains(file))
         .collect())
 }
 
@@ -448,18 +450,14 @@ pub fn stage(
         }
     }
     // `git add` refuses a path beyond a symlink, and with it the whole call, so those go apart.
-    let (linked, specs): (Vec<OsString>, Vec<OsString>) = specs
+    let (mut linked, specs): (Vec<OsString>, Vec<OsString>) = specs
         .into_iter()
         .partition(|spec| under_link(root, Path::new(spec)));
-    // Letting go of a whole folder would also settle the conflicts below it.
-    let (folders, mut linked) = split_wide(linked, &left);
-    linked.extend(beside(
-        root,
-        &["ls-files", "-z", "-c"],
-        &folders,
-        &left,
-        options,
-    )?);
+    if !left.is_empty() {
+        // Letting go of a whole folder would also settle the conflicts below it, so git names the
+        // files one by one.
+        linked = beside(root, &["ls-files", "-z", "-c"], &linked, &left, options)?;
+    }
     if !specs.is_empty() {
         // Git waits on a pipe where it reads attributes or ignore rules. Reads of those rules
         // that open no file's content and run no filters end that wait under the caller's own
