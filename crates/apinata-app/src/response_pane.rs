@@ -5450,7 +5450,7 @@ impl ResponsePane {
                         // row ends the list, so it paints no edge at the dock.
                         div()
                             .relative()
-                            .h(style::EVENT_ROW_HEIGHT)
+                            .h(style::table_row(cx))
                             .w_full()
                             .overflow_hidden()
                             .when(k + 1 < count, |r| r.border_b_1().border_color(border))

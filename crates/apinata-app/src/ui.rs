@@ -37,10 +37,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, Anchor, AnyElement, App, AppContext as _, BorderStyle, Bounds, BoxShadow, ClickEvent,
     Context, Corners, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyContext, Keystroke, MouseButton, ParentElement as _,
-    Pixels, Rems, Render, RenderOnce, ScrollEvent, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, actions, canvas,
-    div, fill, linear_color_stop, linear_gradient, outline, px, relative, svg, transparent_black,
+    InteractiveElement as _, IntoElement, KeyContext, Keystroke, ListState, MouseButton,
+    ParentElement as _, Pixels, Rems, Render, RenderOnce, ScrollEvent, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, actions,
+    canvas, div, fill, linear_color_stop, linear_gradient, outline, px, relative, svg,
+    transparent_black,
 };
 
 use crate::app::AppState;
@@ -5038,6 +5039,16 @@ pub(crate) fn on_density<V: 'static>(
             cx.notify();
         }
     }))
+}
+
+/// Measures the rows of `rows` again, keeping its place, when the density changed: a list keeps
+/// the heights it measured, which would throw off its next scroll.
+pub(crate) fn remeasure_on_density<V: 'static>(
+    rows: &ListState,
+    cx: &mut gpui_kit::Context<V>,
+) -> Option<gpui_kit::Subscription> {
+    let rows = rows.clone();
+    on_density(cx, move |_, _| rows.remeasure())
 }
 
 /// A select row valued by `V` (its label unless given one), whose drawn row registers as

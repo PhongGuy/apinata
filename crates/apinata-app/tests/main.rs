@@ -257,6 +257,7 @@ mod current_collection;
 mod cut_body;
 mod default_headers_section;
 mod demo_offer;
+mod density_lists;
 mod density_tables;
 mod density_tabs;
 mod derived_credentials;

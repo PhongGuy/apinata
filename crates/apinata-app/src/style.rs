@@ -83,6 +83,11 @@ pub fn table_row(cx: &App) -> Rems {
         Density::Comfortable => ui(32.),
     }
 }
+/// The gap between the rows of a run's results, which grow with their details, at the chosen
+/// density.
+pub fn run_row_gap(cx: &App) -> Rems {
+    rems(0.5) + table_row(cx) - ROW_HEIGHT
+}
 /// Height of an environment variable's row at the chosen density.
 pub fn env_row(cx: &App) -> Rems {
     table_row(cx) - SPACE_0
@@ -239,8 +244,6 @@ pub fn list_gutter(window: &Window) -> Pixels {
 pub fn tab_content_inset(window: &Window) -> Pixels {
     resolve(PANE_INSET, window) + FOCUS_RING_ROOM
 }
-/// One line per event, as tall as any list row, so the Events rows are uniform.
-pub const EVENT_ROW_HEIGHT: Rems = ROW_HEIGHT;
 /// The Events row's leading slot, kept for the event's arrival time.
 pub const EVENT_TIME_WIDTH: Rems = ui(64.);
 /// How far past the visible rows a WebSocket log lays rows out, so a scroll shows no gap.

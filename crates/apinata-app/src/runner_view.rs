@@ -2107,7 +2107,7 @@ impl Render for RunnerView {
                                     v_flex()
                                         .min_w(style::RUN_TABLE_MIN_WIDTH)
                                         .pr(style::SCROLLBAR_GUTTER)
-                                        .gap_2()
+                                        .gap(style::run_row_gap(cx))
                                         .children(header)
                                         .children(rows),
                                 ),

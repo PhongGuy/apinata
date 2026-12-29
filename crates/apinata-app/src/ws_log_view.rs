@@ -71,7 +71,7 @@ impl WsLogView {
             style::WS_LOG_OVERDRAW,
         );
         rows.set_follow_mode(FollowMode::Tail);
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&model, |this, _, cx| {
                 this.follow_log(cx);
                 cx.notify();
@@ -92,6 +92,7 @@ impl WsLogView {
                 },
             ),
         ];
+        subs.extend(ui::remeasure_on_density(&rows, cx));
         WsLogView {
             model,
             search,
@@ -284,7 +285,7 @@ impl WsLogView {
             .w_full()
             .border_b_1()
             .border_color(border)
-            .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
+            .child(div().h(style::table_row(cx)).w_full().child(button))
             .children(body.map(|pretty| {
                 let warnings = row_warnings("ws-row-warnings", shown_ix, row.warnings, muted);
                 expanded_body(("ws-row-body", "ws-row-cap"), shown_ix, pretty, muted, mono)
