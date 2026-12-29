@@ -668,7 +668,7 @@ fn the_text_about_a_stuck_index_names_a_way_out() {
          and git's index could not be corrected: "
     );
     let way_out = format!(
-        ". Run git restore --staged \"{LOWER}\" in the repository's folder, then try again."
+        ". Run git restore --staged -- \"{LOWER}\" in the repository's folder, then try again."
     );
     assert!(
         said.starts_with(&start) && said.ends_with(&way_out),
@@ -1098,6 +1098,58 @@ fn a_conflict_after_the_guides_steps_is_refused() {
     edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
     theirs(&sb, &[("b.txt", Some("theirs\n"))]);
     refused_until_parted(&sb, &col, "Foo-2.yml", "two\n");
+}
+
+// Removed after the new name is written, the old one would take the only file with it.
+#[test]
+fn a_conflict_after_i_respell_a_file_keeps_it() {
+    let mut wrong = Vec::new();
+    for (from, to) in [
+        ("Foo.yml", "foo.yml"),
+        (UPPER, LOWER),
+        ("A/x.yml", "a/x.yml"),
+        ("a", "A/x.yml"),
+        ("A/x.yml", "a"),
+        ("c", "c/x.yml"),
+        ("c/x.yml", "c"),
+    ] {
+        let sb = Sandbox::new();
+        let base = [("b.txt", Some("base\n")), (from, Some("text\n"))];
+        let col = base_with(&sb, &base);
+        edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+        // Through a third name, so that git sees the new spelling.
+        for (old, new) in [(from, "between"), ("between", to)] {
+            fs::remove_file(col.join(old)).unwrap();
+            if let Some((folder, _)) = old.split_once('/') {
+                fs::remove_dir(col.join(folder)).unwrap();
+            }
+            edit(&sb, &col, &[(new, Some("text\n"))]);
+        }
+        theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+
+        let pull = match pulled(&sb, &col) {
+            Ok(RebasePulled::Conflicted { paths, .. }) => format!("{:?}", kinds(&paths)),
+            other => format!("{other:?}"),
+        };
+        let names = in_commit(&sb, &col);
+        let has = |name: &str| names.iter().any(|n| n == name);
+        let head = (has(to), has(from));
+        let disk = fs::read_to_string(col.join(to)).ok();
+        let status = sb.git(&col, &["status", "--porcelain"]);
+        let next = commit_all(&col, "m", &sb.options()).map(|made| made.is_none());
+        let got = (pull, head, disk, status, next.map_err(|e| e.to_string()));
+        let want = (
+            format!("{:?}", [("b.txt", ConflictKind::BothChanged)]),
+            (true, false),
+            Some("text\n".to_owned()),
+            String::new(),
+            Ok(true),
+        );
+        if got != want {
+            wrong.push((from, to, got));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

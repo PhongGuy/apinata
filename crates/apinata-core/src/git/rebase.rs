@@ -645,15 +645,16 @@ fn fall_back(
             (None, None) => {}
         }
     }
+    // The old names go first: where one is the same file as a new name, it would take that along.
+    if !remove.is_empty() {
+        write_step(&[&["rm", "-q", "--"], &remove[..]].concat(), root, opts)?;
+    }
     if !restore.is_empty() {
         write_step(
             &[&["checkout", local, "--"], &restore[..]].concat(),
             root,
             opts,
         )?;
-    }
-    if !remove.is_empty() {
-        write_step(&[&["rm", "-q", "--"], &remove[..]].concat(), root, opts)?;
     }
     if !restore.is_empty() || !remove.is_empty() {
         commit(root, FALLBACK_MESSAGE, opts).map_err(|e| match e {

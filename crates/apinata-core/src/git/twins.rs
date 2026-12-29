@@ -216,7 +216,7 @@ fn stuck(why: &str, new: &str) -> String {
     let harmless = |c: char| c.is_alphanumeric() || " ._-/".contains(c);
     let way_out = match !new.starts_with('-') && new.chars().all(harmless) {
         true => format!(
-            "Run git restore --staged \"{new}\" in the repository's folder, then try again."
+            "Run git restore --staged -- \"{new}\" in the repository's folder, then try again."
         ),
         false => "See the guide.".to_owned(),
     };
@@ -419,7 +419,8 @@ mod tests {
     fn a_command_is_shown_only_for_a_plain_name() {
         let start = "git's index could not be corrected: it is locked.";
         for name in ["\u{e9}.yml", "My folder/\u{e9}.yml"] {
-            let command = format!("Run git restore --staged \"{name}\" in the repository's folder");
+            let command =
+                format!("Run git restore --staged -- \"{name}\" in the repository's folder");
             let want = format!("{start} {command}, then try again.");
             assert_eq!(stuck("it is locked.\n", name), want);
         }
