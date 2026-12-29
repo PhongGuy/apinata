@@ -312,7 +312,7 @@ pub(super) fn fast_forward(
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
     // The fetch may have run while another git process took a lock; refuse before touching it.
-    if let Some(lock) = held_lock(root, Some(branch), opts) {
+    if let Ok(Some(lock)) = known_lock(root, Some(branch), opts) {
         return Err(SyncError::Busy { lock });
     }
     // A fresh flag: stopping a checkout halfway would leave the tree half moved.
@@ -512,15 +512,8 @@ fn configured_remote(root: &Path, remote: &str, opts: &GitOptions) -> Result<(),
 }
 
 /// The first lock a move of `branch` and its files would need that some other process already
-/// holds; without a branch only the index and HEAD count.
-pub(super) fn held_lock(root: &Path, branch: Option<&str>, opts: &GitOptions) -> Option<PathBuf> {
-    run::git_paths(root, opts, &lock_names(branch))?
-        .into_iter()
-        .find(|lock| lock.exists())
-}
-
-/// As [`held_lock`], but `None` only when none of the locks is there. The error, git's or the
-/// disk's, means that nobody can tell, for a caller that must not write beside another git.
+/// holds; without a branch only the index and HEAD count. `None` only when none of the locks is
+/// there: the error, git's or the disk's, means that nobody can tell.
 pub(super) fn known_lock(
     root: &Path,
     branch: Option<&str>,

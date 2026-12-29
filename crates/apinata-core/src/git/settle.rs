@@ -226,7 +226,13 @@ pub(super) fn finish(
     )?;
     // The rule that kept a `.env` out may have been the target's, and it is gone again now.
     if rules_change(top, local, target, options)? {
-        hide_dotenv(top, options).map_err(|e| unfinished(&e.what, e.advice))?;
+        hide_dotenv(top, options).map_err(|e| {
+            let advice = match e.found {
+                true => "Move that file out of the collection",
+                false => e.advice,
+            };
+            unfinished(&e.what, advice)
+        })?;
     }
     if head_id(top, options)? != local {
         return gone_on(new.is_some());
@@ -372,11 +378,17 @@ pub(super) fn top_folder(root: &Path, options: &GitOptions) -> Result<PathBuf, G
     if !out.status.success() {
         return Err(out.failed(&args));
     }
-    let text = String::from_utf8(out.stdout)
-        .map_err(|_| GitError::Malformed("the repository's path is not UTF-8".to_owned()))?;
+    let mut path = out.stdout;
     // One line ending and no more: a folder's name may end in one too.
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    Ok(PathBuf::from(text))
+    if path.ends_with(b"\n") {
+        path.pop();
+    }
+    #[cfg(unix)]
+    let top = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path);
+    #[cfg(not(unix))]
+    let top = String::from_utf8(path)
+        .map_err(|_| GitError::Malformed("the repository's path is not UTF-8".to_owned()))?;
+    Ok(PathBuf::from(top))
 }
 
 /// Git's setting `name`, or `default` when nobody has set it.

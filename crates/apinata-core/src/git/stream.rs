@@ -100,42 +100,9 @@ impl From<io::Error> for StreamError {
 
 /// Run `program` with `args` in `cwd`, handing each stderr line (split on `\r` and `\n`, blank
 /// lines dropped) to `on_line` on this thread. The child leads its own process group so a cancel
-/// takes its helpers down too. There is no time limit; only `cancel` stops it early.
-#[cfg(all(test, unix))]
-pub(crate) fn stream_program(
-    program: &OsStr,
-    args: &[OsString],
-    cwd: &Path,
-    env: &[EnvChange],
-    cancel: &CancelFlag,
-    on_line: &mut dyn FnMut(&str),
-) -> Result<Streamed, StreamError> {
-    let pipes = Pipes {
-        input: None,
-        capture: false,
-    };
-    stream_body(program, args, cwd, env, cancel, on_line, pipes)
-}
-
-/// Like `stream_program`, but also keeps the first `STDOUT_CAP` bytes of stdout. Stdout is read
-/// to the end even past the cap, so a chatty child never blocks on a full pipe.
-#[cfg(all(test, unix))]
-pub(crate) fn stream_program_capture(
-    program: &OsStr,
-    args: &[OsString],
-    cwd: &Path,
-    env: &[EnvChange],
-    cancel: &CancelFlag,
-    on_line: &mut dyn FnMut(&str),
-) -> Result<Streamed, StreamError> {
-    let pipes = Pipes {
-        input: None,
-        capture: true,
-    };
-    stream_body(program, args, cwd, env, cancel, on_line, pipes)
-}
-
-/// Run `program` as the two forms above do, with `pipes` for its stdin and stdout.
+/// takes its helpers down too. There is no time limit; only `cancel` stops it early. With
+/// `capture` the first `STDOUT_CAP` bytes of stdout are kept; it is read to the end even past the
+/// cap, so a chatty child never blocks on a full pipe.
 fn stream_body(
     program: &OsStr,
     args: &[OsString],
@@ -487,6 +454,13 @@ mod tests {
     use std::fs;
     use std::time::Instant;
 
+    fn pipes(capture: bool) -> Pipes {
+        Pipes {
+            input: None,
+            capture,
+        }
+    }
+
     fn sh(
         script: &str,
         args: &[&str],
@@ -496,13 +470,14 @@ mod tests {
     ) -> Result<Streamed, StreamError> {
         let mut argv: Vec<OsString> = vec!["-c".into(), script.into(), "sh".into()];
         argv.extend(args.iter().map(OsString::from));
-        stream_program(
+        stream_body(
             OsStr::new("sh"),
             &argv,
             Path::new("/"),
             env,
             cancel,
             on_line,
+            pipes(false),
         )
     }
 
@@ -592,13 +567,14 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_io_not_found() {
-        let r = stream_program(
+        let r = stream_body(
             OsStr::new("no-such-program-apinata"),
             &[],
             Path::new("/"),
             &[],
             &CancelFlag::new(),
             &mut |_| {},
+            pipes(false),
         );
         assert!(matches!(r, Err(StreamError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
     }
@@ -807,13 +783,14 @@ mod tests {
 
     fn sh_capture(script: &str, on_line: &mut dyn FnMut(&str)) -> Result<Streamed, StreamError> {
         let argv: Vec<OsString> = vec!["-c".into(), script.into()];
-        stream_program_capture(
+        stream_body(
             OsStr::new("sh"),
             &argv,
             Path::new("/"),
             &[],
             &CancelFlag::new(),
             on_line,
+            pipes(true),
         )
     }
 
@@ -869,13 +846,14 @@ mod tests {
         let cancel = CancelFlag::new();
         cancel.cancel();
         let argv: Vec<OsString> = vec!["-c".into(), "sleep 30".into()];
-        let r = stream_program_capture(
+        let r = stream_body(
             OsStr::new("sh"),
             &argv,
             Path::new("/"),
             &[],
             &cancel,
             &mut |_| {},
+            pipes(true),
         );
         assert!(
             matches!(r, Err(StreamError::Cancelled { killed: false })),

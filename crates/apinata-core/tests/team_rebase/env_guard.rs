@@ -1,7 +1,7 @@
 //! Automatic sync never commits a `.env` that the team does not track, whatever a pull did to the
 //! rules that kept it out.
 
-use super::half_done::{Half, MOVE, half, marked, text};
+use super::half_done::{Half, half, marked, text};
 use super::*;
 use crate::git_sync::wrapped;
 
@@ -174,8 +174,14 @@ fn an_ignore_file_that_is_a_link_is_never_written() {
     let undo = refusal(commit_all(&h.col, "m", &sb.options()));
     let start = "A team pull was interrupted, and .env may hold secrets, git does not ignore it";
     assert!(undo.starts_with(start), "{undo}");
+    let end = " Nothing is lost. Move that file out of the collection, then try again.";
+    assert!(undo.ends_with(end), "{undo}");
+    // A line of mine is no way out here: it is what the pull was writing, and it is undone.
+    write(&h.col, ".gitignore", "target/\n.env\n");
+    assert_eq!(refusal(commit_all(&h.col, "m", &sb.options())), undo);
+    assert_eq!(text(&h.col, ".gitignore"), "target/\n");
     assert!(marked(&sb, &h.col));
-    sb.git(&h.col, &["update-ref", "-d", MOVE]);
+    moving_env_away_ends_the_undo(&sb, &h);
     let plain = refusal(commit_all(&h.col, "m", &sb.options()));
     let start = "Nothing was committed: .env may hold secrets, git does not ignore it";
     assert!(plain.starts_with(start), "{plain}");
@@ -395,4 +401,70 @@ fn an_env_below_a_name_that_is_not_utf8_is_unstaged() {
     assert_eq!(sb.git(&col, &["diff", "--cached", "--name-only"]), "");
     assert_eq!(fs::read_to_string(folder.join(".env")).unwrap(), SECRET);
     assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ignore_file_below_a_linked_folder_is_never_written() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let head = rev(&sb, &col, "HEAD");
+    let (info, outside) = (col.join(".git/info"), sb.path().join("outside"));
+    let _ = fs::remove_dir_all(&info);
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &info).unwrap();
+    write(&col, ".env", SECRET);
+    // With a file in the folder and without one.
+    for text in [None, Some("mine\n")] {
+        if let Some(text) = text {
+            fs::write(outside.join("exclude"), text).unwrap();
+        }
+        let told = refusal(commit_all(&col, "m", &sb.options()));
+        assert!(told.contains("is a link or no folder"), "{told}");
+        let now = fs::read_to_string(outside.join("exclude")).ok();
+        assert_eq!(now.as_deref(), text);
+        assert_eq!(rev(&sb, &col, "HEAD"), head);
+        safe(&sb, &col, ".env");
+    }
+}
+
+/// Follows the undo's advice for a `.env` it can't hide: away with the file, and later back.
+fn moving_env_away_ends_the_undo(sb: &Sandbox, h: &Half) {
+    let away = sb.path().join("away.env");
+    fs::rename(h.col.join(".env"), &away).unwrap();
+    assert!(commit_all(&h.col, "m", &sb.options()).unwrap().is_none());
+    assert!(!marked(sb, &h.col));
+    fs::rename(&away, h.col.join(".env")).unwrap();
+}
+
+#[test]
+fn an_undo_that_cannot_hide_env_ends_once_the_file_is_away() {
+    let sb = Sandbox::new();
+    let mine = "a/\n!.env\n";
+    let h = half(
+        &sb,
+        |c| write(c, ".gitignore", "a/\n!.env\n"),
+        |c| write(c, ".gitignore", "a/\n!.env\n.env\n"),
+    );
+    write(&h.col, ".gitignore", "a/\n!.env\n.env\n");
+    write(&h.col, ".env", SECRET);
+    let told = "A team pull was interrupted, and git would still take in .env, which may hold \
+                secrets, because a rule that starts with ! brings it back. Nothing is lost. Move \
+                that file out of the collection, then try again.";
+    assert_eq!(refusal(commit_all(&h.col, "m", &sb.options())), told);
+    // An edit of the rules is no way out: what is left of the file looks cut off, and the rule
+    // comes back.
+    write(&h.col, ".gitignore", "a/\n");
+    assert_eq!(refusal(commit_all(&h.col, "m", &sb.options())), told);
+    assert_eq!(text(&h.col, ".gitignore"), mine);
+    assert!(marked(&sb, &h.col));
+
+    moving_env_away_ends_the_undo(&sb, &h);
+    let plain = refusal(commit_all(&h.col, "m", &sb.options()));
+    assert!(plain.starts_with("Nothing was committed: "), "{plain}");
+    safe(&sb, &h.col, ".env");
+    // Without a cut-off pull the rule can go.
+    write(&h.col, ".gitignore", "a/\n");
+    commit_all(&h.col, "m", &sb.options()).unwrap().unwrap();
+    safe(&sb, &h.col, ".env");
 }

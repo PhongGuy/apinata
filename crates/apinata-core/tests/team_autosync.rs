@@ -181,3 +181,19 @@ fn squash_still_refuses_an_untracked_file_and_leaves_it() {
     assert_eq!(rev(&sb, &col, "HEAD"), l);
     assert_eq!(fs::read_to_string(col.join("loose.txt")).unwrap(), "x\n");
 }
+
+// Only Linux keeps such a name on every disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_below_a_name_that_is_not_utf8_commits() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let sb = Sandbox::new();
+    let col = sb.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    fs::rename(cloned(&sb), &col).unwrap();
+    write(&col, "new.txt", "n\n");
+    write(&col, ".env", "TOKEN=x\n");
+    commit_all(&col, "m", &sb.options()).unwrap().unwrap();
+    let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(names, "new.txt\n");
+    assert!(col.join(".env").is_file());
+}

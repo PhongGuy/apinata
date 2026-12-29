@@ -80,6 +80,9 @@ fn standing(root: &Path, options: &GitOptions) -> Result<Option<DotenvGit>, GitE
 pub(super) struct Exposed {
     pub(super) what: String,
     pub(super) advice: &'static str,
+    /// Whether it is about a file git found. An undo judges every `.gitignore` anew, so there only
+    /// moving that file away is sure to help.
+    pub(super) found: bool,
 }
 
 /// Have git ignore every untracked `.env` in the repository at `top`. A missing rule goes into the
@@ -104,6 +107,7 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
                     shown(file)
                 ),
                 advice: "Add a line with .env to a .gitignore",
+                found: true,
             })?;
         }
         // Asked anew, not taken for granted: this is exactly what `add -A` would take in.
@@ -118,6 +122,7 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
                 shown(file)
             ),
             advice: "Remove that rule from the .gitignore, or commit the file by hand",
+            found: true,
         }),
     }
 }
@@ -139,6 +144,7 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
             shown(first)
         ),
         advice: "Fix this",
+        found: true,
     })?;
     staged.retain(|path| !theirs.contains(path));
     let Some(file) = staged.first() else {
@@ -150,6 +156,7 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
             shown(file)
         ),
         advice: "Fix this",
+        found: true,
     })?;
     Err(Exposed {
         what: format!(
@@ -158,6 +165,7 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
             shown(file)
         ),
         advice: "If your team should have it, commit it by hand with git add -f",
+        found: true,
     })
 }
 
@@ -240,6 +248,7 @@ fn unknown(why: GitError) -> Exposed {
     Exposed {
         what: format!("git could not tell whether it ignores every .env: {why}"),
         advice: "Fix this",
+        found: false,
     }
 }
 
@@ -286,20 +295,29 @@ fn shown(path: &[u8]) -> String {
 }
 
 /// Give `rule` the last word in the ignore file that belongs to the repository alone. Anything but
-/// a plain file there is an error and stays as it is.
+/// a plain file in a plain folder there is an error and stays as it is.
 fn exclude(top: &Path, rule: &str, options: &GitOptions) -> io::Result<()> {
     let named = run::git_paths(top, options, &["info/exclude"]);
     let Some([path]) = named.as_deref() else {
         return Err(io::Error::other("git did not name its info/exclude"));
     };
     let folder = path.parent().unwrap_or(top);
+    match folder.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            let text = format!("{} is a link or no folder", folder.display());
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, text));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(folder)?,
+        Err(e) => return Err(e),
+    }
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => {
             let text = format!("{} is a link or no file", path.display());
             return Err(io::Error::new(io::ErrorKind::InvalidInput, text));
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(folder)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
     add_last_rule(path, rule)?;
