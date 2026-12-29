@@ -60,6 +60,7 @@ fn short(id: &str) -> &str {
 }
 
 /// A team branch as last fetched: the full tracking ref, the name without the remote, the commit.
+#[derive(Clone)]
 pub(super) struct Team {
     pub(super) tracking: String,
     pub(super) name: String,
@@ -184,9 +185,79 @@ fn hash(tracking: &str) -> String {
     crate::digest::hex(&Sha256::digest(tracking.as_bytes())[..8])
 }
 
+/// What a look found.
+pub(super) struct Found {
+    /// The branch to name: my own upstream if it dropped something, else the first other one in the
+    /// order of `teams_of`.
+    pub(super) team: Team,
+    /// Whether my own upstream dropped nothing.
+    pub(super) other: bool,
+    /// The last commits my branch shares with old histories, each after the tracking ref of a
+    /// branch that dropped it.
+    pub(super) bases: Vec<(String, String)>,
+}
+
+/// Look for commits in `local` that were dropped: by `own`, the branch mine is tied to, or by the
+/// branches of `remote` together, so that none of them holds these now.
+pub(super) fn look(
+    root: &Path,
+    remote: &str,
+    local: &str,
+    own: Option<&Team>,
+    opts: &GitOptions,
+) -> Result<Option<Found>, SyncError> {
+    // My own upstream is asked by itself: together, a branch that still holds the commits hides them.
+    let mut bases = Vec::new();
+    if let Some(own) = own {
+        let alone = std::slice::from_ref(own);
+        for base in dropped(root, local, alone, alone, opts)? {
+            bases.push((own.tracking.clone(), base));
+        }
+    }
+    let other = bases.is_empty();
+    let teams = with_own(teams_of(root, remote, opts)?, own);
+    let mut open = dropped(root, local, &teams, &teams, opts)?;
+    open.retain(|id| !bases.iter().any(|(_, base)| base == id));
+    for team in &teams {
+        if open.is_empty() {
+            break;
+        }
+        for base in dropped(root, local, std::slice::from_ref(team), &teams, opts)? {
+            if let Some(at) = open.iter().position(|id| *id == base) {
+                bases.push((team.tracking.clone(), open.swap_remove(at)));
+            }
+        }
+    }
+    if !open.is_empty() {
+        return Err(failed(
+            "The team's branches changed during the check. Try again.".to_owned(),
+        ));
+    }
+    let last = bases.iter().map(|(_, base)| base.clone()).collect();
+    let last = independent(root, last, opts)?;
+    bases.retain(|(_, base)| last.contains(base));
+    let team = match own {
+        Some(own) if !other => Some(own),
+        _ => teams
+            .iter()
+            .find(|team| bases.iter().any(|(tracking, _)| *tracking == team.tracking)),
+    };
+    Ok(team.cloned().map(|team| Found { team, other, bases }))
+}
+
+/// `teams` with `own` among them, which a remote may keep outside its usual place.
+fn with_own(mut teams: Vec<Team>, own: Option<&Team>) -> Vec<Team> {
+    if let Some(own) = own
+        && !teams.iter().any(|team| team.tracking == own.tracking)
+    {
+        teams.push(own.clone());
+    }
+    teams
+}
+
 /// The last commits that `local` shares with an earlier tip of one of `of` and that no tip in
 /// `present` holds. Empty when nothing was dropped.
-pub(super) fn dropped(
+fn dropped(
     root: &Path,
     local: &str,
     of: &[Team],
@@ -379,6 +450,9 @@ pub(super) fn holds(
     tip: &str,
     opts: &GitOptions,
 ) -> Result<bool, SyncError> {
+    if tip == local {
+        return Ok(true);
+    }
     let without = format!("^{local}");
     let args = ["rev-list", "--max-count=1", tip, &without];
     // Clocks that disagree can only make this list too long, so an empty one settles it.
@@ -541,33 +615,33 @@ fn still_held(root: &Path, hash: &str, tip: &str, opts: &GitOptions) -> Result<b
     Ok(false)
 }
 
-/// The error for my `branch` at `local`, with the rebase after the first of `bases`. Each of them is
-/// kept with `local` first, best effort.
+/// The error for what a look found in my `branch` at `local`. The pairs are kept first, best effort.
 pub(super) fn refusal(
     root: &Path,
-    team: &Team,
+    found: &Found,
     branch: &str,
     local: &str,
-    bases: Vec<String>,
     opts: &GitOptions,
 ) -> SyncError {
-    for base in &bases {
-        let _ = keep(root, &team.tracking, base, local, opts);
+    for (tracking, base) in &found.bases {
+        let _ = keep(root, tracking, base, local, opts);
     }
+    let bases: Vec<String> = found.bases.iter().map(|(_, base)| base.clone()).collect();
     let from = bases.first().cloned().unwrap_or_default();
     let merges = match has_merges(root, &from, local, opts) {
         Ok(merges) => merges,
         Err(e) => return e,
     };
     SyncError::Rewritten {
-        branch: team.name.clone(),
+        branch: found.team.name.clone(),
         local: branch.to_owned(),
         way: Box::new(WayOut::Rebase {
-            onto: team.tip.clone(),
+            onto: found.team.tip.clone(),
             from,
             merges,
         }),
         bases,
+        other: found.other,
     }
 }
 

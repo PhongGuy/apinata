@@ -126,7 +126,7 @@ pub enum SyncError {
     NoIdentity,
     /// The history of `branch` was replaced, and my branch still holds commits it dropped. Nothing was
     /// moved or sent.
-    #[error("{}", rewritten_text(branch, local, way))]
+    #[error("{}", rewritten_text(branch, local, way, *other))]
     Rewritten {
         /// The replaced branch, without the remote's name.
         branch: String,
@@ -136,6 +136,8 @@ pub enum SyncError {
         bases: Vec<String>,
         /// The command that takes the dropped commits out.
         way: Box<WayOut>,
+        /// Whether the commits come only from other branches than the one my branch is tied to.
+        other: bool,
     },
     /// Git could not be started or read.
     #[error(transparent)]
@@ -171,11 +173,21 @@ fn in_the_way_text(paths: &[String]) -> String {
 }
 
 /// What happened to `branch`, the command that takes the dropped commits out of `local`, and what to
-/// mind about it, one item to a line so that the command can be copied.
-fn rewritten_text(branch: &str, local: &str, way: &WayOut) -> String {
+/// mind about it, one item to a line so that the command can be copied. With `other` it blames nobody,
+/// since the person may have replaced that history from here.
+fn rewritten_text(branch: &str, local: &str, way: &WayOut, other: bool) -> String {
+    let what = match other {
+        false => format!(
+            "Your team replaced the history of {branch}. Nothing was changed or sent. To take over \
+             the new history and keep your own commits"
+        ),
+        true => format!(
+            "The history of {branch} was replaced, and {local} still holds commits that were \
+             removed from it. Nothing was sent. To take them out and keep your own commits"
+        ),
+    };
     let mut text = format!(
-        "Your team replaced the history of {branch}. Nothing was changed or sent. To take over the \
-         new history and keep your own commits, run this in the collection's folder: {way}\n\
+        "{what}, run this in the collection's folder: {way}\n\
          Run it while {local} is checked out, before you commit or fetch again; otherwise pull or \
          push again for a new command.\n\
          If git reports a conflict, git rebase --abort takes you back."
@@ -232,10 +244,10 @@ pub fn pull_reporting(
     };
     // Before the counts: a server that went back gives nothing to pull there.
     let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
-    let own = std::slice::from_ref(&team);
-    let bases = team_tips::dropped(root, &head, own, own, opts)?;
-    if !bases.is_empty() {
-        return Err(team_tips::refusal(root, &team, &branch, &head, bases, opts));
+    if let Some(found) = team_tips::look(root, &remote, &head, Some(&team), opts)?
+        && !found.other
+    {
+        return Err(team_tips::refusal(root, &found, &branch, &head, opts));
     }
     let (ahead, behind) = counts(root, &full, &oid, opts)?;
     let pulled = |to: String| Pulled {
@@ -427,7 +439,8 @@ pub(super) fn fast_forward(
 /// Push the branch HEAD is on to its upstream, or with `set_upstream` to the same name on that
 /// remote and make it the upstream. A push to the upstream only ever adds to the tip that was last
 /// fetched: it is `Rewritten` when the branch holds commits the upstream dropped, and `Rejected` when
-/// it lacks that tip or the server's is another. A detached HEAD, an unborn branch, a missing or gone
+/// it lacks that tip or the server's is another. Publishing fetches first, and is `Rewritten` when any
+/// branch of the remote dropped commits that the branch holds. A detached HEAD, an unborn branch, a missing or gone
 /// upstream or an unknown remote refuses before git pushes. Uncommitted changes do not matter.
 pub fn push(
     root: &Path,
@@ -470,14 +483,20 @@ pub fn push(
     {
         return Err(SyncError::Busy { lock });
     }
-    let team = match set_upstream {
-        Some(_) => None,
-        None => Some(own_team(root, &remote, &tracking, &branch, &to, opts)?),
-    };
-    // The commit that was looked at, so a branch that moves meanwhile sends nothing else.
-    let refspec = match &team {
-        Some(_) => format!("{to}:{dst}"),
-        None => format!("{full}:{dst}"),
+    let publishes = set_upstream.is_some();
+    if publishes {
+        // Nobody may have fetched here since another branch was replaced.
+        branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
+    }
+    let team = checked(root, &remote, &tracking, publishes, &branch, &to, opts)?;
+    // The commit that was looked at, so a branch that moves meanwhile sends nothing else. With an id,
+    // git would silently set no upstream, so publishing keeps the name.
+    let refspec = match publishes {
+        true => format!("{full}:{dst}"),
+        false => format!("{to}:{dst}"),
     };
     // Always with the id: git would else compare with a ref that any fetch may move.
     let lease = team
@@ -548,10 +567,7 @@ pub fn push(
         }
         (false, _) => return Err(failed(redact_url(&done.stderr))),
     };
-    if let Some(team) = team {
-        let tip = to.clone();
-        team_tips::remember(root, &to, &Team { tip, ..team }, false, opts);
-    }
+    team_tips::remember_last(root, &to, &remote, &tracking, opts);
     Ok(Pushed {
         branch,
         upstream,
@@ -561,33 +577,47 @@ pub fn push(
     })
 }
 
-/// The upstream behind `tracking`, as last fetched, that a push of my `branch` at `local` adds to:
-/// `Rewritten` when the branch holds commits it dropped, `Rejected` when it lacks the upstream's tip.
-fn own_team(
+/// Look before a push of my `branch` at `local`. Commits that the upstream behind `tracking` dropped
+/// are `Rewritten`, and with `publishes` also those that any other branch of `remote` did. Returns the
+/// upstream as last fetched, `None` when the server has none yet; a branch that lacks its tip is
+/// `Rejected`.
+fn checked(
     root: &Path,
     remote: &str,
     tracking: &str,
+    publishes: bool,
     branch: &str,
     local: &str,
     opts: &GitOptions,
-) -> Result<Team, SyncError> {
-    let tip = verify(root, &format!("{tracking}^{{commit}}"), opts)?
-        .ok_or_else(|| failed(format!("{tracking} does not name a commit")))?;
-    let team = team_tips::team(root, remote, tracking.to_owned(), tip, opts)?;
-    let own = std::slice::from_ref(&team);
-    let bases = team_tips::dropped(root, local, own, own, opts)?;
-    if !bases.is_empty() {
-        return Err(team_tips::refusal(root, &team, branch, local, bases, opts));
+) -> Result<Option<Team>, SyncError> {
+    let own = match verify(root, &format!("{tracking}^{{commit}}"), opts)? {
+        Some(tip) => Some(team_tips::team(
+            root,
+            remote,
+            tracking.to_owned(),
+            tip,
+            opts,
+        )?),
+        None if publishes => None,
+        None => return Err(failed(format!("{tracking} does not name a commit"))),
+    };
+    if let Some(found) = team_tips::look(root, remote, local, own.as_ref(), opts)?
+        && (publishes || !found.other)
+    {
+        return Err(team_tips::refusal(root, &found, branch, local, opts));
     }
     // A leased push would overwrite what the branch lacks. Another server's tip is not known here,
     // so there git itself refuses.
-    if !team.two_servers && !team_tips::holds(root, local, &team.tip, opts)? {
+    if let Some(own) = &own
+        && !own.two_servers
+        && !team_tips::holds(root, local, &own.tip, opts)?
+    {
         return Err(SyncError::Rejected {
             reason: "non-fast-forward".to_owned(),
             stderr: String::new(),
         });
     }
-    Ok(team)
+    Ok(own)
 }
 
 /// The flag and summary of the one ref line in `push --porcelain` output: the line whose second
