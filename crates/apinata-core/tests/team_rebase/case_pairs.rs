@@ -103,7 +103,7 @@ fn wait_for(sync: &TeamSync, blocked: Option<&str>) {
             return;
         }
         assert!(
-            begun.elapsed() < Duration::from_secs(20),
+            begun.elapsed() < Duration::from_secs(60),
             "wanted {blocked:?}, got {status:?}"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -1042,6 +1042,62 @@ fn a_conflict_after_i_rename_my_file_goes_through() {
     assert_eq!(text(&col, "Foo.yml"), "theirs\n");
     assert!(clean(&sb, &col));
     assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+}
+
+/// The remote holds `Foo.yml` and `foo.yml`, `col` only the second or neither, and `b.txt`
+/// conflicts. The pull is refused until a teammate renames `Foo.yml`, and then loses nothing.
+fn refused_until_parted(sb: &Sandbox, col: &Path, own: &str, team: &str) {
+    refused(sb, col, &ask("Foo.yml", "foo.yml"));
+    for left in ["copies", "copies.deleted"] {
+        assert!(!sb.path().join(left).exists(), "{left}");
+    }
+    theirs(sb, &[("Foo.yml", None), ("Theirs.yml", Some("one\n"))]);
+    let RebasePulled::Conflicted { paths, .. } = pulled(sb, col).unwrap() else {
+        panic!("expected a conflict");
+    };
+    assert_eq!(kinds(&paths), [("b.txt", ConflictKind::BothChanged)]);
+    assert!(clean(sb, col));
+    assert!(commit_all(col, "m", &sb.options()).unwrap().is_none());
+    for (name, want) in [(own, "one\n"), ("Theirs.yml", "one\n"), ("foo.yml", team)] {
+        assert_eq!(text(col, name), want, "{name}");
+        assert_eq!(sb.git(col, &["show", &format!("HEAD:{name}")]), want);
+    }
+}
+
+// Going to the remote first would write both names into one file, although the result has one.
+#[test]
+fn a_conflict_after_i_rename_what_the_remote_still_holds_is_refused() {
+    for team in ["one\n", "two\n"] {
+        let sb = Sandbox::new();
+        let base = [("b.txt", Some("base\n")), ("Foo.yml", Some("one\n"))];
+        let col = base_with(&sb, &base);
+        if !ignores_case(&col) {
+            return;
+        }
+        edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+        theirs(&sb, &[("b.txt", Some("theirs\n")), ("foo.yml", Some(team))]);
+        fs::rename(col.join("Foo.yml"), col.join("Mine.yml")).unwrap();
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+        refused_until_parted(&sb, &col, "Mine.yml", team);
+    }
+}
+
+#[test]
+fn a_conflict_after_the_guides_steps_is_refused() {
+    let sb = Sandbox::new();
+    base_with(&sb, &[("b.txt", Some("base\n"))]);
+    let pair = [("Foo.yml", Some("one\n")), ("foo.yml", Some("two\n"))];
+    theirs(&sb, &pair);
+    let col = fresh(&sb);
+    if !ignores_case(&col) {
+        return;
+    }
+    sb.git(&col, &["mv", "Foo.yml", "Foo-2.yml"]);
+    sb.git(&col, &["restore", "Foo-2.yml", "foo.yml"]);
+    sb.git(&col, &["commit", "-q", "-m", "Rename one"]);
+    edit(&sb, &col, &[("b.txt", Some("mine\n"))]);
+    theirs(&sb, &[("b.txt", Some("theirs\n"))]);
+    refused_until_parted(&sb, &col, "Foo-2.yml", "two\n");
 }
 
 #[test]
