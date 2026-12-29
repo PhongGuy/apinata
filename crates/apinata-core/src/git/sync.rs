@@ -199,7 +199,10 @@ fn rewritten_text(
             format!("Your team replaced the history of {branch}. Nothing was changed or sent."),
             "To take over the new history and keep your own commits",
         ),
-        (WayOut::Rebase { .. }, true) => (removed, "To take them out and keep your own commits"),
+        (WayOut::Rebase { .. }, true) => (
+            removed,
+            "To take them out and keep the commits you made after them",
+        ),
         (WayOut::Reset { .. }, false) => (
             format!(
                 "Your team replaced the history of {branch}, and Apinata can't tell which commits \
