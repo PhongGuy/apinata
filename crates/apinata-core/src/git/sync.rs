@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
+use super::own_files::path_list;
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
 
@@ -112,6 +113,12 @@ pub enum SyncError {
         /// Whether the branch has `name` and not `other`, so renaming it here lets the pull through.
         here: bool,
     },
+    /// The pull would replace these files, which git does not track here; nothing was changed.
+    #[error("{}", in_the_way_text(paths))]
+    InTheWay {
+        /// Relative to the repository's top folder.
+        paths: Vec<String>,
+    },
     /// Git has no name and email to record the replayed commits with; nothing changed.
     #[error("git needs your name and email before it can replay local commits")]
     NoIdentity,
@@ -136,6 +143,15 @@ fn twins_text(name: &str, other: &str, here: bool) -> String {
     format!(
         "{name} and {other} are the same file on this computer's disk. Nothing was changed. \
          {way_out}, then try again."
+    )
+}
+
+fn in_the_way_text(paths: &[String]) -> String {
+    let them = if paths.len() == 1 { "it" } else { "them" };
+    format!(
+        "Nothing was pulled: it would replace your own {}, which git does not track. Move {them} \
+         to another folder, then pull again.",
+        path_list(paths)
     )
 }
 

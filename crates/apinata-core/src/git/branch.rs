@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::own_files::path_list;
 use super::redact_url;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::{GitError, GitOptions, busy_message, check_root, head_paths, run, settle_move};
@@ -696,16 +697,12 @@ pub enum SwitchError {
 
 /// A plain sentence naming the untracked files in a switch's way, the first few of a long list.
 fn overwrite_message(paths: &[String]) -> String {
-    const SHOWN: usize = 5;
     if let [one] = paths {
         return format!(
             "Switching would overwrite the untracked file {one}. Move or remove it, then switch again."
         );
     }
-    let mut list = paths[..paths.len().min(SHOWN)].join(", ");
-    if paths.len() > SHOWN {
-        list.push_str(&format!(" and {} more", paths.len() - SHOWN));
-    }
+    let list = path_list(paths);
     format!(
         "Switching would overwrite these untracked files: {list}. Move or remove them, then switch again."
     )

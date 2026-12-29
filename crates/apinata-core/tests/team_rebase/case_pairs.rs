@@ -22,7 +22,7 @@ const LOWER: &str = "\u{e9}.yml";
 
 /// A teammate whose disk keeps all names apart commits `files` (`None` deletes) to origin's
 /// `main`, made without a disk that may not hold them. Returns the new tip.
-fn theirs(sb: &Sandbox, files: &[(&str, Option<&str>)]) -> String {
+pub(super) fn theirs(sb: &Sandbox, files: &[(&str, Option<&str>)]) -> String {
     let mut input = String::from(
         "commit refs/heads/main\ncommitter T <t@example.com> 1 +0000\ndata 1\nx\n\
          from refs/heads/main^0\n",
@@ -58,7 +58,7 @@ fn fresh(sb: &Sandbox) -> PathBuf {
     sb.path().join("fresh")
 }
 
-fn ignores_case(col: &Path) -> bool {
+pub(super) fn ignores_case(col: &Path) -> bool {
     col.join(".GIT").exists()
 }
 
@@ -737,7 +737,7 @@ fn ask(name: &str, other: &str) -> String {
     )
 }
 
-fn pulled(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+pub(super) fn pulled(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
     pull(sb, col, &sb.path().join("copies"))
 }
 
