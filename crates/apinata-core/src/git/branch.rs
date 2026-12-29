@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::own_files::{named, path_list};
+use super::own_files::{named, path_list, refuse_over_submodule};
 use super::redact_url;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::{GitError, GitOptions, busy_message, check_root, head_paths, run, settle_move};
@@ -310,7 +310,8 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// Switch to `row`: a local branch is checked out as it is, its upstream untouched; a remote
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
 /// or a branch gone since the listing refuse the switch before git writes anything; an untracked
-/// file the branch holds, ignored or not, makes git refuse with [`SwitchError::WouldOverwrite`].
+/// file the branch holds, ignored or not, or one in the place of a submodule that the branch
+/// changes, refuses with [`SwitchError::WouldOverwrite`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -341,6 +342,7 @@ pub fn switch_branch(
     if let Some(lock) = held_lock(root, opts, local, &Mode::Existing) {
         return Err(SwitchError::Busy { lock });
     }
+    refuse_over_submodule(root, &full, opts)?;
     let done = Switched {
         branch: local.clone(),
         upstream: Upstream::Unchanged,
@@ -790,6 +792,12 @@ pub fn switch_to_remote(
         }
         _ => None,
     };
+    // Before any step, so that a refusal leaves no branch or upstream behind.
+    let to = match &tip {
+        Some(tip) => tip.trim().to_owned(),
+        None => format!("refs/heads/{local}"),
+    };
+    refuse_over_submodule(root, &to, opts)?;
     let switch = strings(&[SWITCH, KEEP_IGNORED, "--", &local]);
     let steps = match mode {
         Mode::Existing | Mode::Other(_) => vec![switch],

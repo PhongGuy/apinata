@@ -913,3 +913,31 @@ fn a_tracked_file_whose_accent_the_team_writes_otherwise_is_not_mine() {
     let had = "caf\u{e9}.own";
     respelled_by_the_team(had, Some(had), "cafe\u{301}.own");
 }
+
+#[cfg(unix)]
+#[test]
+fn my_link_in_the_place_of_a_folder_above_a_hidden_submodule_is_refused() {
+    for go in [pulled as Go, by_hand as Go] {
+        for file in [false, true] {
+            let sb = Sandbox::new();
+            let col = clone_with(&sb, &[]);
+            let at = "p.own/sub";
+            on_main(&sb, |seed| add_submodule(&sb, seed, at, &"1".repeat(40)));
+            sb.git(&col, &["pull", "-q", "--ff-only"]);
+            hide_submodules(&sb, &col);
+            fs::remove_dir_all(col.join("p.own")).unwrap();
+            put_mine(&sb, &col, "p.own", true);
+            on_main(&sb, |seed| {
+                if file {
+                    let entry = format!("100644,{},{at}", rev(&sb, seed, "HEAD:a.txt"));
+                    sb.git(seed, &["update-index", "--force-remove", at]);
+                    sb.git(seed, &["update-index", "--add", "--cacheinfo", &entry]);
+                } else {
+                    add_submodule(&sb, seed, at, &"2".repeat(40));
+                }
+            });
+            refused(go, &sb, &col, &["p.own"]);
+            assert_eq!(text(sb.path(), "outside/f"), SECRET);
+        }
+    }
+}

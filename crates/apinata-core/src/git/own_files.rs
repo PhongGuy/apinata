@@ -12,7 +12,7 @@ use super::dotenv::printed;
 use super::settle::{self, shown};
 use super::sync::{failed, from_git, from_switch};
 use super::twins::{self, Entry};
-use super::{GitOptions, SyncError, run};
+use super::{GitOptions, SwitchError, SyncError, run};
 
 /// `InTheWay` when moving the files from `local` to `target` would replace a file of the person's
 /// that git does not track here; `Dirty` when git also shows changes. Changes nothing.
@@ -52,6 +52,64 @@ pub(super) fn refuse_own(
     Err(SyncError::InTheWay {
         paths: own.into_iter().collect(),
     })
+}
+
+/// `WouldOverwrite` when a switch from HEAD to `target` would write at a submodule's path where the
+/// disk has a file or link, or has one in the place of a folder above it. Git replaces that without
+/// a look, whatever flag it gets, and shows no change there when submodules are hidden. Changes
+/// nothing.
+pub(super) fn refuse_over_submodule(
+    root: &Path,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<(), SwitchError> {
+    let paths = in_place_of_submodules(root, target, opts).map_err(|e| match e {
+        SyncError::Io(e) => SwitchError::Io(e),
+        SyncError::Busy { lock } => SwitchError::Busy { lock },
+        SyncError::Failed { stderr } => SwitchError::Failed { stderr },
+        other => SwitchError::Failed {
+            stderr: other.to_string(),
+        },
+    })?;
+    match paths.is_empty() {
+        true => Ok(()),
+        false => Err(SwitchError::WouldOverwrite { paths }),
+    }
+}
+
+fn in_place_of_submodules(
+    root: &Path,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<Vec<String>, SyncError> {
+    let top = settle::top_folder(root, opts).map_err(from_git)?;
+    // A branch without a commit has no submodule.
+    let Some(head) = settle::full_id(&top, "HEAD", opts).map_err(from_git)? else {
+        return Ok(Vec::new());
+    };
+    let changes = changes(&top, &head, target, opts)?;
+    let written = |sub: &Change| {
+        changes.iter().any(|change| {
+            let below = change.path.strip_prefix(&sub.path[..]);
+            change.letter != b'D' && below.is_some_and(|rest| matches!(rest, [] | [b'/', ..]))
+        })
+    };
+    let mut paths = Vec::new();
+    for sub in changes.iter().filter(|change| change.over_submodule) {
+        if !written(sub) {
+            continue;
+        }
+        let new = New {
+            rel: rel_path(&sub.path)?,
+            submodule: true,
+            file: None,
+        };
+        let there = in_place(&top, &new)?;
+        paths.extend(there.map(|(rel, _)| shown(&rel)));
+    }
+    // One link can stand above several submodules.
+    paths.dedup();
+    Ok(paths)
 }
 
 /// `paths` as git names them, with each folder replaced by the first untracked file in it, one
@@ -117,7 +175,22 @@ struct Moved {
     deleted: Vec<PathBuf>,
 }
 
-fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Moved, SyncError> {
+/// A path that differs between two commits.
+struct Change {
+    path: Vec<u8>,
+    /// Git's letter for it: added, deleted, modified, or of another type.
+    letter: u8,
+    over_submodule: bool,
+    mode: Vec<u8>,
+    id: String,
+}
+
+fn changes(
+    top: &Path,
+    local: &str,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<Vec<Change>, SyncError> {
     let args = [
         "diff-tree",
         "-r",
@@ -133,7 +206,7 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
     ];
     let raw = printed(&args, top, opts).map_err(from_git)?;
     let mut fields = fields(&raw);
-    let (mut new, mut deleted) = (Vec::new(), Vec::new());
+    let mut changes = Vec::new();
     while let Some(meta) = fields.next() {
         // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
         let parts: Vec<_> = meta.split(|&b| b == b' ').collect();
@@ -141,21 +214,34 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
             let text = "git listed the changed files in an unknown way";
             return Err(failed(text.to_owned()));
         };
-        let old = old.strip_prefix(b":").unwrap_or(old);
-        let over_submodule = old == SUBMODULE;
-        let is_file = matches!(*mode, b"100644" | b"100755") && !over_submodule;
-        match *letter {
-            b"T" | b"M" if !over_submodule => {}
-            b"A" | b"T" | b"M" => new.push(New {
-                rel: rel_path(path)?,
-                submodule: *mode == SUBMODULE,
-                file: is_file.then(|| Blob {
-                    name: path.to_vec(),
-                    id: String::from_utf8_lossy(id).into_owned(),
+        changes.push(Change {
+            path: path.to_vec(),
+            letter: letter.first().copied().unwrap_or_default(),
+            over_submodule: old.strip_prefix(b":").unwrap_or(old) == SUBMODULE,
+            mode: mode.to_vec(),
+            id: String::from_utf8_lossy(id).into_owned(),
+        });
+    }
+    Ok(changes)
+}
+
+fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Moved, SyncError> {
+    let (mut new, mut deleted) = (Vec::new(), Vec::new());
+    for change in changes(top, local, target, opts)? {
+        let over_submodule = change.over_submodule;
+        let is_file = matches!(&change.mode[..], b"100644" | b"100755") && !over_submodule;
+        match change.letter {
+            b'T' | b'M' if !over_submodule => {}
+            b'A' | b'T' | b'M' => new.push(New {
+                rel: rel_path(&change.path)?,
+                submodule: change.mode == SUBMODULE,
+                file: is_file.then_some(Blob {
+                    name: change.path,
+                    id: change.id,
                 }),
             }),
             // A name this system cannot have is at no path here.
-            b"D" => deleted.extend(settle::rel_path(path)),
+            b'D' => deleted.extend(settle::rel_path(&change.path)),
             _ => {}
         }
     }
