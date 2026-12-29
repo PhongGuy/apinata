@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::fs;
+use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -312,7 +314,39 @@ fn dropped_by(
             last.push(commit);
         }
     }
-    independent(root, last, opts)
+    let last = independent(root, last, opts)?;
+    above_the_cut(root, last, &present, opts)
+}
+
+/// `commits` without those that a tip of `present` may hold below the place where a shallow clone was
+/// cut: such a history says nothing about what the server dropped.
+fn above_the_cut(
+    root: &Path,
+    commits: Vec<String>,
+    present: &[String],
+    opts: &GitOptions,
+) -> Result<Vec<String>, SyncError> {
+    if commits.is_empty() {
+        return Ok(commits);
+    }
+    let shallow = run::git_paths(root, opts, &["shallow"])
+        .and_then(|paths| paths.into_iter().next())
+        .ok_or_else(|| failed("git did not name its folder".to_owned()))?;
+    let cut = match fs::read_to_string(shallow) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(commits),
+        Err(e) => return Err(SyncError::Io(e)),
+    };
+    let cut: HashSet<&str> = cut.lines().collect();
+    let mut kept = Vec::new();
+    for commit in commits {
+        let input = format!("{}\n^{commit}", present.join("\n"));
+        let after = answer(root, &["rev-list", "--stdin"], input, opts)?;
+        if !after.lines().any(|id| cut.contains(id)) {
+            kept.push(commit);
+        }
+    }
+    Ok(kept)
 }
 
 /// `commits` without those that another one of them holds.
@@ -705,7 +739,12 @@ fn way_out(
 }
 
 /// Whether a merge is among the commits that `local` has after `base`.
-fn has_merges(root: &Path, base: &str, local: &str, opts: &GitOptions) -> Result<bool, SyncError> {
+pub(super) fn has_merges(
+    root: &Path,
+    base: &str,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<bool, SyncError> {
     let range = format!("{base}..{local}");
     let args = ["rev-list", "--merges", "--max-count=1", &range];
     Ok(!lines(root, &args, opts).map_err(from_git)?.is_empty())

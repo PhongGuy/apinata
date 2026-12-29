@@ -10,7 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use apinata_core::{
-    CancelFlag, Pulled, Pushed, RebasePulled, SyncError, WayOut, pull, push, rebase_pull,
+    CancelFlag, ConflictKind, Pulled, Pushed, RebasePulled, SyncError, WayOut, pull, push,
+    rebase_pull,
 };
 
 pub const KINDS: [&str; 3] = ["last", "purged", "root"];
@@ -677,4 +678,153 @@ fn two_replaced_branches_name_the_reset() {
     assert_eq!(unsent(&sb, &col), "mine.txt");
     let all = sent(&sb);
     assert!(!all.contains(SECRET) && !all.contains("zed-secret"));
+}
+
+fn team(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+    let copies = sb.path().join("copies");
+    rebase_pull(col, &copies, &CancelFlag::new(), &sb.options())
+}
+
+/// How many files the team changed or removed, and what clashed.
+fn followed(got: Result<RebasePulled, SyncError>) -> (usize, Vec<(String, ConflictKind)>) {
+    match got {
+        Ok(RebasePulled::Rewritten {
+            files, conflicts, ..
+        }) => (
+            files,
+            conflicts.into_iter().map(|c| (c.path, c.kind)).collect(),
+        ),
+        other => panic!("expected Rewritten, got {other:?}"),
+    }
+}
+
+/// `go` follows each kind of rewrite, with and without work of my own, and nothing dropped is sent.
+fn nothing_comes_back(go: fn(&Sandbox, &Path) -> Result<RebasePulled, SyncError>) {
+    for how in KINDS {
+        for own in [false, true] {
+            let sb = Sandbox::new();
+            let col = shared(&sb);
+            let before = rev(&sb, &col, "HEAD");
+            if own {
+                local_commit(&sb, &col, "mine.txt");
+                local_commit(&sb, &col, "more.txt");
+            }
+            rewrite(&sb, how);
+            let files = if how == "last" { 2 } else { 1 };
+            assert_eq!(followed(go(&sb, &col)), (files, vec![]), "{how} {own}");
+            assert!(clean(&sb, &col) && !col.join("s.yml").exists());
+            assert_eq!(col.join("z.txt").exists(), how != "last");
+            assert_eq!(col.join("mine.txt").exists(), own);
+            assert_eq!(col.join("more.txt").exists(), own);
+            assert_eq!(rev(&sb, &col, &kept(&sb, &col)[1]), before);
+            send(&sb, &col).unwrap();
+            assert!(!sent(&sb).contains(SECRET), "{how} {own}");
+            // The next round is an ordinary one.
+            assert_eq!(team(&sb, &col).unwrap(), RebasePulled::UpToDate);
+            assert_eq!(kept(&sb, &col).len(), 2);
+        }
+    }
+}
+
+#[test]
+fn dropped_last_commits_stay_gone() {
+    nothing_comes_back(team);
+}
+
+#[test]
+fn my_edit_of_a_purged_file_is_a_clash() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let mine = "token: sk-live-7f3a\nname: mine\n";
+    edit(
+        &sb,
+        &col,
+        &[("s.yml", Some(mine)), ("mine.txt", Some("m\n"))],
+    );
+    rewrite(&sb, "purged");
+    let clash = ("s.yml".to_owned(), ConflictKind::DeletedRemotely);
+    assert_eq!(followed(team(&sb, &col)), (1, vec![clash]));
+    let copy = fs::read_to_string(sb.path().join("copies/s.yml")).unwrap();
+    assert_eq!(copy, mine);
+    assert!(col.join("mine.txt").is_file());
+    send(&sb, &col).unwrap();
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn work_inside_a_merge_commit_survives() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    local_commit(&sb, &col, "side.txt");
+    sb.git(&col, &["switch", "-q", "main"]);
+    local_commit(&sb, &col, "mine.txt");
+    sb.git(&col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    local_commit(&sb, &col, "merge.txt");
+    let head = rev(&sb, &col, "HEAD");
+    rewrite(&sb, "purged");
+
+    let nobody = sb.options().env("GIT_COMMITTER_NAME", "");
+    let copies = sb.path().join("copies");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &nobody);
+    assert!(matches!(got, Err(SyncError::NoIdentity)), "{got:?}");
+    assert_eq!(rev(&sb, &col, "HEAD"), head);
+
+    assert_eq!(followed(team(&sb, &col)), (1, vec![]));
+    for name in ["side.txt", "mine.txt", "merge.txt", "z.txt"] {
+        assert!(col.join(name).is_file(), "{name}");
+    }
+    assert!(!col.join("s.yml").exists());
+}
+
+fn deleted_after_my_merge(go: fn(&Sandbox, &Path) -> Result<RebasePulled, SyncError>) {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "purged");
+    teammate(&sb, &[("n.txt", Some("n\n"))]);
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git(&col, &["merge", "-q", "-m", "both", "origin/main"]);
+    local_commit(&sb, &col, "mine.txt");
+    teammate(&sb, &[("n.txt", None)]);
+    assert_eq!(followed(go(&sb, &col)), (1, vec![]));
+    assert!(!col.join("n.txt").exists());
+    assert!(col.join("mine.txt").is_file());
+}
+
+#[test]
+fn a_file_deleted_after_my_merge_stays_gone() {
+    deleted_after_my_merge(team);
+}
+
+/// Fetched with `--depth 1` twice, the two tips share nothing that is here, which says nothing
+/// about the server.
+#[test]
+fn a_cut_in_a_shallow_clone_is_no_rewrite() {
+    let sb = Sandbox::new();
+    shared(&sb);
+    let url = format!("file://{}", sb.path().join("origin.git").display());
+    sb.git(sb.path(), &["clone", "-q", "--depth", "1", &url, "cut"]);
+    let cut = sb.path().join("cut");
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    hand(&sb, &cut).unwrap();
+    teammate(&sb, &[("y.txt", Some("y\n"))]);
+    teammate(&sb, &[("w.txt", Some("w\n"))]);
+    sb.git(&cut, &["fetch", "-q", "--depth", "1"]);
+    let got = hand(&sb, &cut);
+    assert!(matches!(got, Err(SyncError::Diverged { .. })), "{got:?}");
+}
+
+/// After a server went back to an old state, an admin puts the kept one back.
+#[test]
+fn a_kept_tip_put_back_reaches_everyone() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let before = rev(&sb, &col, "HEAD");
+    rewrite(&sb, "last");
+    followed(team(&sb, &col));
+    let back = format!("{}:refs/heads/main", kept(&sb, &col)[1]);
+    sb.git(&col, &["push", "-q", "origin", &back]);
+    let to = before.clone();
+    assert_eq!(team(&sb, &col).unwrap(), RebasePulled::FastForwarded { to });
+    assert_eq!(rev(&sb, &col, "HEAD"), before);
 }

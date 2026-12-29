@@ -565,7 +565,8 @@ impl Driver {
         if let Ok(
             RebasePulled::FastForwarded { to }
             | RebasePulled::Rebased { to, .. }
-            | RebasePulled::Conflicted { to, .. },
+            | RebasePulled::Conflicted { to, .. }
+            | RebasePulled::Rewritten { to, .. },
         ) = &result
         {
             // Git runs before the range lock is taken, never under it.
@@ -574,6 +575,10 @@ impl Driver {
         }
         let (paths, conflicted) = match result {
             Ok(RebasePulled::Conflicted { paths, .. }) => (paths, true),
+            Ok(RebasePulled::Rewritten { conflicts, .. }) => {
+                let conflicted = !conflicts.is_empty();
+                (conflicts, conflicted)
+            }
             Ok(_) => (Vec::new(), false),
             Err(SyncError::Dirty) => return TeamEvent::Dirty(true),
             // A reader's own rename is never sent, so only a teammate can part the names.
