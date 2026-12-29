@@ -647,6 +647,60 @@ fn a_click_on_a_locked_button_moves_no_focus(cx: &mut TestAppContext) {
     assert!(!present(cx, s.win, "collection-search"));
 }
 
+// Presses each mouse button at `at` and reads the focus before the app settles, since focus
+// that lands on the window itself is handed back a moment later.
+fn press_keeps_focus(cx: &mut TestAppContext, s: &Started, at: Point<Pixels>) -> bool {
+    use gpui_kit::{InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent};
+    [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+        .into_iter()
+        .all(|button| {
+            let kept = cx
+                .update_window(s.win, |_, w, cx| {
+                    let before = w.focused(cx);
+                    assert!(before.is_some(), "something holds the focus");
+                    let down = MouseDownEvent {
+                        button,
+                        position: at,
+                        click_count: 1,
+                        ..Default::default()
+                    };
+                    let up = MouseUpEvent {
+                        button,
+                        position: at,
+                        click_count: 1,
+                        ..Default::default()
+                    };
+                    w.dispatch_event(down.to_platform_input(), cx);
+                    let kept = w.focused(cx) == before;
+                    w.dispatch_event(up.to_platform_input(), cx);
+                    kept
+                })
+                .unwrap();
+            cx.run_until_parked();
+            frame(cx, s.win);
+            kept
+        })
+}
+
+#[gpui_kit::test]
+fn a_press_beside_the_buttons_never_takes_the_focus(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    click(cx, &s, "url");
+    let gap = bounds_of(cx, s.win, "strip-gap").center();
+    assert!(press_keeps_focus(cx, &s, gap), "the gap");
+    let corner = bounds_of(cx, s.win, "icon-strip").origin + point(px(2.), px(2.));
+    assert!(press_keeps_focus(cx, &s, corner), "the background");
+}
+
+#[gpui_kit::test]
+fn a_press_on_a_locked_button_never_takes_the_focus(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    tab_to(cx, s.win, "app-menu");
+    let locked = bounds_of(cx, s.win, "strip-search").center();
+    assert!(press_keeps_focus(cx, &s, locked));
+}
+
 // The strip's button goes with the narrow window, or is locked as the last collection closes.
 #[gpui_kit::test]
 fn the_keyboard_is_never_stranded_by_the_strip(cx: &mut TestAppContext) {
