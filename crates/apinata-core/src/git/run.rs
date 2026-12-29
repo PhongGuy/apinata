@@ -142,8 +142,29 @@ pub(crate) fn git_write<S: AsRef<OsStr>>(
     cwd: &Path,
     options: &GitOptions,
 ) -> Result<Output, GitError> {
+    write_with(args, config, None, cwd, options)
+}
+
+/// Like [`git_write`], with `input` written to git's stdin.
+pub(crate) fn git_write_input<S: AsRef<OsStr>>(
+    args: &[S],
+    input: Vec<u8>,
+    cwd: &Path,
+    options: &GitOptions,
+) -> Result<Output, GitError> {
+    write_with(args, &[], Some(input), cwd, options)
+}
+
+/// The call behind [`git_write`] and [`git_write_input`], with their lock and timeout handling.
+fn write_with<S: AsRef<OsStr>>(
+    args: &[S],
+    config: &[&str],
+    input: Option<Vec<u8>>,
+    cwd: &Path,
+    options: &GitOptions,
+) -> Result<Output, GitError> {
     let argv = write_argv(args, config);
-    match spawn(&argv, &Place::default(), None, cwd, options) {
+    match spawn(&argv, &Place::default(), input, cwd, options) {
         Ok(out) => match held_lock(&out, cwd) {
             Some(lock) => Err(GitError::Busy { lock }),
             None => Ok(out),

@@ -2,6 +2,7 @@
 //! such move, so what git left half written is told apart from what the user saved since.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -321,20 +322,51 @@ pub(super) fn unmerged(
     top: &Path,
     options: &GitOptions,
 ) -> Result<Option<(String, usize)>, GitError> {
-    let args = ["ls-files", "-u", "-z"];
-    let out = run::git(&args, top, options)?;
-    if !out.status.success() {
-        return Err(out.failed(&args));
-    }
-    // A line per side that has the file, those of one file together, each path after a tab.
-    let mut paths: Vec<&[u8]> = (out.stdout.split(|b| *b == 0))
-        .filter_map(|entry| entry.splitn(2, |b| *b == b'\t').nth(1))
-        .collect();
-    paths.dedup();
+    let paths = unmerged_paths(top, options)?;
     let first = paths
         .first()
         .map(|p| String::from_utf8_lossy(p).into_owned());
     Ok(first.map(|first| (first, paths.len() - 1)))
+}
+
+/// The unmerged files git lists below `cwd`, relative to it, each once.
+pub(super) fn unmerged_paths(cwd: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
+    list_unmerged(&["ls-files", "-u", "-z"].map(OsString::from), cwd, options)
+}
+
+/// Like [`unmerged_paths`], only those that git matches with one of `paths`, each taken literally.
+pub(super) fn unmerged_among(
+    cwd: &Path,
+    paths: &[OsString],
+    options: &GitOptions,
+) -> Result<Vec<Vec<u8>>, GitError> {
+    // To git no path means every path.
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = ["--literal-pathspecs", "ls-files", "-u", "-z", "--"];
+    let mut args: Vec<OsString> = list.into_iter().map(OsString::from).collect();
+    args.extend(paths.iter().cloned());
+    list_unmerged(&args, cwd, options)
+}
+
+/// What the `ls-files -u -z` call `args` prints, as the names of the files.
+fn list_unmerged(
+    args: &[OsString],
+    cwd: &Path,
+    options: &GitOptions,
+) -> Result<Vec<Vec<u8>>, GitError> {
+    let out = run::git(args, cwd, options)?;
+    if !out.status.success() {
+        return Err(out.failed(args));
+    }
+    // A line per side that has the file, those of one file together, each path after a tab.
+    let mut paths: Vec<Vec<u8>> = (out.stdout.split(|b| *b == 0))
+        .filter_map(|entry| entry.splitn(2, |b| *b == b'\t').nth(1))
+        .map(<[u8]>::to_vec)
+        .collect();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// Log the files of the target that were left alone because they lie in another repository.

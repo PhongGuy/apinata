@@ -201,6 +201,7 @@ async fn git_commit_is_listed_as_a_local_write_that_is_not_destructive() {
     let description = tool.description.as_deref().unwrap_or_default();
     assert!(description.contains("local"), "{description}");
     assert!(description.contains("hooks"), "{description}");
+    assert!(description.contains("has a conflict"), "{description}");
 }
 
 #[tokio::test]
@@ -430,4 +431,50 @@ async fn git_commit_says_when_a_team_pull_cannot_be_undone() {
         "{err}"
     );
     assert_eq!(head_subject(&sb, server.root()), "base");
+}
+
+/// `edited` in the middle of a merge: users/get.yml is unmerged, merged.yml came from the other
+/// branch and is staged, other.yml is untracked.
+async fn merging(sb: &Sandbox) -> TestServer {
+    let server = edited(sb).await;
+    let root = server.root();
+    sb.commit_all(root, "main");
+    sb.git(root, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    let theirs = request("get", 1, "GET", "https://example.com/v3");
+    server.write("users/get.yml", &theirs);
+    server.write("merged.yml", "info:\n  name: merged\n");
+    sb.commit_all(root, "side");
+    sb.git(root, &["checkout", "-q", "main"]);
+    sb.git_fails(root, &["merge", "side"]);
+    server.write("other.yml", "info:\n  name: other\n");
+    server
+}
+
+#[tokio::test]
+async fn a_folder_with_a_conflict_is_refused_before_staging() {
+    let sb = Sandbox::new();
+    let server = merging(&sb).await;
+    let index = sb.git(server.root(), &["ls-files", "-s"]);
+    let err = server
+        .err("git_commit", json!({"message": "m", "paths": ["."]}))
+        .await;
+    assert_eq!(
+        err,
+        "users/get.yml still has a conflict from git, so nothing was staged or committed. \
+         Resolve it, then commit it by its own name."
+    );
+    assert_eq!(sb.git(server.root(), &["ls-files", "-s"]), index);
+    assert_eq!(head_subject(&sb, server.root()), "main");
+}
+
+#[tokio::test]
+async fn a_resolved_file_named_beside_the_folder_commits() {
+    let sb = Sandbox::new();
+    let server = merging(&sb).await;
+    let both = request("get", 1, "GET", "https://example.com/both");
+    server.write("users/get.yml", &both);
+    let args = json!({"message": "resolved", "paths": [".", "users/get.yml"]});
+    server.ok("git_commit", args).await;
+    assert_eq!(head_subject(&sb, server.root()), "resolved");
+    assert_eq!(sb.git(server.root(), &["status", "--porcelain"]), "");
 }

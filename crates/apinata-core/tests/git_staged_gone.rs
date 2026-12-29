@@ -262,7 +262,7 @@ fn the_bulk_operations_clear_the_row() {
             let sb = Sandbox::new();
             let (_repo, col) = built(&sb, &form);
             let done = match unstaging {
-                false => stage(&col, &["."], &sb.options()),
+                false => stage(&col, &["."], &sb.options()).map(drop),
                 true => unstage(&col, &["."], &sb.options()),
             };
             done.expect(form.name);
@@ -919,7 +919,9 @@ fn a_path_under_a_link_listed_deleted_diffs_as_a_deletion() {
         let (_repo, col) = staged_edit_under_a_link(&sb);
         match write_op {
             true => unstage(&col, &["p/a.yml"], &sb.options()).expect("unstage"),
-            false => stage(&col, &["p/a.yml"], &sb.options()).expect("stage"),
+            false => stage(&col, &["p/a.yml"], &sb.options())
+                .map(drop)
+                .expect("stage"),
         }
         let diff = file_diff_with(&col, Path::new("p/a.yml"), &sb.options()).expect("diff");
         assert_eq!(diff.status, Some(Deleted));

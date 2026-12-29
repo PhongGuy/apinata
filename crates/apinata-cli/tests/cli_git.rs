@@ -839,3 +839,56 @@ fn git_never_sees_the_team_token() {
     assert!(!seen.is_empty());
     assert!(seen.lines().all(|l| l == "unset"), "{seen}");
 }
+
+/// `clean` in the middle of a merge: `users/conf.yml` is unmerged and `fresh.yml` untracked.
+fn merging(sb: &Sandbox) -> PathBuf {
+    let col = clean(sb);
+    sb.git(&col, &["checkout", "-q", "-b", "side"]);
+    write(&col, "users/conf.yml", "side\n");
+    sb.commit_all(&col, "side");
+    sb.git(&col, &["checkout", "-q", "main"]);
+    write(&col, "users/conf.yml", "main\n");
+    sb.commit_all(&col, "main");
+    sb.git_fails(&col, &["merge", "-q", "side"]);
+    write(&col, "fresh.yml", "info:\n  name: fresh\n");
+    col
+}
+
+#[test]
+fn commit_all_with_a_conflict_stages_nothing() {
+    let sb = Sandbox::new();
+    let col = merging(&sb);
+    let index = sb.git(&col, &["ls-files", "-s"]);
+    for form in [&["--all"][..], &["--all", "--json"], &["users"], &["."]] {
+        let out = cli(&sb, &col)
+            .args(["git", "commit", "-m", "x"])
+            .args(form)
+            .assert()
+            .code(3);
+        assert_eq!(stdout(&out), "", "{form:?}");
+        assert_eq!(
+            stderr(&out),
+            "error: users/conf.yml still has a conflict from git, so nothing was staged or \
+             committed. Resolve it, then commit it by its own name.\n",
+            "{form:?}"
+        );
+        assert_eq!(sb.git(&col, &["ls-files", "-s"]), index, "{form:?}");
+    }
+    assert_eq!(head_subject(&sb, &col), "main");
+}
+
+#[test]
+fn commit_takes_a_resolved_file_by_its_own_name() {
+    let sb = Sandbox::new();
+    let col = merging(&sb);
+    write(&col, "users/conf.yml", "both\n");
+    cli(&sb, &col)
+        .args(["git", "commit", "-m", "resolved", "users/conf.yml"])
+        .assert()
+        .code(0);
+    assert_eq!(head_subject(&sb, &col), "resolved");
+    assert_eq!(
+        sb.git(&col, &["status", "--porcelain"]),
+        "?? col/fresh.yml\n"
+    );
+}
