@@ -1,13 +1,13 @@
 //! Names that git keeps apart and one disk may not: it can ignore case, or how an accent is
 //! written.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::Path;
 
-use super::dotenv::printed;
+use super::dotenv::{ADDED, printed, take_out};
 use super::settle::config_bool;
 use super::{GitError, GitOptions};
 
@@ -142,6 +142,68 @@ pub(super) fn pairs_in_index(top: &Path, options: &GitOptions) -> Result<Vec<Pai
     }
     let names = listed_names(&["ls-files", "-z"], top, options)?;
     Ok(pairs(names.iter().map(Vec::as_slice)))
+}
+
+/// Take every name out of the index that HEAD lacks and that is one file here with another name in
+/// the index; the files stay. `Unfinished`, naming the first two, when there was one. To be called
+/// only when the index held no pair before staging, since one that git staged must stay.
+pub(super) fn unstage_twins(top: &Path, options: &GitOptions) -> Result<(), GitError> {
+    if !folds(top, options)? {
+        return Ok(());
+    }
+    let added: HashSet<Vec<u8>> = listed_names(&ADDED, top, options)?.into_iter().collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let pairs = pairs_in_index(top, options)?;
+    let Some(Pair { first, second }) = pairs.first() else {
+        return Ok(());
+    };
+    let is_added = |name: &str| added.contains(name.as_bytes());
+    // Git may list the new name first. With both new, either may be the one on disk.
+    let (old, new) = match is_added(first) && !is_added(second) {
+        true => differing(second, first),
+        false => differing(first, second),
+    };
+    let both = pairs.iter().flat_map(|pair| [&pair.first, &pair.second]);
+    let out: BTreeSet<&String> = both.filter(|name| is_added(name)).collect();
+    let out: Vec<Vec<u8>> = out.iter().map(|name| name.as_bytes().to_vec()).collect();
+    let corrected = take_out(top, &out, options).and_then(|()| {
+        match pairs_in_index(top, options)?.is_empty() {
+            true => Ok(()),
+            false => Err(GitError::Malformed("git left it there".to_owned())),
+        }
+    });
+    let same = format!(
+        "Nothing was committed: {old} and {new} are the same name on this computer's disk, and"
+    );
+    Err(GitError::Unfinished(match corrected {
+        Ok(()) => format!(
+            "{same} such a rename can't be sent to your team. Go back to {old} or choose another \
+             name, then try again."
+        ),
+        Err(why) => format!(
+            "{same} git's index could not be corrected: {}. Fix this, then try again.",
+            why.to_string().trim_end().trim_end_matches('.')
+        ),
+    }))
+}
+
+/// Both names up to and including the last part in which they differ.
+fn differing<'a>(one: &'a str, two: &'a str) -> (&'a str, &'a str) {
+    let mut cut = (one, two);
+    let (mut one_end, mut two_end) = (0, 0);
+    for (a, b) in one.split('/').zip(two.split('/')) {
+        one_end += a.len();
+        two_end += b.len();
+        if a != b {
+            cut = (&one[..one_end], &two[..two_end]);
+        }
+        // Past the `/`.
+        one_end += 1;
+        two_end += 1;
+    }
+    cut
 }
 
 /// What tells one entry of the disk from another.
@@ -291,6 +353,23 @@ mod tests {
             let got = pair(paths.iter().copied());
             let got = got.as_ref().map(|p| (p.first.as_str(), p.second.as_str()));
             assert_eq!(got, want, "{paths:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_cut_after_the_last_part_that_differs() {
+        for (one, two, want) in [
+            ("\u{c9}/x.yml", "\u{e9}/x.yml", ("\u{c9}", "\u{e9}")),
+            ("\u{c9}/B/x", "\u{e9}/b/x", ("\u{c9}/B", "\u{e9}/b")),
+            ("A/\u{c9}/x", "A/\u{e9}/x", ("A/\u{c9}", "A/\u{e9}")),
+            (
+                "\u{c9}/X.yml",
+                "\u{e9}/x.yml",
+                ("\u{c9}/X.yml", "\u{e9}/x.yml"),
+            ),
+            ("Foo.yml", "foo.yml", ("Foo.yml", "foo.yml")),
+        ] {
+            assert_eq!(differing(one, two), want);
         }
     }
 

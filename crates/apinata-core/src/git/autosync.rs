@@ -25,7 +25,8 @@ use super::{
 /// committed and the error is `Unfinished`. While a file has an unresolved conflict, or no branch
 /// is checked out, nothing is staged or written either, and the error is `Held`. Nor is it while
 /// HEAD holds two names that are one file on this disk, which is `Twins`, or the index already
-/// does, as after a merge, which is `Unfinished`.
+/// does, as after a merge, which is `Unfinished`. A rename of the user's that git takes for a
+/// second name of one file is unstaged again and is `Unfinished` too.
 pub fn commit_all(
     root: &Path,
     message: &str,
@@ -40,7 +41,12 @@ pub fn commit_all(
     waits_for_the_person(top, opts)?;
     hide_dotenv(top, opts).map_err(uncommitted)?;
     write(&["add", "-A"], root, opts)?;
-    unstage_dotenv(top, opts).map_err(uncommitted)?;
+    // Both run before either error counts: a pair of ours left staged would pass for one that git
+    // staged from then on.
+    let secrets = unstage_dotenv(top, opts);
+    let twins = twins::unstage_twins(top, opts);
+    secrets.map_err(uncommitted)?;
+    twins?;
     // Exit 1 from a quiet cached diff is the only sign that something is staged.
     let args = ["diff", "--cached", "--quiet"];
     let out = run::git(&args, root, opts)?;

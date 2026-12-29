@@ -196,33 +196,44 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
     })
 }
 
+/// Lists the names in the index that HEAD does not have.
+pub(super) const ADDED: [&str; 6] = [
+    "diff",
+    "--cached",
+    "--name-only",
+    "--no-renames",
+    "--diff-filter=A",
+    "-z",
+];
+
 /// Every `.env` in the index that HEAD does not have.
 fn new_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
-    let args = [
-        "diff",
-        "--cached",
-        "--name-only",
-        "--no-renames",
-        "--diff-filter=A",
-        "-z",
-    ];
-    dotenv_among(&args, top, options)
+    dotenv_among(&ADDED, top, options)
 }
 
-/// Take `paths` out of the index and look whether they are gone: git says nothing about a path it
-/// did not find.
+/// Take the `.env` files `paths` out of the index and look whether they are gone.
 fn unstage(top: &Path, paths: &[Vec<u8>], options: &GitOptions) -> Result<(), GitError> {
-    let args = ["update-index", "--force-remove", "-z", "--stdin"];
-    let mut input = paths.join(&0);
-    input.push(0);
-    let out = run::git_input(&args, input, top, options)?;
-    if !out.status.success() {
-        return Err(out.failed(&args));
-    }
+    take_out(top, paths, options)?;
     let left = new_dotenv(top, options)?;
     match left.iter().any(|path| paths.contains(path)) {
         true => Err(GitError::Malformed("git left it there".to_owned())),
         false => Ok(()),
+    }
+}
+
+/// Take `paths` out of the index; git says nothing about one it did not find.
+pub(super) fn take_out(
+    top: &Path,
+    paths: &[Vec<u8>],
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    let args = ["update-index", "--force-remove", "-z", "--stdin"];
+    let mut input = paths.join(&0);
+    input.push(0);
+    let out = run::git_input(&args, input, top, options)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(out.failed(&args)),
     }
 }
 
