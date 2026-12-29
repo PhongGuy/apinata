@@ -19,6 +19,7 @@ fn settings(cx: &mut TestAppContext) -> Settings {
 
 // Wheels the dialog until `id` is on screen, without clicking it.
 fn reveal(cx: &mut TestAppContext, s: &Started, id: &'static str) {
+    prefs_show(cx, s, id);
     for _ in 0..40 {
         let visible = cx
             .update_window(s.win, |_, w, cx| {
@@ -87,9 +88,12 @@ fn ports_are_blank_or_1_to_65535() {
 
 #[gpui_kit::test]
 fn manual_proxy_rows_edit_the_settings(cx: &mut TestAppContext) {
+    // A saved proxy user reads the password on a thread of its own, which then wakes this test.
+    cx.executor().allow_parking();
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "global-proxy-mode");
     assert!(!present(cx, s.win, "pref-proxy-host"));
     choose(cx, &s, "global-proxy-mode", 2);
     assert_eq!(settings(cx).proxy.mode, ProxyMode::Manual);
@@ -220,6 +224,8 @@ fn saved_file(cx: &mut TestAppContext, s: &Started) -> String {
 
 #[gpui_kit::test]
 fn typed_proxy_fields_save_on_tab(cx: &mut TestAppContext) {
+    // A saved proxy user reads the password on a thread of its own, which then wakes this test.
+    cx.executor().allow_parking();
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
@@ -322,6 +328,7 @@ fn pac_rows_edit_the_source_and_refetch(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     let view = open_prefs(cx, &s);
+    prefs_show(cx, &s, "global-proxy-mode");
     assert!(!present(cx, s.win, "global-proxy-pac"));
     choose(cx, &s, "global-proxy-mode", 3);
     assert_eq!(settings(cx).proxy.mode, ProxyMode::Pac);
@@ -413,22 +420,21 @@ fn drawn(
     .unwrap()
 }
 
-// The help on what System reads sits right under the Proxy control in System mode, above
+// The help on what System reads sits left of the Proxy control in System mode, above
 // the rows that follow it, and is gone in the modes it does not describe.
 #[gpui_kit::test]
-fn the_proxy_help_shows_under_the_control_in_system_mode_only(cx: &mut TestAppContext) {
+fn the_proxy_help_shows_beside_the_control_in_system_mode_only(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
     choose(cx, &s, "global-proxy-mode", 1);
     reveal(cx, &s, "prefs-proxy-note");
-    let control = drawn(cx, &s, "pref-proxy-mode");
+    let control = drawn(cx, &s, "global-proxy-mode");
     let note = drawn(cx, &s, "prefs-proxy-note");
     let next = drawn(cx, &s, "pref-ca-file");
     assert!(
-        note.top() >= control.bottom() - gpui_kit::px(1.)
-            && note.top() <= control.bottom() + gpui_kit::px(16.),
-        "the help {note:?} right under the control {control:?}"
+        note.right() <= control.left(),
+        "the help {note:?} left of the control {control:?}"
     );
     assert!(
         note.bottom() <= next.top() + gpui_kit::px(1.),

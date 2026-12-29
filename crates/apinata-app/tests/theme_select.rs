@@ -84,6 +84,7 @@ fn shown(cx: &mut TestAppContext, s: &Started, id: &str) -> String {
 fn both_rows_sit_directly_under_the_theme_row(cx: &mut TestAppContext) {
     let s = started(cx, &two_requests());
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-theme");
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
         let top = |id: &'static str| w.find(id).bounds().top();
@@ -170,6 +171,7 @@ fn the_button_is_named_for_assistive_tools(cx: &mut TestAppContext) {
 fn enter_on_the_focused_select_opens_its_menu(cx: &mut TestAppContext) {
     let s = started(cx, &two_requests());
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "light-theme");
     tab_to(cx, s.win, "light-theme");
     cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
         .unwrap();

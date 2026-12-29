@@ -14,7 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Entity, FocusHandle, Hsla, KeyDownEvent, Keystroke,
     Modifiers, Pixels, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window, div,
-    point, px,
+    px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -149,25 +149,13 @@ impl KeyboardPrefs {
         else {
             return;
         };
-        let view = scroll.bounds();
-        let offset = scroll.offset();
-        let bottom =
-            view.bottom() - crate::preferences::scroll_fade_height(view.size.height, window);
         let top = match ix {
             0 => section_top(scroll, row.top()).unwrap_or(row.top() - FOCUS_RING_ROOM),
             _ => row.top(),
         };
         let last = ix + 1 == self.shown.borrow().len();
         let end = row.bottom() + if last { FOCUS_RING_ROOM } else { px(0.) };
-        let by = if top < view.top() {
-            view.top() - top
-        } else if end > bottom {
-            (bottom - end).max(view.top() - top)
-        } else {
-            return;
-        };
-        let y = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
-        scroll.set_offset(point(offset.x, y));
+        crate::preferences::scroll_into_view(scroll, top, end, window);
     }
 
     fn overrides(&self, cx: &App) -> Overrides {
@@ -192,6 +180,15 @@ impl KeyboardPrefs {
                 .ok();
         }));
         cx.notify();
+    }
+
+    /// Ends a recording whose row id `drawn` does not hold: keys would go on to a command that
+    /// nobody sees, and a click elsewhere could no longer cancel it.
+    pub fn end_unseen(&mut self, drawn: impl Fn(&str) -> bool, cx: &mut Context<Self>) {
+        let recording = self.row.filter(|_| self.intercept.is_some());
+        if recording.is_some_and(|id| !drawn(&format!("key-{id}"))) {
+            self.cancel(cx);
+        }
     }
 
     // Ends recording and any prompt, leaving the keys as they are.
@@ -324,7 +321,8 @@ impl KeyboardPrefs {
         let diag = diagnose(&cmds, &overrides);
         let clash = conflicted(&cmds, &overrides);
         let muted = cx.theme().muted_foreground;
-        let mut section = PrefsSection::new("prefs-keyboard", "Keyboard");
+        let mut section =
+            PrefsSection::new("prefs-keyboard", "Keyboard").about("The shortcut of every command.");
         let mut spoken = Vec::new();
         for cmd in &cmds {
             let chords = effective(cmd, &overrides);
@@ -489,6 +487,7 @@ impl KeyboardPrefs {
         let keys = h_flex()
             .id(SharedString::from(format!("key-{id}-keys")))
             .cursor_pointer()
+            .flex_wrap()
             .gap(SPACE_1)
             .on_click(cx.listener(move |this, _, _, cx| this.record(id, cx)));
         let keys = if recording {
@@ -677,7 +676,10 @@ fn row_control(
     cx: &App,
 ) -> impl IntoElement {
     let id = cmd.id;
+    // A command can hold any number of keys, so what does not fit goes on to the next line.
     h_flex()
+        .max_w_full()
+        .flex_wrap()
         .gap(SPACE_1)
         // A command that works in one pane only names that pane, so its key reads as local.
         .children(scope_label(cmd.scope).map(|area| {

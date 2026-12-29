@@ -1148,8 +1148,9 @@ fn macos_clippy_runs_on_every_push_and_pull_request() {
 #[test]
 fn windows_runs_on_every_push_and_pull_request() {
     // The git stop, script file access, file locks, replacing open files, MCP child processes, the
-    // Recycle Bin and the end of a cut rest on Windows path, handle, lock, process and shell
-    // rules, so a real Windows machine proves them on every change, as a required check.
+    // Recycle Bin, the end of a cut and moving and undoing the files of a team pull rest on
+    // Windows path, handle, lock, process and shell rules, so a real Windows machine proves them
+    // on every change, as a required check.
     let ci = load("ci.yml");
     let job = &ci["jobs"]["windows"];
     assert_eq!(str_of(&job["runs-on"]), "windows-latest");
@@ -1197,6 +1198,11 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --test integration in_place_tree::",
             "cargo test -p apinata-core --locked --test integration in_place_env::",
             "cargo test -p apinata-core --locked --test integration team_clash::",
+            "cargo test -p apinata-core --locked --test integration team_rebase::",
+            "cargo test -p apinata-core --locked --lib git::dotenv::",
+            "cargo test -p apinata-core --locked --lib git::rebase::",
+            "cargo test -p apinata-core --locked --lib git::settle::",
+            "cargo test -p apinata-core --locked --lib git::twins::",
             "cargo test -p apinata-core --locked --lib env_ops::",
             "cargo test -p apinata-core --locked --lib keychain::tests::a_case_only_rename_keeps_the_secret_in_the_credential_manager -- --ignored"
         ]

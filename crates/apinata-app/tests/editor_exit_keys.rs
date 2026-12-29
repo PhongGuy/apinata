@@ -569,6 +569,7 @@ fn both_exit_commands_are_listed_with_their_keys(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     assert_eq!(key_label(cx, &s, ids[0]), Some("ctrl-tab".into()));
     assert_eq!(key_label(cx, &s, ids[1]), Some("ctrl-shift-tab".into()));
 }

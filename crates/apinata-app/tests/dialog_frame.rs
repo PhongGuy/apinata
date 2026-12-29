@@ -243,18 +243,18 @@ fn the_palette_stays_in_the_content_area_of_a_short_window(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn preferences_at_half_zoom_leaves_little_empty_room(cx: &mut TestAppContext) {
+fn a_long_preferences_page_fills_the_dialog_at_half_zoom(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     set(cx, |p| p.zoom = 0.5);
-    cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
-        .unwrap();
+    open_prefs(cx, &s);
+    prefs_page(cx, &s, "prefs-keyboard");
     let body = bounds(cx, &s, "preferences");
     let last = bounds(cx, &s, "prefs-keyboard");
     let empty = body.bottom() - last.bottom();
     assert!(
         empty < body.size.height * 0.25,
-        "{empty:?} empty below the last section in {body:?}"
+        "{empty:?} empty below the page in {body:?}"
     );
     close_dialogs(cx, &s);
 }

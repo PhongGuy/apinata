@@ -2,9 +2,9 @@
 
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::GitOptions;
-use super::run::{self, FIXED, PREFIX, SCRUBBED};
+use super::run::{self, FIXED, PREFIX, Place, SCRUBBED};
 
 /// How long the reader threads get after the child exits to deliver its last lines.
 const PIPE_GRACE: Duration = Duration::from_millis(250);
@@ -51,10 +51,35 @@ pub(crate) type EnvChange = (OsString, Option<OsString>);
 #[derive(Debug)]
 pub(crate) struct Streamed {
     pub(crate) success: bool,
+    pub(crate) status: ExitStatus,
     /// The last `KEPT_LINES` stderr lines joined by newlines.
     pub(crate) stderr: String,
     /// The first `STDOUT_CAP` bytes of stdout (lossy UTF-8); empty for the plain form.
     pub(crate) stdout: String,
+}
+
+impl Streamed {
+    /// Git's trimmed stderr, or how it ended when it said nothing.
+    pub(crate) fn text(&self) -> String {
+        let said = self.stderr.trim();
+        if !said.is_empty() {
+            return said.to_owned();
+        }
+        #[cfg(unix)]
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&self.status) {
+            return format!("git was stopped by signal {signal}");
+        }
+        match self.status.code() {
+            Some(code) => format!("git ended with exit code {code}"),
+            None => "git ended without an exit code".to_owned(),
+        }
+    }
+}
+
+/// What goes into a call's stdin, and whether its stdout is kept.
+struct Pipes {
+    input: Option<Vec<u8>>,
+    capture: bool,
 }
 
 /// Why a streamed call did not finish.
@@ -75,31 +100,9 @@ impl From<io::Error> for StreamError {
 
 /// Run `program` with `args` in `cwd`, handing each stderr line (split on `\r` and `\n`, blank
 /// lines dropped) to `on_line` on this thread. The child leads its own process group so a cancel
-/// takes its helpers down too. There is no time limit; only `cancel` stops it early.
-pub(crate) fn stream_program(
-    program: &OsStr,
-    args: &[OsString],
-    cwd: &Path,
-    env: &[EnvChange],
-    cancel: &CancelFlag,
-    on_line: &mut dyn FnMut(&str),
-) -> Result<Streamed, StreamError> {
-    stream_body(program, args, cwd, env, cancel, on_line, false)
-}
-
-/// Like `stream_program`, but also keeps the first `STDOUT_CAP` bytes of stdout. Stdout is read
-/// to the end even past the cap, so a chatty child never blocks on a full pipe.
-pub(crate) fn stream_program_capture(
-    program: &OsStr,
-    args: &[OsString],
-    cwd: &Path,
-    env: &[EnvChange],
-    cancel: &CancelFlag,
-    on_line: &mut dyn FnMut(&str),
-) -> Result<Streamed, StreamError> {
-    stream_body(program, args, cwd, env, cancel, on_line, true)
-}
-
+/// takes its helpers down too. There is no time limit; only `cancel` stops it early. With
+/// `capture` the first `STDOUT_CAP` bytes of stdout are kept; it is read to the end even past the
+/// cap, so a chatty child never blocks on a full pipe.
 fn stream_body(
     program: &OsStr,
     args: &[OsString],
@@ -107,15 +110,20 @@ fn stream_body(
     env: &[EnvChange],
     cancel: &CancelFlag,
     on_line: &mut dyn FnMut(&str),
-    capture: bool,
+    pipes: Pipes,
 ) -> Result<Streamed, StreamError> {
+    let Pipes { input, capture } = pipes;
     if cancel.is_cancelled() {
         return Err(StreamError::Cancelled { killed: false });
     }
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(if capture {
             Stdio::piped()
         } else {
@@ -136,6 +144,13 @@ fn stream_body(
     let mut child = cmd.spawn()?;
     let rx = read_lines(child.stderr.take());
     let out = capture.then(|| read_capped(child.stdout.take()));
+    // Written from its own thread, so input larger than the pipe never blocks the reader; a
+    // child that exits early only makes the write fail, which is ignored.
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
 
     let mut tail: VecDeque<String> = VecDeque::new();
     let mut keep = |line: String, on_line: &mut dyn FnMut(&str)| {
@@ -177,6 +192,7 @@ fn stream_body(
     });
     Ok(Streamed {
         success: status.success(),
+        status,
         stderr: tail.into_iter().collect::<Vec<_>>().join("\n"),
         stdout,
     })
@@ -216,7 +232,24 @@ pub(crate) fn git_stream<S: AsRef<OsStr>>(
     cancel: &CancelFlag,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Streamed, StreamError> {
-    git_stream_body(args, cwd, options, cancel, on_line, false)
+    git_stream_at(args, &Place::default(), None, cwd, options, cancel, on_line)
+}
+
+/// Like `git_stream`, with the index and work tree of `place` and `input` written to git's stdin.
+pub(super) fn git_stream_at<S: AsRef<OsStr>>(
+    args: &[S],
+    place: &Place<'_>,
+    input: Option<Vec<u8>>,
+    cwd: &Path,
+    options: &GitOptions,
+    cancel: &CancelFlag,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<Streamed, StreamError> {
+    let pipes = Pipes {
+        input,
+        capture: false,
+    };
+    git_stream_body(args, place, pipes, cwd, options, cancel, on_line)
 }
 
 /// Like `git_stream`, but also returns the first `STDOUT_CAP` bytes of stdout.
@@ -227,16 +260,29 @@ pub(crate) fn git_stream_capture<S: AsRef<OsStr>>(
     cancel: &CancelFlag,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Streamed, StreamError> {
-    git_stream_body(args, cwd, options, cancel, on_line, true)
+    let pipes = Pipes {
+        input: None,
+        capture: true,
+    };
+    git_stream_body(
+        args,
+        &Place::default(),
+        pipes,
+        cwd,
+        options,
+        cancel,
+        on_line,
+    )
 }
 
 fn git_stream_body<S: AsRef<OsStr>>(
     args: &[S],
+    place: &Place<'_>,
+    pipes: Pipes,
     cwd: &Path,
     options: &GitOptions,
     cancel: &CancelFlag,
     on_line: &mut dyn FnMut(&str),
-    capture: bool,
 ) -> Result<Streamed, StreamError> {
     let argv: Vec<OsString> = PREFIX
         .iter()
@@ -246,13 +292,13 @@ fn git_stream_body<S: AsRef<OsStr>>(
     let configured =
         env_value(options, "GIT_SSH_COMMAND").or_else(|| global_ssh_command(cwd, options));
     let ssh = ssh_command(configured, env_value(options, "GIT_SSH").is_some());
-    let env = hardened_env(options, ssh);
-    let program = OsStr::new("git");
-    if capture {
-        stream_program_capture(program, &argv, cwd, &env, cancel, on_line)
-    } else {
-        stream_program(program, &argv, cwd, &env, cancel, on_line)
-    }
+    let mut env = hardened_env(options, ssh);
+    env.extend(
+        place
+            .env()
+            .map(|(name, path)| (name.into(), Some(path.into()))),
+    );
+    stream_body(OsStr::new("git"), &argv, cwd, &env, cancel, on_line, pipes)
 }
 
 /// The last `options.env` entry for `key`, else the process environment.
@@ -304,6 +350,11 @@ fn hardened_env(options: &GitOptions, ssh: Option<String>) -> Vec<EnvChange> {
             .iter()
             .map(|(k, v)| (OsString::from(k), Some(OsString::from(v)))),
     );
+    env.extend(
+        options
+            .repository_env()
+            .map(|(k, v)| (OsString::from(k), Some(v.into()))),
+    );
     env.push(("GIT_ASKPASS".into(), Some("".into())));
     env.push(("SSH_ASKPASS_REQUIRE".into(), Some("never".into())));
     if let Some(ssh) = ssh {
@@ -354,11 +405,61 @@ fn kill_tree(child: &mut Child) -> bool {
     run::stop_group(child)
 }
 
+#[cfg(test)]
+mod place_tests {
+    use super::super::testbed::Bed;
+    use super::{CancelFlag, git_stream_at};
+    use crate::git::run::Place;
+    use std::fs;
+
+    #[test]
+    fn a_streamed_call_reads_its_input_and_uses_its_own_index() {
+        let bed = Bed::new();
+        let tip = bed.commit(&[("a.txt", Some("a\n"))]);
+        let (index, out) = (bed.dir().join("own-index"), bed.dir().join("out"));
+        fs::create_dir(&out).unwrap();
+        let place = Place {
+            index: Some(&index),
+            work_tree: Some(&out),
+        };
+        let run = |args: &[&str], input: Option<Vec<u8>>| {
+            let flag = CancelFlag::new();
+            git_stream_at(
+                args,
+                &place,
+                input,
+                &bed.root,
+                &bed.opts,
+                &flag,
+                &mut |_| {},
+            )
+            .unwrap()
+        };
+        assert!(run(&["read-tree", &tip], None).success);
+        // Far more input than a pipe holds, so writing it must not block the reader.
+        let paths = b"a.txt\0".repeat(50_000);
+        let done = run(
+            &["checkout-index", "-q", "-f", "-z", "--stdin"],
+            Some(paths),
+        );
+        assert!(done.success, "{}", done.stderr);
+        assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "a\n");
+        assert_eq!(bed.status(), "");
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
     use std::time::Instant;
+
+    fn pipes(capture: bool) -> Pipes {
+        Pipes {
+            input: None,
+            capture,
+        }
+    }
 
     fn sh(
         script: &str,
@@ -369,13 +470,14 @@ mod tests {
     ) -> Result<Streamed, StreamError> {
         let mut argv: Vec<OsString> = vec!["-c".into(), script.into(), "sh".into()];
         argv.extend(args.iter().map(OsString::from));
-        stream_program(
+        stream_body(
             OsStr::new("sh"),
             &argv,
             Path::new("/"),
             env,
             cancel,
             on_line,
+            pipes(false),
         )
     }
 
@@ -406,6 +508,17 @@ mod tests {
         .unwrap();
         assert!(!out.success);
         assert_eq!(out.stderr, "first\nsecond");
+    }
+
+    #[test]
+    fn a_silent_failure_says_how_the_call_ended() {
+        let text = |script: &str| {
+            let done = sh(script, &[], &[], &CancelFlag::new(), &mut |_| {}).unwrap();
+            done.text()
+        };
+        assert_eq!(text("exit 3"), "git ended with exit code 3");
+        assert_eq!(text("kill -9 $$"), "git was stopped by signal 9");
+        assert_eq!(text("echo no >&2; exit 3"), "no");
     }
 
     #[test]
@@ -454,13 +567,14 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_io_not_found() {
-        let r = stream_program(
+        let r = stream_body(
             OsStr::new("no-such-program-apinata"),
             &[],
             Path::new("/"),
             &[],
             &CancelFlag::new(),
             &mut |_| {},
+            pipes(false),
         );
         assert!(matches!(r, Err(StreamError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
     }
@@ -669,13 +783,14 @@ mod tests {
 
     fn sh_capture(script: &str, on_line: &mut dyn FnMut(&str)) -> Result<Streamed, StreamError> {
         let argv: Vec<OsString> = vec!["-c".into(), script.into()];
-        stream_program_capture(
+        stream_body(
             OsStr::new("sh"),
             &argv,
             Path::new("/"),
             &[],
             &CancelFlag::new(),
             on_line,
+            pipes(true),
         )
     }
 
@@ -731,13 +846,14 @@ mod tests {
         let cancel = CancelFlag::new();
         cancel.cancel();
         let argv: Vec<OsString> = vec!["-c".into(), "sleep 30".into()];
-        let r = stream_program_capture(
+        let r = stream_body(
             OsStr::new("sh"),
             &argv,
             Path::new("/"),
             &[],
             &cancel,
             &mut |_| {},
+            pipes(true),
         );
         assert!(
             matches!(r, Err(StreamError::Cancelled { killed: false })),

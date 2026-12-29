@@ -607,6 +607,7 @@ fn prefs_typed(cx: &mut TestAppContext, how: Close) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "zoom");
     replace_input(cx, s.win, None, "zoom", "150");
     close(cx, s.win, how);
     frame(cx, s.win);

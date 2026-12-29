@@ -336,6 +336,7 @@ fn the_commands_are_in_the_palette_and_the_keyboard_section(cx: &mut TestAppCont
         assert!(palette.iter().any(|e| e.label == label), "{id}");
     }
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-keyboard");
     for id in IDS {
         assert!(present(cx, s.win, format!("key-{id}")), "{id}");
     }

@@ -287,7 +287,7 @@ pub fn sync_targets(
 }
 
 /// The value git config prints for `args`, `None` when it is unset.
-fn config_value(
+pub(super) fn config_value(
     root: &Path,
     args: &[&str],
     opts: &GitOptions,
@@ -312,7 +312,7 @@ pub(super) fn fast_forward(
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
     // The fetch may have run while another git process took a lock; refuse before touching it.
-    if let Some(lock) = held_lock(root, branch, opts) {
+    if let Ok(Some(lock)) = known_lock(root, Some(branch), opts) {
         return Err(SyncError::Busy { lock });
     }
     // A fresh flag: stopping a checkout halfway would leave the tree half moved.
@@ -511,16 +511,32 @@ fn configured_remote(root: &Path, remote: &str, opts: &GitOptions) -> Result<(),
     Ok(())
 }
 
-/// The first lock the fast-forward would need that some other process already holds.
-fn held_lock(root: &Path, branch: &str, opts: &GitOptions) -> Option<PathBuf> {
-    let names = [
-        "index.lock".to_owned(),
-        "HEAD.lock".to_owned(),
-        format!("refs/heads/{branch}.lock"),
-    ];
-    run::git_paths(root, opts, &names)?
-        .into_iter()
-        .find(|lock| lock.exists())
+/// The first lock a move of `branch` and its files would need that some other process already
+/// holds; without a branch only the index and HEAD count. `None` only when none of the locks is
+/// there: the error, git's or the disk's, means that nobody can tell.
+pub(super) fn known_lock(
+    root: &Path,
+    branch: Option<&str>,
+    opts: &GitOptions,
+) -> Result<Option<PathBuf>, String> {
+    let names = lock_names(branch);
+    let locks = run::git_paths(root, opts, &names)
+        .filter(|locks| locks.len() == names.len())
+        .ok_or("git did not say where its locks are")?;
+    for lock in locks {
+        match lock.try_exists() {
+            Ok(true) => return Ok(Some(lock)),
+            Ok(false) => {}
+            Err(e) => return Err(format!("{} cannot be looked up: {e}", lock.display())),
+        }
+    }
+    Ok(None)
+}
+
+fn lock_names(branch: Option<&str>) -> Vec<String> {
+    let mut names = vec!["index.lock".to_owned(), "HEAD.lock".to_owned()];
+    names.extend(branch.map(|name| format!("refs/heads/{name}.lock")));
+    names
 }
 
 /// Why a failed fast-forward failed. Staged changes come first: a late lock refusal also

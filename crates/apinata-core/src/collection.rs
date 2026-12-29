@@ -35,7 +35,7 @@ pub(crate) mod snapshot;
 mod tree;
 pub use dotenv_write::{DotenvBackup, dotenv_quotable};
 pub(crate) use dotenv_write::{
-    add_dotenv_rule, append_dotenv_rule, refuse_special as refuse_special_file,
+    add_dotenv_rule, add_last_rule, append_dotenv_rule, refuse_special as refuse_special_file,
 };
 pub(crate) use ignore::Ignore;
 pub use ignore::{IgnorePolicy, OpenOptions};

@@ -26,8 +26,8 @@ fn general_comes_first_and_switches_autosave(cx: &mut TestAppContext) {
     open_prefs(cx, &s);
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
-        let general = w.find("prefs-general").bounds();
-        let appearance = w.find("prefs-appearance").bounds();
+        let general = w.find(prefs_entry("prefs-general")).bounds();
+        let appearance = w.find(prefs_entry("prefs-appearance")).bounds();
         assert!(general.top() < appearance.top());
         assert!(
             w.within("prefs-general")

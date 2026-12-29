@@ -47,6 +47,7 @@ fn the_sections_stop_short_of_the_scrollbar(cx: &mut TestAppContext) {
     open_prefs(cx, &s);
     let scroll = bounds(cx, &s, "preferences-rows");
     for id in ["prefs-appearance", "prefs-network", "pref-ca-file"] {
+        prefs_show(cx, &s, id);
         let section = bounds(cx, &s, id);
         assert!(
             section.right() <= scroll.right() - BAR,
@@ -60,6 +61,7 @@ fn a_fade_shows_at_the_bottom_while_more_rows_are_below(cx: &mut TestAppContext)
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_page(cx, &s, "prefs-keyboard");
     assert!(present(cx, s.win, "prefs-scroll-fade"), "more rows below");
     let scroll = bounds(cx, &s, "preferences-rows");
     let fade = bounds(cx, &s, "prefs-scroll-fade");
@@ -91,6 +93,7 @@ fn clearing_a_search_that_left_a_short_section_brings_the_fade_back(cx: &mut Tes
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_page(cx, &s, "prefs-keyboard");
     assert!(present(cx, s.win, "prefs-scroll-fade"), "more rows below");
     replace_input(cx, s.win, None, "prefs-search", "tls");
     frame(cx, s.win);

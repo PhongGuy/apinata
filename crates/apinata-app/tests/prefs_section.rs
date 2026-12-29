@@ -153,3 +153,14 @@ fn words_only_the_section_note_has_show_the_note_without_rows(cx: &mut TestAppCo
     assert!(ids(&network(), "next send").is_empty());
     assert_eq!(drawn(cx, "next send"), ([None, None], [false, false, true]));
 }
+
+#[test]
+fn a_link_lands_on_the_row_or_on_the_one_that_covers_it() {
+    let section = network();
+    assert_eq!(
+        section.lands("pref-body-cap").as_deref(),
+        Some("pref-body-cap")
+    );
+    assert_eq!(section.lands("pref-bypass").as_deref(), Some("pref-proxy"));
+    assert_eq!(section.lands("pref-nothing"), None);
+}

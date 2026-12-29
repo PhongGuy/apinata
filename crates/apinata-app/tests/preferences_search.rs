@@ -7,13 +7,14 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, TestAppContext};
 use support::*;
 
-const SECTIONS: [&str; 6] = [
+const SECTIONS: [&str; 7] = [
     "prefs-general",
     "prefs-appearance",
+    "prefs-editor",
     "prefs-network",
     "prefs-scripts",
-    "prefs-updates",
     "prefs-history",
+    "prefs-updates",
 ];
 
 fn open_prefs(cx: &mut TestAppContext, s: &Started) {
@@ -32,26 +33,6 @@ fn sections_shown(cx: &mut TestAppContext, s: &Started) -> Vec<&'static str> {
         .into_iter()
         .filter(|id| present(cx, s.win, *id))
         .collect()
-}
-
-#[gpui_kit::test]
-fn the_search_box_sits_beside_the_title(cx: &mut TestAppContext) {
-    let col = two_requests();
-    let s = started(cx, &col);
-    open_prefs(cx, &s);
-    cx.update_window(s.win, |_, w, cx| {
-        w.render_frame(cx);
-        let title = w.find("prefs-title").bounds();
-        let search = w.find("prefs-search").bounds();
-        assert!(search.left() > title.right(), "{title:?} then {search:?}");
-        assert!(
-            search.top() < title.bottom() && title.top() < search.bottom(),
-            "same row: {title:?} {search:?}"
-        );
-    })
-    .unwrap();
-    assert_eq!(sections_shown(cx, &s), SECTIONS);
-    assert!(!present(cx, s.win, "prefs-no-match"));
 }
 
 #[gpui_kit::test]
@@ -105,7 +86,7 @@ fn nothing_matching_shows_the_empty_state_until_cleared(cx: &mut TestAppContext)
     assert!(sections_shown(cx, &s).is_empty());
     assert!(present(cx, s.win, "prefs-no-match"));
     search(cx, &s, "");
-    assert_eq!(sections_shown(cx, &s), SECTIONS);
+    assert_eq!(sections_shown(cx, &s), ["prefs-general"]);
     assert!(!present(cx, s.win, "prefs-no-match"));
 }
 
@@ -170,14 +151,38 @@ fn query(
 }
 
 #[gpui_kit::test]
-fn ctrl_f_focuses_the_search_right_after_opening(cx: &mut TestAppContext) {
+fn preferences_opens_ready_to_search(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     let view = opened(cx, &s);
-    assert!(!search_focused(cx, &s, &view));
-    press(cx, &s, &secondary("f"));
     assert!(search_focused(cx, &s, &view));
-    assert!(dialog_open(cx, &s));
+    press(cx, &s, "z o o m");
+    assert_eq!(query(cx, &view), "zoom");
+    assert!(present(cx, s.win, "pref-zoom"));
+}
+
+#[gpui_kit::test]
+fn a_narrow_preferences_opens_ready_to_search(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    gpui_kit::VisualTestContext::from_window(s.win, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(480.)));
+    let view = opened(cx, &s);
+    assert!(search_focused(cx, &s, &view));
+}
+
+#[gpui_kit::test]
+fn preferences_opened_at_a_setting_leaves_the_search_alone(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let view = cx
+        .update_window(s.win, |_, w, cx| {
+            apinata_app::preferences::open_at("pref-zoom", w, cx)
+        })
+        .unwrap()
+        .unwrap();
+    prefs_settle(cx, &s);
+    assert!(!search_focused(cx, &s, &view));
 }
 
 #[gpui_kit::test]
@@ -206,7 +211,7 @@ fn escape_clears_the_search_then_closes(cx: &mut TestAppContext) {
     press(cx, &s, "escape");
     assert!(dialog_open(cx, &s), "the first Escape only clears");
     assert_eq!(query(cx, &view), "");
-    assert_eq!(sections_shown(cx, &s), SECTIONS);
+    assert_eq!(sections_shown(cx, &s), ["prefs-general"]);
     press(cx, &s, "escape");
     assert!(!dialog_open(cx, &s), "the second Escape closes");
 }
@@ -233,10 +238,12 @@ fn escape_in_the_zoom_field_closes(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     opened(cx, &s);
+    prefs_show(cx, &s, "zoom");
     tab_to(cx, s.win, "zoom");
     press(cx, &s, "escape");
     assert!(!dialog_open(cx, &s), "Escape from a tabbed-to Zoom field");
     opened(cx, &s);
+    prefs_show(cx, &s, "zoom");
     replace_input(cx, s.win, None, "zoom", "200");
     press(cx, &s, "enter");
     assert!(dialog_open(cx, &s), "Enter only applies the zoom");
@@ -271,8 +278,11 @@ fn the_close_button_closes_even_with_a_search(cx: &mut TestAppContext) {
 // The search box names its focus key the way the sidebar filter does: a key hint inside it.
 #[gpui_kit::test]
 fn the_search_box_shows_its_focus_key(cx: &mut TestAppContext) {
+    use gpui_kit::{px, size};
     let col = two_requests();
     let s = started(cx, &col);
+    // Beside the title there is room for the key; over the list there is none.
+    gpui_kit::VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(700.), px(700.)));
     open_prefs(cx, &s);
     assert!(
         present(cx, s.win, "prefs-search-kbd"),
@@ -298,10 +308,6 @@ fn a_narrow_dialog_drops_the_search_shortcut_hint(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
-    assert!(
-        present(cx, s.win, "prefs-search-kbd"),
-        "wide: the hint shows"
-    );
     gpui_kit::VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(320.), px(700.)));
     frame(cx, s.win);
     frame(cx, s.win);

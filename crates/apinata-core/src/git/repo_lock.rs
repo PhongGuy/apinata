@@ -109,7 +109,7 @@ pub(crate) fn poll_lock(file: &File, wait: Duration, step: Duration) -> Polled {
 }
 
 /// The absolute git dir of the repository holding `root`, `None` outside one or without git.
-fn git_dir(root: &Path, options: &GitOptions) -> Option<PathBuf> {
+pub(super) fn git_dir(root: &Path, options: &GitOptions) -> Option<PathBuf> {
     let out = run::git(&["rev-parse", "--absolute-git-dir"], root, options).ok()?;
     if !out.status.success() {
         return None;

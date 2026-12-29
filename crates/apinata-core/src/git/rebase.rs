@@ -1,20 +1,25 @@
-//! Pull by rebasing unpushed commits onto the upstream, with a fallback for a rebase that stops:
-//! the local bytes of every conflicted path are kept outside the repository before the branch is
-//! reset to the remote tip, and the local changes that did not conflict are committed on top.
+//! Pull by replaying unpushed commits on the upstream beside the user's files, then moving branch
+//! and files there in one step. A replay that stops takes a fallback: the local bytes of every
+//! conflicted path are kept outside the repository before the branch is reset to the remote tip,
+//! and the local changes that did not conflict are committed on top.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::branch::{self, SwitchError, Untracked, lines};
+use super::branch::{self, Untracked, lines};
+use super::renames::is_ancestor;
+use super::repo_lock::git_dir;
+use super::settle::Open;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::sync::{
-    UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
-    upstream_of, verify,
+    UpstreamRef, config_value, counts, current_branch, failed, fast_forward, from_fetch, from_git,
+    from_switch, known_lock, upstream_of, verify,
 };
-use super::write::has_identity;
-use super::{CommitError, GitOptions, SyncError, check_root, commit, redact_url, run};
+use super::write::{has_identity, write_timeout};
+use super::{CommitError, GitOptions, SyncError, check_root, commit, redact_url, run, settle};
 
 /// The ref that keeps the branch tip from before the last sync, so nothing local is unreachable.
 pub(super) const PRE_SYNC: &str = "refs/apinata/pre-sync";
@@ -76,8 +81,30 @@ pub enum ConflictKind {
 /// nothing is unpushed, otherwise a rebase of the unpushed commits. A rebase that stops falls
 /// back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
 /// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
-/// from before is kept at `refs/apinata/pre-sync`.
+/// from before is kept at `refs/apinata/pre-sync`. When another program moves the branch meanwhile,
+/// the pull starts over once.
 pub fn rebase_pull(
+    root: &Path,
+    copies: &Path,
+    cancel: &CancelFlag,
+    opts: &GitOptions,
+) -> Result<RebasePulled, SyncError> {
+    for _ in 0..2 {
+        match pull_once(root, copies, cancel, opts) {
+            // Dirty with a clean tree: HEAD moved, for one because another window finished the
+            // same pull first. That is no edit of the user's.
+            Err(SyncError::Dirty) => {
+                branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+            }
+            done => return done,
+        }
+    }
+    Err(failed(
+        "Another program keeps moving this branch. Try again in a moment.".to_owned(),
+    ))
+}
+
+fn pull_once(
     root: &Path,
     copies: &Path,
     cancel: &CancelFlag,
@@ -113,17 +140,30 @@ pub fn rebase_pull(
     match counts(root, &full, &tip, opts)? {
         (_, 0) => Ok(RebasePulled::UpToDate),
         (0, _) => {
-            fast_forward(root, &branch, &upstream, &tip, opts)?;
+            // Only a merge checks signatures, so a user who asks for that keeps git's own.
+            if verifies_signatures(root, opts)? {
+                fast_forward(root, &branch, &upstream, &tip, opts)?;
+            } else {
+                move_to(root, &branch, &local, &tip, opts)?;
+            }
             Ok(RebasePulled::FastForwarded { to: tip })
         }
-        _ => replay_onto(root, &local, &tip, copies, opts),
+        _ => replay_onto(root, &branch, &local, &tip, copies, opts),
     }
 }
 
-/// Replay the commits of `local` onto `remote`; a rebase that stops on a conflict takes the
-/// fallback that keeps the local bytes under `copies`. HEAD must be on a branch at `local`.
+/// Whether the user has every merged commit's signature checked.
+fn verifies_signatures(root: &Path, opts: &GitOptions) -> Result<bool, SyncError> {
+    let args = ["config", "--type=bool", "--get", "merge.verifySignatures"];
+    Ok(config_value(root, &args, opts)?.as_deref() == Some("true"))
+}
+
+/// Replay the commits of `local` onto `remote` and move `branch` and the files there; commits
+/// that conflict take the fallback that keeps the local bytes under `copies`. HEAD must be on
+/// `branch` at `local`, else it is `Dirty`.
 pub(super) fn replay_onto(
     root: &Path,
+    branch: &str,
     local: &str,
     remote: &str,
     copies: &Path,
@@ -133,55 +173,363 @@ pub(super) fn replay_onto(
     if !has_identity(root, opts).map_err(from_git)? {
         return Err(SyncError::NoIdentity);
     }
-    let args = [
-        "-c",
-        "user.useConfigOnly=true",
-        "rebase",
-        "--no-autostash",
-        "--no-autosquash",
-        "--no-update-refs",
-        remote,
-    ];
-    // A fresh flag: a rebase stopped halfway would leave the tree between two histories.
-    let done = match git_stream(&args, root, opts, &CancelFlag::new(), &mut |_| {}) {
+    let tip = match replay(root, local, remote, opts)? {
+        Replayed::Clean(tip) => tip,
+        Replayed::Stopped => return fall_back(root, branch, local, remote, copies, opts),
+    };
+    // Counted before the move, so nothing can fail once the files are at the new tip.
+    let range = format!("{remote}..{tip}");
+    let count = lines(root, &["rev-list", "--count", &range], opts).map_err(from_git)?;
+    let unpushed = count
+        .trim()
+        .parse()
+        .map_err(|_| failed(format!("unexpected rev-list output: {}", count.trim())))?;
+    move_to(root, branch, local, &tip, opts)?;
+    Ok(RebasePulled::Rebased { to: tip, unpushed })
+}
+
+/// How the names of the temporary worktrees in the git dir start.
+const REPLAY: &str = "apinata-replay-";
+
+/// Check out nothing but `.gitattributes` files: a `merge=union` rule in them decides whether a
+/// commit applies, and no other file is needed to replay one.
+const SPARSE: [&str; 8] = [
+    "-c",
+    "core.sparseCheckout=true",
+    "-c",
+    "core.sparseCheckoutCone=false",
+    "-c",
+    "index.sparse=false",
+    "-c",
+    "submodule.recurse=false",
+];
+
+/// Keeps the user's hooks out of the calls that only prepare the temporary worktree.
+const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+
+/// How a replay of the unpushed commits ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Replayed {
+    /// They apply; this is the new tip.
+    Clean(String),
+    /// Git stopped at a conflict.
+    Stopped,
+}
+
+/// Replay `local`'s commits onto `remote` in a temporary worktree inside the git dir. HEAD, the
+/// branch, the index and the user's files stay as they are, and the worktree is gone afterwards.
+fn replay(
+    root: &Path,
+    local: &str,
+    remote: &str,
+    opts: &GitOptions,
+) -> Result<Replayed, SyncError> {
+    let slow = &opts.clone().timeout(write_timeout(opts.timeout));
+    let dir =
+        git_dir(root, slow).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
+    clear_replays(root, &dir, REPLAY, slow);
+    // Not removed on drop: the folder and git's record of it are cleared together, by name.
+    let at = tempfile::Builder::new()
+        .prefix(REPLAY)
+        .tempdir_in(&dir)?
+        .keep();
+    let replayed = add_replay(root, &at, local, slow).and_then(|()| {
+        // Set here for every call inside: without its `.git` file, the folder would lead git to
+        // the user's repository around it. The ceiling is for git started by a hook or filter.
+        let inside = slow
+            .clone()
+            .env("GIT_CEILING_DIRECTORIES", &dir)
+            .inside(record_of(&at)?, at.clone());
+        replay_in(&at, remote, &inside)
+    });
+    if let Some(name) = at.file_name() {
+        clear_replays(root, &dir, &name.to_string_lossy(), slow);
+    }
+    replayed
+}
+
+/// Make the empty folder `at` a worktree at `local` without any file.
+fn add_replay(root: &Path, at: &Path, local: &str, opts: &GitOptions) -> Result<(), SyncError> {
+    // With relative paths on, git would rewrite the user's config to say so.
+    let mut add: Vec<&OsStr> = NO_HOOKS.iter().map(OsStr::new).collect();
+    add.extend(
+        [
+            "-c",
+            "worktree.useRelativePaths=false",
+            "worktree",
+            "add",
+            "-q",
+            "--no-checkout",
+            "--detach",
+        ]
+        .map(OsStr::new),
+    );
+    add.extend([at.as_os_str(), OsStr::new(local)]);
+    write_step(&add, root, opts)
+}
+
+/// The folder in which git keeps the worktree `at`, as the `.git` file in it says.
+fn record_of(at: &Path) -> Result<PathBuf, SyncError> {
+    let text = fs::read_to_string(at.join(".git"))?;
+    let path = text
+        .strip_prefix("gitdir: ")
+        .ok_or_else(|| failed("git made a worktree in an unknown way".to_owned()))?;
+    Ok(at.join(path.strip_suffix('\n').unwrap_or(path)))
+}
+
+/// The steps of [`replay`] in its worktree `at`. The repository's own folder is no argument, and
+/// `opts` keep git from looking for one above `at`.
+fn replay_in(at: &Path, remote: &str, opts: &GitOptions) -> Result<Replayed, SyncError> {
+    only_attributes(at, opts)?;
+    let read = [&NO_HOOKS[..], &SPARSE, &["read-tree", "-m", "-u", "HEAD"]].concat();
+    write_step(&read, at, opts)?;
+
+    let rebase = [
+        &SPARSE[..],
+        &[
+            "-c",
+            "user.useConfigOnly=true",
+            "-c",
+            "rebase.updateRefs=false",
+            "rebase",
+            "--no-autostash",
+            "--no-autosquash",
+            remote,
+        ],
+    ]
+    .concat();
+    let done = match git_stream(&rebase, at, opts, &CancelFlag::new(), &mut |_| {}) {
         Ok(done) => done,
         Err(StreamError::Io(e)) => return Err(SyncError::Io(e)),
         Err(StreamError::Cancelled { .. }) => return Err(failed("rebase cancelled".to_owned())),
     };
     if done.success {
-        let range = format!("{remote}..HEAD");
-        let count = lines(root, &["rev-list", "--count", &range], opts).map_err(from_git)?;
-        let unpushed = count
-            .trim()
-            .parse()
-            .map_err(|_| failed(format!("unexpected rev-list output: {}", count.trim())))?;
-        return Ok(RebasePulled::Rebased {
-            to: head(root, opts)?,
-            unpushed,
-        });
-    }
-    // Only a rebase that left its state folder stopped on a conflict; one refused before it
-    // began (a hook, a lock) changed nothing and is reported as it is.
-    let stopped = run::git_paths(root, opts, &["rebase-merge", "rebase-apply"])
-        .is_some_and(|paths| paths.iter().any(|p| p.exists()));
-    if !stopped {
-        // A save after the last check makes git refuse over the tree; that is still a dirty tree.
-        if let Err(SwitchError::Dirty) = branch::ready(root, opts, Untracked::Refuse) {
-            return Err(SyncError::Dirty);
+        let tip = head(at, opts)?;
+        // The branch is about to move here, so a tip without the remote's commits is refused.
+        if !is_ancestor(at, remote, &tip, opts).map_err(from_git)? {
+            return Err(failed("git replayed the commits elsewhere".to_owned()));
         }
-        return Err(match run::refused_lock(&done.stderr, root) {
-            Some(lock) => SyncError::Busy { lock },
-            None => failed(redact_url(done.stderr.trim())),
-        });
+        // Another window may have cleared the worktree, and with it the rules the replay needs.
+        if !at.join(".git").try_exists()? {
+            return Err(failed(
+                "the folder the commits were replayed in was removed".to_owned(),
+            ));
+        }
+        return Ok(Replayed::Clean(tip));
     }
-    write_step(&["rebase", "--abort"], root, opts)?;
-    fall_back(root, local, remote, copies, opts)
+    // Only a rebase that left its state folder stopped on a conflict; a hook or a lock that
+    // refused it is reported as it is.
+    let stopped = run::git_paths(at, opts, &["rebase-merge", "rebase-apply"])
+        .is_some_and(|paths| paths.iter().any(|p| p.exists()));
+    if stopped {
+        return Ok(Replayed::Stopped);
+    }
+    Err(match run::refused_lock(&done.stderr, at) {
+        Some(lock) => SyncError::Busy { lock },
+        None => failed(redact_url(&done.text())),
+    })
 }
 
-/// After an aborted rebase: copy out each conflicted path's local bytes, and only once they are
-/// all on disk reset to `remote` and re-apply every other local change as one commit.
+/// Limit the temporary worktree at `at` to its `.gitattributes` files. Refused when git names a
+/// sparse file of any other worktree, since that one would be the user's own.
+fn only_attributes(at: &Path, opts: &GitOptions) -> Result<(), SyncError> {
+    let args = [
+        "rev-parse",
+        "--git-path",
+        "info/sparse-checkout",
+        "--git-common-dir",
+    ];
+    let text = lines(at, &args, opts).map_err(from_git)?;
+    let mut named = text.lines().map(|path| at.join(path));
+    let (Some(sparse), Some(common)) = (named.next(), named.next()) else {
+        return Err(failed(format!(
+            "unexpected rev-parse output: {}",
+            text.trim()
+        )));
+    };
+    // Git makes no `info` folder, so the folder above it is the one that can be compared.
+    let info = sparse
+        .parent()
+        .ok_or_else(|| io::Error::other("the sparse file needs a parent folder"))?;
+    let own = info
+        .parent()
+        .ok_or_else(|| io::Error::other("the sparse file needs a git folder"))?
+        .canonicalize()?;
+    let linked = common.join("worktrees").canonicalize()?;
+    if own == linked || !own.starts_with(&linked) {
+        return Err(failed(format!(
+            "git keeps {} outside its worktrees",
+            sparse.display()
+        )));
+    }
+    // Git records there which worktree the folder belongs to, as the path of its `.git` file.
+    let record = fs::read_to_string(own.join("gitdir"))?;
+    let record = own.join(record.strip_suffix('\n').unwrap_or(&record));
+    let belongs = match record.parent() {
+        Some(folder) => folder.canonicalize()? == at.canonicalize()?,
+        None => false,
+    };
+    if !belongs {
+        return Err(failed(format!(
+            "{} belongs to another worktree",
+            sparse.display()
+        )));
+    }
+    fs::create_dir_all(info)?;
+    fs::write(&sparse, ".gitattributes\n")?;
+    Ok(())
+}
+
+/// Remove every temporary worktree in the git dir `dir` whose name starts with `prefix`, then
+/// what git has on record of those. Best effort: what stays is cleared by the next replay.
+fn clear_replays(root: &Path, dir: &Path, prefix: &str, opts: &GitOptions) {
+    // The folders go first: through a link still there, git would delete the user's worktree.
+    clear_folders(dir, prefix);
+    let Ok(real) = dir.canonicalize() else {
+        return;
+    };
+    let Ok(list) = lines(root, &["worktree", "list", "--porcelain"], opts) else {
+        return;
+    };
+    for path in list.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+        let at = Path::new(path);
+        let named = at
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(prefix));
+        let gone = matches!(at.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        // One folder has several spellings on Windows and macOS, so the parents are resolved.
+        let here = at
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .is_some_and(|parent| parent == real);
+        if named && gone && here {
+            let _ = write_step(&["worktree", "remove", "-f", "-f", path], root, opts);
+        }
+    }
+}
+
+/// Remove every entry of `dir` whose name starts with `prefix`; a link goes, never its target.
+/// Best effort: an entry that cannot be removed stays.
+pub(super) fn clear_folders(dir: &Path, prefix: &str) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
+            continue;
+        }
+        let path = entry.path();
+        // The entry's own type: a link is never a folder here, so nothing is emptied through it.
+        let _ = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
+            // On Windows a link to a folder is removed as a folder.
+            Ok(_) => fs::remove_file(&path).or_else(|_| fs::remove_dir(&path)),
+            Err(_) => continue,
+        };
+    }
+}
+
+/// Move `branch` and the user's files from `local` to `target`, or leave both as they were. A
+/// save, a commit or a switch in the way is `Dirty`; an edit that `status` does not show, or a
+/// merge the user has open, is `Failed`.
+fn move_to(
+    root: &Path,
+    branch: &str,
+    local: &str,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let opts = &opts.clone().timeout(write_timeout(opts.timeout));
+    let dir =
+        git_dir(root, opts).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
+    let guard = settle::take_lock(dir).map_err(failed)?;
+    if let Some(lock) = known_lock(root, Some(branch), opts).map_err(failed)? {
+        return Err(SyncError::Busy { lock });
+    }
+    settle::prove(root, &guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
+    stands(root, branch, local, opts)?;
+    // A file touched but not changed would make the reset refuse; what git thinks of it is no
+    // matter.
+    let _ = run::git_write(&["update-index", "-q", "--refresh"], &[], root, opts);
+    let id = settle::make_ref(root, local, target, opts).map_err(from_git)?;
+    // Another program may have committed or switched since; the reset would drop that commit.
+    if let Err(e) = stands(root, branch, local, opts) {
+        let _ = settle::drop_ref(root, &id, opts);
+        return Err(e);
+    }
+    let args = [
+        "-c",
+        "submodule.recurse=false",
+        "reset",
+        "-q",
+        "--keep",
+        target,
+    ];
+    // A fresh flag: nothing may stop git while it writes files.
+    let error = match git_stream(&args, root, opts, &CancelFlag::new(), &mut |_| {}) {
+        // A ref that stays is dropped by the next settling call: HEAD is no longer `local`.
+        Ok(done) if done.success => {
+            let _ = settle::drop_ref(root, &id, opts);
+            return Ok(());
+        }
+        Ok(done) if refused(&done.stderr) => {
+            let _ = settle::drop_ref(root, &id, opts);
+            // An edit git was told not to look at can't be committed, so only git's text helps.
+            return Err(match branch::ready(root, opts, Untracked::Refuse) {
+                Ok(()) => failed(redact_url(&done.text())),
+                Err(e) => from_switch(e),
+            });
+        }
+        Ok(done) => match run::refused_lock(&done.stderr, root) {
+            Some(lock) => SyncError::Busy { lock },
+            None => failed(redact_url(&done.text())),
+        },
+        Err(StreamError::Io(e)) => SyncError::Io(e),
+        Err(StreamError::Cancelled { .. }) => failed("reset cancelled".to_owned()),
+    };
+    // An undo that fails keeps the ref, and the next call repeats it; the first error says why.
+    let _ = settle::finish(root, &guard, &id, local, target, opts);
+    Err(error)
+}
+
+/// `Dirty` unless HEAD is on `branch` and at `local`, and `Failed` while a merge or conflicts of
+/// the user's are open there, which a reset would drop.
+fn stands(root: &Path, branch: &str, local: &str, opts: &GitOptions) -> Result<(), SyncError> {
+    match current_branch(root, opts) {
+        Ok(name) if name == branch => {}
+        Ok(_) | Err(SyncError::Detached) => return Err(SyncError::Dirty),
+        Err(e) => return Err(e),
+    }
+    if verify(root, "HEAD", opts)?.as_deref() != Some(local) {
+        return Err(SyncError::Dirty);
+    }
+    let text = match settle::open_work(root, opts).map_err(from_git)? {
+        None => return Ok(()),
+        Some(Open::Merge) => "A merge is still open here. Finish or abort it, then try again.",
+        Some(Open::Conflicts) => {
+            "Some files still have conflicts from git. Resolve them, then try again."
+        }
+    };
+    Err(failed(text.to_owned()))
+}
+
+/// Whether `reset --keep` refused over the user's work, which it does before it changes anything.
+fn refused(stderr: &str) -> bool {
+    const REFUSALS: [&str; 4] = [
+        "error: Entry '",
+        "error: Untracked working tree file '",
+        "error: Updating '",
+        "fatal: Cannot do a keep reset in the middle of a merge.",
+    ];
+    let refusal = |line: &str| REFUSALS.iter().any(|start| line.starts_with(start));
+    stderr.lines().any(refusal)
+}
+
+/// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
+/// are all on disk reset to `remote` and re-apply every other local change as one commit.
 fn fall_back(
     root: &Path,
+    branch: &str,
     local: &str,
     remote: &str,
     copies: &Path,
@@ -219,6 +567,9 @@ fn fall_back(
             kind,
         });
     }
+    // The reset overwrites every tracked file, so a save or commit made since must stop it.
+    stands(root, branch, local, opts)?;
+    branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     write_step(&["reset", "-q", "--hard", remote], root, opts)?;
 
     // Every local change outside the conflicts goes back on top of the remote tip.
@@ -327,11 +678,373 @@ pub(super) fn head(root: &Path, opts: &GitOptions) -> Result<String, SyncError> 
 }
 
 /// One call that changes the repository; a refusal naming a lock is `Busy`.
-pub(super) fn write_step(args: &[&str], root: &Path, opts: &GitOptions) -> Result<(), SyncError> {
+pub(super) fn write_step<S: AsRef<OsStr>>(
+    args: &[S],
+    root: &Path,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
     let out = run::git_write(args, &[], root, opts).map_err(from_git)?;
     if out.status.success() {
         Ok(())
     } else {
         Err(from_git(out.failed(args)))
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::super::testbed::Bed;
+    use super::*;
+
+    type Edits<'a> = &'a [(&'a str, Option<&'a str>)];
+
+    /// `main` at `mine` over `base`, and beside it a commit of `theirs` over the same base.
+    fn forked(bed: &Bed, base: Edits<'_>, mine: Edits<'_>, theirs: Edits<'_>) -> (String, String) {
+        let start = bed.commit(base);
+        let remote = bed.commit(theirs);
+        bed.git(&["reset", "-q", "--hard", &start]);
+        (bed.commit(mine), remote)
+    }
+
+    fn worktrees(bed: &Bed) -> usize {
+        let list = bed.git(&["worktree", "list", "--porcelain"]);
+        list.lines().filter(|l| l.starts_with("worktree ")).count()
+    }
+
+    #[test]
+    fn a_clean_replay_equals_an_ordinary_rebase() {
+        let bed = Bed::new();
+        let base: Edits<'_> = &[
+            (".gitattributes", Some("*.log merge=union\n")),
+            ("sub/day.log", Some("base\n")),
+            ("a.txt", Some("a\n")),
+        ];
+        let mine: Edits<'_> = &[
+            ("sub/day.log", Some("base\nmine\n")),
+            ("mine.txt", Some("m\n")),
+        ];
+        let theirs: Edits<'_> = &[
+            ("sub/day.log", Some("base\ntheirs\n")),
+            ("theirs.txt", Some("t\n")),
+        ];
+        let (local, remote) = forked(&bed, base, mine, theirs);
+        let got = replay(&bed.root, &local, &remote, &bed.opts).unwrap();
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert!(!bed.root.join("theirs.txt").exists(), "no file was moved");
+        assert!(bed.left("apinata-replay-").is_empty());
+        assert_eq!(worktrees(&bed), 1);
+        // Dates are fixed, so an equal history has an equal id.
+        bed.git(&["rebase", "-q", &remote]);
+        assert_eq!(got, Replayed::Clean(bed.head()));
+    }
+
+    #[test]
+    fn a_conflict_stops_the_replay_and_leaves_nothing() {
+        let bed = Bed::new();
+        let (local, remote) = forked(
+            &bed,
+            &[("a.txt", Some("a\n"))],
+            &[("a.txt", Some("mine\n"))],
+            &[("a.txt", Some("theirs\n"))],
+        );
+        let got = replay(&bed.root, &local, &remote, &bed.opts).unwrap();
+        assert_eq!(got, Replayed::Stopped);
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.read("a.txt"), "mine\n");
+        assert!(bed.left("apinata-replay-").is_empty());
+        assert_eq!(worktrees(&bed), 1);
+    }
+
+    #[test]
+    fn leftover_replay_folders_are_cleared() {
+        let bed = Bed::new();
+        let (local, remote) = forked(
+            &bed,
+            &[("a.txt", Some("a\n"))],
+            &[("mine.txt", Some("m\n"))],
+            &[("theirs.txt", Some("t\n"))],
+        );
+        let add = ["worktree", "add", "-q", "--no-checkout", "--detach"];
+        for name in [".git/apinata-replay-whole", ".git/apinata-replay-gone"] {
+            bed.git(&[&add[..], &[name]].concat());
+        }
+        fs::remove_dir_all(bed.root.join(".git/apinata-replay-gone")).unwrap();
+        bed.write(".git/apinata-replay-plain/deep/x", "x");
+        bed.write(".git/apinata-replay-file", "x");
+        assert_eq!(worktrees(&bed), 3);
+        let got = replay(&bed.root, &local, &remote, &bed.opts).unwrap();
+        assert!(matches!(got, Replayed::Clean(_)), "{got:?}");
+        assert!(bed.left("apinata-replay-").is_empty());
+        assert_eq!(worktrees(&bed), 1);
+    }
+
+    // The filter deletes the temporary worktree's `.git`, as another window's clean-up could.
+    // With `core.worktree` set, git would otherwise find the user's own repository above it.
+    #[cfg(unix)]
+    #[test]
+    fn a_replay_that_loses_its_git_file_leaves_the_users_repository() {
+        // Git splits its list of ceilings at a colon.
+        for folder in ["repo", "a:b/repo"] {
+            let mut bed = Bed::new();
+            let (local, remote) = forked(
+                &bed,
+                &[(".gitattributes", Some(".gitattributes filter=gone\n"))],
+                &[("mine.txt", Some("m\n"))],
+                &[("theirs.txt", Some("t\n"))],
+            );
+            let root = bed.dir().join(folder);
+            fs::create_dir_all(root.parent().unwrap()).unwrap();
+            fs::rename(&bed.root, &root).unwrap();
+            bed.root = root;
+            let smudge = "case \"$PWD\" in */apinata-replay-*) rm -f .git;; esac; cat";
+            bed.git(&["config", "filter.gone.smudge", smudge]);
+            bed.git(&["config", "core.worktree", bed.root.to_str().unwrap()]);
+            let state = || {
+                let mut names = bed.left("");
+                names.retain(|name| name != "worktrees");
+                names.sort();
+                (bed.head(), bed.status(), names, bed.git(&["reflog"]))
+            };
+            let before = state();
+            assert_eq!(before.0, local);
+            // The caller's own value must not win.
+            let opts = bed.opts.clone().env("GIT_CEILING_DIRECTORIES", "/");
+            let got = replay(&bed.root, &local, &remote, &opts);
+            assert!(got.is_err(), "{folder}: {got:?}");
+            assert_eq!(state(), before, "{folder}");
+            assert!(!bed.root.join("theirs.txt").exists());
+            assert!(bed.left("apinata-replay-").is_empty());
+        }
+    }
+
+    #[test]
+    fn the_sparse_file_of_a_users_worktree_is_refused() {
+        let bed = Bed::new();
+        bed.commit(&[("a.txt", Some("a\n"))]);
+        let own = bed.dir().join("own");
+        bed.git(&["worktree", "add", "-q", "--detach", own.to_str().unwrap()]);
+        // Inside that worktree's git folder and without a `.git`, so git finds the user's.
+        let at = bed.root.join(".git/worktrees/own/apinata-replay-x");
+        fs::create_dir(&at).unwrap();
+        let got = only_attributes(&at, &bed.opts);
+        assert!(got.is_err(), "{got:?}");
+        assert!(
+            !bed.root
+                .join(".git/worktrees/own/info/sparse-checkout")
+                .exists()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_a_replay_folder_is_not_followed() {
+        let bed = Bed::new();
+        let (local, remote) = forked(
+            &bed,
+            &[("a.txt", Some("a\n"))],
+            &[("mine.txt", Some("m\n"))],
+            &[("theirs.txt", Some("t\n"))],
+        );
+        let own = bed.dir().join("own");
+        bed.git(&["worktree", "add", "-q", "--detach", own.to_str().unwrap()]);
+        let link = bed.root.join(".git/apinata-replay-link");
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        replay(&bed.root, &local, &remote, &bed.opts).unwrap();
+        assert!(link.symlink_metadata().is_err(), "the link is gone");
+        assert_eq!(fs::read_to_string(own.join("a.txt")).unwrap(), "a\n");
+        assert_eq!(worktrees(&bed), 2, "the user's worktree is still known");
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::super::testbed::Bed;
+    use super::*;
+
+    const MOVE: &str = "refs/worktree/apinata-move";
+
+    /// `main` at the first commit; the second also adds `new.txt` and makes folder `d` a file.
+    fn two(bed: &Bed) -> (String, String) {
+        let local = bed.commit(&[("a.txt", Some("old text\n")), ("d/x", Some("x\n"))]);
+        fs::remove_dir_all(bed.root.join("d")).unwrap();
+        let target = bed.commit(&[
+            ("a.txt", Some("new text\n")),
+            ("d", Some("file\n")),
+            ("new.txt", Some("theirs\n")),
+        ]);
+        bed.git(&["reset", "-q", "--hard", &local]);
+        (local, target)
+    }
+
+    fn nothing_left(bed: &Bed) {
+        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
+        assert_eq!(bed.left("apinata-move-"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_move_takes_the_branch_and_the_files() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        move_to(&bed.root, "main", &local, &target, &bed.opts).unwrap();
+        assert_eq!((bed.head(), bed.status()), (target, String::new()));
+        assert_eq!(bed.git(&["symbolic-ref", "--short", "HEAD"]), "main\n");
+        assert_eq!(bed.read("a.txt"), "new text\n");
+        nothing_left(&bed);
+    }
+
+    #[test]
+    fn work_in_the_way_is_dirty_and_stays() {
+        type Do = fn(&Bed);
+        let rows: [(&str, Do, &str, &str); 4] = [
+            ("edited", |b| b.write("a.txt", "mine\n"), "a.txt", "mine\n"),
+            (
+                "staged",
+                |b| {
+                    b.write("a.txt", "mine\n");
+                    b.git(&["add", "a.txt"]);
+                },
+                "a.txt",
+                "mine\n",
+            ),
+            (
+                "new file",
+                |b| b.write("new.txt", "mine\n"),
+                "new.txt",
+                "mine\n",
+            ),
+            (
+                "new file in a folder",
+                |b| b.write("d/u", "mine\n"),
+                "d/u",
+                "mine\n",
+            ),
+        ];
+        for (name, change, rel, text) in rows {
+            let bed = Bed::new();
+            let (local, target) = two(&bed);
+            change(&bed);
+            let before = bed.status();
+            let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+            assert!(matches!(got, Err(SyncError::Dirty)), "{name}: {got:?}");
+            assert_eq!(bed.read(rel), text, "{name}");
+            assert_eq!((bed.head(), bed.status()), (local, before), "{name}");
+            nothing_left(&bed);
+        }
+    }
+
+    #[test]
+    fn another_branch_or_commit_is_dirty() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.git(&["switch", "-q", "-c", "other"]);
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        bed.git(&["switch", "-q", "main"]);
+        let newer = bed.commit(&[("late.txt", Some("late\n"))]);
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!(bed.head(), newer);
+        nothing_left(&bed);
+    }
+
+    #[test]
+    fn a_touched_file_does_not_stop_the_move() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let file = fs::File::options()
+            .write(true)
+            .open(bed.root.join("a.txt"))
+            .unwrap();
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        file.set_modified(past).unwrap();
+        drop(file);
+        move_to(&bed.root, "main", &local, &target, &bed.opts).unwrap();
+        assert_eq!(bed.head(), target);
+    }
+
+    #[test]
+    fn a_held_git_lock_is_busy_before_anything_moves() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.write(".git/refs/heads/main.lock", "");
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Busy { .. })), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        nothing_left(&bed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_cannot_be_looked_up_fails_before_anything_moves() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let opts = bed.with_git("case \"$*\" in *--git-path*) exit 1;; esac");
+        let got = move_to(&bed.root, "main", &local, &target, &opts);
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("its locks")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        nothing_left(&bed);
+    }
+
+    #[test]
+    fn a_target_git_cannot_write_fails_before_a_ref_is_made() {
+        let bed = Bed::new();
+        let (local, _) = two(&bed);
+        let target = bed.with_name(&local, "a.txt", "git~1");
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        let Err(SyncError::Failed { stderr }) = got else {
+            panic!("git rejects the path: {got:?}");
+        };
+        assert!(stderr.contains("git~1"), "{stderr}");
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        nothing_left(&bed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_stops_halfway_is_undone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old\n")), ("ro/f", Some("old\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new\n")), ("ro/f", Some("new\n"))]);
+        bed.git(&["reset", "-q", "--hard", &local]);
+        let mode = |m| fs::set_permissions(bed.root.join("ro"), fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        mode(0o755).unwrap();
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("ro/f")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.read("a.txt"), "old\n");
+        nothing_left(&bed);
+    }
+
+    // Git runs this hook while the move ref is made, so the commit lands between both checks.
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_made_while_the_ref_is_written_is_kept() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let hook = bed.root.join(".git/hooks/reference-transaction");
+        let done = bed.dir().join("done");
+        let body = format!(
+            "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\ngrep -q {MOVE} || exit 0\n\
+             [ -e '{0}' ] && exit 0\n: > '{0}'\n\
+             echo late > late.txt && git add late.txt && git commit -q -m late\n",
+            done.display()
+        );
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, body).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!(bed.git(&["log", "-1", "--format=%s"]), "late\n");
+        assert_eq!(bed.read("a.txt"), "old text\n");
+        nothing_left(&bed);
     }
 }

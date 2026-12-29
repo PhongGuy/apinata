@@ -7,19 +7,23 @@ use crate::ui::PushToast as _;
 use crate::ui::SolidRing as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode, ThemeStyled as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Div, Entity, FocusHandle, Focusable, FontWeight, PathPromptOptions, Pixels,
-    Result, Role, ScrollHandle, SharedString, Subscription, TestSupportExt, Window, actions, div,
-    linear_color_stop, linear_gradient, point, px, relative,
+    App, Bounds, ClickEvent, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    PathPromptOptions, Pixels, Result, Role, ScrollHandle, SharedString, Subscription,
+    TestSupportExt, Window, actions, div, linear_color_stop, linear_gradient, point, px, relative,
 };
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -29,24 +33,25 @@ use apinata_core::SecretStore;
 use crate::app::{AppState, VolatileSecrets};
 use crate::dialog_frame;
 use crate::executor::{parse_pac, proxy_password_key};
+use crate::focus_mode;
 use crate::font_prefs::{self, FontRole, FontSelect};
 use crate::keyboard_prefs::KeyboardPrefs;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
 use crate::persisted::Persisted;
-use crate::prefs_section::{Cover, PrefsSection, RowText};
+use crate::prefs_section::{Cover, Landing, PrefsSection, RowText, Shown};
 use crate::settings::{
     Density, EditorKeymap, HttpVersionPref, LinuxTitleBar, Orientation, ProxyMode, ProxyPrefs,
     REQUEST_TIMEOUT_SECS, RunScripts, SCRIPT_TIMEOUT_SECS, Settings, ThemeChoice,
 };
 use crate::style::{
-    FORM_INPUT_WIDTH, PREFS_DIALOG_CHROME, PREFS_DIALOG_HEIGHT, PREFS_DIALOG_WIDTH,
-    PREFS_NAV_WIDTH, PREFS_SEARCH_HINT_ROOM, PREFS_SHORT_ROOM, SCROLL_FADE_HEIGHT,
-    SCROLLBAR_GUTTER, SELECT_MAX_WIDTH, SPACE_1, SPACE_3, SPACE_4, SPACE_5, TEXT_SMALL, TEXT_TITLE,
-    TEXT_UI, at_zoom, resolve,
+    FOCUS_RING_ROOM, FORM_INPUT_WIDTH, PREFS_DIALOG_CHROME, PREFS_DIALOG_HEIGHT,
+    PREFS_DIALOG_WIDTH, PREFS_NAV_ICON, PREFS_NAV_ROW_HEIGHT, PREFS_NAV_WIDTH,
+    PREFS_ONE_COLUMN_BELOW, PREFS_SEARCH_HINT_ROOM, PREFS_SHORT_ROOM, SCROLL_FADE_HEIGHT,
+    SCROLLBAR_GUTTER, SELECT_MAX_WIDTH, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, TEXT_SMALL,
+    TEXT_TITLE, TEXT_UI, at_zoom, resolve,
 };
 use crate::theme;
-use crate::theme::SelectedStyle;
-use crate::ui::{self, ChooseButton as _};
+use crate::ui;
 use crate::updates::{Updates, UpdatesEvent, report_text};
 use crate::zoom::{self, ZoomStep, ZoomTarget};
 
@@ -66,6 +71,8 @@ actions!(
 pub const KEY_CONTEXT: &str = "Preferences";
 
 const MB: u64 = 1024 * 1024;
+/// The page the dialog opens at.
+const FIRST_PAGE: &str = "prefs-general";
 const THEMES: [(ThemeChoice, &str); 3] = [
     (ThemeChoice::System, "System"),
     (ThemeChoice::Light, "Light"),
@@ -293,6 +300,44 @@ impl Field {
     }
 }
 
+// How many frames may scroll to a revealed row. The first can still lay the rows out for
+// another width, and they correct themselves in the next one.
+const LANDING_FRAMES: u8 = 3;
+
+// The row a link opened Preferences at, while its page is open.
+struct Revealed {
+    row: SharedString,
+    // Held while the row is tinted; it ends the tint at the next key.
+    tint: Option<Subscription>,
+    // The frames left to scroll to the row; none once it has landed.
+    frames: u8,
+    // Where the last render's frame painted the row. Each render makes its own, so what an
+    // older frame reports is told apart.
+    spot: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+// Where the single column stands, told by a section rather than by an offset, which means
+// another row once the rows are laid out anew.
+struct Place {
+    section: SharedString,
+    // How far the view's top is into the section, as a share of the section's height; negative
+    // when the section starts lower, as a share of the view's.
+    into: f32,
+    // The offset that put the column there. Any other offset is a scroll by hand.
+    offset: Pixels,
+}
+
+// How many frames it takes to lay the rows out anew: they learn that they stack from the first.
+const RESTACK_FRAMES: u8 = 2;
+
+// The single column's rows are being laid out anew, and it goes back to its place after each
+// frame until that is done.
+struct Restack {
+    frames: u8,
+    // The text field that had the focus in view, which stays in view.
+    field: Option<Entity<InputState>>,
+}
+
 /// The dialog body over the app's settings.
 pub struct PreferencesView {
     settings: Entity<Persisted<Settings>>,
@@ -328,14 +373,32 @@ pub struct PreferencesView {
     status: Option<SharedString>,
     // The rows' scroll position, shared by the column, its always-shown bar and the fade.
     scroll: ScrollHandle,
+    // The id of the open page, which a search leaves as it is. The list sets it, and in the
+    // single column the scrolling does.
+    page: SharedString,
+    restack: Option<Restack>,
+    // The window's width and rem size at the last render; a change lays the rows out anew.
+    laid_for: Option<(Pixels, Pixels)>,
+    // What the last render drew, or `None` before the first.
+    drawn: Option<Shown>,
     // The ids of the sections the last render showed, in order: the scroll column's children.
     shown_sections: Vec<SharedString>,
-    // The section a list click jumped to and the offset it left; it stays current until the
-    // rows move, since a short section at the end may not fill the view.
-    jumped: Option<(SharedString, Pixels)>,
+    // The ids of every page, in the list's order.
+    pages: Vec<SharedString>,
+    // Where the single column was last put. Its section stays current until the rows move, since
+    // a short section at the end may not fill the view.
+    place: Option<Place>,
     // The window's shell, whose open collections the AI agents section links to.
     shell: Option<gpui_kit::WeakEntity<crate::shell::Shell>>,
     focus: FocusHandle,
+    // The page list is one Tab stop, and its arrow keys open pages.
+    nav: FocusHandle,
+    nav_scroll: ScrollHandle,
+    // The page the list last drew as open, whose entry it scrolled to.
+    listed: Option<SharedString>,
+    revealed: Option<Revealed>,
+    // Takes the focus on the revealed row. It is no Tab stop, so Tab goes on to the control.
+    row_focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -448,8 +511,10 @@ impl PreferencesView {
             }),
             // A mode or theme change can change the default each picker offers first.
             cx.observe_global_in::<Theme>(window, |this, window, cx| this.sync_fonts(window, cx)),
-            cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
+            // A new search can hide a field that was typed in, so what it holds is kept first.
+            cx.subscribe_in(&search, window, |this, _, e: &InputEvent, window, cx| {
                 if matches!(e, InputEvent::Change) {
+                    this.commit_all(window, cx);
                     cx.notify();
                 }
             }),
@@ -554,10 +619,20 @@ impl PreferencesView {
             errors: Vec::new(),
             status: None,
             scroll,
+            page: FIRST_PAGE.into(),
+            restack: None,
+            laid_for: None,
+            drawn: None,
             shown_sections: Vec::new(),
-            jumped: None,
+            pages: Vec::new(),
+            place: None,
             shell: None,
             focus: cx.focus_handle(),
+            nav: cx.focus_handle().tab_stop(true),
+            nav_scroll: ScrollHandle::new(),
+            listed: None,
+            revealed: None,
+            row_focus: cx.focus_handle(),
             _subs: subs,
         }
     }
@@ -643,6 +718,439 @@ impl PreferencesView {
     /// The search box's state; its text filters the sections.
     pub fn search(&self) -> &Entity<InputState> {
         &self.search
+    }
+
+    // Puts `query` in the search box. Text set by code reports no change, so everything typed
+    // is committed here, as typing in the box does.
+    fn set_query(&mut self, query: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_all(window, cx);
+        self.search
+            .update(cx, |s, cx| s.set_value(query, window, cx));
+        cx.notify();
+    }
+
+    // Opens page `page` at its top and ends a search; in the single column it scrolls there.
+    fn show_page(&mut self, page: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.revealed = None;
+        self.set_query("", window, cx);
+        let ix = self.shown_sections.iter().position(|id| *id == page);
+        self.page = page;
+        match ix {
+            Some(ix) if self.drawn == Some(Shown::All) => self.jump_to(ix),
+            _ => self.scroll_to_top(),
+        }
+    }
+
+    /// Shows, tints and focuses row `row`; false, with General open, when no row answers to it.
+    pub fn reveal(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // What was typed can decide which rows there are, so it is saved first.
+        self.commit_all(window, cx);
+        let found = (self.sections(window, cx).iter())
+            .find_map(|section| Some((section.id().clone(), section.lands(row)?)));
+        let Some((page, row)) = found else {
+            self.show_page(FIRST_PAGE.into(), window, cx);
+            return false;
+        };
+        self.show_page(page, window, cx);
+        let view = cx.entity().downgrade();
+        let tint = cx.intercept_keystrokes(move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| this.end_tint(cx));
+        });
+        self.revealed = Some(Revealed {
+            row,
+            tint: Some(tint),
+            frames: LANDING_FRAMES,
+            spot: Rc::default(),
+        });
+        true
+    }
+
+    // The next key or mouse press ends the tint and still does what it does.
+    fn end_tint(&mut self, cx: &mut Context<Self>) {
+        if self
+            .revealed
+            .as_mut()
+            .is_some_and(|r| r.tint.take().is_some())
+        {
+            cx.notify();
+        }
+    }
+
+    // Whether a revealed row still waits for a frame to be scrolled to.
+    fn landing_waits(&self) -> bool {
+        self.revealed.as_ref().is_some_and(|r| r.frames > 0)
+    }
+
+    // After the frame that reports to `spot`: scrolls to the revealed row and gives it the
+    // focus, or gives it to the search when that frame did not draw the row.
+    fn land(
+        &mut self,
+        spot: &Rc<Cell<Option<Bounds<Pixels>>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = |r: &&mut Revealed| r.frames > 0 && Rc::ptr_eq(&r.spot, spot);
+        let Some(revealed) = self.revealed.as_mut().filter(waiting) else {
+            return;
+        };
+        let first = revealed.frames == LANDING_FRAMES;
+        revealed.frames -= 1;
+        let search = self.search.read(cx).focus_handle(cx);
+        // A dialog on top keeps the keys, and a closing one gives them back itself.
+        let elsewhere = window.focused(cx).is_none_or(|now| {
+            now.is_rendered(window)
+                && !self.focus.contains(&now, window)
+                && !now.contains(&search, window)
+        });
+        let target = match spot.get() {
+            Some(row) => {
+                scroll_into_view(&self.scroll, row.top(), row.bottom(), window);
+                if self.drawn == Some(Shown::All) {
+                    self.place = self.place_now();
+                }
+                // A search being typed keeps the keys too.
+                let typing = !self.search.read(cx).value().is_empty();
+                (first && !typing).then(|| self.row_focus.clone())
+            }
+            None => {
+                self.revealed = None;
+                Some(search)
+            }
+        };
+        if let Some(target) = target.filter(|_| !elsewhere) {
+            target.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    // Up, Down, Home and End in the list open a page, counted from the open one.
+    fn step_page(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() || !self.nav.is_focused(window) {
+            return;
+        }
+        let Some(at) = self.pages.iter().position(|id| *id == self.page) else {
+            return;
+        };
+        let last = self.pages.len() - 1;
+        let to = match event.keystroke.key.as_str() {
+            "up" => at.saturating_sub(1),
+            "down" => (at + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        cx.stop_propagation();
+        // After a click the keys take over here without moving the focus, which is all the
+        // app-wide check sees.
+        focus_mode::set(focus_mode::Modality::Keyboard, cx);
+        self.nav_scroll.scroll_to_item(to);
+        self.show_page(self.pages[to].clone(), window, cx);
+    }
+
+    // The list of pages, one entry each, also during a search.
+    fn page_list(
+        &self,
+        entries: Vec<PageEntry>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (active, hover, radius) = (theme.list_active, theme.list_hover, theme.radius);
+        let muted = theme.muted_foreground;
+        let edge = crate::sidebar::selection_edge_color(true, cx);
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(|entry| {
+                let id = format!("prefs-nav-{}", entry.id.trim_start_matches("prefs-"));
+                let part = |what: &str| SharedString::from(format!("{id}-{what}"));
+                let name = entry.name();
+                let page = entry.id.clone();
+                h_flex()
+                    .id(SharedString::from(id.clone()))
+                    .test_support()
+                    .role(Role::ListBoxOption)
+                    .aria_label(name)
+                    .aria_selected(entry.open)
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .h(PREFS_NAV_ROW_HEIGHT)
+                    .px(SPACE_2)
+                    .gap(SPACE_2)
+                    .rounded(radius)
+                    .map(|el| match entry.open {
+                        true => el.bg(active).child(
+                            div()
+                                .id(part("edge"))
+                                .test_support()
+                                .absolute()
+                                .inset_0()
+                                .rounded(radius)
+                                .border_l_2()
+                                .border_color(edge),
+                        ),
+                        false => el.hover(move |el| el.bg(hover)),
+                    })
+                    .child(
+                        div()
+                            .id(part("icon"))
+                            .test_support()
+                            .flex_none()
+                            .child(Icon::new(page_icon(&entry.id)).size(PREFS_NAV_ICON)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(entry.title.clone())
+                            .test_text(entry.title.clone()),
+                    )
+                    .when_some(entry.hits.filter(|hits| hits.rows > 0), |el, hits| {
+                        el.child(
+                            div()
+                                .id(part("count"))
+                                .test_support()
+                                .flex_none()
+                                .ml_auto()
+                                .text_size(TEXT_SMALL)
+                                .text_color(muted)
+                                .child(hits.rows.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.nav.focus(window, cx);
+                        this.show_page(page.clone(), window, cx);
+                    }))
+            })
+            .collect();
+        // The ring paints outside its box and must not scroll, so it lies over the list, around
+        // the entries in view. Without the keyboard the open entry's look is enough.
+        let ringed = self.nav.is_focused(window) && focus_mode::is_keyboard(cx);
+        let ring = ringed.then(|| {
+            div()
+                .id("prefs-nav-ring")
+                .test_support()
+                .absolute()
+                .top_0()
+                .left(FOCUS_RING_ROOM)
+                .right(SPACE_4)
+                .bottom_0()
+                .rounded(radius)
+                .focus_ring_style(window, cx)
+        });
+        // Enter ends a search on the open page; without one it is the dialog's.
+        let on_enter = cx.listener(|this, _: &Confirm, window, cx| {
+            if !this.nav.is_focused(window) || this.search.read(cx).value().is_empty() {
+                cx.propagate();
+                return;
+            }
+            cx.stop_propagation();
+            this.show_page(this.page.clone(), window, cx);
+        });
+        // The list is as tall as its entries, or as the search leaves room for, and scrolls
+        // then. The room around it, not in it, takes the ring clear of an entry cut by the edge.
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .py(FOCUS_RING_ROOM)
+            .child(
+                v_flex()
+                    .relative()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .id("prefs-nav")
+                            .test_support()
+                            .track_focus(&self.nav)
+                            .key_context(ui::DIALOG_LIST_CONTEXT)
+                            .role(Role::ListBox)
+                            .aria_label("Preferences pages")
+                            .on_key_down(cx.listener(Self::step_page))
+                            .on_action(on_enter)
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.nav_scroll)
+                            .pl(FOCUS_RING_ROOM)
+                            .pr(SPACE_4)
+                            .gap(SPACE_1)
+                            .children(entries),
+                    )
+                    .children(ring),
+            )
+    }
+
+    fn scroll_to_top(&mut self) {
+        self.place = None;
+        self.scroll
+            .set_offset(point(self.scroll.offset().x, px(0.)));
+    }
+
+    // In the single column the section at the top is the open page, which a wide window then
+    // shows. While the rows are laid out anew the offset is that of another layout.
+    fn follow_scroll(&mut self) -> Option<SharedString> {
+        let current = self.current_section();
+        if let Some(id) = &current
+            && self.drawn == Some(Shown::All)
+            && self.restack.is_none()
+            && !self.landing_waits()
+        {
+            self.page = id.clone();
+        }
+        current
+    }
+
+    // The open page's place in the single column as last painted.
+    fn place_now(&self) -> Option<Place> {
+        let ix = self.shown_sections.iter().position(|id| *id == self.page)?;
+        let (section, view) = (self.scroll.bounds_for_item(ix)?, self.scroll.bounds());
+        let offset = self.scroll.offset().y;
+        let above = view.top() - offset - section.top();
+        let whole = match above < px(0.) {
+            true => view.size.height,
+            false => section.size.height,
+        };
+        Some(Place {
+            section: self.page.clone(),
+            into: above / whole.max(px(1.)),
+            offset,
+        })
+    }
+
+    // Whether the column was scrolled since it was put in its place. A layout with less to
+    // scroll moves it to its own end, which nobody did.
+    fn moved_by_hand(&self) -> bool {
+        let (now, end) = (self.scroll.offset().y, -self.scroll.max_offset().y);
+        self.place.as_ref().is_none_or(|place| {
+            now != place.offset && (place.offset > end || (now - end).abs() > px(1.))
+        })
+    }
+
+    // The text field with the focus, if any of it is in view.
+    fn field_in_view(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
+        let view = self.scroll.bounds();
+        (FIELDS.into_iter().map(|field| self.state(field)))
+            .chain([&self.proxy.password])
+            .find(|input| {
+                let input = input.read(cx);
+                input.focus_handle(cx).is_focused(window) && input.input_bounds().intersects(&view)
+            })
+            .cloned()
+    }
+
+    // The single column starts to be laid out anew. `opened` when it was not drawn before: it
+    // then goes to the open page's top. Otherwise it keeps the place it has, read from the
+    // layout still standing, unless it is on its way to one already.
+    fn start_restack(&mut self, opened: bool, window: &Window, cx: &App) {
+        if self.moved_by_hand() {
+            self.restack = None;
+        }
+        let on_the_way = self.restack.take();
+        let field = match on_the_way {
+            Some(restack) if !opened => restack.field,
+            _ => self.field_in_view(window, cx),
+        };
+        if opened {
+            self.place = Some(Place {
+                section: self.page.clone(),
+                into: 0.,
+                offset: self.scroll.offset().y,
+            });
+        } else {
+            self.follow_scroll();
+            if self.moved_by_hand() {
+                self.place = self.place_now();
+            }
+        }
+        // A reveal still waiting needs as many frames to find its row's final place.
+        if let Some(revealed) = self.revealed.as_mut().filter(|r| r.frames > 0) {
+            revealed.frames = revealed.frames.max(RESTACK_FRAMES);
+        }
+        self.restack = Some(Restack { frames: 0, field });
+    }
+
+    // After a frame that laid the rows out anew: puts the column back in its place, with the
+    // field being typed in still in view. A scroll by hand ends that, and a waiting reveal
+    // scrolls by itself. Returns whether the column may have moved.
+    fn keep_place(&mut self, window: &Window, cx: &App) -> bool {
+        let Some(restack) = &self.restack else {
+            return false;
+        };
+        let (field, done) = (restack.field.clone(), restack.frames >= RESTACK_FRAMES);
+        if self.moved_by_hand() {
+            self.restack = None;
+            return true;
+        }
+        if done {
+            self.restack = None;
+        }
+        if self.landing_waits() {
+            return true;
+        }
+        let Some(place) = &self.place else {
+            return true;
+        };
+        let (section, into) = (place.section.clone(), place.into);
+        let ix = self.shown_sections.iter().position(|id| *id == section);
+        if let Some(ix) = ix {
+            let painted = self.scroll.offset().y;
+            self.put(ix, into);
+            let focused = |input: &Entity<InputState>| {
+                (input.read(cx).focus_handle(cx).is_focused(window))
+                    .then(|| input.read(cx).input_bounds())
+            };
+            if let Some(at) = field.as_ref().and_then(focused) {
+                let by = self.scroll.offset().y - painted;
+                // The bounds are the text's; the field's frame reaches past them.
+                let frame = resolve(SPACE_2, window);
+                let (top, end) = (at.top() + by - frame, at.bottom() + by + frame);
+                scroll_into_view(&self.scroll, top, end, window);
+                let offset = self.scroll.offset().y;
+                self.place = Some(Place {
+                    section,
+                    into,
+                    offset,
+                });
+            }
+        }
+        true
+    }
+
+    // What to draw: the search's results, else the open page, or every page without the list.
+    fn shown(&self, with_nav: bool, cx: &App) -> Shown {
+        let query = self.search.read(cx).value();
+        if !query.trim().is_empty() {
+            Shown::Results(query.to_string())
+        } else if with_nav {
+            Shown::Page(self.page.clone())
+        } else {
+            Shown::All
+        }
+    }
+
+    // After the frame that draws something else, gives the keys to the search if the control
+    // that had them is gone. By then a repair may have moved the focus to another control in
+    // here or to the dialog; a dialog on top keeps it.
+    fn rescue_focus(&self, window: &Window, cx: &mut Context<Self>) {
+        let Some(held) = window.focused(cx) else {
+            return;
+        };
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            let (Some(view), Some(now)) = (view.upgrade(), window.focused(cx)) else {
+                return;
+            };
+            if held.is_rendered(window) {
+                return;
+            }
+            let this = view.read(cx);
+            let search = this.search.read(cx).focus_handle(cx);
+            if now == held || this.focus.contains(&now, window) || now.contains(&search, window) {
+                search.focus(window, cx);
+            }
+        });
     }
 
     /// The Keyboard section's entity.
@@ -977,18 +1485,7 @@ impl PreferencesView {
             }));
         let input = self.framed(Field::PacSource, window, cx);
         let control = h_flex().gap(SPACE_1).child(input).child(refetch);
-        // Not `form_note`: its label-width indent is for section notes and leaves no room
-        // inside the field's column.
-        self.with_error(Field::PacSource, control, cx).child(
-            div()
-                .w_full()
-                .whitespace_normal()
-                .id("prefs-proxy-pac-hint")
-                .test_support()
-                .text_size(TEXT_SMALL)
-                .text_color(cx.theme().muted_foreground)
-                .child(PAC_HINT),
-        )
+        self.with_error(Field::PacSource, control, cx)
     }
 
     // The global proxy rows: the mode always, then the PAC source under PAC or the manual
@@ -1031,7 +1528,9 @@ impl PreferencesView {
             ProxyMode::System => return section.row_note("prefs-proxy-note", PROXY_NOTE),
             ProxyMode::Pac => {
                 let control = self.pac_row(window, cx);
-                return section.row(PROXY_PAC.id, PROXY_PAC.row_text().help(PAC_HINT), control);
+                return section
+                    .row(PROXY_PAC.id, PROXY_PAC.row_text(), control)
+                    .row_note("prefs-proxy-pac-hint", PAC_HINT);
             }
             ProxyMode::Manual => {}
         }
@@ -1050,7 +1549,9 @@ impl PreferencesView {
                 }
             },
         );
+        // The column may shrink to the row's control, so its keychain note wraps.
         let password = v_flex()
+            .min_w_0()
             .gap(SPACE_1)
             .child(
                 h_flex()
@@ -1071,10 +1572,11 @@ impl PreferencesView {
                     ),
             )
             .when(cx.has_global::<VolatileSecrets>(), |el| {
-                el.child(ui::form_note(
+                let note = ui::form_note(
                     "global-proxy-password-volatile",
                     "Keychain unavailable: the password is not remembered after quit",
-                ))
+                );
+                el.child(note.flush())
             });
         section
             .row(PROXY_PROTOCOL.id, PROXY_PROTOCOL.row_text(), protocol)
@@ -1396,6 +1898,7 @@ impl PreferencesView {
         let updates_enabled = self.updates.as_ref().is_some_and(|u| u.read(cx).enabled());
 
         let mut appearance = PrefsSection::new("prefs-appearance", "Appearance")
+            .about("Theme, layout, zoom and density.")
             .row(
                 "pref-theme",
                 RowText::new("Theme").options(choice_names(&THEMES)),
@@ -1416,16 +1919,6 @@ impl PreferencesView {
                 self.font_text(FontRole::Ui, cx)
                     .keywords(["font", "typeface", "family"]),
                 self.font_row(FontRole::Ui, &current, cx),
-            )
-            .row(
-                "pref-editor-font-family",
-                self.font_text(FontRole::Editor, cx).keywords([
-                    "font",
-                    "typeface",
-                    "family",
-                    "monospace",
-                ]),
-                self.font_row(FontRole::Editor, &current, cx),
             )
             .row(
                 "pref-orientation",
@@ -1462,7 +1955,19 @@ impl PreferencesView {
                 RowText::new("Density").options(choice_names(&DENSITIES)),
                 density,
             )
-            .row_note("prefs-density-note", DENSITY_NOTE)
+            .row_note("prefs-density-note", DENSITY_NOTE);
+        let editor = PrefsSection::new("prefs-editor", "Editor")
+            .about("Fonts, wrapping, line numbers and keys in code editors.")
+            .row(
+                "pref-editor-font-family",
+                self.font_text(FontRole::Editor, cx).keywords([
+                    "font",
+                    "typeface",
+                    "family",
+                    "monospace",
+                ]),
+                self.font_row(FontRole::Editor, &current, cx),
+            )
             .row(
                 "pref-editor-font",
                 "Editor font size",
@@ -1547,26 +2052,8 @@ impl PreferencesView {
                 }
             }),
         );
-        // The short labels need the hint to say what each choice does; like the PAC hint it
-        // sits in the control's column rather than under the section.
-        // Start-aligned, so the picker keeps its own width while the hint spans the column.
-        let http_version = v_flex()
-            .flex_1()
-            .min_w_0()
-            .items_start()
-            .gap(SPACE_1)
-            .child(http_version)
-            .child(
-                div()
-                    .w_full()
-                    .whitespace_normal()
-                    .id("prefs-http-version-hint")
-                    .test_support()
-                    .text_size(TEXT_SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(HTTP_VERSION_HINT),
-            );
         let network = PrefsSection::new("prefs-network", "Network")
+            .about("Certificates, limits, proxy and cookies.")
             .row(
                 "pref-verify-tls",
                 "Verify TLS certificates",
@@ -1595,11 +2082,10 @@ impl PreferencesView {
             )
             .row(
                 "pref-http-version",
-                RowText::new("HTTP version")
-                    .options(choice_names(&HTTP_VERSIONS))
-                    .help(HTTP_VERSION_HINT),
+                RowText::new("HTTP version").options(choice_names(&HTTP_VERSIONS)),
                 http_version,
-            );
+            )
+            .row_note("prefs-http-version-hint", HTTP_VERSION_HINT);
         let network = self
             .proxy_rows(network, &current.proxy, window, cx)
             .row(
@@ -1661,6 +2147,7 @@ impl PreferencesView {
             )
             .note("prefs-network-note", NETWORK_NOTE);
         let scripts = PrefsSection::new("prefs-scripts", "Scripts")
+            .about("Whether scripts run, and for how long.")
             .row(
                 "pref-run-scripts",
                 RowText::new("Run scripts").options(choice_names(&RUN_SCRIPTS)),
@@ -1675,7 +2162,8 @@ impl PreferencesView {
             .note("prefs-scripts-note", "Script settings apply at once.");
         // A build with no update source has nothing to tick or press, so the section is the one
         // line saying so; the stored preference waits for a build that can honour it.
-        let updates = PrefsSection::new("prefs-updates", "Updates");
+        let updates =
+            PrefsSection::new("prefs-updates", "Updates").about("How new versions are found.");
         let updates = if updates_enabled {
             updates
                 .row(
@@ -1720,6 +2208,7 @@ impl PreferencesView {
         };
         // Pressing Clear is the ask, so there is no confirm dialog.
         let history = PrefsSection::new("prefs-history", "History")
+            .about("Which responses are kept.")
             .row(
                 "pref-remember-responses",
                 "Remember last responses",
@@ -1751,6 +2240,7 @@ impl PreferencesView {
                     })),
             );
         let general = PrefsSection::new("prefs-general", "General")
+            .about("Saving and tabs.")
             .row(
                 "pref-autosave",
                 "Save changes automatically",
@@ -1774,7 +2264,7 @@ impl PreferencesView {
         let mcp = crate::mcp_prefs::section(self.shell.as_ref(), cx);
         let keyboard = self.keyboard.update(cx, |k, cx| k.section(window, cx));
         vec![
-            general, appearance, network, scripts, updates, history, mcp, keyboard,
+            general, appearance, editor, network, scripts, history, mcp, keyboard, updates,
         ]
     }
 
@@ -1783,11 +2273,11 @@ impl PreferencesView {
     /// offset is the one this frame paints; the sections keep the last frame's layout.
     fn current_section(&self) -> Option<SharedString> {
         let offset = self.scroll.offset().y;
-        if let Some((id, at)) = &self.jumped
-            && *at == offset
-            && self.shown_sections.contains(id)
+        if let Some(place) = &self.place
+            && place.offset == offset
+            && self.shown_sections.contains(&place.section)
         {
-            return Some(id.clone());
+            return Some(place.section.clone());
         }
         let view = self.scroll.bounds();
         let (top, height) = (view.top() - offset, view.size.height);
@@ -1801,19 +2291,33 @@ impl PreferencesView {
         self.shown_sections.get(ix).cloned()
     }
 
-    /// Puts section `ix`'s top at the top of the rows now, rather than at the next layout, so
-    /// the frame that answers a list click already marks that section.
+    /// Puts section `ix`'s top at the top of the single column now, rather than at the next
+    /// layout, and keeps it the open page until the rows move.
     fn jump_to(&mut self, ix: usize) {
-        let (Some(item), Some(id)) = (
+        self.put(ix, 0.);
+    }
+
+    // Scrolls the single column to `into` section `ix`, see [`Place`].
+    fn put(&mut self, ix: usize, into: f32) {
+        let (Some(item), Some(section)) = (
             self.scroll.bounds_for_item(ix),
             self.shown_sections.get(ix).cloned(),
         ) else {
             return self.scroll.scroll_to_top_of_item(ix);
         };
-        let max = self.scroll.max_offset().y;
-        let y = (self.scroll.bounds().top() - item.top()).clamp(-max, px(0.));
-        self.scroll.set_offset(point(self.scroll.offset().x, y));
-        self.jumped = Some((id, y));
+        let (view, max) = (self.scroll.bounds(), self.scroll.max_offset().y);
+        let whole = match into < 0. {
+            true => view.size.height,
+            false => item.size.height,
+        };
+        let offset = (view.top() - item.top() - whole * into).clamp(-max, px(0.));
+        self.scroll
+            .set_offset(point(self.scroll.offset().x, offset));
+        self.place = Some(Place {
+            section,
+            into,
+            offset,
+        });
     }
 
     /// Whether rows sit below the visible ones, with 1 px of tolerance for rounding at the end.
@@ -1825,91 +2329,105 @@ impl PreferencesView {
 
 impl Render for PreferencesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.search.read(cx).value().to_string();
-        // One pass yields both the rows and the list: each section's id and title, and its
-        // element when the query leaves any of its rows.
-        let sections: Vec<_> = self
-            .sections(window, cx)
-            .into_iter()
-            .map(|section| {
-                let (id, title) = (section.id().clone(), section.title().clone());
-                (id, title, section.filtered(&query))
-            })
-            .collect();
-        self.shown_sections = sections
-            .iter()
-            .filter(|(_, _, el)| el.is_some())
-            .map(|(id, _, _)| id.clone())
-            .collect();
-        let current = self.current_section();
-        // Only shown sections get an entry, which jumps to the section's index among them:
-        // the index the scroll column's children carry. The kit button exposes no selected
-        // state, so a wrapper carries the entry's id and its selection. The entries are a
-        // pointer shortcut and stay out of the Tab order, which starts at the first row.
+        // A narrow window leaves the room to the rows: the list hides, and every page stands in
+        // one column instead. The open page stays in view either way.
+        let with_nav = shows_list(window);
+        let what = self.shown(with_nav, cx);
+        let laid_for = (window.viewport_size().width, window.rem_size());
+        let relaid = self.laid_for.replace(laid_for) != Some(laid_for);
+        if relaid && what == Shown::All && self.drawn == Some(Shown::All) {
+            self.start_restack(false, window, cx);
+        }
+        if let Some(before) = self.drawn.replace(what.clone())
+            && before != what
+        {
+            // A reveal gives the focus to its row, or to the search, by itself.
+            if !self.landing_waits() {
+                self.rescue_focus(window, cx);
+            }
+            match (before, &what) {
+                (_, Shown::All) => self.start_restack(true, window, cx),
+                // Further typing thins out results that are being read, so they stay put.
+                (Shown::Results(_), Shown::Results(_)) => {}
+                _ => self.scroll_to_top(),
+            }
+        }
+        match &mut self.restack {
+            Some(restack) if what == Shown::All => restack.frames += 1,
+            _ => self.restack = None,
+        }
+        // One pass yields both the rows and the list: what a section has to draw, if it has a
+        // part in what is shown, and its entry. The hits are counted from the rows' own texts.
+        let searching = matches!(what, Shown::Results(_));
         let mut entries = Vec::new();
         let mut shown = Vec::new();
-        for (ix, (id, title, el)) in sections
-            .into_iter()
-            .filter_map(|(id, title, el)| Some((id, title, el?)))
-            .enumerate()
-        {
-            let selected = current.as_ref() == Some(&id);
-            let name = id.trim_start_matches("prefs-");
-            shown.push(el);
-            entries.push(
-                div()
-                    .id(SharedString::from(format!("prefs-nav-{name}")))
-                    .test_support()
-                    .role(Role::ListItem)
-                    .aria_selected(selected)
-                    .child(
-                        // The kit centres a label; a full-width child holds the name at the left.
-                        Button::new(("prefs-nav-entry", ix))
-                            .solid_ring(cx)
-                            .ghost()
-                            .w_full()
-                            .accessibility_label(title.clone())
-                            .child(
-                                h_flex().w_full().min_w_0().child(
-                                    div()
-                                        .min_w_0()
-                                        .text_ellipsis()
-                                        .child(title.clone())
-                                        .test_text(title),
-                                ),
-                            )
-                            .choose(selected, SelectedStyle::Ghost, cx)
-                            .tab_stop(false)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.jump_to(ix);
-                                cx.notify();
-                            })),
-                    ),
-            );
+        self.shown_sections.clear();
+        self.pages.clear();
+        let tint = cx.theme().list_active;
+        let landing = self.revealed.as_mut().map(|revealed| {
+            revealed.spot = Rc::default();
+            Landing {
+                row: revealed.row.clone(),
+                focus: self.row_focus.clone(),
+                tint: revealed.tint.is_some().then_some(tint),
+                spot: Rc::clone(&revealed.spot),
+            }
+        });
+        for section in self.sections(window, cx) {
+            let (id, title) = (section.id().clone(), section.title().clone());
+            let section = section.landing(landing.clone()).matched(&what);
+            let rows = searching.then(|| section.hits());
+            if id == "prefs-keyboard" {
+                (self.keyboard).update(cx, |k, cx| k.end_unseen(|row| section.holds(row), cx));
+            }
+            let el = section.drawn();
+            self.pages.push(id.clone());
+            entries.push(PageEntry {
+                open: matches!(&what, Shown::Page(page) if *page == id),
+                hits: rows.map(|rows| Hits {
+                    rows,
+                    drawn: el.is_some(),
+                }),
+                id: id.clone(),
+                title,
+            });
+            if let Some(el) = el {
+                self.shown_sections.push(id);
+                shown.push(el);
+            }
         }
-        // A window too narrow for the whole dialog leaves the room to the rows: the list hides,
-        // as the search still reaches every section.
-        let margin = cx.theme().spacing_tokens().lg;
-        let with_nav =
-            window.viewport_size().width - margin * 2. >= resolve(PREFS_DIALOG_WIDTH, window);
-        // The list takes the body's height and scrolls on its own in a window too short for it.
-        let nav = v_flex()
-            .id("prefs-nav")
-            .test_support()
-            .role(Role::List)
-            .flex_none()
-            .w(PREFS_NAV_WIDTH)
-            .h_full()
-            .overflow_y_scroll()
-            .pt(SPACE_3)
-            .pr(SPACE_4)
-            .gap(SPACE_1)
-            .children(entries);
+        // However the open page changed, the list has its entry in sight.
+        let listed = with_nav.then(|| self.page.clone());
+        if self.listed != listed {
+            let ix = self.pages.iter().position(|id| Some(id) == listed.as_ref());
+            if let Some(ix) = ix {
+                self.nav_scroll.scroll_to_item(ix);
+            }
+            self.listed = listed;
+        }
+        let current = self.follow_scroll();
         // The root fills the dialog body, so its box keeps the body's height however few rows
         // the search leaves; the column inside scrolls with the kit's scrollbar.
         // A short room gives the rows the column's top padding and the empty status line, so a
         // heading clears the fade.
         let short = dialog_frame::window_room(window) < resolve(PREFS_SHORT_ROOM, window);
+        // The search stands over the list, as wide as its entries.
+        let nav = with_nav.then(|| {
+            v_flex()
+                .flex_none()
+                .w(PREFS_NAV_WIDTH)
+                .h_full()
+                .gap(SPACE_2)
+                .when(!short, |el| el.pt(SPACE_3))
+                .child(
+                    div()
+                        .flex_none()
+                        .pl(FOCUS_RING_ROOM)
+                        .pr(SPACE_4)
+                        .child(search_field(&self.search, None, cx)),
+                )
+                .child(self.page_list(entries, window, cx))
+        });
         let column = v_flex()
             .gap(SPACE_4)
             .when(!short, |el| el.pt(SPACE_3))
@@ -1949,10 +2467,16 @@ impl Render for PreferencesView {
         let more_below = self.more_below();
         let viewport = self.scroll.bounds().size.height;
         let view = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
+        let spot = landing.map(|l| l.spot).filter(|_| self.landing_waits());
+        window.on_next_frame(move |window, cx| {
             let _ = view.update(cx, |this, cx| {
-                if this.more_below() != more_below
-                    || this.current_section() != current
+                let kept = this.keep_place(window, cx);
+                if let Some(spot) = &spot {
+                    this.land(spot, window, cx);
+                }
+                if kept
+                    || this.more_below() != more_below
+                    || this.follow_scroll() != current
                     || this.scroll.bounds().size.height != viewport
                 {
                     cx.notify();
@@ -1974,7 +2498,7 @@ impl Render for PreferencesView {
                     .min_h_0()
                     .w_full()
                     .items_start()
-                    .when(with_nav, |el| el.child(nav))
+                    .children(nav)
                     .child(
                         div()
                             .id("preferences-rows")
@@ -2028,19 +2552,102 @@ impl Render for PreferencesView {
     }
 }
 
+/// Scrolls the Preferences rows the least distance that brings `top` to `end`, as last painted,
+/// into view above the bottom fade; `top` wins when both do not fit.
+pub fn scroll_into_view(scroll: &ScrollHandle, top: Pixels, end: Pixels, window: &Window) {
+    let (view, offset) = (scroll.bounds(), scroll.offset());
+    let bottom = view.bottom() - scroll_fade_height(view.size.height, window);
+    let by = if top < view.top() {
+        view.top() - top
+    } else if end > bottom {
+        (bottom - end).max(view.top() - top)
+    } else {
+        return;
+    };
+    let y = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
+    scroll.set_offset(point(offset.x, y));
+}
+
 /// How tall the fade over the bottom of the Preferences rows is in a `viewport` that tall:
 /// never more than a quarter of it.
 pub fn scroll_fade_height(viewport: Pixels, window: &Window) -> Pixels {
     resolve(SCROLL_FADE_HEIGHT, window).min(viewport / 4.)
 }
 
+/// What a search finds on one page: its matching rows, and whether the page draws anything.
+#[derive(Clone, Copy)]
+struct Hits {
+    rows: usize,
+    drawn: bool,
+}
+
+/// One entry of the page list; `hits` is set during a search.
+struct PageEntry {
+    id: SharedString,
+    title: SharedString,
+    open: bool,
+    hits: Option<Hits>,
+}
+
+impl PageEntry {
+    // What a screen reader says: the title, and during a search what it finds there.
+    fn name(&self) -> SharedString {
+        let title = &self.title;
+        match self.hits {
+            None => title.clone(),
+            Some(Hits { rows: 1, .. }) => format!("{title}, 1 match").into(),
+            Some(Hits { rows: 0, drawn }) if drawn => format!("{title}, found in its note").into(),
+            Some(Hits { rows: 0, .. }) => format!("{title}, no matches").into(),
+            Some(Hits { rows, .. }) => format!("{title}, {rows} matches").into(),
+        }
+    }
+}
+
+fn page_icon(page: &str) -> IconName {
+    match page {
+        "prefs-appearance" => IconName::Palette,
+        "prefs-editor" => IconName::CodeXml,
+        "prefs-network" => IconName::Network,
+        "prefs-scripts" => IconName::SquareTerminal,
+        "prefs-history" => IconName::RotateCcwClock,
+        "prefs-mcp" => IconName::Bot,
+        "prefs-keyboard" => IconName::Command,
+        "prefs-updates" => IconName::RefreshCw,
+        _ => IconName::Settings,
+    }
+}
+
+// Whether `window` is wide enough for the page list, which then has the search over it.
+fn shows_list(window: &Window) -> bool {
+    window.viewport_size().width >= resolve(PREFS_ONE_COLUMN_BELOW, window)
+}
+
+// The search box, drawn over the list or beside the title. Its text and focus are the state's,
+// so both survive the move from one place to the other.
+fn search_field(
+    search: &Entity<InputState>,
+    hint: Option<Kbd>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    ui::padded_input(
+        Input::new(search)
+            .id("prefs-search")
+            .bg(ui::field_fill(false, cx))
+            .when_some(hint, |input, kbd| {
+                input.suffix(div().id("prefs-search-kbd").test_support().child(kbd))
+            }),
+        search,
+    )
+}
+
 /// Puts the Preferences key context and its key actions on `el`, dispatching to `view`. Both
-/// the body and the title row carry it, since the search box sits outside the body.
+/// the body and the title row carry it, since the search box can sit in either.
 fn with_keys<E: InteractiveElement>(el: E, view: &Entity<PreferencesView>) -> E {
     // Body zoom is unreachable from the dialog, so the zoom keys always act on the app.
     let app = ZoomTarget::App;
-    let (focus, clear) = (view.clone(), view.clone());
+    let (focus, clear, pressed) = (view.clone(), view.clone(), view.clone());
     el.key_context(KEY_CONTEXT)
+        .capture_any_mouse_down(move |_, _, cx| pressed.update(cx, |this, cx| this.end_tint(cx)))
         .on_action(move |_: &ZoomIn, _, cx| zoom::apply_step(app, ZoomStep::In, cx))
         .on_action(move |_: &ZoomOut, _, cx| zoom::apply_step(app, ZoomStep::Out, cx))
         .on_action(move |_: &ResetZoom, _, cx| zoom::apply_step(app, ZoomStep::Reset, cx))
@@ -2050,13 +2657,11 @@ fn with_keys<E: InteractiveElement>(el: E, view: &Entity<PreferencesView>) -> E 
         })
         // An empty search lets Escape fall through to the kit's Dialog binding, which closes.
         .on_action(move |_: &ClearPreferencesSearch, window, cx| {
-            let search = clear.read(cx).search.clone();
-            if search.read(cx).value().is_empty() {
+            if clear.read(cx).search.read(cx).value().is_empty() {
                 cx.propagate();
                 return;
             }
-            search.update(cx, |s, cx| s.set_value("", window, cx));
-            clear.update(cx, |_, cx| cx.notify());
+            clear.update(cx, |this, cx| this.set_query("", window, cx));
         })
 }
 
@@ -2084,8 +2689,8 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
             .line_height(relative(1.5))
             .font_weight(FontWeight::SEMIBOLD)
             .child("Preferences");
-        // The search names its focus chord inside the box, as the sidebar filter does, unless
-        // the row is too narrow for both the hint and the placeholder.
+        // Without the list the search stands here. It names its focus chord inside the box, as
+        // the sidebar filter does, unless the row is too narrow for both the hint and the placeholder.
         let (narrow, watch) =
             ui::narrower_than("prefs-title-row".into(), PREFS_SEARCH_HINT_ROOM, window, cx);
         let search_hint = (!narrow)
@@ -2100,16 +2705,13 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
             .gap(SPACE_4)
             .pr(SPACE_5)
             .child(title)
-            .child(ui::padded_input(
-                Input::new(&search)
-                    .id("prefs-search")
-                    .w(FORM_INPUT_WIDTH)
-                    .bg(ui::field_fill(false, cx))
-                    .when_some(search_hint, |input, kbd| {
-                        input.suffix(div().id("prefs-search-kbd").test_support().child(kbd))
-                    }),
-                &search,
-            ))
+            .when(!shows_list(window), |row| {
+                row.child(
+                    div()
+                        .w(FORM_INPUT_WIDTH)
+                        .child(search_field(&search, search_hint, cx)),
+                )
+            })
             .child(watch);
         // A fixed height the search cannot shrink, cut to the room above the status bar.
         // Below 100% the kit's px chrome does not shrink, so it is added back to the zoomed
@@ -2146,8 +2748,29 @@ pub fn open(window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>
                 }
             })
     });
-    // `open_dialog` focused the kit's host above our view; focus the view so its context
-    // is on the dispatch path from the start.
-    window.focus(&view.focus_handle(cx), cx);
+    // `open_dialog` focused the kit's host above our view. The search takes the keys instead,
+    // so typing finds a setting at once and the Preferences keys work from the start.
+    let search = view.read(cx).search.read(cx).focus_handle(cx);
+    window.focus(&search, cx);
     Some(view)
+}
+
+/// Opens Preferences at the setting with row id `row`; an unknown id opens General.
+pub fn open_at(row: &str, window: &mut Window, cx: &mut App) -> Option<Entity<PreferencesView>> {
+    let view = open(window, cx)?;
+    let found = view.update(cx, |view, cx| view.reveal(row, window, cx));
+    debug_assert!(found, "no Preferences row answers to {row}");
+    Some(view)
+}
+
+/// A link under a form's note that opens Preferences at row `row`.
+pub fn open_link(id: &'static str, row: &'static str, cx: &App) -> impl IntoElement + use<> {
+    let button = Button::new(id)
+        .solid_ring(cx)
+        .link()
+        .label("Open in Preferences")
+        .on_click(move |_, window, cx| {
+            open_at(row, window, cx);
+        });
+    ui::form_under(SharedString::from(format!("{id}-row")), button)
 }

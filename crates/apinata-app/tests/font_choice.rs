@@ -166,6 +166,7 @@ fn preferences_says_when_a_saved_font_is_not_installed(cx: &mut TestAppContext) 
         label(cx, &s, "ui-font-family-hint").as_deref(),
         Some("Not installed; using Inter")
     );
+    prefs_show(cx, &s, "editor-font-family");
     assert_eq!(label(cx, &s, "editor-font-family-hint"), None);
     prefs_click(cx, &s, "ui-font-family-reset");
     cx.run_until_parked();
