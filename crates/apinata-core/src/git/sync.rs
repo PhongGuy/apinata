@@ -8,6 +8,7 @@ use serde::Serialize;
 use super::branch::{self, SwitchError, Untracked, lines};
 use super::own_files::{path_list, refuse_own};
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
+use super::team_tips::{self, Team, WayOut};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
 
 /// What a pull did to the current branch.
@@ -122,6 +123,19 @@ pub enum SyncError {
     /// Git has no name and email to record the replayed commits with; nothing changed.
     #[error("git needs your name and email before it can replay local commits")]
     NoIdentity,
+    /// The history of `branch` was replaced, and my branch still holds commits it dropped. Nothing was
+    /// moved or sent.
+    #[error("{}", rewritten_text(branch, local, way))]
+    Rewritten {
+        /// The replaced branch, without the remote's name.
+        branch: String,
+        /// My branch.
+        local: String,
+        /// The last commits my branch shares with old histories; more than one when these disagree.
+        bases: Vec<String>,
+        /// The command that takes the dropped commits out.
+        way: Box<WayOut>,
+    },
     /// Git could not be started or read.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -155,10 +169,29 @@ fn in_the_way_text(paths: &[String]) -> String {
     )
 }
 
+/// What happened to `branch`, the command that takes the dropped commits out of `local`, and what to
+/// mind about it, one item to a line so that the command can be copied.
+fn rewritten_text(branch: &str, local: &str, way: &WayOut) -> String {
+    let mut text = format!(
+        "Your team replaced the history of {branch}. Nothing was changed or sent. To take over the \
+         new history and keep your own commits, run this in the collection's folder: {way}\n\
+         Run it while {local} is checked out, before you commit or fetch again; otherwise pull or \
+         push again for a new command.\n\
+         If git reports a conflict, git rebase --abort takes you back."
+    );
+    let WayOut::Rebase { merges, .. } = way;
+    if *merges {
+        text.push_str(
+            "\nWhat you changed inside a merge commit is not carried over; check it afterwards.",
+        );
+    }
+    text
+}
+
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
 /// unborn branch, a missing upstream or any change refuses before the fetch; a diverged branch
 /// is refused after it, with nothing touched, and so is one that would replace a file git does not
-/// track here. Only `cancel` stops the fetch early.
+/// track here, or that holds commits the upstream dropped, which is `Rewritten`. Only `cancel` stops the fetch early.
 pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulled, SyncError> {
     pull_reporting(root, cancel, opts, &mut || {})
 }
@@ -180,6 +213,7 @@ pub fn pull_reporting(
     let UpstreamRef {
         remote,
         tracking,
+        remote_ref,
         name: upstream,
         ..
     } = upstream_of(root, &branch, opts)?;
@@ -195,6 +229,17 @@ pub fn pull_reporting(
             gone: Some(upstream),
         });
     };
+    // Before the counts: a server that went back gives nothing to pull there.
+    let team = Team {
+        tracking,
+        name: branch_name(&remote_ref).to_owned(),
+        tip: oid.clone(),
+    };
+    let own = std::slice::from_ref(&team);
+    let bases = team_tips::dropped(root, &head, own, own, opts)?;
+    if !bases.is_empty() {
+        return Err(team_tips::refusal(root, &team, &branch, &head, bases, opts));
+    }
     let (ahead, behind) = counts(root, &full, &oid, opts)?;
     let pulled = |to: String| Pulled {
         branch: branch.clone(),
@@ -665,7 +710,7 @@ pub(super) fn upstream_of(
             gone: None,
         });
     }
-    let name = remote_ref.strip_prefix("refs/heads/").unwrap_or(remote_ref);
+    let name = branch_name(remote_ref);
     Ok(UpstreamRef {
         remote: remote.to_owned(),
         tracking: tracking.to_owned(),
@@ -673,6 +718,11 @@ pub(super) fn upstream_of(
         name: format!("{remote}/{name}"),
         gone: track == "[gone]",
     })
+}
+
+/// The name of the branch `full` without `refs/heads/`.
+fn branch_name(full: &str) -> &str {
+    full.strip_prefix("refs/heads/").unwrap_or(full)
 }
 
 /// Commits only on `full` (ahead) and only on `oid` (behind).

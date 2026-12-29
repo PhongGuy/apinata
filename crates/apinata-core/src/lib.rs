@@ -256,7 +256,7 @@ pub use git::{
     GitOptions, GitState, Hunk, IdentityScope, InitCheck, InitError, Initialized, LineKind, Pulled,
     Pushed, REPO_LOCK_WAIT, RebasePulled, RemoteBranch, RemoteHost, RepoBusy, RepoLock, RepoStatus,
     Section, StageState, SwitchError, Switched, SyncDirection, SyncError, SyncTargets, Upstream,
-    branches, clone_repo, collection_status, collection_status_with, commit, commit_all,
+    WayOut, branches, clone_repo, collection_status, collection_status_with, commit, commit_all,
     conflict_refusal, conflicts_under, create_branch, default_folder_name, delete_branch, discard,
     discard_changes, fetch, file_diff, file_diff_with, ignore_dotenv, init_check, init_repo,
     is_dirty, proxy_host, pull, pull_reporting, push, rebase_pull, redact_url, redact_url_userinfo,
