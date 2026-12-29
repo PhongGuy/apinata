@@ -6,7 +6,7 @@ use crate::git_support::{Sandbox, path_with, real_git, write};
 use crate::git_sync::{local_commit, rev, wrapped};
 use crate::rewritten_history::{
     KINDS, SECRET, disagree, hand, kept, merge_zed, publish, purge_zed, refused, rewrite,
-    run_named, send, sent, shared,
+    run_named, send, sent, shared, squash, team,
 };
 use crate::team_rebase::{edit, teammate};
 
@@ -528,4 +528,156 @@ fn ordinary_team_work_is_never_refused() {
     teammate(&sb, &[("later.txt", Some("l\n"))]);
     hand(&sb, &col).unwrap();
     assert!(kept(&sb, &col).is_empty());
+}
+
+/// The line that asks me to move `files`, and nothing of it when there are none.
+fn asks_to_move(text: &str, files: &str) {
+    let line = match files {
+        "" => return assert!(!text.contains("First move"), "{text}"),
+        "notes/a.txt, notes/b.txt" => panic!("a folder is named by its first file"),
+        _ if files.contains(", ") => format!(
+            "First move your own {files} to another folder: git does not track them, and the \
+             command would replace them."
+        ),
+        _ => format!(
+            "First move your own {files} to another folder: git does not track it, and the \
+             command would replace it."
+        ),
+    };
+    let at = text.lines().position(|l| l == line);
+    assert_eq!(at, Some(1), "{line}\nin\n{text}");
+    let next = text.lines().nth(2).unwrap();
+    assert!(
+        next.starts_with("To ") && next.contains("folder: git "),
+        "{next}"
+    );
+}
+
+fn ignored(col: &Path, files: &[(&str, &str)]) {
+    let names: Vec<&str> = files.iter().map(|(name, _)| *name).collect();
+    write(col, ".git/info/exclude", &format!("{}\n", names.join("\n")));
+    for (name, text) in files {
+        write(col, name, text);
+    }
+}
+
+#[test]
+fn a_named_command_first_asks_to_move_my_file() {
+    for reset in [false, true] {
+        for publishes in [false, true] {
+            let sb = Sandbox::new();
+            let col = if reset { disagree(&sb) } else { shared(&sb) };
+            local_commit(&sb, &col, "more.txt");
+            if !reset {
+                rewrite(&sb, "last");
+            }
+            teammate(&sb, &[(".env", Some("TOKEN=team\n"))]);
+            ignored(&col, &[(".env", "TOKEN=mine\n"), ("own.txt", "o\n")]);
+            let go = || match publishes {
+                true => {
+                    let switch = ["switch", "-q", "-C", "topic", "--no-track"];
+                    sb.git(&col, &switch);
+                    publish(&sb, &col).map(|_| ())
+                }
+                false => hand(&sb, &col).map(|_| ()),
+            };
+            let error = go().unwrap_err();
+            asks_to_move(&error.to_string(), ".env");
+            let aside = sb.path().join("aside");
+            fs::rename(col.join(".env"), &aside).unwrap();
+            let error = go().unwrap_err();
+            asks_to_move(&error.to_string(), "");
+            let (way, _) = refused::<()>(Err(error));
+            assert_eq!(matches!(way, WayOut::Reset { .. }), reset);
+            run_named(&sb, &col, &way);
+            go().unwrap();
+            let env = fs::read_to_string(col.join(".env")).unwrap();
+            assert_eq!(env, "TOKEN=team\n");
+            assert_eq!(fs::read_to_string(&aside).unwrap(), "TOKEN=mine\n");
+            assert!(col.join("own.txt").is_file());
+        }
+    }
+}
+
+#[test]
+fn a_folder_of_mine_is_named_by_a_file_in_it() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "last");
+    let team = [("notes", Some("team\n")), (".env", Some("TOKEN=team\n"))];
+    teammate(&sb, &team);
+    ignored(&col, &[(".env", "TOKEN=mine\n"), ("notes/a.txt", "a\n")]);
+    let text = hand(&sb, &col).unwrap_err().to_string();
+    asks_to_move(&text, ".env, notes/a.txt");
+    fs::remove_file(col.join(".env")).unwrap();
+    let text = hand(&sb, &col).unwrap_err().to_string();
+    asks_to_move(&text, "notes/a.txt");
+}
+
+/// Commits of mine that add `.env` and stop tracking it again; the file stays, with `now` in it.
+fn held_for_a_while(sb: &Sandbox, col: &Path, now: &str) {
+    write(col, ".env", "TOKEN=first\n");
+    sb.commit_all(col, "add");
+    sb.git(col, &["rm", "-q", "--cached", ".env"]);
+    sb.git(col, &["commit", "-q", "-m", "stop tracking"]);
+    ignored(col, &[(".env", now)]);
+    local_commit(sb, col, "mine.txt");
+}
+
+/// A rebase replays both commits, and the second one deletes the file.
+#[test]
+fn a_rebase_first_asks_to_move_a_file_that_my_commits_held() {
+    for now in ["TOKEN=mine\n", "TOKEN=first\n"] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        held_for_a_while(&sb, &col, now);
+        rewrite(&sb, "last");
+        let error = hand(&sb, &col).unwrap_err();
+        asks_to_move(&error.to_string(), ".env");
+        let aside = sb.path().join("aside");
+        fs::rename(col.join(".env"), &aside).unwrap();
+        let (way, _) = refused::<()>(Err(error));
+        run_named(&sb, &col, &way);
+        hand(&sb, &col).unwrap();
+        assert!(col.join("mine.txt").is_file() && !col.join(".env").exists());
+        assert_eq!(fs::read_to_string(&aside).unwrap(), now);
+    }
+}
+
+/// The team still tracks the file and has what I have, but my commit that stops tracking it is
+/// replayed and deletes mine.
+#[test]
+fn a_rebase_first_asks_to_move_a_file_that_i_stopped_tracking() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    teammate(&sb, &[(".env", Some("TOKEN=team\n"))]);
+    hand(&sb, &col).unwrap();
+    sb.git(&col, &["rm", "-q", "--cached", ".env"]);
+    sb.git(&col, &["commit", "-q", "-m", "stop tracking"]);
+    ignored(&col, &[(".env", "TOKEN=team\n")]);
+    rewrite(&sb, "purged");
+    let error = hand(&sb, &col).unwrap_err();
+    asks_to_move(&error.to_string(), ".env");
+}
+
+/// Their replay runs in a folder of its own.
+#[test]
+fn team_sync_leaves_a_file_that_my_commits_held_alone() {
+    for go in [team, squash] {
+        for replaced in [false, true] {
+            for now in ["TOKEN=mine\n", "TOKEN=first\n"] {
+                let sb = Sandbox::new();
+                let col = shared(&sb);
+                held_for_a_while(&sb, &col, now);
+                if replaced {
+                    rewrite(&sb, "last");
+                }
+                teammate(&sb, &[("later.txt", Some("l\n"))]);
+                go(&sb, &col).unwrap();
+                assert!(col.join("later.txt").is_file() && col.join("mine.txt").is_file());
+                let env = fs::read_to_string(col.join(".env")).unwrap();
+                assert_eq!(env, now, "{replaced}");
+            }
+        }
+    }
 }

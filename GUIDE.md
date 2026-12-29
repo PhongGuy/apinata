@@ -3203,7 +3203,8 @@ how many files changed or went away, and the Team sync dialog repeats it.
 
 In any other collection, pull and push stop, change nothing and name a command.
 Run it in the collection's folder, while that branch is checked out and before you
-commit or fetch again. After that, pull or push once more: Apinata looks again and
+commit or fetch again. If the message first asks you to move a file of your own, do
+that before you run the command, or the file is replaced. After that, pull or push once more: Apinata looks again and
 names a new command if one is needed.
 
 - `git rebase --onto` takes over the new history and puts your own commits on top.
@@ -3213,8 +3214,7 @@ names a new command if one is needed.
 - `git reset --keep` goes back to a state without the removed commits. Apinata names
   it when it can't tell which commits are only yours, for example because you had
   merged the new history or another branch by hand. Your commits are kept aside,
-  and you copy back what you had not sent, as described below. Files that git
-  doesn't track, such as your own `.env`, stay. A team collection stops with this
+  and you copy back what you had not sent, as described below. A team collection stops with this
   command too when several histories were replaced; press Retry after you ran it.
 
 Publishing a new branch stops too when it still holds commits that were removed

@@ -130,7 +130,7 @@ pub enum SyncError {
     NoIdentity,
     /// The history of `branch` was replaced, and my branch still holds commits it dropped. Nothing was
     /// moved or sent.
-    #[error("{}", rewritten_text(branch, local, way, *other))]
+    #[error("{}", rewritten_text(branch, local, way, *other, paths))]
     Rewritten {
         /// The replaced branch, without the remote's name.
         branch: String,
@@ -140,6 +140,9 @@ pub enum SyncError {
         bases: Vec<String>,
         /// The command that takes the dropped commits out.
         way: Box<WayOut>,
+        /// Files that git does not track and the command would replace or delete; they have to be
+        /// moved first. Relative to the repository's top folder.
+        paths: Vec<String>,
         /// Whether the commits come only from other branches than the one my branch is tied to.
         other: bool,
     },
@@ -178,28 +181,46 @@ fn in_the_way_text(paths: &[String]) -> String {
 
 /// What happened to `branch`, the command that takes the dropped commits out of `local`, and what to
 /// mind about it, one item to a line so that the command can be copied. With `other` it blames nobody,
-/// since the person may have replaced that history from here.
-fn rewritten_text(branch: &str, local: &str, way: &WayOut, other: bool) -> String {
+/// since the person may have replaced that history from here. My own files at `paths` come first.
+fn rewritten_text(
+    branch: &str,
+    local: &str,
+    way: &WayOut,
+    other: bool,
+    paths: &[String],
+) -> String {
     let removed = format!(
         "The history of {branch} was replaced, and {local} still holds commits that were removed \
          from it. Nothing was sent."
     );
-    let what = match (way, other) {
-        (WayOut::Rebase { .. }, false) => format!(
-            "Your team replaced the history of {branch}. Nothing was changed or sent. To take over \
-             the new history and keep your own commits"
+    let (what, to) = match (way, other) {
+        (WayOut::Rebase { .. }, false) => (
+            format!("Your team replaced the history of {branch}. Nothing was changed or sent."),
+            "To take over the new history and keep your own commits",
         ),
-        (WayOut::Rebase { .. }, true) => {
-            format!("{removed} To take them out and keep your own commits")
+        (WayOut::Rebase { .. }, true) => (removed, "To take them out and keep your own commits"),
+        (WayOut::Reset { .. }, false) => (
+            format!(
+                "Your team replaced the history of {branch}, and Apinata can't tell which commits \
+                 here are only yours. Nothing was changed or sent."
+            ),
+            "To take the team's version",
+        ),
+        (WayOut::Reset { .. }, true) => (
+            format!("{removed} Apinata can't take them out and keep your own commits in place."),
+            "To go back to a state without them",
+        ),
+    };
+    let first = match paths {
+        [] => " ".to_owned(),
+        _ => {
+            let them = if paths.len() == 1 { "it" } else { "them" };
+            format!(
+                "\nFirst move your own {} to another folder: git does not track {them}, and the \
+                 command would replace {them}.\n",
+                path_list(paths)
+            )
         }
-        (WayOut::Reset { .. }, false) => format!(
-            "Your team replaced the history of {branch}, and Apinata can't tell which commits here \
-             are only yours. Nothing was changed or sent. To take the team's version"
-        ),
-        (WayOut::Reset { .. }, true) => format!(
-            "{removed} Apinata can't take them out and keep your own commits in place. To go back \
-             to a state without them"
-        ),
     };
     let mind = match way {
         WayOut::Rebase { merges: false, .. } => {
@@ -215,7 +236,7 @@ fn rewritten_text(branch: &str, local: &str, way: &WayOut, other: bool) -> Strin
         }
     };
     format!(
-        "{what}, run this in the collection's folder: {way}\n\
+        "{what}{first}{to}, run this in the collection's folder: {way}\n\
          Run it while {local} is checked out, before you commit or fetch again; otherwise pull or \
          push again for a new command.\n{mind}"
     )
@@ -224,7 +245,8 @@ fn rewritten_text(branch: &str, local: &str, way: &WayOut, other: bool) -> Strin
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
 /// unborn branch, a missing upstream or any change refuses before the fetch; a diverged branch
 /// is refused after it, with nothing touched, and so is one that would replace a file git does not
-/// track here, or that holds commits the upstream dropped, which is `Rewritten`. Only `cancel` stops the fetch early.
+/// track here, or that holds commits the upstream dropped, which is `Rewritten`. Only `cancel` stops
+/// the fetch early.
 pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulled, SyncError> {
     pull_reporting(root, cancel, opts, &mut || {})
 }
@@ -468,9 +490,10 @@ pub(super) fn fast_forward(
 /// remote and make it the upstream. A push to the upstream only ever adds to the tip that was last
 /// fetched: it is `Rewritten` when the branch holds commits the upstream dropped, and `Rejected` when
 /// it lacks that tip or the server's is another. Publishing fetches first, and is `Rewritten` when any
-/// branch of the remote dropped commits that the branch holds. A detached HEAD, an unborn branch, a missing or gone
-/// upstream or an unknown remote refuses before git pushes. Uncommitted changes do not matter. A
-/// branch that was sent, but whose upstream could not be set, is no error; `Pushed` tells why.
+/// branch of the remote dropped commits that the branch holds. A detached HEAD, an unborn branch, a
+/// missing or gone upstream or an unknown remote refuses before git pushes. Uncommitted changes do
+/// not matter. A branch that was sent, but whose upstream could not be set, is no error; `Pushed`
+/// tells why.
 pub fn push(
     root: &Path,
     set_upstream: Option<&str>,
@@ -702,7 +725,8 @@ fn rejection_reason(summary: &str) -> &str {
 }
 
 /// A push stopped by the cancel flag. A killed git may have left the tracking-ref lock, and a held
-/// config lock is in the way of setting the upstream; report the first one still held and never delete it.
+/// config lock is in the way of setting the upstream; report the first one still held and never delete
+/// it.
 fn killed_push(
     root: &Path,
     tracking: &str,

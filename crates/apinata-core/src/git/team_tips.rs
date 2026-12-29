@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use super::branch::{self, lines};
+use super::own_files::lost_to_a_command;
 use super::rebase::write_step;
 use super::renames::is_ancestor;
 use super::sync::{failed, from_git, verify};
@@ -843,12 +844,21 @@ pub(super) fn refusal(
     local: &str,
     opts: &GitOptions,
 ) -> SyncError {
-    match way_out(root, remote, found, own, local, opts) {
-        Ok(way) => SyncError::Rewritten {
+    let refused = way_out(root, remote, found, own, local, opts).and_then(|way| {
+        let (target, from) = match &way {
+            WayOut::Rebase { onto, from, .. } => (onto, Some(from.as_str())),
+            WayOut::Reset { to } => (to, None),
+        };
+        let paths = lost_to_a_command(root, local, target, from, opts)?;
+        Ok((way, paths))
+    });
+    match refused {
+        Ok((way, paths)) => SyncError::Rewritten {
             branch: found.team.name.clone(),
             local: branch.to_owned(),
             bases: found.bases.iter().map(|(_, base)| base.clone()).collect(),
             way: Box::new(way),
+            paths,
             other: found.other,
         },
         Err(e) => e,
