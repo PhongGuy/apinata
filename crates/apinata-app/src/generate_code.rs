@@ -8,7 +8,7 @@ use std::path::Path;
 use apinata_core::{ItemPath, NamedSecret, ResolvedRequest, Target, generate_masked};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -280,7 +280,7 @@ impl Render for GenerateCodeView {
         });
         // Tall enough that every target shows without scrolling.
         let target = div().min_w_0().child(ui::dialog_select(
-            Select::new(&self.select)
+            ui::select_field(&self.select)
                 .id("generate-code-target")
                 .menu_max_h(ui::menu_fits(Target::ALL.len())),
         ));

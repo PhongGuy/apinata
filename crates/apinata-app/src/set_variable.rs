@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use apinata_core::{EnvVariable, VarScope, VarValue, Variable};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -157,8 +157,12 @@ impl Render for SetVariableForm {
                 ui::form_row(
                     "set-variable-target-row",
                     "Target",
-                    ui::dialog_select(Select::new(&self.target).id("set-variable-target").w_full())
-                        .w_full(),
+                    ui::dialog_select(
+                        ui::select_field(&self.target)
+                            .id("set-variable-target")
+                            .w_full(),
+                    )
+                    .w_full(),
                 )
                 .label_width(SHORT_FORM_LABEL_WIDTH),
             )

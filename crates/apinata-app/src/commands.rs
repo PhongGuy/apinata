@@ -827,7 +827,7 @@ pub fn registry() -> Vec<Command> {
         },
         {
             // The tree's redo, on the shell's Redo edit chords; the sidebar's inputs keep their
-            // own redo.
+            // own redo, and with no tab open the shell's Redo edit falls back to it.
             let mut c = command(
                 "request.redo_in_sidebar",
                 "Redo in sidebar",

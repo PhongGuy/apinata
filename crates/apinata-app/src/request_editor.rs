@@ -20,7 +20,7 @@ use gpui_kit::base::{A11yDisabledExt as _, ObservedElement};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem as _, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectItem as _, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -4128,7 +4128,7 @@ impl RequestEditor {
             ChromePart::Method if !self.custom_open => div()
                 .w_full()
                 .child(
-                    Select::new(&self.method)
+                    ui::select_field(&self.method)
                         .id("method")
                         .font_family(cx.theme().mono_font_family.clone()),
                 )

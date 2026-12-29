@@ -11,7 +11,7 @@ use apinata_core::{
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -1798,7 +1798,7 @@ impl Render for AuthSection {
                     div()
                         .w(style::MODE_SELECT_WIDTH)
                         .max_w_full()
-                        .child(Select::new(&self.placement_select).id("auth-placement")),
+                        .child(ui::select_field(&self.placement_select).id("auth-placement")),
                 ))
                 .into_any_element(),
             (Some(AuthMode::AwsV4), _) => self
@@ -1845,7 +1845,7 @@ impl Render for AuthSection {
                         "auth-hawk-algorithm-row",
                         "Algorithm",
                         div().w(style::MODE_SELECT_WIDTH).max_w_full().child(
-                            Select::new(&self.hawk_select)
+                            ui::select_field(&self.hawk_select)
                                 .id("auth-hawk-algorithm")
                                 .when_some(unknown, |s, p| s.placeholder(p)),
                         ),
@@ -1877,7 +1877,7 @@ impl Render for AuthSection {
                         "auth-asap-algorithm-row",
                         "Algorithm",
                         div().w(style::MODE_SELECT_WIDTH).max_w_full().child(
-                            Select::new(&self.asap_select)
+                            ui::select_field(&self.asap_select)
                                 .id("auth-asap-algorithm")
                                 .when_some(unknown, |s, p| s.placeholder(p)),
                         ),
@@ -1894,7 +1894,7 @@ impl Render for AuthSection {
             .gap_2()
             .child(
                 div().w(style::MODE_SELECT_WIDTH).max_w_full().child(
-                    Select::new(&self.select)
+                    ui::select_field(&self.select)
                         .id("auth-mode")
                         .menu_max_h(ui::menu_fits(AuthMode::ALL.len()))
                         .when_some(self.mode_placeholder(), |s, p| s.placeholder(p)),

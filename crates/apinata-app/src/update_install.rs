@@ -8,15 +8,18 @@ use std::sync::Arc;
 
 use apinata_core::update::{self, InstallKind, Os, Product, Reason, Relaunch};
 use gpui_kit::component::button::Button;
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::live_region::LiveRegion;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, TestSupportExt as _, Window, div,
+    App, AppContext as _, Div, Entity, InteractiveElement as _, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use crate::app::AppState;
 use crate::applog::{self, Area};
 use crate::closing::{self, CloseScope};
+use crate::dialog_frame;
+use crate::ui;
 use crate::updates::{InstallPhase, Prepared, Stager, Updates};
 use crate::workspace::Workspace;
 
@@ -90,13 +93,12 @@ pub fn download_and_restart(
     updates.update(cx, |u, cx| u.prepare(on_done, cx));
 }
 
-/// The notice's install button (`update-install`) and any failure text (`update-install-error`);
-/// `None` when `can_install` is false.
-pub fn install_controls(
+/// The notice's install button (`update-install`); `None` when `can_install` is false.
+pub fn install_button(
     updates: &Entity<Updates>,
     workspace: &Entity<Workspace>,
     cx: &App,
-) -> Option<AnyElement> {
+) -> Option<Button> {
     let u = updates.read(cx);
     if !u.can_install() {
         return None;
@@ -108,33 +110,46 @@ pub fn install_controls(
         InstallPhase::Idle | InstallPhase::Failed(_) => "Download and restart",
     };
     let (updates, workspace) = (updates.clone(), workspace.clone());
-    let button = Button::new("update-install")
-        .solid_ring(cx)
-        .label(label)
-        .lock(phase == InstallPhase::Downloading, cx)
-        .on_click(move |_, window, cx| {
-            download_and_restart(updates.clone(), workspace.clone(), window, cx)
-        });
-    let error = match phase {
-        InstallPhase::Failed(message) => Some(message),
-        _ => None,
-    };
     Some(
-        div()
-            .flex()
-            .flex_row()
-            .gap_2()
-            .child(button)
-            .when_some(error, |el, message| {
-                el.child(
-                    div()
-                        .id("update-install-error")
-                        .test_support()
-                        .child(format!("Update failed: {message}")),
-                )
-            })
-            .into_any_element(),
+        Button::new("update-install")
+            .solid_ring(cx)
+            .small()
+            .label(label)
+            .lock(phase == InstallPhase::Downloading, cx)
+            .on_click(move |_, window, cx| {
+                download_and_restart(updates.clone(), workspace.clone(), window, cx)
+            }),
     )
+}
+
+/// Why the last download failed, in a box (`update-install-error`) that wraps and is spoken as
+/// it appears; a reason taller than a sixth of the window scrolls. `None` without a failure.
+pub fn install_error(updates: &Entity<Updates>, window: &mut Window, cx: &mut App) -> Option<Div> {
+    let u = updates.read(cx);
+    let message = match u.install_phase() {
+        InstallPhase::Failed(message) if u.can_install() => message,
+        _ => return None,
+    };
+    let text = ui::display_safe(format!("Update failed: {message}"));
+    // Keyed by the text, so another reason starts at its top.
+    let key = SharedString::from(format!("update-install-error-{text}"));
+    let reason = div()
+        .id("update-install-error")
+        // A name for the Tab stop it is when it scrolls; the text inside is what is read out.
+        .role(Role::Group)
+        .aria_label("Why the update failed")
+        .max_h(dialog_frame::window_view_height(window) / 6.)
+        .whitespace_normal()
+        .text_color(cx.theme().danger)
+        .child(
+            div()
+                .id("update-install-error-text")
+                .test_support()
+                .flex_none()
+                .child(LiveRegion::new("update-install-error-live", text).assertive()),
+        );
+    let (reason, _) = ui::scrolled_text(reason, key, "update-install-error-bar", window, cx);
+    Some(reason.flex_none())
 }
 
 /// The last window closed: install the armed release and restart into it, or just quit.

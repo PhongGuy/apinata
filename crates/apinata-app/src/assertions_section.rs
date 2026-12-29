@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::select::{SelectDelegate, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -999,7 +999,7 @@ impl AssertionsSection {
             .child(
                 op_col.size(
                     div().child(
-                        Select::new(&row.operator)
+                        ui::select_field(&row.operator)
                             .id(("as-op", ix))
                             .menu_width(OPERATOR_MENU_WIDTH)
                             .search_placeholder("Search operators")
