@@ -135,6 +135,15 @@ pub(super) fn pair_in(
     Ok(pair(names.iter().map(Vec::as_slice)))
 }
 
+/// Every pair in the index; none, and no git started, where the disk keeps names apart.
+pub(super) fn pairs_in_index(top: &Path, options: &GitOptions) -> Result<Vec<Pair>, GitError> {
+    if !folds(top, options)? {
+        return Ok(Vec::new());
+    }
+    let names = listed_names(&["ls-files", "-z"], top, options)?;
+    Ok(pairs(names.iter().map(Vec::as_slice)))
+}
+
 /// What tells one entry of the disk from another.
 #[cfg(unix)]
 pub(super) type Entry = (u64, u64);
@@ -293,6 +302,17 @@ mod tests {
             .collect();
         let want = [("A/x", "a/x"), ("A/y", "a/y"), ("Foo", "foo")];
         assert_eq!(got, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
+    }
+
+    // Git lists a file with a conflict once for each side.
+    #[test]
+    fn one_name_listed_three_times_is_no_pair() {
+        let paths: [&[u8]; 4] = [b"a", b"a", b"a", b"b/x"];
+        assert!(pairs(paths).is_empty());
+        let paths: [&[u8]; 4] = [b"A", b"A", b"a", b"a"];
+        let found = pairs(paths);
+        assert!(!found.is_empty());
+        assert!(found.iter().all(|p| (&*p.first, &*p.second) == ("A", "a")));
     }
 
     // On a disk that keeps both spellings apart the second is simply not listed.

@@ -220,3 +220,146 @@ fn a_pair_in_head_blocks_sync_until_the_guides_steps_are_done() {
         assert_eq!(texts, ["one\n", "two\n"]);
     }
 }
+
+fn listed(sb: &Sandbox, col: &Path, args: &[&str]) -> Vec<String> {
+    let text = sb.git(col, args);
+    text.split_terminator('\0').map(str::to_owned).collect()
+}
+
+fn in_commit(sb: &Sandbox, col: &Path) -> Vec<String> {
+    listed(sb, col, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])
+}
+
+/// `main` has `Foo.yml`. `side` and `clash` add `foo.yml`, and `clash` conflicts with `main` in
+/// `b.txt`. `plain` only adds `other.yml`.
+fn branched(sb: &Sandbox) -> PathBuf {
+    let col = base_with(sb, &[("b.txt", Some("base\n"))]);
+    let twin = ("foo.yml", Some("theirs\n"));
+    for (branch, edits) in [
+        ("side", vec![twin]),
+        ("clash", vec![twin, ("b.txt", Some("clash\n"))]),
+        ("plain", vec![("other.yml", Some("theirs\n"))]),
+    ] {
+        sb.git(&col, &["switch", "-q", "-c", branch, "main"]);
+        edit(sb, &col, &edits);
+    }
+    sb.git(&col, &["switch", "-q", "main"]);
+    let mine = [("Foo.yml", Some("mine\n")), ("b.txt", Some("main\n"))];
+    edit(sb, &col, &mine);
+    col
+}
+
+/// Stop at the conflict in `b.txt` that `args` runs into, and resolve it by hand.
+fn resolved(sb: &Sandbox, col: &Path, args: &[&str]) {
+    sb.git_fails(col, args);
+    write(col, "b.txt", "resolved by hand\n");
+    sb.git(col, &["add", "b.txt"]);
+}
+
+fn staged_pair() -> String {
+    "Nothing was committed: Foo.yml and foo.yml are both in git's index and are the same file on \
+     this computer's disk. Don't delete, rename or abort anything here; see the guide."
+        .to_owned()
+}
+
+#[test]
+fn a_pair_git_staged_is_left_alone() {
+    type Do = fn(&Sandbox, &Path);
+    let rows: [(&str, Do); 6] = [
+        ("merge", |sb, c| {
+            sb.git(c, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+        }),
+        ("merge with a conflict", |sb, c| {
+            resolved(sb, c, &["merge", "-q", "clash"]);
+        }),
+        // An open conflict has a text of its own; the pair must be told first.
+        ("merge, conflict still open", |sb, c| {
+            sb.git_fails(c, &["merge", "-q", "clash"]);
+        }),
+        ("squash", |sb, c| {
+            sb.git(c, &["merge", "-q", "--squash", "side"]);
+        }),
+        ("cherry-pick -n", |sb, c| {
+            sb.git(c, &["cherry-pick", "-n", "side"]);
+        }),
+        ("rebase", |sb, c| {
+            sb.git(c, &["switch", "-q", "clash"]);
+            resolved(sb, c, &["rebase", "-q", "main"]);
+        }),
+    ];
+    for (name, bring) in rows {
+        let sb = Sandbox::new();
+        let col = branched(&sb);
+        if !ignores_case(&col) {
+            return;
+        }
+        bring(&sb, &col);
+        let state = || {
+            let staged = sb.git(&col, &["ls-files", "-s"]);
+            (rev(&sb, &col, "HEAD"), staged, snapshot(&col))
+        };
+        let before = state();
+        assert!(before.1.contains("\tFoo.yml") && before.1.contains("\tfoo.yml"));
+        // The second time matters: a name taken out by the first would now be deleted for all.
+        for time in 1..=2 {
+            let got = commit_all(&col, "m", &sb.options());
+            assert_eq!(told(got), staged_pair(), "{name}, time {time}");
+            assert_eq!(state(), before, "{name}, time {time}");
+        }
+    }
+}
+
+// The steps are the guide's, so they are proved here.
+#[test]
+fn the_guides_steps_finish_an_open_merge() {
+    for rebase in [false, true] {
+        let sb = Sandbox::new();
+        let col = branched(&sb);
+        if !ignores_case(&col) {
+            return;
+        }
+        if rebase {
+            sb.git(&col, &["switch", "-q", "clash"]);
+            resolved(&sb, &col, &["rebase", "-q", "main"]);
+        } else {
+            sb.git(&col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+        }
+        told(commit_all(&col, "m", &sb.options()));
+        sb.git(&col, &["mv", "Foo.yml", "Foo-2.yml"]);
+        sb.git(&col, &["restore", "Foo-2.yml", "foo.yml"]);
+        if rebase {
+            sb.git(&col, &["-c", "core.editor=true", "rebase", "--continue"]);
+            assert_eq!(sb.git(&col, &["branch", "--show-current"]), "clash\n");
+            assert_eq!(rev(&sb, &col, "HEAD^"), rev(&sb, &col, "main"));
+        } else {
+            let mine = rev(&sb, &col, "HEAD");
+            sb.git(&col, &["commit", "-q", "-m", "Rename Foo.yml"]);
+            let parents = [rev(&sb, &col, "HEAD^1"), rev(&sb, &col, "HEAD^2")];
+            assert_eq!(parents, [mine, rev(&sb, &col, "side")]);
+        }
+        assert_eq!(sb.git(&col, &["show", "HEAD:Foo-2.yml"]), "mine\n");
+        assert_eq!(sb.git(&col, &["show", "HEAD:foo.yml"]), "theirs\n");
+        assert!(clean(&sb, &col));
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+    }
+}
+
+#[test]
+fn an_open_merge_without_a_pair_still_commits() {
+    let sb = Sandbox::new();
+    let col = branched(&sb);
+    let (mine, plain) = (rev(&sb, &col, "main"), rev(&sb, &col, "plain"));
+    sb.git(&col, &["merge", "-q", "--no-commit", "--no-ff", "plain"]);
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+    let parents = [rev(&sb, &col, "HEAD^1"), rev(&sb, &col, "HEAD^2")];
+    assert_eq!(parents, [mine, plain]);
+    let want = [
+        "Foo.yml",
+        "a.txt",
+        "b.txt",
+        "opencollection.yml",
+        "other.yml",
+    ];
+    assert_eq!(in_commit(&sb, &col), want);
+    assert!(clean(&sb, &col));
+}

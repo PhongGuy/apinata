@@ -24,7 +24,8 @@ use super::{
 /// not have is never committed: git is made to ignore it, and where that fails nothing is
 /// committed and the error is `Unfinished`. While a file has an unresolved conflict, or no branch
 /// is checked out, nothing is staged or written either, and the error is `Held`. Nor is it while
-/// HEAD holds two names that are one file on this disk, which is `Twins`.
+/// HEAD holds two names that are one file on this disk, which is `Twins`, or the index already
+/// does, as after a merge, which is `Unfinished`.
 pub fn commit_all(
     root: &Path,
     message: &str,
@@ -35,6 +36,7 @@ pub fn commit_all(
     settle_move(root, opts)?;
     let top = &top_folder(root, opts)?;
     no_pair_in_head(top, opts)?;
+    no_pair_in_index(top, opts)?;
     waits_for_the_person(top, opts)?;
     hide_dotenv(top, opts).map_err(uncommitted)?;
     write(&["add", "-A"], root, opts)?;
@@ -59,6 +61,19 @@ fn no_pair_in_head(top: &Path, opts: &GitOptions) -> Result<(), CommitError> {
         None => Ok(()),
         Some(Pair { first, second }) => Err(CommitError::Twins { first, second }),
     }
+}
+
+/// Answers `Unfinished` while the index holds two names that are one file on this disk. Before
+/// `add -A` they come from a merge, a pick, a rebase or a person, and taking one out would make
+/// the next commit delete that file for everybody.
+fn no_pair_in_index(top: &Path, opts: &GitOptions) -> Result<(), GitError> {
+    let Some(Pair { first, second }) = twins::pairs_in_index(top, opts)?.into_iter().next() else {
+        return Ok(());
+    };
+    Err(GitError::Unfinished(format!(
+        "Nothing was committed: {first} and {second} are both in git's index and are the same \
+         file on this computer's disk. Don't delete, rename or abort anything here; see the guide."
+    )))
 }
 
 /// Answers `Held` while a file has an unresolved conflict or no branch is checked out. A finished
