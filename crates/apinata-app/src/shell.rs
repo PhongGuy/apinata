@@ -594,6 +594,11 @@ impl Shell {
                 }
             }
         }));
+        // Dialogs draw outside the shell, so focus coming in means none has it any more. Focus
+        // listeners run while a frame draws, when a change would not show.
+        subscriptions.push(cx.on_focus_in(&focus, window, |_, window, cx| {
+            window.defer(cx, crate::input_rest::settle);
+        }));
         let me = window.window_handle();
         subscriptions.push(cx.intercept_keystrokes({
             let (stand_in, shell) = (Rc::clone(&stand_in), focus.clone());

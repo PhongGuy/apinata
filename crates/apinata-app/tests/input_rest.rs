@@ -5,12 +5,15 @@ use crate::support;
 use crate::support::Opened as _;
 
 use apinata_app::env_table::{EnvRow, EnvVarTable};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, IntoElement,
     ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
     WindowOptions, div, px, size,
 };
+use std::time::Duration;
 use support::*;
 
 const LONG: &str = "https://jsonplaceholder.typicode.com/users/1/posts/2/comments/3/albums/4/photos/5/todos/6/users/7/posts/8/comments/9";
@@ -141,4 +144,181 @@ fn switching_windows_leaves_the_field_as_it_was(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(scroll_x(cx, &input), before, "the end stays in view");
     assert_eq!(input.read_with(cx, |s, _| s.cursor()), LONG.len());
+}
+
+// The real shell with a request open and `/a` typed at the end of its URL.
+fn typed_in_url(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    type_at_end(cx, s.win, None, "url", "/a");
+    frame(cx, s.win);
+    (col, s)
+}
+
+fn url_text(cx: &mut TestAppContext, s: &Started) -> String {
+    view_of(cx, &s.ws, &s.root, "a.yml").url.clone()
+}
+
+fn palette(cx: &mut TestAppContext, s: &Started) {
+    press_key(cx, s.win, &secondary("shift-p"));
+    assert!(present(cx, s.win, "command-palette"));
+}
+
+// Runs the first command the palette finds for `name`.
+fn run_command(cx: &mut TestAppContext, s: &Started, name: &str) {
+    palette(cx, s);
+    type_text(cx, s, name);
+    press_key(cx, s.win, "enter");
+    after_close(cx, s);
+}
+
+fn type_text(cx: &mut TestAppContext, s: &Started, text: &str) {
+    cx.update_window(s.win, |_, w, cx| w.input(text, cx))
+        .unwrap();
+    frame(cx, s.win);
+}
+
+fn dialog_open(cx: &mut TestAppContext, s: &Started) -> bool {
+    cx.update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
+        .unwrap()
+}
+
+// A closing dialog gives the focus back only once it has faded out.
+fn after_close(cx: &mut TestAppContext, s: &Started) {
+    for _ in 0..2 {
+        frame(cx, s.win);
+        cx.executor().advance_clock(Duration::from_millis(300));
+    }
+    frame(cx, s.win);
+}
+
+fn escape(cx: &mut TestAppContext, s: &Started) {
+    press_key(cx, s.win, "escape");
+    after_close(cx, s);
+    assert!(!dialog_open(cx, s), "closed");
+}
+
+// Where the caret of the focused field at `id` stands is where the next letter goes, so the
+// tests type one.
+#[gpui_kit::test]
+fn typing_goes_on_where_it_was_after_the_palette_closes(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    palette(cx, &s);
+    escape(cx, &s);
+    assert!(holds_focus(cx, s.win, "url"));
+    type_text(cx, &s, "b");
+    assert_eq!(url_text(cx, &s), "http://x/0/ab");
+}
+
+#[gpui_kit::test]
+fn typing_goes_on_in_the_middle_of_the_text_too(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    press_key(cx, s.win, "left");
+    palette(cx, &s);
+    escape(cx, &s);
+    type_text(cx, &s, "b");
+    assert_eq!(url_text(cx, &s), "http://x/0/ba");
+}
+
+#[gpui_kit::test]
+fn typing_goes_on_where_it_was_after_preferences_close(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    open_prefs(cx, &s);
+    escape(cx, &s);
+    assert!(holds_focus(cx, s.win, "url"));
+    type_text(cx, &s, "b");
+    assert_eq!(url_text(cx, &s), "http://x/0/ab");
+}
+
+#[gpui_kit::test]
+fn typing_goes_on_after_a_command_that_opens_a_dialog_of_its_own(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    run_command(cx, &s, "preferences");
+    assert!(dialog_open(cx, &s), "Preferences");
+    escape(cx, &s);
+    assert!(holds_focus(cx, s.win, "url"));
+    type_text(cx, &s, "b");
+    assert_eq!(url_text(cx, &s), "http://x/0/ab");
+}
+
+#[gpui_kit::test]
+fn a_second_dialog_in_a_row_keeps_the_place_as_well(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    for _ in 0..3 {
+        palette(cx, &s);
+        escape(cx, &s);
+    }
+    type_text(cx, &s, "b");
+    assert_eq!(url_text(cx, &s), "http://x/0/ab");
+}
+
+#[gpui_kit::test]
+fn a_command_that_moves_the_focus_leaves_the_url_at_its_start(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    run_command(cx, &s, "filter requests");
+    assert!(!holds_focus(cx, s.win, "url"));
+    press_key(cx, s.win, &secondary("shift-p"));
+    escape(cx, &s);
+    // Focus as Tab brings it: no click places the caret, and the field selects nothing.
+    let url = url_input(cx, &s);
+    cx.update_window(s.win, |_, w, cx| {
+        let handle = url.read(cx).focus_handle(cx);
+        handle.focus(w, cx);
+    })
+    .unwrap();
+    frame(cx, s.win);
+    assert_eq!(url.read_with(cx, |u, _| u.cursor()), 0);
+}
+
+#[gpui_kit::test]
+fn a_field_left_with_tab_inside_a_dialog_shows_its_start(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    let prefs = open_prefs(cx, &s);
+    let search = prefs.read_with(cx, |p, _| p.search().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        search.read(cx).focus_handle(cx).focus(w, cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    type_text(cx, &s, "zoom");
+    assert_eq!(search.read_with(cx, |i, _| i.cursor()), 4);
+    press_key(cx, s.win, "tab");
+    frame(cx, s.win);
+    assert_eq!(search.read_with(cx, |i, _| i.cursor()), 0);
+}
+
+#[gpui_kit::test]
+fn a_selection_survives_a_dialog(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    press_key(cx, s.win, "shift-left");
+    palette(cx, &s);
+    escape(cx, &s);
+    type_text(cx, &s, "b");
+    assert_eq!(url_text(cx, &s), "http://x/0/b", "the selected letter");
+}
+
+// The keyboard comes back only once the dialog has faded; a click before that decides.
+#[gpui_kit::test]
+fn a_click_while_the_dialog_fades_places_the_caret(cx: &mut TestAppContext) {
+    let (_col, s) = typed_in_url(cx);
+    palette(cx, &s);
+    press_key(cx, s.win, "escape");
+    let middle = bounds_of(cx, s.win, "url").size.height / 2.;
+    cx.update_window(s.win, |_, w, cx| {
+        w.click_at("url", gpui_kit::point(px(1.), middle), cx)
+    })
+    .unwrap();
+    after_close(cx, &s);
+    type_text(cx, &s, "b");
+    assert_eq!(url_text(cx, &s), "bhttp://x/0/a");
+}
+
+fn url_input(cx: &mut TestAppContext, s: &Started) -> Entity<InputState> {
+    let tab = s.ws.read_with(cx, |w, _| w.tabs().active().map(|e| e.id));
+    let editor = editor_of(cx, s, tab.expect("an open tab"));
+    editor.read_with(cx, |e, _| e.url_input().clone())
 }
