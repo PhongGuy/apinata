@@ -129,8 +129,8 @@ fn a_conflict_opens_the_local_copy_under_the_changed_on_disk_banner(cx: &mut Tes
     sb.git(&mate, &["push", "-q"]);
     std::fs::write(col.path().join("a.yml"), request("a", "http://x/mine")).unwrap();
     wait_for(cx, "the copy", |_| copies_dir(&s).join("a.yml").is_file());
-    // The copy is kept before the pull resets the tree, so the request can still be out of the
-    // tree from the rebase's conflict markers; open it once the adopted copy is in the snapshot.
+    // The copy is kept before the pull resets the tree, so the request can still be missing or
+    // cut off on disk; open it once the adopted copy is in the snapshot.
     wait_for(cx, "the copy adopted", |cx| {
         s.ws.read_with(cx, |w, cx| {
             w.request(&root, &ip("a.yml"), cx)
@@ -159,10 +159,11 @@ fn a_conflict_opens_the_local_copy_under_the_changed_on_disk_banner(cx: &mut Tes
     });
 }
 
-/// A `git` first on the PATH that holds `rebase --abort` until `<gate>/go` exists, touching
-/// `<gate>/waiting` once it holds, so a test can look at the tree a stopped rebase leaves.
+/// A `git` first on the PATH that holds the hard reset of a conflicted pull in `col` until
+/// `<gate>/go` exists. It first leaves `a.yml` cut off, as git does halfway, and touches
+/// `<gate>/waiting`. A conflict marker in `a.yml` at any git call leaves `<gate>/marker`.
 #[cfg(unix)]
-fn held_abort(gate: &std::path::Path) -> std::ffi::OsString {
+fn held_reset(gate: &std::path::Path, col: &std::path::Path, theirs: &str) -> std::ffi::OsString {
     use std::os::unix::fs::PermissionsExt as _;
     let path = std::env::var_os("PATH").unwrap();
     let real = std::env::split_paths(&path)
@@ -171,15 +172,39 @@ fn held_abort(gate: &std::path::Path) -> std::ffi::OsString {
         .unwrap();
     let bin = gate.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let script = format!(
-        "#!/bin/sh\ncase \" $* \" in *\" rebase --abort \"*)\n  touch '{g}/waiting'\n  i=0\n  while [ ! -e '{g}/go' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done;;\nesac\nexec '{real}' \"$@\"\n",
-        g = gate.display(),
-        real = real.display(),
-    );
+    // Cut inside the quoted URL, so the half that is there does not parse.
+    let cut = theirs.find("theirs").unwrap() + 2;
+    std::fs::write(gate.join("cut"), &theirs[..cut]).unwrap();
+    // The folder is compared too: the replay of my commits runs in a worktree of its own.
+    const BODY: &str = r#"#!/bin/sh
+case " $* " in *" reset -q --hard "*)
+  if [ . -ef '@COL@' ] && [ ! -e '@GATE@/waiting' ]; then
+    rm -f '@COL@/a.yml'
+    cat '@GATE@/cut' > '@COL@/a.yml'
+    touch '@GATE@/waiting'
+    i=0
+    while [ ! -e '@GATE@/go' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+  fi;;
+esac
+if grep -qE '^(<<<<<<<|=======|>>>>>>>)' '@COL@/a.yml' 2>/dev/null; then touch '@GATE@/marker'; fi
+exec '@REAL@' "$@"
+"#;
+    let script = BODY
+        .replace("@COL@", col.to_str().unwrap())
+        .replace("@GATE@", gate.to_str().unwrap())
+        .replace("@REAL@", real.to_str().unwrap());
     let wrapper = bin.join("git");
     std::fs::write(&wrapper, script).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap()
+}
+
+/// No git call of the pull found a conflict marker in `a.yml`, and none is there now.
+#[cfg(unix)]
+fn assert_no_marker(gate: &std::path::Path, col: &std::path::Path) {
+    assert!(!gate.join("marker").exists(), "a.yml held a marker");
+    let text = std::fs::read_to_string(col.join("a.yml")).unwrap();
+    assert!(!text.contains("<<<<<<<"), "{text}");
 }
 
 fn tab_open(cx: &mut TestAppContext, s: &Started, item: &str) -> bool {
@@ -189,8 +214,8 @@ fn tab_open(cx: &mut TestAppContext, s: &Started, item: &str) -> bool {
     })
 }
 
-// The rebase is held where it stopped on the conflict until the workspace has seen the
-// conflict markers, so the half-merged tree has every chance to reach the open tab.
+// The reset is held halfway until the workspace has seen the file it cut off, so the broken
+// tree has every chance to reach the open tab.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn an_open_request_keeps_its_tab_through_a_conflicted_pull(cx: &mut TestAppContext) {
@@ -200,22 +225,29 @@ fn an_open_request_keeps_its_tab_through_a_conflicted_pull(cx: &mut TestAppConte
     let s = app(cx, &sb, &col);
     let root = s.root.clone();
     let gate = sb.path().join("gate");
-    let options = sb.options().env("PATH", held_abort(&gate));
+    let theirs = request("a", "http://x/theirs");
+    let options = (sb.options()).env("PATH", held_reset(&gate, col.path(), &theirs));
     start_team_with(cx, options, &s, Duration::from_millis(50));
     let opened =
         s.ws.update(cx, |w, cx| w.open_item(&root, ip("a.yml"), false, cx));
     assert!(opened.is_some(), "a.yml did not open");
     let mate = sb.path().join("mate");
-    write(&mate, "a.yml", &request("a", "http://x/theirs"));
+    write(&mate, "a.yml", &theirs);
     sb.commit_all(&mate, "theirs");
     sb.git(&mate, &["push", "-q"]);
     std::fs::write(col.path().join("a.yml"), request("a", "http://x/mine")).unwrap();
-    wait_for(cx, "the rebase to stop", |_| gate.join("waiting").exists());
-    wait_for(cx, "the markers to reach the workspace", |cx| {
+    wait_for(cx, "the reset to stop halfway", |_| {
+        gate.join("waiting").exists()
+    });
+    // An earlier event of the pull may hold reloads already, so the watcher gets its time.
+    settle(cx);
+    wait_for(cx, "the broken file to reach the workspace", |cx| {
         s.ws.read_with(cx, |w, cx| {
             w.reloads_held(&root) || w.request(&root, &ip("a.yml"), cx).is_none()
         })
     });
+    // A cut-off file would turn the tab into one for a broken file, so look while git is held.
+    assert!(tab_open(cx, &s, "a.yml"), "the cut-off file took the tab");
     std::fs::write(gate.join("go"), "").unwrap();
     wait_for(cx, "the copy adopted", |cx| {
         s.ws.read_with(cx, |w, cx| {
@@ -223,6 +255,7 @@ fn an_open_request_keeps_its_tab_through_a_conflicted_pull(cx: &mut TestAppConte
                 .is_some_and(|r| r.disk == DiskState::Changed)
         })
     });
+    assert_no_marker(&gate, col.path());
     assert!(tab_open(cx, &s, "a.yml"), "the tab on a.yml closed");
     wait_for(cx, "the banner", |cx| {
         frame(cx, s.win);
@@ -230,7 +263,7 @@ fn an_open_request_keeps_its_tab_through_a_conflicted_pull(cx: &mut TestAppConte
     });
 }
 
-// Unsaved edits on top of the conflicted save must outlive the half-merged tree too.
+// Unsaved edits on top of the conflicted save must outlive the broken tree too.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn unsaved_edits_survive_a_conflicted_pull(cx: &mut TestAppContext) {
@@ -240,13 +273,14 @@ fn unsaved_edits_survive_a_conflicted_pull(cx: &mut TestAppContext) {
     let s = app(cx, &sb, &col);
     let root = s.root.clone();
     let gate = sb.path().join("gate");
-    let options = sb.options().env("PATH", held_abort(&gate));
+    let theirs = request("a", "http://x/theirs");
+    let options = (sb.options()).env("PATH", held_reset(&gate, col.path(), &theirs));
     start_team_with(cx, options, &s, Duration::from_millis(50));
     let opened =
         s.ws.update(cx, |w, cx| w.open_item(&root, ip("a.yml"), false, cx));
     assert!(opened.is_some(), "a.yml did not open");
     let mate = sb.path().join("mate");
-    write(&mate, "a.yml", &request("a", "http://x/theirs"));
+    write(&mate, "a.yml", &theirs);
     sb.commit_all(&mate, "theirs");
     sb.git(&mate, &["push", "-q"]);
     s.ws.update(cx, |w, cx| {
@@ -254,13 +288,23 @@ fn unsaved_edits_survive_a_conflicted_pull(cx: &mut TestAppContext) {
         w.send(&root, Command::Save(Target::Request(ip("a.yml"))), cx);
         w.send(&root, edit_url("a.yml", "http://x/draft"), cx);
     });
-    wait_for(cx, "the rebase to stop", |_| gate.join("waiting").exists());
-    wait_for(cx, "the markers to reach the workspace", |cx| {
+    wait_for(cx, "the reset to stop halfway", |_| {
+        gate.join("waiting").exists()
+    });
+    // An earlier event of the pull may hold reloads already, so the watcher gets its time.
+    settle(cx);
+    wait_for(cx, "the broken file to reach the workspace", |cx| {
         s.ws.read_with(cx, |w, cx| {
             w.reloads_held(&root)
                 || (w.request(&root, &ip("a.yml"), cx)).is_none_or(|r| r.disk == DiskState::Broken)
         })
     });
+    // A cut-off file would turn the tab into one for a broken file, so look while git is held.
+    assert!(tab_open(cx, &s, "a.yml"), "the cut-off file took the tab");
+    let held =
+        s.ws.read_with(cx, |w, cx| w.request(&root, &ip("a.yml"), cx).unwrap());
+    assert_eq!(held.url, "http://x/draft", "the draft during the reset");
+    assert!(held.disk != DiskState::Broken, "the cut-off file was read");
     std::fs::write(gate.join("go"), "").unwrap();
     wait_for(cx, "the pull to settle", |cx| {
         s.ws.read_with(cx, |w, cx| {
@@ -268,6 +312,7 @@ fn unsaved_edits_survive_a_conflicted_pull(cx: &mut TestAppContext) {
                 .is_some_and(|r| r.disk == DiskState::Changed)
         })
     });
+    assert_no_marker(&gate, col.path());
     assert!(tab_open(cx, &s, "a.yml"), "the tab on a.yml closed");
     let view =
         s.ws.read_with(cx, |w, cx| w.request(&root, &ip("a.yml"), cx).unwrap());
