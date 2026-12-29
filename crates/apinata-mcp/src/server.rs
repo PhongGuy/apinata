@@ -2163,7 +2163,9 @@ impl ApinataServer {
                        Send `paths` (collection-relative files or folders, `[\".\"]` for \
                        everything) to stage them first, or leave it out to commit what is \
                        already staged. Refused when `paths` is given and other files are \
-                       already staged. The repository's git hooks run, and a hook failure is \
+                       already staged. A folder is refused while a file in it has a conflict; \
+                       name the file itself once it is resolved, beside the folder if the rest \
+                       should go in too. The repository's git hooks run, and a hook failure is \
                        returned as the error. Returns the new commit's `short_id` and \
                        `subject`.",
         annotations(destructive_hint = false, open_world_hint = false)

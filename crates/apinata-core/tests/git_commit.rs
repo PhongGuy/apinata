@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use apinata_core::{
     CommitError, CommitOutcome, FileStatus, GitError, GitOptions, GitState, StageState,
-    collection_status_with, commit, conflicts_under, stage, unstage,
+    collection_status_with, commit, conflict_refusal, conflicts_under, stage, unstage,
 };
 use git_support::{Sandbox, assert_no_ambient_identity, write};
 
@@ -1285,4 +1285,25 @@ fn unstaging_everything_beside_a_conflict_takes_a_hidden_submodule_too() {
     unstage(&col, &["."], &sb.options()).expect("unstage");
     assert_eq!(sb.git(&col, &["ls-files", "module"]), "");
     assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+}
+
+#[test]
+fn the_refusal_names_the_first_conflict_and_counts_the_rest() {
+    assert_eq!(conflict_refusal(&[]), None);
+    let text = |names: &[&str]| conflict_refusal(&paths(names)).expect("a refusal");
+    assert_eq!(
+        text(&["a.yml"]),
+        "a.yml still has a conflict from git, so nothing was staged or committed. Resolve it, \
+         then commit it by its own name."
+    );
+    assert_eq!(
+        text(&["a.yml", "b.yml"]),
+        "a.yml and 1 more file still have conflicts from git, so nothing was staged or \
+         committed. Resolve them, then name each file."
+    );
+    assert_eq!(
+        text(&["a.yml", "b.yml", "c.yml"]),
+        "a.yml and 2 more files still have conflicts from git, so nothing was staged or \
+         committed. Resolve them, then name each file."
+    );
 }

@@ -296,6 +296,27 @@ pub fn conflicts_under(
         .collect())
 }
 
+/// Why a commit that would stage `files`, which [`conflicts_under`] found, is refused; `None`
+/// without any.
+pub fn conflict_refusal(files: &[PathBuf]) -> Option<String> {
+    let (first, more) = files.split_first()?;
+    let first = first.display();
+    let others = match more.len() {
+        0 => {
+            return Some(format!(
+                "{first} still has a conflict from git, so nothing was staged or committed. \
+                 Resolve it, then commit it by its own name."
+            ));
+        }
+        1 => "1 more file".to_owned(),
+        n => format!("{n} more files"),
+    };
+    Some(format!(
+        "{first} and {others} still have conflicts from git, so nothing was staged or \
+         committed. Resolve them, then name each file."
+    ))
+}
+
 /// `path` without a leading `./`; empty for the collection itself.
 fn plain(path: &Path) -> PathBuf {
     path.components()

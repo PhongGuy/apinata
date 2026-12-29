@@ -68,8 +68,8 @@ use std::time::Duration;
 use serde::Serialize;
 
 pub use write::{
-    CommitError, CommitOutcome, IdentityScope, commit, conflicts_under, set_identity, stage,
-    unstage,
+    CommitError, CommitOutcome, IdentityScope, commit, conflict_refusal, conflicts_under,
+    set_identity, stage, unstage,
 };
 
 /// The most changed files [`collection_status`] reports before it sets `truncated`.
