@@ -168,6 +168,20 @@ fn a_folder_and_a_file_in_each_others_place_are_refused() {
 }
 
 #[test]
+fn a_folder_by_the_name_of_my_env_is_refused() {
+    for go in [by_hand as Go, pulled as Go] {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[]);
+        write(&col, ".env", SECRET);
+        teammate(&sb, &[(".env/x", Some("x\n"))]);
+        for _ in 0..2 {
+            stopped(go, &sb, &col, &[".env"]);
+        }
+        assert_eq!(text(&col, ".env"), SECRET);
+    }
+}
+
+#[test]
 fn a_folder_that_loses_nothing_does_not_stop_a_pull() {
     let sb = Sandbox::new();
     let base = [("d/r.yml", Some("r\n")), ("f", Some("f\n"))];
