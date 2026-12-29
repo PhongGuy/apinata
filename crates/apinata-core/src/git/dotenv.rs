@@ -482,8 +482,11 @@ pub(super) fn first_to_go<'a>(
 
     // The reset deletes what only the index has, but `release_dotenv` keeps a `.env`.
     let mut staged = list(&["ls-files", "--cached", "-z"])?;
-    staged
-        .retain(|path| !last_name(path).eq_ignore_ascii_case(b".env") && !held.contains(&path[..]));
+    staged.retain(|path| {
+        let name = last_name(path);
+        let released = name == b".env" || (folds && name.eq_ignore_ascii_case(b".env"));
+        !released && !held.contains(&path[..])
+    });
     let staged: Vec<PathBuf> = staged.iter().filter_map(|path| on_disk(path)).collect();
     // The clean deletes what no rule hides. Another repository's folder ends in `/`, and the clean
     // leaves it alone.
@@ -523,7 +526,7 @@ pub(super) fn first_to_go<'a>(
             || (top.join(&link.target).is_file()
                 && (head.iter())
                     .any(|(path, entry)| below(path) && (path != end || entry.is_submodule())));
-        if gives_way || staged.iter().chain(&open).any(below) {
+        if gives_way || git_refuses(&link.target) || staged.iter().chain(&open).any(below) {
             return Ok(Some(link));
         }
         if head.iter().any(|(path, _)| path == end) {
@@ -536,6 +539,13 @@ pub(super) fn first_to_go<'a>(
         }
     }
     Ok(None)
+}
+
+/// Whether `path` lies in a folder such as `.GIT`, which no list here names. On a disk that minds
+/// case that is an ordinary folder to the clean.
+fn git_refuses(path: &Path) -> bool {
+    let mut parts = path.components().map(Component::as_os_str);
+    parts.any(|part| part != ".git" && part.eq_ignore_ascii_case(".git"))
 }
 
 /// What a link says, as git stores it.

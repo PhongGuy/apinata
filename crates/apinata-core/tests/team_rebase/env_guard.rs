@@ -1236,6 +1236,22 @@ fn a_link_in_place_of_the_teams_env_goes_when_its_file_is_the_teams() {
     assert!(clean(&sb, &col));
 }
 
+// Only a disk that minds case keeps these names apart from `.env` and `.git`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linked_file_with_a_name_in_capitals_stops_the_discard() {
+    for (target, staged) in [(".ENV", true), (".ENV", false), ("x/.GIT/key", false)] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        write(&col, target, SECRET);
+        link(&col, ".env", target);
+        if staged {
+            sb.git(&col, &["add", target]);
+        }
+        refused_every_time(&sb, &col, ".env", target);
+    }
+}
+
 /// A clone with a submodule `sub`; git is set to have a reset change submodules as well.
 #[cfg(unix)]
 fn with_submodule(sb: &Sandbox) -> PathBuf {
