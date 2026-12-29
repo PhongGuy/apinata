@@ -758,6 +758,16 @@ impl CompareState {
     }
 }
 
+// How the event list was last drawn.
+#[derive(Clone, Copy, Default)]
+struct EventsDrawn {
+    // The row height asked for.
+    row: Pixels,
+    count: usize,
+    // Whether the list stays at its end after its rows changed height there.
+    hold_end: bool,
+}
+
 /// Shows one `SendModel`'s state: a placeholder while idle or sending, else the result.
 pub struct ResponsePane {
     renders: usize,
@@ -774,6 +784,7 @@ pub struct ResponsePane {
     live_scroll: UniformListScrollHandle,
     // The Events list's scroll; live, it follows the newest event while it sits at the end.
     events_scroll: UniformListScrollHandle,
+    events_drawn: Cell<EventsDrawn>,
     // Scrolls the Timeline to whichever of its eyes Tab lands on.
     timeline_follow: FocusFollow,
     // Whether the send is streaming, so a stream that just ended seeds its Events list.
@@ -1019,6 +1030,7 @@ impl ResponsePane {
             min: MinWidths::default(),
             live_scroll: UniformListScrollHandle::new(),
             events_scroll: UniformListScrollHandle::new(),
+            events_drawn: Cell::default(),
             timeline_follow: FocusFollow::default(),
             streaming: false,
             events_tab: false,
@@ -3830,7 +3842,7 @@ impl ResponsePane {
                 self.console_list(console, cx)
             }
             ResponseTab::Compare => self.compare_body(window, cx),
-            ResponseTab::Events => self.events_body(cx),
+            ResponseTab::Events => self.events_body(window, cx),
             ResponseTab::Visualize => self.visualize.clone().into_any_element(),
         }
     }
@@ -5248,6 +5260,9 @@ impl ResponsePane {
 
     // Picks stream event `ix` for the detail panel; picking it again closes the panel.
     fn select_event(&mut self, ix: u64, cx: &mut Context<Self>) {
+        // The details take room from the list; the picked row must not scroll out for them.
+        let drawn = self.events_drawn.get_mut();
+        drawn.hold_end = false;
         self.selected_event = (self.selected_event != Some(ix)).then_some(ix);
         cx.notify();
     }
@@ -5338,19 +5353,60 @@ impl ResponsePane {
         self.send.read(cx).live().map_or(0, |l| l.dropped_events())
     }
 
+    // The list keeps its scroll in pixels, so rows of another height would bring other events
+    // into view: the first one showing goes back to the top, and a list at its end stays there.
+    fn keep_events_place(&self, row: Pixels, count: usize) {
+        let drawn = self.events_drawn.get();
+        let changed = row != drawn.row && drawn.count > 0 && count > 0;
+        let at_end = self.events_scroll.is_scrolled_to_end() == Some(true);
+        // The panes around the list can settle a frame after the rows, so it holds its end until
+        // something else moves it.
+        let hold_end = at_end && (changed || (drawn.hold_end && drawn.count == count));
+        self.events_drawn.set(EventsDrawn {
+            row,
+            count,
+            hold_end,
+        });
+        let state = self.events_scroll.0.borrow();
+        if hold_end {
+            state.base_handle.scroll_to_bottom();
+            return;
+        }
+        let Some(size) = state.last_item_size.filter(|_| changed) else {
+            return;
+        };
+        // The height the rows were laid out at, which rounding sets apart from the one asked for.
+        let old_row = f32::from(size.contents.height) / drawn.count as f32;
+        let offset = f32::from(state.base_handle.offset().y);
+        drop(state);
+        if old_row > 0. {
+            let top = ((0.5 - offset) / old_row).floor() as usize;
+            self.events_scroll
+                .scroll_to_item_strict(top.min(count - 1), ScrollStrategy::Top);
+        }
+    }
+
     // The Events tab: the filter field, a muted note when old events were dropped or none came,
     // the rows, and the picked event's details under them.
-    fn events_body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn events_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let live = self.send.read(cx).live().is_some();
         let dropped = self.events_dropped(cx);
         let kept = self.shown_list(cx);
         let total = self.events_total(kept.as_ref(), cx);
         let shown = self.visible_events(kept.as_ref(), cx).map(Rc::new);
         let count = shown.as_ref().map_or(total, |s| s.len());
+        let row = style::resolve(style::table_row(cx), window);
         // Stay on the newest event only while a live list already sat at its end.
         if live && count > 0 && self.events_scroll.is_scrolled_to_end().unwrap_or(true) {
             self.events_scroll
                 .scroll_to_item(count - 1, ScrollStrategy::Bottom);
+            self.events_drawn.set(EventsDrawn {
+                row,
+                count,
+                hold_end: false,
+            });
+        } else {
+            self.keep_events_place(row, count);
         }
         let send = self.send.clone();
         let pane = cx.entity();
@@ -5786,7 +5842,7 @@ impl ResponsePane {
                 .gap_2()
                 .child(header)
                 .children(waiting)
-                .child(self.events_body(cx))
+                .child(self.events_body(window, cx))
                 .into_any_element();
         }
         // Events on a plain body reads as Body, as it does once the response is done.

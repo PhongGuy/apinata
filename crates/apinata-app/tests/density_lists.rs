@@ -1,7 +1,7 @@
 //! The Density setting in the logs, the live events and the load figures.
 
 use crate::support;
-use crate::support::sse_server::{Script, event};
+use crate::support::sse_server::{Script, Step, event};
 use crate::support::*;
 
 use apinata_app::grpc_call_model::GrpcCallModel;
@@ -29,6 +29,40 @@ const HEIGHTS: [(Density, f32); 3] = [
     (Density::Default, 28.),
 ];
 const EVENTS: u64 = 200;
+
+// The first row of `list` that shows, wholly or in part.
+fn top_row(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    list: &'static str,
+    row: &'static str,
+) -> usize {
+    cx.update_window(win, |_, w, _| {
+        let top = w.find(list).bounds().top();
+        (0..EVENTS as usize)
+            .find(|ix| {
+                w.try_find((row, *ix))
+                    .is_some_and(|r| r.bounds().bottom() > top + px(1.))
+            })
+            .expect("a row in view")
+    })
+    .unwrap()
+}
+
+// Whether the last row ends inside the box of `list`.
+fn ends_with_last(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    list: &'static str,
+    row: &'static str,
+) -> bool {
+    cx.update_window(win, |_, w, _| {
+        let bottom = w.find(list).bounds().bottom();
+        w.try_find((row, EVENTS as usize - 1))
+            .is_some_and(|r| r.bounds().bottom() <= bottom + px(1.))
+    })
+    .unwrap()
+}
 
 // The log, at its end, is changed from Compact to Comfortable. The rows just above the view were
 // measured while they were in it, so without a new measure a wheel would count them too short
@@ -58,6 +92,7 @@ fn assert_log_follows(
             .unwrap();
         frame(cx, win);
     };
+    assert!(ends_with_last(cx, win, list, row), "it follows its end");
     wheel(cx, 100.);
     let after = bounds_of(cx, win, (row, ix)).top();
     let moved = f32::from(after - before);
@@ -66,9 +101,11 @@ fn assert_log_follows(
         "a 100 px wheel moved {moved} px"
     );
     wheel(cx, 700.);
+    let top = top_row(cx, win, list, row);
     for (density, height) in HEIGHTS {
         set_prefs(cx, |s| s.density = density);
         next_frame(cx, win);
+        assert_eq!(top_row(cx, win, list, row), top, "{density:?}: at the top");
         let rows: Vec<_> = cx
             .update_window(win, |_, w, _| {
                 (0..EVENTS as usize)
@@ -269,4 +306,183 @@ fn load_figures_follow_and_keep_their_text_in_the_row(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+const LIST: &str = "response-events";
+const ROW: &str = "event-row";
+
+// A response of 200 events in its Events tab, finished or still open.
+fn many_events(
+    cx: &mut TestAppContext,
+    live: bool,
+) -> (
+    tempfile::TempDir,
+    Started,
+    gpui_kit::Entity<apinata_app::request_editor::RequestEditor>,
+) {
+    http_ready(cx);
+    let mut steps: Vec<_> = (0..EVENTS).map(|k| event(&format!("m{k}"))).collect();
+    if !live {
+        steps.push(Step::Finish);
+    }
+    let server = sse(cx, Script::sse(steps));
+    let col = sse_collection(&server);
+    let s = started(cx, &col);
+    let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("send", cx))
+        .unwrap();
+    let editor = editor_of(cx, &s, tab);
+    let model = editor.read_with(cx, |e, _| e.send_model().clone());
+    if live {
+        wait_real(cx, |cx| {
+            model.read_with(cx, |m, _| {
+                m.live()
+                    .is_some_and(|l| l.events().len() == EVENTS as usize)
+            })
+        });
+    } else {
+        finished(cx, &model);
+    }
+    let pane = editor.read_with(cx, |e, _| e.response().clone());
+    pane.update(cx, |p, cx| p.set_tab(ResponseTab::Events, cx));
+    frame(cx, s.win);
+    frame(cx, s.win);
+    (col, s, editor)
+}
+
+fn wheel_events(cx: &mut TestAppContext, s: &Started, by: f32) {
+    let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+    cx.update_window(s.win, |_, w, cx| w.scroll(LIST, delta, cx))
+        .unwrap();
+    frame(cx, s.win);
+}
+
+// Changes the settings and draws once, as the app does: the first frame must be right already.
+fn change(
+    cx: &mut TestAppContext,
+    s: &Started,
+    f: impl FnOnce(&mut apinata_app::settings::Settings),
+) {
+    set_prefs(cx, f);
+    next_frame(cx, s.win);
+}
+
+fn assert_events_keep_their_top(cx: &mut TestAppContext, s: &Started) {
+    let top = top_row(cx, s.win, LIST, ROW);
+    assert!(top > 20, "scrolled well into the list: {top}");
+    for (density, _) in HEIGHTS {
+        change(cx, s, |p| p.density = density);
+        assert_eq!(top_row(cx, s.win, LIST, ROW), top, "{density:?}");
+    }
+    for zoom in [1.1, 1.2, 0.9, 1.] {
+        change(cx, s, |p| p.zoom = zoom);
+        assert_eq!(top_row(cx, s.win, LIST, ROW), top, "zoom {zoom}");
+    }
+    for round in 0..10 {
+        change(cx, s, |p| p.density = HEIGHTS[round % 3].0);
+    }
+    assert_eq!(
+        top_row(cx, s.win, LIST, ROW),
+        top,
+        "no drift in ten changes"
+    );
+}
+
+#[gpui_kit::test]
+fn scrolled_events_keep_their_top_row(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    // Not a whole number of rows, so the top row is partly hidden.
+    wheel_events(cx, &s, -(28. * 60. + 11.));
+    assert_events_keep_their_top(cx, &s);
+}
+
+#[gpui_kit::test]
+fn filtered_events_keep_their_top_row(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    replace_input(cx, s.win, None, "events-filter-input", "1");
+    frame(cx, s.win);
+    wheel_events(cx, &s, -(28. * 40.));
+    assert!(present(cx, s.win, (ROW, 42usize)));
+    assert!(!present(cx, s.win, (ROW, 119usize)), "fewer than all");
+    assert_events_keep_their_top(cx, &s);
+}
+
+#[gpui_kit::test]
+fn events_at_their_start_stay_there(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    for (density, _) in HEIGHTS {
+        change(cx, &s, |p| p.density = density);
+        assert_eq!(top_row(cx, s.win, LIST, ROW), 0, "{density:?}");
+    }
+}
+
+fn assert_events_stay_at_their_end(cx: &mut TestAppContext, s: &Started) {
+    wheel_events(cx, s, -100_000.);
+    assert!(ends_with_last(cx, s.win, LIST, ROW));
+    for (density, _) in HEIGHTS {
+        change(cx, s, |p| p.density = density);
+        assert!(ends_with_last(cx, s.win, LIST, ROW), "{density:?}");
+    }
+    for zoom in [1.5, 0.8, 1.] {
+        change(cx, s, |p| p.zoom = zoom);
+        assert!(ends_with_last(cx, s.win, LIST, ROW), "zoom {zoom}");
+    }
+}
+
+#[gpui_kit::test]
+fn finished_events_at_their_end_stay_there(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    assert_events_stay_at_their_end(cx, &s);
+}
+
+#[gpui_kit::test]
+fn live_events_at_their_end_stay_there(cx: &mut TestAppContext) {
+    let (_col, s, editor) = many_events(cx, true);
+    assert_events_stay_at_their_end(cx, &s);
+    let model = editor.read_with(cx, |e, _| e.send_model().clone());
+    model.update(cx, |m, cx| m.cancel(cx));
+    finished(cx, &model);
+}
+
+// The density can change while another tab of the response shows.
+#[gpui_kit::test]
+fn events_keep_their_top_row_while_another_tab_shows(cx: &mut TestAppContext) {
+    let (_col, s, editor) = many_events(cx, false);
+    wheel_events(cx, &s, -(28. * 60.));
+    let top = top_row(cx, s.win, LIST, ROW);
+    let pane = editor.read_with(cx, |e, _| e.response().clone());
+    pane.update(cx, |p, cx| p.set_tab(ResponseTab::Headers, cx));
+    frame(cx, s.win);
+    change(cx, &s, |p| p.density = Density::Comfortable);
+    pane.update(cx, |p, cx| p.set_tab(ResponseTab::Events, cx));
+    frame(cx, s.win);
+    assert_eq!(top_row(cx, s.win, LIST, ROW), top);
+}
+
+// Picking an event opens its details under the list, which gets shorter: the row stays in view.
+#[gpui_kit::test]
+fn an_event_picked_at_the_end_stays_in_view_after_a_density_change(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    wheel_events(cx, &s, -100_000.);
+    change(cx, &s, |p| p.density = Density::Comfortable);
+    let top = top_row(cx, s.win, LIST, ROW) + 1;
+    cx.update_window(s.win, |_, w, cx| w.click((ROW, top), cx))
+        .unwrap();
+    frame(cx, s.win);
+    frame(cx, s.win);
+    assert!(present(cx, s.win, (ROW, top)));
+    assert!(top_row(cx, s.win, LIST, ROW) <= top);
+}
+
+#[gpui_kit::test]
+fn a_wheel_leaves_the_end_after_a_density_change(cx: &mut TestAppContext) {
+    let (_col, s, _editor) = many_events(cx, false);
+    wheel_events(cx, &s, -100_000.);
+    change(cx, &s, |p| p.density = Density::Comfortable);
+    let before = bounds_of(cx, s.win, (ROW, 199usize)).top();
+    wheel_events(cx, &s, 5.);
+    frame(cx, s.win);
+    let after = bounds_of(cx, s.win, (ROW, 199usize)).top();
+    assert!((f32::from(after - before) - 5.).abs() <= 1., "{after:?}");
 }
