@@ -315,7 +315,8 @@ fn a_sibling_that_cannot_be_renumbered_does_not_fail_the_moves(cx: &mut TestAppC
         ("opencollection.yml", ROOT),
         ("r1.yml", &request("r1", "http://x/0")),
         ("r2.yml", &request("r2", "http://x/0")),
-        ("RO/folder.yml", &folder("RO")),
+        // Last, so closing the gap gives it a new number.
+        ("RO/folder.yml", &folder("RO").replace("seq: 1", "seq: 9")),
         ("Target/folder.yml", &folder("Target")),
     ]);
     let ro = dir.path().join("RO");
@@ -497,7 +498,8 @@ fn the_renumber_warning_precedes_the_moved_notice_through_the_shell(cx: &mut Tes
         ("opencollection.yml", ROOT),
         ("r1.yml", &request("r1", "http://x/0")),
         ("r2.yml", &request("r2", "http://x/0")),
-        ("RO/folder.yml", &folder("RO")),
+        // Last, so closing the gap gives it a new number.
+        ("RO/folder.yml", &folder("RO").replace("seq: 1", "seq: 9")),
         ("Target/folder.yml", &folder("Target")),
     ]);
     let ro = col.path().join("RO");

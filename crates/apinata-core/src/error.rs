@@ -1186,6 +1186,15 @@ pub enum TreeError {
         /// The item the operation was refused for.
         item: ItemPath,
     },
+    /// The item, or the sibling it was to go beside, takes no number, so nothing was moved.
+    #[error(
+        "`{item}` cannot be put in order: its file is broken, missing or of an unknown type, \
+         so nothing was moved"
+    )]
+    Unorderable {
+        /// The item that has no place in the order.
+        item: ItemPath,
+    },
     /// A folder pasted into itself or one of its own subfolders.
     #[error("A folder cannot be pasted into itself or one of its subfolders")]
     IntoItself {
@@ -1294,6 +1303,12 @@ pub enum TreeError {
         /// Where the item is now.
         moved: ItemPath,
         /// Why the renumbering stopped.
+        source: Box<TreeError>,
+    },
+    /// A move within one folder stopped while its numbers were written, so some may be new.
+    #[error("the new order could not be saved in full: {source}")]
+    OrderNotSaved {
+        /// Why the writing stopped.
         source: Box<TreeError>,
     },
     /// The trash refused the item, which is still where it was.

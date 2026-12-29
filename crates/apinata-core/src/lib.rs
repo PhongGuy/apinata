@@ -98,10 +98,6 @@ mod mcp_edit;
 mod method;
 mod mime_table;
 pub mod mock;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the tree starts using it in the next change")
-)]
 mod move_order;
 mod multipart;
 mod naming;

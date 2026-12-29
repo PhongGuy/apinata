@@ -520,6 +520,16 @@ impl Sibling<'_> {
             Sibling::Opaque(o) => o.seq(),
         }
     }
+
+    /// Whether the item can take a place among its siblings. A removed row, a folder whose
+    /// `folder.yml` is broken and an item of an unknown type cannot.
+    pub fn is_orderable(&self) -> bool {
+        match self {
+            Sibling::Folder(f) => !f.removed && !f.file_broken,
+            Sibling::Request(r) => r.disk_state() != DiskState::Removed,
+            Sibling::Opaque(o) => tree::opaque_class(o.kind()).is_some(),
+        }
+    }
 }
 
 impl Environment {

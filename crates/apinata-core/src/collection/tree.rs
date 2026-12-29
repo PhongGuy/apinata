@@ -3,8 +3,8 @@
 
 use super::paste::{Body, Content, Copied, create_synced};
 use super::{
-    Collection, ENVIRONMENTS_DIR, FOLDER_FILE, Folder, WORKSPACE_FILE, is_item_file, sort_lists,
-    sort_load_errors, walk,
+    Collection, ENVIRONMENTS_DIR, FOLDER_FILE, Folder, Sibling, WORKSPACE_FILE, is_item_file,
+    sort_lists, sort_load_errors, walk,
 };
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
@@ -14,6 +14,7 @@ use crate::in_place::{
 };
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
+use crate::move_order::{Listed, Numbers, Slot, close_up, place};
 use crate::naming::{
     create_unique, create_unique_numbered, next_unique, sanitize_name, suffixed,
     unique_rename_target, validate_name,
@@ -22,7 +23,7 @@ use crate::opaque::OpaqueItem;
 use crate::order;
 use crate::request::{RequestFile, RequestKind};
 use crate::sequence::{
-    SeqItem, place_restored, reorder_source, reorder_target, reset_order, return_ranked, sort_names,
+    SeqItem, place_restored, reorder_source, reset_order, return_ranked, sort_names,
 };
 use crate::trash::{Trash, TrashError, TrashHandle};
 use std::collections::BTreeSet;
@@ -34,7 +35,10 @@ use yaml_serde::{Mapping, Value};
 mod place;
 pub use place::SeqRecord;
 
-/// Where a dragged item is dropped: into a folder, or above or below a sibling.
+/// Where a dragged item is dropped: into a folder, above or below a sibling, or at the end of a
+/// folder. The sibling is one the folder shows there, whatever seqs the files hold. Folders are
+/// shown first, so a folder beside a request goes last of the folders, and a request beside a
+/// folder goes first of the requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DropTarget {
@@ -44,6 +48,8 @@ pub enum DropTarget {
     Before(ItemPath),
     /// Below this sibling.
     After(ItemPath),
+    /// Last of its kind in this folder, which may be the one it is in.
+    End(ItemPath),
 }
 
 /// How Bruno's numbering classes a sibling.
@@ -183,6 +189,15 @@ fn ahead_of(
         .collect()
 }
 
+/// How an opaque item of the type `kind` is numbered; `None` for a type that takes no number.
+pub(super) fn opaque_class(kind: &str) -> Option<Class> {
+    match kind {
+        "graphql" | "grpc" | "websocket" => Some(Class::Request),
+        "app" => Some(Class::App),
+        _ => None,
+    }
+}
+
 /// The siblings in `dir` that Bruno numbers: folders, `http` requests, and opaque items of a
 /// request type or `app`. An opaque item of any other kind is not a Bruno item and is skipped,
 /// as is a draft kept after its file or directory was removed: it is not on disk to count.
@@ -219,21 +234,14 @@ pub(super) fn numbered(dir_path: &ItemPath, dir: &Folder) -> Vec<Numbered> {
         push(r.file_name(), Class::Request, false, r.name(), seq, r.seq());
     }
     for o in &dir.opaque {
-        match o.kind() {
-            "graphql" | "grpc" | "websocket" => {
-                let seq = Some(o.seq().filter(|&s| s > 0).unwrap_or(1));
-                push(o.file_name(), Class::Request, false, o.name(), seq, o.seq());
-            }
-            "app" => push(
-                o.file_name(),
-                Class::App,
-                false,
-                o.name(),
-                Some(o.seq().unwrap_or(1)),
-                o.seq(),
-            ),
-            _ => {}
-        }
+        let Some(class) = opaque_class(o.kind()) else {
+            continue;
+        };
+        let seq = match class {
+            Class::App => o.seq().unwrap_or(1),
+            _ => o.seq().filter(|&s| s > 0).unwrap_or(1),
+        };
+        push(o.file_name(), class, false, o.name(), Some(seq), o.seq());
     }
     out
 }
@@ -1258,24 +1266,26 @@ impl Collection {
         })
     }
 
-    /// Move the item at `item` as a drop in Bruno's sidebar does, renumbering the source and
-    /// target directories; a taken file name in the target gets Bruno's numeric suffix. A
-    /// numbered item dropped `Inside` another folder takes the next `seq` there. Returns the
-    /// item's new path. A drop `Inside` the item's own parent changes nothing.
+    /// Move the item at `item` to where `to` says, from the order its folder shows, and renumber
+    /// what that takes in the folder it goes to and the one it leaves. A taken file name in the
+    /// target gets a numeric suffix. Returns the item's new path. A drop that leaves the folder's
+    /// order as it is, or one `Inside` the item's own parent, writes nothing.
     ///
     /// Fails with `NotFound` for an unknown item or target, `InvalidMove` for the root, a drop
-    /// on the item or under it, `Inside` a non-folder or beside the root, or into a path the
-    /// ignore rule hides, and `Conflict`, `ChangedOnDisk`, `UnsafeName` or `Io` like
+    /// on the item or under it, `Inside` or at the `End` of a non-folder, beside the root, or into
+    /// a path the ignore rule hides, and `Conflict`, `ChangedOnDisk`, `UnsafeName` or `Io` like
     /// [`Collection::delete`], also for a drop in the item's own folder. `TargetChangedOnDisk`
-    /// means the folder it was to go to is no longer a real one, and nothing moved. `Renumber`
-    /// means the item moved but a sibling's seq could not be written.
+    /// means the folder it was to go to is no longer a real one. `Unorderable` means the item or
+    /// the sibling takes no number; such an item still moves `Inside` or to the `End` of another
+    /// folder, as it is. `Refused` means a file to number holds an edit its kind refuses. All of
+    /// these come before the first write. `Renumber` means the item moved but a seq could not be
+    /// written, and `OrderNotSaved` that a move within one folder stopped while writing.
     pub fn move_item(&mut self, item: &ItemPath, to: DropTarget) -> Result<ItemPath, TreeError> {
         let invalid = || TreeError::InvalidMove { item: item.clone() };
         let source_dir = item.parent().ok_or_else(invalid)?;
-        let (target, below) = match &to {
-            DropTarget::Inside(t) => (t, None),
-            DropTarget::Before(t) => (t, Some(false)),
-            DropTarget::After(t) => (t, Some(true)),
+        let (target, into) = match &to {
+            DropTarget::Inside(t) | DropTarget::End(t) => (t, true),
+            DropTarget::Before(t) | DropTarget::After(t) => (t, false),
         };
         for path in [item, target] {
             if !self.exists(path) {
@@ -1283,83 +1293,86 @@ impl Collection {
             }
         }
         let under_item = target.as_str().starts_with(&format!("{}/", item.as_str()));
-        if target == item || under_item {
+        if target == item || under_item || (into && self.folder(target).is_none()) {
             return Err(invalid());
         }
-        let dir = match below {
-            None if self.folder(target).is_some() => target.clone(),
-            None => return Err(invalid()),
-            Some(_) => target.parent().ok_or_else(invalid)?,
+        let dir = if into {
+            target.clone()
+        } else {
+            target.parent().ok_or_else(invalid)?
         };
-        if dir != source_dir && self.is_ignored(&dir.to_path(&self.root).join(item.file_name())) {
+        let stays = dir == source_dir;
+        if !stays && self.is_ignored(&dir.to_path(&self.root).join(item.file_name())) {
             return Err(invalid());
         }
-        let source_list = self.renumberable(&source_dir);
-        let dragged = source_list
-            .iter()
-            .find(|n| n.path == *item)
-            .map(|n| n.item.clone());
         // Asked for a drop in the item's own folder too, which writes numbers through its path.
         let kind = Kind::of(self.folder(item).is_some());
         self.check_move(item, &dir, kind)?;
-        if dir == source_dir {
-            let (Some(below), Some(dragged)) = (below, dragged) else {
-                return Ok(item.clone());
-            };
-            let at = |p: &ItemPath| source_list.iter().position(|n| n.path == *p);
-            let (Some(t), Some(d)) = (at(target), at(item)) else {
-                return Ok(item.clone());
-            };
-            let changes = reorder_target(&items_of(&source_list), t, d, below, dragged.seq);
-            let changes = renumbered(&source_list, changes);
-            self.check_targets(&changes)?;
-            self.write_seqs(changes)?;
+
+        // Take the item out of the order shown, then work out the numbers that put it back in.
+        let mut left = self.orderable_rows(&source_dir);
+        let from = left.iter().position(|(path, _)| path == item);
+        let dragged = from.map(|at| left.remove(at).1);
+        let (others, left) = if stays {
+            (left, Vec::new())
+        } else {
+            (self.orderable_rows(&dir), left)
+        };
+        let rows: Vec<Listed> = others.iter().map(|(_, row)| *row).collect();
+        let from = from.filter(|_| stays);
+        let unorderable = |path: &ItemPath| TreeError::Unorderable { item: path.clone() };
+        let beside = |sibling: &ItemPath| {
+            let at = others.iter().position(|(path, _)| path == sibling);
+            at.ok_or_else(|| unorderable(sibling))
+        };
+        let numbers = match (&to, dragged) {
+            (DropTarget::Inside(_), _) if stays => return Ok(item.clone()),
+            (DropTarget::Inside(_), Some(_)) => Numbers {
+                item: Some(self.next_seq_without(&dir, item)),
+                ..Numbers::default()
+            },
+            (DropTarget::Inside(_), None) => Numbers::default(),
+            (DropTarget::End(_), None) if !stays => Numbers::default(),
+            (_, None) => return Err(unorderable(item)),
+            (DropTarget::Before(t), Some(row)) => place(&rows, row, from, Slot::Before(beside(t)?)),
+            (DropTarget::After(t), Some(row)) => place(&rows, row, from, Slot::After(beside(t)?)),
+            (DropTarget::End(_), Some(row)) => {
+                let next = self.next_seq_without(&dir, item);
+                place(&rows, row, from, Slot::Last { next })
+            }
+        };
+        let named = |list: &[(ItemPath, Listed)], numbers: Vec<(usize, u64)>| {
+            let paths = numbers
+                .into_iter()
+                .map(|(at, seq)| (list[at].0.clone(), seq));
+            paths.collect::<Vec<_>>()
+        };
+        let gap: Vec<Listed> = left.iter().map(|(_, row)| *row).collect();
+        let mut changes = named(&left, close_up(&gap));
+        changes.extend(named(&others, numbers.others));
+
+        // The item's own write is checked too, while it still sits at its old path.
+        let own = |path: &ItemPath| numbers.item.map(|seq| (path.clone(), seq));
+        let mut checked = changes.clone();
+        checked.extend(own(item));
+        self.check_targets(&checked)?;
+        // An edit its kind refuses would stop the writing halfway.
+        for doc in checked.iter().filter_map(|(path, _)| self.seq_file(path)) {
+            doc.check_allowed()?;
+        }
+        if stays {
+            self.write_seqs(checked)
+                .map_err(|source| TreeError::OrderNotSaved {
+                    source: Box::new(source),
+                })?;
             return Ok(item.clone());
         }
-
-        // Another directory: the source closes the gap; a drop beside a target lists the item
-        // last with the target's seq, as Bruno does, but compares against its stored seq.
-        let rest: Vec<Numbered> = source_list
-            .into_iter()
-            .filter(|n| n.path != *item)
-            .collect();
-        let mut changes = renumbered(&rest, reorder_source(&items_of(&rest)));
-        let mut placed = None;
-        if let (Some(below), Some(dragged)) = (below, &dragged) {
-            let list = self.renumberable(&dir);
-            if let Some(t) = list.iter().position(|n| n.path == *target) {
-                let mut items = items_of(&list);
-                items.push(SeqItem {
-                    name: dragged.name.clone(),
-                    seq: list[t].item.seq,
-                });
-                let last = items.len() - 1;
-                for (i, seq) in reorder_target(&items, t, last, below, dragged.seq) {
-                    match list.get(i) {
-                        Some(n) => changes.push((n.path.clone(), seq)),
-                        None => placed = Some(seq),
-                    }
-                }
-            }
-        }
-        // A drop inside takes the target's next seq, so a hand-set sibling never ties with it;
-        // Bruno keeps the stored seq here.
-        if below.is_none()
-            && dragged.is_some()
-            && let Some(folder) = self.folder(&dir)
-        {
-            placed = Some(new_seq(&dir, folder));
-        }
-        // The dragged item's own write is checked too, while it still sits at its old path.
-        let mut checked = changes.clone();
-        checked.extend(placed.map(|seq| (item.clone(), seq)));
-        self.check_targets(&checked)?;
         let old = item.to_path(&self.root);
         let wanted = dir.to_path(&self.root).join(item.file_name());
         let new = unique_rename_target(&old, &wanted).map_err(|e| io_error(&old, e))?;
         let moved = child(&dir, &new)?;
         self.rename_on_disk(item, &moved, kind, DiskAction::Moved)?;
-        changes.extend(placed.map(|seq| (moved.clone(), seq)));
+        changes.extend(own(&moved));
         // The rename is done, so a renumber failure must still tell the caller where the item is.
         self.write_seqs(changes)
             .map_err(|source| TreeError::Renumber {
@@ -1367,6 +1380,13 @@ impl Collection {
                 source: Box::new(source),
             })?;
         Ok(moved)
+    }
+
+    /// The seq a new item in the folder `dir` would get if `item` were not in it.
+    fn next_seq_without(&self, dir: &ItemPath, item: &ItemPath) -> u64 {
+        let mut siblings = self.folder(dir).map_or_else(Vec::new, |f| numbered(dir, f));
+        siblings.retain(|sibling| sibling.path != *item);
+        next_seq(&siblings)
     }
 
     /// Renumber the items of the folder `dir` 1..n in case-insensitive natural name order, as
@@ -1409,7 +1429,21 @@ impl Collection {
                 || self.opaque_item(path).is_some())
     }
 
-    /// The siblings in `dir` a move renumbers: every numbered one but a broken folder.
+    /// The items of `dir` that take a place, in the order it shows them.
+    fn orderable_rows(&self, dir: &ItemPath) -> Vec<(ItemPath, Listed)> {
+        let rows = self.folder(dir).map(Folder::siblings).unwrap_or_default();
+        (rows.iter().filter(|row| row.is_orderable()))
+            .filter_map(|row| {
+                let listed = Listed {
+                    folder: matches!(row, Sibling::Folder(_)),
+                    seq: row.seq(),
+                };
+                Some((self.item_path(row.path())?, listed))
+            })
+            .collect()
+    }
+
+    /// The siblings in `dir` a sort renumbers: every numbered one but a broken folder.
     fn renumberable(&self, dir: &ItemPath) -> Vec<Numbered> {
         let Some(folder) = self.folder(dir) else {
             return Vec::new();
@@ -1423,22 +1457,23 @@ impl Collection {
     /// `Conflict` before any write when a file a renumber will rewrite is not as loaded. A
     /// folder without a `folder.yml` on disk is checked when its file is created.
     fn check_targets(&self, changes: &[(ItemPath, u64)]) -> Result<(), TreeError> {
-        for (path, _) in changes {
-            let doc = if let Some(r) = self.request(path) {
-                Some(r.document())
-            } else if let Some(o) = self.opaque_item(path) {
-                Some(o.document())
-            } else {
-                self.folder(path)
-                    .and_then(|f| f.file.as_ref())
-                    .map(FolderFile::document)
-                    .filter(|d| d.loaded_hash().is_some())
-            };
-            if let Some(doc) = doc {
-                doc.check_unchanged()?;
-            }
+        for doc in changes.iter().filter_map(|(path, _)| self.seq_file(path)) {
+            doc.check_unchanged()?;
         }
         Ok(())
+    }
+
+    /// The file on disk that holds the seq of the item at `path`; `None` for a folder without a
+    /// `folder.yml` there.
+    fn seq_file(&self, path: &ItemPath) -> Option<&Document> {
+        if let Some(r) = self.request(path) {
+            return Some(r.document());
+        }
+        if let Some(o) = self.opaque_item(path) {
+            return Some(o.document());
+        }
+        let file = self.folder(path).and_then(|f| f.file.as_ref());
+        (file.map(FolderFile::document)).filter(|d| d.loaded_hash().is_some())
     }
 
     /// Write each new seq through to disk, then re-sort the touched folders. On an error the

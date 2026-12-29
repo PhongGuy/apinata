@@ -321,6 +321,7 @@ fn is_method_refusal(e: &TreeError) -> bool {
 #[test]
 fn a_seq_rewrite_over_a_refused_item_fails_as_a_refusal() {
     let (dir, mut c) = refused_tree();
+    let before = crate::tree_support::listing(dir.path());
     let moved = c.move_item(
         &ItemPath::new("b.yml").unwrap(),
         DropTarget::Before(ItemPath::new("a.yml").unwrap()),
@@ -332,10 +333,8 @@ fn a_seq_rewrite_over_a_refused_item_fails_as_a_refusal() {
             .ends_with("`method` cannot be set on WebSocket requests"),
         "{e}"
     );
-    assert_eq!(
-        fs::read_to_string(dir.path().join("ws.yml")).unwrap(),
-        SEQ_WS
-    );
+    let after = crate::tree_support::listing(dir.path());
+    assert_eq!(after, before, "refused before the first write");
     let disk = Collection::open(dir.path()).expect("reopens");
     assert_eq!(root_order(&c), root_order(&disk), "memory matches the disk");
 }

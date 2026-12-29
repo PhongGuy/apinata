@@ -1230,11 +1230,12 @@ fn a_title_is_not_put_back_through_a_folder_kept_for_its_edits() {
     assert!(is_edited(&dir, &c, "t/folder.yml"), "the edits are kept");
 }
 
-/// A folder `p` without a `folder.yml`, which a new number would make.
+/// Folders `o` and `p` without a `folder.yml`, which a new number would make.
 fn plain_folder() -> (TempDir, Collection) {
     open(&[
         ("opencollection.yml", ROOT),
         ("a.yml", &request("a", 1)),
+        ("o/x.yml", &request("x", 1)),
         ("p/x.yml", &request("x", 1)),
     ])
 }
@@ -1247,7 +1248,7 @@ fn a_folder_is_not_reordered_through_a_name_that_changed_its_case() {
     }
     respell(&dir, "p", "P");
     stays(dir.path(), &mut c, |c| {
-        c.move_item(&ip("p"), DropTarget::Before(ip("a.yml")))
+        c.move_item(&ip("p"), DropTarget::Before(ip("o")))
     });
     assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
 }
@@ -1260,7 +1261,7 @@ fn a_reorder_of_a_folder_swapped_for_a_link_writes_nothing_outside() {
     swap(&dir, "p", out.path());
     let before = listing(dir.path());
     stays(out.path(), &mut c, |c| {
-        c.move_item(&ip("p"), DropTarget::Before(ip("a.yml")))
+        c.move_item(&ip("p"), DropTarget::Before(ip("o")))
     });
     assert_eq!(listing(dir.path()), before);
     assert_eq!(loaded(&c), as_opened(&dir), "the tree is read again");
