@@ -66,12 +66,12 @@ fn the_sidebar_button_sits_right_of_the_filter_and_opens_history(cx: &mut TestAp
     let s = started(cx, &col);
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
-        let hint = w.find("sidebar-filter-kbd").bounds();
+        let field = w.find("sidebar-filter-input").bounds();
         let button = w.find("sidebar-history").bounds();
-        assert!(button.left() >= hint.right(), "{button:?} vs {hint:?}");
+        assert!(button.left() >= field.right(), "{button:?} vs {field:?}");
         assert!(
-            (button.center().y - hint.center().y).abs() < px(4.),
-            "{button:?} vs {hint:?}"
+            (button.center().y - field.center().y).abs() < px(4.),
+            "{button:?} vs {field:?}"
         );
         assert_eq!(w.find("sidebar-history").label(), Some("History…"));
     })

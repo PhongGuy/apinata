@@ -186,7 +186,7 @@ fn hiding_the_sidebar_gives_the_tab_area_the_width(cx: &mut TestAppContext) {
     keys(cx, &s, "b");
     let (hidden, viewport) = tab_width(cx);
     assert!(
-        hidden >= viewport - gpui_kit::px(4.),
+        hidden >= viewport - gpui_kit::px(44.),
         "{hidden:?} of {viewport:?}"
     );
     keys(cx, &s, "b");

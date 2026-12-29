@@ -59,7 +59,8 @@ fn the_window_has_a_title_bar_a_sidebar_and_a_tab_area(cx: &mut TestAppContext) 
         .unwrap();
     assert_eq!(found, [true; 3]);
     let sizes = view.read_with(cx, |v, cx| v.split().read(cx).sizes().clone());
-    assert_eq!(sizes[0], px(240.));
+    // The 240 px region less the 40 px icon strip.
+    assert!((sizes[0] - px(200.)).abs() < px(0.5), "{sizes:?}");
 }
 
 #[gpui_kit::test]
@@ -70,13 +71,16 @@ fn the_sidebar_width_is_restored_and_saved(cx: &mut TestAppContext) {
     };
     let (_files, win, view) = shell(cx, start);
     let split = view.read_with(cx, |v, _| v.split().clone());
-    assert_eq!(split.read_with(cx, |s, _| s.sizes()[0]), px(300.));
+    // The saved width counts the 40 px icon strip.
+    let shown = split.read_with(cx, |s, _| s.sizes()[0]);
+    assert!((shown - px(260.)).abs() < px(0.5), "{shown:?}");
     cx.update_window(win, |_, w, cx| {
         split.update(cx, |s, cx| s.resize_panel(0, px(320.), w, cx))
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(session_of(cx, &view).sidebar_width, Some(320.0));
+    let saved = session_of(cx, &view).sidebar_width.expect("a saved width");
+    assert!((saved - 360.).abs() < 0.5, "{saved}");
 }
 
 #[gpui_kit::test]

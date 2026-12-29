@@ -109,6 +109,7 @@ pub mod hidden_tokens;
 pub mod history_key;
 pub mod history_palette;
 pub mod html_preview;
+pub mod icon_strip;
 pub mod icons;
 pub mod identity;
 pub mod image_guard;
