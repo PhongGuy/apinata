@@ -5,11 +5,14 @@
 use crate::git_support::{Sandbox, path_with, real_git};
 use crate::git_sync::{local_commit, rev, wrapped};
 use crate::rewritten_history::{
-    SECRET, disagree, hand, kept, publish, refused, rewrite, run_named, shared,
+    SECRET, disagree, hand, kept, publish, refused, rewrite, run_named, send, shared,
 };
+use crate::team_rebase::edit;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use apinata_core::{
@@ -212,4 +215,39 @@ fn nothing_is_sent_when_one_git_call_fails() {
 #[test]
 fn nothing_is_sent_when_one_git_is_killed() {
     nothing_is_sent_when_one_call_fails("kill -9 $$");
+}
+
+/// Other systems refuse a file name that is not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_branch_name_in_latin1_stops_nobody_and_is_looked_at() {
+    for encoding in ["", "latin1"] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        if !encoding.is_empty() {
+            sb.git(&col, &["config", "i18n.logOutputEncoding", encoding]);
+        }
+        let at_server = |script: &str| {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", script]).current_dir(bare(&sb));
+            let out = sh.envs(sb.env()).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let seed = sb.path().join("seed");
+        edit(&sb, &seed, &[("zed.yml", Some("token: zed-secret\n"))]);
+        sb.git(&seed, &["push", "-q", "origin", "HEAD:refs/heads/tmp"]);
+        at_server("git update-ref \"refs/heads/bl$(printf '\\346')\" tmp && git branch -D tmp");
+        local_commit(&sb, &col, "mine.txt");
+        hand(&sb, &col).unwrap();
+        send(&sb, &col).unwrap();
+        // I go on from the teammate's branch, and then its commit is taken out.
+        let old = rev(&sb, &seed, "HEAD");
+        sb.git(&col, &["switch", "-q", "-c", "topic", "--no-track", &old]);
+        at_server("git update-ref \"refs/heads/bl$(printf '\\346')\" main");
+        let got = publish(&sb, &col);
+        let named =
+            matches!(&got, Err(SyncError::Rewritten { branch, .. }) if branch.starts_with("bl"));
+        assert!(named, "{encoding}: {got:?}");
+        assert!(!on_server(&sb).contains("zed-secret"));
+    }
 }

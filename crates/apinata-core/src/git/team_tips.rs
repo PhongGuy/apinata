@@ -70,7 +70,7 @@ fn short(id: &str) -> &str {
 /// A team branch as last fetched: the full tracking ref, the name without the remote, the commit.
 #[derive(Clone)]
 pub(super) struct Team {
-    pub(super) tracking: String,
+    pub(super) tracking: Vec<u8>,
     pub(super) name: String,
     pub(super) tip: String,
     /// Whether pushes go to another server than fetches; then only a fetch tells the team's tip.
@@ -86,13 +86,14 @@ pub(super) fn team(
     opts: &GitOptions,
 ) -> Result<Team, SyncError> {
     let two_servers = two_servers(root, remote, opts)?;
-    Ok(named_team(remote, tracking, tip, two_servers))
+    Ok(named_team(remote, tracking.into_bytes(), tip, two_servers))
 }
 
-fn named_team(remote: &str, tracking: String, tip: String, two_servers: bool) -> Team {
-    let name = tracking
+fn named_team(remote: &str, tracking: Vec<u8>, tip: String, two_servers: bool) -> Team {
+    let shown = String::from_utf8_lossy(&tracking);
+    let name = shown
         .strip_prefix(&format!("refs/remotes/{remote}/"))
-        .unwrap_or(&tracking)
+        .unwrap_or(&shown)
         .to_owned();
     Team {
         tracking,
@@ -106,21 +107,17 @@ fn named_team(remote: &str, tracking: String, tip: String, two_servers: bool) ->
 fn teams_of(root: &Path, remote: &str, opts: &GitOptions) -> Result<Vec<Team>, SyncError> {
     let below = format!("refs/remotes/{remote}/");
     let format = "--format=%(objectname)%00%(refname)%00%(symref)";
-    let text = lines(root, &["for-each-ref", format, &below], opts).map_err(from_git)?;
+    let text = answer(root, &["for-each-ref", format, &below], Vec::new(), opts)?;
     let two_servers = two_servers(root, remote, opts)?;
     let mut teams = Vec::new();
-    for line in text.lines() {
-        let [tip, name, symref] = line.split('\0').collect::<Vec<_>>()[..] else {
-            return Err(failed(format!("unexpected for-each-ref output: {line}")));
+    for line in rows(&text) {
+        let [tip, name, symref] = line.split(|&b| b == 0).collect::<Vec<_>>()[..] else {
+            return Err(unexpected("for-each-ref", line));
         };
+        let tip = String::from_utf8_lossy(tip).into_owned();
         // `origin/HEAD` only points at another branch.
         if symref.is_empty() {
-            teams.push(named_team(
-                remote,
-                name.to_owned(),
-                tip.to_owned(),
-                two_servers,
-            ));
+            teams.push(named_team(remote, name.to_vec(), tip, two_servers));
         }
     }
     Ok(teams)
@@ -189,8 +186,8 @@ impl<'a> Address<'a> {
 }
 
 /// The part of our own refs' names that stands for the tracking ref `tracking`.
-fn hash(tracking: &str) -> String {
-    crate::digest::hex(&Sha256::digest(tracking.as_bytes())[..8])
+fn hash(tracking: &[u8]) -> String {
+    crate::digest::hex(&Sha256::digest(tracking)[..8])
 }
 
 /// What a look found.
@@ -202,7 +199,7 @@ pub(super) struct Found {
     pub(super) other: bool,
     /// The last commits my branch shares with old histories, each after the tracking ref of a
     /// branch that dropped it.
-    pub(super) bases: Vec<(String, String)>,
+    pub(super) bases: Vec<(Vec<u8>, String)>,
 }
 
 /// Look for commits in `local` that were dropped: by `own`, the branch mine is tied to, or by the
@@ -295,20 +292,16 @@ fn dropped_by(
         input.push_str("\n^");
         input.push_str(&team.tip);
     }
-    let listed = answer(
-        root,
-        &["rev-list", "--ignore-missing", "--stdin"],
-        input,
-        opts,
-    )?;
-    let listed: HashSet<&str> = listed.lines().collect();
+    let args = ["rev-list", "--ignore-missing", "--stdin"];
+    let listed = answer(root, &args, input.into_bytes(), opts)?;
+    let listed: HashSet<&[u8]> = rows(&listed).collect();
     if listed.is_empty() {
         return Ok(Vec::new());
     }
     let present: Vec<String> = present.iter().map(|team| team.tip.clone()).collect();
     let mut last = Vec::new();
     for commit in shared(root, local, &known, part, opts)? {
-        if listed.contains(commit.as_str())
+        if listed.contains(commit.as_bytes())
             && !shared(root, &commit, &present, part, opts)?.contains(&commit)
         {
             last.push(commit);
@@ -341,8 +334,11 @@ fn above_the_cut(
     let mut kept = Vec::new();
     for commit in commits {
         let input = format!("{}\n^{commit}", present.join("\n"));
-        let after = answer(root, &["rev-list", "--stdin"], input, opts)?;
-        if !after.lines().any(|id| cut.contains(id)) {
+        let after = answer(root, &["rev-list", "--stdin"], input.into_bytes(), opts)?;
+        if !String::from_utf8_lossy(&after)
+            .lines()
+            .any(|id| cut.contains(id))
+        {
             kept.push(commit);
         }
     }
@@ -399,46 +395,7 @@ fn known_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String>
     if of.is_empty() {
         return Ok(Vec::new());
     }
-    let mut tips = Vec::new();
-    let refs: String = of.iter().map(|t| format!("{}\n", t.tracking)).collect();
-    let args = [
-        "log",
-        "-g",
-        "--stdin",
-        "--no-show-signature",
-        "--format=%H%x00%gD%x00%gs",
-    ];
-    let pushed_elsewhere: HashSet<&str> = of
-        .iter()
-        .filter(|t| t.two_servers)
-        .map(|t| t.tracking.as_str())
-        .collect();
-    // Each ref that has a log, and whether its oldest entry came from the team's server. Git prints
-    // the entries of all refs by date, so those of one ref need not follow each other.
-    let mut logged: BTreeMap<String, bool> = BTreeMap::new();
-    for line in answer(root, &args, refs, opts)?.lines() {
-        let [id, entry, why] = line.splitn(3, '\0').collect::<Vec<_>>()[..] else {
-            return Err(failed(format!("unexpected log output: {line}")));
-        };
-        let name = entry.split_once("@{").map_or(entry, |(name, _)| name);
-        let theirs = !(pushed_elsewhere.contains(name) && why.starts_with("update by push"));
-        if theirs {
-            tips.push(id.to_owned());
-        }
-        logged.insert(name.to_owned(), theirs);
-    }
-    logged.retain(|_, theirs| *theirs);
-    // The log's oldest entry also says what the branch was before it, which no entry of its own
-    // shows. Git stops at a ref with an empty log, so only those that printed something are asked.
-    if !logged.is_empty() {
-        let asked: String = logged
-            .keys()
-            .map(|name| format!("{name}@{{1980-01-01}}\n"))
-            .collect();
-        let args = ["cat-file", "--batch-check=%(objectname)"];
-        let text = answer(root, &args, asked, opts)?;
-        tips.extend(text.lines().filter(|l| is_id(l)).map(str::to_owned));
-    }
+    let mut tips = logged_tips(root, of, opts)?;
     let hashes: HashSet<String> = of.iter().map(|team| hash(&team.tracking)).collect();
     let args = ["for-each-ref", "--format=%(objectname) %(refname)"];
     let ours = lines(root, &[&args[..], &[NOTES, KEPT]].concat(), opts).map_err(from_git)?;
@@ -454,6 +411,71 @@ fn known_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String>
     let mut seen = HashSet::new();
     tips.retain(|id| seen.insert(id.clone()));
     Ok(tips)
+}
+
+/// What git's own logs of the branches `of` say about the team's tips.
+fn logged_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String>, SyncError> {
+    let mut tips = Vec::new();
+    let mut refs = Vec::new();
+    for team in of {
+        refs.extend_from_slice(&team.tracking);
+        refs.push(b'\n');
+    }
+    let args = [
+        "log",
+        "-g",
+        "--stdin",
+        "--no-show-signature",
+        // Or a setting of the person's would write the names in another one.
+        "--encoding=UTF-8",
+        "--format=%H%x00%gD%x00%gs",
+    ];
+    let pushed_elsewhere: HashSet<&[u8]> = of
+        .iter()
+        .filter(|t| t.two_servers)
+        .map(|t| t.tracking.as_slice())
+        .collect();
+    // Each ref that has a log, and whether its oldest entry came from the team's server. Git prints
+    // the entries of all refs by date, so those of one ref need not follow each other.
+    let mut logged: BTreeMap<Vec<u8>, bool> = BTreeMap::new();
+    for line in rows(&answer(root, &args, refs, opts)?) {
+        let [id, entry, why] = line.splitn(3, |&b| b == 0).collect::<Vec<_>>()[..] else {
+            return Err(unexpected("log", line));
+        };
+        let end = entry.windows(2).position(|two| two == b"@{");
+        let name = &entry[..end.unwrap_or(entry.len())];
+        let theirs = !(pushed_elsewhere.contains(name) && why.starts_with(b"update by push"));
+        if theirs {
+            tips.push(String::from_utf8_lossy(id).into_owned());
+        }
+        logged.insert(name.to_vec(), theirs);
+    }
+    logged.retain(|_, theirs| *theirs);
+    // The log's oldest entry also says what the branch was before it, which no entry of its own
+    // shows. Git stops at a ref with an empty log, so only those that printed something are asked.
+    if !logged.is_empty() {
+        let mut asked = Vec::new();
+        for name in logged.keys() {
+            asked.extend_from_slice(name);
+            asked.extend_from_slice(b"@{1980-01-01}\n");
+        }
+        let args = ["cat-file", "--batch-check=%(objectname)"];
+        let text = answer(root, &args, asked, opts)?;
+        let ids = String::from_utf8_lossy(&text);
+        tips.extend(ids.lines().filter(|l| is_id(l)).map(str::to_owned));
+    }
+    Ok(tips)
+}
+
+/// The lines of what git printed, as bytes: git takes any name for a branch, also one that is no
+/// UTF-8.
+fn rows(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.split(|&b| b == b'\n').filter(|line| !line.is_empty())
+}
+
+fn unexpected(command: &str, line: &[u8]) -> SyncError {
+    let line = String::from_utf8_lossy(line);
+    failed(format!("unexpected {command} output: {line}"))
 }
 
 /// The hash in `name` when it is the kept tip of a team, `None` for any other ref.
@@ -473,14 +495,14 @@ fn is_id(text: &str) -> bool {
 fn answer(
     root: &Path,
     args: &[&str],
-    input: String,
+    input: Vec<u8>,
     opts: &GitOptions,
-) -> Result<String, SyncError> {
-    let out = run::git_input(args, input.into_bytes(), root, opts).map_err(from_git)?;
+) -> Result<Vec<u8>, SyncError> {
+    let out = run::git_input(args, input, root, opts).map_err(from_git)?;
     if !out.status.success() {
         return Err(from_git(out.failed(args)));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(out.stdout)
 }
 
 /// Whether `local` holds the commit `tip`.
@@ -506,7 +528,7 @@ pub(super) fn holds(
 /// days of a pair that is there already start again.
 pub(super) fn keep(
     root: &Path,
-    tracking: &str,
+    tracking: &[u8],
     base: &str,
     local: &str,
     opts: &GitOptions,
@@ -631,7 +653,7 @@ fn move_note(root: &Path, local: &str, team: &Team, opts: &GitOptions) -> Result
 }
 
 /// Whether `tip` is a kept tip of the branch behind `tracking`.
-fn is_kept(root: &Path, tracking: &str, tip: &str, opts: &GitOptions) -> Result<bool, SyncError> {
+fn is_kept(root: &Path, tracking: &[u8], tip: &str, opts: &GitOptions) -> Result<bool, SyncError> {
     let below = format!("{KEPT}{}/", hash(tracking));
     let args = ["for-each-ref", "--format=%(objectname) %(refname)", &below];
     let text = lines(root, &args, opts).map_err(from_git)?;
@@ -812,7 +834,7 @@ mod tests {
     fn fetched(bed: &Bed, tip: &str) -> Team {
         bed.git(&["update-ref", "-m", "fetch", MAIN, tip]);
         Team {
-            tracking: MAIN.to_owned(),
+            tracking: MAIN.into(),
             name: "main".to_owned(),
             tip: tip.to_owned(),
             two_servers: false,
@@ -964,7 +986,7 @@ mod tests {
             bed.git(&["update-ref", "-m", why, name, tip]);
         }
         let team = |tracking: &str| Team {
-            tracking: tracking.to_owned(),
+            tracking: tracking.into(),
             name: String::new(),
             tip: a.clone(),
             two_servers: true,
@@ -1130,5 +1152,11 @@ mod tests {
                 assert_eq!(refs(&bed, KEPT).len(), left, "{made} day {day}");
             }
         }
+    }
+
+    /// The notes and kept commits of a version before must be found again.
+    #[test]
+    fn a_branch_keeps_its_place_among_our_refs() {
+        assert_eq!(hash(MAIN.as_bytes()), "463eb9639a36dd41");
     }
 }
