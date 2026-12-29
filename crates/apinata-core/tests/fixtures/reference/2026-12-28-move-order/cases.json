@@ -1,0 +1,161 @@
+[
+  {
+    "name": "requests that share a seq",
+    "files": [
+      { "path": "a.yml", "kind": "http", "name": "Mike", "seq": 1 },
+      { "path": "b.yml", "kind": "http", "name": "Zulu", "seq": 1 },
+      { "path": "c.yml", "kind": "http", "name": "Alpha", "seq": 1 }
+    ],
+    "item": "a.yml", "to": "after", "target": "c.yml",
+    "seqs": {"a.yml":3,"b.yml":1,"c.yml":2},
+    "shown": {"":["b.yml","c.yml","a.yml"]}
+  },
+  {
+    "name": "below a request without a seq",
+    "files": [
+      { "path": "H.yml", "kind": "http", "name": "H", "seq": 1 },
+      { "path": "N.yml", "kind": "http", "name": "N", "seq": null },
+      { "path": "S.yml", "kind": "http", "name": "S", "seq": 2 }
+    ],
+    "item": "H.yml", "to": "after", "target": "N.yml",
+    "seqs": {"H.yml":3,"N.yml":2,"S.yml":1},
+    "shown": {"":["S.yml","N.yml","H.yml"]}
+  },
+  {
+    "name": "a request without a seq to the top",
+    "files": [
+      { "path": "a.yml", "kind": "http", "name": "a", "seq": 1 },
+      { "path": "b.yml", "kind": "grpc", "name": "b", "seq": 2 },
+      { "path": "c.yml", "kind": "websocket", "name": "c", "seq": null }
+    ],
+    "item": "c.yml", "to": "before", "target": "a.yml",
+    "seqs": {"a.yml":2,"b.yml":3,"c.yml":1},
+    "shown": {"":["c.yml","a.yml","b.yml"]}
+  },
+  {
+    "name": "no seq anywhere",
+    "files": [
+      { "path": "a.yml", "kind": "http", "name": "Z", "seq": null },
+      { "path": "b.yml", "kind": "graphql", "name": "Y", "seq": null },
+      { "path": "c.yml", "kind": "http", "name": "X", "seq": null }
+    ],
+    "item": "c.yml", "to": "before", "target": "b.yml",
+    "seqs": {"a.yml":1,"b.yml":3,"c.yml":2},
+    "shown": {"":["a.yml","c.yml","b.yml"]}
+  },
+  {
+    "name": "a seq of zero",
+    "files": [
+      { "path": "a.yml", "kind": "http", "name": "a", "seq": 1 },
+      { "path": "b.yml", "kind": "http", "name": "b", "seq": 0 },
+      { "path": "c.yml", "kind": "http", "name": "c", "seq": 2 }
+    ],
+    "item": "c.yml", "to": "before", "target": "a.yml",
+    "seqs": {"a.yml":3,"b.yml":1,"c.yml":2},
+    "shown": {"":["b.yml","c.yml","a.yml"]}
+  },
+  {
+    "name": "gaps",
+    "files": [
+      { "path": "a.yml", "kind": "http", "name": "a", "seq": 2 },
+      { "path": "b.yml", "kind": "http", "name": "b", "seq": 5 },
+      { "path": "c.yml", "kind": "http", "name": "c", "seq": 9 }
+    ],
+    "item": "c.yml", "to": "before", "target": "b.yml",
+    "seqs": {"a.yml":1,"b.yml":3,"c.yml":2},
+    "shown": {"":["a.yml","c.yml","b.yml"]}
+  },
+  {
+    "name": "folders named unlike their directories",
+    "files": [
+      { "path": "x", "kind": "folder", "name": "Charlie", "seq": null },
+      { "path": "y", "kind": "folder", "name": "Bravo", "seq": null },
+      { "path": "z", "kind": "folder", "name": "Alpha", "seq": null }
+    ],
+    "item": "x", "to": "after", "target": "y",
+    "seqs": {"x":2,"y":1,"z":3},
+    "shown": {"":["y","x","z"]}
+  },
+  {
+    "name": "folders that share a seq",
+    "files": [
+      { "path": "x", "kind": "folder", "name": "Charlie", "seq": 1 },
+      { "path": "y", "kind": "folder", "name": "Bravo", "seq": 1 },
+      { "path": "z", "kind": "folder", "name": "Alpha", "seq": 1 }
+    ],
+    "item": "z", "to": "before", "target": "x",
+    "seqs": {"x":2,"y":3,"z":1},
+    "shown": {"":["z","x","y"]}
+  },
+  {
+    "name": "a folder beside a request goes last of the folders",
+    "files": [
+      { "path": "x", "kind": "folder", "name": "X", "seq": 1 },
+      { "path": "y", "kind": "folder", "name": "Y", "seq": 3 },
+      { "path": "r.yml", "kind": "http", "name": "R", "seq": 2 }
+    ],
+    "item": "x", "to": "before", "target": "r.yml",
+    "seqs": {"x":3,"y":2,"r.yml":1},
+    "shown": {"":["y","x","r.yml"]}
+  },
+  {
+    "name": "last, with every seq there",
+    "files": [
+      { "path": "x", "kind": "folder", "name": "X", "seq": 2 },
+      { "path": "a.yml", "kind": "http", "name": "a", "seq": 1 },
+      { "path": "b.yml", "kind": "http", "name": "b", "seq": 1 },
+      { "path": "c.yml", "kind": "http", "name": "c", "seq": 6 }
+    ],
+    "item": "a.yml", "to": "end", "target": "",
+    "seqs": {"x":2,"a.yml":7,"b.yml":1,"c.yml":6},
+    "shown": {"":["x","b.yml","c.yml","a.yml"]}
+  },
+  {
+    "name": "last, below a request without a seq",
+    "files": [
+      { "path": "x", "kind": "folder", "name": "X", "seq": 1 },
+      { "path": "a.yml", "kind": "http", "name": "a", "seq": 2 },
+      { "path": "b.yml", "kind": "http", "name": "b", "seq": null }
+    ],
+    "item": "a.yml", "to": "end", "target": "",
+    "seqs": {"x":1,"a.yml":3,"b.yml":2},
+    "shown": {"":["x","b.yml","a.yml"]}
+  },
+  {
+    "name": "a folder last",
+    "files": [
+      { "path": "x", "kind": "folder", "name": "C", "seq": null },
+      { "path": "y", "kind": "folder", "name": "B", "seq": null },
+      { "path": "r.yml", "kind": "http", "name": "R", "seq": 1 }
+    ],
+    "item": "x", "to": "end", "target": "",
+    "seqs": {"x":3,"y":2,"r.yml":1},
+    "shown": {"":["y","x","r.yml"]}
+  },
+  {
+    "name": "into another folder, both untidy",
+    "files": [
+      { "path": "f", "kind": "folder", "name": "F", "seq": null },
+      { "path": "a.yml", "kind": "http", "name": "a", "seq": 1 },
+      { "path": "b.yml", "kind": "http", "name": "b", "seq": 1 },
+      { "path": "c.yml", "kind": "http", "name": "c", "seq": null },
+      { "path": "f/p.yml", "kind": "http", "name": "Q", "seq": 1 },
+      { "path": "f/q.yml", "kind": "http", "name": "P", "seq": 1 }
+    ],
+    "item": "a.yml", "to": "after", "target": "f/p.yml",
+    "seqs": {"f":2,"b.yml":1,"c.yml":3,"f/p.yml":1,"f/a.yml":2,"f/q.yml":3},
+    "shown": {"":["f","b.yml","c.yml"],"f":["f/p.yml","f/a.yml","f/q.yml"]}
+  },
+  {
+    "name": "a folder into another folder, beside a request",
+    "files": [
+      { "path": "f", "kind": "folder", "name": "F", "seq": 1 },
+      { "path": "g", "kind": "folder", "name": "A", "seq": 2 },
+      { "path": "f/k", "kind": "folder", "name": "K", "seq": 1 },
+      { "path": "f/p.yml", "kind": "http", "name": "p", "seq": 2 }
+    ],
+    "item": "g", "to": "after", "target": "f/p.yml",
+    "seqs": {"f":1,"f/k":1,"f/g":2,"f/p.yml":3},
+    "shown": {"":["f"],"f":["f/k","f/g","f/p.yml"]}
+  }
+]

@@ -5,7 +5,7 @@ use crate::support;
 
 use apinata_app::command::Command;
 use apinata_app::keymap::NewRequest;
-use apinata_app::sidebar::drop::{DropZone, drop_target};
+use apinata_app::sidebar::drop::{DropRow, DropZone, drop_target};
 use apinata_app::sidebar::marker_id;
 use apinata_app::sidebar::model::{NodeKind, empty_id};
 use apinata_core::DropTarget;
@@ -181,9 +181,22 @@ fn a_new_request_from_the_empty_row_goes_in_its_folder(cx: &mut TestAppContext) 
 
 #[test]
 fn a_drop_anywhere_on_the_empty_row_lands_inside_its_folder() {
+    let (item, empty) = (ip("a.yml"), ip("empty"));
     for zone in [DropZone::Before, DropZone::Inside, DropZone::After] {
+        let dragged = DropRow {
+            path: &item,
+            kind: NodeKind::Request,
+            orderable: true,
+            open: false,
+        };
+        let target = DropRow {
+            path: &empty,
+            kind: NodeKind::Empty,
+            orderable: false,
+            open: false,
+        };
         assert_eq!(
-            drop_target(&ip("a.yml"), &ip("empty"), NodeKind::Empty, zone),
+            drop_target(dragged, target, zone),
             Some(DropTarget::Inside(ip("empty"))),
             "{zone:?}"
         );

@@ -116,6 +116,8 @@ pub(super) struct Gesture {
     generation: u64,
     step: Step,
     sent: BTreeMap<u64, Sent>,
+    // Whether a command failed after it may have written some files.
+    halfway: bool,
 }
 
 impl Gesture {
@@ -153,7 +155,8 @@ fn bare(item: &ItemPath) -> &str {
 
 impl Sidebar {
     /// Sends each op of `ops` (its item and the move or rename) to `root` as one gesture;
-    /// returns the ids sent with their items. A new action ends the redo stack.
+    /// returns the ids sent with their items. The redo stack ends once the answers show that a
+    /// new action changed something.
     pub(super) fn send_placing(
         &mut self,
         root: &Path,
@@ -161,9 +164,6 @@ impl Sidebar {
         step: Step,
         cx: &mut Context<Self>,
     ) -> Vec<(u64, ItemPath)> {
-        if step == Step::Forward {
-            self.clear_redo(cx);
-        }
         let mut sent = BTreeMap::new();
         let ids: Vec<(u64, ItemPath)> = self.workspace.update(cx, |w, cx| {
             (ops.into_iter())
@@ -187,12 +187,14 @@ impl Sidebar {
                 generation,
                 step,
                 sent,
+                halfway: false,
             });
         }
         ids
     }
 
-    // Notes each gesture command's answer: a move gives its new path, a refusal ends it.
+    // Notes each gesture command's answer: a move gives its new path; a refusal, or a move that
+    // changed nothing, leaves nothing to undo.
     pub(super) fn record_gestures(
         &mut self,
         root: &Path,
@@ -208,6 +210,8 @@ impl Sidebar {
                 };
                 match &notice.kind {
                     NoticeKind::Moved { to, .. } => sent.outcome = Some(Some(to.clone())),
+                    NoticeKind::Unmoved(_) => sent.outcome = Some(None),
+                    NoticeKind::Halfway(_) => g.halfway = true,
                     NoticeKind::Failed { .. } | NoticeKind::NotFound(_) | NoticeKind::Stale(_) => {
                         sent.outcome.get_or_insert(None);
                     }
@@ -258,6 +262,10 @@ impl Sidebar {
                     })
                 })
                 .collect();
+            // A redo starts from the files as the last undo left them, so it goes when they differ.
+            if g.step == Step::Forward && (g.halfway || !items.is_empty()) {
+                self.clear_redo(cx);
+            }
             if items.is_empty() {
                 continue;
             }

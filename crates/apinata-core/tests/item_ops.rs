@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 use tempfile::TempDir;
-use tree_support::{ROOT, exists, folder, item, open, request, write};
+use tree_support::{ROOT, exists, folder, ip, item, open, request, write};
 
 /// A trash that moves items into its own temporary directory, so tests never touch the
 /// platform's.
@@ -139,10 +139,26 @@ fn a_move_takes_exactly_one_target() {
     let none = item_ops::move_item(&mut c, "a.yml", None, None, None).unwrap_err();
     assert_eq!(none.to_string(), both.to_string());
     let moved = item_ops::move_item(&mut c, "a.yml", Some("f"), None, None).expect("moved");
-    assert_eq!(moved.to_string(), "f/a.yml");
+    assert_eq!((moved.path(), moved.changed()), (&ip("f/a.yml"), true));
     assert!(exists(&dir, "f/a.yml"));
     let back = item_ops::move_item(&mut c, "f/a.yml", None, Some("f"), None).expect("moved");
-    assert_eq!(back.to_string(), "a.yml");
+    assert_eq!((back.path(), back.changed()), (&ip("a.yml"), true));
+}
+
+#[test]
+fn a_move_says_whether_anything_changed() {
+    let (_dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", 1)),
+        ("b.yml", &request("b", 2)),
+    ]);
+    let same = item_ops::move_item(&mut c, "b.yml", None, None, Some("a.yml")).expect("moved");
+    assert_eq!((same.path(), same.changed()), (&ip("b.yml"), false));
+    let own = item_ops::move_item(&mut c, "a.yml", Some(""), None, None).expect("moved");
+    assert_eq!((own.path(), own.changed()), (&ip("a.yml"), false));
+    // Its path stays, but its place does not.
+    let up = item_ops::move_item(&mut c, "b.yml", None, Some("a.yml"), None).expect("moved");
+    assert_eq!((up.path(), up.changed()), (&ip("b.yml"), true));
 }
 
 #[test]

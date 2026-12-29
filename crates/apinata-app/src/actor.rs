@@ -1030,6 +1030,7 @@ impl Actor {
                     item: p(item),
                     to: match to {
                         DropTarget::Inside(x) => DropTarget::Inside(p(x)),
+                        DropTarget::End(x) => DropTarget::End(p(x)),
                         DropTarget::Before(x) => DropTarget::Before(p(x)),
                         DropTarget::After(x) => DropTarget::After(p(x)),
                         other => other,
@@ -1270,7 +1271,21 @@ impl Actor {
                 let to = if self.collection.is_broken_item(&item) {
                     self.collection.rename_broken_item(&item, &name)
                 } else {
-                    self.collection.rename(&item, &name, rename_file)
+                    let to = self.collection.rename(&item, &name, rename_file);
+                    // These four always come before the first write, an edited file (`Conflict`)
+                    // among them. Any other may come after it, also `ChangedOnDisk`, which means
+                    // the item was swapped or has its name in another case.
+                    if !matches!(
+                        to,
+                        Ok(_)
+                            | Err(TreeError::NotFound { .. }
+                                | TreeError::InvalidName { .. }
+                                | TreeError::InvalidMove { .. }
+                                | TreeError::Conflict { .. })
+                    ) {
+                        self.halfway(id, &item);
+                    }
+                    to
                 };
                 self.moved_to(from, to)
             }
@@ -1292,7 +1307,19 @@ impl Actor {
             TreeOp::Move { item, to } => {
                 let from = self.item_target(&item);
                 let to = self.collection.move_item(&item, to);
-                self.moved_or_renumber_failed(id, from, to)
+                if let Err(TreeError::OrderNotSaved { .. }) = &to {
+                    self.halfway(id, &item);
+                }
+                let stayed = matches!(&to, Ok(path) if *path == item);
+                let answer = self.moved_or_renumber_failed(id, from, to)?;
+                // The record was read before the move, so an equal one means no number changed.
+                let folder = item.parent().unwrap_or_else(ItemPath::root);
+                if stayed
+                    && self.seq_records.get(&id) == Some(&self.collection.seq_record(&[folder]))
+                {
+                    return Ok(Some(NoticeKind::Unmoved(item)));
+                }
+                Ok(answer)
             }
             TreeOp::Place { item, to, before } => {
                 let from = self.item_target(&item);
@@ -1418,7 +1445,7 @@ impl Actor {
         let dirs = match op {
             TreeOp::Move { item, to } => {
                 let target = match to {
-                    DropTarget::Inside(t) => t.clone(),
+                    DropTarget::Inside(t) | DropTarget::End(t) => t.clone(),
                     DropTarget::Before(t) | DropTarget::After(t) => parent(t),
                     _ => return,
                 };
@@ -1430,6 +1457,14 @@ impl Actor {
         };
         let record = self.collection.seq_record(&dirs);
         self.seq_records.insert(id, record);
+    }
+
+    /// Say, ahead of the failure itself, that command `id` may have written some files of `item`.
+    fn halfway(&mut self, id: u64, item: &ItemPath) {
+        self.notices.push(Notice {
+            command: id,
+            kind: NoticeKind::Halfway(item.clone()),
+        });
     }
 
     /// The target kind of a tree item, decided before the operation changes it.

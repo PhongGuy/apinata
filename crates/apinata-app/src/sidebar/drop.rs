@@ -35,32 +35,50 @@ pub fn drop_zone(y: Pixels, bounds: Bounds<Pixels>) -> DropZone {
     }
 }
 
-/// The move that dropping `dragged` on the `target` row of kind `kind` in `zone` means.
-/// None for the item itself, its own subtree, a no-op into its own parent, a failed file's row,
-/// or a draft row or its group.
-pub fn drop_target(
-    dragged: &ItemPath,
-    target: &ItemPath,
-    kind: NodeKind,
-    zone: DropZone,
-) -> Option<DropTarget> {
-    // Only a folder takes all three zones; a leaf row has no inside, and a collection row
-    // has nothing above or below it within the collection. An Empty row stands for its folder.
-    let to = match (kind, zone) {
-        (
-            NodeKind::Invalid
-            | NodeKind::Broken
-            | NodeKind::BrokenFile
-            | NodeKind::Draft
-            | NodeKind::UnsavedGroup,
-            _,
-        ) => return None,
-        (NodeKind::Collection, _) => DropTarget::Inside(ItemPath::root()),
-        (NodeKind::Empty, _) => DropTarget::Inside(target.clone()),
-        (NodeKind::Folder, DropZone::Inside) => DropTarget::Inside(target.clone()),
-        (_, DropZone::Before) => DropTarget::Before(target.clone()),
-        (_, _) => DropTarget::After(target.clone()),
+/// A row as the drop rule sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct DropRow<'a> {
+    /// The item's path.
+    pub path: &'a ItemPath,
+    /// What the row shows.
+    pub kind: NodeKind,
+    /// Whether the item can take a place among its siblings.
+    pub orderable: bool,
+    /// Whether it is an expanded folder that holds something, or a request that shows its
+    /// examples.
+    pub open: bool,
+}
+
+/// The move that dropping `dragged` in `zone` of the `target` row means, or `None` where the item
+/// would not land there. Folders are shown first, so any part of a folder's row takes a request
+/// into it and a request's row takes no folder. An open folder that holds something has no place
+/// below it, as its children come next, and nor has a request that shows its examples. Also
+/// `None` for the item itself, its own subtree, its own parent, a place beside a row without an
+/// order, and a row that is no item.
+pub fn drop_target(dragged: DropRow, target: DropRow, zone: DropZone) -> Option<DropTarget> {
+    let folder = dragged.kind == NodeKind::Folder;
+    let to = match target.kind {
+        NodeKind::Invalid
+        | NodeKind::Broken
+        | NodeKind::BrokenFile
+        | NodeKind::Example
+        | NodeKind::Draft
+        | NodeKind::UnsavedGroup => return None,
+        NodeKind::Collection => DropTarget::Inside(ItemPath::root()),
+        // An Empty row stands for its folder.
+        NodeKind::Empty => DropTarget::Inside(target.path.clone()),
+        NodeKind::Folder
+            if !folder || zone == DropZone::Inside || (target.open && zone == DropZone::After) =>
+        {
+            DropTarget::Inside(target.path.clone())
+        }
+        NodeKind::Request | NodeKind::Opaque if folder => return None,
+        NodeKind::Request if target.open && zone != DropZone::Before => return None,
+        _ if !dragged.orderable || !target.orderable => return None,
+        _ if zone == DropZone::Before => DropTarget::Before(target.path.clone()),
+        _ => DropTarget::After(target.path.clone()),
     };
+    let (dragged, target) = (dragged.path, target.path);
     let into_own_parent =
         matches!(&to, DropTarget::Inside(dir) if dragged.parent().as_ref() == Some(dir));
     let into_itself = !dragged.is_root() && is_within(target, dragged);
@@ -68,18 +86,14 @@ pub fn drop_target(
 }
 
 /// The items a multi-payload drop moves into `target`, or None when the whole drop is rejected:
-/// only the Inside zone of a Folder or Collection row is valid; any item that is the target or
-/// contains it rejects the drop; items already directly inside the target are left out.
-pub fn multi_drop(
-    items: &[ItemPath],
-    target: &ItemPath,
-    kind: NodeKind,
-    zone: DropZone,
-) -> Option<Vec<ItemPath>> {
+/// any part of a Folder, Collection or Empty row takes the set into it and no other row does; any
+/// item that is the target or contains it rejects the drop; items already directly inside the
+/// target are left out.
+pub fn multi_drop(items: &[ItemPath], target: &ItemPath, kind: NodeKind) -> Option<Vec<ItemPath>> {
     // A collection row stands for the root directory.
-    let dir = match (kind, zone) {
-        (NodeKind::Collection, DropZone::Inside) => ItemPath::root(),
-        (NodeKind::Folder, DropZone::Inside) | (NodeKind::Empty, _) => target.clone(),
+    let dir = match kind {
+        NodeKind::Collection => ItemPath::root(),
+        NodeKind::Folder | NodeKind::Empty => target.clone(),
         _ => return None,
     };
     if items.iter().any(|i| !i.is_root() && is_within(&dir, i)) {

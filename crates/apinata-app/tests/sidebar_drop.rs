@@ -1,20 +1,21 @@
+use crate::sidebar_multi_drag_rules::hold_over as hold_at;
 use crate::support;
 
 use apinata_app::command::{Command, TreeOp};
-use apinata_app::sidebar::CROSS_COLLECTION_DROP;
-use apinata_app::sidebar::drop::{DropZone, drop_target, drop_zone};
+use apinata_app::sidebar::drop::{DropRow, DropZone, drop_target, drop_zone};
 use apinata_app::sidebar::model::NodeKind;
+use apinata_app::sidebar::{CROSS_COLLECTION_DROP, marker_id};
 use apinata_core::{DropTarget, ItemPath};
 use gpui_kit::AppContext;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, Focusable, InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
-    TestAppContext, point, px, size,
+    Bounds, Focusable, InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    SharedString, TestAppContext, point, px, size,
 };
 use support::*;
 
-fn drag_onto(
+pub(crate) fn drag_onto(
     cx: &mut TestAppContext,
     h: &SidebarHarness,
     from: gpui_kit::SharedString,
@@ -35,7 +36,7 @@ fn drag_onto(
     cx.run_until_parked();
 }
 
-fn top_level(cx: &mut TestAppContext, h: &SidebarHarness) -> Vec<String> {
+pub(crate) fn top_level(cx: &mut TestAppContext, h: &SidebarHarness) -> Vec<String> {
     let s = h.ws.read_with(cx, |w, cx| w.snapshot(&h.root, cx)).unwrap();
     s.content
         .rows
@@ -55,59 +56,471 @@ fn zones_split_the_row_in_quarters() {
     assert_eq!(zones, [Before, Before, Inside, Inside, Inside, After]);
 }
 
+fn at(path: &ItemPath, kind: NodeKind) -> DropRow<'_> {
+    DropRow {
+        path,
+        kind,
+        orderable: true,
+        open: false,
+    }
+}
+
 #[test]
 fn targets_follow_the_row_kind_and_refuse_loops() {
-    let (a, users, nested) = (ip("a.yml"), ip("users"), ip("users/list.yml"));
+    use NodeKind::{Collection, Folder, Invalid, Opaque, Request};
+    let (a, b, users, nested) = (ip("a.yml"), ip("b.yml"), ip("users"), ip("users/list.yml"));
+    let (usersx, admin, bad) = (ip("usersx"), ip("users/admin"), ip("bad"));
     let root = ItemPath::root();
+    let inside = |p: &ItemPath| Some(DropTarget::Inside(p.clone()));
+    let before = |p: &ItemPath| Some(DropTarget::Before(p.clone()));
+    let after = |p: &ItemPath| Some(DropTarget::After(p.clone()));
+    let cases = [
+        (
+            at(&a, Request),
+            at(&users, Folder),
+            DropZone::Inside,
+            inside(&users),
+        ),
+        (
+            at(&usersx, Folder),
+            at(&users, Folder),
+            DropZone::Before,
+            before(&users),
+        ),
+        (
+            at(&a, Request),
+            at(&b, Request),
+            DropZone::Inside,
+            after(&b),
+        ),
+        (
+            at(&a, Request),
+            at(&b, Opaque),
+            DropZone::Before,
+            before(&b),
+        ),
+        (
+            at(&nested, Request),
+            at(&root, Collection),
+            DropZone::After,
+            inside(&root),
+        ),
+        (
+            at(&a, Request),
+            at(&root, Collection),
+            DropZone::Inside,
+            None,
+        ),
+        (
+            at(&nested, Request),
+            at(&users, Folder),
+            DropZone::Inside,
+            None,
+        ),
+        (
+            at(&users, Folder),
+            at(&users, Folder),
+            DropZone::Before,
+            None,
+        ),
+        (
+            at(&users, Folder),
+            at(&admin, Folder),
+            DropZone::Inside,
+            None,
+        ),
+        (
+            at(&users, Folder),
+            at(&usersx, Folder),
+            DropZone::Inside,
+            inside(&usersx),
+        ),
+        (at(&a, Request), at(&bad, Invalid), DropZone::Inside, None),
+    ];
+    for (dragged, target, zone, want) in cases {
+        let got = drop_target(dragged, target, zone);
+        assert_eq!(got, want, "{dragged:?} {target:?} {zone:?}");
+    }
+}
+
+const ZONES: [DropZone; 3] = [DropZone::Before, DropZone::Inside, DropZone::After];
+
+#[test]
+fn any_part_of_a_folder_takes_a_request_into_it() {
+    use NodeKind::{Folder, Opaque, Request};
+    let (a, users, nested) = (ip("a.yml"), ip("users"), ip("users/list.yml"));
+    let elsewhere = ip("admin/get.yml");
+    for zone in ZONES {
+        let into = Some(DropTarget::Inside(users.clone()));
+        for from in [&a, &elsewhere] {
+            for kind in [Request, Opaque] {
+                assert_eq!(drop_target(at(from, kind), at(&users, Folder), zone), into);
+            }
+        }
+        assert_eq!(
+            drop_target(at(&nested, Request), at(&users, Folder), zone),
+            None
+        );
+    }
+}
+
+#[test]
+fn an_open_folder_takes_a_folder_into_its_lower_part() {
+    use NodeKind::Folder;
+    let (admin, users) = (ip("admin"), ip("users"));
+    let open = DropRow {
+        open: true,
+        ..at(&users, Folder)
+    };
+    let target = |zone| drop_target(at(&admin, Folder), open, zone);
+    let into = Some(DropTarget::Inside(users.clone()));
     assert_eq!(
-        drop_target(&a, &users, NodeKind::Folder, DropZone::Inside),
-        Some(DropTarget::Inside(users.clone()))
-    );
-    assert_eq!(
-        drop_target(&a, &users, NodeKind::Folder, DropZone::Before),
+        target(DropZone::Before),
         Some(DropTarget::Before(users.clone()))
     );
+    assert_eq!(target(DropZone::Inside), into);
+    assert_eq!(target(DropZone::After), into);
+}
+
+#[test]
+fn a_request_row_takes_no_folder() {
+    use NodeKind::{Folder, Opaque, Request};
+    let (a, users, nested) = (ip("a.yml"), ip("users"), ip("admin/deep"));
+    for zone in ZONES {
+        for from in [&users, &nested] {
+            for kind in [Request, Opaque] {
+                assert_eq!(drop_target(at(from, Folder), at(&a, kind), zone), None);
+            }
+        }
+    }
+}
+
+// The rows below it are its examples, and the dragged request would land after them.
+#[test]
+fn a_request_that_shows_its_examples_takes_a_request_above_it_only() {
+    use NodeKind::Request;
+    let (a, users) = (ip("a.yml"), ip("users.yml"));
+    let open = DropRow {
+        open: true,
+        ..at(&users, Request)
+    };
+    let target = |zone| drop_target(at(&a, Request), open, zone);
     assert_eq!(
-        drop_target(&a, &ip("b.yml"), NodeKind::Request, DropZone::Inside),
-        Some(DropTarget::After(ip("b.yml")))
+        target(DropZone::Before),
+        Some(DropTarget::Before(users.clone()))
     );
-    assert_eq!(
-        drop_target(&a, &ip("b.yml"), NodeKind::Opaque, DropZone::Before),
-        Some(DropTarget::Before(ip("b.yml")))
+    assert_eq!(target(DropZone::Inside), None);
+    assert_eq!(target(DropZone::After), None);
+}
+
+#[test]
+fn any_part_of_the_collection_row_means_the_top_level() {
+    use NodeKind::{Collection, Folder, Request};
+    let (root, list, deep) = (ItemPath::root(), ip("users/list.yml"), ip("users/deep"));
+    for zone in ZONES {
+        for (from, kind) in [(&list, Request), (&deep, Folder)] {
+            let got = drop_target(at(from, kind), at(&root, Collection), zone);
+            assert_eq!(got, Some(DropTarget::Inside(root.clone())), "{zone:?}");
+        }
+    }
+}
+
+#[test]
+fn a_row_without_an_order_takes_no_place_beside_a_sibling() {
+    use NodeKind::{Folder, Opaque, Request};
+    let (a, odd, users) = (ip("a.yml"), ip("odd.yml"), ip("users"));
+    let odd = DropRow {
+        orderable: false,
+        ..at(&odd, Opaque)
+    };
+    for zone in ZONES {
+        assert_eq!(drop_target(at(&a, Request), odd, zone), None);
+        assert_eq!(drop_target(odd, at(&a, Request), zone), None);
+        assert_eq!(
+            drop_target(odd, at(&users, Folder), zone),
+            Some(DropTarget::Inside(users.clone()))
+        );
+    }
+}
+
+/// Holds `from` over the top edge, the middle and the bottom edge of each row, and checks which
+/// mark each shows.
+fn marks(cx: &mut TestAppContext, from: &str, rows: &[(&str, [Option<DropZone>; 3])]) {
+    let mut files = sidebar_files();
+    let odd = "info:\n  name: Odd\n  type: soap\n  seq: 9\n";
+    files.push(("odd.yml", odd.to_owned()));
+    files.push(("admin/folder.yml", folder("Admin")));
+    files.push(("users/deep/folder.yml", folder("Deep")));
+    let h = open_sidebar_with(cx, files);
+    cx.update_window(h.win, |_, w, cx| w.click(row("users"), cx))
+        .unwrap();
+    frame(cx, h.win);
+    for (onto, wanted) in rows {
+        for (fraction, want) in [0.1, 0.5, 0.9].into_iter().zip(wanted) {
+            hold_at(cx, &h, from, onto, fraction);
+            let mark = h.view.read_with(cx, |s, _| s.hover());
+            let want = want.map(|zone| (row(onto), zone));
+            assert_eq!(mark, want, "{from} over {onto} at {fraction}");
+        }
+    }
+}
+
+const NONE: [Option<DropZone>; 3] = [None; 3];
+const INTO: [Option<DropZone>; 3] = [Some(DropZone::Inside); 3];
+const BESIDE_REQUEST: [Option<DropZone>; 3] = [
+    Some(DropZone::Before),
+    Some(DropZone::After),
+    Some(DropZone::After),
+];
+const BESIDE_FOLDER: [Option<DropZone>; 3] = [
+    Some(DropZone::Before),
+    Some(DropZone::Inside),
+    Some(DropZone::After),
+];
+
+#[gpui_kit::test]
+fn a_request_is_marked_only_where_it_lands(cx: &mut TestAppContext) {
+    let rows = [
+        ("users", INTO),
+        ("health.yml", BESIDE_REQUEST),
+        ("odd.yml", NONE),
+    ];
+    marks(cx, "status.yml", &rows);
+}
+
+#[gpui_kit::test]
+fn a_request_from_a_folder_is_marked_only_where_it_lands(cx: &mut TestAppContext) {
+    let rows = [
+        ("users", NONE),
+        ("admin", INTO),
+        ("health.yml", BESIDE_REQUEST),
+        ("", INTO),
+    ];
+    marks(cx, "users/list.yml", &rows);
+}
+
+#[gpui_kit::test]
+fn a_folder_is_marked_only_where_it_lands(cx: &mut TestAppContext) {
+    marks(
+        cx,
+        "users",
+        &[("admin", BESIDE_FOLDER), ("health.yml", NONE)],
     );
-    assert_eq!(
-        drop_target(&nested, &root, NodeKind::Collection, DropZone::After),
-        Some(DropTarget::Inside(root.clone()))
+}
+
+#[gpui_kit::test]
+fn a_folder_from_a_folder_is_marked_only_where_it_lands(cx: &mut TestAppContext) {
+    let rows = [("admin", BESIDE_FOLDER), ("health.yml", NONE), ("", INTO)];
+    marks(cx, "users/deep", &rows);
+}
+
+// Below an open folder's own row are its children, and the dragged folder would land after them.
+#[gpui_kit::test]
+fn only_a_folder_that_shows_no_children_has_a_place_below_it(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(
+        cx,
+        vec![
+            ("opencollection.yml", ROOT.to_string()),
+            ("empty/folder.yml", folder("Empty")),
+            ("open/folder.yml", folder("Open")),
+            ("open/x.yml", request("X", "http://x/x")),
+            ("shut/folder.yml", folder("Shut")),
+            ("shut/y.yml", request("Y", "http://x/y")),
+            ("z/folder.yml", folder("Z")),
+        ],
     );
-    assert_eq!(
-        drop_target(&a, &root, NodeKind::Collection, DropZone::Inside),
-        None
+    for path in ["empty", "open"] {
+        cx.update_window(h.win, |_, w, cx| w.click(row(path), cx))
+            .unwrap();
+        frame(cx, h.win);
+    }
+    let lower_part_goes_in = [
+        Some(DropZone::Before),
+        Some(DropZone::Inside),
+        Some(DropZone::Inside),
+    ];
+    for (onto, wanted) in [
+        ("open", lower_part_goes_in),
+        ("empty", BESIDE_FOLDER),
+        ("shut", BESIDE_FOLDER),
+    ] {
+        for (fraction, want) in [0.1, 0.5, 0.9].into_iter().zip(wanted) {
+            hold_at(cx, &h, "z", onto, fraction);
+            let mark = h.view.read_with(cx, |s, _| s.hover());
+            let want = want.map(|zone| (row(onto), zone));
+            assert_eq!(mark, want, "over {onto} at {fraction}");
+        }
+    }
+}
+
+/// Holds a request over one with a saved example, whose example row is shown when `open`.
+fn marks_with_examples(cx: &mut TestAppContext, open: bool, wanted: [Option<DropZone>; 3]) {
+    let mut files = sidebar_files();
+    let example = "examples:\n  - name: ok\n    response:\n      status: 200\n";
+    files.push(("saved.yml", request("Saved", "http://x/s") + example));
+    let h = open_sidebar_with(cx, files);
+    if open {
+        let toggle = marker_id("examples-toggle", &row("saved.yml"));
+        cx.update_window(h.win, |_, w, cx| w.click(toggle, cx))
+            .unwrap();
+        frame(cx, h.win);
+    }
+    let expanded = |s: &apinata_app::sidebar::Sidebar| s.row_expanded(&row("saved.yml"));
+    assert_eq!(h.view.read_with(cx, |s, _| expanded(s)), Some(open));
+    for (fraction, want) in [0.1, 0.5, 0.9].into_iter().zip(wanted) {
+        hold_at(cx, &h, "status.yml", "saved.yml", fraction);
+        let mark = h.view.read_with(cx, |s, _| s.hover());
+        let want = want.map(|zone| (row("saved.yml"), zone));
+        assert_eq!(mark, want, "at {fraction}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_request_that_hides_its_examples_is_marked_as_any_other(cx: &mut TestAppContext) {
+    marks_with_examples(cx, false, BESIDE_REQUEST);
+}
+
+#[gpui_kit::test]
+fn a_request_that_shows_its_examples_is_marked_only_above_it(cx: &mut TestAppContext) {
+    marks_with_examples(cx, true, [Some(DropZone::Before), None, None]);
+}
+
+// The lower edge meant "below" when it was marked; with a row in the folder it means "into".
+#[gpui_kit::test]
+fn a_release_that_means_something_else_than_the_mark_moves_nothing(cx: &mut TestAppContext) {
+    for changed in [false, true] {
+        let h = open_sidebar_with(
+            cx,
+            vec![
+                ("opencollection.yml", ROOT.to_string()),
+                ("empty/folder.yml", folder("Empty")),
+                ("m/folder.yml", folder("M")),
+                ("z/folder.yml", folder("Z")),
+            ],
+        );
+        cx.update_window(h.win, |_, w, cx| w.click(row("empty"), cx))
+            .unwrap();
+        frame(cx, h.win);
+        hold_at(cx, &h, "z", "empty", 0.9);
+        if changed {
+            let new = h.root.join("empty/new.yml");
+            std::fs::write(&new, request("New", "http://x/n")).unwrap();
+            h.ws.update(cx, |w, cx| {
+                w.send(&h.root, Command::Reload(vec![new]), cx);
+            });
+            frame(cx, h.win);
+            assert!(shown(cx, h.win, row("empty/new.yml")));
+        }
+        let mark = h.view.read_with(cx, |s, _| s.hover());
+        assert_eq!(mark, Some((row("empty"), DropZone::After)));
+        cx.update_window(h.win, |_, w, cx| {
+            let b = w.find(row("empty")).bounds();
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(b.center().x, b.origin.y + b.size.height * 0.9),
+                modifiers: Default::default(),
+                click_count: 1,
+            };
+            w.dispatch_event(up.to_platform_input(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let sent = h.view.read_with(cx, |s, cx| s.can_undo_in_tree(cx));
+        assert_eq!(sent, !changed, "changed: {changed}");
+        assert!(h.root.join("z").exists(), "changed: {changed}");
+    }
+}
+
+// A file that failed to load is something the folder holds, though its row stands further down.
+#[gpui_kit::test]
+fn an_open_folder_with_only_a_broken_file_has_no_place_below_it(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(
+        cx,
+        vec![
+            ("opencollection.yml", ROOT.to_string()),
+            ("f/folder.yml", folder("F")),
+            ("f/bad.yml", "info: [".to_owned()),
+            ("z/folder.yml", folder("Z")),
+        ],
     );
-    assert_eq!(
-        drop_target(&nested, &users, NodeKind::Folder, DropZone::Inside),
-        None
+    cx.update_window(h.win, |_, w, cx| w.click(row("f"), cx))
+        .unwrap();
+    frame(cx, h.win);
+    hold_at(cx, &h, "z", "f", 0.9);
+    let mark = h.view.read_with(cx, |s, _| s.hover());
+    assert_eq!(mark, Some((row("f"), DropZone::Inside)));
+}
+
+#[gpui_kit::test]
+fn a_folder_dropped_on_the_lower_edge_of_an_open_folder_goes_into_it(cx: &mut TestAppContext) {
+    let mut files = sidebar_files();
+    files.push(("admin/folder.yml", folder("Admin")));
+    let h = open_sidebar_with(cx, files);
+    cx.update_window(h.win, |_, w, cx| w.click(row("users"), cx))
+        .unwrap();
+    frame(cx, h.win);
+    drag_onto(cx, &h, row("admin"), "users", 0.9);
+    assert!(h.root.join("users/admin/folder.yml").exists());
+}
+
+#[gpui_kit::test]
+fn an_unknown_type_is_marked_only_on_folders(cx: &mut TestAppContext) {
+    marks(cx, "odd.yml", &[("users", INTO), ("health.yml", NONE)]);
+}
+
+#[gpui_kit::test]
+fn a_request_dropped_on_the_edge_of_a_folder_goes_into_it(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    drag_onto(cx, &h, row("status.yml"), "users", 0.1);
+    assert!(h.root.join("users/status.yml").exists());
+    drag_onto(cx, &h, row("health.yml"), "users", 0.9);
+    assert!(h.root.join("users/health.yml").exists());
+}
+
+#[gpui_kit::test]
+fn a_folder_dropped_on_a_request_writes_nothing(cx: &mut TestAppContext) {
+    let mut files = sidebar_files();
+    files.push(("admin/folder.yml", folder("Admin")));
+    let h = open_sidebar_with(cx, files);
+    let read = |f: &str| std::fs::read_to_string(h.root.join(f)).unwrap();
+    let files = [
+        "admin/folder.yml",
+        "users/folder.yml",
+        "health.yml",
+        "ws.yml",
+    ];
+    let before = files.map(read);
+    drag_onto(cx, &h, row("admin"), "health.yml", 0.9);
+    assert_eq!(files.map(read), before);
+    assert!(!h.view.read_with(cx, |s, cx| s.can_undo_in_tree(cx)));
+}
+
+// With only folders at the top level, the collection's row is the way there.
+#[gpui_kit::test]
+fn any_part_of_the_collection_row_moves_an_item_to_the_top_level(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(
+        cx,
+        vec![
+            ("opencollection.yml", ROOT.to_string()),
+            ("f/folder.yml", folder("F")),
+            ("f/deep/folder.yml", folder("Deep")),
+            ("f/x.yml", request("X", "http://x/x")),
+            ("f/y.yml", request("Y", "http://x/y")),
+        ],
     );
-    assert_eq!(
-        drop_target(&users, &users, NodeKind::Folder, DropZone::Before),
-        None
-    );
-    assert_eq!(
-        drop_target(
-            &users,
-            &ip("users/admin"),
-            NodeKind::Folder,
-            DropZone::Inside
-        ),
-        None
-    );
-    assert_eq!(
-        drop_target(&users, &ip("usersx"), NodeKind::Folder, DropZone::Inside),
-        Some(DropTarget::Inside(ip("usersx")))
-    );
-    assert_eq!(
-        drop_target(&a, &ip("bad"), NodeKind::Invalid, DropZone::Inside),
-        None
-    );
+    cx.update_window(h.win, |_, w, cx| w.click(row("f"), cx))
+        .unwrap();
+    frame(cx, h.win);
+    for (from, to, fraction) in [
+        ("f/x.yml", "x.yml", 0.1),
+        ("f/deep", "deep", 0.5),
+        ("f/y.yml", "y.yml", 0.9),
+    ] {
+        drag_onto(cx, &h, row(from), "", fraction);
+        assert!(h.root.join(to).exists(), "{from} at {fraction}");
+        assert!(!h.root.join(from).exists());
+    }
+    assert_eq!(top_level(cx, &h), ["f", "deep", "x.yml", "y.yml"]);
 }
 
 #[gpui_kit::test]

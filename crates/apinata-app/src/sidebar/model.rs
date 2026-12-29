@@ -101,6 +101,8 @@ pub struct Node {
     pub hint: Option<String>,
     /// On an opaque row, the request kind the app cannot send yet.
     pub unsupported: Option<Unsupported>,
+    /// Whether the item can take a place among its siblings; false for a row that is no item.
+    pub orderable: bool,
 }
 
 impl Node {
@@ -208,6 +210,7 @@ pub fn build(
                 example: None,
                 hint,
                 unsupported: None,
+                orderable: false,
             })
         })
         .collect()
@@ -297,6 +300,7 @@ impl Ctx<'_> {
                 example: None,
                 hint: self.draft_folder(&d.path),
                 unsupported: None,
+                orderable: false,
             })
             .collect()
     }
@@ -335,6 +339,7 @@ impl Ctx<'_> {
             example: None,
             hint: None,
             unsupported: None,
+            orderable: false,
         })
     }
 
@@ -425,6 +430,7 @@ impl Ctx<'_> {
                 example: Some(ix),
                 hint: None,
                 unsupported: None,
+                orderable: false,
             })
             .collect()
     }
@@ -446,6 +452,7 @@ impl Ctx<'_> {
             example: None,
             hint: None,
             unsupported: None,
+            orderable: false,
         }
     }
 
@@ -478,6 +485,7 @@ impl Ctx<'_> {
             example: None,
             hint: None,
             unsupported: row.unsupported,
+            orderable: row.orderable,
         }
     }
 }
@@ -512,6 +520,7 @@ fn invalid_rows(ctx: &Ctx, content: &Content) -> Vec<Node> {
             example: None,
             hint: None,
             unsupported: None,
+            orderable: false,
         })
         .collect()
 }

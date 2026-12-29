@@ -288,6 +288,12 @@ impl Batch {
         if let NoticeKind::PartlyDeleted { .. } = &notice.kind {
             self.partly.insert(notice.command);
         }
+        // An item that was already there neither moved nor failed, so the summary leaves it out.
+        if let NoticeKind::Unmoved(_) = &notice.kind {
+            self.items.remove(&notice.command);
+            self.outcomes.remove(&notice.command);
+            return true;
+        }
         let outcome = match &notice.kind {
             NoticeKind::Deleted(_) | NoticeKind::Trashed { .. } | NoticeKind::Moved { .. } => {
                 Ok(())

@@ -62,7 +62,7 @@ use crate::tabs::{TabId, TabKind};
 use crate::workspace::{Workspace, WorkspaceEvent};
 use crate::{style, ui};
 use batch::{Batch, UndoClaim, Verb, bulk_delete_ask, permanent_delete_ask, single_delete_ask};
-use drop::{DragPreview, DraggedRow, DropZone, drop_target, drop_zone, multi_drop};
+use drop::{DragPreview, DraggedRow, DropRow, DropZone, drop_target, drop_zone, multi_drop};
 pub use history::RedoInTree;
 use history::{Step, TreeStep};
 use menu::{BulkEntry, MenuEntry, NEW_FOLDER_NAME, bulk_entries, clone_name, menu_entries};
@@ -249,6 +249,14 @@ impl EventEmitter<SidebarEvent> for Sidebar {}
 // restart in a reopened collection, so the generation keeps an old instance's from matching.
 type Tracked = (PathBuf, u64, u64);
 
+/// Where a drag would land if released now.
+#[derive(Clone, PartialEq)]
+struct Hover {
+    row: SharedString,
+    zone: DropZone,
+    to: DropTarget,
+}
+
 /// A create or clone this view sent: whether its new row renames, and the notice its success
 /// shows.
 #[derive(Clone, Copy)]
@@ -329,8 +337,8 @@ pub struct Sidebar {
     live_keys: HashSet<SelKey>,
     // Creates and clones this view sent, until their notice answers.
     pending: HashMap<Tracked, PendingRow>,
-    // The row a drag is over and the zone of it, for the drop indicator and the drop itself.
-    hover: Option<(SharedString, DropZone)>,
+    // The row a drag is over, for the drop indicator and the drop itself.
+    hover: Option<Hover>,
     // The colour each request row's method tag painted, refilled on every render.
     tag_paints: ui::TagPaints,
     // The density the rows were last drawn at; see `follow_density`.
@@ -1351,43 +1359,87 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// The row a drag is over and the zone of it, if any.
+    /// The row a drag is over and the zone of it the item lands in, if it lands there.
     pub fn hover(&self) -> Option<(SharedString, DropZone)> {
-        self.hover.clone()
+        self.hover.as_ref().map(|h| (h.row.clone(), h.zone))
     }
 
-    // Records the zone under the pointer while it is inside the target's row, and forgets this
-    // row's zone once the pointer leaves it, so a drag released elsewhere leaves no indicator.
-    // A row from another collection shows none, since a drop moves only within one, and a set
-    // payload shows one only where `multi_drop` would accept it.
+    // The row of `n` as the drop rule sees it. The kept nodes have no children of their own, so
+    // what an open folder holds is found by path.
+    fn drop_row<'a>(&self, n: &'a Node) -> DropRow<'a> {
+        let holds = |r: &Node| {
+            r.kind != NodeKind::Empty
+                && r.root == n.root
+                && r.path.parent().as_ref() == Some(&n.path)
+        };
+        let open = match n.kind {
+            NodeKind::Folder => n.expanded && self.rows.values().any(holds),
+            // Only a request with examples is ever expanded.
+            NodeKind::Request => n.expanded,
+            _ => false,
+        };
+        DropRow {
+            path: &n.path,
+            kind: n.kind,
+            orderable: n.orderable,
+            open,
+        }
+    }
+
+    // The move that dropping the one row `dragged` in `zone` of `target` means, asked of the
+    // rows as they are now, since the tree can change during a drag.
+    fn single_drop(
+        &self,
+        target: &Node,
+        dragged: &DraggedRow,
+        zone: DropZone,
+    ) -> Option<DropTarget> {
+        let from = self.find(&dragged.root, &dragged.path)?;
+        drop_target(self.drop_row(from), self.drop_row(target), zone)
+    }
+
+    // Where what is dragged lands when it is released in `zone` of `target`, and the zone that
+    // shows it; `None` where a release moves nothing, as for a row from another collection.
+    fn landing(&self, target: &Node, dragged: &DraggedRow, zone: DropZone) -> Option<Hover> {
+        if dragged.root != target.root {
+            return None;
+        }
+        let to = if dragged.also.is_empty() {
+            self.single_drop(target, dragged, zone)?
+        } else {
+            multi_drop(&dragged.items(), &target.path, target.kind)?;
+            DropTarget::Inside(target.path.clone())
+        };
+        let zone = match to {
+            DropTarget::Before(_) => DropZone::Before,
+            DropTarget::After(_) => DropZone::After,
+            _ => DropZone::Inside,
+        };
+        let row = target.id.clone();
+        Some(Hover { row, zone, to })
+    }
+
+    // Records the zone of the target's row the dragged row lands in while the pointer is inside
+    // that row, and forgets it once the pointer leaves, so a drag released elsewhere leaves no
+    // indicator. A place where a release moves nothing shows none.
     fn drag_over(&mut self, target: &Node, e: &DragMoveEvent<DraggedRow>, cx: &mut Context<Self>) {
         let id = &target.id;
-        let over = e.bounds.contains(&e.event.position);
-        let zone = match target.kind {
-            NodeKind::Empty => DropZone::Inside,
-            _ => drop_zone(e.event.position.y, e.bounds),
-        };
-        let dragged = e.drag(cx);
-        let allowed = dragged.root == target.root
-            && (dragged.also.is_empty()
-                || multi_drop(&dragged.items(), &target.path, target.kind, zone).is_some());
-        let hover = if over && allowed {
-            Some((id.clone(), zone))
-        } else if self.hover.as_ref().is_some_and(|(h, _)| h == id) {
-            None
-        } else {
+        let hover = (e.bounds.contains(&e.event.position))
+            .then(|| drop_zone(e.event.position.y, e.bounds))
+            .and_then(|zone| self.landing(target, e.drag(cx), zone));
+        if hover.is_none() && self.hover.as_ref().is_none_or(|h| h.row != *id) {
             return;
-        };
+        }
         if hover != self.hover {
             self.hover = hover;
             cx.notify();
         }
     }
 
-    // Moves the dragged item, or every dragged item of a set in sidebar order, to the zone last
-    // hovered on `target`; a drop the drop rule refuses sends nothing. A drop from another
-    // collection sends nothing either and says to copy instead. A set's moves are tracked as one
-    // batch with a single summary.
+    // Moves the dragged item, or every dragged item of a set in sidebar order, to where the mark
+    // on `target` showed it; when the rows changed since and it would land elsewhere, or nowhere,
+    // that sends nothing. A drop from another collection sends nothing either and says to copy
+    // instead. A set's moves are tracked as one batch with a single summary.
     fn drop_on(
         &mut self,
         target: &Node,
@@ -1401,34 +1453,25 @@ impl Sidebar {
             window.push_toast(ui::info_toast(CROSS_COLLECTION_DROP), cx);
             return;
         }
-        let Some((id, zone)) = hover else {
+        let Some(hover) = hover.filter(|h| h.row == target.id) else {
             return;
         };
-        if id != target.id {
+        if self.landing(target, dragged, hover.zone).as_ref() != Some(&hover) {
             return;
         }
         if !dragged.also.is_empty() {
-            self.drop_set(target, dragged, zone, cx);
+            self.drop_set(target, dragged, cx);
             return;
         }
-        if let Some(to) = drop_target(&dragged.path, &target.path, target.kind, zone) {
-            let item = dragged.path.clone();
-            let op = TreeOp::Move {
-                item: item.clone(),
-                to,
-            };
-            let ops = vec![(item, op)];
-            self.send_placing(&target.root, ops, Step::Forward, cx);
-        }
+        let item = dragged.path.clone();
+        let op = TreeOp::Move {
+            item: item.clone(),
+            to: hover.to,
+        };
+        self.send_placing(&target.root, vec![(item, op)], Step::Forward, cx);
     }
 
-    fn drop_set(
-        &mut self,
-        target: &Node,
-        dragged: &DraggedRow,
-        zone: DropZone,
-        cx: &mut Context<Self>,
-    ) {
+    fn drop_set(&mut self, target: &Node, dragged: &DraggedRow, cx: &mut Context<Self>) {
         let root = target.root.clone();
         let Some(snapshot) = self.workspace.read(cx).snapshot(&root, cx) else {
             return;
@@ -1442,7 +1485,7 @@ impl Sidebar {
             .map(|(i, r)| (r.path.clone(), i))
             .collect();
         items.sort_by_key(|p| order.get(p).copied().unwrap_or(usize::MAX));
-        let Some(moving) = multi_drop(&items, &target.path, target.kind, zone) else {
+        let Some(moving) = multi_drop(&items, &target.path, target.kind) else {
             return;
         };
         let dir = if target.kind == NodeKind::Collection {
@@ -3160,7 +3203,7 @@ impl Render for Sidebar {
         let scratch_dir = self.workspace.read(cx).scratch_dir();
         let view = cx.entity().downgrade();
         let menu_view = view.clone();
-        let hover = self.hover.clone();
+        let hover = self.hover();
         let renaming = self.rename.as_ref().map(|r| {
             (
                 self.rename_row(),

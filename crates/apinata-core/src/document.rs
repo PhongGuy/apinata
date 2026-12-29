@@ -543,7 +543,7 @@ impl Document {
     }
 
     /// Refuses a write of a refused edit or of an in-memory draft, whatever the disk holds.
-    fn check_allowed(&self) -> Result<(), SaveError> {
+    pub(crate) fn check_allowed(&self) -> Result<(), SaveError> {
         let path = || self.path.clone();
         if let Some((field, kind)) = self.refused {
             return Err(SaveError::Refused {

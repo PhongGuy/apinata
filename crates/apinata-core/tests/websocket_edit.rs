@@ -321,6 +321,7 @@ fn is_method_refusal(e: &TreeError) -> bool {
 #[test]
 fn a_seq_rewrite_over_a_refused_item_fails_as_a_refusal() {
     let (dir, mut c) = refused_tree();
+    let before = crate::tree_support::listing(dir.path());
     let moved = c.move_item(
         &ItemPath::new("b.yml").unwrap(),
         DropTarget::Before(ItemPath::new("a.yml").unwrap()),
@@ -332,12 +333,27 @@ fn a_seq_rewrite_over_a_refused_item_fails_as_a_refusal() {
             .ends_with("`method` cannot be set on WebSocket requests"),
         "{e}"
     );
-    assert_eq!(
-        fs::read_to_string(dir.path().join("ws.yml")).unwrap(),
-        SEQ_WS
-    );
+    let after = crate::tree_support::listing(dir.path());
+    assert_eq!(after, before, "refused before the first write");
     let disk = Collection::open(dir.path()).expect("reopens");
     assert_eq!(root_order(&c), root_order(&disk), "memory matches the disk");
+}
+
+#[test]
+fn a_refused_item_in_the_folder_left_stops_the_move() {
+    let (dir, mut c) = refused_tree();
+    fs::create_dir(dir.path().join("f")).expect("mkdir");
+    c.reload_paths(&[dir.path().join("f")]);
+    let before = crate::tree_support::listing(dir.path());
+    // Without `a`, the WebSocket item would be numbered 1.
+    let moved = c.move_item(
+        &ItemPath::new("a.yml").unwrap(),
+        DropTarget::Inside(ItemPath::new("f").unwrap()),
+    );
+    let e = moved.expect_err("the WebSocket seq write refuses");
+    assert!(is_method_refusal(&e), "{e:?}");
+    let after = crate::tree_support::listing(dir.path());
+    assert_eq!(after, before, "refused before the first write");
 }
 
 #[test]

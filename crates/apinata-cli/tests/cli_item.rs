@@ -371,7 +371,7 @@ async fn mv_into_matches_move_item_inside() {
         json!({"path": "a.yml", "inside": "users"}),
     )
     .await;
-    assert_eq!(result, json!({"path": "users/a.yml"}));
+    assert_eq!(result, json!({"path": "users/a.yml", "changed": true}));
     assert_eq!(out, "moved a.yml to users/a.yml\n");
     insta::assert_snapshot!("item_mv_into", render(&tree));
 }
@@ -413,12 +413,59 @@ async fn mv_before_and_after_match_move_item() {
     .await;
     assert_eq!(out, "moved users/list.yml to users/list.yml\n");
     insta::assert_snapshot!("item_mv_before", render(&tree));
-    parity(
+    let (out, result, _) = parity(
+        &["mv", "users/get.yml", "--after", "users/list.yml"],
+        "move_item",
+        json!({"path": "users/get.yml", "after": "users/list.yml"}),
+    )
+    .await;
+    assert_eq!(out, "moved users/get.yml to users/get.yml\n");
+    assert_eq!(result, json!({"path": "users/get.yml", "changed": true}));
+}
+
+#[tokio::test]
+async fn mv_to_where_the_item_is_says_nothing_changed() {
+    let (out, result, tree) = parity(
         &["mv", "a.yml", "--after", "users"],
         "move_item",
         json!({"path": "a.yml", "after": "users"}),
     )
     .await;
+    assert_eq!(out, "a.yml is already there, so nothing changed\n");
+    assert_eq!(result, json!({"path": "a.yml", "changed": false}));
+    assert_eq!(tree, Copy::new().tree());
+    let json = Copy::new();
+    let out = stdout(
+        &json
+            .item(&["--format", "json", "mv", "a.yml", "--after", "users"])
+            .code(0),
+    );
+    let out: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(out, json!({"path": "a.yml", "changed": false}));
+}
+
+#[tokio::test]
+async fn mv_beside_an_item_of_an_unknown_type_exits_3_with_the_mcp_message() {
+    let (a, b) = (Copy::new(), Copy::new());
+    for copy in [&a, &b] {
+        let odd = "info:\n  name: Odd\n  type: soap\n  seq: 3\n";
+        fs::write(copy.root().join("odd.yml"), odd).expect("write");
+    }
+    let before = a.tree();
+    let message = b
+        .mcp("move_item", json!({"path": "a.yml", "before": "odd.yml"}))
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        message,
+        "`odd.yml` cannot be put in order or moved past: its file is broken, missing or of an \
+         unknown type, so nothing was moved"
+    );
+    a.item(&["mv", "a.yml", "--before", "odd.yml"])
+        .code(3)
+        .stdout("")
+        .stderr(format!("error: {message}\n"));
+    assert_eq!((a.tree(), b.tree()), (before.clone(), before));
 }
 
 #[tokio::test]
@@ -464,7 +511,7 @@ fn json_output_matches_the_mcp_results() {
     );
     assert_eq!(
         json_of(&["mv", "A3.yml", "--into", "F"]),
-        json!({"path": "F/A3.yml"})
+        json!({"path": "F/A3.yml", "changed": true})
     );
     assert_eq!(
         json_of(&["rm", "F"]),

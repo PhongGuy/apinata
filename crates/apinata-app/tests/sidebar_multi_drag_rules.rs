@@ -14,7 +14,13 @@ fn toasts(cx: &mut TestAppContext, s: &Started) -> usize {
 }
 
 // Presses on `from` and moves over `onto` at `fraction` of its height, leaving the button down.
-fn hold_over(cx: &mut TestAppContext, h: &SidebarHarness, from: &str, onto: &str, fraction: f32) {
+pub(crate) fn hold_over(
+    cx: &mut TestAppContext,
+    h: &SidebarHarness,
+    from: &str,
+    onto: &str,
+    fraction: f32,
+) {
     cx.update_window(h.win, |_, w, cx| {
         w.render_frame(cx);
         let start = w.find(row(from)).bounds().center();
@@ -57,16 +63,40 @@ fn hover(cx: &mut TestAppContext, h: &SidebarHarness) -> bool {
 
 #[gpui_kit::test]
 fn a_dragged_set_shows_an_indicator_only_where_it_can_drop(cx: &mut TestAppContext) {
+    use apinata_app::sidebar::drop::DropZone;
     let h = open_sidebar_with(cx, multi_files());
     cx.update_window(h.win, |_, w, cx| w.click(row("a.yml"), cx))
         .unwrap();
     secondary_click(cx, h.win, row("b.yml"));
-    hold_over(cx, &h, "b.yml", "f", 0.5);
-    assert!(hover(cx, &h), "the middle of a folder accepts the set");
-    hold_over(cx, &h, "b.yml", "f", 0.1);
-    assert!(!hover(cx, &h), "the before zone shows nothing");
-    hold_over(cx, &h, "b.yml", "c.yml", 0.5);
-    assert!(!hover(cx, &h), "a request row takes no set");
+    for fraction in [0.1, 0.5, 0.9] {
+        hold_over(cx, &h, "b.yml", "f", fraction);
+        let mark = h.view.read_with(cx, |s, _| s.hover());
+        assert_eq!(mark, Some((row("f"), DropZone::Inside)), "at {fraction}");
+        hold_over(cx, &h, "b.yml", "c.yml", fraction);
+        assert!(!hover(cx, &h), "a request row takes no set, at {fraction}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_set_dropped_on_the_edge_of_the_collection_row_goes_to_the_top_level(cx: &mut TestAppContext) {
+    let mut files = multi_files();
+    files.push(("f/y.yml", request("Y", "http://x/y")));
+    let h = open_sidebar_with(cx, files);
+    cx.update_window(h.win, |_, w, cx| w.click(row("f"), cx))
+        .unwrap();
+    cx.update_window(h.win, |_, w, cx| w.click(row("f/x.yml"), cx))
+        .unwrap();
+    secondary_click(cx, h.win, row("f/y.yml"));
+    cx.update_window(h.win, |_, w, cx| {
+        w.render_frame(cx);
+        let start = w.find(row("f/y.yml")).bounds().center();
+        let b = w.find(row("")).bounds();
+        let edge = b.origin.y + b.size.height * 0.1;
+        w.drag(start, point(b.center().x, edge), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(h.root.join("x.yml").exists() && h.root.join("y.yml").exists());
 }
 
 #[gpui_kit::test]
