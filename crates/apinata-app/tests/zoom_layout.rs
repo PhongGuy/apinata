@@ -390,7 +390,6 @@ fn the_url_text_stays_in_the_middle_of_its_field(cx: &mut TestAppContext) {
         set(cx, |p| p.zoom = z);
         let field = bounds(cx, &s, "url");
         let text = url.read_with(cx, |u, _| u.input_bounds());
-        println!("{z}: field {field:?} text {text:?}");
         let off = text.center().y - field.center().y;
         assert!(off.abs() <= px(0.5), "{z}: {off:?} off, {text:?} {field:?}");
         assert!(

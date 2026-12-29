@@ -307,14 +307,20 @@ fn a_click_while_the_dialog_fades_places_the_caret(cx: &mut TestAppContext) {
     let (_col, s) = typed_in_url(cx);
     palette(cx, &s);
     press_key(cx, s.win, "escape");
-    let middle = bounds_of(cx, s.win, "url").size.height / 2.;
-    cx.update_window(s.win, |_, w, cx| {
-        w.click_at("url", gpui_kit::point(px(1.), middle), cx)
-    })
-    .unwrap();
+    // Inside the text, so neither its start nor its old end can pass for the click.
+    let field = bounds_of(cx, s.win, "url");
+    let url = url_input(cx, &s);
+    let text = url.read_with(cx, |u, _| u.input_bounds());
+    let at = gpui_kit::point(text.left() - field.left() + px(30.), field.size.height / 2.);
+    cx.update_window(s.win, |_, w, cx| w.click_at("url", at, cx))
+        .unwrap();
+    let clicked = url.read_with(cx, |u, _| u.cursor());
+    let before = url_text(cx, &s);
+    assert!(clicked > 0 && clicked < before.len(), "{clicked}");
     after_close(cx, &s);
     type_text(cx, &s, "b");
-    assert_eq!(url_text(cx, &s), "bhttp://x/0/a");
+    let (head, tail) = before.split_at(clicked);
+    assert_eq!(url_text(cx, &s), format!("{head}b{tail}"));
 }
 
 fn url_input(cx: &mut TestAppContext, s: &Started) -> Entity<InputState> {

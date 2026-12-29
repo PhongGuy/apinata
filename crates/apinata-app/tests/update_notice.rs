@@ -669,7 +669,6 @@ fn the_notice_leaves_room_for_the_app(cx: &mut TestAppContext) {
     let tabs = bounds_of(cx, s.win, "tab-area");
     let status = bounds_of(cx, s.win, "status-bar");
     let shown = tabs.bottom().min(status.top()).min(px(480.)) - tabs.top();
-    println!("shown at 640x480 and 200 %: {shown:?} of {tabs:?} above {status:?}");
     assert!(shown >= px(100.), "{tabs:?} above {status:?}");
 }
 
@@ -683,7 +682,6 @@ fn long_notes_share_the_notice_with_a_reason(cx: &mut TestAppContext) {
         let notice = bounds_of(cx, s.win, "update-notice");
         let text = bounds_of(cx, s.win, "update-notes-text");
         let line = bounds_of(cx, s.win, ("update-notes-line", 1usize));
-        println!("{at:?}: notice {notice:?} notes {text:?} line {line:?}");
         assert!(
             text.size.height >= line.size.height * 2. - px(1.),
             "{at:?}: {text:?}"

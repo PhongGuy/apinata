@@ -688,7 +688,7 @@ fn replay_padding_press(
 
 /// `input` with [`forward_padding_press`] applied across its whole frame. The wrapper is a
 /// transparent element: it lends the input's layout as its own, so the sizing a caller put on
-/// the input still decides how it lays out. Every input the app draws goes through it. The kit's
+/// the input still decides how it lays out. Inputs outside table cells go through it. The kit's
 /// vertical padding goes: it doesn't shrink with the zoom, and the text is centred without it.
 pub fn padded_input(input: Input, state: &Entity<InputState>) -> PaddedInput {
     use gpui_kit::component::FocusableExt as _;
