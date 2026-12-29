@@ -17,8 +17,8 @@ use crate::{
 };
 
 use super::{
-    Identity, Role, SyncFailure, TeamAction, TeamAuth, TeamEvent, TeamMachine, TeamState, classify,
-    redact_token, team_options,
+    Block, Identity, Role, SyncFailure, TeamAction, TeamAuth, TeamEvent, TeamMachine, TeamState,
+    classify, redact_token, team_options,
 };
 
 const COMMIT_MESSAGE: &str = "Save changes";
@@ -341,6 +341,7 @@ impl TeamSync {
             deadline: None,
             ranges,
             replaced,
+            rewritten: false,
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -474,6 +475,8 @@ struct Driver {
     deadline: Option<Instant>,
     ranges: RangeFile,
     replaced: ReplacedFile,
+    /// Whether the last push or pull stopped for a replaced history that the person has to settle.
+    rewritten: bool,
 }
 
 impl Driver {
@@ -580,15 +583,22 @@ impl Driver {
             // A commit that found nothing, with nothing unpushed either, has nothing to push.
             TeamAction::Commit => Some(match self.commit() {
                 Err(refused) => refused,
+                // What was kept for the person lacks this commit, so the command they were told would
+                // lose it. Another pull keeps it too and names a new command.
+                Ok(true) if self.rewritten && self.failed() => TeamEvent::Retry,
                 Ok(false) if unpushed(&root, &self.opts).is_ok_and(|n| n == 0) => {
                     TeamEvent::NothingCommitted
                 }
                 Ok(_) => TeamEvent::Committed,
             }),
-            TeamAction::Push => Some(match push(&root, None, &self.cancel, &self.opts) {
-                Ok(_) => TeamEvent::PushAccepted,
-                Err(e) => TeamEvent::PushFailed(classify(&e)),
-            }),
+            TeamAction::Push => {
+                let sent = push(&root, None, &self.cancel, &self.opts);
+                self.rewritten = matches!(sent, Err(SyncError::Rewritten { .. }));
+                Some(match sent {
+                    Ok(_) => TeamEvent::PushAccepted,
+                    Err(e) => TeamEvent::PushFailed(classify(&e)),
+                })
+            }
             TeamAction::Pull | TeamAction::Squash => Some(self.pull(action == TeamAction::Pull)),
             TeamAction::CheckDirty => Some(TeamEvent::Dirty(
                 is_dirty(&root, &self.opts).unwrap_or(false),
@@ -599,6 +609,13 @@ impl Driver {
                 })
             }),
         }
+    }
+
+    fn failed(&self) -> bool {
+        matches!(
+            self.machine.state(),
+            TeamState::Blocked(Block::Failed { .. })
+        )
     }
 
     /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused,
@@ -654,6 +671,7 @@ impl Driver {
     /// The event a pull or squash result stands for; it also records the pull's conflicts and a
     /// replaced history, and widens the pending rename range when HEAD moved.
     fn pulled(&mut self, result: Result<RebasePulled, SyncError>) -> TeamEvent {
+        self.rewritten = matches!(result, Err(SyncError::Rewritten { .. }));
         if let Ok(
             RebasePulled::FastForwarded { to }
             | RebasePulled::Rebased { to, .. }
