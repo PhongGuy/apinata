@@ -360,7 +360,11 @@ fn read_ref(root: &Path, options: &GitOptions) -> Result<Option<String>, GitErro
 }
 
 /// The full id `name` resolves to; `None` when git fails or prints anything but an id.
-fn full_id(cwd: &Path, name: &str, options: &GitOptions) -> Result<Option<String>, GitError> {
+pub(super) fn full_id(
+    cwd: &Path,
+    name: &str,
+    options: &GitOptions,
+) -> Result<Option<String>, GitError> {
     printed_id(&["rev-parse", "--verify", "-q", name], cwd, options)
 }
 

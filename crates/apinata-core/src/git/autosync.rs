@@ -7,12 +7,13 @@ use std::path::Path;
 use super::branch::{self, Untracked, lines};
 use super::dotenv::{Exposed, hide_dotenv, unstage_dotenv};
 use super::rebase::{PRE_SYNC, head, replay_onto, write_step};
-use super::settle::{top_folder, unmerged};
+use super::settle::{full_id, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
     upstream_of, verify,
 };
+use super::twins::{self, Pair};
 use super::{
     CommitError, CommitOutcome, GitError, GitOptions, RebasePulled, SyncError, check_root, commit,
     redact_url, run, settle_move,
@@ -22,7 +23,8 @@ use super::{
 /// git's own identity and hooks. `None` when nothing was left to commit. A `.env` that HEAD does
 /// not have is never committed: git is made to ignore it, and where that fails nothing is
 /// committed and the error is `Unfinished`. While a file has an unresolved conflict, or no branch
-/// is checked out, nothing is staged or written either, and the error is `Held`.
+/// is checked out, nothing is staged or written either, and the error is `Held`. Nor is it while
+/// HEAD holds two names that are one file on this disk, which is `Twins`.
 pub fn commit_all(
     root: &Path,
     message: &str,
@@ -32,6 +34,7 @@ pub fn commit_all(
     // `add -A` would take in whatever a cut-off pull left half written.
     settle_move(root, opts)?;
     let top = &top_folder(root, opts)?;
+    no_pair_in_head(top, opts)?;
     waits_for_the_person(top, opts)?;
     hide_dotenv(top, opts).map_err(uncommitted)?;
     write(&["add", "-A"], root, opts)?;
@@ -43,6 +46,18 @@ pub fn commit_all(
         Some(0) => Ok(None),
         Some(1) => commit(root, message, opts).map(Some),
         _ => Err(out.failed(&args).into()),
+    }
+}
+
+/// Answers `Twins` while HEAD holds two names that are one file on this disk: `add -A` would then
+/// change or delete one of them.
+fn no_pair_in_head(top: &Path, opts: &GitOptions) -> Result<(), CommitError> {
+    let Some(head) = full_id(top, "HEAD", opts)? else {
+        return Ok(());
+    };
+    match twins::pair_in(top, &head, opts)? {
+        None => Ok(()),
+        Some(Pair { first, second }) => Err(CommitError::Twins { first, second }),
     }
 }
 

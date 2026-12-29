@@ -68,6 +68,18 @@ pub enum CommitError {
     /// checked out. Nothing was staged or written.
     #[error("{0}")]
     Held(String),
+    /// HEAD holds two names that are one file on this disk, so an automatic commit would change or
+    /// delete one of them for everybody.
+    #[error(
+        "{first} and {second} are the same file on this computer's disk. Team sync stopped so \
+         that neither is lost. Don't rename or delete them here; see the guide."
+    )]
+    Twins {
+        /// The name git lists first.
+        first: String,
+        /// The other name.
+        second: String,
+    },
     /// A preflight git call failed.
     #[error(transparent)]
     Git(#[from] GitError),

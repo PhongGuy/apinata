@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use super::settle::{config_bool, sync_folder};
+use super::settle::sync_folder;
 use super::{
     GitError, GitOptions, check_root, is_not_a_repo, run, settle_move, show_prefix, twins,
 };
@@ -371,16 +371,18 @@ fn dotenv_among(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<V
         .map(<[u8]>::to_vec)
         .collect();
     if found.iter().any(|path| last_name(path) != b".env") {
-        let folds = match twins::ignores_case(top)? {
-            Some(folds) => folds,
-            None => config_bool(top, "core.ignorecase", false, options)?,
-        };
+        let folds = twins::folds(top, options)?;
         found.retain(|path| folds || last_name(path) == b".env");
     }
     Ok(found)
 }
 
-fn printed(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<u8>, GitError> {
+/// What the git call `args` prints; an error when it fails.
+pub(super) fn printed(
+    args: &[&str],
+    top: &Path,
+    options: &GitOptions,
+) -> Result<Vec<u8>, GitError> {
     let out = run::git(args, top, options)?;
     match out.status.success() {
         true => Ok(out.stdout),
