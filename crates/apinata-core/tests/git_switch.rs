@@ -972,3 +972,19 @@ fn a_switch_keeps_my_link_in_the_place_of_a_folder_above_a_hidden_submodule() {
     }
     assert!(lost.is_empty(), "{lost:#?}");
 }
+
+#[test]
+fn a_tracking_branch_that_is_gone_is_named_as_such() {
+    let sb = Sandbox::new();
+    let root = cloned(&sb);
+    sb.git(&root, &["branch", "--track", "work", "origin/feature"]);
+    let feature = find(&sb, &root, "feature");
+    assert_eq!(feature.local.as_deref(), Some("work"));
+    sb.git(&root, &["branch", "-q", "-D", "work"]);
+    write(&root, "b.txt", "mine\n");
+    let got = switch_to_remote(&root, &feature, &sb.options());
+    assert!(
+        matches!(&got, Err(SwitchError::Failed { stderr }) if stderr == "no local branch named work"),
+        "{got:?}"
+    );
+}

@@ -183,3 +183,47 @@ fn a_pull_and_a_switch_leave_my_ignored_file_alone() {
         "TOKEN=mine\n"
     );
 }
+
+#[test]
+fn a_switch_leaves_my_files_around_a_submodule_alone() {
+    // Where the submodule is, the file the branch has in its place, my ignored file.
+    for (at, file, mine) in [
+        ("d/sub", "d", "d/sub/w.log"),
+        ("sub", "sub/x", "sub/x/f.log"),
+    ] {
+        let sb = Sandbox::new();
+        let col = cloned(&sb);
+        let lib = sb.repo("lib");
+        write(&lib, ".gitignore", "*.log\n");
+        sb.commit_all(&lib, "lib");
+        let git = |args: &[&str]| sb.git(&col, args);
+        let sub = format!("160000,{},{at}", head(&sb, &lib));
+        git(&["update-index", "--add", "--cacheinfo", &sub]);
+        git(&["commit", "-q", "-m", "sub"]);
+        let apart = format!("--separate-git-dir={}", sb.path().join("sub.git").display());
+        git(&["clone", "-q", &apart, lib.to_str().unwrap(), at]);
+        git(&["switch", "-q", "-c", "topic"]);
+        let blob = git(&["rev-parse", "HEAD:a.txt"]);
+        let entry = format!("100644,{},{file}", blob.trim());
+        git(&["update-index", "--force-remove", at]);
+        git(&["update-index", "--add", "--cacheinfo", &entry]);
+        git(&["commit", "-q", "-m", "topic"]);
+        git(&["push", "-q", "origin", "topic"]);
+        // Without a checkout, since the files on disk never followed the index.
+        git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&["read-tree", "main"]);
+        write(&col, mine, "mine\n");
+        assert_eq!(git(&["status", "--porcelain"]), "");
+
+        let before = head(&sb, &col);
+        let err = fails(&sb, &col, &["git", "switch", "topic"]);
+        let told = format!(
+            "error: Switching would overwrite the untracked file {mine}. Move it, then switch \
+             again.\n"
+        );
+        assert!(err.contains(&told), "{err}");
+        assert_eq!(head(&sb, &col), before);
+        let text = std::fs::read_to_string(col.join(mine)).unwrap();
+        assert_eq!(text, "mine\n");
+    }
+}

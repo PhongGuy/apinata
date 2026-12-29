@@ -6,7 +6,10 @@ use super::*;
 
 use std::collections::BTreeMap;
 
-use apinata_core::{Branch, SwitchError, branches, commit_all, pull as plain_pull, switch_branch};
+use apinata_core::{
+    Branch, SwitchError, Switched, branches, commit_all, pull as plain_pull, remote_branches,
+    switch_branch, switch_to_remote,
+};
 
 const SECRET: &str = "TOKEN=mine-only\n";
 const TEAMS: &str = "TOKEN=team\n";
@@ -954,8 +957,8 @@ fn topic_row(sb: &Sandbox, col: &Path, remote: bool, link: bool) -> Branch {
             sb.git(seed, &["update-index", "--cacheinfo", &entry]);
         });
     }
-    let seed = sb.path().join("seed");
-    sb.git(&seed, &["push", "-q", "origin", "main:topic"]);
+    let origin = sb.path().join("origin.git");
+    sb.git(&origin, &["branch", "-q", "topic", "main"]);
     sb.git(col, &["fetch", "-q", "origin"]);
     if !remote {
         sb.git(
@@ -1056,5 +1059,243 @@ fn a_failed_look_into_a_submodule_refuses_the_switch() {
             "{got:?}"
         );
         assert!(all_of(&sb, &col) == before);
+    }
+}
+
+/// How a switch reaches `topic`: a branch here, one only on the remote, or one here that the
+/// remote's branch would be set to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Route {
+    Local,
+    Remote,
+    Upstream,
+}
+
+const ROUTES: [Route; 3] = [Route::Local, Route::Remote, Route::Upstream];
+
+/// A switch to the teammate's last commit, as the branch `topic`.
+fn to_topic(sb: &Sandbox, col: &Path, route: Route) -> impl Fn() -> Result<Switched, SwitchError> {
+    let row = topic_row(sb, col, route == Route::Remote, false);
+    let remote = remote_branches(col, &sb.options()).unwrap();
+    let remote = remote.into_iter().find(|branch| branch.name == "topic");
+    let (col, opts) = (col.to_path_buf(), sb.options());
+    move || match route {
+        Route::Upstream => switch_to_remote(&col, remote.as_ref().unwrap(), &opts),
+        _ => switch_branch(&col, &row, &opts),
+    }
+}
+
+/// A clone with a submodule at `at`, checked out, that tracks `s.txt` and `x/t.txt` and ignores
+/// `*.log`, while a teammate put a file at `file` in its place.
+fn sub_replaced(sb: &Sandbox, at: &str, file: &str) -> PathBuf {
+    let lib = sb.repo("lib");
+    write(&lib, "s.txt", "s\n");
+    write(&lib, "x/t.txt", "t\n");
+    write(&lib, ".gitignore", "*.log\n");
+    sb.commit_all(&lib, "lib");
+    let col = clone_with(sb, &[]);
+    let commit = rev(sb, &lib, "HEAD");
+    on_main(sb, |seed| add_submodule(sb, seed, at, &commit));
+    sb.git(&col, &["pull", "-q", "--ff-only"]);
+    let apart = format!("--separate-git-dir={}", sb.path().join("sub.git").display());
+    sb.git(&col, &["clone", "-q", &apart, lib.to_str().unwrap(), at]);
+    on_main(sb, |seed| {
+        let entry = format!("100644,{},{file}", rev(sb, seed, "HEAD:a.txt"));
+        sb.git(seed, &["update-index", "--force-remove", at]);
+        sb.git(seed, &["update-index", "--add", "--cacheinfo", &entry]);
+    });
+    assert!(clean(sb, &col));
+    col
+}
+
+#[test]
+fn a_switch_keeps_my_files_around_a_submodule() {
+    // Where the submodule is, the file that replaces it, my file, whether submodules are hidden.
+    let rows = [
+        ("d/sub", "d", "d/sub/w.log", false),
+        ("d/sub", "d", "d/sub/new", true),
+        ("d/sub", "d", "d/sub/s.txt", true),
+        ("d/sub", "d", "d/sub", true),
+        ("sub", "sub/x", "sub/x/f.log", false),
+        ("sub", "sub/x", "sub/x/new", true),
+        ("sub", "sub/x", "sub/x/t.txt", true),
+    ];
+    let mut lost = Vec::new();
+    for (at, file, mine, hidden) in rows {
+        for route in ROUTES {
+            let sb = Sandbox::new();
+            let col = sub_replaced(&sb, at, file);
+            if hidden {
+                hide_submodules(&sb, &col);
+            }
+            if mine == at {
+                fs::remove_dir_all(col.join(at)).unwrap();
+            }
+            write(&col, mine, SECRET);
+            let go = to_topic(&sb, &col, route);
+            let before = all_of(&sb, &col);
+            let got = go();
+            let told =
+                matches!(&got, Err(SwitchError::WouldOverwrite { paths }) if *paths == [mine]);
+            if !told || all_of(&sb, &col) != before {
+                lost.push(format!("{mine}, {file}, {route:?}: {got:?}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn a_switch_names_every_file_in_its_way_at_once() {
+    for route in ROUTES {
+        let sb = Sandbox::new();
+        let col = sub_replaced(&sb, "d/sub", "d");
+        on_main(&sb, |seed| {
+            let blob = rev(&sb, seed, "HEAD:a.txt");
+            for file in [".env", "ig"] {
+                let entry = format!("100644,{blob},{file}");
+                sb.git(seed, &["update-index", "--add", "--cacheinfo", &entry]);
+            }
+        });
+        // The same content as the team's, which only a pull lets pass.
+        write(&col, ".env", "a\n");
+        write(&col, "ig/mine", SECRET);
+        write(&col, "d/sub/w.log", SECRET);
+        let go = to_topic(&sb, &col, route);
+        let before = all_of(&sb, &col);
+        let got = go();
+        assert!(
+            matches!(&got, Err(SwitchError::WouldOverwrite { paths })
+                if *paths == ["d/sub/w.log", "ig/mine", ".env"]),
+            "{route:?}: {got:?}"
+        );
+        assert!(all_of(&sb, &col) == before);
+    }
+}
+
+#[test]
+fn a_switch_that_loses_nothing_goes_through() {
+    for route in ROUTES {
+        // Clean submodules, with a file in the place of a folder above and of a folder inside.
+        for (at, file) in [("d/sub", "d"), ("sub", "sub/x")] {
+            let sb = Sandbox::new();
+            let col = sub_replaced(&sb, at, file);
+            to_topic(&sb, &col, route)().unwrap();
+            assert_eq!(text(&col, file), "a\n");
+        }
+
+        let sb = Sandbox::new();
+        let base = [
+            ("Case.yml", Some("case\n")),
+            ("d/a.yml", Some("a\n")),
+            ("f", Some("f\n")),
+        ];
+        let col = clone_with(&sb, &base);
+        theirs(
+            &sb,
+            &[
+                ("Case.yml", None),
+                ("case.yml", Some("case\n")),
+                ("d/a.yml", None),
+                ("d", Some("file\n")),
+                ("f", None),
+                ("f/b.yml", Some("b\n")),
+            ],
+        );
+        let go = to_topic(&sb, &col, route);
+        go().unwrap();
+        for (rel, now) in [("case.yml", "case\n"), ("d", "file\n"), ("f/b.yml", "b\n")] {
+            assert_eq!(text(&col, rel), now);
+        }
+        assert!(clean(&sb, &col));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_never_walks_an_ignored_folder_that_the_branch_leaves_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for route in ROUTES {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[("p/a.yml", Some("a\n"))]);
+        write(&col, "p/ig/deep/mine", SECRET);
+        teammate(&sb, &[("p/b.yml", Some("b\n")), ("x.yml", Some("x\n"))]);
+        let go = to_topic(&sb, &col, route);
+        let deep = col.join("p/ig/deep");
+        let mode = |mode| fs::set_permissions(&deep, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        // Root reads every folder, so a walk would not be noticed.
+        if fs::read_dir(&deep).is_ok() {
+            return;
+        }
+        let got = go();
+        mode(0o755);
+        got.unwrap();
+        assert_eq!(text(&col, "p/b.yml"), "b\n");
+        assert_eq!(text(&col, "p/ig/deep/mine"), SECRET);
+    }
+}
+
+#[test]
+fn an_older_reason_to_refuse_a_switch_comes_before_my_file() {
+    for route in ROUTES {
+        for reason in ["change", "HEAD.lock", "index.lock", "gone"] {
+            let sb = Sandbox::new();
+            let col = sub_replaced(&sb, "d/sub", "d");
+            write(&col, "d/sub/w.log", SECRET);
+            let go = to_topic(&sb, &col, route);
+            match reason {
+                "change" => write(&col, "a.txt", "changed\n"),
+                "gone" if route == Route::Local => {
+                    sb.git(&col, &["branch", "-q", "-D", "topic"]);
+                }
+                "gone" => {
+                    let topic = "refs/remotes/origin/topic";
+                    sb.git(&col, &["update-ref", "-d", topic]);
+                }
+                lock => write(&col, &format!(".git/{lock}"), ""),
+            }
+            let before = all_of(&sb, &col);
+            let got = go();
+            let right = match reason {
+                "change" => matches!(got, Err(SwitchError::Dirty)),
+                "gone" => matches!(got, Err(SwitchError::Failed { .. })),
+                _ => matches!(got, Err(SwitchError::Busy { .. })),
+            };
+            assert!(right, "{route:?}, {reason}: {got:?}");
+            assert!(
+                got.is_err() && all_of(&sb, &col) == before,
+                "{route:?}, {reason}"
+            );
+        }
+    }
+}
+
+#[test]
+fn my_file_outside_a_sparse_checkout_stops_a_switch() {
+    for route in ROUTES {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[]);
+        let sparse = ["sparse-checkout", "set", "--no-cone", "/*", "!/out"];
+        sb.git(&col, &sparse);
+        write(&col, "out/f.own", SECRET);
+        teammate(
+            &sb,
+            &[("out/f.own", Some("theirs\n")), ("x.txt", Some("x\n"))],
+        );
+        let go = to_topic(&sb, &col, route);
+        let before = all_of(&sb, &col);
+        let got = go();
+        assert!(
+            matches!(&got, Err(SwitchError::WouldOverwrite { paths }) if *paths == ["out/f.own"]),
+            "{route:?}: {got:?}"
+        );
+        assert!(all_of(&sb, &col) == before);
+
+        // Nothing is there, so there is nothing to lose.
+        fs::remove_dir_all(col.join("out")).unwrap();
+        go().unwrap();
+        assert_eq!(text(&col, "x.txt"), "x\n");
+        assert!(!col.join("out").exists() && clean(&sb, &col));
     }
 }

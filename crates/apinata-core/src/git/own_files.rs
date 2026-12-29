@@ -1,4 +1,5 @@
-//! The person's own files that git does not track here, which a pull must never replace.
+//! The person's own files that git does not track here, which a pull or a switch must never
+//! replace.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -22,49 +23,30 @@ pub(super) fn refuse_own(
     target: &str,
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
-    let top = settle::top_folder(root, opts).map_err(from_git)?;
-    let moved = moved(&top, local, target, opts)?;
-    let mut hits = BTreeMap::new();
-    for new in &moved.new {
-        if let Some((rel, file)) = in_place(&top, new)? {
-            hits.insert(rel, new.file.as_ref().filter(|_| file));
-        }
-    }
-    // Nearly every pull ends here, so the index is read only when something is there.
-    if hits.is_empty() {
-        return Ok(());
-    }
-    let index = Index::read(&top, &moved.deleted, opts)?;
-    let mut own = BTreeSet::new();
-    let mut files = Vec::new();
-    for (rel, file) in hits {
-        match (own_at(&top, &rel, &index)?, file) {
-            (Some(_), Some(file)) => files.push(file),
-            (name, _) => own.extend(name),
-        }
-    }
-    own.extend(differing(&top, files, opts)?);
+    let own = replaced(root, local, target, By::Pull, opts)?;
     if own.is_empty() {
         return Ok(());
     }
     // A change that git shows too is the caller's to commit first.
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+    let paths: BTreeSet<String> = own.into_iter().map(|own| own.name).collect();
     Err(SyncError::InTheWay {
-        paths: own.into_iter().collect(),
+        paths: paths.into_iter().collect(),
     })
 }
 
-/// `WouldOverwrite` when a switch from HEAD to `target` would write at a submodule's path where the
-/// disk has a file or link, or has one in the place of a folder above it. Git replaces that without
-/// a look, whatever flag it gets, and shows no change there when submodules are hidden. The same for
-/// a file in the submodule's folder that nothing tracks, when the switch puts a file or link in its
-/// place. Changes nothing.
-pub(super) fn refuse_over_submodule(
+/// `WouldOverwrite` when a switch from HEAD to `target` would replace a file that git does not
+/// track here, which git itself does without a word in and around submodules. Changes nothing.
+pub(super) fn refuse_switch(
     root: &Path,
     target: &str,
     opts: &GitOptions,
 ) -> Result<(), SwitchError> {
-    let paths = in_place_of_submodules(root, target, opts).map_err(|e| match e {
+    // Before the first commit there is nothing to compare with, and git looks by itself.
+    let Some(head) = settle::full_id(root, "HEAD", opts).map_err(branch::from_git)? else {
+        return Ok(());
+    };
+    let own = replaced(root, &head, target, By::Switch, opts).map_err(|e| match e {
         SyncError::Io(e) => SwitchError::Io(e),
         SyncError::Busy { lock } => SwitchError::Busy { lock },
         SyncError::Failed { stderr } => SwitchError::Failed { stderr },
@@ -72,55 +54,81 @@ pub(super) fn refuse_over_submodule(
             stderr: other.to_string(),
         },
     })?;
-    match paths.is_empty() {
+    match own.is_empty() {
         true => Ok(()),
-        false => Err(SwitchError::WouldOverwrite { paths }),
+        false => Err(SwitchError::WouldOverwrite {
+            paths: own.into_iter().map(|own| own.name).collect(),
+        }),
     }
 }
 
-fn in_place_of_submodules(
+/// What moves the files. A pull may replace a file with the same content and one that the system
+/// writes; for a switch every file counts, as it does for git.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    Pull,
+    Switch,
+}
+
+/// A file of the person's that would be replaced. Those in a folder that has to go come first, as
+/// git lists them.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Own {
+    alone: bool,
+    name: String,
+}
+
+/// The files that git does not track here and that moving from `local` to `target` would replace;
+/// for a folder in the way the first one in it.
+fn replaced(
     root: &Path,
+    local: &str,
     target: &str,
+    by: By,
     opts: &GitOptions,
-) -> Result<Vec<String>, SyncError> {
+) -> Result<BTreeSet<Own>, SyncError> {
     let top = settle::top_folder(root, opts).map_err(from_git)?;
-    // A branch without a commit has no submodule.
-    let Some(head) = settle::full_id(&top, "HEAD", opts).map_err(from_git)? else {
-        return Ok(Vec::new());
-    };
-    let changes = changes(&top, &head, target, opts)?;
-    let written = |sub: &Change| {
-        changes.iter().any(|change| {
-            let below = change.path.strip_prefix(&sub.path[..]);
-            change.letter != b'D' && below.is_some_and(|rest| matches!(rest, [] | [b'/', ..]))
-        })
-    };
-    let mut paths = Vec::new();
-    for sub in changes.iter().filter(|change| change.over_submodule) {
-        if !written(sub) {
-            continue;
-        }
-        let new = New {
-            rel: rel_path(&sub.path)?,
-            submodule: sub.letter != b'T',
-            file: None,
-        };
-        let Some((rel, _)) = in_place(&top, &new)? else {
-            continue;
-        };
-        let meta = top.join(&rel).symlink_metadata();
-        if meta.map_err(|e| no_look(&rel, &e))?.is_dir() {
-            let mut index = Index::read(&top, &[], opts)?;
-            // As git has it for every other file that a switch would replace.
-            index.system_files_count = true;
-            paths.extend(own_at(&top, &rel, &index)?);
-        } else {
-            paths.push(shown(&rel));
+    let moved = moved(&top, local, target, opts)?;
+    let mut hits = BTreeMap::new();
+    for new in &moved.new {
+        if let Some((rel, meta)) = in_place(&top, new)? {
+            let same_place = rel == new.rel && meta.is_file();
+            let file = new.file.as_ref().filter(|_| same_place && by == By::Pull);
+            hits.insert(rel, (!meta.is_dir(), file));
         }
     }
-    // One link can stand above several submodules.
-    paths.dedup();
-    Ok(paths)
+    let mut own = BTreeSet::new();
+    // Nearly every move ends here, so the index is read only when something is there.
+    if hits.is_empty() {
+        return Ok(own);
+    }
+    let mut index = Index::read(&top, &moved.deleted, opts)?;
+    let mut files = Vec::new();
+    for (rel, (alone, file)) in hits {
+        match (first_at(&top, &rel, &mut index, by)?, file) {
+            (Some(_), Some(file)) => files.push(file),
+            (name, _) => own.extend(name.map(|name| Own { alone, name })),
+        }
+    }
+    let differing = differing(&top, files, opts)?.into_iter();
+    own.extend(differing.map(|name| Own { alone: true, name }));
+    Ok(own)
+}
+
+/// [`own_at`], where a switch is told of a file that the system writes only when there is no other.
+fn first_at(
+    top: &Path,
+    rel: &Path,
+    index: &mut Index<'_>,
+    by: By,
+) -> Result<Option<String>, SyncError> {
+    index.system_files_count = false;
+    let own = own_at(top, rel, index)?;
+    if own.is_some() || by == By::Pull {
+        return Ok(own);
+    }
+    index.system_files_count = true;
+    own_at(top, rel, index)
 }
 
 /// `paths` as git names them, with each folder replaced by the first untracked file in it, one
@@ -139,12 +147,9 @@ pub(super) fn named(root: &Path, mut paths: Vec<String>, opts: &GitOptions) -> V
     let Ok(mut index) = Index::read(&top, &[], opts) else {
         return paths;
     };
-    for system_files_count in [false, true] {
-        index.system_files_count = system_files_count;
-        for path in paths.iter_mut().filter(|path| is_folder(path)) {
-            if let Ok(Some(own)) = first_own(&top, Path::new(path), &index) {
-                *path = own;
-            }
+    for path in paths.iter_mut().filter(|path| is_folder(path)) {
+        if let Ok(Some(own)) = first_at(&top, Path::new(path), &mut index, By::Switch) {
+            *path = own;
         }
     }
     paths
@@ -186,22 +191,7 @@ struct Moved {
     deleted: Vec<PathBuf>,
 }
 
-/// A path that differs between two commits.
-struct Change {
-    path: Vec<u8>,
-    /// Git's letter for it: added, deleted, modified, or of another type.
-    letter: u8,
-    over_submodule: bool,
-    mode: Vec<u8>,
-    id: String,
-}
-
-fn changes(
-    top: &Path,
-    local: &str,
-    target: &str,
-    opts: &GitOptions,
-) -> Result<Vec<Change>, SyncError> {
+fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Moved, SyncError> {
     let args = [
         "diff-tree",
         "-r",
@@ -217,7 +207,7 @@ fn changes(
     ];
     let raw = printed(&args, top, opts).map_err(from_git)?;
     let mut fields = fields(&raw);
-    let mut changes = Vec::new();
+    let (mut new, mut deleted) = (Vec::new(), Vec::new());
     while let Some(meta) = fields.next() {
         // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
         let parts: Vec<_> = meta.split(|&b| b == b' ').collect();
@@ -225,34 +215,21 @@ fn changes(
             let text = "git listed the changed files in an unknown way";
             return Err(failed(text.to_owned()));
         };
-        changes.push(Change {
-            path: path.to_vec(),
-            letter: letter.first().copied().unwrap_or_default(),
-            over_submodule: old.strip_prefix(b":").unwrap_or(old) == SUBMODULE,
-            mode: mode.to_vec(),
-            id: String::from_utf8_lossy(id).into_owned(),
-        });
-    }
-    Ok(changes)
-}
-
-fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Moved, SyncError> {
-    let (mut new, mut deleted) = (Vec::new(), Vec::new());
-    for change in changes(top, local, target, opts)? {
-        let over_submodule = change.over_submodule;
-        let is_file = matches!(&change.mode[..], b"100644" | b"100755") && !over_submodule;
-        match change.letter {
-            b'T' | b'M' if !over_submodule => {}
-            b'A' | b'T' | b'M' => new.push(New {
-                rel: rel_path(&change.path)?,
-                submodule: change.mode == SUBMODULE,
-                file: is_file.then_some(Blob {
-                    name: change.path,
-                    id: change.id,
+        let old = old.strip_prefix(b":").unwrap_or(old);
+        let over_submodule = old == SUBMODULE;
+        let is_file = matches!(*mode, b"100644" | b"100755") && !over_submodule;
+        match *letter {
+            b"T" | b"M" if !over_submodule => {}
+            b"A" | b"T" | b"M" => new.push(New {
+                rel: rel_path(path)?,
+                submodule: *mode == SUBMODULE,
+                file: is_file.then(|| Blob {
+                    name: path.to_vec(),
+                    id: String::from_utf8_lossy(id).into_owned(),
                 }),
             }),
             // A name this system cannot have is at no path here.
-            b'D' => deleted.extend(settle::rel_path(&change.path)),
+            b"D" => deleted.extend(settle::rel_path(path)),
             _ => {}
         }
     }
@@ -260,16 +237,15 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
 }
 
 /// What has to go before `new` can be written: what is there, or the highest file or link in the
-/// place of a folder above it, and whether that is a regular file at the very path of `new`. No
-/// link is followed.
-fn in_place(top: &Path, new: &New) -> Result<Option<(PathBuf, bool)>, SyncError> {
+/// place of a folder above it. No link is followed.
+fn in_place(top: &Path, new: &New) -> Result<Option<(PathBuf, fs::Metadata)>, SyncError> {
     let rel = new.rel.as_path();
     let mut above: Vec<&Path> = twins::above(rel).collect();
     above.reverse();
     for part in above.into_iter().chain([rel]) {
         match top.join(part).symlink_metadata() {
             Ok(meta) if meta.is_dir() && (part != rel || new.submodule) => {}
-            Ok(meta) => return Ok(Some((part.to_owned(), part == rel && meta.is_file()))),
+            Ok(meta) => return Ok(Some((part.to_owned(), meta))),
             Err(e) if twins::not_there(&e) => return Ok(None),
             Err(e) => return Err(no_look(part, &e)),
         }

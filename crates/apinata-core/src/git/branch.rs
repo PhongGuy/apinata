@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::own_files::{named, path_list, refuse_over_submodule};
+use super::own_files::{named, path_list, refuse_switch};
 use super::redact_url;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::{GitError, GitOptions, busy_message, check_root, head_paths, run, settle_move};
@@ -309,9 +309,8 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 
 /// Switch to `row`: a local branch is checked out as it is, its upstream untouched; a remote
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
-/// or a branch gone since the listing refuse the switch before git writes anything; an untracked
-/// file the branch holds, ignored or not, or one in the place or the folder of a submodule that the
-/// branch changes, refuses with [`SwitchError::WouldOverwrite`].
+/// or a branch gone since the listing refuse the switch before git writes anything, and so does an
+/// untracked file, ignored or not, that the branch would replace: [`SwitchError::WouldOverwrite`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -331,24 +330,30 @@ pub fn switch_branch(
         });
     }
     ready(root, opts, Untracked::Allow)?;
-    let full = format!("refs/heads/{local}");
-    let text =
-        lines(root, &["for-each-ref", "--format=%(refname)", &full], opts).map_err(from_git)?;
-    if !text.lines().any(|l| l == full) {
-        return Err(SwitchError::Failed {
-            stderr: format!("no local branch named {local}"),
-        });
-    }
+    let full = local_ref(root, local, opts)?;
     if let Some(lock) = held_lock(root, opts, local, &Mode::Existing) {
         return Err(SwitchError::Busy { lock });
     }
-    refuse_over_submodule(root, &full, opts)?;
+    refuse_switch(root, &full, opts)?;
     let done = Switched {
         branch: local.clone(),
         upstream: Upstream::Unchanged,
     };
     let switch = strings(&[SWITCH, KEEP_IGNORED, "--", local]);
     run_steps(root, opts, &Mode::Existing, None, vec![switch], done)
+}
+
+/// The full name of the local branch `local`, which must be there.
+fn local_ref(root: &Path, local: &str, opts: &GitOptions) -> Result<String, SwitchError> {
+    let full = format!("refs/heads/{local}");
+    let text =
+        lines(root, &["for-each-ref", "--format=%(refname)", &full], opts).map_err(from_git)?;
+    match text.lines().any(|l| l == full) {
+        true => Ok(full),
+        false => Err(SwitchError::Failed {
+            stderr: format!("no local branch named {local}"),
+        }),
+    }
 }
 
 /// Make local branch `name` at HEAD and switch to it. Changes in the working tree and the index
@@ -786,18 +791,19 @@ pub fn switch_to_remote(
     }
     let target = format!("{}/{}", branch.remote, branch.name);
     let tip = match mode {
-        Mode::Create => {
+        // A remote branch that is gone is the reason to give, whatever is in the way.
+        Mode::Create | Mode::SetUpstream => {
             let commit = format!("refs/remotes/{target}^{{commit}}");
             Some(lines(root, &["rev-parse", "--verify", &commit], opts).map_err(from_git)?)
         }
         _ => None,
     };
     // Before any step, so that a refusal leaves no branch or upstream behind.
-    let to = match &tip {
-        Some(tip) => tip.trim().to_owned(),
-        None => format!("refs/heads/{local}"),
+    let to = match (&mode, &tip) {
+        (Mode::Create, Some(tip)) => tip.trim().to_owned(),
+        _ => format!("refs/heads/{local}"),
     };
-    refuse_over_submodule(root, &to, opts)?;
+    refuse_switch(root, &to, opts)?;
     let switch = strings(&[SWITCH, KEEP_IGNORED, "--", &local]);
     let steps = match mode {
         Mode::Existing | Mode::Other(_) => vec![switch],
@@ -890,6 +896,7 @@ fn plan(
     opts: &GitOptions,
 ) -> Result<(String, Mode), SwitchError> {
     if let Some(local) = &branch.local {
+        local_ref(root, local, opts)?;
         return Ok((local.clone(), Mode::Existing));
     }
     let full = format!("refs/heads/{}", branch.name);
@@ -1014,7 +1021,7 @@ fn roll_back(root: &Path, opts: &GitOptions, mode: &Mode, local: &str, tip: Opti
 
 /// A [`GitError`] as a switch error: I/O and a held lock keep their kind, everything else
 /// carries its text.
-fn from_git(e: GitError) -> SwitchError {
+pub(super) fn from_git(e: GitError) -> SwitchError {
     match e {
         GitError::Io(e) => SwitchError::Io(e),
         GitError::Busy { lock } => SwitchError::Busy { lock },
