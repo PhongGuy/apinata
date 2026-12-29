@@ -2,7 +2,7 @@
 //! they are sent, a git that fails, and files of mine that a command would replace.
 #![cfg(unix)]
 
-use crate::git_support::{Sandbox, real_git};
+use crate::git_support::{Sandbox, path_with, real_git};
 use crate::git_sync::{local_commit, rev, wrapped};
 use crate::rewritten_history::{
     SECRET, disagree, hand, kept, publish, refused, rewrite, run_named, shared,
@@ -12,7 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use apinata_core::{CancelFlag, GitOptions, WayOut, push};
+use apinata_core::{
+    CancelFlag, GitOptions, SyncError, WayOut, pull, push, rebase_pull, squash_unpushed,
+};
 
 fn bare(sb: &Sandbox) -> PathBuf {
     sb.path().join("origin.git")
@@ -139,4 +141,75 @@ fn the_upstream_is_set_as_git_sets_it() {
             assert_eq!(set("ours"), set("git"), "{narrow} {rebases}");
         }
     }
+}
+
+#[test]
+fn a_git_that_fails_is_no_missing_upstream() {
+    type Go = fn(&Sandbox, &Path, &GitOptions) -> Result<(), SyncError>;
+    let all: [Go; 3] = [
+        |_, col, opts| pull(col, &CancelFlag::new(), opts).map(|_| ()),
+        |sb, col, opts| {
+            let copies = sb.path().join("copies");
+            rebase_pull(col, &copies, &CancelFlag::new(), opts).map(|_| ())
+        },
+        |sb, col, opts| {
+            let copies = sb.path().join("copies");
+            squash_unpushed(col, "Save", &copies, &CancelFlag::new(), opts).map(|_| ())
+        },
+    ];
+    for go in all {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        local_commit(&sb, &col, "mine.txt");
+        let fails = "case \"$*\" in *\" -q refs/remotes/\"*) exit 128 ;; esac";
+        let (opts, _) = wrapped(&sb, "failing", "rev-parse", fails, "");
+        let got = go(&sb, &col, &opts);
+        assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+    }
+}
+
+/// Options whose git does `how` at its call number `at`, and the folder with its notes.
+fn failing(sb: &Sandbox, at: usize, how: &str) -> (GitOptions, PathBuf) {
+    let body = format!(
+        "#!/bin/sh\ndir=${{0%/*}}\nn=$(cat \"$dir/n\" 2>/dev/null || echo 0)\nn=$((n+1))\n\
+         echo $n > \"$dir/n\"\nif [ $n = {at} ]; then echo \"$*\" > \"$dir/hit\"; {how}; fi\n\
+         exec '{}' \"$@\"\n",
+        real_git().display()
+    );
+    let bin = sb.fake_git("failing", &body);
+    (sb.options().env("PATH", path_with(&bin)), bin)
+}
+
+/// `backup` still holds what `main` dropped, so a look that misses `main` would find nothing.
+fn nothing_is_sent_when_one_call_fails(how: &str) {
+    for at in 1.. {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        let seed = sb.path().join("seed");
+        sb.git(&seed, &["push", "-q", "origin", "main:backup"]);
+        rewrite(&sb, "last");
+        sb.git(&col, &["fetch", "-q"]);
+        local_commit(&sb, &col, "mine.txt");
+        let refs = sb.git(&bare(&sb), &["for-each-ref"]);
+        let (opts, dir) = failing(&sb, at, how);
+        let got = push(&col, Some("origin"), &CancelFlag::new(), &opts);
+        let hit = fs::read_to_string(dir.join("hit")).unwrap_or_default();
+        assert!(got.is_err(), "call {at}, {hit}: {got:?}");
+        assert_eq!(sb.git(&bare(&sb), &["for-each-ref"]), refs, "{at}, {hit}");
+        if hit.is_empty() {
+            refused(got);
+            assert!(at > 10, "only {at} calls");
+            break;
+        }
+    }
+}
+
+#[test]
+fn nothing_is_sent_when_one_git_call_fails() {
+    nothing_is_sent_when_one_call_fails("exit 128");
+}
+
+#[test]
+fn nothing_is_sent_when_one_git_is_killed() {
+    nothing_is_sent_when_one_call_fails("kill -9 $$");
 }

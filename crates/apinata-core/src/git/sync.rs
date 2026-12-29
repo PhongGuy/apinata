@@ -800,17 +800,19 @@ pub(super) fn current_branch(root: &Path, opts: &GitOptions) -> Result<String, S
     }
 }
 
-/// The full id `name` resolves to, `None` when it does not.
+/// The full id `name` resolves to, `None` when there is no such name. A git that fails is an error.
 pub(super) fn verify(
     root: &Path,
     name: &str,
     opts: &GitOptions,
 ) -> Result<Option<String>, SyncError> {
-    let out = run::git(&["rev-parse", "--verify", "-q", name], root, opts).map_err(from_git)?;
-    Ok(out
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+    let args = ["rev-parse", "--verify", "-q", name];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
+        Some(1) => Ok(None),
+        _ => Err(from_git(out.failed(&args))),
+    }
 }
 
 /// A branch's upstream as git configures it.
