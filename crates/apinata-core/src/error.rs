@@ -1189,8 +1189,8 @@ pub enum TreeError {
     /// The item, the sibling it was to go beside, or a row between the item and its place takes
     /// no number, so nothing was moved.
     #[error(
-        "`{item}` cannot be put in order: its file is broken, missing or of an unknown type, \
-         so nothing was moved"
+        "`{item}` cannot be put in order or moved past: its file is broken, missing or of an \
+         unknown type, so nothing was moved"
     )]
     Unorderable {
         /// The item that has no place in the order.

@@ -3,8 +3,8 @@
 
 use super::paste::{Body, Content, Copied, create_synced};
 use super::{
-    Collection, ENVIRONMENTS_DIR, FOLDER_FILE, Folder, Sibling, WORKSPACE_FILE, is_item_file,
-    sort_lists, sort_load_errors, walk,
+    Collection, ENVIRONMENTS_DIR, FOLDER_FILE, Folder, Sibling, WORKSPACE_FILE, by_seq_then_file,
+    is_item_file, sort_lists, sort_load_errors, walk,
 };
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
@@ -14,7 +14,7 @@ use crate::in_place::{
 };
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
-use crate::move_order::{Listed, Numbers, Slot, close_up, landing, place};
+use crate::move_order::{Listed, Numbers, Slot, close_up, neighbour, place, place_past};
 use crate::naming::{
     create_unique, create_unique_numbered, next_unique, sanitize_name, suffixed,
     unique_rename_target, validate_name,
@@ -23,11 +23,11 @@ use crate::opaque::OpaqueItem;
 use crate::order;
 use crate::request::{RequestFile, RequestKind};
 use crate::sequence::{
-    SeqItem, place_restored, reorder_source, reset_order, return_ranked, sort_names,
+    SeqItem, place_restored, reorder_source, reset_order, return_ranked, sort_by_name_then_seq,
+    sort_names,
 };
 use crate::trash::{Trash, TrashError, TrashHandle};
-use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,36 @@ pub enum DropTarget {
     After(ItemPath),
     /// Last of its kind in this folder, which may be the one it is in.
     End(ItemPath),
+}
+
+/// Where a move beside a sibling draws its line among all the rows of the folder.
+struct Line {
+    /// The sibling the item goes next to.
+    target: ItemPath,
+    /// The rows without an order, of the item's kind, that the line parts from the target. None
+    /// of them may end up between the item and the target.
+    far: Vec<ItemPath>,
+    /// The number that takes the item past the rows without an order above the line.
+    least: u64,
+}
+
+impl Line {
+    /// The row of `far` that stands between `item` and the target in `rows`, the nearest to the
+    /// item.
+    fn in_the_way(&self, rows: &[(ItemPath, Listed)], item: &ItemPath) -> Option<ItemPath> {
+        let at = |wanted: &ItemPath| rows.iter().position(|(path, _)| path == wanted);
+        let (item, target) = (at(item)?, at(&self.target)?);
+        let mut between = rows[item.min(target)..item.max(target)]
+            .iter()
+            .map(|(p, _)| p);
+        let far = |path: &&ItemPath| self.far.contains(path);
+        let found = if item < target {
+            between.find(far)
+        } else {
+            between.rfind(far)
+        };
+        found.cloned()
+    }
 }
 
 /// How Bruno's numbering classes a sibling.
@@ -1277,11 +1307,13 @@ impl Collection {
     /// a path the ignore rule hides, and `Conflict`, `ChangedOnDisk`, `UnsafeName` or `Io` like
     /// [`Collection::delete`], also for a drop in the item's own folder. `TargetChangedOnDisk`
     /// means the folder it was to go to is no longer a real one. `Unorderable` means the item or
-    /// the sibling takes no number, or that a row without one keeps the item where it is; an item
-    /// without one still moves `Inside` or to the `End` of another folder, as it is. `Refused`
-    /// means a file to number holds an edit its kind refuses. All of these come before the first
-    /// write. `Renumber` means the item moved but a seq could not be written, and `OrderNotSaved`
-    /// that a move within one folder stopped while writing.
+    /// the sibling takes no number, or names a row without one that would stand between the item
+    /// and the sibling, though the place asked for is on this side of that row. An item without a
+    /// number still moves `Inside` or to the `End` of another folder, as it is, and the `End` is
+    /// below every row that has a seq. `Refused` means a file to number holds an edit its kind
+    /// refuses. All of these come before the first write. `Renumber` means the item moved but a
+    /// seq could not be written, and `OrderNotSaved` that a move within one folder stopped while
+    /// writing.
     pub fn move_item(&mut self, item: &ItemPath, to: DropTarget) -> Result<ItemPath, TreeError> {
         let invalid = || TreeError::InvalidMove { item: item.clone() };
         let source_dir = item.parent().ok_or_else(invalid)?;
@@ -1321,19 +1353,14 @@ impl Collection {
             (self.orderable_rows(&dir), left)
         };
         let rows: Vec<Listed> = others.iter().map(|(_, row)| *row).collect();
-        // Past a row without an order the item is not in its place yet, though no row that takes
-        // a number stands between.
-        let between = if stays {
-            self.row_between(item, &to)
-        } else {
-            None
-        };
-        let from = from.filter(|_| stays && between.is_none());
+        let from = from.filter(|_| stays);
+        let all = self.rows_where(&dir, |_| true);
         let unorderable = |path: &ItemPath| TreeError::Unorderable { item: path.clone() };
         let beside = |sibling: &ItemPath| {
             let at = others.iter().position(|(path, _)| path == sibling);
             at.ok_or_else(|| unorderable(sibling))
         };
+        let mut line = None;
         let numbers = match (&to, dragged) {
             (DropTarget::Inside(_), _) if stays => return Ok(item.clone()),
             (DropTarget::Inside(_), Some(_)) => Numbers {
@@ -1343,19 +1370,38 @@ impl Collection {
             (DropTarget::Inside(_), None) => Numbers::default(),
             (DropTarget::End(_), None) if !stays => Numbers::default(),
             (_, None) => return Err(unorderable(item)),
-            (DropTarget::Before(t), Some(row)) => place(&rows, row, from, Slot::Before(beside(t)?)),
-            (DropTarget::After(t), Some(row)) => place(&rows, row, from, Slot::After(beside(t)?)),
+            (DropTarget::Before(t) | DropTarget::After(t), Some(row)) => {
+                let at = beside(t)?;
+                let slot = match to {
+                    DropTarget::Before(_) => Slot::Before(at),
+                    _ => Slot::After(at),
+                };
+                // With none of its kind to go next to, the line is where the two kinds meet.
+                let (at, below) = neighbour(&rows, row, slot).unwrap_or((at, !row.folder));
+                let drawn = self.line(&dir, &others[at].0, below, row.folder);
+                // A row in the way keeps the item out of its place, though no numbered row does.
+                let from = from.filter(|_| drawn.in_the_way(&all, item).is_none());
+                let numbers = place_past(&rows, row, from, slot, drawn.least);
+                line = Some((drawn, row));
+                numbers
+            }
             (DropTarget::End(_), Some(row)) => {
-                let next = self.next_seq_without(&dir, item);
-                place(&rows, row, from, Slot::Last { next })
+                // Only rows without a seq may be below the last item.
+                let mut below = all.iter().skip_while(|(path, _)| path != item).skip(1);
+                let last = below.all(|(_, r)| r.seq.is_none() || r.folder != row.folder);
+                let from = from.filter(|_| last);
+                // Past the seqs of the rows that take no number, which stay as they are.
+                let unnumbered = self.rows_where(&dir, |row| !row.is_orderable());
+                let least = past(&unnumbered);
+                let next = self.next_seq_without(&dir, item).max(least);
+                let mut numbers = place(&rows, row, from, Slot::Last { next });
+                // Numbering the others too counts only rows that take a number.
+                if numbers != Numbers::default() && numbers.item.or(row.seq) < Some(least) {
+                    numbers.item = Some(least);
+                }
+                numbers
             }
         };
-        // Numbers cannot take the item past that row, so it would stay where it is.
-        if let Some(row) = between
-            && numbers == Numbers::default()
-        {
-            return Err(unorderable(&row));
-        }
         let named = |list: &[(ItemPath, Listed)], numbers: Vec<(usize, u64)>| {
             let paths = numbers
                 .into_iter()
@@ -1365,6 +1411,23 @@ impl Collection {
         let gap: Vec<Listed> = left.iter().map(|(_, row)| *row).collect();
         let mut changes = named(&left, close_up(&gap));
         changes.extend(named(&others, numbers.others));
+
+        let old = item.to_path(&self.root);
+        let free_path = || {
+            let wanted = dir.to_path(&self.root).join(item.file_name());
+            let new = unique_rename_target(&old, &wanted).map_err(|e| io_error(&old, e))?;
+            child(&dir, &new)
+        };
+        // The numbers put the item in order with the rows that have one. Another row may still
+        // part it from its target, and then the item would not be where it was put.
+        if let Some((line, mut row)) = line {
+            row.seq = numbers.item.or(row.seq);
+            let path = if stays { item.clone() } else { free_path()? };
+            let after = self.rows_after(&dir, item, (path.clone(), row), &changes);
+            if let Some(between) = line.in_the_way(&after, &path) {
+                return Err(unorderable(&between));
+            }
+        }
 
         // The item's own write is checked too, while it still sits at its old path.
         let own = |path: &ItemPath| numbers.item.map(|seq| (path.clone(), seq));
@@ -1383,10 +1446,8 @@ impl Collection {
                 })?;
             return Ok(item.clone());
         }
-        let old = item.to_path(&self.root);
-        let wanted = dir.to_path(&self.root).join(item.file_name());
-        let new = unique_rename_target(&old, &wanted).map_err(|e| io_error(&old, e))?;
-        let moved = child(&dir, &new)?;
+        // Asked again right before the rename, which would replace a file there.
+        let moved = free_path()?;
         self.rename_on_disk(item, &moved, kind, DiskAction::Moved)?;
         changes.extend(own(&moved));
         // The rename is done, so a renumber failure must still tell the caller where the item is.
@@ -1468,26 +1529,50 @@ impl Collection {
             .collect()
     }
 
-    /// The row next to `item` on the way to its place at `to` in the folder it is in, of all the
-    /// rows shown; `None` when it is in that place.
-    fn row_between(&self, item: &ItemPath, to: &DropTarget) -> Option<ItemPath> {
-        let mut rows = self.rows_where(&item.parent()?, |_| true);
-        let from = rows.iter().position(|(path, _)| path == item)?;
-        let (_, dragged) = rows.remove(from);
-        let at = |target: &ItemPath| rows.iter().position(|(path, _)| path == target);
-        let slot = match to {
-            DropTarget::Inside(_) => return None,
-            DropTarget::Before(t) => Slot::Before(at(t)?),
-            DropTarget::After(t) => Slot::After(at(t)?),
-            DropTarget::End(_) => Slot::Last { next: 0 },
+    /// The line above `target` in the folder `dir`, or under it when `below`, for an item that is
+    /// a `folder` or not.
+    fn line(&self, dir: &ItemPath, target: &ItemPath, below: bool, folder: bool) -> Line {
+        let unnumbered = self.rows_where(dir, |row| !row.is_orderable());
+        let all = self.rows_where(dir, |_| true);
+        let at = all.iter().position(|(path, _)| path == target);
+        let at = at.unwrap_or(all.len());
+        let of_kind = |rows: &[(ItemPath, Listed)]| -> Vec<(ItemPath, Listed)> {
+            let mut rows = rows.to_vec();
+            rows.retain(|row| row.1.folder == folder && unnumbered.contains(row));
+            rows
         };
-        let listed: Vec<Listed> = rows.iter().map(|(_, row)| *row).collect();
-        let next = match landing(&listed, dragged, slot).cmp(&from) {
-            Ordering::Equal => return None,
-            Ordering::Less => from - 1,
-            Ordering::Greater => from,
-        };
-        Some(rows.swap_remove(next).0)
+        let (above, under) = (of_kind(&all[..at]), of_kind(&all[at..]));
+        let least = past(&above);
+        let far = if below { under } else { above };
+        Line {
+            target: target.clone(),
+            far: far.into_iter().map(|(path, _)| path).collect(),
+            least,
+        }
+    }
+
+    /// Every row the folder `dir` shows once `item`, not counted among them now, is there as
+    /// `new` and the seqs in `changes` are written.
+    fn rows_after(
+        &self,
+        dir: &ItemPath,
+        item: &ItemPath,
+        new: (ItemPath, Listed),
+        changes: &[(ItemPath, u64)],
+    ) -> Vec<(ItemPath, Listed)> {
+        let mut rows = self.rows_where(dir, |_| true);
+        rows.retain(|(path, _)| path != item);
+        let written: HashMap<&ItemPath, u64> = changes.iter().map(|(p, seq)| (p, *seq)).collect();
+        for (path, row) in &mut rows {
+            row.seq = written.get(path).copied().or(row.seq);
+        }
+        rows.push(new);
+        let (folders, mut rest): (Vec<_>, Vec<_>) =
+            rows.into_iter().partition(|(_, row)| row.folder);
+        rest.sort_by(|(a, x), (b, y)| by_seq_then_file(x.seq, a.file_name(), y.seq, b.file_name()));
+        let mut rows = sort_by_name_then_seq(folders, |(p, _)| p.file_name(), |(_, r)| r.seq);
+        rows.extend(rest);
+        rows
     }
 
     /// The siblings in `dir` a sort renumbers: every numbered one but a broken folder.
@@ -1713,6 +1798,12 @@ pub(super) fn child(parent: &ItemPath, path: &Path) -> Result<ItemPath, TreeErro
                 std::io::Error::new(ErrorKind::InvalidData, "not a UTF-8 file name"),
             )
         })
+}
+
+/// The least number above every seq of `rows`.
+fn past(rows: &[(ItemPath, Listed)]) -> u64 {
+    let highest = rows.iter().filter_map(|(_, row)| row.seq).max();
+    highest.map_or(1, |seq| seq.saturating_add(1))
 }
 
 fn items_of(list: &[Numbered]) -> Vec<SeqItem> {

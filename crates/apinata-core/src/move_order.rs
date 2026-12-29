@@ -43,19 +43,40 @@ pub(crate) fn landing(others: &[Listed], item: Listed, to: Slot) -> usize {
     }
 }
 
+/// The item among `others` that `item` goes next to when it lands at `to`, and whether it goes
+/// below it. That is the target when it is of the item's kind, or else the last of the folders or
+/// the first of the other items. `None` when `others` holds none of its kind.
+pub(crate) fn neighbour(others: &[Listed], item: Listed, to: Slot) -> Option<(usize, bool)> {
+    let same_kind = |t: usize| others[t].folder == item.folder;
+    match to {
+        Slot::Before(t) if same_kind(t) => return Some((t, false)),
+        Slot::After(t) if same_kind(t) => return Some((t, true)),
+        _ => {}
+    }
+    let at = landing(others, item, to);
+    if at > 0 && same_kind(at - 1) {
+        return Some((at - 1, true));
+    }
+    (at < others.len() && same_kind(at)).then_some((at, false))
+}
+
 /// The numbers that show `item` at `to` among `others`. `from` is the index in `others` it stood
 /// at when it is already in this folder; a move that leaves the order as it is writes nothing.
 /// Folders are shown first, so one put beside a request goes last of the folders, and a request
 /// put beside a folder goes first of the requests.
 pub(crate) fn place(others: &[Listed], item: Listed, from: Option<usize>, to: Slot) -> Numbers {
-    let folders = others.iter().take_while(|o| o.folder).count();
-    let at = landing(others, item, to);
-    let own = if item.folder {
-        0..folders
-    } else {
-        folders..others.len()
-    };
-    if from == Some(at) {
+    place_past(others, item, from, to, 1)
+}
+
+/// [`place`] with a number for `item` of at least `least`, from which the ones after it count on.
+pub(crate) fn place_past(
+    others: &[Listed],
+    item: Listed,
+    from: Option<usize>,
+    to: Slot,
+    least: u64,
+) -> Numbers {
+    if from == Some(landing(others, item, to)) {
         return Numbers::default();
     }
     // With every other item numbered, a number past them all is enough.
@@ -72,21 +93,21 @@ pub(crate) fn place(others: &[Listed], item: Listed, from: Option<usize>, to: Sl
         let found = merged.iter().position(|&i| i == t);
         found.map_or(merged.len(), |p| p + usize::from(below))
     };
-    let same_kind = |t: usize| others[t].folder == item.folder;
-    let slot = match to {
-        Slot::Before(t) if same_kind(t) => beside(t, false),
-        Slot::After(t) if same_kind(t) => beside(t, true),
-        // Next to its neighbour of its own kind, as the target is of the other kind or none.
-        _ if at > own.start => beside(at - 1, true),
-        _ if at < own.end => beside(at, false),
-        Slot::Before(t) => beside(t, false),
-        Slot::After(t) => beside(t, true),
-        Slot::Last { .. } => merged.len(),
+    let slot = match (neighbour(others, item, to), to) {
+        (Some((t, below)), _) => beside(t, below),
+        (None, Slot::Before(t)) => beside(t, false),
+        (None, Slot::After(t)) => beside(t, true),
+        (None, Slot::Last { .. }) => merged.len(),
     };
     let mut order: Vec<Option<usize>> = merged.into_iter().map(Some).collect();
     order.insert(slot, None);
     let mut numbers = Numbers::default();
-    for (who, seq) in order.into_iter().zip(1u64..) {
+    let mut seq = 0u64;
+    for who in order {
+        seq = seq.saturating_add(1);
+        if who.is_none() {
+            seq = seq.max(least);
+        }
         match who {
             Some(i) if others[i].seq != Some(seq) => numbers.others.push((i, seq)),
             None if item.seq != Some(seq) => numbers.item = Some(seq),

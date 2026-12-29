@@ -458,8 +458,8 @@ async fn mv_beside_an_item_of_an_unknown_type_exits_3_with_the_mcp_message() {
         .expect_err("refused");
     assert_eq!(
         message,
-        "`odd.yml` cannot be put in order: its file is broken, missing or of an unknown type, \
-         so nothing was moved"
+        "`odd.yml` cannot be put in order or moved past: its file is broken, missing or of an \
+         unknown type, so nothing was moved"
     );
     a.item(&["mv", "a.yml", "--before", "odd.yml"])
         .code(3)
