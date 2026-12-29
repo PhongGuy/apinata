@@ -1,11 +1,11 @@
 //! Keeping a collection's `.env`, which holds secret values, out of git.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use super::run::Place;
 use super::settle::{self, rel_path, sync_folder};
 use super::{
     GitError, GitOptions, check_root, is_not_a_repo, run, settle_move, show_prefix, twins,
@@ -243,24 +243,44 @@ pub(super) fn take_out(
     }
 }
 
+/// A file, link or submodule in HEAD.
+struct Held {
+    mode: Vec<u8>,
+    id: String,
+    path: Vec<u8>,
+}
+
+impl Held {
+    fn is_submodule(&self) -> bool {
+        self.mode == b"160000"
+    }
+
+    fn is_link(&self) -> bool {
+        self.mode == b"120000"
+    }
+}
+
+fn head_entries(top: &Path, options: &GitOptions) -> Result<Vec<Held>, GitError> {
+    let args = ["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
+    let entries = twins::listed_names(&args, top, options)?;
+    let read = |entry: &Vec<u8>| {
+        let tab = entry.iter().position(|&b| b == b'\t')?;
+        let mut fields = entry[..tab].split(|&b| b == b' ');
+        Some(Held {
+            mode: fields.next()?.to_vec(),
+            id: String::from_utf8(fields.nth(1)?.to_vec()).ok()?,
+            path: entry[tab + 1..].to_vec(),
+        })
+    };
+    let read: Option<Vec<Held>> = entries.iter().map(read).collect();
+    read.ok_or_else(|| GitError::Malformed("git listed its files in an unknown way".to_owned()))
+}
+
 /// The path of every file in HEAD, submodules left out, as git's own bytes.
 fn head_files(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
-    let listed = printed(
-        &["ls-tree", "-r", "-z", "--full-tree", "HEAD"],
-        top,
-        options,
-    )?;
-    let mut found = Vec::new();
-    for entry in listed.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
-        let Some(path) = entry.splitn(2, |&b| b == b'\t').nth(1) else {
-            let why = "git listed its files in an unknown way";
-            return Err(GitError::Malformed(why.to_owned()));
-        };
-        if !entry.starts_with(b"160000 ") {
-            found.push(path.to_vec());
-        }
-    }
-    Ok(found)
+    let mut entries = head_entries(top, options)?;
+    entries.retain(|entry| !entry.is_submodule());
+    Ok(entries.into_iter().map(|entry| entry.path).collect())
 }
 
 /// Make the index forget every `.env` that HEAD does not have, so that a hard reset leaves the
@@ -365,13 +385,19 @@ pub(super) struct Linked {
     pub(super) link: String,
     /// Where the link ends, relative to the repository.
     pub(super) target: PathBuf,
+    /// Each link in the repository on the way there, this one included, and what it says.
+    way: Vec<(PathBuf, PathBuf)>,
 }
 
 /// Every `.env` that is a link, with its end when that exists inside the repository.
 pub(super) fn linked_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Linked>, GitError> {
     let args = ["ls-files", "--cached", "--others", "-z"];
     let listed = dotenv_among(&args, top, options)?;
-    let mut paths: BTreeSet<PathBuf> = listed.iter().filter_map(|p| rel_path(p).ok()).collect();
+    // Git lists no link inside another repository, where HEAD can still have a `.env`.
+    let args = ["ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD"];
+    let held = dotenv_among(&args, top, options)?;
+    let listed = listed.iter().chain(&held);
+    let mut paths: BTreeSet<PathBuf> = listed.filter_map(|p| rel_path(p).ok()).collect();
     for replaced in replaced_folders(top, options)? {
         paths.extend(replaced.links);
     }
@@ -383,13 +409,15 @@ pub(super) fn linked_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Link
     let mut found = Vec::new();
     for path in paths {
         let link = settle::shown(&path);
-        match fs::canonicalize(top.join(&path)) {
-            Ok(end) => {
+        let followed = fs::canonicalize(top.join(&path))
+            .and_then(|end| links_on_the_way(&real_top, &path).map(|way| (end, way)));
+        match followed {
+            Ok((end, way)) => {
                 if let Ok(target) = end.strip_prefix(&real_top)
                     && !target.as_os_str().is_empty()
                 {
                     let target = target.to_path_buf();
-                    found.push(Linked { link, target });
+                    found.push(Linked { link, target, way });
                 }
             }
             Err(e) if leads_nowhere(&e) => {}
@@ -402,8 +430,38 @@ pub(super) fn linked_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Link
     Ok(found)
 }
 
-/// The first of `links` whose end a reset or a clean would delete now. A file that HEAD holds at an
-/// end only goes back to the team's version, so it never counts.
+/// Every link inside the repository at `top` that following `link` goes through, folders that are
+/// links included, with what each says.
+fn links_on_the_way(top: &Path, link: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    // The parts still to go, the next one last.
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        let parts = parts.filter(|part| *part != Component::CurDir);
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let mut found = Vec::new();
+    let (mut at, mut todo) = (top.to_path_buf(), parts(link));
+    while let Some(part) = todo.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        at.push(&part);
+        if at.is_symlink() {
+            let says = fs::read_link(&at)?;
+            at.pop();
+            todo.extend(parts(&says));
+            if let Ok(place) = fs::canonicalize(&at)?.join(&part).strip_prefix(top) {
+                found.push((place.to_path_buf(), says));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The first of `links` whose end a reset or a clean would delete now, or that the reset would lead
+/// elsewhere, so that nothing protects its end later. A file that HEAD holds at an end only goes
+/// back to the team's version, so it never counts.
 pub(super) fn first_to_go<'a>(
     top: &Path,
     links: &'a [Linked],
@@ -417,85 +475,75 @@ pub(super) fn first_to_go<'a>(
         true => PathBuf::from(path.to_string_lossy().to_lowercase()),
         false => path.to_path_buf(),
     };
-    // A name that is refused can't be on this disk.
-    let on_disk = |path: &Vec<u8>| rel_path(path).ok().map(|path| spelled(&path));
-    let ends: Vec<PathBuf> = links.iter().map(|link| spelled(&link.target)).collect();
-    let head = head_files(top, options)?;
-    let mine = |args: &[&str]| -> Result<Vec<Vec<u8>>, GitError> {
-        let mut found = twins::listed_names(args, top, options)?;
-        found.retain(|path| {
-            let at_an_end = |path: PathBuf| ends.iter().any(|end| path.starts_with(end));
-            on_disk(path).is_some_and(at_an_end) && !head.contains(path)
-        });
-        Ok(found)
-    };
+    let on_disk = |path: &[u8]| rel_path(path).ok().map(|path| spelled(&path));
+    let list = |args: &[&str]| twins::listed_names(args, top, options);
+    let entries = head_entries(top, options)?;
+    let held: HashSet<&[u8]> = entries.iter().map(|entry| &entry.path[..]).collect();
 
     // The reset deletes what only the index has, but `release_dotenv` keeps a `.env`.
-    let mut gone = mine(&["ls-files", "--cached", "-z"])?;
-    gone.retain(|path| !last_name(path).eq_ignore_ascii_case(b".env"));
-    // The clean deletes what no rule hides. The rules are HEAD's again after the reset, so one that
-    // only an edit holds doesn't count. A new ignore file is still there and can take a rule back.
-    // Another repository's folder ends in `/`, and the clean leaves it alone.
-    gone.extend(mine(&["ls-files", "--others", "--exclude-standard", "-z"])?);
-    let others = mine(&["ls-files", "--others", "-z"])?;
-    gone.extend(shown_by_head(top, others, &head, options)?);
-    gone.retain(|path| !path.ends_with(b"/"));
-    let gone: Vec<PathBuf> = gone.iter().filter_map(on_disk).collect();
+    let mut staged = list(&["ls-files", "--cached", "-z"])?;
+    staged
+        .retain(|path| !last_name(path).eq_ignore_ascii_case(b".env") && !held.contains(&path[..]));
+    let staged: Vec<PathBuf> = staged.iter().filter_map(|path| on_disk(path)).collect();
+    // The clean deletes what no rule hides. Another repository's folder ends in `/`, and the clean
+    // leaves it alone.
+    let mut open = list(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    open.retain(|path| !path.ends_with(b"/") && !held.contains(&path[..]));
+    let open: Vec<PathBuf> = open.iter().filter_map(|path| on_disk(path)).collect();
     let replaced = replaced_folders(top, options)?;
     let replaced: Vec<PathBuf> = replaced.iter().map(|r| spelled(&r.folder)).collect();
-    let head: Vec<PathBuf> = head.iter().filter_map(on_disk).collect();
+    let head = entries.iter();
+    let head: Vec<(PathBuf, &Held)> = head
+        .filter_map(|entry| Some((on_disk(&entry.path)?, entry)))
+        .collect();
 
-    let goes = |(link, end): &(&Linked, &PathBuf)| {
-        gone.iter().any(|path| path.starts_with(end))
-            // The reset puts a file where a folder is, or a folder where the file is.
-            || (replaced.iter()).any(|path| path.starts_with(end) || end.starts_with(path))
+    // Whether the reset takes away the link at `place` or makes it say something else.
+    let changes = |place: &Path, says: &Path| -> Result<bool, GitError> {
+        let at = spelled(place);
+        if staged.contains(&at) || replaced.iter().any(|folder| at.starts_with(folder)) {
+            return Ok(true);
+        }
+        for (_, entry) in head.iter().filter(|(path, _)| path.starts_with(&at)) {
+            if !entry.is_link() || on_disk(&entry.path).as_ref() != Some(&at) {
+                return Ok(true);
+            }
+            if printed(&["cat-file", "blob", &entry.id], top, options)? != in_git(says) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    for link in links {
+        let end = &spelled(&link.target);
+        let below = |path: &PathBuf| path.starts_with(end);
+        // The reset puts a file where a folder is, or a folder where the file is.
+        let gives_way = replaced
+            .iter()
+            .any(|path| below(path) || end.starts_with(path))
             || (top.join(&link.target).is_file()
-                && head.iter().any(|path| path != *end && path.starts_with(end)))
-    };
-    let found = links.iter().zip(&ends).find(goes);
-    Ok(found.map(|(link, _)| link))
-}
-
-/// Those of `paths` that the ignore files in HEAD don't hide, whatever is on disk. Git reads such
-/// files from a work tree only, so it gets one that holds nothing else.
-fn shown_by_head(
-    top: &Path,
-    mut paths: Vec<Vec<u8>>,
-    head: &[Vec<u8>],
-    options: &GitOptions,
-) -> Result<Vec<Vec<u8>>, GitError> {
-    if paths.is_empty() {
-        return Ok(paths);
-    }
-    let dir = tempfile::tempdir()?;
-    let (index, files) = (dir.path().join("index"), dir.path().join("files"));
-    fs::create_dir(&files)?;
-    let place = Place {
-        index: Some(&index),
-        work_tree: Some(&files),
-    };
-    // With `./` in front no name reads as one of git's `:` patterns.
-    let named = |path: &[u8]| [b"./", path, b"\0"].concat();
-    let git = |args: &[&str], input| run::git_at(args, &place, Some(input), top, options);
-    let rules = head.iter().filter(|path| last_name(path) == b".gitignore");
-    let rules: Vec<u8> = rules.flat_map(|path| named(path)).collect();
-    let read = ["-c", "submodule.recurse=false", "read-tree", "HEAD"];
-    let write = ["checkout-index", "-q", "-f", "-z", "--stdin"];
-    for (args, input) in [(&read[..], Vec::new()), (&write[..], rules)] {
-        let out = git(args, input)?;
-        if !out.status.success() {
-            return Err(out.failed(args));
+                && (head.iter())
+                    .any(|(path, entry)| below(path) && (path != end || entry.is_submodule())));
+        if gives_way || staged.iter().chain(&open).any(below) {
+            return Ok(Some(link));
+        }
+        if head.iter().any(|(path, _)| path == end) {
+            continue;
+        }
+        for (place, says) in &link.way {
+            if changes(place, says)? {
+                return Ok(Some(link));
+            }
         }
     }
-    let args = ["check-ignore", "--no-index", "-z", "--stdin"];
-    let out = git(&args, paths.iter().flat_map(|path| named(path)).collect())?;
-    // Exit 1 says that no name is ignored.
-    if !matches!(out.status.code(), Some(0 | 1)) {
-        return Err(out.failed(&args));
+    Ok(None)
+}
+
+/// What a link says, as git stores it.
+fn in_git(says: &Path) -> Vec<u8> {
+    match cfg!(windows) {
+        true => says.to_string_lossy().replace('\\', "/").into_bytes(),
+        false => says.as_os_str().as_encoded_bytes().to_vec(),
     }
-    let hidden: HashSet<&[u8]> = out.stdout.split_inclusive(|&b| b == 0).collect();
-    paths.retain(|path| !hidden.contains(&named(path)[..]));
-    Ok(paths)
 }
 
 /// Something unfinished that takes files from commits which HEAD does not have.

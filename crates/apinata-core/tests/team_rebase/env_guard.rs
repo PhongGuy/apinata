@@ -1,6 +1,8 @@
 //! Automatic sync never commits a `.env` that the team does not track, whatever a pull did to the
 //! rules that kept it out.
 
+#[cfg(unix)]
+use super::half_done::snapshot;
 use super::half_done::{Half, half, marked, text};
 use super::*;
 use crate::git_sync::wrapped;
@@ -1080,30 +1082,158 @@ fn discard_stops_when_env_links_to_a_file_it_would_delete() {
     }
 }
 
+/// Discard, Retry and Discard again without moving anything: nothing changes, and once `target` is
+/// moved Discard works.
+#[cfg(unix)]
+fn refused_every_time(sb: &Sandbox, col: &Path, link: &str, target: &str) {
+    let before = snapshot(col);
+    for _ in 0..2 {
+        let told = stopped(discard_changes(col, &sb.options()));
+        assert!(told.starts_with(BEFORE), "{told}");
+        assert_eq!(text(col, target), SECRET);
+        assert_eq!(text(col, link), SECRET);
+        assert_eq!(snapshot(col), before);
+    }
+    refused_until_moved(sb, col, BEFORE, link, target);
+}
+
+/// A folder with the link `.env` to `to`, where HEAD has the file `team`.
+#[cfg(unix)]
+fn link_in_place_of_team(col: &Path, to: &str) {
+    fs::remove_file(col.join("team")).unwrap();
+    fs::create_dir(col.join("team")).unwrap();
+    link(col, "team/.env", to);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_file_that_only_my_edit_ignored_stops_the_discard() {
-    // In the second case the reset would delete the link too.
-    for (from, to) in [(".env", "my.local"), ("team/.env", "../my.local")] {
+    // In the second case the reset would delete the link too, so nothing may change before that.
+    for goes in [false, true] {
         let sb = Sandbox::new();
         let team = [(".gitignore", Some("target/\n")), ("team", Some("team\n"))];
         let col = base_with(&sb, &team);
         write(&col, ".gitignore", "target/\n*.local\n");
         write(&col, "my.local", SECRET);
-        if from == "team/.env" {
-            fs::remove_file(col.join("team")).unwrap();
-            fs::create_dir(col.join("team")).unwrap();
-        }
-        link(&col, from, to);
         write(&col, "new.txt", "n\n");
-        // Asking again without moving the file changes nothing.
-        let first = stopped(discard_changes(&col, &sb.options()));
-        assert_eq!(stopped(discard_changes(&col, &sb.options())), first);
-        assert_eq!(text(&col, ".gitignore"), "target/\n*.local\n");
-        assert_eq!(text(&col, "my.local"), SECRET);
-        refused_until_moved(&sb, &col, BEFORE, from, "my.local");
+        if goes {
+            link_in_place_of_team(&col, "../my.local");
+            refused_every_time(&sb, &col, "team/.env", "my.local");
+        } else {
+            link(&col, ".env", "my.local");
+            // The reset takes the edit back, and with it the rule that hid the file.
+            let told = stopped(discard_changes(&col, &sb.options()));
+            assert!(told.starts_with(AFTER), "{told}");
+            assert_eq!(text(&col, ".gitignore"), "target/\n");
+            refused_every_time(&sb, &col, ".env", "my.local");
+        }
         assert!(!col.join("new.txt").exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_the_reset_takes_away_stops_the_discard_whatever_hides_its_file() {
+    type Setup = fn(&Sandbox, &Path);
+    let cases: [(&str, &str, Setup); 8] = [
+        // Neither the rules on disk nor those in HEAD show the file, but a mix of them does.
+        ("team/.env", "sub/my.local", |_, col| {
+            write(col, ".gitignore", "*.local\nsub/\n");
+            write(col, "sub/.gitignore", "!my.local\n");
+            write(col, "sub/my.local", SECRET);
+            link_in_place_of_team(col, "../sub/my.local");
+        }),
+        (".env", "sub/my.local", |_, col| {
+            write(col, ".gitignore", "*.local\nsub/\n");
+            write(col, "sub/.gitignore", "!my.local\n");
+            write(col, "sub/my.local", SECRET);
+            fs::remove_file(col.join(".env")).unwrap();
+            link(col, ".env", "sub/my.local");
+        }),
+        // The person's own ignore file is one that the team has too.
+        ("team/.env", "my.key", |sb, col| {
+            let rules = col.join("rules");
+            let rules = rules.to_str().unwrap();
+            sb.git(col, &["config", "core.excludesFile", rules]);
+            write(col, "rules", "x\n*.key\n");
+            write(col, "my.key", SECRET);
+            link_in_place_of_team(col, "../my.key");
+        }),
+        // Git shows only the folder until the reset puts `inner/a` back.
+        ("team/.env", "inner/key", |sb, col| {
+            sb.git(col, &["rm", "-q", "--cached", "inner/a", "inner/.env"]);
+            fs::remove_file(col.join("inner/.env")).unwrap();
+            sb.git(col, &["init", "-q", "-b", "main", "inner"]);
+            write(col, "inner/key", SECRET);
+            link_in_place_of_team(col, "../inner/key");
+        }),
+        // Such a folder hides the link itself from git.
+        ("inner/.env", "my.key", |sb, col| {
+            sb.git(col, &["rm", "-q", "--cached", "inner/a", "inner/.env"]);
+            fs::remove_file(col.join("inner/.env")).unwrap();
+            sb.git(col, &["init", "-q", "-b", "main", "inner"]);
+            write(col, "my.key", SECRET);
+            link(col, "inner/.env", "../my.key");
+        }),
+        // The team's file is ignored in HEAD and stays that way.
+        (".env", "my.local", |_, col| {
+            write(col, "my.local", SECRET);
+            fs::remove_file(col.join(".env")).unwrap();
+            link(col, ".env", "my.local");
+        }),
+        // The link stays, but the reset gives the one it leads to another end.
+        ("p/.env", "my.local", |_, col| {
+            write(col, "my.local", SECRET);
+            fs::remove_file(col.join("current")).unwrap();
+            link(col, "current", "my.local");
+            fs::create_dir(col.join("p")).unwrap();
+            link(col, "p/.env", "../current");
+        }),
+        // As above with a link that only the index has.
+        ("p/.env", "my.local", |sb, col| {
+            write(col, "my.local", SECRET);
+            link(col, "staged", "my.local");
+            sb.git(col, &["add", "staged"]);
+            fs::create_dir(col.join("p")).unwrap();
+            link(col, "p/.env", "../staged");
+        }),
+    ];
+    for (from, target, setup) in cases {
+        let sb = Sandbox::new();
+        let team = [
+            (".gitignore", Some("*.local\n")),
+            (".env", Some(TEAMS)),
+            ("team", Some("team\n")),
+            ("rules", Some("x\n")),
+            ("inner/a", Some("a\n")),
+            ("inner/.env", Some(TEAMS)),
+            ("shared", Some(TEAMS)),
+        ];
+        let col = base_with(&sb, &team);
+        link(&col, "current", "shared");
+        sb.git(&col, &["add", "current"]);
+        sb.git(&col, &["commit", "-q", "-m", "link"]);
+        setup(&sb, &col);
+        refused_every_time(&sb, &col, from, target);
+        assert_eq!(text(&col, "team"), "team\n");
+        for file in [".env", "inner/.env", "current"] {
+            assert_eq!(text(&col, file), TEAMS, "{from} to {target}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_teams_env_goes_when_its_file_is_the_teams() {
+    let sb = Sandbox::new();
+    let team = [(".env", Some(TEAMS)), ("shared", Some("SHARED=1\n"))];
+    let col = base_with(&sb, &team);
+    fs::remove_file(col.join(".env")).unwrap();
+    link(&col, ".env", "shared");
+    discard_changes(&col, &sb.options()).unwrap();
+    assert_eq!(text(&col, ".env"), TEAMS);
+    assert_eq!(text(&col, "shared"), "SHARED=1\n");
+    assert!(clean(&sb, &col));
 }
 
 /// A clone with a submodule `sub`; git is set to have a reset change submodules as well.
@@ -1145,6 +1275,19 @@ fn discard_leaves_what_is_staged_in_a_submodule() {
     let staged = sb.git(&col.join("sub"), &["diff", "--cached", "--name-only"]);
     assert_eq!(staged, ".env\nkey\n");
     assert!(!col.join("new.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_file_in_the_place_of_a_submodule_stops_the_discard() {
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    edit(&sb, &col, &[(".gitignore", Some("/sub\n"))]);
+    fs::remove_dir_all(col.join("sub")).unwrap();
+    sb.git(&col, &["rm", "-q", "--cached", "sub"]);
+    write(&col, "sub", SECRET);
+    link(&col, ".env", "sub");
+    refused_every_time(&sb, &col, ".env", "sub");
 }
 
 #[cfg(unix)]
@@ -1223,16 +1366,7 @@ fn a_linked_file_that_only_a_new_ignore_file_hides_stops_the_discard() {
     link(&col, ".env", "my.local");
     write(&col, ".gitignore", "*.local\n");
     write(&col, "my.local", SECRET);
-    for _ in 0..2 {
-        let told = stopped(discard_changes(&col, &sb.options()));
-        assert!(told.starts_with(BEFORE), "{told}");
-        assert_eq!(text(&col, "my.local"), SECRET);
-        assert_eq!(
-            fs::read_link(col.join(".env")).unwrap(),
-            Path::new("my.local")
-        );
-    }
-    refused_until_moved(&sb, &col, BEFORE, ".env", "my.local");
+    refused_every_time(&sb, &col, ".env", "my.local");
     assert_eq!(text(&col, ".env"), TEAMS);
 }
 

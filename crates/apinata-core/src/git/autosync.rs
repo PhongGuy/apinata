@@ -287,8 +287,8 @@ pub fn discard_changes(root: &Path, opts: &GitOptions) -> Result<(), GitError> {
     // A submodule is another repository, and a setting could have the reset empty its index too.
     let alone = "submodule.recurse=false";
     write(&["-c", alone, "reset", "-q", "--hard", "HEAD"], root, opts)?;
-    // Looked at again: the reset may have brought a link back, and the clean goes by what is on
-    // disk now. The links from before count too, since the reset may have deleted one.
+    // Looked at again: the reset may have brought a link back, and the clean goes by the rules that
+    // are on disk now. The links from before count too, since the disk may have changed meanwhile.
     let unclear = |e: GitError| new_files_left(&e.to_string(), "Fix this");
     links.extend(linked_dotenv(top, opts).map_err(unclear)?);
     if let Some(linked) = first_to_go(top, &links, opts).map_err(unclear)? {
@@ -323,7 +323,7 @@ fn undiscarded(e: GitError) -> GitError {
 /// What is wrong when the end of a `.env` link would go, and the one thing that helps: a link moved
 /// away in its stead would leave the file it led to unprotected.
 fn loses(linked: &Linked) -> (String, String) {
-    let Linked { link, target } = linked;
+    let Linked { link, target, .. } = linked;
     let target = shown(target);
     let why = format!("{link} is a link to {target}, which would be deleted and may hold secrets");
     (why, format!("Move {target} out of the collection"))
