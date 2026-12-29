@@ -20,6 +20,7 @@ pub use diff::text_hunks;
 pub use dotenv::{DotenvGit, ignore_dotenv};
 pub use init::{InitCheck, InitError, Initialized, init_check, init_repo};
 mod own_files;
+pub(crate) use own_files::path_list;
 mod porcelain;
 mod renames;
 pub(crate) mod repo_lock;

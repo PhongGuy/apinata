@@ -622,3 +622,88 @@ fn stopping_the_merge_lets_the_owed_pull_run() {
     wait("the pull", || rev(&sb, &a, "HEAD") == tip && settled(&sync));
     assert_eq!(text(&a, "a.txt"), "main\n");
 }
+
+fn write_env(sb: &Sandbox) -> PathBuf {
+    let col = base_with(sb, &[]);
+    write(&col, ".git/info/exclude", ".env\n");
+    write(&col, ".env", "TOKEN=mine\n");
+    teammate(sb, &[(".env", Some("TOKEN=team\n"))]);
+    col
+}
+
+fn env_in_the_way(sync: &TeamSync) -> bool {
+    match sync.status().state {
+        TeamState::Blocked(Block::InTheWay { message }) => message.contains("your own .env,"),
+        _ => false,
+    }
+}
+
+fn at_rest(sync: &TeamSync) -> bool {
+    let state = sync.status().state;
+    state == TeamState::Idle || state == TeamState::ReadOnly { paused: false }
+}
+
+#[test]
+fn sync_goes_on_after_the_file_moves() {
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let col = write_env(&sb);
+        let sync = start(config(&sb, &col, role));
+        wait("the refusal", || env_in_the_way(&sync));
+        assert_eq!(text(&col, ".env"), "TOKEN=mine\n");
+        std::fs::rename(col.join(".env"), sb.path().join("away")).unwrap();
+        sync.changed();
+        wait("the pull", || {
+            col.join(".env").is_file() && text(&col, ".env") == "TOKEN=team\n"
+        });
+        wait("rest", || at_rest(&sync));
+        assert_eq!(text(sb.path(), "away"), "TOKEN=mine\n");
+    }
+}
+
+#[test]
+fn sync_goes_on_after_the_team_removes_it() {
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let col = write_env(&sb);
+        let sync = start(config(&sb, &col, role));
+        wait("the refusal", || env_in_the_way(&sync));
+        teammate(&sb, &[(".env", None)]);
+        sync.remote_moved(None);
+        wait("rest", || at_rest(&sync));
+        assert_eq!(text(&col, ".env"), "TOKEN=mine\n");
+        if role == Role::Write {
+            write(&col, "c.txt", "c\n");
+            sync.changed();
+            wait("the push", || origin_has(&sb, "c.txt", "c"));
+            assert!(!origin_has(&sb, ".env", ""), "my file was sent");
+        }
+    }
+}
+
+#[test]
+fn a_refusal_does_not_wake_itself() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let col = write_env(&sb);
+        let tip = rev(&sb, &sb.path().join("origin.git"), "main");
+        let pulls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&pulls);
+        let seen = move |status: &apinata_core::team::TeamStatus| {
+            if status.state == TeamState::Pulling {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let sync = TeamSync::start(config(&sb, &col, role), Box::new(seen));
+        wait("the refusal", || env_in_the_way(&sync));
+        let before = pulls.load(Ordering::SeqCst);
+        sync.remote_moved(Some(tip));
+        sync.poll();
+        // Longer than several debounces, so a loop would show.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}");
+        assert!(env_in_the_way(&sync));
+    }
+}
