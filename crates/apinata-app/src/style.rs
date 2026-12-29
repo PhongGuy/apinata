@@ -72,8 +72,24 @@ pub const SPACE_3: Rems = ui(12.);
 pub const SPACE_4: Rems = ui(16.);
 /// Gap around large blocks such as empty states.
 pub const SPACE_5: Rems = ui(24.);
-/// Height of a list or table row outside the sidebar; its rows take `sidebar_row`.
+/// Height of a list row outside the sidebar, and of a table row at the Default density.
+/// Tables take `table_row`; the sidebar's rows take `sidebar_row`.
 pub const ROW_HEIGHT: Rems = ui(28.);
+/// Height of a table row at the chosen density.
+pub fn table_row(cx: &App) -> Rems {
+    match settings::density(cx) {
+        Density::Compact => ui(24.),
+        Density::Default => ROW_HEIGHT,
+        Density::Comfortable => ui(32.),
+    }
+}
+/// Height of a button in a table row at the chosen density, and the side of a square one.
+pub fn table_button(cx: &App) -> Rems {
+    match settings::density(cx) {
+        Density::Compact => ui(22.),
+        Density::Default | Density::Comfortable => INPUT_HEIGHT,
+    }
+}
 /// Height of a sidebar row at the chosen density.
 pub fn sidebar_row(cx: &App) -> Rems {
     match settings::density(cx) {
@@ -338,6 +354,11 @@ pub const COMPARE_PANE_WANTED: Pixels = px(220.);
 /// The least height of the request section body: a padded key-value heading, one row and the
 /// add row, with slack for the heading, which does not scale exactly with zoom.
 pub const SECTION_BODY_MIN: Rems = ui(96.);
+/// `SECTION_BODY_MIN` with its two rows at the chosen density.
+pub fn section_body_min(cx: &App) -> Rems {
+    let taller = table_row(cx) - ROW_HEIGHT;
+    SECTION_BODY_MIN + taller + taller
+}
 /// The command palette dialog's width.
 pub const PALETTE_WIDTH: Rems = ui(560.);
 /// The widest a tab's label grows before its name is cut with an ellipsis.

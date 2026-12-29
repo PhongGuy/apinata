@@ -5,7 +5,7 @@ use crate::support;
 use apinata_app::app::AppState;
 use apinata_app::settings::{Density, Settings};
 use apinata_app::sidebar::marker_id;
-use apinata_app::style::{ROW_HEIGHT, at_zoom, sidebar_row};
+use apinata_app::style::{at_zoom, sidebar_row};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, ElementId, Pixels, TestAppContext, px};
 use support::*;
@@ -80,10 +80,9 @@ fn the_app_keeps_a_settings_file_with_an_unknown_density(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn each_density_has_its_row_height_and_other_views_keep_theirs(cx: &mut TestAppContext) {
+fn each_density_has_its_row_height(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    open_tab(cx, &s.ws, &s.root, "a.yml");
     for (density, height) in HEIGHTS {
         set_density(cx, density);
         assert_eq!(
@@ -95,11 +94,6 @@ fn each_density_has_its_row_height_and_other_views_keep_theirs(cx: &mut TestAppC
         let b = bounds_of(cx, s.win, row("b.yml"));
         assert!(near(a.size.height, height), "{density:?}: {a:?}");
         assert!(near(b.top() - a.top(), height), "{density:?}: {a:?} {b:?}");
-        let kv = bounds_of(cx, s.win, ("kv-row", 0usize));
-        assert!(
-            near(kv.size.height, at_zoom(ROW_HEIGHT, 1.0).into()),
-            "{density:?}: a table row keeps its height, {kv:?}"
-        );
     }
 }
 

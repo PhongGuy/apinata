@@ -349,6 +349,7 @@ impl ConfigEditor {
                 this.lagging = false;
             },
         ));
+        subs.extend(ui::on_density(cx, |e, _| e.follow.reveal()));
         // The text sections read their editor when its change arrives, after any refresh,
         // so their edits never lag.
         let on_edit = |this: &mut Self, edit: &SectionEdit, cx: &mut Context<Self>| {

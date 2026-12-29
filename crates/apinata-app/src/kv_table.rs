@@ -39,7 +39,7 @@ use crate::row_move::{
     real_step_target,
 };
 use crate::scroll_follow::{FocusFollow, Followed};
-use crate::style::{self, ROW_HEIGHT, TAG_WIDTH, TEXT_SMALL};
+use crate::style::{self, TAG_WIDTH, TEXT_SMALL};
 use crate::tabs::Side;
 use crate::ui::{self, LockButton as _};
 use crate::var_tokens::VarField;
@@ -1327,9 +1327,9 @@ impl KvTable {
             .absolute()
             .size_full()
         };
-        kv_row(("kv-row", ix))
+        kv_row(("kv-row", ix), cx)
             .track_focus(&row.within)
-            .h(ROW_HEIGHT)
+            .h(style::table_row(cx))
             .relative()
             .when(!blank, |r| {
                 r.on_drag_move(cx.listener(move |t, e: &DragMoveEvent<DraggedRow>, _, cx| {
@@ -1505,6 +1505,7 @@ impl KvTable {
                 r.child(
                     Button::new(("kv-pick", ix))
                         .label(columns.pick_label())
+                        .h(style::table_button(cx))
                         .lock(locked, cx)
                         .tab_stop(false)
                         .on_click(cx.listener(move |t, _, _, cx| t.pick(ix, cx))),
@@ -1518,6 +1519,7 @@ impl KvTable {
                         .solid_ring(cx)
                         .ghost()
                         .label("Remove")
+                        .h(style::table_button(cx))
                         .lock(locked, cx)
                         .on_click(cx.listener(move |t, _, window, cx| t.delete(ix, window, cx))),
                 )
@@ -1534,6 +1536,7 @@ impl KvTable {
                             ix,
                         ))
                         .label("Clear")
+                        .h(style::table_button(cx))
                         .lock(locked || !has_files, cx)
                         .tab_stop(false)
                         .on_click(
@@ -1560,10 +1563,13 @@ impl KvTable {
             .child(action_slot(
                 kv_grid::button_focusing(
                     remove_id,
-                    ui::icon_button(remove_id, IconName::Close, "Remove row", None, cx)
-                        .lock(locked || fixed, cx)
-                        .tab_stop(!slotted && !file_body)
-                        .on_click(cx.listener(move |t, _, window, cx| t.delete(ix, window, cx))),
+                    ui::table_button(
+                        ui::icon_button(remove_id, IconName::Close, "Remove row", None, cx),
+                        cx,
+                    )
+                    .lock(locked || fixed, cx)
+                    .tab_stop(!slotted && !file_body)
+                    .on_click(cx.listener(move |t, _, window, cx| t.delete(ix, window, cx))),
                     take_remove_focus,
                 ),
                 if slotted || file_body {

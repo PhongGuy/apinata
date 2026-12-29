@@ -2343,6 +2343,11 @@ pub(crate) fn square_button(button: Button, side: Rems) -> Button {
     button.size(side).min_w(side).p_0()
 }
 
+/// `button` as the square a table row holds at the chosen density.
+pub(crate) fn table_button(button: Button, cx: &App) -> Button {
+    square_button(button, crate::style::table_button(cx))
+}
+
 /// Whether a dropdown of `rows` entries may outgrow the kit's menu height in a window
 /// `window_height` tall at `rem`, so it must scroll.
 pub fn menu_may_overflow(rows: usize, window_height: Pixels, rem: Pixels) -> bool {
@@ -5016,6 +5021,23 @@ pub(crate) fn redraw_on_settings<V: 'static>(
 ) -> Option<gpui_kit::Subscription> {
     let settings = cx.try_global::<AppState>()?.settings.clone();
     Some(cx.observe(&settings, |_, _, cx| cx.notify()))
+}
+
+/// Runs `f`, then redraws the view, when the density changed; other settings do nothing.
+/// `None` without an `AppState`.
+pub(crate) fn on_density<V: 'static>(
+    cx: &mut gpui_kit::Context<V>,
+    f: impl Fn(&mut V, &mut gpui_kit::Context<V>) + 'static,
+) -> Option<gpui_kit::Subscription> {
+    let settings = cx.try_global::<AppState>()?.settings.clone();
+    let seen = Cell::new(settings::density(cx));
+    Some(cx.observe(&settings, move |view, _, cx| {
+        let now = settings::density(cx);
+        if seen.replace(now) != now {
+            f(view, cx);
+            cx.notify();
+        }
+    }))
 }
 
 /// A select row valued by `V` (its label unless given one), whose drawn row registers as

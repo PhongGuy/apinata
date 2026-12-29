@@ -23,7 +23,7 @@ use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::scroll_follow::{FocusFollow, Followed};
 use crate::style::{
     KV_ACTION_WIDTH, KV_CHECK_WIDTH, KV_GRIP_WIDTH, KV_HEAD_HEIGHT, KV_VIEW_LINE_HEIGHT,
-    KV_VIEW_PAD_Y, RADIUS, ROW_HEIGHT, SPACE_0, SPACE_2, TEXT_SMALL,
+    KV_VIEW_PAD_Y, RADIUS, ROW_HEIGHT, SPACE_0, SPACE_2, TEXT_SMALL, table_row,
 };
 use crate::ui::{self, LockButton as _};
 
@@ -315,16 +315,16 @@ impl RenderOnce for KvHead {
     }
 }
 
-/// A row frame: id with test support, `w_full`, `min_h(ROW_HEIGHT)`, `gap(SPACE_2)`, items
-/// centred, group `KV_ROW_GROUP`.
-pub fn kv_row(id: impl Into<ElementId>) -> ObservedElement<Stateful<Div>> {
+/// A row frame: id with test support, `w_full`, at least `table_row` high, `gap(SPACE_2)`,
+/// items centred, group `KV_ROW_GROUP`.
+pub fn kv_row(id: impl Into<ElementId>, cx: &App) -> ObservedElement<Stateful<Div>> {
     h_flex()
         .id(id)
         .test_support()
         .group(KV_ROW_GROUP)
         .w_full()
         .flex_none()
-        .min_h(ROW_HEIGHT)
+        .min_h(table_row(cx))
         .gap(SPACE_2)
         .items_center()
 }
@@ -864,7 +864,7 @@ impl RenderOnce for KvView {
                     )
                 });
             // The right gutter keeps a long value off the pane's edge.
-            let row = kv_row((self.row_prefix, ix))
+            let row = kv_row((self.row_prefix, ix), cx)
                 .pr(SPACE_2)
                 .items_start()
                 .font_family(mono.clone())

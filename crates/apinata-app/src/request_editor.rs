@@ -1125,6 +1125,7 @@ impl RequestEditor {
         if let Some(app) = cx.try_global::<AppState>() {
             subs.push(cx.observe(&app.settings.clone(), |_, _, cx| cx.notify()));
         }
+        subs.extend(ui::on_density(cx, |e, _| e.follow.reveal()));
         let split = cx.new(|_| ResizableState::default());
         let split_sub = Self::watch_split(&split, cx);
         let split_axis = Self::orientation_in(cx);
@@ -3864,7 +3865,7 @@ impl Render for RequestEditor {
                 div()
                     .relative()
                     .flex_1()
-                    .min_h(style::SECTION_BODY_MIN)
+                    .min_h(style::section_body_min(cx))
                     .child(
                         // The body grows into the column's ring room, so its first controls
                         // keep their rings without moving.
@@ -3946,7 +3947,7 @@ impl Render for RequestEditor {
             Orientation::Vertical => match rows_used {
                 Some(rows) => {
                     let need = rows
-                        + style::resolve(style::ROW_HEIGHT, window)
+                        + style::resolve(style::table_row(cx), window)
                         + style::resolve(style::SPACE_2, window);
                     if need <= room - floor {
                         need.max(min)
