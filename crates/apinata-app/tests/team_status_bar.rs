@@ -214,3 +214,68 @@ fn the_palette_opens_the_current_collections_sync_dialog(cx: &mut TestAppContext
     frame(cx, s.win);
     assert_eq!(dialog_root(cx), Some(s.root.clone()));
 }
+
+/// A synced collection; then a teammate's older clone replaced the server's history, and the last
+/// commit with `old.yml` is gone there.
+fn replaced(cx: &mut TestAppContext) -> (Sandbox, tempfile::TempDir, std::path::PathBuf, Started) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let bare = shared_origin(&sb, col.path());
+    std::fs::write(col.path().join("old.yml"), request("old", "http://x/old")).unwrap();
+    sb.commit_all(col.path(), "old");
+    sb.git(col.path(), &["push", "-q"]);
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let mate = sb.path().join("mate");
+    sb.git(&mate, &["push", "-q", "--force", "origin", "main"]);
+    (sb, col, bare, s)
+}
+
+/// Save a new request and wait until it is on the server and sync is at rest.
+fn save(cx: &mut TestAppContext, sb: &Sandbox, bare: &std::path::Path, s: &Started, rel: &str) {
+    std::fs::write(s.root.join(rel), request("new", "http://x/new")).unwrap();
+    wait_for(cx, "my change on the server", |_| {
+        origin_has(sb, bare, rel, "x/new")
+    });
+    let want = format!("{}: synced", name(s));
+    wait_for(cx, "synced", |cx| {
+        label(cx, s).as_deref() == Some(want.as_str())
+    });
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_replaced_history_toasts_once_and_the_dialog_keeps_the_text(cx: &mut TestAppContext) {
+    let (sb, col, bare, s) = replaced(cx);
+    let before = toasts(cx, &s);
+    save(cx, &sb, &bare, &s, "b.yml");
+    assert!(!col.path().join("old.yml").exists());
+    assert_eq!(toasts(cx, &s), before + 1);
+    save(cx, &sb, &bare, &s, "c.yml");
+    assert_eq!(toasts(cx, &s), before + 1);
+    let (ws, root) = (s.ws.clone(), s.root.clone());
+    let view = cx
+        .update_window(s.win, |_, w, cx| {
+            apinata_app::team_sync_dialog::open(&ws, root, w, cx)
+        })
+        .unwrap();
+    let lines = view.read_with(cx, |v, cx| v.lines(cx));
+    let want = apinata_app::team_text::replaced_text(1);
+    assert_eq!(lines.last(), Some(&want), "{lines:?}");
+}
+
+#[gpui_kit::test]
+fn a_replaced_history_met_while_the_window_closes_toasts_at_the_next_start(
+    cx: &mut TestAppContext,
+) {
+    let (sb, _col, bare, s) = replaced(cx);
+    let before = toasts(cx, &s);
+    s.ws.update(cx, |w, cx| w.flush_teams(cx)).detach();
+    save(cx, &sb, &bare, &s, "b.yml");
+    assert_eq!(toasts(cx, &s), before, "nobody would see it");
+    for _ in 0..2 {
+        start_team_as(cx, &sb, &s, Role::Write, FAST);
+        wait_for(cx, "the notice", |cx| toasts(cx, &s) > before);
+        settle(cx);
+        assert_eq!(toasts(cx, &s), before + 1);
+    }
+}

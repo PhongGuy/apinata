@@ -10,7 +10,7 @@ use apinata_core::import::{
     ImportReport, ImportedEnvironment, ImportedRequest, add_global_environment,
 };
 use apinata_core::team::{
-    Block, ConflictCopies, EventsConfig, EventsEnd, Identity, Role, TeamAuth, TeamConfig,
+    Block, ConflictCopies, EventsConfig, EventsEnd, Identity, Replaced, Role, TeamAuth, TeamConfig,
     TeamNotice, TeamState, TeamStatus, TeamSync, follow_events,
 };
 use apinata_core::{
@@ -188,6 +188,11 @@ pub enum WorkspaceEvent {
     },
     /// The team sync loop of the collection at `root` became blocked, or blocked differently.
     TeamProblem {
+        /// The collection's root.
+        root: PathBuf,
+    },
+    /// The team of the collection at `root` replaced its history, and files here changed with it.
+    TeamReplaced {
         /// The collection's root.
         root: PathBuf,
     },
@@ -540,6 +545,10 @@ struct Team {
     clashes: Vec<Clash>,
     // Whether a refused edit already raised the read-only notice for this loop.
     told_read_only: bool,
+    // The replaced history last announced, and whether the window is closing, when nobody would see
+    // a notice; the next start tells it then.
+    told: Option<Replaced>,
+    closing: bool,
     // The block last announced, kept through the retries that pass back into it.
     problem: Option<Block>,
     // A pull landed since the last rename ask, so the next settled status asks again.
@@ -3269,6 +3278,8 @@ impl Workspace {
             deleted: BTreeSet::new(),
             clashes: Vec::new(),
             told_read_only: false,
+            told: None,
+            closing: false,
             problem: None,
             ask_renames: false,
             _pump: pump,
@@ -3282,6 +3293,14 @@ impl Workspace {
     /// none or is not open.
     pub fn team_status(&self, root: &Path) -> Option<TeamStatus> {
         Some(self.entry(root)?.team.as_ref()?.status.clone())
+    }
+
+    /// The person has seen that the team of the collection at `root` `replaced` its history, so the
+    /// next start doesn't tell it again.
+    pub fn team_replaced_told(&self, root: &Path, replaced: &Replaced) {
+        if let Some(team) = self.entry(root).and_then(|e| e.team.as_ref()) {
+            team.sync.replaced_told(replaced);
+        }
     }
 
     /// The folder the team sync loop of the collection at `root` keeps its conflict copies in;
@@ -3376,8 +3395,12 @@ impl Workspace {
         !self.team_closing.is_empty() || self.collections.iter().any(|c| c.team.is_some())
     }
 
-    /// Every team collection's `TeamSync::flush(GIT_TIMEOUT)`, off the main thread.
-    pub fn flush_teams(&self, cx: &mut Context<Self>) -> Task<()> {
+    /// Every team collection's `TeamSync::flush(GIT_TIMEOUT)`, off the main thread. Only for a window
+    /// that closes: no team tells of a replaced history from here on.
+    pub fn flush_teams(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        for team in self.collections.iter_mut().filter_map(|c| c.team.as_mut()) {
+            team.closing = true;
+        }
         let open = (self.collections.iter()).filter_map(|c| Some(&c.team.as_ref()?.sync));
         let syncs: Vec<Arc<TeamSync>> = (open.chain(self.team_closing.values()))
             .map(Arc::clone)
@@ -3457,6 +3480,10 @@ impl Workspace {
             _ => false,
         };
         team.ask_renames |= pulled;
+        let replaced = !team.closing && status.replaced.is_some() && status.replaced != team.told;
+        if replaced {
+            team.told.clone_from(&status.replaced);
+        }
         team.status = status;
         let settled = !rewriting(&team.status.state);
         let ask = settled && std::mem::take(&mut team.ask_renames);
@@ -3475,6 +3502,11 @@ impl Workspace {
         });
         if problem {
             cx.emit(WorkspaceEvent::TeamProblem {
+                root: root.to_path_buf(),
+            });
+        }
+        if replaced {
+            cx.emit(WorkspaceEvent::TeamReplaced {
                 root: root.to_path_buf(),
             });
         }

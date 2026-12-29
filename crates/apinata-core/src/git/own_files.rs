@@ -35,6 +35,62 @@ pub(super) fn refuse_own(
     })
 }
 
+/// The files that a command in a terminal would replace or delete although git does not track them
+/// here: a reset from `local` to `target` or, with `from`, a rebase of the commits after it onto
+/// `target`. That one also writes and deletes what these commits held only for a while.
+pub(super) fn lost_to_a_command(
+    root: &Path,
+    local: &str,
+    target: &str,
+    from: Option<&str>,
+    opts: &GitOptions,
+) -> Result<Vec<String>, SyncError> {
+    let top = settle::top_folder(root, opts).map_err(from_git)?;
+    let mut moved = moved(&top, local, target, opts)?;
+    if let Some(from) = from {
+        let range = format!("{from}..{local}");
+        let args = [
+            "log",
+            "-z",
+            "--raw",
+            "--no-merges",
+            "--no-renames",
+            "--no-abbrev",
+            "--ignore-submodules=none",
+            "--no-show-signature",
+            "--format=",
+            &range,
+            "--",
+        ];
+        let raw = printed(&args, &top, opts).map_err(from_git)?;
+        let (mut replayed, mut touched) = (HashMap::new(), HashSet::new());
+        for change in changes(&raw)? {
+            // A name this system cannot have is at no path here.
+            let Ok(rel) = settle::rel_path(change.path) else {
+                continue;
+            };
+            if change.letter != b"D" {
+                replayed.insert(rel.clone(), change.mode == SUBMODULE);
+            }
+            touched.insert(rel);
+        }
+        // The same content is no comfort for a file that a later commit deletes.
+        for new in moved.new.iter_mut().filter(|n| touched.contains(&n.rel)) {
+            new.file = None;
+        }
+        moved
+            .new
+            .extend(replayed.into_iter().map(|(rel, submodule)| New {
+                rel,
+                submodule,
+                file: None,
+            }));
+    }
+    let own = in_the_way(&top, &moved, By::Pull, opts)?;
+    let paths: BTreeSet<String> = own.into_iter().map(|own| own.name).collect();
+    Ok(paths.into_iter().collect())
+}
+
 /// `WouldOverwrite` when a switch from HEAD to `target` would replace a file that git does not
 /// track here, which git itself does without a word in and around submodules. Changes nothing.
 pub(super) fn refuse_switch(
@@ -88,10 +144,19 @@ fn replaced(
     opts: &GitOptions,
 ) -> Result<BTreeSet<Own>, SyncError> {
     let top = settle::top_folder(root, opts).map_err(from_git)?;
-    let moved = moved(&top, local, target, opts)?;
+    in_the_way(&top, &moved(&top, local, target, opts)?, by, opts)
+}
+
+/// [`replaced`] for a known move.
+fn in_the_way(
+    top: &Path,
+    moved: &Moved,
+    by: By,
+    opts: &GitOptions,
+) -> Result<BTreeSet<Own>, SyncError> {
     let mut hits = BTreeMap::new();
     for new in &moved.new {
-        if let Some((rel, meta)) = in_place(&top, new)? {
+        if let Some((rel, meta)) = in_place(top, new)? {
             let same_place = rel == new.rel && meta.is_file();
             let file = new.file.as_ref().filter(|_| same_place && by == By::Pull);
             hits.insert(rel, (!meta.is_dir(), file));
@@ -102,15 +167,15 @@ fn replaced(
     if hits.is_empty() {
         return Ok(own);
     }
-    let mut index = Index::read(&top, &moved.deleted, opts)?;
+    let mut index = Index::read(top, &moved.deleted, opts)?;
     let mut files = Vec::new();
     for (rel, (alone, file)) in hits {
-        match (first_at(&top, &rel, &mut index, by)?, file) {
+        match (first_at(top, &rel, &mut index, by)?, file) {
             (Some(_), Some(file)) => files.push(file),
             (name, _) => own.extend(name.map(|name| Own { alone, name })),
         }
     }
-    let differing = differing(&top, files, opts)?.into_iter();
+    let differing = differing(top, files, opts)?.into_iter();
     own.extend(differing.map(|name| Own { alone: true, name }));
     Ok(own)
 }
@@ -206,26 +271,19 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
         "--",
     ];
     let raw = printed(&args, top, opts).map_err(from_git)?;
-    let mut fields = fields(&raw);
     let (mut new, mut deleted) = (Vec::new(), Vec::new());
-    while let Some(meta) = fields.next() {
-        // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
-        let parts: Vec<_> = meta.split(|&b| b == b' ').collect();
-        let ([old, mode, _, id, letter], Some(path)) = (&parts[..], fields.next()) else {
-            let text = "git listed the changed files in an unknown way";
-            return Err(failed(text.to_owned()));
-        };
-        let old = old.strip_prefix(b":").unwrap_or(old);
-        let over_submodule = old == SUBMODULE;
-        let is_file = matches!(*mode, b"100644" | b"100755") && !over_submodule;
-        match *letter {
+    for change in changes(&raw)? {
+        let Change { mode, path, .. } = change;
+        let over_submodule = change.old_mode == SUBMODULE;
+        let is_file = matches!(mode, b"100644" | b"100755") && !over_submodule;
+        match change.letter {
             b"T" | b"M" if !over_submodule => {}
             b"A" | b"T" | b"M" => new.push(New {
                 rel: rel_path(path)?,
-                submodule: *mode == SUBMODULE,
+                submodule: mode == SUBMODULE,
                 file: is_file.then(|| Blob {
                     name: path.to_vec(),
-                    id: String::from_utf8_lossy(id).into_owned(),
+                    id: String::from_utf8_lossy(change.id).into_owned(),
                 }),
             }),
             // A name this system cannot have is at no path here.
@@ -234,6 +292,36 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
         }
     }
     Ok(Moved { new, deleted })
+}
+
+/// One file in git's raw list of changes.
+struct Change<'a> {
+    old_mode: &'a [u8],
+    mode: &'a [u8],
+    id: &'a [u8],
+    letter: &'a [u8],
+    path: &'a [u8],
+}
+
+fn changes(raw: &[u8]) -> Result<Vec<Change<'_>>, SyncError> {
+    let mut fields = fields(raw);
+    let mut changes = Vec::new();
+    while let Some(meta) = fields.next() {
+        // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
+        let parts: Vec<_> = meta.split(|&b| b == b' ').collect();
+        let ([old_mode, mode, _, id, letter], Some(path)) = (&parts[..], fields.next()) else {
+            let text = "git listed the changed files in an unknown way";
+            return Err(failed(text.to_owned()));
+        };
+        changes.push(Change {
+            old_mode: old_mode.strip_prefix(b":").unwrap_or(old_mode),
+            mode,
+            id,
+            letter,
+            path,
+        });
+    }
+    Ok(changes)
 }
 
 /// What has to go before `new` can be written: what is there, or the highest file or link in the

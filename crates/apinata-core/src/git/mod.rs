@@ -43,6 +43,8 @@ pub use branch::{
 pub use clone::{CloneError, CloneProgress, CloneRequest, clone_repo};
 pub use stream::CancelFlag;
 mod sync;
+mod team_tips;
+pub use team_tips::WayOut;
 #[cfg(test)]
 mod testbed;
 mod twins;

@@ -26,7 +26,7 @@ pub use auth::{Identity, TeamAuth, redact_token, team_options};
 pub use clash::ClashError;
 pub use client::{HttpTeamClient, TOKEN_NAME, TeamApi, TeamFuture};
 pub use copies::ConflictCopies;
-pub use driver::{TeamConfig, TeamStatus, TeamSync};
+pub use driver::{Replaced, TeamConfig, TeamStatus, TeamSync};
 pub use error::TeamError;
 pub use events::{EventsConfig, EventsEnd, TeamNotice, follow_events, reconnect_delay};
 pub use failure::{Finding, SyncFailure, classify};

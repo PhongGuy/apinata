@@ -20,6 +20,7 @@ use super::sync::{
     UpstreamRef, config_value, counts, current_branch, failed, fast_forward, from_fetch, from_git,
     from_switch, known_lock, upstream_of, verify,
 };
+use super::team_tips::{self, has_merges};
 use super::twins::{self, Pair};
 use super::write::{has_identity, write_timeout};
 use super::{GitOptions, SyncError, check_root, redact_url, run, settle};
@@ -56,6 +57,16 @@ pub enum RebasePulled {
         /// The paths both sides changed differently, in path order.
         paths: Vec<ConflictPath>,
     },
+    /// The team had replaced its history. The branch is on the new one, with what was not sent yet
+    /// on top; the commits from before are kept.
+    Rewritten {
+        /// The new tip.
+        to: String,
+        /// How many files the team changed or removed since the last shared commit.
+        files: usize,
+        /// The paths both sides changed; the local bytes are kept as copies.
+        conflicts: Vec<ConflictPath>,
+    },
 }
 
 /// One path the local and remote sides changed differently.
@@ -84,7 +95,9 @@ pub enum ConflictKind {
 /// nothing is unpushed, otherwise a rebase of the unpushed commits. A rebase that stops falls
 /// back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
 /// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
-/// from before is kept at `refs/apinata/pre-sync`. A file in the way that git does not track here is
+/// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
+/// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
+/// disagree are the error of that name. A file in the way that git does not track here is
 /// `InTheWay`, and nothing is moved. When another program moves the branch meanwhile,
 /// the pull starts over once.
 pub fn rebase_pull(
@@ -128,10 +141,12 @@ fn pull_once(
     } = upstream_of(root, &branch, opts)?;
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     write_step(&["update-ref", PRE_SYNC, &local], root, opts)?;
-    branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
+    team_tips::remember_last(root, &local, &remote, &tracking, opts);
+    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
     if cancel.is_cancelled() {
         return Err(SyncError::Cancelled);
     }
+    team_tips::fetched(root, &remote, opts);
     // A save can land while the fetch runs; it reads as a dirty tree the caller retries, not a
     // failure git's own refusal would report.
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
@@ -141,8 +156,28 @@ fn pull_once(
             gone: Some(upstream),
         });
     };
-    match counts(root, &full, &tip, opts)? {
-        (_, 0) => Ok(RebasePulled::UpToDate),
+    let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
+    // Before the counts: a server that went back gives nothing to pull there.
+    let found = team_tips::look(root, &remote, &local, Some(&team), opts)?;
+    if let Some(found) = found.filter(|found| !found.other) {
+        let [(dropped_by, base)] = &found.bases[..] else {
+            return Err(team_tips::refusal(
+                root,
+                &remote,
+                &found,
+                Some(&team),
+                &branch,
+                &local,
+                opts,
+            ));
+        };
+        team_tips::keep(root, dropped_by, base, &local, opts)?;
+        let done = follow(root, &branch, &local, base, &tip, copies, opts)?;
+        team_tips::pulled(root, &team, opts);
+        return Ok(done);
+    }
+    let done = match counts(root, &full, &tip, opts)? {
+        (_, 0) => RebasePulled::UpToDate,
         (0, _) => {
             // Only a merge checks signatures, so a user who asks for that keeps git's own.
             if verifies_signatures(root, opts)? {
@@ -151,9 +186,73 @@ fn pull_once(
             } else {
                 move_to(root, &branch, &local, &tip, opts)?;
             }
-            Ok(RebasePulled::FastForwarded { to: tip })
+            RebasePulled::FastForwarded { to: tip }
         }
-        _ => replay_onto(root, &branch, &local, &tip, copies, opts),
+        _ => replay_onto(root, &branch, &local, &tip, copies, None, opts)?,
+    };
+    team_tips::pulled(root, &team, opts);
+    Ok(done)
+}
+
+/// Bring `branch` from the dropped commit `base` to the team's `tip`, replaying only what `local`
+/// has after `base`.
+pub(super) fn follow(
+    root: &Path,
+    branch: &str,
+    local: &str,
+    base: &str,
+    tip: &str,
+    copies: &Path,
+    opts: &GitOptions,
+) -> Result<RebasePulled, SyncError> {
+    let files = gone_or_changed(root, base, tip, opts)?;
+    let done = if base == local {
+        move_to(root, branch, local, tip, opts)?;
+        let to = tip.to_owned();
+        RebasePulled::Rebased { to, unpushed: 0 }
+    } else if has_merges(root, base, local, opts)? {
+        // A replay would leave out what was changed inside a merge commit.
+        if !has_identity(root, opts).map_err(from_git)? {
+            return Err(SyncError::NoIdentity);
+        }
+        fall_back(root, branch, local, tip, copies, Some(base), opts)?
+    } else {
+        replay_onto(root, branch, local, tip, copies, Some(base), opts)?
+    };
+    let (to, conflicts) = match done {
+        RebasePulled::Rebased { to, .. } => (to, Vec::new()),
+        RebasePulled::Conflicted { to, paths } => (to, paths),
+        other => return Ok(other),
+    };
+    Ok(RebasePulled::Rewritten {
+        to,
+        files,
+        conflicts,
+    })
+}
+
+/// How many files of `from` are changed or gone in `to`.
+fn gone_or_changed(
+    root: &Path,
+    from: &str,
+    to: &str,
+    opts: &GitOptions,
+) -> Result<usize, SyncError> {
+    // The small `a` leaves out the added ones.
+    let args = [
+        "diff-tree",
+        "-r",
+        "--no-renames",
+        "--diff-filter=a",
+        "--name-only",
+        "-z",
+        from,
+        to,
+    ];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    match out.status.success() {
+        true => Ok(out.stdout.iter().filter(|&&b| b == 0).count()),
+        false => Err(from_git(out.failed(&args))),
     }
 }
 
@@ -164,23 +263,26 @@ fn verifies_signatures(root: &Path, opts: &GitOptions) -> Result<bool, SyncError
 }
 
 /// Replay the commits of `local` onto `remote` and move `branch` and the files there; commits
-/// that conflict take the fallback that keeps the local bytes under `copies`. HEAD must be on
-/// `branch` at `local`, else it is `Dirty`.
+/// that conflict take the fallback that keeps the local bytes under `copies`. With a `base`, only the
+/// commits after it are replayed. HEAD must be on `branch` at `local`, else it is `Dirty`.
 pub(super) fn replay_onto(
     root: &Path,
     branch: &str,
     local: &str,
     remote: &str,
     copies: &Path,
+    base: Option<&str>,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
     // Replayed commits need a committer, and the fallback commit an author too.
     if !has_identity(root, opts).map_err(from_git)? {
         return Err(SyncError::NoIdentity);
     }
-    let tip = match replay(root, local, remote, opts)? {
+    let tip = match replay(root, local, remote, base, opts)? {
         Replayed::Clean(tip) => tip,
-        Replayed::Stopped => return fall_back(root, branch, local, remote, copies, opts),
+        Replayed::Stopped => {
+            return fall_back(root, branch, local, remote, copies, base, opts);
+        }
     };
     // Counted before the move, so nothing can fail once the files are at the new tip.
     let range = format!("{remote}..{tip}");
@@ -221,12 +323,14 @@ enum Replayed {
     Stopped,
 }
 
-/// Replay `local`'s commits onto `remote` in a temporary worktree inside the git dir. HEAD, the
-/// branch, the index and the user's files stay as they are, and the worktree is gone afterwards.
+/// Replay `local`'s commits, or only those after `base`, onto `remote` in a temporary worktree
+/// inside the git dir. HEAD, the branch, the index and the user's files stay as they are, and the
+/// worktree is gone afterwards.
 fn replay(
     root: &Path,
     local: &str,
     remote: &str,
+    base: Option<&str>,
     opts: &GitOptions,
 ) -> Result<Replayed, SyncError> {
     let slow = &opts.clone().timeout(write_timeout(opts.timeout));
@@ -245,7 +349,7 @@ fn replay(
             .clone()
             .env("GIT_CEILING_DIRECTORIES", &dir)
             .inside(record_of(&at)?, at.clone());
-        replay_in(&at, remote, &inside)
+        replay_in(&at, remote, base, &inside)
     });
     if let Some(name) = at.file_name() {
         clear_replays(root, &dir, &name.to_string_lossy(), slow);
@@ -284,7 +388,12 @@ fn record_of(at: &Path) -> Result<PathBuf, SyncError> {
 
 /// The steps of [`replay`] in its worktree `at`. The repository's own folder is no argument, and
 /// `opts` keep git from looking for one above `at`.
-fn replay_in(at: &Path, remote: &str, opts: &GitOptions) -> Result<Replayed, SyncError> {
+fn replay_in(
+    at: &Path,
+    remote: &str,
+    base: Option<&str>,
+    opts: &GitOptions,
+) -> Result<Replayed, SyncError> {
     only_attributes(at, opts)?;
     let read = [&NO_HOOKS[..], &SPARSE, &["read-tree", "-m", "-u", "HEAD"]].concat();
     write_step(&read, at, opts)?;
@@ -299,8 +408,11 @@ fn replay_in(at: &Path, remote: &str, opts: &GitOptions) -> Result<Replayed, Syn
             "rebase",
             "--no-autostash",
             "--no-autosquash",
-            remote,
         ],
+        &match base {
+            Some(base) => vec!["--onto", remote, base],
+            None => vec![remote],
+        },
     ]
     .concat();
     let done = match git_stream(&rebase, at, opts, &CancelFlag::new(), &mut |_| {}) {
@@ -577,18 +689,39 @@ fn refused(stderr: &str) -> bool {
 /// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
 /// are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
 /// when that holds two names that are one file here, `InTheWay` when it would replace a file that
-/// git does not track. An error leaves the copies as they were.
+/// git does not track. An error leaves the copies as they were. What is local and what is the
+/// remote's counts from `base`, or without one from their last shared commit.
 fn fall_back(
     root: &Path,
     branch: &str,
     local: &str,
     remote: &str,
     copies: &Path,
+    base: Option<&str>,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
-    let base = lines(root, &["merge-base", local, remote], opts).map_err(from_git)?;
-    let base = base.trim();
-    let mine = changed(root, base, local, opts)?;
+    let mine_after = |base: &str| changed(root, base, local, opts);
+    let (base, mine) = match base {
+        None => {
+            let base = lines(root, &["merge-base", local, remote], opts).map_err(from_git)?;
+            let base = base.trim().to_owned();
+            let mine = mine_after(&base)?;
+            (base, mine)
+        }
+        Some(base) => {
+            let mut mine = mine_after(base)?;
+            // A part of the new history that I merged by hand is not mine: what the team deleted
+            // since would come back.
+            if let Some(merged) = merge_base(root, local, remote, opts)?
+                && !is_ancestor(root, &merged, base, opts).map_err(from_git)?
+            {
+                let since = mine_after(&merged)?;
+                mine.retain(|path, _| since.contains_key(path));
+            }
+            (base.to_owned(), mine)
+        }
+    };
+    let base = base.as_str();
     let theirs = changed(root, base, remote, opts)?;
     // Held to the end: another window's pull must not meet copies that this one may take back.
     let guard = lock_moves(root, opts)?;
@@ -643,6 +776,22 @@ fn fall_back(
         kept.folders.clear();
     }
     moved.map(|()| RebasePulled::Conflicted { to: target, paths })
+}
+
+/// The last commit that `a` and `b` share, `None` when they share nothing.
+fn merge_base(
+    root: &Path,
+    a: &str,
+    b: &str,
+    opts: &GitOptions,
+) -> Result<Option<String>, SyncError> {
+    let args = ["merge-base", a, b];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
+        Some(1) => Ok(None),
+        _ => Err(from_git(out.failed(&args))),
+    }
 }
 
 type Bytes = Option<Vec<u8>>;
@@ -864,7 +1013,7 @@ mod replay_tests {
             ("theirs.txt", Some("t\n")),
         ];
         let (local, remote) = forked(&bed, base, mine, theirs);
-        let got = replay(&bed.root, &local, &remote, &bed.opts).unwrap();
+        let got = replay(&bed.root, &local, &remote, None, &bed.opts).unwrap();
         assert_eq!((bed.head(), bed.status()), (local, String::new()));
         assert!(!bed.root.join("theirs.txt").exists(), "no file was moved");
         assert!(bed.left("apinata-replay-").is_empty());
@@ -883,7 +1032,7 @@ mod replay_tests {
             &[("a.txt", Some("mine\n"))],
             &[("a.txt", Some("theirs\n"))],
         );
-        let got = replay(&bed.root, &local, &remote, &bed.opts).unwrap();
+        let got = replay(&bed.root, &local, &remote, None, &bed.opts).unwrap();
         assert_eq!(got, Replayed::Stopped);
         assert_eq!((bed.head(), bed.status()), (local, String::new()));
         assert_eq!(bed.read("a.txt"), "mine\n");
@@ -908,7 +1057,7 @@ mod replay_tests {
         bed.write(".git/apinata-replay-plain/deep/x", "x");
         bed.write(".git/apinata-replay-file", "x");
         assert_eq!(worktrees(&bed), 3);
-        let got = replay(&bed.root, &local, &remote, &bed.opts).unwrap();
+        let got = replay(&bed.root, &local, &remote, None, &bed.opts).unwrap();
         assert!(matches!(got, Replayed::Clean(_)), "{got:?}");
         assert!(bed.left("apinata-replay-").is_empty());
         assert_eq!(worktrees(&bed), 1);
@@ -945,7 +1094,7 @@ mod replay_tests {
             assert_eq!(before.0, local);
             // The caller's own value must not win.
             let opts = bed.opts.clone().env("GIT_CEILING_DIRECTORIES", "/");
-            let got = replay(&bed.root, &local, &remote, &opts);
+            let got = replay(&bed.root, &local, &remote, None, &opts);
             assert!(got.is_err(), "{folder}: {got:?}");
             assert_eq!(state(), before, "{folder}");
             assert!(!bed.root.join("theirs.txt").exists());
@@ -985,7 +1134,7 @@ mod replay_tests {
         bed.git(&["worktree", "add", "-q", "--detach", own.to_str().unwrap()]);
         let link = bed.root.join(".git/apinata-replay-link");
         std::os::unix::fs::symlink(&own, &link).unwrap();
-        replay(&bed.root, &local, &remote, &bed.opts).unwrap();
+        replay(&bed.root, &local, &remote, None, &bed.opts).unwrap();
         assert!(link.symlink_metadata().is_err(), "the link is gone");
         assert_eq!(fs::read_to_string(own.join("a.txt")).unwrap(), "a\n");
         assert_eq!(worktrees(&bed), 2, "the user's worktree is still known");

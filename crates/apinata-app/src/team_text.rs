@@ -153,9 +153,22 @@ pub fn finding_line(f: &Finding) -> String {
     format!("{place}: {rule}{note} on {git_ref}")
 }
 
+/// What the person is told after the team replaced its history.
+pub fn replaced_text(files: usize) -> String {
+    let files = match files {
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    };
+    format!(
+        "Your team replaced its history, and {files} changed or went away here. What you had not \
+         sent yet is kept. The old files stay on this computer for 90 days; the guide says how to \
+         get one back."
+    )
+}
+
 /// What the sync dialog says about `status` with `clashes` unsettled and `renames` secrets to
 /// move, one line each. Offline, read-only and blocked folders end with how many local commits
-/// wait for the server.
+/// wait for the server. A history that the team replaced comes last, in every state.
 pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let waits = match &status.state {
@@ -201,6 +214,7 @@ pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec
             n => format!("{n} local commits are not on the server yet."),
         });
     }
+    lines.extend(status.replaced.as_ref().map(|r| replaced_text(r.files)));
     lines
 }
 

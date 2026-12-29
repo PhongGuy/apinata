@@ -259,3 +259,31 @@ fn ctrl_c_after_the_fetch_of_an_up_to_date_pull_gives_no_fast_forward_note() {
     assert!(!err.contains("fast-forward had started"), "{err}");
     assert_eq!(head(&sb, &col), before);
 }
+
+#[test]
+fn a_replaced_history_is_explained_and_its_command_works() {
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    advance(&sb, "secret.txt");
+    cli(&sb, &col).args(["git", "pull"]).assert().code(0);
+    local_commit(&sb, &col, "mine.txt");
+    let before = head(&sb, &col);
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    let start = "Your team replaced the history of main. Nothing was changed or sent.";
+    let mut said = String::new();
+    for way in ["pull", "push"] {
+        said = fails(&sb, &col, &["git", way]);
+        assert!(said.contains(start), "{way}: {said}");
+        assert_eq!(head(&sb, &col), before, "{way}");
+    }
+    let (_, command) = said.split_once("folder: git ").expect("the command");
+    let args: Vec<&str> = command.lines().next().unwrap().split(' ').collect();
+    sb.git(&col, &args);
+    cli(&sb, &col).args(["git", "push"]).assert().code(0);
+    let args = ["log", "--name-only", "main"];
+    let names = sb.git(&sb.path().join("origin.git"), &args);
+    assert!(names.contains("mine.txt"), "{names}");
+    assert!(!names.contains("secret.txt"), "{names}");
+}

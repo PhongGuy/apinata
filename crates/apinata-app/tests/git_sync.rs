@@ -572,3 +572,42 @@ fn a_failed_pull_refreshes_the_list_after_an_outside_switch(cx: &mut TestAppCont
     assert!(notice(cx, &r).is_some(), "the pull failed");
     wait_shown_head(cx, &r, "loose");
 }
+
+#[gpui_kit::test]
+fn a_replaced_history_is_explained_and_nothing_moves(cx: &mut TestAppContext) {
+    let r = rig(cx, Sandbox::new(), |_| {});
+    advance(&r.sb, "secret.txt", "s\n");
+    pull(cx, &r);
+    let head = r.head();
+    r.sb.git(&r.seed(), &["reset", "-q", "--hard", "HEAD~1"]);
+    r.sb.git(&r.seed(), &["push", "-q", "--force", "origin", "main"]);
+    for go in [pull, push] {
+        go(cx, &r);
+        let said = notice_text(cx, &r);
+        let start = "Your team replaced the history of main. Nothing was changed or sent.";
+        assert!(said.starts_with(start), "{said}");
+        assert_eq!(r.head(), head);
+    }
+}
+
+/// Another program takes the config while the server works on the push.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_publish_whose_upstream_cannot_be_set_says_so(cx: &mut TestAppContext) {
+    let r = rig(cx, Sandbox::new(), |_| {});
+    r.sb.git(r.root(), &["switch", "-q", "-c", "topic"]);
+    write(r.root(), "t.txt", "t\n");
+    r.sb.commit_all(r.root(), "topic");
+    push(cx, &r);
+    let lock = r.root().join(".git/config.lock");
+    let hook = format!("#!/bin/sh\n: > '{}'\n", lock.display());
+    r.sb.fake_tool("origin.git/hooks", "post-receive", &hook);
+    r.picker.update(cx, |p, cx| p.publish(cx));
+    idle(cx, &r);
+    let said = synced(&r);
+    let part = "(new branch); origin/topic could not be made the upstream of topic: ";
+    assert!(
+        matches!(said.as_slice(), [m] if m.contains(part)),
+        "{said:?}"
+    );
+}

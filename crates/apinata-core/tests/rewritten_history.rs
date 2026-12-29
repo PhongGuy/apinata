@@ -1,0 +1,928 @@
+//! A team whose history was replaced: the last commits dropped, one taken out, or a new start.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+use crate::git_branch::cloned;
+use crate::git_support::{Sandbox, real_git, write};
+use crate::git_sync::{clean, local_commit, logged, rev, unborn, wrapped};
+use crate::team_rebase::{base_with, edit, teammate};
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use apinata_core::{
+    CancelFlag, ConflictKind, Pulled, Pushed, RebasePulled, SyncError, WayOut, pull, push,
+    rebase_pull, squash_unpushed,
+};
+
+pub const KINDS: [&str; 3] = ["last", "purged", "root"];
+pub const SECRET: &str = "sk-live-7f3a";
+
+/// A clone whose `main` holds the base, then `s.yml` with the secret, then `z.txt`.
+pub fn shared(sb: &Sandbox) -> PathBuf {
+    let col = base_with(sb, &[("s.yml", Some("token: sk-live-7f3a\n"))]);
+    teammate(sb, &[("z.txt", Some("z\n"))]);
+    sb.git(&col, &["pull", "-q", "--ff-only"]);
+    col
+}
+
+/// Replace the history of [`shared`] on the server: `last` drops both commits, `purged` only the
+/// one with the secret, and `root` starts anew without it.
+pub fn rewrite(sb: &Sandbox, how: &str) {
+    let seed = sb.path().join("seed");
+    let git = |args: &[&str]| sb.git(&seed, args);
+    git(&["switch", "-q", "main"]);
+    match how {
+        "last" => {
+            git(&["reset", "-q", "--hard", "HEAD~2"]);
+        }
+        "purged" => {
+            git(&["rebase", "-q", "--onto", "HEAD~2", "HEAD~1", "main"]);
+        }
+        "root" => {
+            git(&["checkout", "-q", "--orphan", "new"]);
+            git(&["rm", "-q", "-f", "s.yml"]);
+            git(&["commit", "-q", "-m", "new"]);
+            git(&["branch", "-q", "-M", "main"]);
+        }
+        other => panic!("no such rewrite: {other}"),
+    }
+    git(&["push", "-q", "--force", "origin", "main"]);
+}
+
+pub fn hand(sb: &Sandbox, col: &Path) -> Result<Pulled, SyncError> {
+    pull(col, &CancelFlag::new(), &sb.options())
+}
+
+/// The way out and the old commits from the refusal, which must name `main`.
+pub fn refused<T: std::fmt::Debug>(got: Result<T, SyncError>) -> (WayOut, Vec<String>) {
+    match got {
+        Err(SyncError::Rewritten {
+            branch, bases, way, ..
+        }) if branch == "main" => (*way, bases),
+        other => panic!("expected Rewritten, got {other:?}"),
+    }
+}
+
+/// Run the command a refusal names.
+pub fn run_named(sb: &Sandbox, col: &Path, way: &WayOut) {
+    let command = way.to_string();
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    sb.git(col, &args);
+}
+
+#[test]
+fn a_hand_pull_names_the_way_on_and_changes_nothing() {
+    for how in KINDS {
+        for own in [false, true] {
+            let sb = Sandbox::new();
+            let col = shared(&sb);
+            let old = rev(&sb, &col, "HEAD");
+            if own {
+                local_commit(&sb, &col, "mine.txt");
+            }
+            let head = rev(&sb, &col, "HEAD");
+            rewrite(&sb, how);
+            let error = hand(&sb, &col).unwrap_err();
+            let text = error.to_string();
+            let (way, bases) = refused::<()>(Err(error));
+            assert_eq!(bases, [old.as_str()], "{how} {own}");
+            assert_eq!(rev(&sb, &col, "HEAD"), head);
+            assert!(clean(&sb, &col) && col.join("s.yml").is_file());
+            let start = "Your team replaced the history of main. Nothing was changed or sent. ";
+            assert!(text.starts_with(start), "{text}");
+            let tip = rev(&sb, &col, "origin/main");
+            let command = format!("git rebase --onto {} {}", &tip[..12], &old[..12]);
+            assert!(text.contains(&format!("folder: {command}\nRun it while main is")));
+            assert_eq!(way.to_string(), command);
+
+            run_named(&sb, &col, &way);
+            hand(&sb, &col).unwrap();
+            assert!(!col.join("s.yml").exists(), "{how} {own}");
+            assert_eq!(col.join("mine.txt").is_file(), own);
+        }
+    }
+}
+
+#[test]
+fn a_rewrite_fetched_by_another_program_is_seen() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "last");
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git(&col, &["fetch", "-q"]);
+    refused(hand(&sb, &col));
+}
+
+/// Git's own clean-up empties the log of a branch that has not moved for 90 days.
+#[test]
+fn an_emptied_reflog_stops_nothing() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    write(&col, ".git/logs/refs/remotes/origin/main", "");
+    hand(&sb, &col).unwrap();
+    rewrite(&sb, "last");
+    refused(hand(&sb, &col));
+}
+
+#[test]
+fn the_first_rewrite_after_a_fresh_clone_is_seen() {
+    let sb = Sandbox::new();
+    shared(&sb);
+    sb.git(sb.path(), &["clone", "-q", "origin.git", "fresh"]);
+    let fresh = sb.path().join("fresh");
+    rewrite(&sb, "last");
+    sb.git(&fresh, &["fetch", "-q"]);
+    refused(hand(&sb, &fresh));
+}
+
+/// The names of the kept commits; `mine` comes before `team`.
+pub fn kept(sb: &Sandbox, col: &Path) -> Vec<String> {
+    let args = [
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/apinata/rewritten/",
+    ];
+    sb.git(col, &args).lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_revert_is_no_rewrite() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["revert", "--no-edit", "HEAD~1"]);
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+    hand(&sb, &col).unwrap();
+    assert!(!col.join("s.yml").exists());
+    assert!(kept(&sb, &col).is_empty());
+}
+
+#[test]
+fn the_old_commits_are_kept_once_and_outlive_gits_clean_up() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "last");
+    refused(hand(&sb, &col));
+    refused(hand(&sb, &col));
+    let names = kept(&sb, &col);
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].ends_with("/mine") && names[1].ends_with("/team"));
+    sb.git(&col, &["reset", "-q", "--hard", "@{u}"]);
+    sb.git(&col, &["reflog", "expire", "--expire=all", "--all"]);
+    sb.git(&col, &["gc", "-q", "--prune=now"]);
+    let text = sb.git(&col, &["show", &format!("{}:s.yml", names[1])]);
+    assert!(text.contains(SECRET));
+}
+
+#[test]
+fn a_rewrite_without_a_reflog_is_seen() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["config", "core.logAllRefUpdates", "false"]);
+    fs::remove_dir_all(col.join(".git/logs")).unwrap();
+    hand(&sb, &col).unwrap();
+    rewrite(&sb, "last");
+    sb.git(&col, &["fetch", "-q"]);
+    refused(hand(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_written_stops_no_pull() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let hook = "#!/bin/sh\n[ \"$1\" = prepared ] && grep -q refs/apinata/ && exit 1\nexit 0\n";
+    sb.fake_tool("dest/col/.git/hooks", "reference-transaction", hook);
+    let tip = teammate(&sb, &[("x.txt", Some("x\n"))]);
+    assert_eq!(hand(&sb, &col).unwrap().to, tip);
+}
+
+/// Everything any branch on the server holds, as patches.
+pub fn sent(sb: &Sandbox) -> String {
+    let args = ["log", "-p", "--format=", "--branches"];
+    sb.git(&sb.path().join("origin.git"), &args)
+}
+
+pub fn send(sb: &Sandbox, col: &Path) -> Result<Pushed, SyncError> {
+    push(col, None, &CancelFlag::new(), &sb.options())
+}
+
+fn reason<T: std::fmt::Debug>(got: Result<T, SyncError>) -> String {
+    match got {
+        Err(SyncError::Rejected { reason, .. }) => reason,
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+}
+
+/// Push from `col` to a second server that is one commit behind, and still fetch from the first.
+pub fn mirror(sb: &Sandbox, col: &Path) -> PathBuf {
+    let args = ["clone", "-q", "--bare", "origin.git", "mirror.git"];
+    sb.git(sb.path(), &args);
+    let mirror = sb.path().join("mirror.git");
+    sb.git(&mirror, &["update-ref", "refs/heads/main", "main~1"]);
+    let url = mirror.to_str().unwrap();
+    sb.git(col, &["remote", "set-url", "--push", "origin", url]);
+    mirror
+}
+
+#[test]
+fn a_push_after_an_unseen_rewrite_is_refused() {
+    for how in KINDS {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        local_commit(&sb, &col, "mine.txt");
+        rewrite(&sb, how);
+        assert_eq!(reason(send(&sb, &col)), "fetch first", "{how}");
+        sb.git(&col, &["fetch", "-q"]);
+        refused(send(&sb, &col));
+        assert_eq!(kept(&sb, &col).len(), 2);
+        // A merge in a terminal holds the new tip, so git itself would take this push.
+        if how != "root" {
+            sb.git(&col, &["merge", "-q", "-m", "both", "origin/main"]);
+            refused(send(&sb, &col));
+        }
+        assert!(!sent(&sb).contains(SECRET), "{how}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rewrite_between_the_look_and_the_push_is_refused() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    local_commit(&sb, &col, "mine.txt");
+    let bare = sb.path().join("origin.git");
+    let base = rev(&sb, &bare, "main~2");
+    let rewind = format!(
+        "'{}' --git-dir='{}' update-ref refs/heads/main {base}",
+        real_git().display(),
+        bare.display()
+    );
+    let (opts, _) = wrapped(&sb, "race", "push", &rewind, "");
+    let got = push(&col, None, &CancelFlag::new(), &opts);
+    assert_eq!(reason(got), "fetch first");
+    assert_eq!(rev(&sb, &bare, "main"), base);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_push_names_the_commit_and_the_tip_it_expects() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let tip = rev(&sb, &col, "HEAD");
+    local_commit(&sb, &col, "mine.txt");
+    let mine = rev(&sb, &col, "HEAD");
+    let (opts, log) = wrapped(&sb, "log", "none", ":", "");
+    push(&col, None, &CancelFlag::new(), &opts).unwrap();
+    let text = logged(&log);
+    let pushes: Vec<&str> = text.lines().filter(|l| l.contains(" push ")).collect();
+    assert_eq!(pushes.len(), 1, "{text}");
+    let lease = format!("--force-with-lease=refs/heads/main:{tip}");
+    assert!(pushes[0].contains(&lease), "{}", pushes[0]);
+    let target = format!("{mine}:refs/heads/main");
+    assert!(pushes[0].ends_with(&target), "{}", pushes[0]);
+}
+
+/// Git is stopped before it pushes, so none of these servers is asked for.
+#[cfg(unix)]
+#[test]
+fn https_and_ssh_of_one_server_keep_the_lease() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    local_commit(&sb, &col, "mine.txt");
+    let (opts, log) = wrapped(&sb, "log", "push", "exit 1", "");
+    let url = "https://team.invalid/core/api.git";
+    sb.git(&col, &["remote", "set-url", "origin", url]);
+    for (to, lease) in [
+        ("git@team.invalid:core/api.git", true),
+        ("git@other.invalid:core/api.git", false),
+    ] {
+        sb.git(&col, &["remote", "set-url", "--push", "origin", to]);
+        let _ = fs::remove_file(&log);
+        push(&col, None, &CancelFlag::new(), &opts).unwrap_err();
+        let text = logged(&log);
+        assert!(text.contains(" push "), "{text}");
+        assert_eq!(text.contains("--force-with-lease="), lease, "{to}: {text}");
+    }
+}
+
+#[test]
+fn a_mirror_behind_is_pushed_to() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let mirror = mirror(&sb, &col);
+    local_commit(&sb, &col, "mine.txt");
+    send(&sb, &col).unwrap();
+    assert_eq!(rev(&sb, &mirror, "main"), rev(&sb, &col, "HEAD"));
+}
+
+#[test]
+fn my_push_to_another_server_is_no_rewrite_after_a_fetch() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    mirror(&sb, &col);
+    local_commit(&sb, &col, "mine.txt");
+    let head = rev(&sb, &col, "HEAD");
+    send(&sb, &col).unwrap();
+    // The fetch puts the tracking ref back to where the first server is.
+    sb.git(&col, &["fetch", "-q"]);
+    hand(&sb, &col).unwrap();
+    let copies = sb.path().join("copies");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &sb.options());
+    assert_eq!(got.unwrap(), RebasePulled::UpToDate);
+    send(&sb, &col).unwrap();
+    assert_eq!(rev(&sb, &col, "HEAD"), head);
+    assert!(col.join("mine.txt").is_file() && kept(&sb, &col).is_empty());
+    rewrite(&sb, "last");
+    refused(hand(&sb, &col));
+}
+
+#[test]
+fn a_rewrite_on_one_remote_leaves_the_other_alone() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let args = ["clone", "-q", "--bare", "origin.git", "fork.git"];
+    sb.git(sb.path(), &args);
+    let fork = sb.path().join("fork.git");
+    sb.git(&col, &["remote", "add", "fork", fork.to_str().unwrap()]);
+    sb.git(&col, &["fetch", "-q", "fork"]);
+    let args = ["switch", "-q", "-c", "work", "--track", "fork/main"];
+    sb.git(&col, &args);
+    local_commit(&sb, &col, "mine.txt");
+    rewrite(&sb, "last");
+    sb.git(&col, &["fetch", "-q", "origin"]);
+    send(&sb, &col).unwrap();
+    assert_eq!(rev(&sb, &fork, "main"), rev(&sb, &col, "HEAD"));
+}
+
+#[test]
+fn the_kept_commits_and_the_note_are_never_sent() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "last");
+    let (way, _) = refused(hand(&sb, &col));
+    run_named(&sb, &col, &way);
+    hand(&sb, &col).unwrap();
+    local_commit(&sb, &col, "mine.txt");
+    send(&sb, &col).unwrap();
+    let note = sb.git(&col, &["for-each-ref", "refs/apinata/team"]);
+    assert!(!note.is_empty());
+    assert_eq!(kept(&sb, &col).len(), 2);
+    let bare = sb.path().join("origin.git");
+    assert!(sb.git(&bare, &["for-each-ref", "refs/apinata"]).is_empty());
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+/// A clone `cut` with one commit. Without `--no-local`, git ignores the depth for a path.
+fn shallow(sb: &Sandbox) -> PathBuf {
+    let args = ["clone", "-q", "--no-local", "--depth", "1"];
+    sb.git(sb.path(), &[&args[..], &["origin.git", "cut"]].concat());
+    let cut = sb.path().join("cut");
+    let asked = ["rev-parse", "--is-shallow-repository"];
+    assert_eq!(sb.git(&cut, &asked).trim(), "true");
+    cut
+}
+
+pub fn publish(sb: &Sandbox, col: &Path) -> Result<Pushed, SyncError> {
+    push(col, Some("origin"), &CancelFlag::new(), &sb.options())
+}
+
+/// On `b`, made from `a`, after `a` was amended and pushed again from here.
+fn stacked(sb: &Sandbox, b_is_published: bool) -> PathBuf {
+    let col = cloned(sb);
+    sb.git(&col, &["switch", "-q", "-c", "a"]);
+    local_commit(sb, &col, "a.yml");
+    publish(sb, &col).unwrap();
+    sb.git(&col, &["switch", "-q", "-c", "b"]);
+    local_commit(sb, &col, "b.yml");
+    if b_is_published {
+        publish(sb, &col).unwrap();
+    }
+    sb.git(&col, &["switch", "-q", "a"]);
+    sb.git(&col, &["commit", "-q", "--amend", "-m", "again"]);
+    sb.git(&col, &["push", "-q", "--force", "origin", "a"]);
+    sb.git(&col, &["switch", "-q", "b"]);
+    col
+}
+
+#[test]
+fn a_new_branch_with_dropped_commits_is_not_published() {
+    for how in KINDS {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        sb.git(&col, &["switch", "-q", "-c", "topic"]);
+        local_commit(&sb, &col, "mine.txt");
+        // Nobody has fetched the rewrite here yet.
+        rewrite(&sb, how);
+        let (way, _) = refused(publish(&sb, &col));
+        assert!(!sent(&sb).contains(SECRET), "{how}");
+        run_named(&sb, &col, &way);
+        publish(&sb, &col).unwrap();
+        assert!(col.join("mine.txt").is_file());
+        assert!(!sent(&sb).contains(SECRET), "{how}");
+    }
+}
+
+#[test]
+fn a_stacked_branch_is_published_after_its_command() {
+    let sb = Sandbox::new();
+    let col = stacked(&sb, false);
+    let error = publish(&sb, &col).unwrap_err();
+    let text = error.to_string();
+    let start = "The history of a was replaced, and b still holds commits that were removed from \
+                 it. Nothing was sent. To take them out and keep your own commits, run this in the \
+                 collection's folder: git rebase --onto ";
+    assert!(text.starts_with(start), "{text}");
+    let SyncError::Rewritten {
+        way, other: true, ..
+    } = error
+    else {
+        panic!("{error:?}");
+    };
+    run_named(&sb, &col, &way);
+    assert!(publish(&sb, &col).unwrap().upstream_set);
+    assert!(col.join("a.yml").is_file() && col.join("b.yml").is_file());
+}
+
+#[test]
+fn a_published_stack_is_not_refused() {
+    let sb = Sandbox::new();
+    let col = stacked(&sb, true);
+    local_commit(&sb, &col, "more.yml");
+    send(&sb, &col).unwrap();
+}
+
+#[test]
+fn my_own_purge_still_stops_my_other_branches() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["branch", "topic"]);
+    let purge = ["rebase", "-q", "--onto", "HEAD~2", "HEAD~1", "main"];
+    sb.git(&col, &purge);
+    sb.git(&col, &["push", "-q", "--force", "origin", "main"]);
+    sb.git(&col, &["switch", "-q", "topic"]);
+    refused(publish(&sb, &col));
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn commits_that_another_team_branch_holds_are_not_dropped() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["push", "-q", "origin", "main:backup"]);
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    rewrite(&sb, "last");
+    assert!(publish(&sb, &col).unwrap().upstream_set);
+}
+
+/// `backup` still has the commits, so only the look at my own upstream finds them.
+#[test]
+fn a_rewrite_is_seen_while_another_branch_holds_the_commits() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let old = rev(&sb, &col, "HEAD");
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["push", "-q", "origin", "main:backup"]);
+    rewrite(&sb, "last");
+    sb.git(&col, &["fetch", "-q"]);
+    assert_eq!(refused(hand(&sb, &col)).1, [old.as_str()]);
+    assert_eq!(refused(send(&sb, &col)).1, [old.as_str()]);
+    assert_eq!(kept(&sb, &col).len(), 2);
+}
+
+#[test]
+fn what_is_no_rewrite_is_sent() {
+    let sb = Sandbox::new();
+    let first = unborn(&sb);
+    local_commit(&sb, &first, "first.txt");
+    publish(&sb, &first).unwrap();
+    local_commit(&sb, &first, "second.txt");
+    send(&sb, &first).unwrap();
+
+    let col = shared(&sb);
+    let cut = shallow(&sb);
+    local_commit(&sb, &cut, "cut.txt");
+    send(&sb, &cut).unwrap();
+
+    hand(&sb, &col).unwrap();
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    local_commit(&sb, &col, "topic.txt");
+    publish(&sb, &col).unwrap();
+    local_commit(&sb, &col, "more.txt");
+    send(&sb, &col).unwrap();
+}
+
+/// A clone that merged the old history with the new one in a terminal, and then the team replaced
+/// it once more: two old tips that disagree.
+pub fn disagree(sb: &Sandbox) -> PathBuf {
+    let col = shared(sb);
+    rewrite(sb, "purged");
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git(&col, &["merge", "-q", "-m", "both", "origin/main"]);
+    local_commit(sb, &col, "mine.txt");
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    local_commit(sb, &seed, "n.txt");
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    col
+}
+
+#[test]
+fn old_tips_that_disagree_are_refused_and_the_named_command_gets_out() {
+    let sb = Sandbox::new();
+    let col = disagree(&sb);
+    write(&col, ".git/info/exclude", ".env\n");
+    write(&col, ".env", "TOKEN=mine\n");
+    let head = rev(&sb, &col, "HEAD");
+    let error = hand(&sb, &col).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("can't tell which commits here are only yours"));
+    assert!(text.contains("\nRun it while main is checked out, before you"));
+    assert!(text.contains("\nYour old files stay on this computer"));
+    let (way, bases) = refused::<()>(Err(error));
+    assert_eq!(bases.len(), 2);
+    assert_eq!(rev(&sb, &col, "HEAD"), head);
+    assert!(clean(&sb, &col));
+    assert_eq!(kept(&sb, &col).len(), 4);
+    run_named(&sb, &col, &way);
+    assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/main"));
+    hand(&sb, &col).unwrap();
+    let env = fs::read_to_string(col.join(".env")).unwrap();
+    assert_eq!(env, "TOKEN=mine\n");
+}
+
+#[test]
+fn a_merge_of_my_own_is_named_after_the_command() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    local_commit(&sb, &col, "side.txt");
+    sb.git(&col, &["switch", "-q", "main"]);
+    sb.git(&col, &["merge", "-q", "--no-ff", "-m", "mine", "side"]);
+    rewrite(&sb, "last");
+    let text = hand(&sb, &col).unwrap_err().to_string();
+    let last = "What you changed inside a merge commit is not carried over; check it afterwards.";
+    assert_eq!(text.lines().last(), Some(last), "{text}");
+}
+
+#[test]
+fn a_conflict_can_be_aborted() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    write(&col, "s.yml", "token: sk-live-7f3a\nname: mine\n");
+    sb.commit_all(&col, "mine");
+    let head = rev(&sb, &col, "HEAD");
+    rewrite(&sb, "purged");
+    let error = hand(&sb, &col).unwrap_err();
+    assert!(error.to_string().contains("git rebase --abort"));
+    let (way, _) = refused::<()>(Err(error));
+    let command = way.to_string();
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    sb.git_fails(&col, &args);
+    sb.git(&col, &["rebase", "--abort"]);
+    assert!(rev(&sb, &col, "HEAD") == head && clean(&sb, &col));
+}
+
+/// Merge a teammate's branch `zed`, which holds a secret of its own, into the checked-out branch.
+pub fn merge_zed(sb: &Sandbox, col: &Path) {
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "-c", "zed", "main~2"]);
+    edit(sb, &seed, &[("k.yml", Some("key: zed-secret\n"))]);
+    sb.git(&seed, &["push", "-q", "origin", "zed"]);
+    sb.git(col, &["fetch", "-q"]);
+    let args = ["merge", "-q", "--no-ff", "-m", "zed", "origin/zed"];
+    sb.git(col, &args);
+}
+
+/// Take the secret out of `zed` on the server.
+pub fn purge_zed(sb: &Sandbox) {
+    let args = ["push", "-q", "--force", "origin", "zed~1:zed"];
+    sb.git(&sb.path().join("seed"), &args);
+}
+
+/// The unsent files in a kept pair, as the guide lists them.
+pub fn unsent(sb: &Sandbox, col: &Path) -> String {
+    let names = kept(sb, col);
+    let mut args = vec![
+        "log",
+        "--no-merges",
+        "--name-only",
+        "--format=",
+        names[0].as_str(),
+    ];
+    args.push("--not");
+    args.extend(
+        names
+            .iter()
+            .filter(|n| n.ends_with("/team"))
+            .map(String::as_str),
+    );
+    args.push("--remotes");
+    sb.git(col, &args).trim().to_owned()
+}
+
+/// Commits that are still on the server could be removed there before the command is run.
+#[test]
+fn a_range_with_a_teammates_commits_names_the_reset() {
+    for live_branch in [false, true] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        local_commit(&sb, &col, "mine.txt");
+        if live_branch {
+            merge_zed(&sb, &col);
+        }
+        rewrite(&sb, "purged");
+        sb.git(&col, &["fetch", "-q"]);
+        if !live_branch {
+            sb.git(&col, &["merge", "-q", "-m", "both", "origin/main"]);
+        }
+        let (way, bases) = refused(hand(&sb, &col));
+        assert!(matches!(way, WayOut::Reset { .. }), "{way:?}");
+        assert_eq!(bases.len(), 1);
+        run_named(&sb, &col, &way);
+        assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/main"));
+        assert_eq!(unsent(&sb, &col), "mine.txt");
+    }
+}
+
+#[test]
+fn terminal_pulls_keep_the_rebase() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    local_commit(&sb, &col, "one.txt");
+    teammate(&sb, &[("t.txt", Some("t\n"))]);
+    sb.git(&col, &["pull", "-q", "--no-rebase", "--no-edit"]);
+    local_commit(&sb, &col, "two.txt");
+    let seed = sb.path().join("seed");
+    let purge = ["rebase", "-q", "--onto", "HEAD~3", "HEAD~2", "main"];
+    sb.git(&seed, &purge);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    let (way, _) = refused(hand(&sb, &col));
+    assert!(matches!(way, WayOut::Rebase { .. }), "{way:?}");
+    run_named(&sb, &col, &way);
+    send(&sb, &col).unwrap();
+    assert!(col.join("one.txt").is_file() && col.join("two.txt").is_file());
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+/// A rebase after one base would give the other branch's removed commits new ids.
+#[test]
+fn two_replaced_branches_name_the_reset() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    local_commit(&sb, &col, "mine.txt");
+    merge_zed(&sb, &col);
+    rewrite(&sb, "purged");
+    purge_zed(&sb);
+    assert_eq!(refused(hand(&sb, &col)).1.len(), 2);
+    refused(send(&sb, &col));
+    // A new branch from here is stopped as well, and gets the same way out.
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    let (way, bases) = refused(publish(&sb, &col));
+    assert!(matches!(way, WayOut::Reset { .. }) && bases.len() == 2);
+    run_named(&sb, &col, &way);
+    publish(&sb, &col).unwrap();
+    assert_eq!(unsent(&sb, &col), "mine.txt");
+    let all = sent(&sb);
+    assert!(!all.contains(SECRET) && !all.contains("zed-secret"));
+}
+
+pub fn team(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+    let copies = sb.path().join("copies");
+    rebase_pull(col, &copies, &CancelFlag::new(), &sb.options())
+}
+
+/// How many files the team changed or removed, and what clashed.
+fn followed(got: Result<RebasePulled, SyncError>) -> (usize, Vec<(String, ConflictKind)>) {
+    match got {
+        Ok(RebasePulled::Rewritten {
+            files, conflicts, ..
+        }) => (
+            files,
+            conflicts.into_iter().map(|c| (c.path, c.kind)).collect(),
+        ),
+        other => panic!("expected Rewritten, got {other:?}"),
+    }
+}
+
+/// `go` follows each kind of rewrite, with and without work of my own, and nothing dropped is sent.
+fn nothing_comes_back(go: fn(&Sandbox, &Path) -> Result<RebasePulled, SyncError>) {
+    for how in KINDS {
+        for own in [false, true] {
+            let sb = Sandbox::new();
+            let col = shared(&sb);
+            let before = rev(&sb, &col, "HEAD");
+            if own {
+                local_commit(&sb, &col, "mine.txt");
+                local_commit(&sb, &col, "more.txt");
+            }
+            rewrite(&sb, how);
+            let files = if how == "last" { 2 } else { 1 };
+            assert_eq!(followed(go(&sb, &col)), (files, vec![]), "{how} {own}");
+            assert!(clean(&sb, &col) && !col.join("s.yml").exists());
+            assert_eq!(col.join("z.txt").exists(), how != "last");
+            assert_eq!(col.join("mine.txt").exists(), own);
+            assert_eq!(col.join("more.txt").exists(), own);
+            assert_eq!(rev(&sb, &col, &kept(&sb, &col)[1]), before);
+            send(&sb, &col).unwrap();
+            assert!(!sent(&sb).contains(SECRET), "{how} {own}");
+            // The next round is an ordinary one.
+            assert_eq!(team(&sb, &col).unwrap(), RebasePulled::UpToDate);
+            assert_eq!(kept(&sb, &col).len(), 2);
+        }
+    }
+}
+
+#[test]
+fn dropped_last_commits_stay_gone() {
+    nothing_comes_back(team);
+}
+
+#[test]
+fn my_edit_of_a_purged_file_is_a_clash() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let mine = "token: sk-live-7f3a\nname: mine\n";
+    edit(
+        &sb,
+        &col,
+        &[("s.yml", Some(mine)), ("mine.txt", Some("m\n"))],
+    );
+    rewrite(&sb, "purged");
+    let clash = ("s.yml".to_owned(), ConflictKind::DeletedRemotely);
+    assert_eq!(followed(team(&sb, &col)), (1, vec![clash]));
+    let copy = fs::read_to_string(sb.path().join("copies/s.yml")).unwrap();
+    assert_eq!(copy, mine);
+    assert!(col.join("mine.txt").is_file());
+    send(&sb, &col).unwrap();
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn work_inside_a_merge_commit_survives() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    local_commit(&sb, &col, "side.txt");
+    sb.git(&col, &["switch", "-q", "main"]);
+    local_commit(&sb, &col, "mine.txt");
+    sb.git(&col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    local_commit(&sb, &col, "merge.txt");
+    let head = rev(&sb, &col, "HEAD");
+    rewrite(&sb, "purged");
+
+    let nobody = sb.options().env("GIT_COMMITTER_NAME", "");
+    let copies = sb.path().join("copies");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &nobody);
+    assert!(matches!(got, Err(SyncError::NoIdentity)), "{got:?}");
+    assert_eq!(rev(&sb, &col, "HEAD"), head);
+
+    assert_eq!(followed(team(&sb, &col)), (1, vec![]));
+    for name in ["side.txt", "mine.txt", "merge.txt", "z.txt"] {
+        assert!(col.join(name).is_file(), "{name}");
+    }
+    assert!(!col.join("s.yml").exists());
+}
+
+fn deleted_after_my_merge(go: fn(&Sandbox, &Path) -> Result<RebasePulled, SyncError>) {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "purged");
+    teammate(&sb, &[("n.txt", Some("n\n"))]);
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git(&col, &["merge", "-q", "-m", "both", "origin/main"]);
+    local_commit(&sb, &col, "mine.txt");
+    teammate(&sb, &[("n.txt", None)]);
+    assert_eq!(followed(go(&sb, &col)), (1, vec![]));
+    assert!(!col.join("n.txt").exists());
+    assert!(col.join("mine.txt").is_file());
+}
+
+#[test]
+fn a_file_deleted_after_my_merge_stays_gone() {
+    deleted_after_my_merge(team);
+}
+
+/// Fetched with `--depth 1` twice, the two tips share nothing that is here, which says nothing
+/// about the server.
+#[test]
+fn a_cut_in_a_shallow_clone_is_no_rewrite() {
+    let sb = Sandbox::new();
+    shared(&sb);
+    let cut = shallow(&sb);
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    hand(&sb, &cut).unwrap();
+    teammate(&sb, &[("y.txt", Some("y\n"))]);
+    teammate(&sb, &[("w.txt", Some("w\n"))]);
+    sb.git(&cut, &["fetch", "-q", "--depth", "1"]);
+    let got = hand(&sb, &cut);
+    assert!(matches!(got, Err(SyncError::Diverged { .. })), "{got:?}");
+}
+
+/// After a server went back to an old state, an admin puts the kept one back.
+#[test]
+fn a_kept_tip_put_back_reaches_everyone() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let before = rev(&sb, &col, "HEAD");
+    rewrite(&sb, "last");
+    followed(team(&sb, &col));
+    let back = format!("{}:refs/heads/main", kept(&sb, &col)[1]);
+    sb.git(&col, &["push", "-q", "origin", &back]);
+    let to = before.clone();
+    assert_eq!(team(&sb, &col).unwrap(), RebasePulled::FastForwarded { to });
+    assert_eq!(rev(&sb, &col, "HEAD"), before);
+}
+
+pub fn squash(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+    let copies = sb.path().join("copies");
+    let cancel = CancelFlag::new();
+    squash_unpushed(col, "Save changes", &copies, &cancel, &sb.options())
+}
+
+#[test]
+fn a_squash_brings_nothing_back() {
+    nothing_comes_back(squash);
+}
+
+#[test]
+fn a_squash_leaves_a_deleted_file_gone() {
+    deleted_after_my_merge(squash);
+}
+
+#[test]
+fn a_squash_sends_no_dropped_commit() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    // Two commits that cancel out: nothing of mine is left to put on the new history.
+    edit(&sb, &col, &[("mine.txt", Some("m\n"))]);
+    edit(&sb, &col, &[("mine.txt", None)]);
+    rewrite(&sb, "purged");
+    assert_eq!(followed(squash(&sb, &col)), (1, vec![]));
+    assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/main"));
+    send(&sb, &col).unwrap();
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn a_second_worktree_follows_too() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["config", "core.logAllRefUpdates", "false"]);
+    fs::remove_dir_all(col.join(".git/logs")).unwrap();
+    team(&sb, &col).unwrap();
+    let add = ["worktree", "add", "-q", "--track", "-b", "side"];
+    let args = [&add[..], &["../side", "origin/main"]].concat();
+    sb.git(&col, &args);
+    let side = sb.path().join("dest/side");
+    local_commit(&sb, &side, "mine.txt");
+    rewrite(&sb, "last");
+    followed(squash(&sb, &col));
+    followed(squash(&sb, &side));
+    assert!(side.join("mine.txt").is_file() && !side.join("s.yml").exists());
+    send(&sb, &side).unwrap();
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn a_pull_with_two_replaced_branches_moves_nothing() {
+    for go in [team, squash] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        local_commit(&sb, &col, "mine.txt");
+        merge_zed(&sb, &col);
+        rewrite(&sb, "purged");
+        purge_zed(&sb);
+        let head = rev(&sb, &col, "HEAD");
+        assert_eq!(refused(go(&sb, &col)).1.len(), 2);
+        assert_eq!(refused(send(&sb, &col)).1.len(), 2);
+        assert!(rev(&sb, &col, "HEAD") == head && clean(&sb, &col));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_moves_when_the_old_commits_cannot_be_kept() {
+    let hook =
+        "#!/bin/sh\n[ \"$1\" = prepared ] && grep -q refs/apinata/rewritten/ && exit 1\nexit 0\n";
+    for go in [team, squash] {
+        for twice in [false, true] {
+            let sb = Sandbox::new();
+            let col = if twice {
+                disagree(&sb)
+            } else {
+                let col = shared(&sb);
+                local_commit(&sb, &col, "mine.txt");
+                rewrite(&sb, "last");
+                col
+            };
+            let head = rev(&sb, &col, "HEAD");
+            sb.fake_tool("dest/col/.git/hooks", "reference-transaction", hook);
+            let got = go(&sb, &col);
+            assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+            assert_eq!(rev(&sb, &col, "HEAD"), head);
+            assert!(col.join("mine.txt").is_file() && clean(&sb, &col));
+        }
+    }
+}

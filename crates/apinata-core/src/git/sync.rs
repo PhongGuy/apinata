@@ -1,4 +1,5 @@
-//! Pull (fetch, then fast-forward only) and push (never forced) for the branch HEAD is on.
+//! Pull (fetch, then fast-forward only) and push (only ever adding to what is there) for the branch
+//! HEAD is on.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,9 @@ use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
 use super::own_files::{path_list, refuse_own};
+use super::rebase::write_step;
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
+use super::team_tips::{self, Team, WayOut};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
 
 /// What a pull did to the current branch.
@@ -40,6 +43,9 @@ pub struct Pushed {
     pub to: String,
     /// Whether `--set-upstream` made it the branch's upstream.
     pub upstream_set: bool,
+    /// Why the upstream could not be set, although the branch was sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_error: Option<String>,
 }
 
 /// Why a pull or push did not finish.
@@ -122,6 +128,24 @@ pub enum SyncError {
     /// Git has no name and email to record the replayed commits with; nothing changed.
     #[error("git needs your name and email before it can replay local commits")]
     NoIdentity,
+    /// The history of `branch` was replaced, and my branch still holds commits it dropped. Nothing was
+    /// moved or sent.
+    #[error("{}", rewritten_text(branch, local, way, *other, paths))]
+    Rewritten {
+        /// The replaced branch, without the remote's name.
+        branch: String,
+        /// My branch.
+        local: String,
+        /// The last commits my branch shares with old histories; more than one when these disagree.
+        bases: Vec<String>,
+        /// The command that takes the dropped commits out.
+        way: Box<WayOut>,
+        /// Files that git does not track and the command would replace or delete; they have to be
+        /// moved first. Relative to the repository's top folder.
+        paths: Vec<String>,
+        /// Whether the commits come only from other branches than the one my branch is tied to.
+        other: bool,
+    },
     /// Git could not be started or read.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -155,10 +179,74 @@ fn in_the_way_text(paths: &[String]) -> String {
     )
 }
 
+/// What happened to `branch`, the command that takes the dropped commits out of `local`, and what to
+/// mind about it, one item to a line so that the command can be copied. With `other` it blames nobody,
+/// since the person may have replaced that history from here. My own files at `paths` come first.
+fn rewritten_text(
+    branch: &str,
+    local: &str,
+    way: &WayOut,
+    other: bool,
+    paths: &[String],
+) -> String {
+    let removed = format!(
+        "The history of {branch} was replaced, and {local} still holds commits that were removed \
+         from it. Nothing was sent."
+    );
+    let (what, to) = match (way, other) {
+        (WayOut::Rebase { .. }, false) => (
+            format!("Your team replaced the history of {branch}. Nothing was changed or sent."),
+            "To take over the new history and keep your own commits",
+        ),
+        (WayOut::Rebase { .. }, true) => (removed, "To take them out and keep your own commits"),
+        (WayOut::Reset { .. }, false) => (
+            format!(
+                "Your team replaced the history of {branch}, and Apinata can't tell which commits \
+                 here are only yours. Nothing was changed or sent."
+            ),
+            "To take the team's version",
+        ),
+        (WayOut::Reset { .. }, true) => (
+            format!("{removed} Apinata can't take them out and keep your own commits in place."),
+            "To go back to a state without them",
+        ),
+    };
+    let first = match paths {
+        [] => " ".to_owned(),
+        _ => {
+            let them = if paths.len() == 1 { "it" } else { "them" };
+            format!(
+                "\nFirst move your own {} to another folder: git does not track {them}, and the \
+                 command would replace {them}.\n",
+                path_list(paths)
+            )
+        }
+    };
+    let mind = match way {
+        WayOut::Rebase { merges: false, .. } => {
+            "If git reports a conflict, git rebase --abort takes you back."
+        }
+        WayOut::Rebase { merges: true, .. } => {
+            "If git reports a conflict, git rebase --abort takes you back.\n\
+             What you changed inside a merge commit is not carried over; check it afterwards."
+        }
+        WayOut::Reset { .. } => {
+            "Your old files stay on this computer for 90 days; the guide says how to list what you \
+             had not sent and copy it back."
+        }
+    };
+    format!(
+        "{what}{first}{to}, run this in the collection's folder: {way}\n\
+         Run it while {local} is checked out, before you commit or fetch again; otherwise pull or \
+         push again for a new command.\n{mind}"
+    )
+}
+
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
 /// unborn branch, a missing upstream or any change refuses before the fetch; a diverged branch
 /// is refused after it, with nothing touched, and so is one that would replace a file git does not
-/// track here. Only `cancel` stops the fetch early.
+/// track here, or that holds commits the upstream dropped, which is `Rewritten`. Only `cancel` stops
+/// the fetch early.
 pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulled, SyncError> {
     pull_reporting(root, cancel, opts, &mut || {})
 }
@@ -184,17 +272,34 @@ pub fn pull_reporting(
         ..
     } = upstream_of(root, &branch, opts)?;
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
-    branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
+    team_tips::remember_last(root, &head, &remote, &tracking, opts);
+    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
     if cancel.is_cancelled() {
         return Err(SyncError::Cancelled);
     }
     fetched();
+    team_tips::fetched(root, &remote, opts);
     let Some(oid) = verify(root, &format!("{tracking}^{{commit}}"), opts)? else {
         return Err(SyncError::NoUpstream {
             branch,
             gone: Some(upstream),
         });
     };
+    // Before the counts: a server that went back gives nothing to pull there.
+    let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
+    if let Some(found) = team_tips::look(root, &remote, &head, Some(&team), opts)?
+        && !found.other
+    {
+        return Err(team_tips::refusal(
+            root,
+            &remote,
+            &found,
+            Some(&team),
+            &branch,
+            &head,
+            opts,
+        ));
+    }
     let (ahead, behind) = counts(root, &full, &oid, opts)?;
     let pulled = |to: String| Pulled {
         branch: branch.clone(),
@@ -204,7 +309,10 @@ pub fn pull_reporting(
         ahead,
     };
     match (ahead, behind) {
-        (_, 0) => return Ok(pulled(head.clone())),
+        (_, 0) => {
+            team_tips::pulled(root, &team, opts);
+            return Ok(pulled(head.clone()));
+        }
         (0, _) => {}
         _ => {
             return Err(SyncError::Diverged {
@@ -215,6 +323,7 @@ pub fn pull_reporting(
         }
     }
     fast_forward(root, &branch, &upstream, &oid, opts)?;
+    team_tips::pulled(root, &team, opts);
     Ok(pulled(oid))
 }
 
@@ -379,9 +488,13 @@ pub(super) fn fast_forward(
 }
 
 /// Push the branch HEAD is on to its upstream, or with `set_upstream` to the same name on that
-/// remote and make it the upstream. The refspec carries no `+`, so a push is never forced; a
-/// detached HEAD, an unborn branch, a missing or gone upstream or an unknown remote refuses
-/// before git pushes. Uncommitted changes do not matter.
+/// remote and make it the upstream. A push to the upstream only ever adds to the tip that was last
+/// fetched: it is `Rewritten` when the branch holds commits the upstream dropped, and `Rejected` when
+/// it lacks that tip or the server's is another. Publishing fetches first, and is `Rewritten` when any
+/// branch of the remote dropped commits that the branch holds. A detached HEAD, an unborn branch, a
+/// missing or gone upstream or an unknown remote refuses before git pushes. Uncommitted changes do
+/// not matter. A branch that was sent, but whose upstream could not be set, is no error; `Pushed`
+/// tells why.
 pub fn push(
     root: &Path,
     set_upstream: Option<&str>,
@@ -423,7 +536,23 @@ pub fn push(
     {
         return Err(SyncError::Busy { lock });
     }
-    let refspec = format!("{full}:{dst}");
+    let publishes = set_upstream.is_some();
+    if publishes {
+        // Nobody may have fetched here since another branch was replaced.
+        branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
+        team_tips::fetched(root, &remote, opts);
+    }
+    let team = checked(root, &remote, &tracking, publishes, &branch, &to, opts)?;
+    // The commit that was looked at, so a branch that moves meanwhile sends nothing else.
+    let refspec = format!("{to}:{dst}");
+    // Always with the id: git would else compare with a ref that any fetch may move.
+    let lease = team
+        .as_ref()
+        .filter(|team| !team.two_servers)
+        .map(|team| format!("--force-with-lease={dst}:{}", team.tip));
     // A remote reached over http must not hand the push on to another host.
     let mut args = vec![
         "-c",
@@ -433,9 +562,7 @@ pub fn push(
         "--no-recurse-submodules",
         "--no-follow-tags",
     ];
-    if set_upstream.is_some() {
-        args.push("--set-upstream");
-    }
+    args.extend(lease.as_deref());
     args.extend(["--", &remote, &refspec]);
     let done = match git_stream_capture(&args, root, opts, cancel, &mut |_| {}) {
         Ok(done) => done,
@@ -456,8 +583,13 @@ pub fn push(
     if !done.success
         && let Some(('!', summary)) = line
     {
+        // Git's words for a server tip other than the leased one; a pull comes first there too.
+        let reason = match rejection_reason(summary) {
+            "stale info" => "fetch first",
+            reason => reason,
+        };
         return Err(SyncError::Rejected {
-            reason: rejection_reason(summary).to_owned(),
+            reason: reason.to_owned(),
             stderr: redact_url(&done.stderr),
         });
     }
@@ -482,13 +614,92 @@ pub fn push(
         }
         (false, _) => return Err(failed(redact_url(&done.stderr))),
     };
+    // With an id, git itself would silently set no upstream.
+    let upstream_error = match publishes {
+        true => track(root, &branch, &remote, &dst, opts).err(),
+        false => None,
+    };
+    team_tips::remember_last(root, &to, &remote, &tracking, opts);
     Ok(Pushed {
         branch,
         upstream,
         from,
         to,
-        upstream_set: set_upstream.is_some(),
+        upstream_set: publishes && upstream_error.is_none(),
+        upstream_error: upstream_error.map(|e| e.to_string()),
     })
+}
+
+/// Make `dst` on `remote` the upstream of `branch`, with what `git push --set-upstream` writes. `git
+/// branch --set-upstream-to` refuses a branch that the remote's fetch setting leaves out.
+fn track(
+    root: &Path,
+    branch: &str,
+    remote: &str,
+    dst: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let rebases = config_value(root, &["config", "--get", "branch.autoSetupRebase"], opts)?;
+    let mut values = vec![("remote", remote), ("merge", dst)];
+    if matches!(rebases.as_deref(), Some("always" | "remote")) {
+        values.push(("rebase", "true"));
+    }
+    for (name, value) in values {
+        let key = format!("branch.{branch}.{name}");
+        write_step(&["config", "--replace-all", &key, value], root, opts)?;
+    }
+    Ok(())
+}
+
+/// Look before a push of my `branch` at `local`. Commits that the upstream behind `tracking` dropped
+/// are `Rewritten`, and with `publishes` also those that any other branch of `remote` did. Returns the
+/// upstream as last fetched, `None` when the server has none yet; a branch that lacks its tip is
+/// `Rejected`.
+fn checked(
+    root: &Path,
+    remote: &str,
+    tracking: &str,
+    publishes: bool,
+    branch: &str,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<Option<Team>, SyncError> {
+    let own = match verify(root, &format!("{tracking}^{{commit}}"), opts)? {
+        Some(tip) => Some(team_tips::team(
+            root,
+            remote,
+            tracking.to_owned(),
+            tip,
+            opts,
+        )?),
+        None if publishes => None,
+        None => return Err(failed(format!("{tracking} does not name a commit"))),
+    };
+    if let Some(found) = team_tips::look(root, remote, local, own.as_ref(), opts)?
+        && (publishes || !found.other)
+    {
+        return Err(team_tips::refusal(
+            root,
+            remote,
+            &found,
+            own.as_ref(),
+            branch,
+            local,
+            opts,
+        ));
+    }
+    // A leased push would overwrite what the branch lacks. Another server's tip is not known here,
+    // so there git itself refuses.
+    if let Some(own) = &own
+        && !own.two_servers
+        && !team_tips::holds(root, local, &own.tip, opts)?
+    {
+        return Err(SyncError::Rejected {
+            reason: "non-fast-forward".to_owned(),
+            stderr: String::new(),
+        });
+    }
+    Ok(own)
 }
 
 /// The flag and summary of the one ref line in `push --porcelain` output: the line whose second
@@ -515,8 +726,9 @@ fn rejection_reason(summary: &str) -> &str {
     inner.strip_suffix(')').unwrap_or(inner)
 }
 
-/// A push stopped by the cancel flag. A killed git may have left the tracking-ref lock, or the
-/// config lock when setting the upstream; report the first one still held and never delete it.
+/// A push stopped by the cancel flag. A killed git may have left the tracking-ref lock, and a held
+/// config lock is in the way of setting the upstream; report the first one still held and never delete
+/// it.
 fn killed_push(
     root: &Path,
     tracking: &str,
@@ -614,17 +826,19 @@ pub(super) fn current_branch(root: &Path, opts: &GitOptions) -> Result<String, S
     }
 }
 
-/// The full id `name` resolves to, `None` when it does not.
+/// The full id `name` resolves to, `None` when there is no such name. A git that fails is an error.
 pub(super) fn verify(
     root: &Path,
     name: &str,
     opts: &GitOptions,
 ) -> Result<Option<String>, SyncError> {
-    let out = run::git(&["rev-parse", "--verify", "-q", name], root, opts).map_err(from_git)?;
-    Ok(out
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+    let args = ["rev-parse", "--verify", "-q", name];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
+        Some(1) => Ok(None),
+        _ => Err(from_git(out.failed(&args))),
+    }
 }
 
 /// A branch's upstream as git configures it.
