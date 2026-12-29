@@ -1,12 +1,12 @@
 //! A pull never replaces a file of mine that git does not track here: it stops and names it.
 
-use super::case_pairs::{ignores_case, pulled, theirs};
+use super::case_pairs::{ignores_case, pulled, squashed, theirs, there_and_back};
 use super::half_done::{marked, snapshot, text};
 use super::*;
 
 use std::collections::BTreeMap;
 
-use apinata_core::commit_all;
+use apinata_core::{commit_all, pull as plain_pull};
 
 const SECRET: &str = "TOKEN=mine-only\n";
 const TEAMS: &str = "TOKEN=team\n";
@@ -510,4 +510,176 @@ fn system_files_do_not_stop_a_pull() {
     }
     assert_eq!(text(&col, "d"), "file\n");
     assert!(clean(&sb, &col));
+}
+
+fn by_hand(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+    let done = plain_pull(col, &CancelFlag::new(), &sb.options())?;
+    Ok(RebasePulled::FastForwarded { to: done.to })
+}
+
+/// Both sides changed `b.txt`, and a teammate added `.env`.
+fn conflicting(sb: &Sandbox) -> PathBuf {
+    let col = clone_with(
+        sb,
+        &[("b.txt", Some("base\n")), ("gone.txt", Some("base\n"))],
+    );
+    edit(sb, &col, &[("b.txt", Some("mine\n")), ("gone.txt", None)]);
+    let added = [
+        ("b.txt", Some("theirs\n")),
+        ("gone.txt", Some("theirs\n")),
+        (".env", Some(TEAMS)),
+    ];
+    teammate(sb, &added);
+    col
+}
+
+#[test]
+fn a_refused_fallback_leaves_no_copy() {
+    let sb = Sandbox::new();
+    let col = conflicting(&sb);
+    write(&col, ".env", SECRET);
+    stopped(pulled, &sb, &col, &[".env"]);
+    fs::remove_file(col.join(".env")).unwrap();
+    let got = pulled(&sb, &col).unwrap();
+    assert!(matches!(got, RebasePulled::Conflicted { .. }), "{got:?}");
+    assert_eq!(text(&col, ".env"), TEAMS);
+    let copy = sb.path().join("copies/b.txt");
+    assert_eq!(fs::read_to_string(copy).unwrap(), "mine\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_saved_while_the_conflicts_are_read_is_kept() {
+    let sb = Sandbox::new();
+    let col = conflicting(&sb);
+    let head = rev(&sb, &col, "HEAD");
+    let save = format!("printf 'TOKEN=late\\n' > '{}'", col.join(".env").display());
+    let (opts, _) = crate::git_sync::wrapped(&sb, "late", "blob", &save, "");
+    let copies = sb.path().join("copies");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+    assert!(
+        matches!(&got, Err(SyncError::InTheWay { paths }) if *paths == [".env"]),
+        "{got:?}"
+    );
+    assert_eq!(text(&col, ".env"), "TOKEN=late\n");
+    assert_eq!(rev(&sb, &col, "HEAD"), head);
+    for left in ["copies", "copies.deleted"] {
+        assert!(!sb.path().join(left).exists(), "{left}");
+    }
+}
+
+#[test]
+fn a_file_i_stopped_tracking_stays_after_a_conflict() {
+    let sb = Sandbox::new();
+    let base = [
+        ("b.txt", Some("base\n")),
+        ("x.own", Some("same\n")),
+        ("gone.own", Some("same\n")),
+    ];
+    let col = clone_with(&sb, &base);
+    sb.git(&col, &["rm", "-q", "--cached", "x.own"]);
+    edit(&sb, &col, &[("b.txt", Some("mine\n")), ("gone.own", None)]);
+    teammate(&sb, &[("b.txt", Some("theirs\n"))]);
+    let got = pulled(&sb, &col).unwrap();
+    assert!(matches!(got, RebasePulled::Conflicted { .. }), "{got:?}");
+    assert_eq!(text(&col, "x.own"), "same\n");
+    assert!(
+        !col.join("gone.own").exists(),
+        "what I deleted stays deleted"
+    );
+    assert_eq!(sb.git(&col, &["ls-files", "*.own"]), "");
+    assert!(clean(&sb, &col));
+}
+
+#[test]
+fn a_squash_that_only_moves_forward_keeps_my_file() {
+    for unpushed in [false, true] {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[]);
+        write(&col, ".env", SECRET);
+        if unpushed {
+            there_and_back(&sb, &col);
+        }
+        let tip = teammate(&sb, &[(".env", Some(TEAMS))]);
+        stopped(squashed, &sb, &col, &[".env"]);
+        fs::remove_file(col.join(".env")).unwrap();
+        squashed(&sb, &col).unwrap();
+        assert_eq!(rev(&sb, &col, "HEAD"), tip, "unpushed: {unpushed}");
+    }
+}
+
+#[test]
+fn a_refused_squash_keeps_one_commit() {
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[]);
+    write(&col, ".env", SECRET);
+    edit(&sb, &col, &[("c.txt", Some("s3cr3t\n"))]);
+    edit(&sb, &col, &[("c.txt", Some("fixed\n"))]);
+    teammate(&sb, &[(".env", Some(TEAMS))]);
+    let files = snapshot(&col);
+    let got = squashed(&sb, &col);
+    assert!(matches!(got, Err(SyncError::InTheWay { .. })), "{got:?}");
+    assert_eq!(snapshot(&col), files);
+    assert!(clean(&sb, &col));
+    fs::remove_file(col.join(".env")).unwrap();
+    pulled(&sb, &col).unwrap();
+    let sent = sb.git(&col, &["log", "-p", "--format=%h", "@{u}..HEAD"]);
+    assert!(sent.contains("fixed") && !sent.contains("s3cr3t"), "{sent}");
+    assert_eq!(sb.git(&col, &["rev-list", "--count", "@{u}..HEAD"]), "1\n");
+}
+
+#[test]
+fn a_pull_by_hand_and_one_that_checks_signatures_keep_my_file() {
+    for (go, signed) in [(by_hand as Go, "false"), (pulled as Go, "true")] {
+        let sb = Sandbox::new();
+        let col = clone_with(&sb, &[]);
+        sb.git(&col, &["config", "merge.verifySignatures", signed]);
+        write(&col, ".env", SECRET);
+        teammate(&sb, &[(".env", Some(TEAMS))]);
+        stopped(go, &sb, &col, &[".env"]);
+    }
+}
+
+// Files that are written and taken back again would show as conflicts after a crash between.
+#[cfg(unix)]
+#[test]
+fn a_refused_fallback_never_wrote_a_copy() {
+    let sb = Sandbox::new();
+    let col = conflicting(&sb);
+    write(&col, ".env", SECRET);
+    let (copies, seen) = (sb.path().join("copies"), sb.path().join("seen"));
+    let look = format!("[ -e '{}' ] && : > '{}'", copies.display(), seen.display());
+    let (opts, log) = crate::git_sync::wrapped(&sb, "look", "diff-tree", &look, "");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+    assert!(matches!(got, Err(SyncError::InTheWay { .. })), "{got:?}");
+    assert!(crate::git_sync::logged(&log).contains("diff-tree"));
+    assert!(!seen.exists(), "a copy was there before the check");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_saved_after_the_copies_takes_them_back() {
+    let sb = Sandbox::new();
+    let col = conflicting(&sb);
+    let before = state(&sb, &col);
+    let (copies, mine) = (sb.path().join("copies"), col.join(".env"));
+    // The first comparison after the copies are written, which is the move's own.
+    let save = format!(
+        "[ -e '{0}/b.txt' ] && [ -e '{0}.deleted/gone.txt' ] && printf 'TOKEN=late\\n' > '{1}'",
+        copies.display(),
+        mine.display()
+    );
+    let (opts, _) = crate::git_sync::wrapped(&sb, "late", "diff-tree", &save, "");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts);
+    assert!(
+        matches!(&got, Err(SyncError::InTheWay { paths }) if *paths == [".env"]),
+        "{got:?}"
+    );
+    assert_eq!(text(&col, ".env"), "TOKEN=late\n");
+    fs::remove_file(&mine).unwrap();
+    assert_eq!(state(&sb, &col), before);
+    assert!(!marked(&sb, &col), "no move was recorded");
+    for left in ["copies", "copies.deleted"] {
+        assert!(!sb.path().join(left).exists(), "{left}");
+    }
 }

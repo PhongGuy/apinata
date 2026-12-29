@@ -26,17 +26,18 @@ fn merge_auto_stash_in_config_is_turned_off() {
 }
 
 #[test]
-fn a_file_created_in_the_way_during_the_fetch_is_failed_not_partial() {
+fn a_file_created_in_the_way_during_the_fetch_is_dirty_and_stays() {
     let sb = Sandbox::new();
     let root = cloned(&sb);
     let head = rev(&sb, &root, "HEAD");
     advance(&sb, "c.txt");
     let after = format!("printf 'mine\\n' > '{}'", root.join("c.txt").display());
-    let (opts, _) = wrapped(&sb, "wrap", "fetch", ":", &after);
+    let (opts, log) = wrapped(&sb, "wrap", "fetch", ":", &after);
     let r = pull(&root, &CancelFlag::new(), &opts);
+    assert!(matches!(&r, Err(SyncError::Dirty)), "{r:?}");
     assert!(
-        matches!(&r, Err(SyncError::Failed { stderr }) if stderr.contains("untracked")),
-        "{r:?}"
+        !logged(&log).contains(" merge "),
+        "refused before the merge"
     );
     assert_eq!(fs::read_to_string(root.join("c.txt")).unwrap(), "mine\n");
     assert_eq!(rev(&sb, &root, "HEAD"), head);

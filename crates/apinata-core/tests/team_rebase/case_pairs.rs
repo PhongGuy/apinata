@@ -924,13 +924,13 @@ fn the_team_sees_the_whole_text_of_a_refused_pull() {
     assert_eq!(classify(&error(false)), SyncFailure::Other { message });
 }
 
-fn squashed(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+pub(super) fn squashed(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
     let copies = sb.path().join("copies");
     squash_unpushed(col, "m", &copies, &CancelFlag::new(), &sb.options())
 }
 
 /// Two unpushed commits that cancel out.
-fn there_and_back(sb: &Sandbox, col: &Path) {
+pub(super) fn there_and_back(sb: &Sandbox, col: &Path) {
     edit(sb, col, &[("c.txt", Some("c\n"))]);
     edit(sb, col, &[("c.txt", None)]);
 }
