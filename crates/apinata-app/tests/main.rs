@@ -782,6 +782,7 @@ mod sidebar_draft_folder;
 mod sidebar_drafts;
 mod sidebar_drag_label;
 mod sidebar_drop;
+mod sidebar_drop_marks;
 mod sidebar_drop_multi;
 mod sidebar_drop_space;
 mod sidebar_duplicate;
