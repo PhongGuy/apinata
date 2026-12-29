@@ -3118,19 +3118,21 @@ git commit -m "Rename Foo.yml"
 For a file and a folder, `git mv` takes the one you see on disk, and
 `git restore` the new name and the other one. Then choose Retry in the Team sync
 dialog. If a teammate already renamed one, and you have no changes that aren't
-saved and pushed, run `git fetch` and then `git reset --hard @{u}` twice: the
-first run can leave one of the files missing.
+saved and pushed, close Apinata, run `git fetch` and then
+`git reset --hard "@{u}"` twice, and open Apinata again: the first run can leave
+one of the files missing.
 
 The same steps help when sync says that both names are in git's index, which a
-merge, a squash or a cherry-pick in a terminal can do. In a rebase, run
-`git rebase --continue` instead of the `git commit`. Resolve any open conflict
-and `git add` that file before this last step. Don't just abort: git then deletes
-the one file on disk, and automatic sync would delete it for everybody. Even if
-another message says to abort, close Apinata first and restore afterwards: after
-`git merge --abort` run `git restore Foo.yml`, and after `git rebase --abort`
-restore the file that `git status` lists as deleted. If no merge or rebase is
-open and you staged your own `foo.yml` by mistake,
-`git restore --staged foo.yml` takes it out again.
+merge, a squash or a cherry-pick in a terminal can do. Here, close Apinata before
+the first step and open it again after the last, since an automatic commit in
+between would leave out a file. In a rebase, run `git rebase --continue` instead
+of the `git commit`. Resolve any open conflict and `git add` that file before
+this last step. Don't just abort: git then deletes the one file on disk, and
+automatic sync would delete it for everybody. Even if another message says to
+abort, close Apinata first and restore afterwards: after `git merge --abort` run
+`git restore Foo.yml`, and after `git rebase --abort` restore the file that
+`git status` lists as deleted. If no merge or rebase is open and you staged your
+own `foo.yml` by mistake, `git restore --staged foo.yml` takes it out again.
 
 If you can write to the workspace, automatic sync sends and fetches nothing
 while a file has a conflict from a merge, rebase, cherry-pick or stash of your
