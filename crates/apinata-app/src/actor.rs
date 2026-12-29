@@ -1272,8 +1272,9 @@ impl Actor {
                     self.collection.rename_broken_item(&item, &name)
                 } else {
                     let to = self.collection.rename(&item, &name, rename_file);
-                    // These four always come before the first write; any other, `ChangedOnDisk`
-                    // included, may come after it.
+                    // These four always come before the first write, an edited file (`Conflict`)
+                    // among them. Any other may come after it, also `ChangedOnDisk`, which means
+                    // the item was swapped or has its name in another case.
                     if !matches!(
                         to,
                         Ok(_)

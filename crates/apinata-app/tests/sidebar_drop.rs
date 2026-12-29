@@ -2,16 +2,16 @@ use crate::sidebar_multi_drag_rules::hold_over as hold_at;
 use crate::support;
 
 use apinata_app::command::{Command, TreeOp};
-use apinata_app::sidebar::CROSS_COLLECTION_DROP;
 use apinata_app::sidebar::drop::{DropRow, DropZone, drop_target, drop_zone};
 use apinata_app::sidebar::model::NodeKind;
+use apinata_app::sidebar::{CROSS_COLLECTION_DROP, marker_id};
 use apinata_core::{DropTarget, ItemPath};
 use gpui_kit::AppContext;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, Focusable, InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
-    TestAppContext, point, px, size,
+    Bounds, Focusable, InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    SharedString, TestAppContext, point, px, size,
 };
 use support::*;
 
@@ -195,6 +195,24 @@ fn a_request_row_takes_no_folder() {
     }
 }
 
+// The rows below it are its examples, and the dragged request would land after them.
+#[test]
+fn a_request_that_shows_its_examples_takes_a_request_above_it_only() {
+    use NodeKind::Request;
+    let (a, users) = (ip("a.yml"), ip("users.yml"));
+    let open = DropRow {
+        open: true,
+        ..at(&users, Request)
+    };
+    let target = |zone| drop_target(at(&a, Request), open, zone);
+    assert_eq!(
+        target(DropZone::Before),
+        Some(DropTarget::Before(users.clone()))
+    );
+    assert_eq!(target(DropZone::Inside), None);
+    assert_eq!(target(DropZone::After), None);
+}
+
 #[test]
 fn any_part_of_the_collection_row_means_the_top_level() {
     use NodeKind::{Collection, Folder, Request};
@@ -332,6 +350,84 @@ fn only_a_folder_that_shows_no_children_has_a_place_below_it(cx: &mut TestAppCon
             let want = want.map(|zone| (row(onto), zone));
             assert_eq!(mark, want, "over {onto} at {fraction}");
         }
+    }
+}
+
+/// Holds a request over one with a saved example, whose example row is shown when `open`.
+fn marks_with_examples(cx: &mut TestAppContext, open: bool, wanted: [Option<DropZone>; 3]) {
+    let mut files = sidebar_files();
+    let example = "examples:\n  - name: ok\n    response:\n      status: 200\n";
+    files.push(("saved.yml", request("Saved", "http://x/s") + example));
+    let h = open_sidebar_with(cx, files);
+    if open {
+        let toggle = marker_id("examples-toggle", &row("saved.yml"));
+        cx.update_window(h.win, |_, w, cx| w.click(toggle, cx))
+            .unwrap();
+        frame(cx, h.win);
+    }
+    let expanded = |s: &apinata_app::sidebar::Sidebar| s.row_expanded(&row("saved.yml"));
+    assert_eq!(h.view.read_with(cx, |s, _| expanded(s)), Some(open));
+    for (fraction, want) in [0.1, 0.5, 0.9].into_iter().zip(wanted) {
+        hold_at(cx, &h, "status.yml", "saved.yml", fraction);
+        let mark = h.view.read_with(cx, |s, _| s.hover());
+        let want = want.map(|zone| (row("saved.yml"), zone));
+        assert_eq!(mark, want, "at {fraction}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_request_that_hides_its_examples_is_marked_as_any_other(cx: &mut TestAppContext) {
+    marks_with_examples(cx, false, BESIDE_REQUEST);
+}
+
+#[gpui_kit::test]
+fn a_request_that_shows_its_examples_is_marked_only_above_it(cx: &mut TestAppContext) {
+    marks_with_examples(cx, true, [Some(DropZone::Before), None, None]);
+}
+
+// The lower edge meant "below" when it was marked; with a row in the folder it means "into".
+#[gpui_kit::test]
+fn a_release_that_means_something_else_than_the_mark_moves_nothing(cx: &mut TestAppContext) {
+    for changed in [false, true] {
+        let h = open_sidebar_with(
+            cx,
+            vec![
+                ("opencollection.yml", ROOT.to_string()),
+                ("empty/folder.yml", folder("Empty")),
+                ("m/folder.yml", folder("M")),
+                ("z/folder.yml", folder("Z")),
+            ],
+        );
+        cx.update_window(h.win, |_, w, cx| w.click(row("empty"), cx))
+            .unwrap();
+        frame(cx, h.win);
+        hold_at(cx, &h, "z", "empty", 0.9);
+        if changed {
+            let new = h.root.join("empty/new.yml");
+            std::fs::write(&new, request("New", "http://x/n")).unwrap();
+            h.ws.update(cx, |w, cx| {
+                w.send(&h.root, Command::Reload(vec![new]), cx);
+            });
+            frame(cx, h.win);
+            assert!(shown(cx, h.win, row("empty/new.yml")));
+        }
+        let mark = h.view.read_with(cx, |s, _| s.hover());
+        assert_eq!(mark, Some((row("empty"), DropZone::After)));
+        cx.update_window(h.win, |_, w, cx| {
+            let b = w.find(row("empty")).bounds();
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(b.center().x, b.origin.y + b.size.height * 0.9),
+                modifiers: Default::default(),
+                click_count: 1,
+            };
+            w.dispatch_event(up.to_platform_input(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let sent = h.view.read_with(cx, |s, cx| s.can_undo_in_tree(cx));
+        assert_eq!(sent, !changed, "changed: {changed}");
+        assert!(h.root.join("z").exists(), "changed: {changed}");
     }
 }
 

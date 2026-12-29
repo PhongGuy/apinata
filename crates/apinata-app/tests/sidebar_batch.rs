@@ -718,6 +718,24 @@ fn sources_kept_later_join_the_unsaved_notice_once_each() {
 }
 
 #[test]
+fn an_item_that_was_already_there_is_not_counted_as_moved() {
+    let mut b = batch(Verb::Move);
+    let moved = NoticeKind::Moved {
+        from: ip("a.yml"),
+        to: ip("f/a.yml"),
+    };
+    b.record(&root(), 0, &notice(5, moved));
+    assert!(b.record(&root(), 0, &notice(7, NoticeKind::Unmoved(ip("f/c.yml")))));
+    assert!(!b.is_finished());
+    b.record(&root(), 0, &failed(6, "b.yml", "exists"));
+    assert!(b.is_finished());
+    assert_eq!(
+        text(&b).as_deref(),
+        Some("Moved 1 of 2. Could not move: b.yml (exists)")
+    );
+}
+
+#[test]
 fn an_item_that_was_already_there_is_no_failure() {
     let mut b = batch(Verb::Move);
     for (id, p) in [(5, "a.yml"), (6, "b.yml"), (7, "f/c.yml")] {

@@ -44,15 +44,17 @@ pub struct DropRow<'a> {
     pub kind: NodeKind,
     /// Whether the item can take a place among its siblings.
     pub orderable: bool,
-    /// Whether it is an expanded folder that holds something.
+    /// Whether it is an expanded folder that holds something, or a request that shows its
+    /// examples.
     pub open: bool,
 }
 
 /// The move that dropping `dragged` in `zone` of the `target` row means, or `None` where the item
 /// would not land there. Folders are shown first, so any part of a folder's row takes a request
 /// into it and a request's row takes no folder. An open folder that holds something has no place
-/// below it, as its children come next. Also `None` for the item itself, its own subtree, its own
-/// parent, a place beside a row without an order, and a row that is no item.
+/// below it, as its children come next, and nor has a request that shows its examples. Also
+/// `None` for the item itself, its own subtree, its own parent, a place beside a row without an
+/// order, and a row that is no item.
 pub fn drop_target(dragged: DropRow, target: DropRow, zone: DropZone) -> Option<DropTarget> {
     let folder = dragged.kind == NodeKind::Folder;
     let to = match target.kind {
@@ -71,6 +73,7 @@ pub fn drop_target(dragged: DropRow, target: DropRow, zone: DropZone) -> Option<
             DropTarget::Inside(target.path.clone())
         }
         NodeKind::Request | NodeKind::Opaque if folder => return None,
+        NodeKind::Request if target.open && zone != DropZone::Before => return None,
         _ if !dragged.orderable || !target.orderable => return None,
         _ if zone == DropZone::Before => DropTarget::Before(target.path.clone()),
         _ => DropTarget::After(target.path.clone()),

@@ -3,8 +3,10 @@
 use crate::sidebar_drop::{drag_onto, top_level};
 use crate::support::*;
 
+use apinata_app::command::Command;
 use apinata_app::sidebar::{RedoInTree, UndoDelete};
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext, point};
 
 const FILES: [&str; 5] = [
     "users/folder.yml",
@@ -170,4 +172,93 @@ fn undoing_a_drop_takes_first_seqs_out_again(cx: &mut TestAppContext) {
     assert_eq!(bytes(&h), before);
     redo(cx, &h);
     assert_eq!(bytes(&h), after);
+}
+
+// The reload is on its way when the drop is sent, or follows it, so its rows arrive before the
+// drop is answered or with the answer.
+#[gpui_kit::test]
+fn a_reload_between_a_drop_and_its_answer_keeps_the_undo_step(cx: &mut TestAppContext) {
+    for reload_first in [true, false] {
+        let h = open_sidebar(cx);
+        let before = bytes(&h);
+        let new = h.root.join("users/new.yml");
+        std::fs::write(&new, request("New", "http://x/n")).unwrap();
+        cx.update_window(h.win, |_, w, cx| {
+            w.render_frame(cx);
+            let start = w.find(row("status.yml")).bounds().center();
+            let b = w.find(row("health.yml")).bounds();
+            let end = point(b.center().x, b.origin.y + b.size.height * 0.1);
+            let reload = |cx: &mut gpui_kit::App| {
+                h.ws.update(cx, |w, cx| {
+                    w.send(&h.root, Command::Reload(vec![new.clone()]), cx);
+                });
+            };
+            if reload_first {
+                reload(cx);
+            }
+            w.drag(start, end, cx);
+            if !reload_first {
+                reload(cx);
+            }
+        })
+        .unwrap();
+        frame(cx, h.win);
+        assert_eq!(top_level(cx, &h), REDONE, "reload first: {reload_first}");
+        let snap = h.ws.read_with(cx, |w, cx| w.snapshot(&h.root, cx)).unwrap();
+        let read = |r: &apinata_app::snapshot::Row| r.path == ip("users/new.yml");
+        assert!(snap.content.rows.iter().any(read), "the reload was read");
+        assert_eq!(steps(cx, &h), (true, false));
+        undo(cx, &h);
+        assert_eq!(bytes(&h), before, "reload first: {reload_first}");
+        assert_eq!(steps(cx, &h), (false, true));
+    }
+}
+
+// Nothing can leave a read-only folder, so one item of the set moves and the other is refused.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn undo_and_redo_of_a_set_cover_only_what_moved(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(
+        cx,
+        vec![
+            ("opencollection.yml", ROOT.to_string()),
+            ("ro/folder.yml", folder("Ro")),
+            ("ro/x.yml", request("X", "http://x/x")),
+            ("t/folder.yml", folder("T").replace("seq: 1", "seq: 2")),
+            (
+                "a.yml",
+                request("A", "http://x/a").replace("seq: 1", "seq: 3"),
+            ),
+        ],
+    );
+    let text = std::fs::read_to_string(h.root.join("a.yml")).unwrap();
+    let ro = h.root.join("ro");
+    let _g = ModeGuard::set(&ro, 0o555);
+    if std::fs::write(ro.join("probe"), "").is_ok() {
+        return; // running as root: permissions do not block writes
+    }
+    cx.update_window(h.win, |_, w, cx| w.click(row("ro"), cx))
+        .unwrap();
+    frame(cx, h.win);
+    cx.update_window(h.win, |_, w, cx| w.click(row("a.yml"), cx))
+        .unwrap();
+    secondary_click(cx, h.win, row("ro/x.yml"));
+    drag_onto(cx, &h, row("a.yml"), "t", 0.5);
+    let places = |h: &SidebarHarness| {
+        ["a.yml", "t/a.yml", "ro/x.yml", "t/x.yml"].map(|p| h.root.join(p).exists())
+    };
+    assert_eq!(places(&h), [false, true, true, false]);
+    let moved = std::fs::read_to_string(h.root.join("t/a.yml")).unwrap();
+    assert_eq!(steps(cx, &h), (true, false));
+    undo(cx, &h);
+    assert_eq!(places(&h), [true, false, true, false]);
+    assert_eq!(std::fs::read_to_string(h.root.join("a.yml")).unwrap(), text);
+    assert_eq!(steps(cx, &h), (false, true));
+    redo(cx, &h);
+    assert_eq!(places(&h), [false, true, true, false]);
+    assert_eq!(
+        std::fs::read_to_string(h.root.join("t/a.yml")).unwrap(),
+        moved
+    );
+    assert_eq!(steps(cx, &h), (true, false));
 }
