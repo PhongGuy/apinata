@@ -148,3 +148,38 @@ fn refusals_and_a_missing_collection_exit_three() {
     fails(&sb, &plain, &["git", "pull"]);
     fails(&sb, &plain, &["git", "push"]);
 }
+
+#[test]
+fn a_pull_and_a_switch_leave_my_ignored_file_alone() {
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    local_commit(&sb, &col, ".env");
+    sb.git(&col, &["push", "-q", "origin", "topic"]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    advance(&sb, ".env");
+    write(&col, ".git/info/exclude", ".env\n");
+    write(&col, ".env", "TOKEN=mine\n");
+    let before = head(&sb, &col);
+
+    let pull = "error: Nothing was pulled: it would replace your own .env, which git does not \
+                track. Move it to another folder, then pull again.\n";
+    let err = fails(&sb, &col, &["git", "pull"]);
+    assert!(err.contains(pull), "{err}");
+    let out = cli(&sb, &col)
+        .args(["git", "pull", "--json"])
+        .assert()
+        .code(3);
+    assert_eq!(out_text(&out), "");
+    assert!(err_text(&out).contains(pull), "{}", err_text(&out));
+
+    let err = fails(&sb, &col, &["git", "switch", "topic"]);
+    let switch = "error: Switching would overwrite the untracked file .env. Move it, then switch \
+                  again.\n";
+    assert!(err.contains(switch), "{err}");
+    assert_eq!(head(&sb, &col), before);
+    assert_eq!(
+        std::fs::read_to_string(col.join(".env")).unwrap(),
+        "TOKEN=mine\n"
+    );
+}

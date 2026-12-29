@@ -531,3 +531,38 @@ async fn a_git_protocol_proxy_command_is_refused() {
     assert!(message.contains("nothing was pushed"), "{message}");
     assert!(!marker.exists());
 }
+
+#[tokio::test]
+async fn a_pull_and_a_switch_leave_an_ignored_file_alone() {
+    let sb = Sandbox::new();
+    let (server, bare) = tracking(&sb).await;
+    let root = server.root();
+    sb.git(sb.path(), &["clone", "-q", bare.to_str().unwrap(), "other"]);
+    let other = sb.path().join("other");
+    write(&other, ".env", "TOKEN=team\n");
+    sb.commit_all(&other, "env");
+    sb.git(&other, &["push", "-q", "origin", "main", "main:shared"]);
+    sb.git(root, &["fetch", "-q", "origin"]);
+    write(root, ".git/info/exclude", ".env\n");
+    write(root, ".env", "TOKEN=mine\n");
+    let before = rev(&sb, root, "HEAD");
+
+    let message = server.err("git_pull", json!({})).await;
+    assert!(
+        message.contains(
+            "Nothing was pulled: it would replace your own .env, which git does not track. Move \
+             it to another folder, then pull again."
+        ),
+        "{message}"
+    );
+    let message = server
+        .err("git_switch_branch", json!({"branch": "origin/shared"}))
+        .await;
+    assert_eq!(
+        message,
+        "Switching would overwrite the untracked file .env. Move it, then switch again."
+    );
+    assert_eq!(rev(&sb, root, "HEAD"), before);
+    let mine = std::fs::read_to_string(root.join(".env")).unwrap();
+    assert_eq!(mine, "TOKEN=mine\n");
+}

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::own_files::path_list;
+use super::own_files::{named, path_list};
 use super::redact_url;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::{GitError, GitOptions, busy_message, check_root, head_paths, run, settle_move};
@@ -310,7 +310,7 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// Switch to `row`: a local branch is checked out as it is, its upstream untouched; a remote
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
 /// or a branch gone since the listing refuse the switch before git writes anything; an untracked
-/// file the branch holds makes git refuse with [`SwitchError::WouldOverwrite`].
+/// file the branch holds, ignored or not, makes git refuse with [`SwitchError::WouldOverwrite`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -345,7 +345,7 @@ pub fn switch_branch(
         branch: local.clone(),
         upstream: Upstream::Unchanged,
     };
-    let switch = strings(&["switch", "--", local]);
+    let switch = strings(&[SWITCH, KEEP_IGNORED, "--", local]);
     run_steps(root, opts, &Mode::Existing, None, vec![switch], done)
 }
 
@@ -675,7 +675,8 @@ pub enum SwitchError {
     /// the repository's top folder. Nothing was changed.
     #[error("{}", overwrite_message(paths))]
     WouldOverwrite {
-        /// The untracked files in the way, as git lists them.
+        /// The untracked files in the way, ignored ones included; for a folder that a file would
+        /// replace, the first untracked file in it.
         paths: Vec<String>,
     },
     /// Another git process holds the repository's lock file at `lock`.
@@ -699,24 +700,31 @@ pub enum SwitchError {
 fn overwrite_message(paths: &[String]) -> String {
     if let [one] = paths {
         return format!(
-            "Switching would overwrite the untracked file {one}. Move or remove it, then switch again."
+            "Switching would overwrite the untracked file {one}. Move it, then switch again."
         );
     }
     let list = path_list(paths);
     format!(
-        "Switching would overwrite these untracked files: {list}. Move or remove them, then switch again."
+        "Switching would overwrite these untracked files: {list}. Move them, then switch again."
     )
 }
 
 /// The paths git lists when it refuses a switch over untracked files, `None` for any other
-/// refusal. Its wording is fixed because every git call runs under `LC_ALL=C`.
+/// refusal: folders that a file would replace, then files. Its wording is fixed because every git
+/// call runs under `LC_ALL=C`.
 fn overwritten(stderr: &str) -> Option<Vec<String>> {
-    let mut lines = stderr.lines();
-    lines.find(|l| l.contains("untracked working tree files would be overwritten by"))?;
-    let paths: Vec<String> = lines
-        .map_while(|l| l.strip_prefix('\t'))
-        .map(str::to_owned)
-        .collect();
+    const HEADERS: [&str; 2] = [
+        "Updating the following directories would lose untracked files in them:",
+        "untracked working tree files would be overwritten by",
+    ];
+    let mut paths = Vec::new();
+    let mut listing = false;
+    for line in stderr.lines() {
+        match line.strip_prefix('\t') {
+            Some(path) if listing => paths.push(path.to_owned()),
+            _ => listing = HEADERS.iter().any(|header| line.contains(header)),
+        }
+    }
     (!paths.is_empty()).then_some(paths)
 }
 
@@ -752,9 +760,10 @@ pub enum Upstream {
 /// Switch to `branch`: its tracking local branch if one exists, else a same-named local branch
 /// (given the upstream when it has none, left as is when it tracks another), else a new local
 /// branch that tracks it. Any staged or unstaged change anywhere in the repository refuses the
-/// switch, and so does a held lock before git writes anything; untracked files are carried over
-/// unless the branch holds one of them. A step that fails undoes what this call made, so a
-/// refused switch leaves no branch or upstream behind; nothing is stashed, forced or reset.
+/// switch, and so does a held lock before git writes anything; untracked files, ignored ones
+/// included, are carried over unless the branch holds one of them. A step that fails undoes what
+/// this call made, so a refused switch leaves no branch or upstream behind; nothing is stashed,
+/// forced or reset.
 pub fn switch_to_remote(
     root: &Path,
     branch: &RemoteBranch,
@@ -781,7 +790,7 @@ pub fn switch_to_remote(
         }
         _ => None,
     };
-    let switch = vec!["switch".to_owned(), "--".to_owned(), local.clone()];
+    let switch = strings(&[SWITCH, KEEP_IGNORED, "--", &local]);
     let steps = match mode {
         Mode::Existing | Mode::Other(_) => vec![switch],
         Mode::SetUpstream => vec![
@@ -860,6 +869,11 @@ enum Mode {
     Create,
 }
 
+const SWITCH: &str = "switch";
+
+/// Without it, git replaces an ignored file that the branch holds and says nothing.
+const KEEP_IGNORED: &str = "--no-overwrite-ignore";
+
 /// The local branch the switch lands on and how, read fresh from the repository unless the
 /// caller already named the tracking branch.
 fn plan(
@@ -936,11 +950,13 @@ fn write_step(root: &Path, args: &[String], opts: &GitOptions) -> Result<(), Swi
             stderr: redact_url(stderr.trim()),
         },
     };
-    if args.first().is_some_and(|a| a == "switch") {
+    if args.first().is_some_and(|a| a == SWITCH) {
         return match git_stream(args, root, opts, &CancelFlag::new(), &mut |_| {}) {
             Ok(done) if done.success => Ok(()),
             Ok(done) => Err(match overwritten(&done.stderr) {
-                Some(paths) => SwitchError::WouldOverwrite { paths },
+                Some(paths) => SwitchError::WouldOverwrite {
+                    paths: named(root, paths, opts),
+                },
                 None => refused(&done.stderr),
             }),
             Err(StreamError::Io(e)) => Err(SwitchError::Io(e)),
@@ -1010,7 +1026,7 @@ mod overwrite_tests {
         assert_eq!(
             overwrite_message(&paths),
             "Switching would overwrite these untracked files: f1.yml, f2.yml, f3.yml, f4.yml, \
-             f5.yml and 2 more. Move or remove them, then switch again."
+             f5.yml and 2 more. Move them, then switch again."
         );
     }
 
@@ -1024,6 +1040,20 @@ mod overwrite_tests {
             Some(vec!["b.txt".to_owned(), "d/\u{fc} x.txt".to_owned()])
         );
         assert_eq!(overwritten("fatal: invalid reference: x\n"), None);
+    }
+
+    #[test]
+    fn gits_list_of_folders_and_its_list_of_files_are_both_read() {
+        let folders = "error: Updating the following directories would lose untracked files in \
+                       them:\n\tig\n\n";
+        let files = "error: The following untracked working tree files would be overwritten by \
+                     checkout:\n\t.env\nPlease move or remove them before you switch branches.\n";
+        let read = |text: &str| overwritten(&format!("{text}Aborting\n"));
+        assert_eq!(read(folders), Some(vec!["ig".to_owned()]));
+        assert_eq!(
+            read(&format!("{folders}{files}")),
+            Some(vec!["ig".to_owned(), ".env".to_owned()])
+        );
     }
 }
 

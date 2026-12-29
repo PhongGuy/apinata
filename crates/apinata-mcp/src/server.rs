@@ -2197,9 +2197,10 @@ impl ApinataServer {
     #[tool(
         description = "Switch the repository to `branch`: a local branch, or a remote branch \
                        as `<remote>/<name>`, which gets a local branch tracking it. Refused \
-                       while a tracked file has uncommitted changes. Untracked files are \
-                       carried over, and the switch is refused with their names when the \
-                       branch holds one of them; nothing is stashed or forced.",
+                       while a tracked file has uncommitted changes. Untracked files, \
+                       ignored ones included, are carried over, and the switch is refused \
+                       with their names when the branch holds one of them; nothing is stashed \
+                       or forced.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn git_switch_branch(
@@ -2213,10 +2214,11 @@ impl ApinataServer {
 
     #[tool(
         description = "Fetch the current branch's upstream and fast-forward to it. Refused \
-                       with uncommitted changes or when the branches have diverged; never \
-                       merges or rebases. A remote on a host that is not local needs that \
-                       host trusted for the collection, as sends do; otherwise the user is \
-                       asked in the Apinata app and nothing is pulled.",
+                       with uncommitted changes, when the branches have diverged, or when it \
+                       would replace a file that git does not track; never merges or \
+                       rebases. A remote on a host that is not local needs that host trusted \
+                       for the collection, as sends do; otherwise the user is asked in the \
+                       Apinata app and nothing is pulled.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

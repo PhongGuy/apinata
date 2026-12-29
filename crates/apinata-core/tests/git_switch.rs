@@ -639,7 +639,7 @@ fn an_untracked_file_the_remote_branch_holds_refuses_the_switch_by_name() {
     assert_eq!(paths, &["b.txt"]);
     assert_eq!(
         e.to_string(),
-        "Switching would overwrite the untracked file b.txt. Move or remove it, then switch again."
+        "Switching would overwrite the untracked file b.txt. Move it, then switch again."
     );
     assert_eq!(head(&sb, &root), "main");
     assert!(
@@ -672,10 +672,49 @@ fn untracked_files_a_local_branch_holds_refuse_the_switch_by_name() {
     assert_eq!(
         e.to_string(),
         "Switching would overwrite these untracked files: b.txt, d/c.txt. \
-         Move or remove them, then switch again."
+         Move them, then switch again."
     );
     assert_eq!(head(&sb, &root), "main");
     assert_eq!(tip(&sb, &root, "HEAD"), before);
     assert_eq!(fs::read(root.join("b.txt")).unwrap(), LOOSE);
     assert_eq!(fs::read_to_string(root.join("d/c.txt")).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_switch_keeps_an_ignored_file() {
+    for remote in [false, true] {
+        let sb = Sandbox::new();
+        let root = cloned(&sb);
+        sb.git(&root, &["switch", "-q", "-c", "topic"]);
+        write(&root, ".env", "theirs\n");
+        write(&root, "d.own", "theirs\n");
+        sb.commit_all(&root, "topic");
+        sb.git(&root, &["switch", "-q", "main"]);
+        if remote {
+            sb.git(&root, &["push", "-q", "origin", "topic"]);
+            sb.git(&root, &["branch", "-q", "-D", "topic"]);
+        }
+        write(&root, ".git/info/exclude", ".env\n*.own\n");
+        write(&root, ".env", "mine\n");
+        write(&root, "d.own/deep/mine", "mine\n");
+        let row = listed(&sb, &root, "topic", !remote);
+        let r = switch_branch(&root, &row, &sb.options());
+        let Err(SwitchError::WouldOverwrite { paths }) = &r else {
+            panic!("expected WouldOverwrite, got {r:?}");
+        };
+        assert_eq!(paths, &["d.own/deep/mine", ".env"]);
+        assert_eq!(head(&sb, &root), "main");
+        assert_eq!(has_branch(&sb, &root, "topic"), !remote);
+
+        fs::remove_dir_all(root.join("d.own")).unwrap();
+        let told = switch_branch(&root, &row, &sb.options()).unwrap_err();
+        assert_eq!(
+            told.to_string(),
+            "Switching would overwrite the untracked file .env. Move it, then switch again."
+        );
+        for rel in [".env", "opencollection.yml"] {
+            assert!(root.join(rel).is_file(), "{rel}");
+        }
+        assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), "mine\n");
+    }
 }

@@ -54,6 +54,29 @@ pub(super) fn refuse_own(
     })
 }
 
+/// `paths` as git names them, with each folder replaced by the first untracked file in it. A
+/// folder that can't be read stays as it is.
+pub(super) fn named(root: &Path, paths: Vec<String>, opts: &GitOptions) -> Vec<String> {
+    let Ok(top) = settle::top_folder(root, opts) else {
+        return paths;
+    };
+    let is_folder = |path: &String| {
+        let meta = top.join(path).symlink_metadata();
+        meta.is_ok_and(|meta| meta.is_dir())
+    };
+    if !paths.iter().any(is_folder) {
+        return paths;
+    }
+    let Ok(index) = Index::read(&top, &[], opts) else {
+        return paths;
+    };
+    let inside = |path: String| match first_own(&top, Path::new(&path), &index) {
+        Ok(Some(own)) if is_folder(&path) => own,
+        _ => path,
+    };
+    paths.into_iter().map(inside).collect()
+}
+
 /// The first five of `paths`, then "and N more".
 pub(crate) fn path_list(paths: &[String]) -> String {
     const SHOWN: usize = 5;
