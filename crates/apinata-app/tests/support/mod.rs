@@ -3599,3 +3599,88 @@ impl gpui_kit::PlatformTextSystem for StubText {
         gpui_kit::NoopTextSystem.recommended_rendering_mode(id, s)
     }
 }
+
+fn held_move(position: gpui_kit::Point<gpui_kit::Pixels>) -> gpui_kit::PlatformInput {
+    use gpui_kit::InputEvent as _;
+    gpui_kit::MouseMoveEvent {
+        position,
+        pressed_button: Some(gpui_kit::MouseButton::Left),
+        modifiers: Default::default(),
+    }
+    .to_platform_input()
+}
+
+/// Presses on the middle of `from` and drags to `to` in steps, leaving the button down.
+pub fn hold_drag(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    from: impl Into<gpui_kit::ElementId>,
+    to: gpui_kit::Point<gpui_kit::Pixels>,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, InputEvent as _, MouseButton, MouseDownEvent, point};
+    let from = from.into();
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        let start = w.find(from).bounds().center();
+        let hover = gpui_kit::MouseMoveEvent {
+            position: start,
+            pressed_button: None,
+            modifiers: Default::default(),
+        };
+        w.dispatch_event(hover.to_platform_input(), cx);
+        let down = MouseDownEvent {
+            button: MouseButton::Left,
+            position: start,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        for step in 1..=8 {
+            let f = step as f32 / 8.;
+            let at = point(
+                start.x + (to.x - start.x) * f,
+                start.y + (to.y - start.y) * f,
+            );
+            w.dispatch_event(held_move(at), cx);
+            w.render_frame(cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Moves a drag begun by `hold_drag` on to `to`.
+pub fn move_held(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    to: gpui_kit::Point<gpui_kit::Pixels>,
+) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(win, |_, w, cx| {
+        w.dispatch_event(held_move(to), cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Releases a drag begun by `hold_drag` at `at`, forcing no frame.
+pub fn release_held(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+) {
+    use gpui_kit::{AppContext as _, InputEvent as _};
+    let up = gpui_kit::MouseUpEvent {
+        button: gpui_kit::MouseButton::Left,
+        position: at,
+        modifiers: Default::default(),
+        click_count: 1,
+    };
+    cx.update_window(win, |_, w, cx| w.dispatch_event(up.to_platform_input(), cx))
+        .unwrap();
+    cx.run_until_parked();
+}

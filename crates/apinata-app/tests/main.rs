@@ -780,6 +780,7 @@ mod sidebar_delete_for_good;
 mod sidebar_density;
 mod sidebar_draft_folder;
 mod sidebar_drafts;
+mod sidebar_drag_label;
 mod sidebar_drop;
 mod sidebar_drop_multi;
 mod sidebar_duplicate;

@@ -4386,11 +4386,14 @@ fn drag_and_drop(
         };
         let ends_set = set.is_some() && member.is_none();
         let owner = view.clone();
-        item.on_drag(dragged, move |d: &DraggedRow, _, _, cx| {
+        item.on_drag(dragged, move |d: &DraggedRow, grab, _, cx| {
             if ends_set {
                 owner.update(cx, |s, cx| s.clear_multi(cx)).ok();
             }
-            cx.new(|_| DragPreview(ui::display_safe_shared(d.name.clone())))
+            cx.new(|_| DragPreview {
+                name: ui::display_safe_shared(d.name.clone()),
+                grab,
+            })
         })
     } else {
         item

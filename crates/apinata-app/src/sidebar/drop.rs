@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 
 use apinata_core::{DropTarget, ItemPath};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Bounds, Context, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Window, div,
+    Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render,
+    SharedString, Styled, TestSupportExt as _, Window, div,
 };
 
 use super::model::NodeKind;
@@ -166,13 +168,35 @@ impl DraggedRow {
 }
 
 /// The label that follows the pointer during a drag.
-pub(crate) struct DragPreview(pub SharedString);
+pub(crate) struct DragPreview {
+    pub name: SharedString,
+    /// Where in the row the drag took hold; gpui draws the preview at the row's corner.
+    pub grab: Point<Pixels>,
+}
 
 impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(style::SPACE_2)
-            .py(style::SPACE_0)
-            .child(self.0.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn outside the window's root, so the label sets the font and colour it would inherit.
+        // It stands off the pointer, or it would cover the line it is aiming at.
+        let theme = cx.theme();
+        div().pl(self.grab.x).pt(self.grab.y).child(
+            div()
+                .id("sidebar-drag-label")
+                .test_support()
+                .ml(style::SPACE_3)
+                .mt(style::SPACE_3)
+                .px(style::SPACE_2)
+                .py(style::SPACE_0)
+                .max_w(style::TAB_MAX_WIDTH)
+                .truncate()
+                .rounded(style::POPOVER_RADIUS)
+                .border_1()
+                .border_color(theme.input)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .font_family(theme.font_family.clone())
+                .text_size(style::TEXT_UI)
+                .child(self.name.clone()),
+        )
     }
 }
