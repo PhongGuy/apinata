@@ -2,14 +2,19 @@
 
 use super::half_done::{snapshot, text};
 use super::*;
+use crate::git_sync::unborn;
 
 use std::collections::BTreeMap;
 
-use apinata_core::{CommitError, CommitOutcome, commit_all};
+use apinata_core::{CommitError, CommitOutcome, commit, commit_all, stage};
 
 const ONE: &str = "a.txt has a conflict from git that is not resolved yet, so nothing is sent to \
                    your team. Resolve it, then stage it in Changes or run git add. Sync goes on \
                    by itself.";
+
+const NO_BRANCH: &str = "No branch is checked out here, as in the middle of a rebase, so nothing \
+                         is sent to your team. Finish the rebase or switch to a branch. Sync goes \
+                         on by itself.";
 
 /// A clone on `main`, where `a.txt` was edited after `side` left; `theirs` is what `side` made of
 /// it, `None` for a delete.
@@ -124,4 +129,53 @@ fn a_resolved_merge_is_committed_with_both_parents() {
     );
     assert_eq!(text(&col, "a.txt"), "both\n");
     assert!(clean(&sb, &col));
+}
+
+#[test]
+fn a_rebase_stopped_without_a_conflict_is_not_committed() {
+    let stops = [
+        stop("resolved and added", Some("side\n"), |sb, col| {
+            rebase(sb, col);
+            write(col, "a.txt", "resolved\n");
+            sb.git(col, &["add", "a.txt"]);
+        }),
+        stop("stopped by a step", Some("side\n"), |sb, col| {
+            sb.git_fails(col, &["rebase", "-q", "--exec", "exit 1", "HEAD~1"]);
+        }),
+        stop("a commit checked out by hand", Some("side\n"), |sb, col| {
+            sb.git(col, &["switch", "-q", "--detach"]);
+        }),
+    ];
+    for Stop { name, theirs, run } in stops {
+        let sb = Sandbox::new();
+        let col = split(&sb, theirs);
+        run(&sb, &col);
+        write(&col, "own.txt", "mine\n");
+        write(&col, ".env", "TOKEN=x\n");
+        let before = state(&sb, &col);
+        let got = commit_all(&col, "m", &sb.options());
+        assert_eq!(told(got), NO_BRANCH, "{name}");
+        assert_eq!(state(&sb, &col), before, "{name}");
+    }
+}
+
+#[test]
+fn a_commit_by_hand_works_without_a_branch() {
+    let sb = Sandbox::new();
+    let col = split(&sb, Some("side\n"));
+    sb.git(&col, &["switch", "-q", "--detach"]);
+    write(&col, "own.txt", "mine\n");
+    stage(&col, &["own.txt"], &sb.options()).unwrap();
+    commit(&col, "by hand", &sb.options()).unwrap();
+    let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(names, "own.txt\n");
+    assert_eq!(sb.git(&col, &["branch", "--show-current"]), "");
+}
+
+#[test]
+fn a_new_repository_is_not_held() {
+    let sb = Sandbox::new();
+    let col = unborn(&sb);
+    write(&col, "a.txt", "a\n");
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
 }

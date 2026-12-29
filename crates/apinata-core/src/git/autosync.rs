@@ -21,8 +21,8 @@ use super::{
 /// Stage every change in the repository (`add -A`, so ignored files stay out) and commit it with
 /// git's own identity and hooks. `None` when nothing was left to commit. A `.env` that HEAD does
 /// not have is never committed: git is made to ignore it, and where that fails nothing is
-/// committed and the error is `Unfinished`. While a file has an unresolved conflict nothing is
-/// staged or written either, and the error is `Held`.
+/// committed and the error is `Unfinished`. While a file has an unresolved conflict, or no branch
+/// is checked out, nothing is staged or written either, and the error is `Held`.
 pub fn commit_all(
     root: &Path,
     message: &str,
@@ -46,11 +46,19 @@ pub fn commit_all(
     }
 }
 
-/// Answers `Held` while a file has an unresolved conflict. A finished merge passes, since git lists
-/// no unmerged file once each one was added.
+/// Answers `Held` while a file has an unresolved conflict or no branch is checked out. A finished
+/// merge passes, since git lists no unmerged file once each one was added.
 fn waits_for_the_person(top: &Path, opts: &GitOptions) -> Result<(), CommitError> {
     let text = match unmerged(top, opts)? {
-        None => return Ok(()),
+        // Any other error is left for the push to report.
+        None => match current_branch(top, opts) {
+            Err(SyncError::Detached) => {
+                "No branch is checked out here, as in the middle of a rebase, so nothing is sent to \
+                 your team. Finish the rebase or switch to a branch. Sync goes on by itself."
+                    .to_owned()
+            }
+            _ => return Ok(()),
+        },
         Some((path, 0)) => format!(
             "{path} has a conflict from git that is not resolved yet, so nothing is sent to your \
              team. Resolve it, then stage it in Changes or run git add. Sync goes on by itself."
