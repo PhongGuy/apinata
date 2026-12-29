@@ -132,7 +132,7 @@ mod tests {
     /// Item `n` of the 10: a folder or not, with each of `SEQS`.
     fn nth(n: usize) -> Listed {
         Listed {
-            folder: n % 2 == 0,
+            folder: n.is_multiple_of(2),
             seq: SEQS[n / 2],
         }
     }
