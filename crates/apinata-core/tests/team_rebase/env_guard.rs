@@ -1430,6 +1430,20 @@ fn a_link_that_the_reset_brings_back_stops_the_clean() {
     assert!(!col.join("new.txt").exists());
 }
 
+// Git then writes the team's link as a plain file that holds the link's text.
+#[cfg(unix)]
+#[test]
+fn a_team_link_that_git_writes_as_a_file_stops_the_discard() {
+    let sb = Sandbox::new();
+    let col = without_the_teams_link(&sb, "my.local");
+    sb.git(&col, &["config", "core.symlinks", "false"]);
+    link(&col, ".env", "my.local");
+    write(&col, ".git/info/exclude", "*.local\n");
+    write(&col, "my.local", SECRET);
+    refused_every_time(&sb, &col, ".env", "my.local");
+    assert_eq!(text(&col, ".env"), "my.local");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_that_cannot_be_followed_is_named() {

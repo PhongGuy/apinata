@@ -501,18 +501,26 @@ pub(super) fn first_to_go<'a>(
         .collect();
 
     // A disk that ignores case can also take two spellings of an accent for one name. No list knows
-    // them all, so a name counts as gone when git doesn't list it the way it is spelled here.
+    // them all, so a name counts as gone when git doesn't list it the way it is spelled here. Of
+    // another repository git lists only the folder, with a `/`.
     let named = match folds {
         true => list(&["ls-files", "--cached", "--others", "-z"])?,
         false => Vec::new(),
     };
-    let named: Vec<PathBuf> = named.iter().filter_map(|path| on_disk(path)).collect();
+    let named = named.iter();
+    let named: Vec<(PathBuf, bool)> = named
+        .filter_map(|path| Some((on_disk(path)?, path.ends_with(b"/"))))
+        .collect();
     let respelled = |path: &Path| {
         let at = spelled(path);
         folds
             && !path.to_string_lossy().is_ascii()
-            && !named.iter().any(|name| name.starts_with(&at))
+            && !(named.iter())
+                .any(|(name, folder)| name.starts_with(&at) || (*folder && at.starts_with(name)))
     };
+
+    // Without this setting git writes a link as a plain file; on Windows that is the default.
+    let writes_links = settle::config_bool(top, "core.symlinks", cfg!(not(windows)), options)?;
 
     // Whether the reset or the clean takes away the link at `place`, or the reset makes it say
     // something else.
@@ -526,7 +534,7 @@ pub(super) fn first_to_go<'a>(
             return Ok(true);
         }
         for (_, entry) in head.iter().filter(|(path, _)| path.starts_with(&at)) {
-            if !entry.is_link() || on_disk(&entry.path).as_ref() != Some(&at) {
+            if !writes_links || !entry.is_link() || on_disk(&entry.path).as_ref() != Some(&at) {
                 return Ok(true);
             }
             if printed(&["cat-file", "blob", &entry.id], top, options)? != in_git(says) {
@@ -881,5 +889,23 @@ mod tests {
             discard_changes(&bed.root, &bed.opts).unwrap();
             assert_eq!(bed.read(file), "TOKEN=s3cret-value\n");
         }
+    }
+
+    // Git lists only the folder of another repository, and the clean leaves all of it alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_an_accent_in_another_repository_does_not_stop_a_discard() {
+        let bed = Bed::new();
+        if !bed.ignores_case() {
+            return;
+        }
+        bed.commit(&[("a", Some("a\n"))]);
+        bed.git(&["init", "-q", "inner"]);
+        bed.write("inner/caf\u{e9}", "TOKEN=s3cret-value\n");
+        std::os::unix::fs::symlink("inner/caf\u{e9}", bed.root.join(".env")).unwrap();
+        bed.write("new", "n\n");
+        discard_changes(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read(".env"), "TOKEN=s3cret-value\n");
+        assert!(!bed.root.join("new").exists());
     }
 }
