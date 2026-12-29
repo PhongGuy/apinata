@@ -886,14 +886,11 @@ fn my_file_at_a_submodule_the_team_respells_is_refused() {
 }
 
 /// By hand, since an automatic pull stops at two such names by itself: git has `had`, and a
-/// teammate adds `added`, which is the same file on a disk that ignores case, after `deleted`.
+/// teammate adds `added`, which some disks take for the same file, after `deleted`. The pull goes
+/// through on every disk.
 fn respelled_by_the_team(had: &str, deleted: Option<&str>, added: &str) {
     let sb = Sandbox::new();
     let col = clone_with(&sb, &[(had, Some("base\n"))]);
-    if !ignores_case(&col) {
-        return;
-    }
-    assert!(col.join(added).exists(), "one file for the disk");
     let mut files: Vec<_> = deleted.map(|name| (name, None)).into_iter().collect();
     files.push((added, Some("theirs\n")));
     let tip = theirs(&sb, &files);
@@ -904,10 +901,16 @@ fn respelled_by_the_team(had: &str, deleted: Option<&str>, added: &str) {
 
 #[test]
 fn a_second_name_for_a_tracked_file_is_not_mine() {
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[("Foo.own", Some("base\n"))]);
+    if ignores_case(&col) {
+        assert!(col.join("foo.own").exists(), "one file for the disk");
+    }
     respelled_by_the_team("Foo.own", None, "foo.own");
 }
 
-// Only the disk knows that both ways to write the accent are one name.
+// Only the disk knows whether both ways to write the accent are one name: on NTFS, which ignores
+// case, they are two.
 #[test]
 fn a_tracked_file_whose_accent_the_team_writes_otherwise_is_not_mine() {
     let had = "caf\u{e9}.own";
