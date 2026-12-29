@@ -719,6 +719,7 @@ impl Render for SettingsSection {
         let s = self.base;
         let mode = self.timeout_mode();
         let follow = self.follow.clone();
+        let link_follow = follow.clone();
         let followed = move |row: ui::FormRow| Followed::new(row.wrapper_id(), &follow, row);
         let custom = mode == TimeoutMode::Custom;
         // Checkboxes carry no label of their own: the form row's label names them, so every
@@ -803,6 +804,11 @@ impl Render for SettingsSection {
                     self.with_refusal(NumberField::Timeout, timeout, cx),
                 )
                 .hint("set-timeout-hint", mode.hint()),
+            ))
+            .child(Followed::new(
+                "set-timeout-open-prefs-follow",
+                &link_follow,
+                crate::preferences::open_link("set-timeout-open-prefs", "pref-request-timeout", cx),
             ))
             .child(followed(ui::form_row(
                 "set-row-verify-tls",

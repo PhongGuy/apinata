@@ -62,6 +62,7 @@ fn the_checkboxes_save_and_apply_at_once(cx: &mut TestAppContext) {
     let s = started(cx, &col);
     assert_eq!(exec_flags(cx), (true, true));
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-network-note");
     assert!(present(cx, s.win, "prefs-network-note"));
     prefs_click(cx, &s, "store-cookies");
     cx.run_until_parked();

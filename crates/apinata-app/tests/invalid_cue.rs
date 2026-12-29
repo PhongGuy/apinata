@@ -92,6 +92,7 @@ fn a_preferences_field_shows_the_icon_when_refused_and_the_ring_only_when_focuse
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "zoom");
     replace_input(cx, s.win, None, "zoom", "150");
     assert!(!shown(cx, s.win, "zoom-invalid-icon"), "focused valid");
     replace_input(cx, s.win, None, "zoom", "250");
@@ -101,7 +102,7 @@ fn a_preferences_field_shows_the_icon_when_refused_and_the_ring_only_when_focuse
     cx.run_until_parked();
     assert!(shown(cx, s.win, "zoom-invalid-icon"), "focused invalid");
     assert!(shown(cx, s.win, "zoom-danger-ring"));
-    click(cx, s.win, "editor-font-size");
+    click(cx, s.win, "prefs-search");
     assert!(present(cx, s.win, "zoom-error"), "still refused");
     assert!(shown(cx, s.win, "zoom-invalid-icon"), "unfocused");
     assert!(!shown(cx, s.win, "zoom-danger-ring"));
@@ -388,6 +389,7 @@ fn assert_refusal_marked(cx: &mut TestAppContext, id: &'static str, bad: &str) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, id);
     reveal(cx, s.win, id);
     replace_input(cx, s.win, None, id, bad);
     cx.update_window(s.win, |_, w, cx| w.press("enter", cx))

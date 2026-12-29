@@ -50,6 +50,7 @@ fn the_editor_row_sets_the_theme_size_live_and_leaves_the_response_alone(cx: &mu
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-editor-font");
     assert!(present(cx, s.win, "pref-editor-font"));
     let response = response_px(cx);
     enter(cx, &s, "editor-font-size", "18");

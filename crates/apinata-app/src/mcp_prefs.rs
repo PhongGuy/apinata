@@ -34,10 +34,14 @@ pub fn section(
     let command = div()
         .id("mcp-command")
         .test_support()
+        // Wider than a narrow control column, so it wraps there instead of being cut.
+        .min_w_0()
+        .whitespace_normal()
         .font_family(cx.theme().mono_font_family.clone())
         .child(CONNECT_COMMAND)
         .test_text(CONNECT_COMMAND);
     let mut section = PrefsSection::new("prefs-mcp", "AI agents (MCP)")
+        .about("Connect an AI assistant to a collection.")
         .row(
             "pref-mcp-command",
             RowText::new("Connect an agent")

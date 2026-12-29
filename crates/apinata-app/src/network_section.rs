@@ -1692,6 +1692,13 @@ impl Render for NetworkSection {
             .when_some(explain, |el, text| {
                 el.child(ui::form_note("proxy-mode-note", text))
             })
+            .when(self.choice == ProxyChoice::Inherit, |el| {
+                el.child(crate::preferences::open_link(
+                    "proxy-mode-open-prefs",
+                    "pref-proxy-mode",
+                    cx,
+                ))
+            })
             .when(self.choice == ProxyChoice::Custom, |el| {
                 el.child(self.custom_rows(window, cx))
             })

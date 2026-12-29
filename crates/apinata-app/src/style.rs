@@ -124,6 +124,12 @@ pub const SEARCH_HIT_LABEL_WIDTH: Rems = ui(176.);
 pub const FORM_LABEL_WIDTH: Rems = ui(200.);
 /// Below this row width a form row puts its label above its control.
 pub const FORM_STACK_WIDTH: Rems = ui(520.);
+/// The column of a Preferences row's label and help.
+pub const PREFS_LABEL_WIDTH: Rems = ui(280.);
+/// Below this row width a Preferences row puts its label above its control. Above it the widest
+/// control, a font picker with its reset, fits beside the label. Any higher and a short window
+/// at 200 % would not show the first row whole.
+pub const PREFS_STACK_WIDTH: Rems = ui(590.);
 /// Line height of a form label: 18 px at the 13 px UI size, so a label line plus `SPACE_1`
 /// above and below is exactly `INPUT_HEIGHT`.
 pub const FORM_LABEL_LINE_HEIGHT: f32 = 18. / 13.;
@@ -150,11 +156,15 @@ pub const DIALOG_SIDE_PADDINGS: Pixels = px(32.);
 /// 1 px border.
 pub const DIALOG_BOX_CHROME: Pixels = px(34.);
 /// Width of the Preferences section list, including its gap to the rows.
-pub const PREFS_NAV_WIDTH: Rems = ui(136.);
-/// Width of the Preferences dialog: the section list beside a 600 px rows column.
-pub const PREFS_DIALOG_WIDTH: Rems = ui(736.);
-/// Height of the Preferences dialog, kept while the search filters rows out; at 100% every
-/// row fits without scrolling.
+pub const PREFS_NAV_WIDTH: Rems = ui(184.);
+/// Height of one entry of the Preferences page list.
+pub const PREFS_NAV_ROW_HEIGHT: Rems = ui(28.);
+/// Size of the icon of one entry of the Preferences page list.
+pub const PREFS_NAV_ICON: Rems = ui(14.);
+/// Width of the Preferences dialog: the page list beside a 639 px rows column.
+pub const PREFS_DIALOG_WIDTH: Rems = ui(880.);
+/// Height of the Preferences dialog, the same for every page and search; rows that do not fit
+/// scroll.
 pub const PREFS_DIALOG_HEIGHT: Rems = ui(676.);
 /// Below this title row width the Preferences search drops its shortcut hint.
 pub const PREFS_SEARCH_HINT_ROOM: Rems = ui(320.);
@@ -510,6 +520,8 @@ pub fn dock_collapses(
 /// Below this window width the sidebar steps aside: three default sidebars, so it never
 /// takes more than a third of the window at any zoom.
 pub const SIDEBAR_AUTO_HIDE_BELOW: Rems = ui(720.);
+/// A window narrower than this shows Preferences as one column without its page list.
+pub const PREFS_ONE_COLUMN_BELOW: Rems = SIDEBAR_AUTO_HIDE_BELOW;
 /// The widest a variable tooltip grows before its text wraps.
 pub const VAR_TIP_MAX_WIDTH: Rems = ui(360.);
 /// Width of the placeholder completion list.
