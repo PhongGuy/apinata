@@ -3218,11 +3218,12 @@ A team collection goes over to the new history by itself. What you had not sent
 yet is kept, and a file that both sides changed is settled as usual. The app says
 how many files changed or went away, and the Team sync dialog repeats it.
 
-In any other collection, pull and push stop, change nothing and name a command.
-Run it in the collection's folder, while that branch is checked out and before you
-commit or fetch again. If the message first asks you to move a file of your own, do
-that before you run the command, or the file is replaced. After that, pull or push
-once more: Apinata looks again and names a new command if one is needed.
+In any other collection, pull and push stop, change nothing and name a command. If
+nobody fetched here since, a push only asks you to pull first; the pull then names
+the command. Run it in the collection's folder, while that branch is checked out and
+before you commit or fetch again. If the message first asks you to move a file of
+your own, do that before you run the command, or the file is replaced. After that,
+pull or push once more: Apinata looks again and names a new command if one is needed.
 
 - `git rebase --onto` takes over the new history and puts your own commits on top.
   If git reports a conflict, `git rebase --abort` takes you back. When you solve
@@ -3245,6 +3246,8 @@ Know these limits:
 - **Replace the secret.** It is still in older clones and backups.
 - A secret can still be sent again when you had renamed or copied its file, when
   you had edited the file and choose Use mine, or when you copy the file back.
+  With `merge=union` in `.gitattributes`, git keeps both sides without asking, so a
+  removed line right beside one that you had edited can be sent again.
 - For a branch that is already on the server, Apinata checks only that branch's
   own history. If you merged another branch into it and that one was replaced
   since, take the removed commits out yourself before you push. The same goes for a
@@ -3259,6 +3262,10 @@ Know these limits:
 - Git forgets a removed commit about 30 days after the fetch that brought it. If no
   pull, push or publish of Apinata ran since the history was replaced, Apinata can
   miss the rewrite. Fetching alone, in the branch picker or a terminal, doesn't look.
+- After 90 days, Apinata may no longer recognize removed commits that you hold only
+  in a tag, a stash or a detached HEAD.
+- When the clocks of your team's computers disagree and you have a merge among your
+  own commits, git's rebase can in rare cases bring a removed commit back.
 - In a clone made with `--depth`, a replaced history can go unnoticed.
 - Older versions of Apinata, and git itself, don't check for this. Ask everyone to
   update.
