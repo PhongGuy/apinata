@@ -5,7 +5,7 @@
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
 use crate::git_sync::{rev, wrapped};
-use crate::rewritten_history::{SECRET, disagree, rewrite, sent, shared};
+use crate::rewritten_history::{SECRET as PURGED, disagree, rewrite, sent, shared};
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
@@ -624,6 +624,133 @@ fn stopping_the_merge_lets_the_owed_pull_run() {
     assert_eq!(text(&a, "a.txt"), "main\n");
 }
 
+const SECRET: &str = "TOKEN=s3cret-value\n";
+
+fn read_only(sync: &TeamSync, paused: bool) -> bool {
+    sync.status().state == TeamState::ReadOnly { paused }
+}
+
+/// A reader's clone in which an older version added the `.env` line to the team's `.gitignore`.
+fn older_edit(sb: &Sandbox) -> PathBuf {
+    let a = base_with(sb, &[(".gitignore", Some("target/\n"))]);
+    write(&a, ".gitignore", "target/\n.env\n");
+    write(&a, ".env", SECRET);
+    a
+}
+
+#[test]
+fn an_older_gitignore_edit_is_cleared_by_one_discard() {
+    let sb = Sandbox::new();
+    let a = older_edit(&sb);
+    let sync = start(config(&sb, &a, Role::Read));
+    wait("the pause", || read_only(&sync, true));
+    sync.discard();
+    wait("the rest", || read_only(&sync, false));
+    assert_eq!(text(&a, ".env"), SECRET);
+    assert_eq!(text(&a, ".gitignore"), "target/\n");
+    // Another change is looked at and does not pause it again.
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.changed();
+    sync.remote_moved(None);
+    wait("the next pull", || {
+        a.join("x.txt").is_file() && read_only(&sync, false)
+    });
+    assert_eq!(text(&a, ".env"), SECRET);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_discard_that_cannot_write_the_rule_is_shown_and_can_be_repeated() {
+    let sb = Sandbox::new();
+    let a = older_edit(&sb);
+    let exclude = a.join(".git/info/exclude");
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&exclude);
+    std::os::unix::fs::symlink(sb.path().join("outside"), &exclude).unwrap();
+    let sync = start(config(&sb, &a, Role::Read));
+    wait("the pause", || read_only(&sync, true));
+    sync.discard();
+    wait("the block", || {
+        matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+            if message.starts_with("Nothing was discarded: ")
+                && message.ends_with("choose Retry, then Discard again."))
+    });
+    assert_eq!(text(&a, ".gitignore"), "target/\n.env\n");
+    std::fs::remove_file(&exclude).unwrap();
+    sync.retry();
+    wait("the pause after Retry", || read_only(&sync, true));
+    sync.discard();
+    wait("the rest", || read_only(&sync, false));
+    assert_eq!(text(&a, ".env"), SECRET);
+    assert_eq!(text(&a, ".gitignore"), "target/\n");
+}
+
+/// A reader presses Discard, Retry and Discard. Both times the text names `link`, and the secret in
+/// `my.local` stays.
+#[cfg(unix)]
+fn refused_twice(sb: &Sandbox, a: &Path, link: &str) {
+    let start_of_text = format!("Nothing was discarded: {link} is a link to my.local,");
+    let sync = start(config(sb, a, Role::Read));
+    for _ in 0..2 {
+        wait("the pause", || read_only(&sync, true));
+        sync.discard();
+        wait("the block", || {
+            matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+                if message.starts_with(&start_of_text))
+        });
+        assert_eq!(text(a, "my.local"), SECRET);
+        assert!(a.join(link).is_symlink());
+        sync.retry();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_discard_is_refused_again_after_retry() {
+    let sb = Sandbox::new();
+    let team = [(".gitignore", Some("target/\n")), ("team", Some("team\n"))];
+    let a = base_with(&sb, &team);
+    write(&a, ".gitignore", "target/\n*.local\n");
+    write(&a, "my.local", SECRET);
+    std::fs::remove_file(a.join("team")).unwrap();
+    std::fs::create_dir(a.join("team")).unwrap();
+    std::os::unix::fs::symlink("../my.local", a.join("team/.env")).unwrap();
+    refused_twice(&sb, &a, "team/.env");
+}
+
+// Without the refusal the first Discard would delete `current` and the ignore file, and pause again
+// at once, so that a second click deletes the secret.
+#[cfg(unix)]
+#[test]
+fn a_new_link_between_env_and_its_file_is_refused_again_after_retry() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    write(&a, ".gitignore", "*.local\n");
+    write(&a, "my.local", SECRET);
+    std::os::unix::fs::symlink("my.local", a.join("current")).unwrap();
+    std::os::unix::fs::symlink("current", a.join(".env")).unwrap();
+    refused_twice(&sb, &a, ".env");
+}
+
+#[test]
+fn a_reader_saving_a_secret_is_not_paused() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[(".gitignore", Some("target/\n"))]);
+    let sync = start(config(&sb, &a, Role::Read));
+    wait("the start pull", || read_only(&sync, false));
+    let mut c = Collection::open(&a).unwrap();
+    assert!(!c.ensure_dotenv_ignored_with(&sb.options()).unwrap());
+    c.set_dotenv("TOKEN", "s3cret-value").unwrap();
+    sync.changed();
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.remote_moved(None);
+    wait("the next pull", || {
+        a.join("x.txt").is_file() && read_only(&sync, false)
+    });
+    assert_eq!(text(&a, ".gitignore"), "target/\n");
+    assert!(text(&a, ".env").contains("s3cret-value"));
+}
+
 fn write_env(sb: &Sandbox) -> PathBuf {
     let col = base_with(sb, &[]);
     write(&col, ".git/info/exclude", ".env\n");
@@ -733,7 +860,7 @@ fn a_replaced_history_is_followed_and_told_and_nothing_dropped_is_sent() {
         if role == Role::Write {
             wait("my file", || origin_has(&sb, "mine.txt", "m"));
         }
-        assert!(!sent(&sb).contains(SECRET));
+        assert!(!sent(&sb).contains(PURGED));
     }
 }
 
@@ -771,5 +898,5 @@ fn old_tips_that_disagree_stop_sync_until_the_team_copy_is_taken() {
     sb.git(&a, &["reset", "-q", "--keep", "@{u}"]);
     sync.retry();
     wait("idle", || settled(&sync));
-    assert!(!sent(&sb).contains(SECRET));
+    assert!(!sent(&sb).contains(PURGED));
 }

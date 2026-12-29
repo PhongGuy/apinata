@@ -29,7 +29,7 @@ use apinata_core::team::{
     self, Account, Binding, ConflictCopies, HttpTeamClient, Me, NewWorkspace, Role, ServerUpdate,
     ServerUrl, TeamApi as _, TeamAuth, TeamError, TeamStore, UpdateState,
 };
-use apinata_core::{CloneRequest, GitOptions};
+use apinata_core::{CloneRequest, GitOptions, exclude_dotenv};
 use sha2::{Digest as _, Sha256};
 
 /// Where a server's section is.
@@ -568,6 +568,7 @@ impl WorkspacesView {
             if !team::is_clone_of(&binding.root, &url, &base) {
                 return None;
             }
+            ignore_env(&binding.root, &base);
             Some(TeamStore::update(&file, |t| {
                 let free = t.binding_at(&binding.root).is_none();
                 if free {
@@ -646,9 +647,11 @@ impl WorkspacesView {
         };
         let ws = &open.workspace;
         let binding = Binding::new(root.clone(), &open.account, &ws.team, &ws.slug, ws.role);
-        let file = open.file.clone();
-        let bind = cx
-            .background_spawn(async move { TeamStore::update(&file, |t| t.put_binding(binding)) });
+        let (file, base) = (open.file.clone(), open.base.clone());
+        let bind = cx.background_spawn(async move {
+            ignore_env(&binding.root, &base);
+            TeamStore::update(&file, |t| t.put_binding(binding))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = bind.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -892,6 +895,15 @@ type Loaded = (
     Option<String>,
     Option<Result<ServerUpdate, TeamError>>,
 );
+
+/// Makes git ignore `.env` in the team clone at `root` before the app opens it, since its check
+/// would otherwise edit the team's `.gitignore`. Blocks on git. A failure only waits: the sync loop
+/// tries again when it starts.
+fn ignore_env(root: &Path, options: &GitOptions) {
+    if let Err(e) = exclude_dotenv(root, options) {
+        tracing::warn!("could not make git ignore .env in a team clone: {e}");
+    }
+}
 
 // What an Open captured when it started, so the binding uses that account and workspace.
 struct Opening {

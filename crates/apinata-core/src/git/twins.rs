@@ -120,7 +120,12 @@ pub(super) fn names(
     listed_names(&args, top, options)
 }
 
-fn listed_names(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
+/// The names that the git call `args` lists with `-z`.
+pub(super) fn listed_names(
+    args: &[&str],
+    top: &Path,
+    options: &GitOptions,
+) -> Result<Vec<Vec<u8>>, GitError> {
     let text = printed(args, top, options)?;
     let names = text.split(|&b| b == 0).filter(|name| !name.is_empty());
     Ok(names.map(<[u8]>::to_vec).collect())

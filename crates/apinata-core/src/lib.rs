@@ -258,11 +258,12 @@ pub use git::{
     Section, StageState, SwitchError, Switched, SyncDirection, SyncError, SyncTargets, Upstream,
     WayOut, branches, clone_repo, collection_status, collection_status_with, commit, commit_all,
     conflict_refusal, conflicts_under, create_branch, default_folder_name, delete_branch, discard,
-    discard_changes, fetch, file_diff, file_diff_with, ignore_dotenv, init_check, init_repo,
-    is_dirty, proxy_host, pull, pull_reporting, push, rebase_pull, redact_url, redact_url_userinfo,
-    remote_branches, remote_host, remote_tip, remotes, repo_lock, restore_branch, set_identity,
-    settle_move, squash_unpushed, stage, switch_branch, switch_to_remote, sync_targets, text_hunks,
-    tracking_tip, undo_discard, unpushed, unstage, validate_clone_url, validate_folder_name,
+    discard_changes, exclude_dotenv, fetch, file_diff, file_diff_with, ignore_dotenv, init_check,
+    init_repo, is_dirty, proxy_host, pull, pull_reporting, push, rebase_pull, redact_url,
+    redact_url_userinfo, remote_branches, remote_host, remote_tip, remotes, repo_lock,
+    restore_branch, set_identity, settle_move, squash_unpushed, stage, switch_branch,
+    switch_to_remote, sync_targets, text_hunks, tracking_tip, undo_discard, unpushed, unstage,
+    validate_clone_url, validate_folder_name,
 };
 pub use global_env::GlobalEnvironments;
 pub use graphql_query::{
