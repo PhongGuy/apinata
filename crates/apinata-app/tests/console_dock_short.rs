@@ -5,7 +5,7 @@ use crate::support;
 
 use apinata_app::app::AppState;
 use apinata_app::palette::OpenCommandPalette;
-use apinata_app::settings::Settings;
+use apinata_app::settings::{Density, Settings};
 use apinata_app::style::{DOCK_HEIGHT, DOCK_MIN, at_zoom, dock_header};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -60,7 +60,7 @@ fn a_short_window_shows_the_dock_collapsed_to_its_header(cx: &mut TestAppContext
     assert!(open(cx, &s), "the toggle still counts as open");
     let dock = bounds(cx, &s, "console-dock");
     assert!(
-        near(dock.size.height, dock_header(1.)),
+        near(dock.size.height, dock_header(Density::Default, 1.)),
         "collapsed dock {dock:?}"
     );
     let header = bounds(cx, &s, "dock-header");
@@ -82,7 +82,10 @@ fn the_collapsed_dock_gives_the_tab_area_the_height_back(cx: &mut TestAppContext
     assert!(near(dock.bottom(), bar.top()), "{dock:?} over {bar:?}");
     // 240 px between the bars, less the header alone rather than the open dock.
     assert!(
-        near(area.size.height, px(240.) - dock_header(1.)),
+        near(
+            area.size.height,
+            px(240.) - dock_header(Density::Default, 1.)
+        ),
         "{area:?}"
     );
     click_header(cx, &s);
@@ -144,7 +147,7 @@ fn a_short_spell_keeps_the_dock_open_state(cx: &mut TestAppContext) {
     assert!(open(cx, &s));
     let dock = bounds(cx, &s, "console-dock");
     assert!(
-        near(dock.size.height, dock_header(1.)),
+        near(dock.size.height, dock_header(Density::Default, 1.)),
         "short again {dock:?}"
     );
 }
@@ -156,7 +159,10 @@ fn the_collapse_threshold_is_pinned(cx: &mut TestAppContext) {
     let s = short_with_dock(cx, &col);
     resize(cx, &s, 345.);
     let dock = bounds(cx, &s, "console-dock");
-    assert!(near(dock.size.height, dock_header(1.)), "345 {dock:?}");
+    assert!(
+        near(dock.size.height, dock_header(Density::Default, 1.)),
+        "345 {dock:?}"
+    );
     resize(cx, &s, 346.);
     let dock = bounds(cx, &s, "console-dock");
     assert!(
@@ -283,7 +289,7 @@ fn the_header_follows_the_zoom(cx: &mut TestAppContext) {
     resize(cx, &s, 400.);
     let dock = bounds(cx, &s, "console-dock");
     let header = bounds(cx, &s, "dock-header");
-    let want = dock_header(1.5);
+    let want = dock_header(Density::Default, 1.5);
     assert!(near(dock.size.height, want), "dock {dock:?}");
     assert!(near(header.size.height, want), "header {header:?}");
 }

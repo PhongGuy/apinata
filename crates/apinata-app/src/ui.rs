@@ -37,10 +37,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, Anchor, AnyElement, App, AppContext as _, BorderStyle, Bounds, BoxShadow, ClickEvent,
     Context, Corners, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, KeyContext, Keystroke, MouseButton, ParentElement as _,
-    Pixels, Rems, Render, RenderOnce, ScrollEvent, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, actions, canvas,
-    div, fill, linear_color_stop, linear_gradient, outline, px, relative, svg, transparent_black,
+    InteractiveElement as _, IntoElement, KeyContext, Keystroke, ListState, MouseButton,
+    ParentElement as _, Pixels, Rems, Render, RenderOnce, ScrollEvent, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, actions,
+    canvas, div, fill, linear_color_stop, linear_gradient, outline, px, relative, svg,
+    transparent_black,
 };
 
 use crate::app::AppState;
@@ -48,12 +49,13 @@ use crate::git_status::GitChange;
 use crate::keymap::SHELL_CONTEXT;
 pub use crate::kv_grid::{KvCell, KvView, kv_view};
 use crate::notice_log::{NoticeAction, SharedAction};
+use crate::settings;
 use crate::style::{
     CHECKBOX_SIZE, DIALOG_CLOSE_INSET, DIALOG_FOOTER_GAP, DIALOG_PADDING, DISABLED_OPACITY, DOT,
     FOCUS_RING_ROOM, FORM_LABEL_LINE_HEIGHT, FORM_LABEL_WIDTH, FORM_STACK_WIDTH, INPUT_HEIGHT,
     METHOD_COLUMN, PREFS_LABEL_WIDTH, PREFS_STACK_WIDTH, RADIUS, SELECT_CHEVRON, SELECT_MAX_WIDTH,
-    SPACE_0, SPACE_1, SPACE_2, SPACE_3, SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TAB_SIZE,
-    TEXT_CONTROL, TEXT_SMALL, TEXT_UI, resolve, tab_strip_height,
+    SPACE_0, SPACE_1, SPACE_2, SPACE_3, SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TEXT_CONTROL,
+    TEXT_SMALL, TEXT_UI, resolve, strip_button, strip_cap, tab_size, tab_strip_height,
 };
 use crate::theme::{self, SelectedStyle, Status, selected_look};
 use crate::zoom;
@@ -2308,14 +2310,16 @@ pub fn strip_overflow(
     cx: &App,
 ) -> impl IntoElement {
     let on_pick = Rc::new(on_pick);
+    let chevron = Button::new(id)
+        .solid_ring(cx)
+        .ghost()
+        .compact()
+        .icon(IconName::ChevronDown)
+        .accessibility_label("All tabs");
     strip_chevron(
-        Button::new(id)
-            .solid_ring(cx)
-            .ghost()
-            .compact()
-            .icon(IconName::ChevronDown)
-            .accessibility_label("All tabs")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
+        square_button(chevron, strip_button(settings::density(cx))).dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |mut menu, window, cx| {
                 let height = window.window_bounds().get_bounds().size.height;
                 menu = menu.scrollable(menu_may_overflow(labels.len(), height, window.rem_size()));
                 menu = checks_right(menu);
@@ -2329,8 +2333,20 @@ pub fn strip_overflow(
                     );
                 }
                 menu
-            }),
+            },
+        ),
     )
+}
+
+/// `button` as a square with sides of `side`. A locked button is laid out as one with a label,
+/// whose own least width and padding must go too.
+pub(crate) fn square_button(button: Button, side: Rems) -> Button {
+    button.size(side).min_w(side).p_0()
+}
+
+/// `button` as the square a table row holds at the chosen density.
+pub(crate) fn table_button(button: Button, cx: &App) -> Button {
+    square_button(button, crate::style::table_button(cx))
 }
 
 /// Whether a dropdown of `rows` entries may outgrow the kit's menu height in a window
@@ -3191,16 +3207,21 @@ pub fn segment_edge(selected: bool, cx: &App) -> Option<Hsla> {
 /// A tab for an app strip, held at `tab_strip_height`: the kit sets a height of its own, which
 /// the minimum and maximum bound.
 pub fn strip_tab(cx: &App) -> Tab {
-    let height = tab_strip_height(zoom::current(cx));
-    Tab::new().min_h(height).max_h(height)
+    let density = settings::density(cx);
+    let height = tab_strip_height(density, zoom::current(cx));
+    Tab::new()
+        .min_h(height)
+        .max_h(height)
+        // At the cap the kit's content is taller than the tab, and would hang from its top.
+        .when(height == strip_cap(density), |tab| tab.content_center())
 }
 
-/// The app's underline tab strip: `TabBar::new(id).underline()` at the app's one tab size.
+/// The app's underline tab strip: `TabBar::new(id).underline()` at the density's tab size.
 /// Callers add `Tab` children, the selected index, `on_click`, scroll tracking and suffixes.
-pub fn tab_strip(id: impl Into<ElementId>) -> TabBar {
+pub fn tab_strip(id: impl Into<ElementId>, cx: &App) -> TabBar {
     TabBar::new(id)
         .underline()
-        .with_size(TAB_SIZE)
+        .with_size(tab_size(settings::density(cx)))
         // The kit's own trailing space may shrink away in an overflowing strip; a fixed one
         // keeps the room past the last tab that scrolling to the end relies on.
         .last_empty_space(div().flex_none().w_3())
@@ -5001,6 +5022,33 @@ pub(crate) fn redraw_on_settings<V: 'static>(
 ) -> Option<gpui_kit::Subscription> {
     let settings = cx.try_global::<AppState>()?.settings.clone();
     Some(cx.observe(&settings, |_, _, cx| cx.notify()))
+}
+
+/// Runs `f`, then redraws the view, when the density changed; other settings do nothing.
+/// `None` without an `AppState`.
+pub(crate) fn on_density<V: 'static>(
+    cx: &mut gpui_kit::Context<V>,
+    f: impl Fn(&mut V, &mut gpui_kit::Context<V>) + 'static,
+) -> Option<gpui_kit::Subscription> {
+    let settings = cx.try_global::<AppState>()?.settings.clone();
+    let seen = Cell::new(settings::density(cx));
+    Some(cx.observe(&settings, move |view, _, cx| {
+        let now = settings::density(cx);
+        if seen.replace(now) != now {
+            f(view, cx);
+            cx.notify();
+        }
+    }))
+}
+
+/// Measures the rows of `rows` again, keeping its place, when the density changed: a list keeps
+/// the heights it measured, which would throw off its next scroll.
+pub(crate) fn remeasure_on_density<V: 'static>(
+    rows: &ListState,
+    cx: &mut gpui_kit::Context<V>,
+) -> Option<gpui_kit::Subscription> {
+    let rows = rows.clone();
+    on_density(cx, move |_, _| rows.remeasure())
 }
 
 /// A select row valued by `V` (its label unless given one), whose drawn row registers as

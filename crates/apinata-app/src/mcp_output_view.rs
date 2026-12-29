@@ -90,6 +90,7 @@ impl McpOutputView {
                 this.follow_wrap(window, cx);
             }));
         }
+        subs.extend(ui::remeasure_on_density(&rows, cx));
         let mut view = McpOutputView {
             model,
             tab: McpOutputTab::Result,
@@ -351,7 +352,7 @@ impl McpOutputView {
             .w_full()
             .border_b_1()
             .border_color(border)
-            .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
+            .child(div().h(style::table_row(cx)).w_full().child(button))
             .children(body.map(|pretty| {
                 expanded_body(("mcp-row-body", "mcp-row-cap"), ix, pretty, muted, mono)
             }));
@@ -646,7 +647,7 @@ impl Render for McpOutputView {
             .px_2()
             .child(
                 div().flex_1().min_w_0().child(
-                    ui::tab_strip("mcp-output-tabs")
+                    ui::tab_strip("mcp-output-tabs", cx)
                         .selected_index(self.tab as usize)
                         .child(tab("mcp-tab-result", "Result", None))
                         .child(tab("mcp-tab-tests", "Tests", tests_badge))

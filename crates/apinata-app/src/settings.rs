@@ -250,13 +250,13 @@ pub enum EditorKeymap {
     Default,
 }
 
-/// How tightly the sidebar's rows are packed.
+/// How tightly the rows of the sidebar and the tables are packed, and how tall the tab strips are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Density {
-    /// The smallest rows.
+    /// The smallest rows and tabs.
     Compact,
-    /// The tallest rows.
+    /// The tallest rows and tabs.
     Comfortable,
     /// Between the two. A density this version does not know reads as this one.
     #[default]

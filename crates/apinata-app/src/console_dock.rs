@@ -816,7 +816,7 @@ impl Render for ConsoleDock {
             });
         // A collapsed dock opens on a chosen tab, whether a click or the keyboard chose it.
         let tabs = div().id("dock-tabs").test_support().child(
-            ui::tab_strip("dock-tab-strip")
+            ui::tab_strip("dock-tab-strip", cx)
                 .selected_index(tab.index())
                 .children(labels)
                 .on_click(move |ix, _, cx| {
@@ -862,7 +862,10 @@ impl Render for ConsoleDock {
                     .id("dock-header")
                     .test_support()
                     .flex_none()
-                    .h(style::dock_header(crate::zoom::current(cx)))
+                    .h(style::dock_header(
+                        crate::settings::density(cx),
+                        crate::zoom::current(cx),
+                    ))
                     .gap_2()
                     .px_2()
                     .when(collapsed, |h| {

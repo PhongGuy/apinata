@@ -48,6 +48,7 @@ use crate::runner_view::RunnerView;
 use crate::save_draft;
 use crate::save_example;
 use crate::send_model::SendState;
+use crate::settings::{self, Density};
 use crate::sidebar::FocusFilter;
 use crate::style::{self, ROW_HEIGHT, SPACE_1, TAB_MAX_WIDTH};
 use crate::tabs::{Side, TabEntry, TabId, TabKind, Tabs, tab_details, tab_place};
@@ -2991,8 +2992,16 @@ impl TabArea {
             });
         let dirty = self.marked_dirty(entry, cx);
         let hovered = self.hovered == Some(id);
+        // The slot's width is the same at every density, since `may_close` measures by it.
+        let density = settings::density(cx);
+        let side = style::strip_button(density);
+        let slot_height = match density {
+            Density::Compact => side,
+            Density::Default | Density::Comfortable => ROW_HEIGHT,
+        };
         let slot = h_flex()
-            .size(ROW_HEIGHT)
+            .w(ROW_HEIGHT)
+            .h(slot_height)
             .flex_none()
             .justify_center()
             .map(|slot| {
@@ -3031,7 +3040,7 @@ impl TabArea {
                         cx.stop_propagation();
                         pin_view.update(cx, |a, cx| a.set_pinned(id, false, cx));
                     });
-                    return slot.child(icon);
+                    return slot.child(ui::square_button(icon, side));
                 }
                 let close_view = view.clone();
                 let close = ui::icon_button(
@@ -3067,7 +3076,7 @@ impl TabArea {
                         }
                     });
                 });
-                slot.child(close)
+                slot.child(ui::square_button(close, side))
             });
         let weak = view.downgrade();
         let middle = weak.clone();
@@ -3173,14 +3182,15 @@ impl TabArea {
     ) -> impl IntoElement + use<> {
         let workspace = self.workspace.clone();
         let reveal = self.reveal.clone();
+        let chevron = Button::new("tab-overflow")
+            .solid_ring(cx)
+            .ghost()
+            .compact()
+            .icon(IconName::ChevronDown)
+            .tooltip("All tabs")
+            .accessibility_label("All tabs");
         ui::strip_chevron(
-            Button::new("tab-overflow")
-                .solid_ring(cx)
-                .ghost()
-                .compact()
-                .icon(IconName::ChevronDown)
-                .tooltip("All tabs")
-                .accessibility_label("All tabs")
+            ui::square_button(chevron, style::strip_button(settings::density(cx)))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
                     // A scrolling menu draws its scrollbar, so only a list that may not fit scrolls.
                     menu = menu.scrollable(ui::menu_may_overflow(
@@ -3401,6 +3411,7 @@ impl TabArea {
             .enumerate()
             .map(|(ix, (e, detail))| self.tab(ix, e, detail, e.id == active, closable[ix], cx))
             .collect();
+        let density = settings::density(cx);
         let overflow = self.overflow_menu(labels, methods, details, dirty, selected, cx);
         // The kit's filler after the last tab keeps its close button off the chevron. The strip's
         // gap precedes it, so the filler pulls back by that gap and trails the tab by its width.
@@ -3410,7 +3421,7 @@ impl TabArea {
         // tab while the underline still spans the whole strip, where every tab's content starts.
         let bar = TabBar::new("tabs")
             .underline()
-            .with_size(style::TAB_SIZE)
+            .with_size(style::tab_size(density))
             .prefix(
                 div()
                     .id("tab-inset")

@@ -16,6 +16,8 @@ use gpui_kit::{
     WeakEntity, Window, canvas, div, size,
 };
 
+use crate::settings::{self, Density};
+
 /// A view whose render is split into parts, each drawn by a [`Part`] that calls back in here.
 pub trait PartOwner: Sized + 'static {
     /// Names one part of the owner's render.
@@ -95,6 +97,7 @@ struct Layout {
     scale: f32,
     fonts: (Pixels, Pixels, SharedString, SharedString),
     text: TextStyle,
+    density: Density,
 }
 
 impl Layout {
@@ -110,6 +113,7 @@ impl Layout {
                 theme.mono_font_family.clone(),
             ),
             text: window.text_style(),
+            density: settings::density(cx),
         }
     }
 }

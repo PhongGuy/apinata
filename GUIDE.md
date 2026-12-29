@@ -3021,9 +3021,10 @@ Mono in the built-in themes. A font that is no longer installed is kept as your
 choice, but the theme's font is drawn in its place and the row says "Not
 installed" until the font is back.
 
-Density, on the Appearance page, sets the row height in the sidebar: Compact,
-Default or Comfortable. Compact fits the most rows but gives the smallest
-targets to click; Comfortable is the height of earlier versions.
+Density, on the Appearance page, sets the row height in the sidebar, the tabs
+and the tables: Compact, Default or Comfortable. Compact fits the most rows but
+gives the smallest targets to click. Text and form fields keep their size; Zoom
+changes those.
 
 Show line numbers, on the Editor page, shows or hides the line numbers of the
 code editors and the response body. It is on by default, and Toggle line numbers

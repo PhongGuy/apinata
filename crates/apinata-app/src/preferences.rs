@@ -101,7 +101,7 @@ const HTTP_VERSIONS: [(HttpVersionPref, &str); 3] = [
 const HTTP_VERSION_HINT: &str = "Keep HTTP/1.1 unless a server needs HTTP/2. Auto switches to \
     HTTP/2 when a secure (https) server supports it. HTTP/2 uses it for every request, even \
     without https, and fails on servers that do not support it.";
-const DENSITY_NOTE: &str = "Row height in the sidebar";
+const DENSITY_NOTE: &str = "Row height in the sidebar, tabs and tables";
 const PROXY_PROTOCOLS: [&str; 4] = ["http", "https", "socks4", "socks5"];
 
 // The names of a control's choices, as the search reads them.

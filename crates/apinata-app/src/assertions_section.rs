@@ -30,7 +30,7 @@ use crate::scroll_follow::{FocusFollow, Followed};
 use crate::section::SectionEdit;
 use crate::style::{
     ASSERTION_CELL_MIN, KV_ACTION_WIDTH, KV_CHECK_WIDTH, KV_GRIP_WIDTH, OPERATOR_MENU_WIDTH,
-    OPERATOR_SELECT_MIN, OPERATOR_SELECT_WIDTH, ROW_HEIGHT, SPACE_2, VALUE_GROW,
+    OPERATOR_SELECT_MIN, OPERATOR_SELECT_WIDTH, SPACE_2, VALUE_GROW, table_row,
 };
 use crate::tabs::Side;
 use crate::ui;
@@ -939,9 +939,9 @@ impl AssertionsSection {
             .drop
             .filter(|&(at, _)| at == ix && !blank)
             .map(|(_, s)| s);
-        let line = kv_row(("as-row", ix))
+        let line = kv_row(("as-row", ix), cx)
             .track_focus(&row.within)
-            .h(ROW_HEIGHT)
+            .h(table_row(cx))
             .relative()
             .when(!blank, |r| {
                 r.on_drag_move(cx.listener(move |t, e: &DragMoveEvent<DraggedRow>, _, cx| {
@@ -1019,11 +1019,18 @@ impl AssertionsSection {
                     .track_focus(&row.remove)
                     .child(kv_grid::button_focusing(
                         remove_id,
-                        ui::icon_button(remove_id, IconName::Close, "Remove assertion", None, cx)
-                            .tab_stop(!blank)
-                            .on_click(
-                                cx.listener(move |t, _, window, cx| t.delete(ix, window, cx)),
+                        ui::table_button(
+                            ui::icon_button(
+                                remove_id,
+                                IconName::Close,
+                                "Remove assertion",
+                                None,
+                                cx,
                             ),
+                            cx,
+                        )
+                        .tab_stop(!blank)
+                        .on_click(cx.listener(move |t, _, window, cx| t.delete(ix, window, cx))),
                         !blank && self.take_control_focus(ix, Control::Remove),
                     )),
                 show,

@@ -18,12 +18,12 @@ use crate::grpc_call_model::{GrpcCallModel, GrpcCallPhase, call_badge};
 use crate::grpc_log::{grpc_expanded, grpc_row};
 use crate::log_feed::omitted_label;
 use crate::response_pane::warning_rows;
-use crate::style;
 use crate::ui::SolidRing as _;
 use crate::ws_log_view::{
     Pretty, capped, expanded_body, hold_header, log_change, row_warnings, splice_ends,
     warned_marker,
 };
+use crate::{style, ui};
 
 /// Where the list last stood against the log: the attempt and the log's `(appended, evicted)`.
 type Synced = (u64, (u64, u64));
@@ -50,10 +50,11 @@ impl GrpcLogView {
             style::WS_LOG_OVERDRAW,
         );
         rows.set_follow_mode(FollowMode::Tail);
-        let subs = vec![cx.observe(&model, |this, _, cx| {
+        let mut subs = vec![cx.observe(&model, |this, _, cx| {
             this.follow_log(cx);
             cx.notify();
         })];
+        subs.extend(ui::remeasure_on_density(&rows, cx));
         GrpcLogView {
             model,
             expanded: Rc::default(),
@@ -186,7 +187,7 @@ impl GrpcLogView {
             .w_full()
             .border_b_1()
             .border_color(border)
-            .child(div().h(style::EVENT_ROW_HEIGHT).w_full().child(button))
+            .child(div().h(style::table_row(cx)).w_full().child(button))
             .children(body.map(|pretty| {
                 let warnings = row_warnings("grpc-row-warnings", ix, row.warnings, muted);
                 expanded_body(
