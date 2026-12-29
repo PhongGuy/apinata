@@ -78,7 +78,7 @@ fn standing(root: &Path, options: &GitOptions) -> Result<Option<DotenvGit>, GitE
 
 /// Write the `.env` rule into the ignore file that belongs to this repository alone, whether or
 /// not a `.env` is there. No commit and no pull changes that file.
-pub(super) fn exclude_dotenv(root: &Path, options: &GitOptions) -> Result<(), GitError> {
+pub fn exclude_dotenv(root: &Path, options: &GitOptions) -> Result<(), GitError> {
     check_root(root)?;
     exclude(root, ".env", options).map_err(GitError::Io)
 }

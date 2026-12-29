@@ -708,3 +708,22 @@ fn a_refused_discard_is_refused_again_after_retry() {
         sync.retry();
     }
 }
+
+#[test]
+fn a_reader_saving_a_secret_is_not_paused() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[(".gitignore", Some("target/\n"))]);
+    let sync = start(config(&sb, &a, Role::Read));
+    wait("the start pull", || read_only(&sync, false));
+    let mut c = Collection::open(&a).unwrap();
+    assert!(!c.ensure_dotenv_ignored_with(&sb.options()).unwrap());
+    c.set_dotenv("TOKEN", "s3cret-value").unwrap();
+    sync.changed();
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.remote_moved(None);
+    wait("the next pull", || {
+        a.join("x.txt").is_file() && read_only(&sync, false)
+    });
+    assert_eq!(text(&a, ".gitignore"), "target/\n");
+    assert!(text(&a, ".env").contains("s3cret-value"));
+}

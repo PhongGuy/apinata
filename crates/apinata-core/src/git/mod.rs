@@ -17,7 +17,7 @@ mod dotenv;
 mod init;
 pub(crate) use diff::hunks_within;
 pub use diff::text_hunks;
-pub use dotenv::{DotenvGit, ignore_dotenv};
+pub use dotenv::{DotenvGit, exclude_dotenv, ignore_dotenv};
 pub use init::{InitCheck, InitError, Initialized, init_check, init_repo};
 mod porcelain;
 mod renames;

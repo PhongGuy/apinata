@@ -7,7 +7,7 @@ use crate::git_sync::wrapped;
 
 use apinata_core::{
     Collection, CommitError, CommitOutcome, DotenvGit, GitError, GitOptions, commit_all,
-    discard_changes, ignore_dotenv, settle_move,
+    discard_changes, exclude_dotenv, ignore_dotenv, settle_move,
 };
 
 const SECRET: &str = "TOKEN=s3cret-value\n";
@@ -1247,4 +1247,39 @@ fn a_link_that_cannot_be_followed_is_named() {
         // The way out that the text names leads to the text about the file.
         refused_until_moved(&sb, &col, BEFORE, ".env", "locked/key");
     }
+}
+
+#[test]
+fn saving_a_secret_in_a_team_clone_leaves_gitignore_alone() {
+    for ignore in [None, Some("target/\n")] {
+        let sb = Sandbox::new();
+        let files: &[_] = &[(".gitignore", ignore)];
+        let col = base_with(&sb, if ignore.is_some() { files } else { &[] });
+        for _ in 0..2 {
+            exclude_dotenv(&col, &sb.options()).unwrap();
+        }
+        assert_eq!(rules(&col), 1);
+        let mut c = Collection::open(&col).unwrap();
+        assert!(!c.ensure_dotenv_ignored_with(&sb.options()).unwrap());
+        c.set_dotenv("TOKEN", "s3cret-value").unwrap();
+        assert!(clean(&sb, &col), "{ignore:?}");
+        assert_eq!(col.join(".gitignore").exists(), ignore.is_some());
+    }
+}
+
+#[test]
+fn a_line_added_before_the_rule_goes_with_one_discard() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    write(&col, ".env", SECRET);
+    // The check of an opened collection wins the race, then the sync loop starts.
+    let first = ignore_dotenv(&col, &sb.options()).unwrap();
+    assert_eq!(first, DotenvGit::Added);
+    exclude_dotenv(&col, &sb.options()).unwrap();
+    discard_changes(&col, &sb.options()).unwrap();
+    safe(&sb, &col, ".env");
+    let next = ignore_dotenv(&col, &sb.options()).unwrap();
+    assert_eq!(next, DotenvGit::Ignored);
+    assert!(!col.join(".gitignore").exists());
+    assert!(clean(&sb, &col));
 }

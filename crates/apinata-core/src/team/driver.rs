@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use crate::git::pre_sync_tip;
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
-    SyncError, commit_all, discard_changes, is_dirty, push, rebase_pull, redact_url, remote_tip,
-    squash_unpushed, tracking_tip, unpushed,
+    SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, rebase_pull,
+    redact_url, remote_tip, squash_unpushed, tracking_tip, unpushed,
 };
 
 use super::{
@@ -393,6 +393,11 @@ impl Driver {
     /// Reads inputs until stopped; a quiet period that reaches the debounce deadline becomes
     /// `DebounceElapsed`.
     fn run(mut self, rx: Receiver<Input>) {
+        // With the rule in the clone itself, saving a secret edits no file the team shares, which
+        // would pause a reader.
+        if let Err(e) = exclude_dotenv(&self.config.root, &self.opts) {
+            tracing::warn!("could not make git ignore .env: {e}");
+        }
         loop {
             if self.cancel.is_cancelled() {
                 return;
