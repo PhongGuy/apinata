@@ -54,9 +54,9 @@ pub(super) fn refuse_own(
     })
 }
 
-/// `paths` as git names them, with each folder replaced by the first untracked file in it. A
-/// folder that can't be read stays as it is.
-pub(super) fn named(root: &Path, paths: Vec<String>, opts: &GitOptions) -> Vec<String> {
+/// `paths` as git names them, with each folder replaced by the first untracked file in it, one
+/// that the system writes only when there is no other. A folder that can't be read stays as it is.
+pub(super) fn named(root: &Path, mut paths: Vec<String>, opts: &GitOptions) -> Vec<String> {
     let Ok(top) = settle::top_folder(root, opts) else {
         return paths;
     };
@@ -67,14 +67,18 @@ pub(super) fn named(root: &Path, paths: Vec<String>, opts: &GitOptions) -> Vec<S
     if !paths.iter().any(is_folder) {
         return paths;
     }
-    let Ok(index) = Index::read(&top, &[], opts) else {
+    let Ok(mut index) = Index::read(&top, &[], opts) else {
         return paths;
     };
-    let inside = |path: String| match first_own(&top, Path::new(&path), &index) {
-        Ok(Some(own)) if is_folder(&path) => own,
-        _ => path,
-    };
-    paths.into_iter().map(inside).collect()
+    for system_files_count in [false, true] {
+        index.system_files_count = system_files_count;
+        for path in paths.iter_mut().filter(|path| is_folder(path)) {
+            if let Ok(Some(own)) = first_own(&top, Path::new(path), &index) {
+                *path = own;
+            }
+        }
+    }
+    paths
 }
 
 /// The first five of `paths`, then "and N more".
@@ -257,7 +261,7 @@ fn first_own(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>
     let at = top.join(rel);
     match at.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
-        Ok(_) if from_system(rel) => return Ok(None),
+        Ok(_) if from_system(rel) && !index.system_files_count => return Ok(None),
         // Git does not track what is there instead of a submodule's folder.
         Ok(_) => {
             let tracked = index.tracked(top, rel)? == Some(Kind::File);
@@ -305,6 +309,8 @@ enum Kind {
 /// What git tracks in the files at one top folder.
 struct Index<'a> {
     opts: &'a GitOptions,
+    /// Whether a file that the system writes by itself is the person's too.
+    system_files_count: bool,
     paths: HashMap<PathBuf, Kind>,
     /// The paths by [`twins::key`], for a disk that ignores case.
     by_key: HashMap<String, Vec<PathBuf>>,
@@ -326,6 +332,7 @@ impl<'a> Index<'a> {
         }
         Index {
             opts,
+            system_files_count: false,
             paths,
             by_key,
             gone: HashSet::new(),

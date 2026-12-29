@@ -718,3 +718,31 @@ fn a_switch_keeps_an_ignored_file() {
         assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), "mine\n");
     }
 }
+
+#[test]
+fn a_folder_in_the_way_is_never_called_a_file() {
+    // What my folder holds, and the file in it that I am told.
+    for (files, told) in [
+        (&[".DS_Store"][..], "s.own/.DS_Store"),
+        (&["deep/.DS_Store"], "s.own/deep/.DS_Store"),
+        (&[".DS_Store", "z"], "s.own/z"),
+    ] {
+        let sb = Sandbox::new();
+        let root = cloned(&sb);
+        sb.git(&root, &["switch", "-q", "-c", "topic"]);
+        write(&root, "s.own", "theirs\n");
+        sb.commit_all(&root, "topic");
+        sb.git(&root, &["switch", "-q", "main"]);
+        write(&root, ".git/info/exclude", "*.own\n");
+        for file in files {
+            write(&root, &format!("s.own/{file}"), "mine\n");
+        }
+        let topic = listed(&sb, &root, "topic", true);
+        let r = switch_branch(&root, &topic, &sb.options());
+        let Err(SwitchError::WouldOverwrite { paths }) = &r else {
+            panic!("expected WouldOverwrite, got {r:?}");
+        };
+        assert_eq!(paths, &[told]);
+        assert_eq!(head(&sb, &root), "main");
+    }
+}

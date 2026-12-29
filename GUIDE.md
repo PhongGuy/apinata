@@ -138,9 +138,9 @@ the [exit codes](#exit-codes)). `apinata git clone` clones a repository into a
 new folder, `apinata git branches` lists the remote branches and
 `apinata git switch` checks one out. `apinata git pull` fetches and
 fast-forwards the current branch, and `apinata git push` pushes it to its
-upstream; neither merges, rebases or forces. A pull or a switch that would
-replace a file git doesn't track, an ignored one included, stops with exit code
-3 and names it.
+upstream; neither merges, rebases or forces. A pull that would replace your own
+file stops with exit code 3: it names one that git ignores, and a new one counts
+as an uncommitted change. A switch stops too and names both kinds.
 
 A new branch with no upstream yet takes `--set-upstream <REMOTE>`, which
 publishes it under its own name on that remote and tracks it from then on:
