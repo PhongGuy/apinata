@@ -102,6 +102,16 @@ pub enum SyncError {
         /// Git's error output.
         stderr: String,
     },
+    /// The upstream holds two names that are one file on this disk; nothing was changed.
+    #[error("{}", twins_text(name, other, *here))]
+    Twins {
+        /// One of the names; the one the branch has, when `here`.
+        name: String,
+        /// The other name.
+        other: String,
+        /// Whether the branch has `name` and not `other`, so renaming it here lets the pull through.
+        here: bool,
+    },
     /// Git has no name and email to record the replayed commits with; nothing changed.
     #[error("git needs your name and email before it can replay local commits")]
     NoIdentity,
@@ -115,6 +125,18 @@ fn no_upstream_text(branch: &str, gone: Option<&str>) -> String {
         None => format!("{branch} has no upstream branch"),
         Some(upstream) => format!("the upstream {upstream} of {branch} is gone from the remote"),
     }
+}
+
+/// What to do about `name` and `other`: rename `name` when it is `here`, else ask a teammate.
+fn twins_text(name: &str, other: &str, here: bool) -> String {
+    let way_out = match here {
+        true => format!("Rename {name}"),
+        false => "Ask a teammate to rename one".to_owned(),
+    };
+    format!(
+        "{name} and {other} are the same file on this computer's disk. Nothing was changed. \
+         {way_out}, then try again."
+    )
 }
 
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an

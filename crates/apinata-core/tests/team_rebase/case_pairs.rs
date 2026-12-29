@@ -1,7 +1,7 @@
 //! Two names in the repository that are one file on a disk that ignores case: sync stops and
 //! names both, and nothing is changed or deleted for the team.
 
-use super::half_done::snapshot;
+use super::half_done::{marked, snapshot, text};
 use super::*;
 use crate::git_support::SCRUBBED;
 use crate::team_auth::TOKEN;
@@ -12,7 +12,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use apinata_core::commit_all;
-use apinata_core::team::{Block, Identity, Role, TeamAuth, TeamConfig, TeamState, TeamSync};
+use apinata_core::team::{
+    Block, Identity, Role, SyncFailure, TeamAuth, TeamConfig, TeamState, TeamSync, classify,
+};
 
 const UPPER: &str = "\u{c9}.yml";
 const LOWER: &str = "\u{e9}.yml";
@@ -577,4 +579,205 @@ fn a_failing_env_check_still_takes_my_rename_out() {
         );
     }
     assert_eq!(rev(&sb, &col, "HEAD"), local);
+}
+
+fn rename_mine(name: &str, other: &str) -> String {
+    format!(
+        "{name} and {other} are the same file on this computer's disk. Nothing was changed. \
+         Rename {name}, then try again."
+    )
+}
+
+fn ask(name: &str, other: &str) -> String {
+    format!(
+        "{name} and {other} are the same file on this computer's disk. Nothing was changed. \
+         Ask a teammate to rename one, then try again."
+    )
+}
+
+fn pulled(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+    pull(sb, col, &sb.path().join("copies"))
+}
+
+type Go = fn(&Sandbox, &Path) -> Result<RebasePulled, SyncError>;
+
+/// The pull is refused with `want`, and branch, files and index are as before.
+fn refused(sb: &Sandbox, col: &Path, want: &str) {
+    refused_by(pulled, sb, col, want);
+}
+
+fn refused_by(go: Go, sb: &Sandbox, col: &Path, want: &str) {
+    let before = (rev(sb, col, "HEAD"), snapshot(col));
+    assert_eq!(told(go(sb, col)), want);
+    assert_eq!((rev(sb, col, "HEAD"), snapshot(col)), before);
+    assert!(
+        clean(sb, col),
+        "{}",
+        sb.git(col, &["status", "--porcelain"])
+    );
+    assert!(!marked(sb, col), "no move was recorded");
+    assert!(commit_all(col, "m", &sb.options()).unwrap().is_none());
+}
+
+/// My file, the one a teammate adds, and the names both are told by.
+const PAIRS: [(&str, &str, &str, &str); 4] = [
+    ("Foo.yml", "foo.yml", "Foo.yml", "foo.yml"),
+    ("A/x.yml", "a", "A", "a"),
+    ("a", "A/x.yml", "a", "A"),
+    (UPPER, LOWER, UPPER, LOWER),
+];
+
+#[test]
+fn a_fast_forward_that_brings_a_pair_changes_nothing() {
+    for (mine, added, name, other) in PAIRS {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[(mine, Some("mine\n"))]);
+        if !ignores_case(&col) {
+            return;
+        }
+        theirs(&sb, &[(added, Some("theirs\n"))]);
+        refused(&sb, &col, &rename_mine(name, other));
+    }
+}
+
+#[test]
+fn a_replay_onto_a_pair_changes_nothing() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    if !ignores_case(&col) {
+        return;
+    }
+    // My unpushed file makes the pair.
+    edit(&sb, &col, &[("foo.yml", Some("mine\n"))]);
+    theirs(&sb, &[("Foo.yml", Some("theirs\n"))]);
+    refused(&sb, &col, &rename_mine("foo.yml", "Foo.yml"));
+
+    // Both are theirs, so there is nothing to rename here.
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    edit(&sb, &col, &[("c.txt", Some("mine\n"))]);
+    let pair = [("Foo.yml", Some("one\n")), ("foo.yml", Some("two\n"))];
+    theirs(&sb, &pair);
+    refused(&sb, &col, &ask("Foo.yml", "foo.yml"));
+}
+
+#[test]
+fn a_stale_ignorecase_setting_does_not_matter_to_a_pull() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("Foo.yml", Some("mine\n"))]);
+    if !ignores_case(&col) {
+        return;
+    }
+    sb.git(&col, &["config", "core.ignorecase", "false"]);
+    theirs(&sb, &[("foo.yml", Some("theirs\n"))]);
+    refused(&sb, &col, &rename_mine("Foo.yml", "foo.yml"));
+}
+
+#[test]
+fn renaming_my_file_lets_the_pull_through() {
+    for ((mine, added, name, other), (from, to, now)) in PAIRS.into_iter().zip([
+        ("Foo.yml", "Mine.yml", "Mine.yml"),
+        ("A", "B", "B/x.yml"),
+        ("a", "b", "b"),
+        (UPPER, "Mine.yml", "Mine.yml"),
+    ]) {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[(mine, Some("mine\n"))]);
+        if !ignores_case(&col) {
+            return;
+        }
+        theirs(&sb, &[(added, Some("theirs\n"))]);
+        assert_eq!(told(pulled(&sb, &col)), rename_mine(name, other));
+        fs::rename(col.join(from), col.join(to)).unwrap();
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+        let got = pulled(&sb, &col).unwrap();
+        assert!(
+            matches!(got, RebasePulled::Rebased { unpushed: 1, .. }),
+            "{mine}: {got:?}"
+        );
+        assert_eq!(text(&col, now), "mine\n", "{mine}");
+        assert_eq!(text(&col, added), "theirs\n", "{mine}");
+        assert!(clean(&sb, &col), "{mine}");
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+    }
+}
+
+#[test]
+fn sync_names_the_pair_and_goes_on_after_a_rename_and_retry() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("Foo.yml", Some("mine\n"))]);
+    if !ignores_case(&col) {
+        return;
+    }
+    theirs(&sb, &[("foo.yml", Some("theirs\n"))]);
+    let sync = start(&sb, &col, Role::Write);
+    wait_for(&sync, Some(&rename_mine("Foo.yml", "foo.yml")));
+    fs::rename(col.join("Foo.yml"), col.join("Mine.yml")).unwrap();
+    sync.retry();
+    wait_for(&sync, None);
+    let origin = sb.path().join("origin.git");
+    let sent = |name: &str| sb.git(&origin, &["show", &format!("main:{name}")]);
+    assert_eq!(sent("Mine.yml"), "mine\n");
+    assert_eq!(sent("foo.yml"), "theirs\n");
+}
+
+#[test]
+fn a_reader_is_told_to_ask() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("Foo.yml", Some("mine\n"))]);
+    if !ignores_case(&col) {
+        return;
+    }
+    let local = rev(&sb, &col, "HEAD");
+    theirs(&sb, &[("foo.yml", Some("theirs\n"))]);
+    let sync = start(&sb, &col, Role::Read);
+    wait_for(&sync, Some(&ask("Foo.yml", "foo.yml")));
+    assert_eq!(rev(&sb, &col, "HEAD"), local);
+    assert_eq!(text(&col, "Foo.yml"), "mine\n");
+}
+
+#[test]
+fn a_case_only_rename_still_pulls() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("Foo.yml", Some("text\n"))]);
+    let tip = theirs(&sb, &[("Foo.yml", None), ("foo.yml", Some("text\n"))]);
+    let got = pulled(&sb, &col).unwrap();
+    assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+    assert_eq!(text(&col, "foo.yml"), "text\n");
+    assert!(clean(&sb, &col));
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+}
+
+#[test]
+fn a_disk_that_keeps_both_names_takes_both() {
+    // Git's setting may still say that case is ignored; the disk decides.
+    for setting in ["true", "false"] {
+        for (mine, added, ..) in PAIRS {
+            let sb = Sandbox::new();
+            let col = base_with(&sb, &[(mine, Some("mine\n"))]);
+            if ignores_case(&col) {
+                return;
+            }
+            sb.git(&col, &["config", "core.ignorecase", setting]);
+            let tip = theirs(&sb, &[(added, Some("theirs\n"))]);
+            let got = pulled(&sb, &col).unwrap();
+            assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+            assert_eq!(text(&col, mine), "mine\n");
+            assert_eq!(text(&col, added), "theirs\n");
+            assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn the_team_sees_the_whole_text_of_a_refused_pull() {
+    let error = |here| SyncError::Twins {
+        name: "Foo.yml".into(),
+        other: "foo.yml".into(),
+        here,
+    };
+    let message = rename_mine("Foo.yml", "foo.yml");
+    assert_eq!(classify(&error(true)), SyncFailure::Other { message });
+    let message = ask("Foo.yml", "foo.yml");
+    assert_eq!(classify(&error(false)), SyncFailure::Other { message });
 }

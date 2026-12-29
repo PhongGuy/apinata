@@ -576,6 +576,12 @@ impl Driver {
             Ok(RebasePulled::Conflicted { paths, .. }) => (paths, true),
             Ok(_) => (Vec::new(), false),
             Err(SyncError::Dirty) => return TeamEvent::Dirty(true),
+            // A reader's own rename is never sent, so only a teammate can part the names.
+            Err(SyncError::Twins { name, other, .. }) if self.machine.role() == Role::Read => {
+                let here = false;
+                let error = SyncError::Twins { name, other, here };
+                return TeamEvent::PullFailed(classify(&error));
+            }
             Err(e) => return TeamEvent::PullFailed(classify(&e)),
         };
         lock(&self.shared).status.conflicts = paths;

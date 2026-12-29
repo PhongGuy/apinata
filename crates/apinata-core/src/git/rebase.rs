@@ -18,6 +18,7 @@ use super::sync::{
     UpstreamRef, config_value, counts, current_branch, failed, fast_forward, from_fetch, from_git,
     from_switch, known_lock, upstream_of, verify,
 };
+use super::twins::{self, Pair};
 use super::write::{has_identity, write_timeout};
 use super::{CommitError, GitOptions, SyncError, check_root, commit, redact_url, run, settle};
 
@@ -431,7 +432,7 @@ pub(super) fn clear_folders(dir: &Path, prefix: &str) {
 
 /// Move `branch` and the user's files from `local` to `target`, or leave both as they were. A
 /// save, a commit or a switch in the way is `Dirty`; an edit that `status` does not show, or a
-/// merge the user has open, is `Failed`.
+/// merge the user has open, is `Failed`; two names in `target` that are one file here are `Twins`.
 fn move_to(
     root: &Path,
     branch: &str,
@@ -446,6 +447,7 @@ fn move_to(
     if let Some(lock) = known_lock(root, Some(branch), opts).map_err(failed)? {
         return Err(SyncError::Busy { lock });
     }
+    refuse_pair(root, local, target, opts)?;
     settle::prove(root, &guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
     stands(root, branch, local, opts)?;
     // A file touched but not changed would make the reset refuse; what git thinks of it is no
@@ -490,6 +492,39 @@ fn move_to(
     // An undo that fails keeps the ref, and the next call repeats it; the first error says why.
     let _ = settle::finish(root, &guard, &id, local, target, opts);
     Err(error)
+}
+
+/// `Twins` when `target` holds two names that this disk takes for one; `local` says which of them
+/// the person can rename.
+pub(super) fn refuse_pair(
+    root: &Path,
+    local: &str,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let top = settle::top_folder(root, opts).map_err(from_git)?;
+    let found = twins::pair_in(&top, target, opts).map_err(from_git)?;
+    refuse_twins(root, local, found, opts)
+}
+
+/// `Twins` for the pair that was `found`; asks `local` which name is here.
+fn refuse_twins(
+    root: &Path,
+    local: &str,
+    found: Option<Pair>,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let Some(Pair { first, second }) = found else {
+        return Ok(());
+    };
+    // Git compares these names exactly on every disk, and finds a folder too.
+    let has = |name: &str| verify(root, &format!("{local}:{name}"), opts);
+    let (name, other, here) = match (has(&first)?, has(&second)?) {
+        (Some(_), None) => (first, second, true),
+        (None, Some(_)) => (second, first, true),
+        _ => (first, second, false),
+    };
+    Err(SyncError::Twins { name, other, here })
 }
 
 /// `Dirty` unless HEAD is on `branch` and at `local`, and `Failed` while a merge or conflicts of
