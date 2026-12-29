@@ -5,6 +5,9 @@ use crate::git_support;
 use crate::h;
 use crate::support;
 
+use std::path::PathBuf;
+
+use apinata_app::changes_dialog::{Notice, left_out_text};
 use apinata_app::git_status::GitStage::{Both, Staged, Unstaged};
 use git_support::{Sandbox, write};
 use gpui_kit::{AppContext as _, TestAppContext};
@@ -146,4 +149,88 @@ fn the_quiet_and_empty_states_have_no_controls(cx: &mut TestAppContext) {
     assert!(present(cx, s.win, "changes-quiet"));
     assert!(!present(cx, s.win, "changes-toggle-all"));
     assert!(!present(cx, s.win, "changes-summary"));
+}
+
+/// In the middle of a merge: `a.yml` is unmerged and `b.yml` edited; rows in that order.
+fn merging(sb: &Sandbox) -> tempfile::TempDir {
+    let col = committed(
+        sb,
+        &[
+            ("opencollection.yml", ROOT),
+            ("a.yml", &request("a", "http://x/a")),
+            ("b.yml", &request("b", "http://x/b")),
+        ],
+    );
+    sb.git(col.path(), &["checkout", "-q", "-b", "side"]);
+    write(col.path(), "a.yml", &request("a", "http://x/side"));
+    sb.commit_all(col.path(), "side");
+    sb.git(col.path(), &["checkout", "-q", "main"]);
+    write(col.path(), "a.yml", &request("a", "http://x/main"));
+    sb.commit_all(col.path(), "main");
+    sb.git_fails(col.path(), &["merge", "side"]);
+    write(col.path(), "b.yml", &request("b", "http://x/changed"));
+    col
+}
+
+fn is_unmerged(sb: &Sandbox, col: &tempfile::TempDir, file: &str) -> bool {
+    !sb.git(col.path(), &["ls-files", "-u", "--", file])
+        .is_empty()
+}
+
+#[gpui_kit::test]
+fn stage_all_names_the_conflict_it_left_out(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = merging(&sb);
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "b.yml staged", |cx| stages(cx) == [Unstaged, Staged]);
+    assert!(is_unmerged(&sb, &col, "a.yml"));
+    let notice = view(cx).read_with(cx, |v, _| v.notice().cloned());
+    assert_eq!(notice, Some(Notice::LeftOut(vec!["a.yml".into()])));
+    assert_eq!(
+        label(cx, &s, "changes-notice").as_deref(),
+        Some(
+            "a.yml still has a conflict, so Stage all left it out. Resolve it, then tick its box."
+        )
+    );
+    // Ticking its box is how a person says it is resolved.
+    click(cx, &s, ("changes-stage", 0usize));
+    idle(cx, &s);
+    wait_for(cx, "both staged", |cx| stages(cx) == [Staged, Staged]);
+    assert!(!is_unmerged(&sb, &col, "a.yml"));
+    assert_eq!(view(cx).read_with(cx, |v, _| v.notice().cloned()), None);
+}
+
+#[gpui_kit::test]
+fn the_button_unstages_when_only_conflicts_are_left(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = merging(&sb);
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "b.yml staged", |cx| stages(cx) == [Unstaged, Staged]);
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "b.yml unstaged", |cx| {
+        stages(cx) == [Unstaged, Unstaged]
+    });
+    assert!(is_unmerged(&sb, &col, "a.yml"));
+}
+
+#[test]
+fn the_left_out_text_counts_the_other_files() {
+    let text = |names: &[&str]| left_out_text(&names.iter().map(PathBuf::from).collect::<Vec<_>>());
+    assert_eq!(
+        text(&["a.yml", "b.yml"]),
+        "a.yml and 1 more file still have conflicts, so Stage all left them out. Resolve them, \
+         then tick their boxes."
+    );
+    assert_eq!(
+        text(&["a.yml", "b.yml", "c.yml"]),
+        "a.yml and 2 more files still have conflicts, so Stage all left them out. Resolve them, \
+         then tick their boxes."
+    );
 }

@@ -650,6 +650,8 @@ pub enum GitWrite {
 pub enum GitWriteDone {
     /// A stage, unstage or undone discard went through.
     Done,
+    /// The rest was staged; these collection-relative files still have a conflict and were left out.
+    LeftOut(Vec<PathBuf>),
     /// The file's changes were discarded; what an undo needs to bring them back.
     Discarded(apinata_core::Discarded),
     /// The commit landed.
@@ -665,6 +667,15 @@ pub enum GitWriteDone {
     NeedsIdentity,
     /// The name or email was not saved, so nothing was committed; the reason, in plain words.
     IdentityRefused(String),
+}
+
+// How a stage ended, with the conflicted files it left out.
+fn staged_done(staged: Result<Vec<PathBuf>, apinata_core::GitError>) -> GitWriteDone {
+    match staged {
+        Ok(left) if left.is_empty() => GitWriteDone::Done,
+        Ok(left) => GitWriteDone::LeftOut(left),
+        Err(e) => GitWriteDone::Failed(e.to_string()),
+    }
 }
 
 // A workspace folder opened read-only: the collections it listed, its environments, and the
@@ -2894,16 +2905,16 @@ impl Workspace {
                     .unwrap_or_else(|e| {
                         GitWriteDone::Failed(crate::sentence_case::sentence_case(&e.to_string()))
                     }),
-                GitWrite::Stage(paths) => stage(&dir, &paths, &options)
-                    .map(|_| GitWriteDone::Done)
-                    .unwrap_or_else(|e| GitWriteDone::Failed(e.to_string())),
+                GitWrite::Stage(paths) => staged_done(stage(&dir, &paths, &options)),
                 GitWrite::Unstage(paths) => unstage(&dir, &paths, &options)
                     .map(|()| GitWriteDone::Done)
                     .unwrap_or_else(|e| GitWriteDone::Failed(e.to_string())),
-                GitWrite::StageAllBut(kept) => stage(&dir, &[Path::new(".")], &options)
-                    .and_then(|_| unstage(&dir, &kept, &options))
-                    .map(|()| GitWriteDone::Done)
-                    .unwrap_or_else(|e| GitWriteDone::Failed(e.to_string())),
+                GitWrite::StageAllBut(kept) => {
+                    let staged = stage(&dir, &[Path::new(".")], &options);
+                    // Also after a failed stage, which may have taken some of `kept` in by then.
+                    let freed = unstage(&dir, &kept, &options);
+                    staged_done(staged.and_then(|left| freed.map(|()| left)))
+                }
                 GitWrite::Commit(message) => commit_done(&dir, &message, &options),
                 GitWrite::Init => init_repo(&dir, &options)
                     .map(|_| GitWriteDone::Done)
