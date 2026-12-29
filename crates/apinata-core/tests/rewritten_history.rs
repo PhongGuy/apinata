@@ -5,11 +5,13 @@ use crate::git_support::{Sandbox, write};
 use crate::git_sync::{clean, local_commit, rev};
 use crate::team_rebase::{base_with, teammate};
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use apinata_core::{CancelFlag, Pulled, SyncError, WayOut, pull};
 
 pub const KINDS: [&str; 3] = ["last", "purged", "root"];
+pub const SECRET: &str = "sk-live-7f3a";
 
 /// A clone whose `main` holds the base, then `s.yml` with the secret, then `z.txt`.
 pub fn shared(sb: &Sandbox) -> PathBuf {
@@ -127,4 +129,66 @@ fn the_first_rewrite_after_a_fresh_clone_is_seen() {
     rewrite(&sb, "last");
     sb.git(&fresh, &["fetch", "-q"]);
     refused(hand(&sb, &fresh));
+}
+
+/// The names of the kept commits; `mine` comes before `team`.
+pub fn kept(sb: &Sandbox, col: &Path) -> Vec<String> {
+    let args = [
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/apinata/rewritten/",
+    ];
+    sb.git(col, &args).lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_revert_is_no_rewrite() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["revert", "--no-edit", "HEAD~1"]);
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+    hand(&sb, &col).unwrap();
+    assert!(!col.join("s.yml").exists());
+    assert!(kept(&sb, &col).is_empty());
+}
+
+#[test]
+fn the_old_commits_are_kept_once_and_outlive_gits_clean_up() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    rewrite(&sb, "last");
+    refused(hand(&sb, &col));
+    refused(hand(&sb, &col));
+    let names = kept(&sb, &col);
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].ends_with("/mine") && names[1].ends_with("/team"));
+    sb.git(&col, &["reset", "-q", "--hard", "@{u}"]);
+    sb.git(&col, &["reflog", "expire", "--expire=all", "--all"]);
+    sb.git(&col, &["gc", "-q", "--prune=now"]);
+    let text = sb.git(&col, &["show", &format!("{}:s.yml", names[1])]);
+    assert!(text.contains(SECRET));
+}
+
+#[test]
+fn a_rewrite_without_a_reflog_is_seen() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["config", "core.logAllRefUpdates", "false"]);
+    fs::remove_dir_all(col.join(".git/logs")).unwrap();
+    hand(&sb, &col).unwrap();
+    rewrite(&sb, "last");
+    sb.git(&col, &["fetch", "-q"]);
+    refused(hand(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_written_stops_no_pull() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let hook = "#!/bin/sh\n[ \"$1\" = prepared ] && grep -q refs/apinata/ && exit 1\nexit 0\n";
+    sb.fake_tool("dest/col/.git/hooks", "reference-transaction", hook);
+    let tip = teammate(&sb, &[("x.txt", Some("x\n"))]);
+    assert_eq!(hand(&sb, &col).unwrap().to, tip);
 }

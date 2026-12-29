@@ -1,14 +1,18 @@
 //! What the team's branches have been: the tips each one had, and the commits of mine that a
 //! replaced history no longer holds.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use super::branch::lines;
-use super::sync::{failed, from_git};
+use super::branch::{self, lines};
+use super::rebase::write_step;
+use super::renames::is_ancestor;
+use super::sync::{failed, from_git, verify};
+use super::url::{RemoteHost, remote_host};
 use super::{GitOptions, SyncError, run};
 
 /// How many ids one `merge-base` call takes: Windows ends a command line at about 32,000 characters.
@@ -19,6 +23,9 @@ const NOTES: &str = "refs/apinata/team/";
 
 /// Where the commits a replaced history dropped are kept.
 const KEPT: &str = "refs/apinata/rewritten/";
+
+/// How long the kept commits stay, in seconds.
+const KEEP_FOR: u64 = 90 * 24 * 60 * 60;
 
 /// A git command that takes dropped commits out of the checked-out branch, with full ids.
 /// Displayed, it is the command line with 12 digits of each id.
@@ -57,6 +64,119 @@ pub(super) struct Team {
     pub(super) tracking: String,
     pub(super) name: String,
     pub(super) tip: String,
+    /// Whether pushes go to another server than fetches; then only a fetch tells the team's tip.
+    pub(super) two_servers: bool,
+}
+
+/// The branch behind `tracking` at `tip`; asks git for the addresses of `remote`.
+pub(super) fn team(
+    root: &Path,
+    remote: &str,
+    tracking: String,
+    tip: String,
+    opts: &GitOptions,
+) -> Result<Team, SyncError> {
+    let two_servers = two_servers(root, remote, opts)?;
+    Ok(named_team(remote, tracking, tip, two_servers))
+}
+
+fn named_team(remote: &str, tracking: String, tip: String, two_servers: bool) -> Team {
+    let name = tracking
+        .strip_prefix(&format!("refs/remotes/{remote}/"))
+        .unwrap_or(&tracking)
+        .to_owned();
+    Team {
+        tracking,
+        name,
+        tip,
+        two_servers,
+    }
+}
+
+/// Every branch of `remote` as last fetched.
+fn teams_of(root: &Path, remote: &str, opts: &GitOptions) -> Result<Vec<Team>, SyncError> {
+    let below = format!("refs/remotes/{remote}/");
+    let format = "--format=%(objectname)%00%(refname)%00%(symref)";
+    let text = lines(root, &["for-each-ref", format, &below], opts).map_err(from_git)?;
+    let two_servers = two_servers(root, remote, opts)?;
+    let mut teams = Vec::new();
+    for line in text.lines() {
+        let [tip, name, symref] = line.split('\0').collect::<Vec<_>>()[..] else {
+            return Err(failed(format!("unexpected for-each-ref output: {line}")));
+        };
+        // `origin/HEAD` only points at another branch.
+        if symref.is_empty() {
+            teams.push(named_team(
+                remote,
+                name.to_owned(),
+                tip.to_owned(),
+                two_servers,
+            ));
+        }
+    }
+    Ok(teams)
+}
+
+/// Whether any push to `remote` goes to another server than the one that is fetched from.
+fn two_servers(root: &Path, remote: &str, opts: &GitOptions) -> Result<bool, SyncError> {
+    let get = ["remote", "get-url", "--all"];
+    let fetch = lines(root, &[&get[..], &["--", remote]].concat(), opts).map_err(from_git)?;
+    let push = [&get[..], &["--push", "--", remote]].concat();
+    let push = lines(root, &push, opts).map_err(from_git)?;
+    let fetch = fetch.lines().next().unwrap_or("");
+    Ok(push.lines().any(|push| !one_server(fetch, push)))
+}
+
+/// Whether the address `push` leads to the same server and repository as `fetch`.
+fn one_server(fetch: &str, push: &str) -> bool {
+    let (RemoteHost::Host(from), RemoteHost::Host(to)) = (remote_host(fetch), remote_host(push))
+    else {
+        return bare(fetch) == bare(push);
+    };
+    let (a, b) = (Address::read(fetch), Address::read(push));
+    // Two schemes of one server never share a port.
+    from == to && a.path == b.path && (a.scheme != b.scheme || a.port == b.port)
+}
+
+/// An address or path without the slash and the `.git` at its end.
+fn bare(text: &str) -> &str {
+    let text = text.trim_end_matches('/');
+    text.strip_suffix(".git").unwrap_or(text)
+}
+
+/// What `remote_host` leaves out of a remote's address.
+struct Address<'a> {
+    scheme: String,
+    port: Option<&'a str>,
+    path: &'a str,
+}
+
+impl<'a> Address<'a> {
+    fn read(url: &'a str) -> Address<'a> {
+        let url = url.trim();
+        let path = |text: &'a str| bare(text.trim_start_matches('/'));
+        let Some((scheme, rest)) = url.split_once("://") else {
+            // `user@host:path`, where a bracketed host holds colons of its own.
+            let colon = url.find(':').unwrap_or(0);
+            let colon = match url[..colon].contains('[') {
+                true => url.find("]:").map_or(colon, |end| end + 1),
+                false => colon,
+            };
+            return Address {
+                scheme: "ssh".to_owned(),
+                port: None,
+                path: path(url[colon..].trim_start_matches(':')),
+            };
+        };
+        let (authority, rest) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = authority.rsplit('@').next().unwrap_or("");
+        let after = host.rsplit(']').next().unwrap_or("");
+        Address {
+            scheme: scheme.to_ascii_lowercase(),
+            port: after.split_once(':').map(|(_, port)| port),
+            path: path(rest),
+        }
+    }
 }
 
 /// The part of our own refs' names that stands for the tracking ref `tracking`.
@@ -175,24 +295,33 @@ fn known_tips(root: &Path, of: &[Team], opts: &GitOptions) -> Result<Vec<String>
         "-g",
         "--stdin",
         "--no-show-signature",
-        "--format=%H%x00%gD",
+        "--format=%H%x00%gD%x00%gs",
     ];
-    let mut logged: Vec<String> = Vec::new();
+    let pushed_elsewhere: HashSet<&str> = of
+        .iter()
+        .filter(|t| t.two_servers)
+        .map(|t| t.tracking.as_str())
+        .collect();
+    // Each ref that has a log, and whether its oldest entry came from the team's server. Git prints
+    // the entries of all refs by date, so those of one ref need not follow each other.
+    let mut logged: BTreeMap<String, bool> = BTreeMap::new();
     for line in answer(root, &args, refs, opts)?.lines() {
-        let Some((id, entry)) = line.split_once('\0') else {
+        let [id, entry, why] = line.splitn(3, '\0').collect::<Vec<_>>()[..] else {
             return Err(failed(format!("unexpected log output: {line}")));
         };
-        tips.push(id.to_owned());
         let name = entry.split_once("@{").map_or(entry, |(name, _)| name);
-        if logged.last().is_none_or(|last| last != name) {
-            logged.push(name.to_owned());
+        let theirs = !(pushed_elsewhere.contains(name) && why.starts_with("update by push"));
+        if theirs {
+            tips.push(id.to_owned());
         }
+        logged.insert(name.to_owned(), theirs);
     }
+    logged.retain(|_, theirs| *theirs);
     // The log's oldest entry also says what the branch was before it, which no entry of its own
     // shows. Git stops at a ref with an empty log, so only those that printed something are asked.
     if !logged.is_empty() {
         let asked: String = logged
-            .iter()
+            .keys()
             .map(|name| format!("{name}@{{1980-01-01}}\n"))
             .collect();
         let args = ["cat-file", "--batch-check=%(objectname)"];
@@ -243,7 +372,172 @@ fn answer(
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The error for my `branch` at `local`, with the rebase after the first of `bases`.
+/// Whether `local` holds the commit `tip`.
+fn holds(root: &Path, local: &str, tip: &str, opts: &GitOptions) -> Result<bool, SyncError> {
+    let without = format!("^{local}");
+    let args = ["rev-list", "--max-count=1", tip, &without];
+    // Clocks that disagree can only make this list too long, so an empty one settles it.
+    if lines(root, &args, opts).map_err(from_git)?.is_empty() {
+        return Ok(true);
+    }
+    is_ancestor(root, tip, local, opts).map_err(from_git)
+}
+
+/// Keep the `base` that the branch behind `tracking` dropped and my tip `local`, once per pair.
+pub(super) fn keep(
+    root: &Path,
+    tracking: &str,
+    base: &str,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let below = format!("{KEPT}{}/", hash(tracking));
+    let pair = format!("-{}-{}", short(local), short(base));
+    let text =
+        lines(root, &["for-each-ref", "--format=%(refname)", &below], opts).map_err(from_git)?;
+    let names: HashSet<&str> = text.lines().collect();
+    let kept = |name: &&str| {
+        let dir = name.strip_suffix("/team");
+        dir.is_some_and(|dir| {
+            dir.ends_with(&pair) && names.contains(format!("{dir}/mine").as_str())
+        })
+    };
+    if names.iter().any(kept) {
+        return Ok(());
+    }
+    let dir = format!("{below}{}{pair}", now());
+    let input = format!("create {dir}/team {base}\ncreate {dir}/mine {local}\n");
+    let args = ["update-ref", "--stdin"];
+    let out = run::git_write_input(&args, input.into_bytes(), root, opts).map_err(from_git)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(from_git(out.failed(&args))),
+    }
+}
+
+/// Unix seconds; 0 when the clock is before 1970, which makes nothing look old.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Move the note to the team's tip when `local` holds it and nothing dropped. `fetched` says that
+/// our own fetch just told that tip; with two servers nothing else counts. Best effort.
+pub(super) fn remember(root: &Path, local: &str, team: &Team, fetched: bool, opts: &GitOptions) {
+    if fetched || !team.two_servers {
+        let _ = move_note(root, local, team, opts);
+    }
+}
+
+/// [`remember`] what the last fetch left at `tracking`, before the next one replaces it.
+pub(super) fn remember_last(
+    root: &Path,
+    local: &str,
+    remote: &str,
+    tracking: &str,
+    opts: &GitOptions,
+) {
+    if let Ok(Some(tip)) = verify(root, &format!("{tracking}^{{commit}}"), opts)
+        && let Ok(team) = team(root, remote, tracking.to_owned(), tip, opts)
+    {
+        remember(root, local, &team, false, opts);
+    }
+}
+
+/// After a pull that worked: [`remember`] the tip it fetched for the branch as it is now, and clean up
+/// what is old enough.
+pub(super) fn pulled(root: &Path, team: &Team, opts: &GitOptions) {
+    if let Ok(Some(local)) = verify(root, "HEAD", opts) {
+        remember(root, &local, team, true, opts);
+    }
+    forget_old(root, now(), opts);
+}
+
+fn move_note(root: &Path, local: &str, team: &Team, opts: &GitOptions) -> Result<(), SyncError> {
+    let note = format!("{NOTES}{}", hash(&team.tracking));
+    let old = verify(root, &note, opts)?;
+    if old.as_deref() == Some(team.tip.as_str()) || !holds(root, local, &team.tip, opts)? {
+        return Ok(());
+    }
+    let own = std::slice::from_ref(team);
+    if !dropped(root, local, own, own, opts)?.is_empty() {
+        return Ok(());
+    }
+    // Another worktree may still hold what the old note names.
+    if let Some(old) = &old
+        && !holds(root, &team.tip, old, opts)?
+        && !is_kept(root, &team.tracking, old, opts)?
+    {
+        keep(root, &team.tracking, old, local, opts)?;
+    }
+    // With the old value, of two windows one wins and the other changes nothing.
+    let old = old.unwrap_or_else(|| "0".repeat(team.tip.len()));
+    write_step(&["update-ref", &note, &team.tip, &old], root, opts)
+}
+
+/// Whether `tip` is a kept tip of the branch behind `tracking`.
+fn is_kept(root: &Path, tracking: &str, tip: &str, opts: &GitOptions) -> Result<bool, SyncError> {
+    let below = format!("{KEPT}{}/", hash(tracking));
+    let args = ["for-each-ref", "--format=%(objectname) %(refname)", &below];
+    let text = lines(root, &args, opts).map_err(from_git)?;
+    Ok(text
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .any(|(id, name)| id == tip && name.ends_with("/team")))
+}
+
+/// Clean up the pairs that are 90 days old at `now` (unix seconds). Best effort.
+pub(super) fn forget_old(root: &Path, now: u64, opts: &GitOptions) {
+    let args = ["for-each-ref", "--format=%(objectname) %(refname)", KEPT];
+    let Ok(text) = lines(root, &args, opts) else {
+        return;
+    };
+    for (id, name) in text.lines().filter_map(|l| l.split_once(' ')) {
+        let Some((hash, rest)) = name.strip_prefix(KEPT).and_then(|n| n.split_once('/')) else {
+            continue;
+        };
+        let made = rest.split('-').next().and_then(|t| t.parse::<u64>().ok());
+        if made.is_none_or(|made| made.saturating_add(KEEP_FOR) > now) {
+            continue;
+        }
+        // My own old tip only helps me; the team's keeps a branch of mine from sending it back.
+        let goes = rest.ends_with("/mine")
+            || rest.ends_with("/team") && still_held(root, hash, id, opts).is_ok_and(|held| !held);
+        if goes {
+            let _ = write_step(&["update-ref", "-d", name, id], root, opts);
+        }
+    }
+}
+
+/// Whether a local branch shares a commit with the kept `tip` that no branch of its remote holds.
+/// The remote is the one with the branch behind `hash`; without one, all of them count.
+fn still_held(root: &Path, hash: &str, tip: &str, opts: &GitOptions) -> Result<bool, SyncError> {
+    let mut present = Vec::new();
+    for remote in branch::remotes(root, opts).map_err(from_git)? {
+        let teams = teams_of(root, &remote, opts)?;
+        let its_own = teams.iter().any(|t| self::hash(&t.tracking) == hash);
+        if its_own {
+            present.clear();
+        }
+        present.extend(teams.into_iter().map(|t| t.tip));
+        if its_own {
+            break;
+        }
+    }
+    let args = ["for-each-ref", "--format=%(objectname)", "refs/heads/"];
+    let mine = lines(root, &args, opts).map_err(from_git)?;
+    let mine: Vec<String> = mine.lines().map(str::to_owned).collect();
+    for commit in shared(root, tip, &mine, PART, opts)? {
+        if !shared(root, &commit, &present, PART, opts)?.contains(&commit) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The error for my `branch` at `local`, with the rebase after the first of `bases`. Each of them is
+/// kept with `local` first, best effort.
 pub(super) fn refusal(
     root: &Path,
     team: &Team,
@@ -252,6 +546,9 @@ pub(super) fn refusal(
     bases: Vec<String>,
     opts: &GitOptions,
 ) -> SyncError {
+    for base in &bases {
+        let _ = keep(root, &team.tracking, base, local, opts);
+    }
     let from = bases.first().cloned().unwrap_or_default();
     let merges = match has_merges(root, &from, local, opts) {
         Ok(merges) => merges,
@@ -282,6 +579,7 @@ mod tests {
     use crate::git::testbed::Bed;
 
     const MAIN: &str = "refs/remotes/origin/main";
+    const DAY: u64 = 24 * 60 * 60;
 
     /// The team's branch at `tip`, as a fetch leaves it.
     fn fetched(bed: &Bed, tip: &str) -> Team {
@@ -290,6 +588,7 @@ mod tests {
             tracking: MAIN.to_owned(),
             name: "main".to_owned(),
             tip: tip.to_owned(),
+            two_servers: false,
         }
     }
 
@@ -351,5 +650,188 @@ mod tests {
             got.sort();
             assert_eq!(got, want, "{part} in a call");
         }
+    }
+
+    fn refs(bed: &Bed, below: &str) -> Vec<String> {
+        let text = bed.git(&["for-each-ref", "--format=%(objectname)", below]);
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// The unix time `days` from now.
+    fn after(days: u64) -> u64 {
+        let now = std::time::SystemTime::now();
+        let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+        now.as_secs() + days * DAY
+    }
+
+    /// `main` is back at the first of three commits, the old tip is kept, and `topic` is at the
+    /// commit below it, as a branch made before the last change is.
+    fn aged(bed: &Bed) -> String {
+        bed.git(&["remote", "add", "origin", "/nowhere/origin.git"]);
+        let a = bed.commit(&[("a", Some("a"))]);
+        bed.commit(&[("secret", Some("s"))]);
+        bed.git(&["branch", "topic"]);
+        let old = bed.commit(&[("c", Some("c"))]);
+        fetched(bed, &old);
+        let team = fetched(bed, &a);
+        bed.git(&["reset", "-q", "--hard", &a]);
+        keep(&bed.root, &team.tracking, &old, &old, &bed.opts).unwrap();
+        old
+    }
+
+    #[test]
+    fn the_note_moves_with_the_team_and_an_old_one_is_kept() {
+        let bed = Bed::new();
+        let a = bed.commit(&[("a", Some("a"))]);
+        let b = bed.commit(&[("b", Some("b"))]);
+        remember(&bed.root, &b, &fetched(&bed, &b), false, &bed.opts);
+        assert_eq!(refs(&bed, "refs/apinata/team"), [b.as_str()]);
+        // My branch still holds what the team dropped, so the note stays.
+        let team = fetched(&bed, &a);
+        remember(&bed.root, &b, &team, false, &bed.opts);
+        assert_eq!(refs(&bed, "refs/apinata/team"), [b.as_str()]);
+        remember(&bed.root, &a, &team, false, &bed.opts);
+        assert_eq!(refs(&bed, "refs/apinata/team"), [a.as_str()]);
+        assert_eq!(refs(&bed, "refs/apinata/rewritten/*/*/team"), [b.as_str()]);
+    }
+
+    #[test]
+    fn a_push_to_another_server_is_no_tip_of_the_team() {
+        for first_is_a_push in [false, true] {
+            let bed = Bed::new();
+            let a = bed.commit(&[("a", Some("a"))]);
+            let mine = bed.commit(&[("b", Some("b"))]);
+            if !first_is_a_push {
+                fetched(&bed, &a);
+            }
+            bed.git(&["update-ref", "-m", "update by push", MAIN, &mine]);
+            let mut team = fetched(&bed, &a);
+            let ask = |team: &Team| {
+                let team = std::slice::from_ref(team);
+                dropped(&bed.root, &mine, team, team, &bed.opts).unwrap()
+            };
+            assert_eq!(ask(&team), [mine.as_str()], "one server");
+            team.two_servers = true;
+            assert!(ask(&team).is_empty(), "two servers");
+            remember(&bed.root, &mine, &team, false, &bed.opts);
+            assert!(refs(&bed, "refs/apinata/team").is_empty());
+            remember(&bed.root, &mine, &team, true, &bed.opts);
+            assert_eq!(refs(&bed, "refs/apinata/team"), [a.as_str()]);
+        }
+    }
+
+    /// Git prints the entries of several logs by date, here with `side` between the two of `main`.
+    #[test]
+    fn logs_of_several_branches_are_told_apart() {
+        let mut bed = Bed::new();
+        let a = bed.commit(&[("a", Some("a"))]);
+        let mine = bed.commit(&[("b", Some("b"))]);
+        let side = "refs/remotes/origin/side";
+        for (at, why, name, tip) in [
+            (1, "update by push", MAIN, &mine),
+            (2, "fetch", side, &a),
+            (3, "fetch", MAIN, &a),
+        ] {
+            let date = format!("{} +0000", 1_700_000_000 + at);
+            bed.opts = bed.opts.clone().env("GIT_COMMITTER_DATE", date);
+            bed.git(&["update-ref", "-m", why, name, tip]);
+        }
+        let team = |tracking: &str| Team {
+            tracking: tracking.to_owned(),
+            name: String::new(),
+            tip: a.clone(),
+            two_servers: true,
+        };
+        let teams = [team(MAIN), team(side)];
+        assert_eq!(known_tips(&bed.root, &teams, &bed.opts).unwrap(), [a]);
+    }
+
+    #[test]
+    fn addresses_of_one_server_are_told_from_others() {
+        let main = "https://team.invalid/core/api.git";
+        for (fetch, push, one) in [
+            (main, "ssh://git@team.invalid/core/api", true),
+            (main, "git@team.invalid:core/api.git", true),
+            (main, "https://ada@Team.invalid/core/api/", true),
+            (
+                "https://team.invalid:8443/a",
+                "ssh://team.invalid:22/a",
+                true,
+            ),
+            (main, "https://team.invalid:8443/core/api.git", false),
+            (main, "https://other.invalid/core/api.git", false),
+            (main, "https://team.invalid/core/web.git", false),
+            ("/srv/a.git", "/srv/a", true),
+            ("/srv/a.git", "/srv/b.git", false),
+        ] {
+            assert_eq!(one_server(fetch, push), one, "{fetch} {push}");
+        }
+    }
+
+    #[test]
+    fn a_branch_below_the_old_tip_keeps_the_pair() {
+        for fork in [false, true] {
+            let bed = Bed::new();
+            let old = aged(&bed);
+            if fork {
+                bed.git(&["remote", "add", "fork", "/nowhere/fork.git"]);
+                bed.git(&["update-ref", "refs/remotes/fork/main", &old]);
+            }
+            forget_old(&bed.root, after(89), &bed.opts);
+            assert_eq!(refs(&bed, "refs/apinata/rewritten").len(), 2);
+            forget_old(&bed.root, after(91), &bed.opts);
+            assert_eq!(refs(&bed, "refs/apinata/rewritten").len(), 1, "{fork}");
+            assert_eq!(
+                refs(&bed, "refs/apinata/rewritten/*/*/team"),
+                [old.as_str()]
+            );
+        }
+    }
+
+    #[test]
+    fn the_pair_goes_with_the_last_such_branch() {
+        let bed = Bed::new();
+        aged(&bed);
+        bed.git(&["branch", "-D", "topic"]);
+        forget_old(&bed.root, after(91), &bed.opts);
+        assert!(refs(&bed, "refs/apinata/rewritten").is_empty());
+    }
+
+    /// The branch may come back on the server, and my old one could still send the commits.
+    #[test]
+    fn a_pair_of_a_deleted_branch_stays() {
+        let bed = Bed::new();
+        let old = aged(&bed);
+        bed.git(&["update-ref", "refs/remotes/origin/other", MAIN]);
+        bed.git(&["update-ref", "-d", MAIN]);
+        forget_old(&bed.root, after(91), &bed.opts);
+        assert_eq!(refs(&bed, "refs/apinata/rewritten"), [old.as_str()]);
+        bed.git(&["branch", "-D", "topic"]);
+        forget_old(&bed.root, after(91), &bed.opts);
+        assert!(refs(&bed, "refs/apinata/rewritten").is_empty());
+    }
+
+    /// Dates alone would say that the present tip holds what `main` shares with the old one.
+    #[test]
+    fn a_pair_stays_when_clocks_disagree() {
+        let mut bed = Bed::new();
+        bed.git(&["remote", "add", "origin", "/nowhere/origin.git"]);
+        let clocks = [0, 86754, 86788, 87495, 87633, 87876, 88434, 88533, 3390];
+        let c = line(&mut bed, &clocks);
+        let team = fetched(&bed, &c[5]);
+        keep(&bed.root, &team.tracking, &c[8], &c[8], &bed.opts).unwrap();
+        for (at, left) in [(&c[6], 1), (&c[5], 0)] {
+            bed.git(&["reset", "-q", "--hard", at]);
+            forget_old(&bed.root, after(91), &bed.opts);
+            assert_eq!(refs(&bed, "refs/apinata/rewritten").len(), left);
+        }
+    }
+
+    #[test]
+    fn a_tip_from_a_clock_that_ran_ahead_is_held() {
+        let mut bed = Bed::new();
+        let c = line(&mut bed, &[86400, 60, 120, 180, 240, 300, 360, 420, 480]);
+        assert!(holds(&bed.root, &c[8], &c[0], &bed.opts).unwrap());
+        assert!(!holds(&bed.root, &c[0], &c[8], &bed.opts).unwrap());
     }
 }

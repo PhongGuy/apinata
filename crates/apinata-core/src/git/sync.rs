@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::branch::{self, SwitchError, Untracked, lines};
 use super::own_files::{path_list, refuse_own};
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
-use super::team_tips::{self, Team, WayOut};
+use super::team_tips::{self, WayOut};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
 
 /// What a pull did to the current branch.
@@ -213,11 +213,11 @@ pub fn pull_reporting(
     let UpstreamRef {
         remote,
         tracking,
-        remote_ref,
         name: upstream,
         ..
     } = upstream_of(root, &branch, opts)?;
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+    team_tips::remember_last(root, &head, &remote, &tracking, opts);
     branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
     if cancel.is_cancelled() {
         return Err(SyncError::Cancelled);
@@ -230,11 +230,7 @@ pub fn pull_reporting(
         });
     };
     // Before the counts: a server that went back gives nothing to pull there.
-    let team = Team {
-        tracking,
-        name: branch_name(&remote_ref).to_owned(),
-        tip: oid.clone(),
-    };
+    let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
     let own = std::slice::from_ref(&team);
     let bases = team_tips::dropped(root, &head, own, own, opts)?;
     if !bases.is_empty() {
@@ -249,7 +245,10 @@ pub fn pull_reporting(
         ahead,
     };
     match (ahead, behind) {
-        (_, 0) => return Ok(pulled(head.clone())),
+        (_, 0) => {
+            team_tips::pulled(root, &team, opts);
+            return Ok(pulled(head.clone()));
+        }
         (0, _) => {}
         _ => {
             return Err(SyncError::Diverged {
@@ -260,6 +259,7 @@ pub fn pull_reporting(
         }
     }
     fast_forward(root, &branch, &upstream, &oid, opts)?;
+    team_tips::pulled(root, &team, opts);
     Ok(pulled(oid))
 }
 
@@ -710,7 +710,7 @@ pub(super) fn upstream_of(
             gone: None,
         });
     }
-    let name = branch_name(remote_ref);
+    let name = remote_ref.strip_prefix("refs/heads/").unwrap_or(remote_ref);
     Ok(UpstreamRef {
         remote: remote.to_owned(),
         tracking: tracking.to_owned(),
@@ -718,11 +718,6 @@ pub(super) fn upstream_of(
         name: format!("{remote}/{name}"),
         gone: track == "[gone]",
     })
-}
-
-/// The name of the branch `full` without `refs/heads/`.
-fn branch_name(full: &str) -> &str {
-    full.strip_prefix("refs/heads/").unwrap_or(full)
 }
 
 /// Commits only on `full` (ahead) and only on `oid` (behind).
