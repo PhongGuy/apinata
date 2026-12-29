@@ -509,8 +509,9 @@ impl Driver {
         }
     }
 
-    /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused, or
-    /// `CommitFailed` when a cut-off pull or a new `.env` is in the way.
+    /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused,
+    /// `CommitFailed` when a cut-off pull or a new `.env` is in the way, or `CommitHeld` while git
+    /// waits for the person.
     fn commit(&self) -> Result<bool, TeamEvent> {
         match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok(made) => Ok(made.is_some()),
@@ -520,6 +521,7 @@ impl Driver {
             Err(CommitError::Git(GitError::Unfinished(message))) => {
                 Err(TeamEvent::CommitFailed { message })
             }
+            Err(CommitError::Held(message)) => Err(TeamEvent::CommitHeld { message }),
             Err(e) => Err(TeamEvent::CommitRefused {
                 output: e.to_string(),
             }),

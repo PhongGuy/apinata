@@ -69,6 +69,12 @@ pub enum Block {
         /// The hook's output.
         output: String,
     },
+    /// Git waits for the person: a conflict is not resolved, or no branch is checked out. The next
+    /// commit that lands clears it.
+    Held {
+        /// What is waiting and what to do.
+        message: String,
+    },
     /// Any other failure; Retry pulls.
     Failed {
         /// Git's text.
@@ -126,6 +132,11 @@ pub enum TeamEvent {
     /// not be kept out.
     CommitFailed {
         /// What is in the way and what to do.
+        message: String,
+    },
+    /// Nothing was committed, since git waits for the person.
+    CommitHeld {
+        /// What is waiting and what to do.
         message: String,
     },
     /// The server accepted the push.
@@ -235,9 +246,12 @@ impl TeamMachine {
             E::Gone => self.stop(S::Blocked(Block::Gone)),
             E::SignedOut => self.stop(S::Blocked(Block::SignedOut)),
             // The read role never commits, so a refusal arriving after the role dropped is stale.
-            E::CommitRefused { .. } | E::CommitFailed { .. } if !writes => Vec::new(),
+            E::CommitRefused { .. } | E::CommitFailed { .. } | E::CommitHeld { .. } if !writes => {
+                Vec::new()
+            }
             E::CommitRefused { output } => self.no_commit(Block::Hook { output }),
             E::CommitFailed { message } => self.no_commit(Block::Failed { message }),
+            E::CommitHeld { message } => self.no_commit(Block::Held { message }),
             E::RoleChanged(role) => self.role_changed(role),
             // A busy step owns the tree, so work arriving meanwhile waits for it to settle.
             E::Flush if self.busy() => {
@@ -263,10 +277,13 @@ impl TeamMachine {
                 }
                 vec![A::CancelDebounce, A::Commit]
             }
-            // Offline and blocked states commit locally and stay put; a hook block retries
-            // through Committing so a passing commit clears it.
+            // Offline and blocked states commit locally and stay put; a refused or held
+            // commit retries through Committing so one that lands clears the block.
             E::DebounceElapsed if writes => {
-                if matches!(self.state, S::Idle | S::Blocked(Block::Hook { .. })) {
+                if matches!(
+                    self.state,
+                    S::Idle | S::Blocked(Block::Hook { .. } | Block::Held { .. })
+                ) {
                     self.state = S::Committing;
                 }
                 vec![A::Commit]
@@ -274,16 +291,32 @@ impl TeamMachine {
             E::RemoteMoved if matches!(self.state, S::Idle | S::ReadOnly { paused: false }) => {
                 self.pull()
             }
+            // The pull would commit first and stop there too, so it waits for the commit that lands.
+            E::RemoteMoved
+                if matches!(
+                    self.state,
+                    S::Blocked(Block::Hook { .. } | Block::Held { .. })
+                ) =>
+            {
+                self.pending_pull = true;
+                Vec::new()
+            }
             E::Committed
                 if writes
-                    && matches!(self.state, S::Committing | S::Blocked(Block::Hook { .. })) =>
+                    && matches!(
+                        self.state,
+                        S::Committing | S::Blocked(Block::Hook { .. } | Block::Held { .. })
+                    ) =>
             {
                 self.state = S::Pushing;
                 vec![A::Push]
             }
             E::NothingCommitted
                 if writes
-                    && matches!(self.state, S::Committing | S::Blocked(Block::Hook { .. })) =>
+                    && matches!(
+                        self.state,
+                        S::Committing | S::Blocked(Block::Hook { .. } | Block::Held { .. })
+                    ) =>
             {
                 self.settle()
             }
@@ -320,7 +353,7 @@ impl TeamMachine {
                     self.state = S::Squashing;
                     vec![A::Squash]
                 }
-                S::Blocked(Block::Hook { .. }) if writes => {
+                S::Blocked(Block::Hook { .. } | Block::Held { .. }) if writes => {
                     self.state = S::Committing;
                     vec![A::Commit]
                 }
@@ -443,7 +476,7 @@ impl TeamMachine {
         match self.state {
             TeamState::Idle
             | TeamState::Committing
-            | TeamState::Blocked(Block::Hook { .. } | Block::Refused { .. })
+            | TeamState::Blocked(Block::Hook { .. } | Block::Held { .. } | Block::Refused { .. })
                 if role == Role::Read =>
             {
                 self.settle()

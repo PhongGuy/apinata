@@ -33,6 +33,50 @@ fn secret() -> SyncFailure {
     }
 }
 
+/// Events that lead a writer to each state, by its name.
+fn every_state() -> Vec<(&'static str, Vec<E>)> {
+    let offline = || {
+        E::PullFailed(SyncFailure::Offline {
+            message: "down".into(),
+        })
+    };
+    vec![
+        ("idle", vec![]),
+        ("committing", vec![E::Changed, E::DebounceElapsed]),
+        ("pushing", pushing()),
+        ("pulling", vec![E::RemoteMoved]),
+        ("offline", vec![E::RemoteMoved, offline()]),
+        ("signed out", vec![E::SignedOut]),
+        (
+            "refused",
+            [pushing(), vec![E::PushFailed(secret())]].concat(),
+        ),
+        (
+            "squashing",
+            [pushing(), vec![E::PushFailed(secret()), E::Retry]].concat(),
+        ),
+        ("hook", vec![E::Changed, E::DebounceElapsed, refused()]),
+    ]
+}
+
+fn refused() -> E {
+    E::CommitRefused {
+        output: "no".into(),
+    }
+}
+
+fn held() -> E {
+    E::CommitHeld {
+        message: "a.txt".into(),
+    }
+}
+
+fn waiting() -> S {
+    S::Blocked(Block::Held {
+        message: "a.txt".into(),
+    })
+}
+
 #[test]
 fn the_role_picks_the_first_state() {
     assert_eq!(TeamMachine::new(Role::Write).state(), &S::Idle);
@@ -402,38 +446,7 @@ fn a_commit_that_could_not_be_tried_blocks_in_every_state_and_retry_pulls() {
     let failed = || E::CommitFailed {
         message: "in the way".into(),
     };
-    let offline = || {
-        E::PullFailed(SyncFailure::Offline {
-            message: "down".into(),
-        })
-    };
-    let states = [
-        ("idle", vec![]),
-        ("committing", vec![E::Changed, E::DebounceElapsed]),
-        ("pushing", pushing()),
-        ("pulling", vec![E::RemoteMoved]),
-        ("offline", vec![E::RemoteMoved, offline()]),
-        ("signed out", vec![E::SignedOut]),
-        (
-            "refused",
-            [pushing(), vec![E::PushFailed(secret())]].concat(),
-        ),
-        (
-            "squashing",
-            [pushing(), vec![E::PushFailed(secret()), E::Retry]].concat(),
-        ),
-        (
-            "hook",
-            vec![
-                E::Changed,
-                E::DebounceElapsed,
-                E::CommitRefused {
-                    output: "no".into(),
-                },
-            ],
-        ),
-    ];
-    for (name, mut events) in states {
+    for (name, mut events) in every_state() {
         events.push(failed());
         let (mut m, _) = run(Role::Write, events);
         let blocked = S::Blocked(Block::Failed {
@@ -454,4 +467,88 @@ fn a_reader_ignores_a_commit_that_could_not_be_tried() {
         }],
     );
     assert_eq!((m.state(), last), (&S::ReadOnly { paused: false }, vec![]));
+}
+
+#[test]
+fn a_held_commit_goes_on_after_the_next_one_lands() {
+    for (name, mut events) in every_state() {
+        events.push(held());
+        let (m, _) = run(Role::Write, events);
+        assert_eq!(m.state(), &waiting(), "{name}");
+        // The pull or squash that began with this commit is still owed.
+        let owed = matches!(name, "pulling" | "squashing");
+        let then = if owed { vec![A::Pull] } else { vec![] };
+
+        let mut by_change = m.clone();
+        assert_eq!(by_change.handle(E::Changed), [A::StartDebounce], "{name}");
+        assert_eq!(by_change.state(), &waiting(), "{name}");
+        assert_eq!(by_change.handle(E::DebounceElapsed), [A::Commit], "{name}");
+        let mut by_retry = m;
+        assert_eq!(by_retry.handle(E::Retry), [A::Commit], "{name}");
+        for mut m in [by_change, by_retry] {
+            assert_eq!(m.state(), &S::Committing, "{name}");
+            assert_eq!(m.handle(E::Committed), [A::Push], "{name}");
+            assert_eq!(m.handle(E::PushAccepted), then, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_held_commit_with_nothing_left_to_commit_settles() {
+    let saved = vec![E::Changed, E::DebounceElapsed, held()];
+    let again = vec![E::DebounceElapsed, E::NothingCommitted];
+    let (m, last) = run(Role::Write, [saved.clone(), again.clone()].concat());
+    assert_eq!((m.state(), last), (&S::Idle, vec![]));
+    let (m, last) = run(Role::Write, [vec![E::RemoteMoved, held()], again].concat());
+    assert_eq!((m.state(), last), (&S::Pulling, vec![A::Pull]));
+    // A flush commits in place, and what comes of it clears the block too.
+    let flushed = [saved, vec![E::Flush]].concat();
+    let (mut m, last) = run(Role::Write, flushed);
+    assert_eq!(
+        (m.state(), last),
+        (&waiting(), vec![A::CancelDebounce, A::Commit])
+    );
+    let mut landed = m.clone();
+    assert_eq!(landed.handle(E::Committed), [A::Push]);
+    assert_eq!(m.handle(E::NothingCommitted), Vec::<A>::new());
+    assert_eq!(m.state(), &S::Idle);
+}
+
+#[test]
+fn a_pull_stays_owed_however_often_the_commit_is_held() {
+    let events = vec![
+        E::RemoteMoved,
+        E::Flush,
+        held(),
+        held(),
+        E::Retry,
+        held(),
+        E::Retry,
+        E::NothingCommitted,
+    ];
+    let (m, last) = run(Role::Write, events);
+    assert_eq!((m.state(), last), (&S::Pulling, vec![A::Pull]));
+}
+
+#[test]
+fn a_remote_move_while_a_commit_waits_is_pulled_afterwards() {
+    for block in [held(), refused()] {
+        let events = vec![E::Changed, E::DebounceElapsed, block, E::RemoteMoved];
+        let (mut m, last) = run(Role::Write, events);
+        assert_eq!(last, Vec::<A>::new());
+        assert!(matches!(m.state(), S::Blocked(_)), "{:?}", m.state());
+        assert_eq!(m.handle(E::Retry), [A::Commit]);
+        assert_eq!(m.handle(E::NothingCommitted), [A::Pull]);
+    }
+}
+
+#[test]
+fn a_role_lowered_while_a_commit_is_held_settles_read_only() {
+    let reader = S::ReadOnly { paused: false };
+    let lowered = E::RoleChanged(Role::Read);
+    let events = vec![E::Changed, E::DebounceElapsed, held(), lowered];
+    let (mut m, _) = run(Role::Write, events);
+    assert_eq!(m.state(), &reader);
+    assert_eq!(m.handle(held()), Vec::<A>::new());
+    assert_eq!(m.state(), &reader);
 }

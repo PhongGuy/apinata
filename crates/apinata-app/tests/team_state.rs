@@ -841,3 +841,96 @@ fn a_file_spelled_differently_now_is_refused_and_its_row_stays(cx: &mut TestAppC
     }
     assert_eq!(clashes(cx, &s), []);
 }
+
+fn held_text(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    s.ws.read_with(cx, |w, _| match w.team_status(&s.root)?.state {
+        TeamState::Blocked(Block::Held { message }) => Some(message),
+        _ => None,
+    })
+}
+
+// Going back to the branch changes no file of the collection, only git's own.
+#[gpui_kit::test]
+fn a_git_change_wakes_a_held_sync(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let bare = shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    sb.git(col.path(), &["switch", "-q", "--detach"]);
+    std::fs::write(col.path().join("b.yml"), request("b", "http://x/b")).unwrap();
+    wait_for(cx, "the hold", |cx| held_text(cx, &s).is_some());
+    settle(cx);
+    assert!(!origin_has(&sb, &bare, "b.yml", "x/b"));
+    sb.git(col.path(), &["switch", "-q", "main"]);
+    wait_for(cx, "the push", |_| origin_has(&sb, &bare, "b.yml", "x/b"));
+}
+
+#[gpui_kit::test]
+fn conflicts_resolved_one_by_one_are_one_problem_event(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), with_notes());
+    shared_origin(&sb, col.path());
+    let both = |side: &str| {
+        write(
+            col.path(),
+            "a.yml",
+            &request("a", &format!("http://x/{side}")),
+        );
+        write(col.path(), "notes.txt", &format!("{side}\n"));
+        sb.commit_all(col.path(), side);
+    };
+    sb.git(col.path(), &["switch", "-q", "-c", "side"]);
+    both("side");
+    sb.git(col.path(), &["switch", "-q", "main"]);
+    both("main");
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let seen = events(cx, &s.ws);
+    sb.git_fails(col.path(), &["cherry-pick", "side"]);
+    wait_for(cx, "both files", |cx| {
+        held_text(cx, &s).is_some_and(|t| t.starts_with("a.yml and 1 more file have"))
+    });
+    settle(cx);
+    sb.git(col.path(), &["add", "a.yml"]);
+    wait_for(cx, "the other file", |cx| {
+        held_text(cx, &s).is_some_and(|t| t.starts_with("notes.txt has a conflict"))
+    });
+    settle(cx);
+    assert_eq!(problems(&seen), 1);
+}
+
+// A refused commit leaves its files in the index, which is a git change too: waking up for it
+// would commit again and again.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_git_change_wakes_no_other_state(cx: &mut TestAppContext) {
+    use apinata_app::git_status::GitChange;
+    let (sb, col) = (Sandbox::new(), collection());
+    shared_origin(&sb, col.path());
+    let runs = sb.path().join("runs");
+    hook(
+        &col.path().join(".git/hooks"),
+        "pre-commit",
+        &runs,
+        "echo nope >&2\nexit 1\n",
+    );
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    std::fs::write(col.path().join("b.yml"), request("b", "http://x/b")).unwrap();
+    wait_for(cx, "the hook block", |cx| {
+        blocked(cx, &s, |b| matches!(b, Block::Hook { .. }))
+    });
+    let shown_as = |cx: &mut TestAppContext, change: GitChange| {
+        s.ws.read_with(cx, |w, _| {
+            (w.git_changes(&s.root)).is_some_and(|c| c.get("b.yml") == Some(&change))
+        })
+    };
+    wait_for(cx, "b.yml staged", |cx| shown_as(cx, GitChange::Added));
+    settle(cx);
+    let before = runs_of(&runs);
+    sb.git(col.path(), &["reset", "-q"]);
+    wait_for(cx, "b.yml unstaged", |cx| {
+        shown_as(cx, GitChange::Untracked)
+    });
+    settle(cx);
+    assert_eq!(runs_of(&runs), before);
+}
