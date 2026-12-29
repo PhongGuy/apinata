@@ -177,7 +177,8 @@ fn a_twin_root_keeps_its_hint_and_the_name_gives_way(cx: &mut TestAppContext) {
     let [name0, whole0, _] = root_row(cx, wide.win, 0);
     let [name1, whole1, _] = root_row(cx, wide.win, 1);
     assert_eq!(name0.size.width, name1.size.width, "both names whole");
-    for width in [None, Some(200.)] {
+    // Saved widths count the 40 px icon strip: panels of 240 and 200 px, and the narrowest.
+    for width in [Some(280.), Some(240.), Some(100.)] {
         let t = twins(cx, width);
         let gap = cx
             .update_window(t.win, |_, w, _| {

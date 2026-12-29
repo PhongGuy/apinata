@@ -1,0 +1,918 @@
+//! The icon strip along the window's left edge: where it stands, whose width it takes, what
+//! its buttons run and how the keyboard walks them.
+
+use crate::support;
+
+use apinata_app::command::{Command, TreeOp};
+use apinata_app::icon_strip::{HISTORY_LOCKED_TIP, SEARCH_LOCKED_TIP, theme_icon};
+use apinata_app::request_editor::TabAreaRoom;
+use apinata_app::settings::ThemeChoice;
+use apinata_app::style::{SideRoom, side_room};
+use apinata_app::theme::next_theme;
+use apinata_core::ItemPath;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Bounds, Focusable as _, Modifiers, Pixels, Point, TestAppContext,
+    VisualTestContext, point, px, rems, size,
+};
+use support::*;
+
+const STRIP: &[&str] = &[
+    "strip-search",
+    "strip-history",
+    "strip-cookies",
+    "strip-preferences",
+    "strip-theme",
+];
+
+fn room(cx: &mut TestAppContext, s: &Started, w: f32, h: f32, zoom: f32) {
+    VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(w), px(h)));
+    set_prefs(cx, |p| p.zoom = zoom);
+    for _ in 0..3 {
+        frame(cx, s.win);
+    }
+}
+
+fn near(a: Pixels, b: f32) -> bool {
+    (f32::from(a) - b).abs() < 1.
+}
+
+fn tab_room(cx: &mut TestAppContext) -> Pixels {
+    cx.update(|cx| cx.global::<TabAreaRoom>().0)
+}
+
+fn label(cx: &mut TestAppContext, s: &Started, id: &'static str) -> String {
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, _| {
+        w.find(id).label().unwrap_or_default().to_owned()
+    })
+    .unwrap()
+}
+
+fn click(cx: &mut TestAppContext, s: &Started, id: &'static str) {
+    platform_click(cx, s.win, id);
+    frame(cx, s.win);
+}
+
+#[test]
+fn the_side_region_is_divided_between_the_strip_and_the_panel() {
+    let at = |preferred: f32, shown: bool, cap: f32| {
+        side_room(px(preferred), px(40.), shown, px(186.), px(cap))
+    };
+    let want = |panel: f32, from: f32, to: f32| SideRoom {
+        panel: px(panel),
+        range: px(from)..px(to),
+    };
+    // The default, a width over the cap, and one under the minimum.
+    assert_eq!(at(240., true, 512.), want(200., 186., 472.));
+    assert_eq!(at(700., true, 400.), want(360., 186., 360.));
+    assert_eq!(at(100., true, 512.), want(186., 186., 472.));
+    // Without the strip the panel is the same, and the whole cap is its own.
+    assert_eq!(at(240., false, 280.), want(200., 186., 280.));
+    // A cap under the minimum wins, as in a very narrow window.
+    assert_eq!(at(240., false, 128.), want(128., 128., 128.));
+}
+
+#[gpui_kit::test]
+fn the_strip_stands_left_of_the_sidebar_between_the_bars(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    let strip = bounds_of(cx, s.win, "icon-strip");
+    let panel = bounds_of(cx, s.win, "sidebar");
+    let tabs = bounds_of(cx, s.win, "tab-area");
+    let title = bounds_of(cx, s.win, "title-bar");
+    let status = bounds_of(cx, s.win, "status-bar");
+    assert!(
+        near(strip.left(), 0.) && near(strip.size.width, 40.),
+        "{strip:?}"
+    );
+    assert!(
+        near(panel.left(), 40.) && near(panel.size.width, 200.),
+        "{panel:?}"
+    );
+    assert!((f32::from(tabs.left()) - 240.).abs() < 4., "{tabs:?}");
+    assert!(
+        strip.top() >= title.bottom() - px(0.5),
+        "{strip:?} {title:?}"
+    );
+    assert!(
+        strip.bottom() <= status.top() + px(0.5),
+        "{strip:?} {status:?}"
+    );
+    assert!(near(tab_room(cx), 1040.), "the tabs keep today's width");
+}
+
+#[gpui_kit::test]
+fn the_strip_stays_when_the_sidebar_is_hidden(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    press_in_shell(cx, &s, &key("b"));
+    frame(cx, s.win);
+    assert!(!s.shell.read_with(cx, |sh, _| sh.sidebar_visible()));
+    assert!(present(cx, s.win, "icon-strip"));
+    assert!(near(tab_room(cx), 1240.));
+    let tabs = bounds_of(cx, s.win, "tab-area");
+    assert!((f32::from(tabs.left()) - 40.).abs() < 4., "{tabs:?}");
+}
+
+#[gpui_kit::test]
+fn a_window_under_720_ui_px_has_no_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    for (width, zoom, shows) in [
+        (720., 1., true),
+        (719., 1., false),
+        (1440., 2., true),
+        (1439., 2., false),
+    ] {
+        room(cx, &s, width, 800., zoom);
+        assert_eq!(present(cx, s.win, "icon-strip"), shows, "{width} at {zoom}");
+    }
+    room(cx, &s, 700., 800., 1.);
+    assert!(near(tab_room(cx), 700.), "no strip and no sidebar");
+    press_in_shell(cx, &s, &key("b"));
+    frame(cx, s.win);
+    frame(cx, s.win);
+    let panel = bounds_of(cx, s.win, "sidebar");
+    assert!(
+        near(panel.left(), 0.) && near(panel.size.width, 200.),
+        "{panel:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_strip_follows_the_zoom(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1500., 800., 2.);
+    let strip = bounds_of(cx, s.win, "icon-strip");
+    let panel = bounds_of(cx, s.win, "sidebar");
+    assert!(near(strip.size.width, 80.), "{strip:?}");
+    assert!(near(panel.size.width, 400.), "{panel:?}");
+}
+
+// Strip and panel add up to the width a drag chose, through a narrow window and back.
+#[gpui_kit::test]
+fn a_dragged_width_survives_the_strip_going_and_coming(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1000., 800., 1.);
+    drag(cx, &s, 300.);
+    assert!((saved(cx, &s) - 340.).abs() < 1., "{}", saved(cx, &s));
+    room(cx, &s, 700., 800., 1.);
+    room(cx, &s, 1000., 800., 1.);
+    let panel = bounds_of(cx, s.win, "sidebar");
+    assert!(near(panel.size.width, 300.), "{panel:?}");
+    assert!((saved(cx, &s) - 340.).abs() < 1., "{}", saved(cx, &s));
+}
+
+fn drag(cx: &mut TestAppContext, s: &Started, width: f32) {
+    let split = s.shell.read_with(cx, |sh, _| sh.split().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        split.update(cx, |sp, cx| sp.resize_panel(0, px(width), w, cx))
+    })
+    .unwrap();
+    frame(cx, s.win);
+    frame(cx, s.win);
+}
+
+fn saved(cx: &mut TestAppContext, s: &Started) -> f32 {
+    s.ws.read_with(cx, |w, cx| w.session().read(cx).get().sidebar_width)
+        .expect("a saved width")
+}
+
+// The width saved in a narrow window counts the strip that is not there, so neither the drag
+// itself nor the widening after it moves the panel's edge.
+#[gpui_kit::test]
+fn a_drag_in_a_narrow_window_keeps_its_width_when_widened(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 700., 800., 1.);
+    press_in_shell(cx, &s, &key("b"));
+    frame(cx, s.win);
+    frame(cx, s.win);
+    drag(cx, &s, 250.);
+    let panel = bounds_of(cx, s.win, "sidebar");
+    assert!(near(panel.size.width, 250.), "the drag holds: {panel:?}");
+    assert!((saved(cx, &s) - 290.).abs() < 1., "{}", saved(cx, &s));
+    room(cx, &s, 1000., 800., 1.);
+    assert!(present(cx, s.win, "icon-strip"));
+    let panel = bounds_of(cx, s.win, "sidebar");
+    assert!(near(panel.size.width, 250.), "{panel:?}");
+    assert!((saved(cx, &s) - 290.).abs() < 1., "{}", saved(cx, &s));
+}
+
+// A width saved at an older minimum shows raised to today's and is kept.
+#[gpui_kit::test]
+fn a_saved_width_under_the_minimum_is_raised_for_both(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    for (zoom, old, panel, region) in [(1., 186., 186., 226.), (2., 344., 344., 424.)] {
+        s.ws.update(cx, |w, cx| {
+            w.session()
+                .update(cx, |p, cx| p.update(cx, |st| st.sidebar_width = Some(old)))
+        });
+        room(cx, &s, 1500., 800., zoom);
+        let b = bounds_of(cx, s.win, "sidebar");
+        assert!(near(b.size.width, panel), "{zoom}: {b:?}");
+        assert!(
+            near(tab_room(cx), 1500. - region),
+            "{zoom}: {:?}",
+            tab_room(cx)
+        );
+        assert_eq!(saved(cx, &s), old, "{zoom}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_console_starts_right_of_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    press_in_shell(cx, &s, "ctrl-`");
+    frame(cx, s.win);
+    let dock = bounds_of(cx, s.win, "console-dock");
+    let strip = bounds_of(cx, s.win, "icon-strip");
+    assert!(near(dock.left(), 40.), "{dock:?}");
+    assert!(
+        strip.bottom() >= dock.bottom() - px(1.),
+        "{strip:?} {dock:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_buttons_are_square_and_inside_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    let strip = bounds_of(cx, s.win, "icon-strip");
+    let mut above = strip.top();
+    for id in STRIP.iter().copied() {
+        let b = bounds_of(cx, s.win, id);
+        assert!(
+            near(b.size.width, 32.) && near(b.size.height, 32.),
+            "{id} {b:?}"
+        );
+        assert!(
+            b.left() >= strip.left() && b.right() <= strip.right(),
+            "{id} {b:?}"
+        );
+        assert!(b.top() >= above, "{id} is out of order: {b:?}");
+        above = b.bottom();
+    }
+}
+
+#[gpui_kit::test]
+fn cookies_and_preferences_open_from_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    assert_eq!(label(cx, &s, "strip-cookies"), "Cookies…");
+    assert_eq!(label(cx, &s, "strip-preferences"), "Preferences…");
+    for (id, opens) in [
+        ("strip-cookies", "cookie-jar"),
+        ("strip-preferences", "preferences"),
+    ] {
+        click(cx, &s, id);
+        assert!(present(cx, s.win, opens), "{id} opens {opens}");
+        cx.update_window(s.win, |_, w, cx| w.close_dialog(cx))
+            .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        frame(cx, s.win);
+        assert!(!present(cx, s.win, opens), "{opens} closed");
+    }
+}
+
+#[gpui_kit::test]
+fn search_opens_from_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    assert_eq!(label(cx, &s, "strip-search"), "Search collection…");
+    click(cx, &s, "strip-search");
+    assert!(present(cx, s.win, "collection-search"));
+}
+
+#[gpui_kit::test]
+fn history_opens_from_the_strip_and_not_from_the_filter_row(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    assert!(
+        present(cx, s.win, "sidebar-expand-all"),
+        "the filter row is drawn"
+    );
+    assert!(!present(cx, s.win, "sidebar-history"));
+    assert!(
+        present(cx, s.win, "sidebar-filter-kbd"),
+        "the key hint has room again"
+    );
+    assert_eq!(label(cx, &s, "strip-history"), "History…");
+    click(cx, &s, "strip-history");
+    wait_real(cx, |cx| {
+        frame(cx, s.win);
+        present(cx, s.win, "history-palette")
+    });
+}
+
+// Only a dirty view is drawn after the open, so a strip that missed it would stay locked.
+#[gpui_kit::test]
+fn search_and_history_are_locked_until_a_collection_opens(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    let locked = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, _| {
+            STRIP
+                .iter()
+                .copied()
+                .filter(|id| w.find(*id).disabled() == Some(true))
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    assert_eq!(locked(cx), ["strip-search", "strip-history"]);
+    assert_eq!(label(cx, &s, "strip-search"), "Search collection…");
+    assert_eq!(label(cx, &s, "strip-history"), "History…");
+    let b = bounds_of(cx, s.win, "strip-search");
+    assert!(
+        near(b.size.width, 32.),
+        "a locked button stays square: {b:?}"
+    );
+    let col = two_requests();
+    let root = col.path().to_path_buf();
+    s.ws.update(cx, |w, cx| w.open(root.clone(), cx));
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    assert_eq!(locked(cx), Vec::<&str>::new());
+    s.ws.update(cx, |w, cx| w.close(&root, cx));
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    assert_eq!(locked(cx), ["strip-search", "strip-history"]);
+}
+
+// The scratch pad listed for a draft without a tab: there is no collection to search, but its
+// history opens, as it did from the filter row.
+#[gpui_kit::test]
+fn history_opens_with_only_the_scratch_pad_listed(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    let scratch = s.ws.update(cx, |w, cx| w.open_scratch(cx)).unwrap();
+    cx.run_until_parked();
+    // Sent directly, not through `new_draft`, so no tab opens for the draft.
+    let draft = Command::Tree(TreeOp::CreateDraftFromPresets {
+        parent: ItemPath::root(),
+    });
+    s.ws.update(cx, |w, cx| w.send(&scratch, draft, cx));
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    let (tabs, root, listed) = s.ws.read_with(cx, |w, cx| {
+        (
+            w.tabs().entries().len(),
+            w.current_root(),
+            w.listed_collections(cx).len(),
+        )
+    });
+    assert_eq!(
+        (tabs, root, listed),
+        (0, None, 1),
+        "only the scratch is listed"
+    );
+    let disabled = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(s.win, |_, w, _| w.find(id).disabled())
+            .unwrap()
+    };
+    assert_eq!(disabled(cx, "strip-search"), Some(true));
+    assert_ne!(disabled(cx, "strip-history"), Some(true));
+    click(cx, &s, "strip-history");
+    wait_real(cx, |cx| {
+        frame(cx, s.win);
+        present(cx, s.win, "history-palette")
+    });
+}
+
+#[test]
+fn the_theme_goes_round_and_its_first_step_shows() {
+    use ThemeChoice::{Dark, Light, System};
+    let round = |dark: bool| {
+        let mut at = System;
+        [(); 3].map(|()| {
+            at = next_theme(at, dark);
+            at
+        })
+    };
+    assert_eq!(round(false), [Dark, Light, System]);
+    assert_eq!(round(true), [Light, Dark, System]);
+}
+
+#[test]
+fn the_theme_icon_follows_the_choice() {
+    assert_eq!(theme_icon(ThemeChoice::System), IconName::SunMoon);
+    assert_eq!(theme_icon(ThemeChoice::Light), IconName::Sun);
+    assert_eq!(theme_icon(ThemeChoice::Dark), IconName::Moon);
+}
+
+// The test window's system is light.
+#[gpui_kit::test]
+fn the_theme_button_cycles_and_says_which_is_on(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    let dark = |cx: &mut TestAppContext| {
+        cx.update(|cx| gpui_kit::component::Theme::global(cx).mode.is_dark())
+    };
+    assert_eq!(label(cx, &s, "strip-theme"), "Theme: System");
+    assert!(!dark(cx));
+    for (name, is_dark) in [
+        ("Theme: Dark", true),
+        ("Theme: Light", false),
+        ("Theme: System", false),
+    ] {
+        click(cx, &s, "strip-theme");
+        assert_eq!(label(cx, &s, "strip-theme"), name);
+        assert_eq!(dark(cx), is_dark, "{name}");
+    }
+}
+
+// Going from System to Light under a light system changes no colour, so only the strip's own
+// notice can redraw its name.
+#[gpui_kit::test]
+fn a_choice_made_in_preferences_shows_in_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    set_prefs(cx, |p| p.theme = ThemeChoice::Light);
+    next_frame(cx, s.win);
+    let name = cx
+        .update_window(s.win, |_, w, _| {
+            w.find("strip-theme").label().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(name.as_deref(), Some("Theme: Light"));
+}
+
+// A settings write redraws the strip only when the theme choice moved.
+#[gpui_kit::test]
+fn an_unrelated_setting_never_redraws_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    let strip = s.shell.read_with(cx, |sh, _| sh.icon_strip().clone());
+    let renders = |cx: &mut TestAppContext| strip.read_with(cx, |v, _| v.renders());
+    next_frame(cx, s.win);
+    let before = renders(cx);
+    set_prefs(cx, |p| p.line_numbers = !p.line_numbers);
+    next_frame(cx, s.win);
+    assert_eq!(renders(cx), before);
+    set_prefs(cx, |p| p.theme = ThemeChoice::Dark);
+    next_frame(cx, s.win);
+    assert!(renders(cx) > before, "the theme choice does");
+}
+
+fn press(cx: &mut TestAppContext, s: &Started, k: &str) {
+    platform_press(cx, s.win, k);
+    // A scroll to the focused button takes a frame to see it and one to apply.
+    for _ in 0..3 {
+        frame(cx, s.win);
+    }
+}
+
+fn at(cx: &mut TestAppContext, s: &Started) -> Option<&'static str> {
+    STRIP.iter().copied().find(|id| holds_focus(cx, s.win, *id))
+}
+
+// An active window with a.yml open: focus listeners run only in an active one.
+fn ready(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    room(cx, &s, 1280., 800., 1.);
+    (col, s)
+}
+
+#[gpui_kit::test]
+fn the_arrows_walk_the_strip_and_wrap(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    tab_to(cx, s.win, "strip-search");
+    for want in [
+        "strip-history",
+        "strip-cookies",
+        "strip-preferences",
+        "strip-theme",
+        "strip-search",
+    ] {
+        press(cx, &s, "down");
+        assert_eq!(at(cx, &s), Some(want));
+    }
+    for (k, want) in [
+        ("up", "strip-theme"),
+        ("home", "strip-search"),
+        ("end", "strip-theme"),
+        ("ctrl-up", "strip-theme"),
+        ("escape", "strip-theme"),
+    ] {
+        press(cx, &s, k);
+        assert_eq!(at(cx, &s), Some(want), "{k}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_strip_is_one_tab_stop_before_the_filter(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let filter = s
+        .shell
+        .read_with(cx, |sh, _| sh.sidebar().clone())
+        .read_with(cx, |v, _| v.filter().clone());
+    let on_filter = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| {
+            filter.read(cx).focus_handle(cx).is_focused(w)
+        })
+        .unwrap()
+    };
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, "tab");
+    assert!(on_filter(cx), "Tab leaves the strip for the filter");
+    press(cx, &s, "shift-tab");
+    assert_eq!(at(cx, &s), Some("strip-search"));
+    press(cx, &s, "shift-tab");
+    assert_eq!(at(cx, &s), None, "the title bar comes before the strip");
+    // The strip remembers the button the arrows reached.
+    press(cx, &s, "tab");
+    press(cx, &s, "end");
+    press(cx, &s, "tab");
+    assert!(on_filter(cx));
+    press(cx, &s, "shift-tab");
+    assert_eq!(at(cx, &s), Some("strip-theme"));
+}
+
+#[gpui_kit::test]
+fn the_arrows_skip_locked_buttons(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    room(cx, &s, 1280., 800., 1.);
+    tab_to(cx, s.win, "strip-cookies");
+    press(cx, &s, "up");
+    assert_eq!(
+        at(cx, &s),
+        Some("strip-theme"),
+        "up wraps past the locked two"
+    );
+    press(cx, &s, "home");
+    assert_eq!(at(cx, &s), Some("strip-cookies"));
+}
+
+#[gpui_kit::test]
+fn a_click_leaves_the_focus_in_the_editor(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    click(cx, &s, "url");
+    assert!(holds_focus(cx, s.win, "url"));
+    click(cx, &s, "strip-theme");
+    assert_eq!(
+        label(cx, &s, "strip-theme"),
+        "Theme: Dark",
+        "the click landed"
+    );
+    assert!(holds_focus(cx, s.win, "url"));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    click(cx, &s, "strip-preferences");
+    assert!(present(cx, s.win, "preferences"));
+    close_with_escape(cx, &s);
+    assert!(
+        holds_focus(cx, s.win, "url"),
+        "closing gives the focus back"
+    );
+}
+
+#[gpui_kit::test]
+fn a_dialog_opened_by_enter_returns_to_its_button(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, "down");
+    press(cx, &s, "down");
+    press(cx, &s, "down");
+    assert_eq!(at(cx, &s), Some("strip-preferences"));
+    press(cx, &s, "enter");
+    assert!(present(cx, s.win, "preferences"));
+    close_with_escape(cx, &s);
+    assert_eq!(at(cx, &s), Some("strip-preferences"));
+}
+
+fn close_with_escape(cx: &mut TestAppContext, s: &Started) {
+    press(cx, s, "escape");
+    for _ in 0..4 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        frame(cx, s.win);
+    }
+    let open = cx
+        .update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
+        .unwrap();
+    assert!(!open, "Escape closes the dialog");
+}
+
+fn press_point(cx: &mut TestAppContext, s: &Started, at: Point<Pixels>) {
+    VisualTestContext::from_window(s.win, cx).simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+    frame(cx, s.win);
+}
+
+#[gpui_kit::test]
+fn a_click_beside_the_buttons_leaves_the_focus_in_the_editor(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    click(cx, &s, "url");
+    assert!(holds_focus(cx, s.win, "url"));
+    let gap = bounds_of(cx, s.win, "strip-gap").center();
+    press_point(cx, &s, gap);
+    assert!(holds_focus(cx, s.win, "url"), "the gap");
+    let strip = bounds_of(cx, s.win, "icon-strip");
+    press_point(cx, &s, strip.origin + point(px(2.), px(2.)));
+    assert!(holds_focus(cx, s.win, "url"), "the background");
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_locked_button_moves_no_focus(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    tab_to(cx, s.win, "app-menu");
+    click(cx, &s, "strip-search");
+    assert!(holds_focus(cx, s.win, "app-menu"));
+    assert!(!present(cx, s.win, "collection-search"));
+}
+
+// Presses each mouse button at `at` and reads the focus before the app settles, since focus
+// that lands on the window itself is handed back a moment later.
+fn press_keeps_focus(cx: &mut TestAppContext, s: &Started, at: Point<Pixels>) -> bool {
+    use gpui_kit::{InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent};
+    [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+        .into_iter()
+        .all(|button| {
+            let kept = cx
+                .update_window(s.win, |_, w, cx| {
+                    let before = w.focused(cx);
+                    assert!(before.is_some(), "something holds the focus");
+                    let down = MouseDownEvent {
+                        button,
+                        position: at,
+                        click_count: 1,
+                        ..Default::default()
+                    };
+                    let up = MouseUpEvent {
+                        button,
+                        position: at,
+                        click_count: 1,
+                        ..Default::default()
+                    };
+                    w.dispatch_event(down.to_platform_input(), cx);
+                    let kept = w.focused(cx) == before;
+                    w.dispatch_event(up.to_platform_input(), cx);
+                    kept
+                })
+                .unwrap();
+            cx.run_until_parked();
+            frame(cx, s.win);
+            kept
+        })
+}
+
+#[gpui_kit::test]
+fn a_press_beside_the_buttons_never_takes_the_focus(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    click(cx, &s, "url");
+    let gap = bounds_of(cx, s.win, "strip-gap").center();
+    assert!(press_keeps_focus(cx, &s, gap), "the gap");
+    let corner = bounds_of(cx, s.win, "icon-strip").origin + point(px(2.), px(2.));
+    assert!(press_keeps_focus(cx, &s, corner), "the background");
+}
+
+#[gpui_kit::test]
+fn a_press_on_a_locked_button_never_takes_the_focus(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    tab_to(cx, s.win, "app-menu");
+    let locked = bounds_of(cx, s.win, "strip-search").center();
+    assert!(press_keeps_focus(cx, &s, locked));
+}
+
+// Whether the focus is on something the last frame drew.
+fn drawn(cx: &mut TestAppContext, s: &Started) -> bool {
+    cx.update_window(s.win, |_, w, cx| {
+        w.focused(cx).is_some_and(|f| f.is_rendered(w))
+    })
+    .unwrap()
+}
+
+// Hiding the sidebar hands the focus on to the open tab, from the strip as from elsewhere.
+#[gpui_kit::test]
+fn hiding_the_sidebar_from_the_strip_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let shows = |cx: &mut TestAppContext| s.shell.read_with(cx, |sh, _| sh.sidebar_visible());
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, &key("b"));
+    assert!(!shows(cx));
+    assert!(drawn(cx, &s));
+    assert_eq!(at(cx, &s), None, "the open tab has the focus");
+    press(cx, &s, &key("b"));
+    assert!(shows(cx), "the same key shows it again");
+    assert!(drawn(cx, &s));
+}
+
+// The strip's button goes with the narrow window, or is locked as the last collection closes.
+#[gpui_kit::test]
+fn the_keyboard_is_never_stranded_by_the_strip(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    tab_to(cx, s.win, "strip-search");
+    room(cx, &s, 700., 800., 1.);
+    assert!(!present(cx, s.win, "icon-strip"));
+    assert!(drawn(cx, &s), "narrowed");
+    room(cx, &s, 1280., 800., 1.);
+    tab_to(cx, s.win, "strip-search");
+    s.ws.update(cx, |w, cx| w.close(&s.root, cx));
+    for _ in 0..3 {
+        frame(cx, s.win);
+    }
+    assert!(drawn(cx, &s), "closed");
+    tab_to(cx, s.win, "strip-cookies");
+}
+
+// Between the bars of a 480 px high window at 200% there is less room than five buttons need.
+#[gpui_kit::test]
+fn a_short_window_scrolls_the_focused_button_into_view(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    room(cx, &s, 1440., 480., 2.);
+    let strip = bounds_of(cx, s.win, "icon-strip");
+    let inside = |cx: &mut TestAppContext, id: &'static str| {
+        let b = bounds_of(cx, s.win, id);
+        b.top() >= strip.top() - px(0.5) && b.bottom() <= strip.bottom() + px(0.5)
+    };
+    assert!(!inside(cx, "strip-theme"), "the case needs an overflow");
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, "end");
+    assert!(inside(cx, "strip-theme"), "End shows the last button");
+    press(cx, &s, "home");
+    assert!(inside(cx, "strip-search"), "Home shows the first button");
+}
+
+// Whether the focused button's ring is painted with none of it cut off.
+fn ring_whole(cx: &mut TestAppContext, s: &Started, id: &'static str) -> bool {
+    use gpui_kit::component::ActiveTheme as _;
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let (ring, scale) = (cx.theme().ring, w.scale_factor());
+        let b = w.find(id).bounds();
+        whole_quads(w).into_iter().any(|q| {
+            let (at, shown) = (q.bounds, q.content_mask.bounds);
+            q.border_color == ring
+                && q.border_widths.left.0 > 0.
+                && (at.origin.y.0 - b.top().as_f32() * scale).abs() < 1.
+                && (at.size.height.0 - b.size.height.as_f32() * scale).abs() < 1.
+                && at.intersect(&shown) == at
+        })
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_ring_is_whole_on_every_button_in_a_short_window(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    cx.update(|cx| apinata_app::focus_mode::set(apinata_app::focus_mode::Modality::Keyboard, cx));
+    room(cx, &s, 1440., 480., 2.);
+    tab_to(cx, s.win, "strip-search");
+    for k in ["down", "up"] {
+        for _ in STRIP {
+            press(cx, &s, k);
+            let id = at(cx, &s).expect("an arrow stays in the strip");
+            assert!(ring_whole(cx, &s, id), "{id} after {k}");
+        }
+    }
+}
+
+// The remembered button is locked while focus is elsewhere: the next one that works is the stop
+// until it opens again.
+#[gpui_kit::test]
+fn a_remembered_button_that_gets_locked_is_no_tab_stop(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let stops = |cx: &mut TestAppContext| {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..60 {
+            seen.extend(at(cx, &s));
+            cx.update_window(s.win, |_, w, cx| w.focus_next(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        seen.into_iter().collect::<Vec<_>>()
+    };
+    tab_to(cx, s.win, "strip-search");
+    press(cx, &s, "down");
+    assert_eq!(at(cx, &s), Some("strip-history"));
+    press(cx, &s, "tab");
+    s.ws.update(cx, |w, cx| w.close(&s.root, cx));
+    cx.run_until_parked();
+    assert_eq!(stops(cx), ["strip-cookies"]);
+    s.ws.update(cx, |w, cx| w.open(s.root.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(stops(cx), ["strip-history"]);
+}
+
+// The boxes painted in the raised fill, a tooltip's among them.
+fn raised(cx: &mut TestAppContext, s: &Started) -> Vec<Bounds<Pixels>> {
+    use gpui_kit::component::ActiveTheme as _;
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        let fill: gpui_kit::Background = cx.theme().popover.into();
+        let scale = w.scale_factor();
+        whole_quads(w)
+            .into_iter()
+            .filter(|q| q.background == fill)
+            .map(|q| {
+                let (at, of) = (q.bounds.origin, q.bounds.size);
+                Bounds::new(
+                    point(px(at.x.0 / scale), px(at.y.0 / scale)),
+                    size(px(of.width.0 / scale), px(of.height.0 / scale)),
+                )
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+// The box of the tooltip `id` shows under a resting pointer. The kit's tooltip has no id to
+// find it by, so it is the raised box that was not there before.
+fn tip_of(cx: &mut TestAppContext, s: &Started, id: &'static str) -> Bounds<Pixels> {
+    let rest = |cx: &mut TestAppContext, id: &'static str| {
+        let to = bounds_of(cx, s.win, id).center();
+        VisualTestContext::from_window(s.win, cx).simulate_mouse_move(
+            to,
+            None,
+            Modifiers::default(),
+        );
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            frame(cx, s.win);
+        }
+    };
+    rest(cx, "strip-gap");
+    let before = raised(cx, s);
+    rest(cx, id);
+    let mut new = raised(cx, s);
+    new.retain(|b| !before.contains(b));
+    new.into_iter()
+        .max_by(|a, b| f32::from(a.size.width).total_cmp(&f32::from(b.size.width)))
+        .unwrap_or_else(|| panic!("{id} shows no tooltip"))
+}
+
+#[gpui_kit::test]
+fn a_tooltip_opens_right_of_its_button(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    for id in STRIP.iter().copied() {
+        let tip = tip_of(cx, &s, id);
+        let button = bounds_of(cx, s.win, id);
+        assert!(tip.left() >= button.right(), "{id}: {tip:?} {button:?}");
+        let middle = button.center().y;
+        assert!(
+            tip.top() <= middle && middle <= tip.bottom(),
+            "{id}: {tip:?} {button:?}"
+        );
+    }
+}
+
+// A kit tooltip's words cannot be read back, but the two reasons differ in width, and the
+// tooltip is as wide as its words and its own padding.
+#[gpui_kit::test]
+fn a_locked_button_says_why_in_its_tooltip(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    let mut wide = Vec::new();
+    for (id, reason) in [
+        ("strip-search", SEARCH_LOCKED_TIP),
+        ("strip-history", HISTORY_LOCKED_TIP),
+    ] {
+        let tip = tip_of(cx, &s, id).size.width;
+        let want = cx
+            .update_window(s.win, |_, w, cx| {
+                let rem = w.rem_size();
+                let mut run = w.text_style().to_run(reason.len());
+                run.font.family = cx.theme().font_family.clone();
+                let size = rems(0.875).to_pixels(rem);
+                let words = w
+                    .text_system()
+                    .shape_line(reason.into(), size, &[run], None)
+                    .width;
+                // Half a rem of padding and a 1 px border on either side.
+                words + rems(1.).to_pixels(rem) + px(2.)
+            })
+            .unwrap();
+        assert!((tip - want).abs() < px(2.), "{id}: {tip:?}, not {want:?}");
+        wide.push(want);
+    }
+    assert!((wide[0] - wide[1]).abs() > px(8.), "told apart: {wide:?}");
+}

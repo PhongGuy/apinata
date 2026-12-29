@@ -434,15 +434,21 @@ pub const EDITOR_HEIGHT: Rems = ui(300.);
 pub const JWT_BLOCK_MAX_HEIGHT: Rems = ui(240.);
 /// Size of the app icon in the no-collection state.
 pub const APP_ICON_SIZE: Rems = ui(64.);
-/// The sidebar width when the session has none; it follows the zoom, while a dragged width
-/// is saved and restored as px.
+/// The width of the icon strip and the sidebar together when the session has none; it follows
+/// the zoom, while a dragged width is saved and restored as px.
 pub const SIDEBAR_WIDTH: Rems = ui(240.);
-/// The most of the window's width the sidebar shows; a wider preferred width is kept but
-/// not shown.
+/// The most of the window's width the icon strip and the sidebar take together; a wider
+/// preferred width is kept but not shown.
 pub const SIDEBAR_MAX_SHARE: f32 = 0.4;
+/// Width of the icon strip along the window's left edge, its end border included.
+pub const STRIP_WIDTH: Rems = ui(40.);
+/// Side of a square icon strip button.
+pub const STRIP_BUTTON: Rems = ui(32.);
+/// Side of the icon in an icon strip button.
+pub const STRIP_ICON: Rems = ui(18.);
 /// The part of the narrowest sidebar that follows the zoom, unless the cap is narrower
-/// still: the filter row's three buttons, gaps and padding (98), the search icon (11.5) and
-/// a text area of about seven characters (48), measured at 100%.
+/// still: room for a root row's three buttons beside a name and its folder hint, which is
+/// more than the filter row needs.
 pub const SIDEBAR_MIN: Rems = ui(158.);
 /// The filter input's side paddings (11 each) and icon gap (6), fixed px at every zoom,
 /// which the narrowest sidebar adds to [`SIDEBAR_MIN`].
@@ -457,15 +463,44 @@ pub fn sidebar_min(window: &Window) -> Pixels {
 pub fn sidebar_min_at(zoom: f32) -> Pixels {
     at_zoom(SIDEBAR_MIN, zoom) + SIDEBAR_MIN_FIXED
 }
+
+/// How the side region is divided: the panel's shown width and the widths a drag may give it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideRoom {
+    /// The sidebar panel's shown width.
+    pub panel: Pixels,
+    /// The widths a drag may give the panel.
+    pub range: std::ops::Range<Pixels>,
+}
+
+/// Divides the side region. `preferred` is the wanted width of strip and panel together,
+/// also where the strip is not `shown`; `panel_min` is the narrowest panel. What shows never
+/// passes `cap`, which wins over the minimum.
+pub fn side_room(
+    preferred: Pixels,
+    strip: Pixels,
+    shown: bool,
+    panel_min: Pixels,
+    cap: Pixels,
+) -> SideRoom {
+    let most = if shown { cap - strip } else { cap };
+    let least = panel_min.min(most);
+    SideRoom {
+        panel: (preferred - strip).max(least).min(most),
+        range: least..most,
+    }
+}
+
 /// The part of the narrowest filter field that shows its key hint which follows the zoom:
-/// icon and gap (15), placeholder (41) and hint (42), measured at 100%.
-pub const FILTER_HINT_MIN_CONTENT: Rems = ui(98.);
-/// The kit input's two side paddings, 11 px each at every zoom.
-pub const INPUT_SIDE_PADDINGS: Pixels = px(22.);
+/// icon (11.5), placeholder (41) and hint (42), measured at 100%.
+pub const FILTER_HINT_MIN_CONTENT: Rems = ui(95.);
+/// What the kit input adds around them at every zoom: two side paddings of 11 px and a 6 px
+/// gap on either side of the text.
+pub const FILTER_HINT_FIXED: Pixels = px(34.);
 
 /// The narrowest filter field that shows its key hint, at `window`'s zoom.
 pub fn filter_hint_min_field(window: &Window) -> Pixels {
-    resolve(FILTER_HINT_MIN_CONTENT, window) + INPUT_SIDE_PADDINGS
+    resolve(FILTER_HINT_MIN_CONTENT, window) + FILTER_HINT_FIXED
 }
 /// The console dock's height each time it opens; neither it nor a dragged height is kept.
 pub const DOCK_HEIGHT: Rems = ui(240.);

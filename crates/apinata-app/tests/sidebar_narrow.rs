@@ -1,4 +1,4 @@
-//! The sidebar at its real 240 px width: long labels stay inside their row and the panel.
+//! The sidebar at its real 200 px width: long labels stay inside their row and the panel.
 
 use crate::support;
 
