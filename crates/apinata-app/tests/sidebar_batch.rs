@@ -716,3 +716,13 @@ fn sources_kept_later_join_the_unsaved_notice_once_each() {
         )
     );
 }
+
+#[test]
+fn an_item_that_was_already_there_is_no_failure() {
+    let mut b = batch(Verb::Move);
+    for (id, p) in [(5, "a.yml"), (6, "b.yml"), (7, "f/c.yml")] {
+        assert!(b.record(&root(), 0, &notice(id, NoticeKind::Unmoved(ip(p)))));
+    }
+    assert!(b.is_finished());
+    assert_eq!(b.summary(), None);
+}

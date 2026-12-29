@@ -553,3 +553,150 @@ fn the_renumber_warning_precedes_the_moved_notice_through_the_shell(cx: &mut Tes
     assert!(text[0].contains("RO/folder.yml"), "{text:?}");
     assert!(!text[0].contains(&root.display().to_string()), "{text:?}");
 }
+
+fn move_op(item: &str, to: DropTarget) -> Command {
+    tree_op(TreeOp::Move { item: ip(item), to })
+}
+
+#[gpui_kit::test]
+fn a_move_that_changes_nothing_says_so(cx: &mut TestAppContext) {
+    let dir = two_requests();
+    let model = open(cx, &dir);
+    for to in [
+        DropTarget::After(ip("a.yml")),
+        DropTarget::End(ItemPath::root()),
+        DropTarget::Inside(ItemPath::root()),
+    ] {
+        send(cx, &model, move_op("b.yml", to.clone()));
+        cx.run_until_parked();
+        let got = notices(cx, &model);
+        assert_eq!(got, [NoticeKind::Unmoved(ip("b.yml"))], "{to:?}");
+    }
+    // A reorder keeps its path too, but it did change something.
+    send(
+        cx,
+        &model,
+        move_op("b.yml", DropTarget::Before(ip("a.yml"))),
+    );
+    cx.run_until_parked();
+    assert!(notices(cx, &model).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_move_to_the_end_can_be_put_back(cx: &mut TestAppContext) {
+    let dir = two_requests();
+    let read = |rel: &str| std::fs::read_to_string(dir.path().join(rel)).unwrap();
+    let before = (read("a.yml"), read("b.yml"));
+    let model = open(cx, &dir);
+    let id = send(
+        cx,
+        &model,
+        move_op("a.yml", DropTarget::End(ItemPath::root())),
+    );
+    cx.run_until_parked();
+    assert_eq!(read("a.yml"), before.0.replace("seq: 1", "seq: 2"));
+    assert_eq!(read("b.yml"), before.1);
+    let back = TreeOp::Place {
+        item: ip("a.yml"),
+        to: ip("a.yml"),
+        before: id,
+    };
+    send(cx, &model, tree_op(back));
+    cx.run_until_parked();
+    assert_eq!((read("a.yml"), read("b.yml")), before);
+}
+
+#[gpui_kit::test]
+fn a_move_to_the_end_of_a_folder_follows_its_rename(cx: &mut TestAppContext) {
+    let dir = tree();
+    let model = open(cx, &dir);
+    let rename = TreeOp::Rename {
+        item: ip("admin"),
+        name: "people".into(),
+        rename_file: true,
+    };
+    send(cx, &model, tree_op(rename));
+    send(cx, &model, move_op("a.yml", DropTarget::End(ip("admin"))));
+    cx.run_until_parked();
+    assert!(dir.path().join("people/a.yml").exists());
+}
+
+/// The notices of one command that a read-only `locked` stops, or `None` where permissions are
+/// not enforced.
+#[cfg(unix)]
+fn notices_with_locked(
+    cx: &mut TestAppContext,
+    dir: &tempfile::TempDir,
+    locked: &str,
+    command: Command,
+) -> Option<Vec<NoticeKind>> {
+    let model = open(cx, dir);
+    let at = dir.path().join(locked);
+    let _g = crate::support::ModeGuard::set(&at, 0o555);
+    if std::fs::write(at.join("probe"), "").is_ok() {
+        return None; // running as root: permissions do not block writes
+    }
+    send(cx, &model, command);
+    cx.run_until_parked();
+    Some(notices(cx, &model))
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_reorder_that_stops_halfway_says_so_before_it_fails(cx: &mut TestAppContext) {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("RO/folder.yml", &folder("RO").replace("seq: 1", "seq: 9")),
+        ("a.yml", &request("a", "http://x/0")),
+        ("b.yml", &request("b", "http://x/0")),
+    ]);
+    let up = move_op("b.yml", DropTarget::Before(ip("a.yml")));
+    let Some(got) = notices_with_locked(cx, &dir, "RO", up) else {
+        return;
+    };
+    let [NoticeKind::Halfway(item), NoticeKind::Failed { .. }] = got.as_slice() else {
+        panic!("{got:?}")
+    };
+    assert_eq!(item, &ip("b.yml"));
+}
+
+// The name inside the folder is written before the read-only root refuses the directory's.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_rename_that_stops_halfway_says_so_before_it_fails(cx: &mut TestAppContext) {
+    let dir = tree();
+    let rename = tree_op(TreeOp::Rename {
+        item: ip("admin"),
+        name: "people".into(),
+        rename_file: true,
+    });
+    let Some(got) = notices_with_locked(cx, &dir, "", rename) else {
+        return;
+    };
+    let [NoticeKind::Halfway(item), NoticeKind::Failed { .. }] = got.as_slice() else {
+        panic!("{got:?}")
+    };
+    assert_eq!(item, &ip("admin"));
+    let text = std::fs::read_to_string(dir.path().join("admin/folder.yml")).unwrap();
+    assert!(text.contains("name: people"), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_move_or_rename_refused_before_any_write_only_fails(cx: &mut TestAppContext) {
+    let dir = tree();
+    let model = open(cx, &dir);
+    let blank = TreeOp::Rename {
+        item: ip("a.yml"),
+        name: " ".into(),
+        rename_file: true,
+    };
+    for command in [
+        tree_op(blank),
+        move_op("admin", DropTarget::End(ip("a.yml"))),
+    ] {
+        send(cx, &model, command);
+        cx.run_until_parked();
+        let got = notices(cx, &model);
+        assert!(matches!(got[..], [NoticeKind::Failed { .. }]), "{got:?}");
+    }
+}

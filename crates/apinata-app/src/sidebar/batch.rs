@@ -289,9 +289,10 @@ impl Batch {
             self.partly.insert(notice.command);
         }
         let outcome = match &notice.kind {
-            NoticeKind::Deleted(_) | NoticeKind::Trashed { .. } | NoticeKind::Moved { .. } => {
-                Ok(())
-            }
+            NoticeKind::Deleted(_)
+            | NoticeKind::Trashed { .. }
+            | NoticeKind::Moved { .. }
+            | NoticeKind::Unmoved(_) => Ok(()),
             NoticeKind::Created(_) if self.verb == Verb::Paste => Ok(()),
             NoticeKind::Restored(_) if self.verb == Verb::Restore => Ok(()),
             NoticeKind::Failed { message, .. } => Err(message.clone()),
