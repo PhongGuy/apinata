@@ -2,12 +2,13 @@
 //! they are sent, a git that fails, and files of mine that a command would replace.
 #![cfg(unix)]
 
-use crate::git_support::{Sandbox, path_with, real_git};
+use crate::git_support::{Sandbox, path_with, real_git, write};
 use crate::git_sync::{local_commit, rev, wrapped};
 use crate::rewritten_history::{
-    SECRET, disagree, hand, kept, publish, refused, rewrite, run_named, send, sent, shared,
+    KINDS, SECRET, disagree, hand, kept, merge_zed, publish, purge_zed, refused, rewrite,
+    run_named, send, sent, shared,
 };
-use crate::team_rebase::edit;
+use crate::team_rebase::{edit, teammate};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -285,4 +286,246 @@ fn a_branch_made_from_a_pull_request_is_published() {
     local_commit(&sb, &col, "mine.txt");
     publish(&sb, &col).unwrap();
     assert!(sent(&sb).contains("theirs.txt"));
+}
+
+/// One server under two addresses that look different, here a link.
+fn alias(sb: &Sandbox, col: &Path) {
+    let alias = sb.path().join("alias.git");
+    std::os::unix::fs::symlink(bare(sb), &alias).unwrap();
+    let args = ["remote", "set-url", "--push", "origin"];
+    sb.git(col, &[&args[..], &[alias.to_str().unwrap()]].concat());
+}
+
+#[test]
+fn a_purge_behind_another_address_is_seen_after_a_pull() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    alias(&sb, &col);
+    write(&col, "own.yml", "token: own-secret\n");
+    sb.commit_all(&col, "own secret");
+    send(&sb, &col).unwrap();
+    hand(&sb, &col).unwrap();
+    sb.git(&bare(&sb), &["update-ref", "refs/heads/main", "main~1"]);
+    sb.git(&col, &["fetch", "-q"]);
+    local_commit(&sb, &col, "later.txt");
+    refused(send(&sb, &col));
+    assert!(!on_server(&sb).contains("own-secret"));
+}
+
+/// Pushes go to another server than fetches; both histories were replaced, or only the fetched one.
+#[test]
+fn a_rewrite_on_the_server_i_fetch_from_stops_a_push_to_another() {
+    for how in KINDS {
+        for both in [false, true] {
+            let sb = Sandbox::new();
+            let col = shared(&sb);
+            let args = ["clone", "-q", "--bare", "origin.git", "p.git"];
+            sb.git(sb.path(), &args);
+            let p = sb.path().join("p.git");
+            let args = ["remote", "set-url", "--push", "origin"];
+            sb.git(&col, &[&args[..], &[p.to_str().unwrap()]].concat());
+            local_commit(&sb, &col, "mine.txt");
+            rewrite(&sb, how);
+            if both {
+                let from = bare(&sb);
+                sb.git(&p, &["fetch", "-q", from.to_str().unwrap(), "+main:main"]);
+            }
+            let before = rev(&sb, &p, "main");
+            sb.git(&col, &["fetch", "-q"]);
+            refused(send(&sb, &col));
+            if how != "root" {
+                sb.git(&col, &["merge", "-q", "-m", "both", "origin/main"]);
+                refused(send(&sb, &col));
+            }
+            assert_eq!(rev(&sb, &p, "main"), before, "{how} {both}");
+        }
+    }
+}
+
+/// The tracking refs of `origin/x` lie among those of `origin`.
+#[test]
+fn a_remote_below_another_does_not_hide_a_purge() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let args = ["clone", "-q", "--bare", "origin.git", "other.git"];
+    sb.git(sb.path(), &args);
+    let other = sb.path().join("other.git");
+    let url = other.to_str().unwrap();
+    sb.git(&col, &["config", "remote.origin/x.url", url]);
+    let spec = "+refs/heads/*:refs/remotes/origin/x/*";
+    sb.git(&col, &["config", "remote.origin/x.fetch", spec]);
+    sb.git(&col, &["fetch", "-q", "origin/x"]);
+    rewrite(&sb, "last");
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    refused(publish(&sb, &col));
+    assert!(!on_server(&sb).contains(SECRET));
+}
+
+/// The target of the named rebase is replaced as well before I run it.
+#[test]
+fn a_rebase_run_late_is_caught_by_the_next_look() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    local_commit(&sb, &col, "mine.txt");
+    rewrite(&sb, "purged");
+    let seed = sb.path().join("seed");
+    edit(&sb, &seed, &[("n1.yml", Some("token: n1-secret\n"))]);
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+    let (stale, _) = refused(hand(&sb, &col));
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    sb.git(&col, &["fetch", "-q"]);
+    run_named(&sb, &col, &stale);
+    let (next, _) = refused(send(&sb, &col));
+    run_named(&sb, &col, &next);
+    send(&sb, &col).unwrap();
+    let all = on_server(&sb);
+    assert!(all.contains("mine.txt"));
+    assert!(!all.contains(SECRET) && !all.contains("n1-secret"));
+}
+
+/// The reset is named because `zed` is still there; it is purged before I run it.
+#[test]
+fn a_reset_run_late_sends_nothing_removed() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    local_commit(&sb, &col, "mine.txt");
+    merge_zed(&sb, &col);
+    rewrite(&sb, "purged");
+    let (named, _) = refused(hand(&sb, &col));
+    assert!(matches!(named, WayOut::Reset { .. }), "{named:?}");
+    purge_zed(&sb);
+    sb.git(&col, &["fetch", "-q"]);
+    run_named(&sb, &col, &named);
+    local_commit(&sb, &col, "after.txt");
+    send(&sb, &col).unwrap();
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    publish(&sb, &col).unwrap();
+    let all = on_server(&sb);
+    assert!(!all.contains(SECRET) && !all.contains("zed-secret"));
+    let names = kept(&sb, &col);
+    let mine = names.iter().find(|n| n.ends_with("/mine")).unwrap();
+    sb.git(&col, &["cat-file", "-e", &format!("{mine}:mine.txt")]);
+}
+
+#[test]
+fn a_branch_replaced_four_times_brings_nothing_back() {
+    for empty in [false, true] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        let seed = sb.path().join("seed");
+        for n in 0..4 {
+            let secret = format!("token: secret-{n}\n");
+            teammate(&sb, &[(&format!("s{n}.yml"), Some(&secret))]);
+            hand(&sb, &col).unwrap();
+            if empty {
+                sb.git(&col, &["reflog", "expire", "--expire=all", "--all"]);
+            }
+            local_commit(&sb, &col, &format!("mine{n}.txt"));
+            sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+            sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+            let (way, _) = refused(hand(&sb, &col));
+            refused(send(&sb, &col));
+            run_named(&sb, &col, &way);
+            send(&sb, &col).unwrap();
+        }
+        let all = on_server(&sb);
+        assert!(!all.contains("secret-"), "{empty}");
+        for n in 0..4 {
+            assert!(all.contains(&format!("mine{n}.txt")));
+        }
+    }
+}
+
+/// Only `feat/x` is replaced.
+#[test]
+fn names_that_begin_alike_are_told_apart() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let seed = sb.path().join("seed");
+    let mut names = vec!["feat/x", "feat/x-y", "feat/x.y", "feat/xy"];
+    names.extend(["origin/main", "@", "a@b"]);
+    if cfg!(target_os = "linux") {
+        // Elsewhere the disk takes it for the first one.
+        names.push("Feat/x");
+    }
+    for name in &names {
+        sb.git(&seed, &["switch", "-q", "-c", "work", "main"]);
+        edit(&sb, &seed, &[("f.yml", Some(&format!("of <{name}>\n")))]);
+        let to = format!("work:refs/heads/{name}");
+        sb.git(&seed, &["push", "-q", "origin", &to]);
+        sb.git(&seed, &["switch", "-q", "main"]);
+        sb.git(&seed, &["branch", "-q", "-D", "work"]);
+    }
+    sb.git(&col, &["fetch", "-q"]);
+    for (n, name) in names.iter().enumerate() {
+        let from = format!("refs/remotes/origin/{name}");
+        let mine = format!("t{n}");
+        sb.git(&col, &["switch", "-q", "--no-track", "-c", &mine, &from]);
+        local_commit(&sb, &col, &format!("t{n}.txt"));
+    }
+    sb.git(&bare(&sb), &["update-ref", "refs/heads/feat/x", "main"]);
+    for n in 0..names.len() {
+        sb.git(&col, &["switch", "-q", &format!("t{n}")]);
+        match (n, publish(&sb, &col)) {
+            (0, Err(SyncError::Rewritten { branch, bases, .. })) => {
+                assert_eq!((branch.as_str(), bases.len()), ("feat/x", 1));
+            }
+            (0, other) => panic!("{other:?}"),
+            (_, got) => {
+                got.unwrap();
+            }
+        }
+    }
+    assert!(!on_server(&sb).contains("of <feat/x>"));
+}
+
+#[test]
+fn a_shallow_clone_does_not_publish_the_purged_commit() {
+    for how in KINDS {
+        let sb = Sandbox::new();
+        shared(&sb);
+        let url = format!("file://{}", bare(&sb).display());
+        sb.git(sb.path(), &["clone", "-q", "--depth", "1", &url, "cut"]);
+        let cut = sb.path().join("cut");
+        local_commit(&sb, &cut, "mine.txt");
+        rewrite(&sb, how);
+        let _ = hand(&sb, &cut);
+        sb.git(&cut, &["switch", "-q", "-c", "topic"]);
+        let (way, _) = refused(publish(&sb, &cut));
+        assert!(!on_server(&sb).contains(SECRET), "{how}");
+        run_named(&sb, &cut, &way);
+        publish(&sb, &cut).unwrap();
+        assert!(!on_server(&sb).contains(SECRET), "{how}");
+    }
+}
+
+/// A merged branch is deleted, tags come along, and a branch the server lost is published again.
+#[test]
+fn ordinary_team_work_is_never_refused() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "-c", "zed"]);
+    edit(&sb, &seed, &[("zed.yml", Some("z\n"))]);
+    sb.git(&seed, &["push", "-q", "origin", "zed"]);
+    sb.git(&seed, &["switch", "-q", "main"]);
+    sb.git(&col, &["fetch", "-q"]);
+    let args = ["merge", "-q", "--no-ff", "-m", "zed", "origin/zed"];
+    sb.git(&col, &args);
+    send(&sb, &col).unwrap();
+    sb.git(&seed, &["push", "-q", "origin", ":zed"]);
+    hand(&sb, &col).unwrap();
+    sb.git(&col, &["tag", "-a", "v1", "-m", "v1"]);
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    publish(&sb, &col).unwrap();
+    local_commit(&sb, &col, "t.txt");
+    send(&sb, &col).unwrap();
+    sb.git(&bare(&sb), &["update-ref", "-d", "refs/heads/topic"]);
+    publish(&sb, &col).unwrap();
+    sb.git(&col, &["switch", "-q", "main"]);
+    sb.git(&seed, &["pull", "-q", "--ff-only", "origin", "main"]);
+    teammate(&sb, &[("later.txt", Some("l\n"))]);
+    hand(&sb, &col).unwrap();
+    assert!(kept(&sb, &col).is_empty());
 }
