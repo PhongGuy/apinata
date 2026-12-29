@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use super::model::NodeKind;
+use crate::snapshot::{Row, RowKind};
 use crate::stale::is_within;
 use crate::style;
 
@@ -107,6 +108,56 @@ pub fn multi_drop(items: &[ItemPath], target: &ItemPath, kind: NodeKind) -> Opti
         .cloned()
         .collect();
     (!moving.is_empty()).then_some(moving)
+}
+
+/// A drop on the empty space below the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceDrop {
+    /// The items to send to the end of the top level, in sidebar order.
+    pub items: Vec<ItemPath>,
+    /// The top-level row they land after, when they all land in one known place.
+    pub after: Option<ItemPath>,
+}
+
+/// What dropping `items` there does; `rows` are all rows of their collection. None when nothing
+/// would move.
+pub fn space_drop(items: &[ItemPath], rows: &[Row]) -> Option<SpaceDrop> {
+    let is_folder = |r: &Row| r.kind == RowKind::Folder;
+    // Without an order, a top-level item has no other place at the top level to go to.
+    let dragged: Vec<&Row> = (rows.iter())
+        .filter(|r| items.contains(&r.path) && (r.depth > 0 || r.orderable))
+        .collect();
+    // Folders and the rest each have an order of their own, so each kind has its own end.
+    let settled = |folders: bool| {
+        let of_kind = |r: &&Row| is_folder(r) == folders;
+        let paths = |rows: Vec<&Row>| rows.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        let ordered = (rows.iter().filter(of_kind)).filter(|r| r.depth == 0 && r.orderable);
+        let items = dragged.iter().copied().filter(of_kind);
+        paths(ordered.collect()).ends_with(&paths(items.collect()))
+    };
+    let (folders_stay, others_stay) = (settled(true), settled(false));
+    let moving: Vec<&Row> = (dragged.iter().copied())
+        .filter(|r| {
+            !if is_folder(r) {
+                folders_stay
+            } else {
+                others_stay
+            }
+        })
+        .collect();
+    let folders = is_folder(moving.first()?);
+    let one_place = (moving.iter()).all(|r| r.orderable && is_folder(r) == folders);
+    let last = |folders: bool| (rows.iter()).rfind(|r| r.depth == 0 && is_folder(r) == folders);
+    let after = match last(folders) {
+        // An item may land on either side of a last row without an order.
+        Some(row) => row.orderable.then_some(row),
+        // The first request stands below the folders, whatever order they have.
+        None => last(true),
+    };
+    Some(SpaceDrop {
+        items: moving.iter().map(|r| r.path.clone()).collect(),
+        after: after.filter(|_| one_place).map(|r| r.path.clone()),
+    })
 }
 
 /// The payload of a row being dragged.
