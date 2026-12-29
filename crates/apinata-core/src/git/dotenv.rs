@@ -242,6 +242,51 @@ pub(super) fn take_out(
     }
 }
 
+/// The path of every file in HEAD, submodules left out, as git's own bytes.
+fn head_files(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
+    let listed = printed(
+        &["ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+        top,
+        options,
+    )?;
+    let mut found = Vec::new();
+    for entry in listed.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
+        let Some(path) = entry.splitn(2, |&b| b == b'\t').nth(1) else {
+            let why = "git listed its files in an unknown way";
+            return Err(GitError::Malformed(why.to_owned()));
+        };
+        if !entry.starts_with(b"160000 ") {
+            found.push(path.to_vec());
+        }
+    }
+    Ok(found)
+}
+
+/// Make the index forget every `.env` that HEAD does not have, so that a hard reset leaves the
+/// files alone. Unlike an automatic commit this also covers one in an open conflict.
+pub(super) fn release_dotenv(top: &Path, options: &GitOptions) -> Result<(), GitError> {
+    let indexed = || dotenv_among(&["ls-files", "--cached", "-z"], top, options);
+    let mut mine = indexed()?;
+    if mine.is_empty() {
+        return Ok(());
+    }
+    let head = head_files(top, options)?;
+    mine.retain(|path| !head.contains(path));
+    // Git lists a path in a conflict once for each side.
+    mine.dedup();
+    if mine.is_empty() {
+        return Ok(());
+    }
+    take_out(top, &mine, options)?;
+    match indexed()?.iter().find(|path| mine.contains(path)) {
+        None => Ok(()),
+        Some(file) => {
+            let why = format!("git left {} in its index", shown(file));
+            Err(GitError::Malformed(why))
+        }
+    }
+}
+
 /// Something unfinished that takes files from commits which HEAD does not have.
 struct Operation {
     name: &'static str,

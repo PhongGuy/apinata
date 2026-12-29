@@ -836,3 +836,96 @@ fn an_env_saved_right_before_the_clean_is_kept() {
     safe(&sb, &col, "api/.env");
     assert!(!col.join("new.txt").exists());
 }
+
+#[test]
+fn discard_keeps_a_staged_new_env() {
+    let adds: [&[&str]; 2] = [&["add", "-f"], &["add", "-f", "-N"]];
+    for add in adds {
+        for file in [".env", "api/v1/.env"] {
+            let sb = Sandbox::new();
+            let col = base_with(&sb, &[]);
+            write(&col, file, SECRET);
+            sb.git(&col, &[add, &[file]].concat());
+            discard_changes(&col, &sb.options()).unwrap();
+            safe(&sb, &col, file);
+            assert_eq!(sb.git(&col, &["ls-files", "--", file]), "", "{add:?}");
+            assert!(clean(&sb, &col));
+        }
+    }
+}
+
+#[test]
+fn discard_keeps_an_env_in_an_open_conflict() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[(".env", Some(TEAMS))]);
+    sb.git(&col, &["switch", "-q", "-c", "old"]);
+    edit(&sb, &col, &[(".env", Some("HOST=old\n"))]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    edit(&sb, &col, &[(".env", None)]);
+    sb.git_fails(&col, &["merge", "-q", "old"]);
+    write(&col, ".env", SECRET);
+    discard_changes(&col, &sb.options()).unwrap();
+    safe(&sb, &col, ".env");
+    assert!(!col.join(".git/MERGE_HEAD").exists());
+    assert!(clean(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_keeps_a_staged_env_that_is_a_link() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let outside = sb.path().join("outside.env");
+    fs::write(&outside, SECRET).unwrap();
+    std::os::unix::fs::symlink(&outside, col.join(".env")).unwrap();
+    sb.git(&col, &["add", "-f", ".env"]);
+    discard_changes(&col, &sb.options()).unwrap();
+    assert_eq!(fs::read_link(col.join(".env")).unwrap(), outside);
+}
+
+#[test]
+fn discard_changes_nothing_while_the_index_is_locked() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    write(&col, ".env", SECRET);
+    sb.git(&col, &["add", "-f", ".env"]);
+    write(&col, "a.txt", "mine\n");
+    write(&col, ".git/index.lock", "");
+    let told = stopped(discard_changes(&col, &sb.options()));
+    assert!(told.starts_with("Nothing was discarded: "), "{told}");
+    assert!(told.contains("index.lock"), "{told}");
+    assert_eq!(text(&col, "a.txt"), "mine\n");
+    assert_eq!(text(&col, ".env"), SECRET);
+    fs::remove_file(col.join(".git/index.lock")).unwrap();
+    discard_changes(&col, &sb.options()).unwrap();
+    safe(&sb, &col, ".env");
+    assert_eq!(text(&col, "a.txt"), "a\n");
+}
+
+#[test]
+fn a_discard_that_was_cut_off_is_finished_by_the_next_one() {
+    // How many of the steps that change something ran before the end: rule, index, reset.
+    for done in 0..=3 {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[(".gitignore", Some("target/\n"))]);
+        write(&col, ".gitignore", "target/\n.env\n");
+        write(&col, ".env", SECRET);
+        write(&col, "new.txt", "n\n");
+        sb.git(&col, &["add", "-f", ".env"]);
+        if done >= 1 {
+            write(&col, ".git/info/exclude", ".env\n");
+        }
+        if done >= 2 {
+            sb.git(&col, &["rm", "-q", "--cached", ".env"]);
+        }
+        if done >= 3 {
+            sb.git(&col, &["reset", "-q", "--hard", "HEAD"]);
+        }
+        discard_changes(&col, &sb.options()).unwrap();
+        safe(&sb, &col, ".env");
+        assert_eq!(text(&col, ".gitignore"), "target/\n", "{done}");
+        assert!(!col.join("new.txt").exists(), "{done}");
+        assert_eq!(rules(&col), 1);
+        assert!(clean(&sb, &col), "{done}");
+    }
+}

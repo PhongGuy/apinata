@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use super::branch::{self, Untracked, lines};
-use super::dotenv::{Exposed, exclude_dotenv, hide_dotenv, unstage_dotenv};
+use super::dotenv::{Exposed, exclude_dotenv, hide_dotenv, release_dotenv, unstage_dotenv};
 use super::rebase::{PRE_SYNC, head, refuse_pair, replay_onto, write_step};
 use super::settle::{full_id, top_folder, unmerged};
 use super::stream::CancelFlag;
@@ -261,6 +261,7 @@ pub fn discard_changes(root: &Path, opts: &GitOptions) -> Result<(), GitError> {
     check_root(root)?;
     let top = &top_folder(root, opts)?;
     exclude_dotenv(root, opts).map_err(no_rule)?;
+    release_dotenv(top, opts).map_err(undiscarded)?;
     write(&["reset", "-q", "--hard", "HEAD"], root, opts)?;
     // The reset can bring back a rule that shows a `.env` to git again.
     hide_dotenv(top, opts).map_err(still_shown)?;
@@ -281,6 +282,10 @@ fn no_rule(e: GitError) -> GitError {
         _ => "Fix this",
     };
     nothing_discarded(&e.to_string(), advice)
+}
+
+fn undiscarded(e: GitError) -> GitError {
+    nothing_discarded(&e.to_string(), "Fix this")
 }
 
 fn still_shown(e: Exposed) -> GitError {
