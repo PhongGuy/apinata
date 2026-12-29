@@ -2,17 +2,19 @@
 //! refused blob leaves history, read the server's and the last fetch's tip, count unpushed
 //! commits, and check or throw away the working tree.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::branch::{self, Untracked, lines};
 use super::dotenv::{Exposed, hide_dotenv, unstage_dotenv};
-use super::rebase::{PRE_SYNC, head, replay_onto, write_step};
-use super::settle::{top_folder, unmerged};
+use super::rebase::{PRE_SYNC, head, refuse_pair, replay_onto, write_step};
+use super::settle::{full_id, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
     upstream_of, verify,
 };
+use super::twins::{self, Pair};
 use super::{
     CommitError, CommitOutcome, GitError, GitOptions, RebasePulled, SyncError, check_root, commit,
     redact_url, run, settle_move,
@@ -22,7 +24,10 @@ use super::{
 /// git's own identity and hooks. `None` when nothing was left to commit. A `.env` that HEAD does
 /// not have is never committed: git is made to ignore it, and where that fails nothing is
 /// committed and the error is `Unfinished`. While a file has an unresolved conflict, or no branch
-/// is checked out, nothing is staged or written either, and the error is `Held`.
+/// is checked out, nothing is staged or written either, and the error is `Held`. Nor is it while
+/// HEAD holds two names that are one file on this disk, which is `Twins`, or the index already
+/// does, as after a merge, which is `Unfinished`. A rename of the user's that git takes for a
+/// second name of one file is unstaged again and is `Unfinished` too.
 pub fn commit_all(
     root: &Path,
     message: &str,
@@ -32,10 +37,18 @@ pub fn commit_all(
     // `add -A` would take in whatever a cut-off pull left half written.
     settle_move(root, opts)?;
     let top = &top_folder(root, opts)?;
+    no_pair_in_head(top, opts)?;
+    let before = no_pair_in_index(top, opts)?;
     waits_for_the_person(top, opts)?;
     hide_dotenv(top, opts).map_err(uncommitted)?;
-    write(&["add", "-A"], root, opts)?;
-    unstage_dotenv(top, opts).map_err(uncommitted)?;
+    // All three run before an error counts, since an `add` that fails may have written the index: a
+    // pair of ours left staged would pass for one that git staged from then on.
+    let staged = write(&["add", "-A"], root, opts);
+    let secrets = unstage_dotenv(top, opts);
+    let twins = twins::unstage_twins(top, before.as_ref(), opts);
+    staged?;
+    secrets.map_err(uncommitted)?;
+    twins?;
     // Exit 1 from a quiet cached diff is the only sign that something is staged.
     let args = ["diff", "--cached", "--quiet"];
     let out = run::git(&args, root, opts)?;
@@ -44,6 +57,35 @@ pub fn commit_all(
         Some(1) => commit(root, message, opts).map(Some),
         _ => Err(out.failed(&args).into()),
     }
+}
+
+/// Answers `Twins` while HEAD holds two names that are one file on this disk: `add -A` would then
+/// change or delete one of them.
+fn no_pair_in_head(top: &Path, opts: &GitOptions) -> Result<(), CommitError> {
+    let Some(head) = full_id(top, "HEAD", opts)? else {
+        return Ok(());
+    };
+    match twins::pair_in(top, &head, opts)? {
+        None => Ok(()),
+        Some(Pair { first, second }) => Err(CommitError::Twins { first, second }),
+    }
+}
+
+/// Answers `Unfinished` while the index holds two names that are one file on this disk. Before
+/// `add -A` they come from a merge, a pick, a rebase or a person, and taking one out would make
+/// the next commit delete that file for everybody. Returns the index's names otherwise, `None`
+/// where the disk keeps names apart.
+fn no_pair_in_index(top: &Path, opts: &GitOptions) -> Result<Option<HashSet<Vec<u8>>>, GitError> {
+    let Some(names) = twins::index_names(top, opts)? else {
+        return Ok(None);
+    };
+    let Some(Pair { first, second }) = twins::pair(names.iter().map(Vec::as_slice)) else {
+        return Ok(Some(names.into_iter().collect()));
+    };
+    Err(GitError::Unfinished(format!(
+        "Nothing was committed: {first} and {second} are both in git's index and are the same \
+         file on this computer's disk. Don't delete, rename or abort anything here; see the guide."
+    )))
 }
 
 /// Answers `Held` while a file has an unresolved conflict or no branch is checked out. A finished
@@ -85,7 +127,8 @@ fn uncommitted(e: Exposed) -> GitError {
 
 /// Fetch, then fold every unpushed commit into one commit of the branch's current tree and
 /// replay that onto the upstream tip, so blobs only the dropped commits held are no longer
-/// pushed. The tip from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses.
+/// pushed. The tip from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do
+/// two names on the upstream that are one file on this disk.
 pub fn squash_unpushed(
     root: &Path,
     message: &str,
@@ -122,6 +165,7 @@ pub fn squash_unpushed(
         if behind == 0 {
             return Ok(RebasePulled::UpToDate);
         }
+        refuse_pair(root, &local, &tip, opts)?;
         fast_forward(root, &branch, &upstream, &tip, opts)?;
         return Ok(RebasePulled::FastForwarded { to: tip });
     }
@@ -134,6 +178,10 @@ pub fn squash_unpushed(
         // The unpushed commits cancel out: what is left is the upstream's own history.
         Err(CommitError::NothingStaged) if base == tip => return Ok(RebasePulled::UpToDate),
         Err(CommitError::NothingStaged) => {
+            if let Err(e) = refuse_pair(root, &local, &tip, opts) {
+                write_step(&["reset", "-q", "--soft", &local], root, opts)?;
+                return Err(e);
+            }
             fast_forward(root, &branch, &upstream, &tip, opts)?;
             return Ok(RebasePulled::FastForwarded { to: tip });
         }

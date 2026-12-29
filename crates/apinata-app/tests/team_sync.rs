@@ -159,7 +159,7 @@ fn a_conflict_opens_the_local_copy_under_the_changed_on_disk_banner(cx: &mut Tes
     });
 }
 
-/// A `git` first on the PATH that holds the hard reset of a conflicted pull in `col` until
+/// A `git` first on the PATH that holds the reset of a conflicted pull in `col` until
 /// `<gate>/go` exists. It first leaves `a.yml` cut off, as git does halfway, and touches
 /// `<gate>/waiting`. A conflict marker in `a.yml` at any git call leaves `<gate>/marker`.
 #[cfg(unix)]
@@ -177,13 +177,16 @@ fn held_reset(gate: &std::path::Path, col: &std::path::Path, theirs: &str) -> st
     std::fs::write(gate.join("cut"), &theirs[..cut]).unwrap();
     // The folder is compared too: the replay of my commits runs in a worktree of its own.
     const BODY: &str = r#"#!/bin/sh
-case " $* " in *" reset -q --hard "*)
+case " $* " in *" reset -q --keep "*)
   if [ . -ef '@COL@' ] && [ ! -e '@GATE@/waiting' ]; then
+    cp '@COL@/a.yml' '@GATE@/whole'
     rm -f '@COL@/a.yml'
     cat '@GATE@/cut' > '@COL@/a.yml'
     touch '@GATE@/waiting'
     i=0
     while [ ! -e '@GATE@/go' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+    cp '@GATE@/whole' '@COL@/a.yml'
+    '@REAL@' update-index -q --refresh
   fi;;
 esac
 if grep -qE '^(<<<<<<<|=======|>>>>>>>)' '@COL@/a.yml' 2>/dev/null; then touch '@GATE@/marker'; fi
