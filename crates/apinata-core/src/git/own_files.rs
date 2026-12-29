@@ -22,19 +22,19 @@ pub(super) fn refuse_own(
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
     let top = settle::top_folder(root, opts).map_err(from_git)?;
-    let Moved { added, deleted } = moved(&top, local, target, opts)?;
+    let moved = moved(&top, local, target, opts)?;
     let mut hits = BTreeSet::new();
-    for path in &added {
-        hits.extend(in_place(&top, path)?);
+    for new in &moved.new {
+        hits.extend(in_place(&top, new)?);
     }
     // Nearly every pull ends here, so the index is read only when something is there.
     if hits.is_empty() {
         return Ok(());
     }
-    let index = Index::read(&top, &deleted, opts)?;
+    let index = Index::read(&top, &moved.deleted, opts)?;
     let mut own = BTreeSet::new();
     for rel in hits {
-        own.extend(first_own(&top, &rel, &index)?);
+        own.extend(own_at(&top, &rel, &index)?);
     }
     if own.is_empty() {
         return Ok(());
@@ -56,9 +56,21 @@ pub(crate) fn path_list(paths: &[String]) -> String {
     list
 }
 
-/// The paths that only one of two commits has.
+/// The mode of a submodule.
+const SUBMODULE: &[u8] = b"160000";
+
+/// Where a move may write something git does not have there yet.
+struct New {
+    rel: PathBuf,
+    /// What is written: a submodule leaves a folder in its place alone.
+    submodule: bool,
+    /// What it takes the place of: git then deletes the submodule's folder with all that is in it.
+    over_submodule: bool,
+}
+
 struct Moved {
-    added: Vec<PathBuf>,
+    new: Vec<New>,
+    /// The paths that only the first of the two commits has.
     deleted: Vec<PathBuf>,
 }
 
@@ -75,33 +87,43 @@ fn moved(top: &Path, local: &str, target: &str, opts: &GitOptions) -> Result<Mov
         target,
     ];
     let raw = printed(&args, top, opts).map_err(from_git)?;
-    let mut fields = raw.split(|&b| b == 0).filter(|field| !field.is_empty());
-    let (mut added, mut deleted) = (Vec::new(), Vec::new());
+    let mut fields = fields(&raw);
+    let (mut new, mut deleted) = (Vec::new(), Vec::new());
     while let Some(meta) = fields.next() {
         // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
         let parts: Vec<_> = meta.split(|&b| b == b' ').collect();
-        let ([_, _, _, _, letter], Some(path)) = (&parts[..], fields.next()) else {
+        let ([old, mode, _, _, letter], Some(path)) = (&parts[..], fields.next()) else {
             let text = "git listed the changed files in an unknown way";
             return Err(failed(text.to_owned()));
         };
+        let old = old.strip_prefix(b":").unwrap_or(old);
+        let (submodule, over_submodule) = (*mode == SUBMODULE, old == SUBMODULE);
         match *letter {
-            b"A" => added.push(rel_path(path)?),
+            b"T" if !over_submodule => {}
+            b"A" | b"T" => new.push(New {
+                rel: rel_path(path)?,
+                submodule,
+                over_submodule,
+            }),
             // A name this system cannot have is at no path here.
             b"D" => deleted.extend(settle::rel_path(path)),
             _ => {}
         }
     }
-    Ok(Moved { added, deleted })
+    Ok(Moved { new, deleted })
 }
 
-/// What has to go before a file can be written at `rel`: what is there, or the highest file or link
-/// in the place of a folder above it. No link is followed.
-fn in_place(top: &Path, rel: &Path) -> Result<Option<PathBuf>, SyncError> {
+/// What has to go before `new` can be written: what is there, or the highest file or link in the
+/// place of a folder above it. No link is followed.
+fn in_place(top: &Path, new: &New) -> Result<Option<PathBuf>, SyncError> {
+    let rel = new.rel.as_path();
     let mut above: Vec<&Path> = twins::above(rel).collect();
     above.reverse();
     for part in above.into_iter().chain([rel]) {
         match top.join(part).symlink_metadata() {
-            Ok(meta) if meta.is_dir() && part != rel => {}
+            Ok(meta) if meta.is_dir() && (part != rel || new.submodule) => {}
+            // Git compares what else is there with its index and refuses by itself.
+            Ok(meta) if new.over_submodule && !meta.is_dir() => return Ok(None),
             Ok(_) => return Ok(Some(part.to_owned())),
             Err(e) if twins::not_there(&e) => return Ok(None),
             Err(e) => return Err(no_look(part, &e)),
@@ -110,15 +132,54 @@ fn in_place(top: &Path, rel: &Path) -> Result<Option<PathBuf>, SyncError> {
     Ok(None)
 }
 
+/// [`first_own`], asked of the submodule when `rel` is inside one.
+fn own_at(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>, SyncError> {
+    let mut above: Vec<&Path> = twins::above(rel).collect();
+    above.reverse();
+    for folder in above {
+        if index.has(top, folder)? {
+            let rest = rel.strip_prefix(folder).unwrap_or(rel);
+            return own_in_submodule(top, folder, rest, index.opts);
+        }
+    }
+    first_own(top, rel, index)
+}
+
+/// [`own_at`] for `rest` in the submodule `folder`, everything in it when `rest` is empty. A
+/// submodule that keeps its repository in the folder is the answer itself.
+fn own_in_submodule(
+    top: &Path,
+    folder: &Path,
+    rest: &Path,
+    opts: &GitOptions,
+) -> Result<Option<String>, SyncError> {
+    let at = top.join(folder);
+    let index = match at.join(".git").symlink_metadata() {
+        Ok(meta) if meta.is_file() => Index::of_submodule(&at, opts)?,
+        Ok(_) => return Ok(Some(shown(folder))),
+        // Git started there would answer for the repository above, and nothing there is tracked.
+        Err(e) if twins::not_there(&e) => Index::new(&[], opts),
+        Err(e) => return Err(no_look(folder, &e)),
+    };
+    let own = match rest.as_os_str().is_empty() {
+        true => first_inside(&at, rest, &index)?,
+        false => own_at(&at, rest, &index)?,
+    };
+    Ok(own.map(|name| format!("{}/{name}", shown(folder))))
+}
+
 /// The first file at or below `rel` that the index does not have; a repository of its own there is
 /// named by its folder. `None` when nothing would be lost. No link is followed.
-fn first_own(top: &Path, rel: &Path, index: &Index) -> Result<Option<String>, SyncError> {
+fn first_own(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>, SyncError> {
     let at = top.join(rel);
     match at.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Ok((!index.has(top, rel)?).then(|| shown(rel))),
         Err(e) if twins::not_there(&e) => return Ok(None),
         Err(e) => return Err(no_look(rel, &e)),
+    }
+    if index.has(top, rel)? {
+        return own_in_submodule(top, rel, Path::new(""), index.opts);
     }
     if entry(top, &rel.join(".git"))?.is_some() {
         return Ok(Some(shown(rel)));
@@ -127,7 +188,7 @@ fn first_own(top: &Path, rel: &Path, index: &Index) -> Result<Option<String>, Sy
 }
 
 /// [`first_own`] for everything in the folder `rel`, in the order of the names.
-fn first_inside(top: &Path, rel: &Path, index: &Index) -> Result<Option<String>, SyncError> {
+fn first_inside(top: &Path, rel: &Path, index: &Index<'_>) -> Result<Option<String>, SyncError> {
     let list = || -> io::Result<Vec<OsString>> {
         let names = fs::read_dir(top.join(rel))?.map(|entry| Ok(entry?.file_name()));
         names.collect()
@@ -135,6 +196,10 @@ fn first_inside(top: &Path, rel: &Path, index: &Index) -> Result<Option<String>,
     let mut names = list().map_err(|e| no_look(rel, &e))?;
     names.sort();
     for name in names {
+        // At the top of a submodule this file only says where its repository is.
+        if rel.as_os_str().is_empty() && name == ".git" {
+            continue;
+        }
         if let Some(own) = first_own(top, &rel.join(name), index)? {
             return Ok(Some(own));
         }
@@ -143,7 +208,8 @@ fn first_inside(top: &Path, rel: &Path, index: &Index) -> Result<Option<String>,
 }
 
 /// What git tracks in the files at one top folder.
-struct Index {
+struct Index<'a> {
+    opts: &'a GitOptions,
     paths: HashSet<PathBuf>,
     /// The paths by [`twins::key`], for a disk that ignores case.
     by_key: HashMap<String, Vec<PathBuf>>,
@@ -151,10 +217,8 @@ struct Index {
     gone: HashSet<Entry>,
 }
 
-impl Index {
-    fn read(top: &Path, deleted: &[PathBuf], opts: &GitOptions) -> Result<Index, SyncError> {
-        let raw = printed(&["ls-files", "-z"], top, opts).map_err(from_git)?;
-        let names = raw.split(|&b| b == 0).filter(|name| !name.is_empty());
+impl<'a> Index<'a> {
+    fn new(names: &[&[u8]], opts: &'a GitOptions) -> Index<'a> {
         let (mut paths, mut by_key) = (HashSet::new(), HashMap::<_, Vec<_>>::new());
         for name in names {
             let Ok(rel) = settle::rel_path(name) else {
@@ -165,15 +229,41 @@ impl Index {
                 by_key.entry(twins::key(name)).or_default().push(rel);
             }
         }
-        let mut gone = HashSet::new();
-        for rel in deleted {
-            gone.extend(entry(top, rel)?);
-        }
-        Ok(Index {
+        Index {
+            opts,
             paths,
             by_key,
-            gone,
-        })
+            gone: HashSet::new(),
+        }
+    }
+
+    fn read(top: &Path, deleted: &[PathBuf], opts: &'a GitOptions) -> Result<Index<'a>, SyncError> {
+        let raw = printed(&["ls-files", "-z"], top, opts).map_err(from_git)?;
+        let mut index = Index::new(&fields(&raw).collect::<Vec<_>>(), opts);
+        for rel in deleted {
+            index.gone.extend(entry(top, rel)?);
+        }
+        Ok(index)
+    }
+
+    /// The files of the submodule at `top` that are as its index has them. A mark that tells git
+    /// not to look at a file hides an edit from `status`, so such a file is left out too.
+    fn of_submodule(top: &Path, opts: &'a GitOptions) -> Result<Index<'a>, SyncError> {
+        let marked = printed(&["ls-files", "-v", "-z"], top, opts).map_err(from_git)?;
+        let args = [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=no",
+            "--no-renames",
+            "--ignore-submodules=all",
+        ];
+        let status = printed(&args, top, opts).map_err(from_git)?;
+        // Two letters and a space, then the path.
+        let edited: HashSet<_> = fields(&status).filter_map(|line| line.get(3..)).collect();
+        let names = fields(&marked).filter_map(|line| line.strip_prefix(b"H "));
+        let names: Vec<_> = names.filter(|name| !edited.contains(name)).collect();
+        Ok(Index::new(&names, opts))
     }
 
     /// Whether git tracks what the disk has at `rel`, under this name or, on a disk that takes
@@ -196,6 +286,11 @@ impl Index {
         }
         Ok(false)
     }
+}
+
+/// The parts of what git prints under `-z`.
+fn fields(raw: &[u8]) -> impl Iterator<Item = &[u8]> {
+    raw.split(|&b| b == 0).filter(|field| !field.is_empty())
 }
 
 fn entry(top: &Path, rel: &Path) -> Result<Option<Entry>, SyncError> {

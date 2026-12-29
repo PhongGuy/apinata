@@ -224,3 +224,204 @@ fn a_repository_of_mine_is_refused_by_its_folder() {
     teammate(&sb, &[("n.own", Some("file\n"))]);
     stopped(pulled, &sb, &col, &["n.own"]);
 }
+
+/// Puts a submodule at `rel`, at the commit `at`, into the seed's index.
+fn add_submodule(sb: &Sandbox, seed: &Path, rel: &str, at: &str) {
+    let entry = format!("160000,{at},{rel}");
+    sb.git(seed, &["update-index", "--add", "--cacheinfo", &entry]);
+}
+
+/// A clone whose `sub` is an empty submodule folder, at the commit `at`.
+fn with_sub(sb: &Sandbox, at: &str) -> PathBuf {
+    let col = clone_with(sb, &[]);
+    on_main(sb, |seed| add_submodule(sb, seed, "sub", at));
+    sb.git(&col, &["pull", "-q", "--ff-only"]);
+    col
+}
+
+/// A teammate puts a file in the place of `sub`.
+fn file_for_sub(sb: &Sandbox) {
+    on_main(sb, |seed| {
+        let entry = format!("100644,{},sub", rev(sb, seed, "HEAD:a.txt"));
+        sb.git(seed, &["update-index", "--force-remove", "sub"]);
+        sb.git(seed, &["update-index", "--add", "--cacheinfo", &entry]);
+    });
+}
+
+/// A clone with `sub` checked out, which tracks `s.txt` and ignores `*.log`, while a teammate
+/// put a file in its place. Its repository is `sub.git` in the sandbox, or its own `.git` folder.
+fn checked_out(sb: &Sandbox, own_folder: bool) -> PathBuf {
+    let lib = sb.repo("lib");
+    write(&lib, "s.txt", "s\n");
+    write(&lib, ".gitignore", "*.log\n");
+    sb.commit_all(&lib, "lib");
+    let col = with_sub(sb, &rev(sb, &lib, "HEAD"));
+    let apart = format!("--separate-git-dir={}", sb.path().join("sub.git").display());
+    let mut args = vec!["clone", "-q"];
+    if !own_folder {
+        args.push(&apart);
+    }
+    args.extend([lib.to_str().unwrap(), "sub"]);
+    sb.git(&col, &args);
+    file_for_sub(sb);
+    assert!(clean(sb, &col));
+    col
+}
+
+/// Git no longer shows what changed inside a submodule.
+fn hide_submodules(sb: &Sandbox, col: &Path) {
+    sb.git(col, &["config", "diff.ignoreSubmodules", "all"]);
+}
+
+#[test]
+fn an_added_submodule_conflicts_only_with_a_file() {
+    let sb = Sandbox::new();
+    let col = clone_with(&sb, &[]);
+    write(&col, "m.own", SECRET);
+    let at = rev(&sb, &col, "HEAD");
+    on_main(&sb, |seed| add_submodule(&sb, seed, "m.own", &at));
+    stopped(pulled, &sb, &col, &["m.own"]);
+    fs::remove_file(col.join("m.own")).unwrap();
+    write(&col, "m.own/f", SECRET);
+    pulled(&sb, &col).unwrap();
+    assert_eq!(text(&col, "m.own/f"), SECRET);
+}
+
+#[test]
+fn a_file_in_a_submodule_folder_that_was_never_filled_is_kept() {
+    let sb = Sandbox::new();
+    let lib = sb.repo("lib");
+    write(&lib, "s.txt", "s\n");
+    sb.commit_all(&lib, "lib");
+    let col = with_sub(&sb, &rev(&sb, &lib, "HEAD"));
+    write(&col, "sub/work", SECRET);
+    file_for_sub(&sb);
+    stopped(pulled, &sb, &col, &["sub/work"]);
+    fs::remove_file(col.join("sub/work")).unwrap();
+    pulled(&sb, &col).unwrap();
+    assert_eq!(text(&col, "sub"), "a\n");
+}
+
+#[test]
+fn a_clean_submodule_does_not_stop_a_pull() {
+    let sb = Sandbox::new();
+    let col = checked_out(&sb, false);
+    pulled(&sb, &col).unwrap();
+    assert_eq!(text(&col, "sub"), "a\n");
+    assert!(clean(&sb, &col));
+}
+
+#[test]
+fn my_file_in_a_submodule_is_refused_until_it_is_away() {
+    let sb = Sandbox::new();
+    let col = checked_out(&sb, false);
+    write(&col, "sub/w.log", SECRET);
+    stopped(pulled, &sb, &col, &["sub/w.log"]);
+    let away = sb.path().join("away");
+    fs::rename(col.join("sub/w.log"), &away).unwrap();
+    pulled(&sb, &col).unwrap();
+    assert_eq!(text(&col, "sub"), "a\n");
+    assert_eq!(fs::read_to_string(&away).unwrap(), SECRET);
+}
+
+#[test]
+fn an_edit_in_a_submodule_is_kept() {
+    let sb = Sandbox::new();
+    let col = checked_out(&sb, false);
+    write(&col, "sub/s.txt", "edited\n");
+    let got = pulled(&sb, &col);
+    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+    hide_submodules(&sb, &col);
+    stopped(pulled, &sb, &col, &["sub/s.txt"]);
+    assert_eq!(text(&col, "sub/s.txt"), "edited\n");
+}
+
+#[test]
+fn a_commit_in_a_submodule_survives() {
+    let sb = Sandbox::new();
+    let col = checked_out(&sb, false);
+    write(&col, "sub/s.txt", "mine\n");
+    sb.commit_all(&col.join("sub"), "mine");
+    let got = pulled(&sb, &col);
+    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+    hide_submodules(&sb, &col);
+    pulled(&sb, &col).unwrap();
+    let kept = sb.path().join("sub.git");
+    let args = [
+        "--git-dir",
+        kept.to_str().unwrap(),
+        "log",
+        "-1",
+        "--format=%s",
+        "main",
+    ];
+    assert_eq!(sb.git(sb.path(), &args), "mine\n");
+}
+
+#[test]
+fn a_submodule_that_holds_its_own_repository_is_refused() {
+    let sb = Sandbox::new();
+    let col = checked_out(&sb, true);
+    stopped(pulled, &sb, &col, &["sub"]);
+}
+
+/// As [`checked_out`], where `sub` also holds a submodule `in` that ignores `*.log`.
+fn checked_out_twice(sb: &Sandbox) -> PathBuf {
+    let inner = sb.repo("inner");
+    write(&inner, "i.txt", "i\n");
+    write(&inner, ".gitignore", "*.log\n");
+    sb.commit_all(&inner, "inner");
+    let lib = sb.repo("lib");
+    write(&lib, "s.txt", "s\n");
+    sb.commit_all(&lib, "lib");
+    add_submodule(sb, &lib, "in", &rev(sb, &inner, "HEAD"));
+    sb.git(&lib, &["commit", "-q", "-m", "in"]);
+    let col = with_sub(sb, &rev(sb, &lib, "HEAD"));
+    for (from, to) in [(&lib, "sub"), (&inner, "sub/in")] {
+        let name = to.replace('/', "-");
+        let apart = format!("--separate-git-dir={}", sb.path().join(name).display());
+        sb.git(&col, &["clone", "-q", &apart, from.to_str().unwrap(), to]);
+    }
+    file_for_sub(sb);
+    assert!(clean(sb, &col));
+    col
+}
+
+#[test]
+fn a_submodule_in_a_submodule_is_looked_into() {
+    let sb = Sandbox::new();
+    let col = checked_out_twice(&sb);
+    write(&col, "sub/in/w.log", SECRET);
+    stopped(pulled, &sb, &col, &["sub/in/w.log"]);
+    fs::remove_file(col.join("sub/in/w.log")).unwrap();
+    pulled(&sb, &col).unwrap();
+    assert_eq!(text(&col, "sub"), "a\n");
+    assert!(clean(&sb, &col));
+}
+
+#[test]
+fn a_submodule_that_a_sparse_checkout_leaves_out_does_not_stop_a_pull() {
+    let sb = Sandbox::new();
+    let col = with_sub(&sb, &"1".repeat(40));
+    sb.git(
+        &col,
+        &["sparse-checkout", "set", "--no-cone", "/*", "!/sub"],
+    );
+    let _ = fs::remove_dir(col.join("sub"));
+    assert!(clean(&sb, &col) && !col.join("sub").exists());
+    file_for_sub(&sb);
+    pulled(&sb, &col).unwrap();
+    assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "@{u}"));
+    assert!(clean(&sb, &col));
+}
+
+#[test]
+fn an_edit_that_git_was_told_not_to_look_at_in_a_submodule_is_kept() {
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let sb = Sandbox::new();
+        let col = checked_out(&sb, false);
+        sb.git(&col.join("sub"), &["update-index", mark, "s.txt"]);
+        write(&col, "sub/s.txt", "edited\n");
+        stopped(pulled, &sb, &col, &["sub/s.txt"]);
+    }
+}
