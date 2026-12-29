@@ -5,6 +5,7 @@
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
 use crate::git_sync::{rev, wrapped};
+use crate::rewritten_history::{SECRET, disagree, rewrite, sent, shared};
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
@@ -706,4 +707,69 @@ fn a_refusal_does_not_wake_itself() {
         assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}");
         assert!(env_in_the_way(&sync));
     }
+}
+
+#[test]
+fn a_replaced_history_is_followed_and_told_and_nothing_dropped_is_sent() {
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let a = shared(&sb);
+        let sync = start(config(&sb, &a, role));
+        wait("the start pull", || at_rest(&sync));
+        assert_eq!(sync.status().replaced, None);
+        rewrite(&sb, "purged");
+        // A writer meets the rewrite with a push, a reader with a pull.
+        if role == Role::Write {
+            write(&a, "mine.txt", "m\n");
+            sync.changed();
+        } else {
+            sync.remote_moved(None);
+        }
+        wait("rest", || {
+            at_rest(&sync) && sync.status().replaced.is_some()
+        });
+        assert_eq!(sync.status().replaced.unwrap().files, 1);
+        assert!(!a.join("s.yml").exists());
+        if role == Role::Write {
+            wait("my file", || origin_has(&sb, "mine.txt", "m"));
+        }
+        assert!(!sent(&sb).contains(SECRET));
+    }
+}
+
+#[test]
+fn a_rewrite_followed_while_closing_is_told_at_the_next_start() {
+    let sb = Sandbox::new();
+    let a = shared(&sb);
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("the start pull", || at_rest(&sync));
+    rewrite(&sb, "purged");
+    write(&a, "mine.txt", "m\n");
+    assert!(sync.flush(Duration::from_secs(20)));
+    let told = sync.status().replaced.expect("the rewrite was followed");
+    drop(sync);
+    let sync = start(config(&sb, &a, Role::Write));
+    assert_eq!(sync.status().replaced.as_ref(), Some(&told));
+    wait("the next start", || at_rest(&sync));
+    assert!(sync.replaced_told(&told));
+    drop(sync);
+    let sync = start(config(&sb, &a, Role::Write));
+    assert_eq!(sync.status().replaced, None);
+}
+
+#[test]
+fn old_tips_that_disagree_stop_sync_until_the_team_copy_is_taken() {
+    let sb = Sandbox::new();
+    let a = disagree(&sb);
+    let head = rev(&sb, &a, "HEAD");
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("the refusal", || match sync.status().state {
+        TeamState::Blocked(Block::Failed { message }) => message.contains("only yours"),
+        _ => false,
+    });
+    assert_eq!(rev(&sb, &a, "HEAD"), head);
+    sb.git(&a, &["reset", "-q", "--keep", "@{u}"]);
+    sync.retry();
+    wait("idle", || settled(&sync));
+    assert!(!sent(&sb).contains(SECRET));
 }

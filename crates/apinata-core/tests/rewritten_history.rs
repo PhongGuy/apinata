@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use apinata_core::{
     CancelFlag, ConflictKind, Pulled, Pushed, RebasePulled, SyncError, WayOut, pull, push,
-    rebase_pull,
+    rebase_pull, squash_unpushed,
 };
 
 pub const KINDS: [&str; 3] = ["last", "purged", "root"];
@@ -827,4 +827,96 @@ fn a_kept_tip_put_back_reaches_everyone() {
     let to = before.clone();
     assert_eq!(team(&sb, &col).unwrap(), RebasePulled::FastForwarded { to });
     assert_eq!(rev(&sb, &col, "HEAD"), before);
+}
+
+fn squash(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+    let copies = sb.path().join("copies");
+    let cancel = CancelFlag::new();
+    squash_unpushed(col, "Save changes", &copies, &cancel, &sb.options())
+}
+
+#[test]
+fn a_squash_brings_nothing_back() {
+    nothing_comes_back(squash);
+}
+
+#[test]
+fn a_squash_leaves_a_deleted_file_gone() {
+    deleted_after_my_merge(squash);
+}
+
+#[test]
+fn a_squash_sends_no_dropped_commit() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    // Two commits that cancel out: nothing of mine is left to put on the new history.
+    edit(&sb, &col, &[("mine.txt", Some("m\n"))]);
+    edit(&sb, &col, &[("mine.txt", None)]);
+    rewrite(&sb, "purged");
+    assert_eq!(followed(squash(&sb, &col)), (1, vec![]));
+    assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/main"));
+    send(&sb, &col).unwrap();
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn a_second_worktree_follows_too() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["config", "core.logAllRefUpdates", "false"]);
+    fs::remove_dir_all(col.join(".git/logs")).unwrap();
+    team(&sb, &col).unwrap();
+    let add = ["worktree", "add", "-q", "--track", "-b", "side"];
+    let args = [&add[..], &["../side", "origin/main"]].concat();
+    sb.git(&col, &args);
+    let side = sb.path().join("dest/side");
+    local_commit(&sb, &side, "mine.txt");
+    rewrite(&sb, "last");
+    followed(squash(&sb, &col));
+    followed(squash(&sb, &side));
+    assert!(side.join("mine.txt").is_file() && !side.join("s.yml").exists());
+    send(&sb, &side).unwrap();
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn a_pull_with_two_replaced_branches_moves_nothing() {
+    for go in [team, squash] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        local_commit(&sb, &col, "mine.txt");
+        merge_zed(&sb, &col);
+        rewrite(&sb, "purged");
+        purge_zed(&sb);
+        let head = rev(&sb, &col, "HEAD");
+        assert_eq!(refused(go(&sb, &col)).1.len(), 2);
+        assert_eq!(refused(send(&sb, &col)).1.len(), 2);
+        assert!(rev(&sb, &col, "HEAD") == head && clean(&sb, &col));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_moves_when_the_old_commits_cannot_be_kept() {
+    let hook =
+        "#!/bin/sh\n[ \"$1\" = prepared ] && grep -q refs/apinata/rewritten/ && exit 1\nexit 0\n";
+    for go in [team, squash] {
+        for twice in [false, true] {
+            let sb = Sandbox::new();
+            let col = if twice {
+                disagree(&sb)
+            } else {
+                let col = shared(&sb);
+                local_commit(&sb, &col, "mine.txt");
+                rewrite(&sb, "last");
+                col
+            };
+            let head = rev(&sb, &col, "HEAD");
+            sb.fake_tool("dest/col/.git/hooks", "reference-transaction", hook);
+            let got = go(&sb, &col);
+            assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+            assert_eq!(rev(&sb, &col, "HEAD"), head);
+            assert!(col.join("mine.txt").is_file() && clean(&sb, &col));
+        }
+    }
 }

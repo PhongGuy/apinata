@@ -102,6 +102,23 @@ impl TeamConfig {
     }
 }
 
+/// The latest time the team replaced its history, as told to the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Replaced {
+    /// How many files changed or went away here.
+    pub files: usize,
+    /// The tip that pull ended on, which tells one time from the next.
+    pub to: String,
+}
+
+impl Replaced {
+    /// A pull that ended on `to` and changed or removed `files` files.
+    pub fn new(files: usize, to: String) -> Replaced {
+        Replaced { files, to }
+    }
+}
+
 /// What the app shows of the sync loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -112,6 +129,9 @@ pub struct TeamStatus {
     pub unpushed: usize,
     /// The paths the latest pull conflicted on.
     pub conflicts: Vec<ConflictPath>,
+    /// The latest time a pull changed or removed files because the team replaced its history; kept
+    /// through later pulls.
+    pub replaced: Option<Replaced>,
 }
 
 impl TeamStatus {
@@ -121,6 +141,7 @@ impl TeamStatus {
             state,
             unpushed,
             conflicts,
+            replaced: None,
         }
     }
 }
@@ -146,20 +167,23 @@ fn lock(shared: &SharedState) -> MutexGuard<'_, Shared> {
     shared.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The pulls whose renamed secrets nobody has answered yet, kept as `<copies>.renames` so they
-/// outlive a restart. One lock, shared by the driver and the app side, covers every
-/// read-modify-write, so a pull landing during a clear is never lost.
+/// Two lines in a file beside the copies folder, so that they outlive a restart. One lock, shared by
+/// the driver and the app side, covers every read-modify-write, so a pull landing during a clear is
+/// never lost.
 #[derive(Clone)]
-struct RangeFile {
+struct PairFile {
     path: PathBuf,
     lock: Arc<Mutex<()>>,
 }
 
-impl RangeFile {
-    fn new(copies: &Path) -> RangeFile {
+type TwoLines = (String, String);
+
+impl PairFile {
+    /// The file `<copies><suffix>`.
+    fn new(copies: &Path, suffix: &str) -> PairFile {
         let mut name = copies.as_os_str().to_owned();
-        name.push(".renames");
-        RangeFile {
+        name.push(suffix);
+        PairFile {
             path: PathBuf::from(name),
             lock: Arc::new(Mutex::new(())),
         }
@@ -169,46 +193,98 @@ impl RangeFile {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The stored range; a missing or malformed file is none.
-    fn read(&self) -> Option<PullRange> {
+    /// The stored lines; a missing or malformed file is none.
+    fn read(&self) -> Option<TwoLines> {
         let text = fs::read_to_string(&self.path).ok()?;
         let mut lines = text.lines();
-        let (from, to) = (lines.next()?.trim(), lines.next()?.trim());
-        (!from.is_empty() && !to.is_empty() && lines.next().is_none())
-            .then(|| PullRange::new(from, to))
+        let (first, second) = (lines.next()?.trim(), lines.next()?.trim());
+        (!first.is_empty() && !second.is_empty() && lines.next().is_none())
+            .then(|| (first.to_owned(), second.to_owned()))
     }
 
-    /// Extends the range to `to`, keeping its start, or starts it at `pre` when there is none.
-    /// A failed write is ignored: the orphaned values stay listed elsewhere.
-    fn record(&self, pre: Option<String>, to: &str) {
+    /// Stores what `next` makes of the stored lines, unless that is nothing. A failed write is
+    /// ignored: it only costs a reminder at the next start.
+    fn update(&self, next: impl FnOnce(Option<TwoLines>) -> Option<TwoLines>) {
         let _held = self.hold();
-        let Some(from) = self.read().map(|r| r.from).or(pre) else {
-            return;
-        };
-        let _ = self.write(&PullRange::new(from, to));
+        if let Some((first, second)) = next(self.read()) {
+            let _ = self.write(&first, &second);
+        }
     }
 
     /// Written to a temporary file and renamed into place, so a crash never leaves one line.
-    fn write(&self, range: &PullRange) -> std::io::Result<()> {
+    fn write(&self, first: &str, second: &str) -> std::io::Result<()> {
         let dir = self
             .path
             .parent()
-            .ok_or_else(|| std::io::Error::other("the range file needs a parent folder"))?;
+            .ok_or_else(|| std::io::Error::other("the file needs a parent folder"))?;
         fs::create_dir_all(dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        write!(tmp, "{}\n{}\n", range.from, range.to)?;
+        write!(tmp, "{first}\n{second}\n")?;
         tmp.as_file().sync_all()?;
         crate::file_replace::persist_over(tmp, &self.path)
     }
 
-    fn pending(&self) -> Option<PullRange> {
+    fn pending(&self) -> Option<TwoLines> {
         let _held = self.hold();
         self.read()
     }
 
-    fn settle(&self, range: &PullRange) -> bool {
+    /// Clears the file if it still holds these lines; whether it did.
+    fn settle(&self, first: &str, second: &str) -> bool {
         let _held = self.hold();
-        self.read().as_ref() == Some(range) && fs::remove_file(&self.path).is_ok()
+        self.read().is_some_and(|(a, b)| a == first && b == second)
+            && fs::remove_file(&self.path).is_ok()
+    }
+}
+
+/// The pulls whose renamed secrets nobody has answered yet.
+#[derive(Clone)]
+struct RangeFile(PairFile);
+
+impl RangeFile {
+    fn new(copies: &Path) -> RangeFile {
+        RangeFile(PairFile::new(copies, ".renames"))
+    }
+
+    /// Extends the range to `to`, keeping its start, or starts it at `pre` when there is none.
+    fn record(&self, pre: Option<String>, to: &str) {
+        self.0.update(|stored| {
+            let from = stored.map(|(from, _)| from).or(pre)?;
+            Some((from, to.to_owned()))
+        });
+    }
+
+    fn pending(&self) -> Option<PullRange> {
+        self.0.pending().map(|(from, to)| PullRange::new(from, to))
+    }
+
+    fn settle(&self, range: &PullRange) -> bool {
+        self.0.settle(&range.from, &range.to)
+    }
+}
+
+/// The replaced history that nobody has been told about yet.
+#[derive(Clone)]
+struct ReplacedFile(PairFile);
+
+impl ReplacedFile {
+    fn new(copies: &Path) -> ReplacedFile {
+        ReplacedFile(PairFile::new(copies, ".replaced"))
+    }
+
+    /// A newer one takes the place of one that nobody has seen.
+    fn record(&self, replaced: &Replaced) {
+        self.0
+            .update(|_| Some((replaced.files.to_string(), replaced.to.clone())));
+    }
+
+    fn pending(&self) -> Option<Replaced> {
+        let (files, to) = self.0.pending()?;
+        Some(Replaced::new(files.parse().ok()?, to))
+    }
+
+    fn settle(&self, replaced: &Replaced) -> bool {
+        self.0.settle(&replaced.files.to_string(), &replaced.to)
     }
 }
 
@@ -220,16 +296,19 @@ pub struct TeamSync {
     shared: SharedState,
     cancel: CancelFlag,
     ranges: RangeFile,
+    replaced: ReplacedFile,
 }
 
 impl TeamSync {
     /// Sets the status to Pulling (read roles too) and only then spawns the driver thread,
     /// whose first input is the start pull; `on_status` runs on the thread after each change.
     pub fn start(config: TeamConfig, on_status: Box<dyn Fn(&TeamStatus) + Send>) -> TeamSync {
+        let replaced = ReplacedFile::new(&config.copies);
         let status = TeamStatus {
             state: TeamState::Pulling,
             unpushed: 0,
             conflicts: Vec::new(),
+            replaced: replaced.pending(),
         };
         let shared: SharedState = Arc::new((
             Mutex::new(Shared {
@@ -247,6 +326,7 @@ impl TeamSync {
             shared: Arc::clone(&shared),
             cancel: cancel.clone(),
             ranges: ranges.clone(),
+            replaced: replaced.clone(),
         };
         // A machine at rest pulls on a remote move, which is how the start pull begins.
         sync.send(Input::Event(TeamEvent::RemoteMoved));
@@ -260,6 +340,7 @@ impl TeamSync {
             on_status,
             deadline: None,
             ranges,
+            replaced,
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -350,6 +431,11 @@ impl TeamSync {
         self.ranges.settle(range)
     }
 
+    /// The person has seen `replaced`, so the next start doesn't tell it again; whether it was stored.
+    pub fn replaced_told(&self, replaced: &Replaced) -> bool {
+        self.replaced.settle(replaced)
+    }
+
     fn event(&self, event: TeamEvent) {
         self.send(Input::Event(event));
     }
@@ -387,6 +473,7 @@ struct Driver {
     on_status: Box<dyn Fn(&TeamStatus) + Send>,
     deadline: Option<Instant>,
     ranges: RangeFile,
+    replaced: ReplacedFile,
 }
 
 impl Driver {
@@ -559,8 +646,8 @@ impl Driver {
         }
     }
 
-    /// The event a pull or squash result stands for; it also records the pull's conflicts, and
-    /// widens the pending rename range when HEAD moved.
+    /// The event a pull or squash result stands for; it also records the pull's conflicts and a
+    /// replaced history, and widens the pending rename range when HEAD moved.
     fn pulled(&mut self, result: Result<RebasePulled, SyncError>) -> TeamEvent {
         if let Ok(
             RebasePulled::FastForwarded { to }
@@ -572,6 +659,15 @@ impl Driver {
             // Git runs before the range lock is taken, never under it.
             let pre = pre_sync_tip(&self.config.root, &self.opts).ok().flatten();
             self.ranges.record(pre, to);
+        }
+        let replaced = match &result {
+            Ok(RebasePulled::Rewritten { to, files, .. }) if *files > 0 => {
+                Some(Replaced::new(*files, to.clone()))
+            }
+            _ => None,
+        };
+        if let Some(replaced) = &replaced {
+            self.replaced.record(replaced);
         }
         let (paths, conflicted) = match result {
             Ok(RebasePulled::Conflicted { paths, .. }) => (paths, true),
@@ -589,7 +685,13 @@ impl Driver {
             }
             Err(e) => return TeamEvent::PullFailed(classify(&e)),
         };
-        lock(&self.shared).status.conflicts = paths;
+        {
+            let mut guard = lock(&self.shared);
+            guard.status.conflicts = paths;
+            if replaced.is_some() {
+                guard.status.replaced = replaced;
+            }
+        }
         TeamEvent::Pulled {
             unpushed: unpushed(&self.config.root, &self.opts).unwrap_or(0),
             conflicted,

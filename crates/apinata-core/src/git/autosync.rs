@@ -8,13 +8,14 @@ use std::path::Path;
 use super::branch::{self, Untracked, lines};
 use super::dotenv::{Exposed, hide_dotenv, unstage_dotenv};
 use super::own_files::refuse_own;
-use super::rebase::{PRE_SYNC, head, refuse_pair, replay_onto, write_step};
+use super::rebase::{PRE_SYNC, follow, head, refuse_pair, replay_onto, write_step};
 use super::settle::{full_id, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
     upstream_of, verify,
 };
+use super::team_tips::{self, has_merges};
 use super::twins::{self, Pair};
 use super::{
     CommitError, CommitOutcome, GitError, GitOptions, RebasePulled, SyncError, check_root, commit,
@@ -130,7 +131,9 @@ fn uncommitted(e: Exposed) -> GitError {
 /// replay that onto the upstream tip, so blobs only the dropped commits held are no longer
 /// pushed. The tip from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do
 /// two names on the upstream that are one file on this disk, and a file that git does not track here
-/// and the upstream would replace.
+/// and the upstream would replace. When the team replaced its history, only what came after the last
+/// commit shared with the old one is folded, which is `Rewritten`; old histories that disagree are the
+/// error of that name.
 pub fn squash_unpushed(
     root: &Path,
     message: &str,
@@ -151,6 +154,7 @@ pub fn squash_unpushed(
         ..
     } = upstream_of(root, &branch, opts)?;
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+    team_tips::remember_last(root, &local, &remote, &tracking, opts);
     branch::fetch(root, &remote, cancel, opts).map_err(from_fetch)?;
     if cancel.is_cancelled() {
         return Err(SyncError::Cancelled);
@@ -162,52 +166,132 @@ pub fn squash_unpushed(
         });
     };
     write_step(&["update-ref", PRE_SYNC, &local], root, opts)?;
-    let (ahead, behind) = counts(root, &full, &tip, opts)?;
+    let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
+    // Before the counts: a server that went back gives nothing to pull there.
+    let found = team_tips::look(root, &remote, &local, Some(&team), opts)?;
+    let done = match found.filter(|found| !found.other) {
+        None => squash_onto(
+            root, &branch, &upstream, &local, &tip, copies, message, opts,
+        )?,
+        Some(found) => {
+            let [(dropped_by, base)] = &found.bases[..] else {
+                return Err(team_tips::refusal(
+                    root,
+                    &remote,
+                    &found,
+                    Some(&team),
+                    &branch,
+                    &local,
+                    opts,
+                ));
+            };
+            team_tips::keep(root, dropped_by, base, &local, opts)?;
+            squash_after(root, &branch, &local, base, &tip, copies, message, opts)?
+        }
+    };
+    team_tips::pulled(root, &team, opts);
+    Ok(done)
+}
+
+/// [`squash_unpushed`] onto the `tip` of `upstream`, whose history my commits build on.
+#[allow(clippy::too_many_arguments)] // one step of the squash, split off for its length
+fn squash_onto(
+    root: &Path,
+    branch: &str,
+    upstream: &str,
+    local: &str,
+    tip: &str,
+    copies: &Path,
+    message: &str,
+    opts: &GitOptions,
+) -> Result<RebasePulled, SyncError> {
+    let (ahead, behind) = counts(root, local, tip, opts)?;
     if ahead == 0 {
         if behind == 0 {
             return Ok(RebasePulled::UpToDate);
         }
-        refuse_pair(root, &local, &tip, opts)?;
-        fast_forward(root, &branch, &upstream, &tip, opts)?;
-        return Ok(RebasePulled::FastForwarded { to: tip });
+        refuse_pair(root, local, tip, opts)?;
+        fast_forward(root, branch, upstream, tip, opts)?;
+        return Ok(RebasePulled::FastForwarded { to: tip.to_owned() });
     }
 
-    let base = lines(root, &["merge-base", &local, &tip], opts).map_err(from_git)?;
+    let base = lines(root, &["merge-base", local, tip], opts).map_err(from_git)?;
     let base = base.trim();
-    write_step(&["reset", "-q", "--soft", base], root, opts)?;
-    match commit(root, message, opts) {
-        Ok(_) => {}
+    let Some(squashed) = squash_to(root, local, base, message, opts)? else {
         // The unpushed commits cancel out: what is left is the upstream's own history.
-        Err(CommitError::NothingStaged) if base == tip => return Ok(RebasePulled::UpToDate),
-        Err(CommitError::NothingStaged) => {
-            // The branch is at `base` here, so a refusal has to put it back.
-            let free = refuse_pair(root, &local, &tip, opts)
-                .and_then(|()| refuse_own(root, base, &tip, opts));
-            if let Err(e) = free {
-                write_step(&["reset", "-q", "--soft", &local], root, opts)?;
-                return Err(e);
-            }
-            fast_forward(root, &branch, &upstream, &tip, opts)?;
-            return Ok(RebasePulled::FastForwarded { to: tip });
+        if base == tip {
+            return Ok(RebasePulled::UpToDate);
         }
-        // A refused commit puts the branch back where it was, so nothing is left half squashed.
-        Err(e) => {
-            write_step(&["reset", "-q", "--soft", &local], root, opts)?;
-            return Err(match e {
-                CommitError::Git(e) => from_git(e),
-                CommitError::NoIdentity => SyncError::NoIdentity,
-                other => failed(other.to_string()),
-            });
+        // The branch is at `base` here, so a refusal has to put it back.
+        let free =
+            refuse_pair(root, local, tip, opts).and_then(|()| refuse_own(root, base, tip, opts));
+        if let Err(e) = free {
+            write_step(&["reset", "-q", "--soft", local], root, opts)?;
+            return Err(e);
         }
-    }
-    let squashed = head(root, opts)?;
+        fast_forward(root, branch, upstream, tip, opts)?;
+        return Ok(RebasePulled::FastForwarded { to: tip.to_owned() });
+    };
     if base == tip {
         return Ok(RebasePulled::Rebased {
             to: squashed,
             unpushed: 1,
         });
     }
-    replay_onto(root, &branch, &squashed, &tip, copies, None, opts)
+    replay_onto(root, branch, &squashed, tip, copies, None, opts)
+}
+
+/// [`squash_unpushed`] after the team replaced its history: what `local` has after the dropped commit
+/// `base` becomes one commit on the new `tip`.
+#[allow(clippy::too_many_arguments)] // one step of the squash, split off for its length
+fn squash_after(
+    root: &Path,
+    branch: &str,
+    local: &str,
+    base: &str,
+    tip: &str,
+    copies: &Path,
+    message: &str,
+    opts: &GitOptions,
+) -> Result<RebasePulled, SyncError> {
+    // A squash would hide a merge from the pull, and files deleted since would come back. The pull
+    // makes one commit of a merge by itself.
+    if base == local || has_merges(root, base, local, opts)? {
+        return follow(root, branch, local, base, tip, copies, opts);
+    }
+    match squash_to(root, local, base, message, opts)? {
+        Some(squashed) => follow(root, branch, &squashed, base, tip, copies, opts),
+        None => {
+            // They cancel out, so nothing is replayed and the branch only moves.
+            write_step(&["reset", "-q", "--soft", local], root, opts)?;
+            follow(root, branch, local, local, tip, copies, opts)
+        }
+    }
+}
+
+/// Make one commit on `base` of what the checked-out branch has after it at `local`, and return it.
+/// `None` when that is nothing, which leaves the branch at `base`.
+fn squash_to(
+    root: &Path,
+    local: &str,
+    base: &str,
+    message: &str,
+    opts: &GitOptions,
+) -> Result<Option<String>, SyncError> {
+    write_step(&["reset", "-q", "--soft", base], root, opts)?;
+    match commit(root, message, opts) {
+        Ok(_) => head(root, opts).map(Some),
+        Err(CommitError::NothingStaged) => Ok(None),
+        // A refused commit puts the branch back where it was, so nothing is left half squashed.
+        Err(e) => {
+            write_step(&["reset", "-q", "--soft", local], root, opts)?;
+            Err(match e {
+                CommitError::Git(e) => from_git(e),
+                CommitError::NoIdentity => SyncError::NoIdentity,
+                other => failed(other.to_string()),
+            })
+        }
+    }
 }
 
 /// The server's tip of the upstream branch, read with `ls-remote` under the call's time limit;
