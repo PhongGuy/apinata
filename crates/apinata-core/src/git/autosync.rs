@@ -3,13 +3,17 @@
 //! commits, and check or throw away the working tree.
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use super::branch::{self, Untracked, lines};
-use super::dotenv::{Exposed, hide_dotenv, unstage_dotenv};
+use super::dotenv::{
+    Exposed, Linked, exclude_dotenv, first_to_go, folder_in_the_way, hide_dotenv, linked_dotenv,
+    release_dotenv, unstage_dotenv,
+};
 use super::own_files::refuse_own;
 use super::rebase::{PRE_SYNC, head, refuse_pair, replay_onto, write_step};
-use super::settle::{full_id, top_folder, unmerged};
+use super::settle::{full_id, shown, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
@@ -258,11 +262,99 @@ pub fn unpushed(root: &Path, opts: &GitOptions) -> Result<usize, SyncError> {
 }
 
 /// Put the working tree back at `HEAD`: edits are reset and untracked files and folders removed,
-/// while ignored files such as `.env` stay.
+/// while ignored files stay. So does every `.env` that `HEAD` does not have, which git is made to
+/// ignore first. Where one could be lost the error is `Unfinished`, and its text says what was done
+/// and what helps.
 pub fn discard_changes(root: &Path, opts: &GitOptions) -> Result<(), GitError> {
     check_root(root)?;
-    write(&["reset", "-q", "--hard", "HEAD"], root, opts)?;
-    write(&["clean", "-q", "-f", "-d"], root, opts)
+    let top = &top_folder(root, opts)?;
+    exclude_dotenv(root, opts).map_err(no_rule)?;
+    let mut links = linked_dotenv(top, opts).map_err(undiscarded)?;
+    if let Some(linked) = first_to_go(top, &links, opts).map_err(undiscarded)? {
+        let (why, advice) = loses(linked);
+        return Err(nothing_discarded(&why, &advice));
+    }
+    if let Some((folder, file)) = folder_in_the_way(top, opts).map_err(undiscarded)? {
+        return Err(nothing_discarded(
+            &format!(
+                "{folder} is a file in your team's collection, and putting it back would delete \
+                 {file}, which may hold secrets"
+            ),
+            "Move that file out of the collection",
+        ));
+    }
+    release_dotenv(top, opts).map_err(undiscarded)?;
+    // A submodule is another repository, and a setting could have the reset empty its index too.
+    let alone = "submodule.recurse=false";
+    write(&["-c", alone, "reset", "-q", "--hard", "HEAD"], root, opts)?;
+    // Looked at again: the reset may have brought a link back, and the clean goes by the rules that
+    // are on disk now. The links from before count too, since the disk may have changed meanwhile.
+    let unclear = |e: GitError| new_files_left(&e.to_string(), "Fix this");
+    links.extend(linked_dotenv(top, opts).map_err(unclear)?);
+    if let Some(linked) = first_to_go(top, &links, opts).map_err(unclear)? {
+        let (why, advice) = loses(linked);
+        return Err(new_files_left(&why, &advice));
+    }
+    // The reset can bring back a rule that shows a `.env` to git again.
+    hide_dotenv(top, opts).map_err(still_shown)?;
+    // Without `-e` a `.env` saved since that look would go.
+    write(&["clean", "-q", "-f", "-d", "-e", ".env"], root, opts)
+}
+
+/// The `.env` rule could not be written. Removing a link that leads somewhere would drop the rules
+/// of the person's own it leads to, and with them the files those hide.
+fn no_rule(e: GitError) -> GitError {
+    let kind = match &e {
+        GitError::Io(e) => Some(e.kind()),
+        _ => None,
+    };
+    let advice = match kind {
+        Some(ErrorKind::InvalidInput) => "Replace the link with a copy of what it leads to",
+        Some(ErrorKind::NotFound) => "Remove the link",
+        _ => "Fix this",
+    };
+    nothing_discarded(&e.to_string(), advice)
+}
+
+fn undiscarded(e: GitError) -> GitError {
+    nothing_discarded(&e.to_string(), "Fix this")
+}
+
+/// What is wrong when the end of a `.env` link would go, and the one thing that helps: a link moved
+/// away in its stead would leave the file it led to unprotected.
+fn loses(linked: &Linked) -> (String, String) {
+    let Linked { link, target, .. } = linked;
+    let target = shown(target);
+    let why = format!("{link} is a link to {target}, which would be deleted and may hold secrets");
+    (why, format!("Move {target} out of the collection"))
+}
+
+fn still_shown(e: Exposed) -> GitError {
+    match e.file {
+        Some(file) => new_files_left(
+            &format!("git does not ignore {file}, which may hold secrets"),
+            "Move that file out of the collection",
+        ),
+        None => new_files_left(&e.what, e.advice),
+    }
+}
+
+/// The error of a Discard that stopped before it changed a file. The dialog then offers only Retry,
+/// which finds the edits and brings Discard back.
+fn nothing_discarded(why: &str, advice: &str) -> GitError {
+    let why = why.trim_end().trim_end_matches('.');
+    GitError::Unfinished(format!(
+        "Nothing was discarded: {why}. {advice}, choose Retry, then Discard again."
+    ))
+}
+
+/// The error of a Discard that stopped between the reset and the clean.
+fn new_files_left(why: &str, advice: &str) -> GitError {
+    let why = why.trim_end().trim_end_matches('.');
+    GitError::Unfinished(format!(
+        "Your edits were undone, but new files were left, because {why}. {advice}, choose Retry, \
+         then Discard again."
+    ))
 }
 
 /// Whether `status --porcelain` lists any change; ignored files do not count.

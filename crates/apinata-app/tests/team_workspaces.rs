@@ -753,3 +753,81 @@ fn the_new_workspace_fields_mark_hidden_characters(cx: &mut TestAppContext) {
         assert_marks_hidden(cx, s.win, (id, 0usize));
     }
 }
+
+#[gpui_kit::test]
+fn a_team_clone_ignores_env_before_it_is_bound(cx: &mut TestAppContext) {
+    use crate::git_support::{Sandbox, write};
+    let sb = Sandbox::new();
+    let bare = sb.origin();
+    let dest = sb.path().join("dest");
+    http_ready(cx);
+    let server = potluck_server(cx);
+    answer_me(cx, &server, me(false, listed(&server)));
+    let (_col, s, _secrets) = team_app(cx, |paths, secrets| {
+        signed_in(paths, secrets, &server, false);
+        parent_at(paths, &dest);
+    });
+    s.ws.update(cx, |w, cx| w.set_git(Some(sb.options()), cx));
+    let view = open_list(cx, &s);
+    settle(cx, &view);
+    let root = dest.join("api");
+    let has_rule = || {
+        let text = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap_or_default();
+        text.lines().any(|line| line == ".env")
+    };
+    // While another window holds the team file nothing is bound or opened, so a rule that is
+    // there was written before.
+    let hold = || {
+        let path = team_file(&s).with_file_name("team.json.lock");
+        let lock = std::fs::File::create(path).unwrap();
+        lock.try_lock().unwrap();
+        lock
+    };
+    let busy = |cx: &mut TestAppContext| {
+        wait_for(cx, "the busy binding", |cx| {
+            section_error(cx, &view).is_some_and(|e| e.contains("Try again"))
+        });
+    };
+    let open_again = |cx: &mut TestAppContext| {
+        let v = view.clone();
+        cx.update_window(s.win, |_, w, cx| {
+            v.update(cx, |v, cx| {
+                v.open_row_with(0, 0, |_, _, _| panic!("no second clone"), w, cx)
+            })
+        })
+        .unwrap();
+    };
+
+    let lock = hold();
+    clone_from(cx, &s, &view, &server, &bare);
+    busy(cx);
+    assert!(has_rule(), "a new clone");
+    drop(lock);
+
+    // The same folder again, now as an existing clone of an older version, with a secret in it.
+    let url = format!("{}/git/core/api.git", server.uri());
+    sb.git(&root, &["remote", "set-url", "origin", &url]);
+    write(&root, ".git/info/exclude", "");
+    write(&root, ".env", "TOKEN=s3cret-value\n");
+    let lock = hold();
+    open_again(cx);
+    busy(cx);
+    assert!(has_rule(), "an existing clone");
+    drop(lock);
+
+    // The app never writes through such a link, and the clone has to open all the same.
+    #[cfg(unix)]
+    {
+        let (exclude, outside) = (root.join(".git/info/exclude"), sb.path().join("rules"));
+        std::fs::rename(&exclude, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &exclude).unwrap();
+        apinata_core::exclude_dotenv(&root, &sb.options()).unwrap_err();
+    }
+    open_again(cx);
+    wait_for(cx, "the check of the opened collection", |cx| {
+        s.ws.read_with(cx, |w, _| w.git_changes(&root).is_some())
+    });
+    assert!(!root.join(".gitignore").exists());
+    let env = std::fs::read_to_string(root.join(".env")).unwrap();
+    assert_eq!(env, "TOKEN=s3cret-value\n");
+}
