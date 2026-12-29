@@ -128,3 +128,30 @@ fn a_collection_shows_how_many_requests_wait_for_approval(cx: &mut TestAppContex
         "2 requests waiting for approval"
     );
 }
+
+// A collection's name comes from a file others may have written, so its row shows and finds
+// it with hidden characters marked.
+#[gpui_kit::test]
+fn a_collection_row_marks_hidden_characters_in_its_name(cx: &mut TestAppContext) {
+    let col = write_tree(&[(
+        "opencollection.yml",
+        "opencollection: 1.0.0\ninfo:\n  name: \"Pay\\u202Ements\"\n",
+    )]);
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    let label = cx
+        .update_window(s.win, |_, w, cx| {
+            w.render_frame(cx);
+            let row = w.within("pref-mcp-collection-0").find("form-label");
+            row.label().map(str::to_owned)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        label,
+        apinata_app::ui::display_safe("Pay\u{202e}ments".into())
+    );
+    assert!(!label.contains('\u{202e}'), "{label:?}");
+    search(cx, &s, &label);
+    assert!(present(cx, s.win, "pref-mcp-collection-0"));
+}
