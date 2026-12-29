@@ -3204,8 +3204,8 @@ how many files changed or went away, and the Team sync dialog repeats it.
 In any other collection, pull and push stop, change nothing and name a command.
 Run it in the collection's folder, while that branch is checked out and before you
 commit or fetch again. If the message first asks you to move a file of your own, do
-that before you run the command, or the file is replaced. After that, pull or push once more: Apinata looks again and
-names a new command if one is needed.
+that before you run the command, or the file is replaced. After that, pull or push
+once more: Apinata looks again and names a new command if one is needed.
 
 - `git rebase --onto` takes over the new history and puts your own commits on top.
   If git reports a conflict, `git rebase --abort` takes you back. When you solve
@@ -3214,8 +3214,9 @@ names a new command if one is needed.
 - `git reset --keep` goes back to a state without the removed commits. Apinata names
   it when it can't tell which commits are only yours, for example because you had
   merged the new history or another branch by hand. Your commits are kept aside,
-  and you copy back what you had not sent, as described below. A team collection stops with this
-  command too when several histories were replaced; press Retry after you ran it.
+  and you copy back what you had not sent, as described below. A team collection
+  stops with this command too when several histories were replaced; press Retry
+  after you ran it.
 
 Publishing a new branch stops too when it still holds commits that were removed
 from another branch of that server, even if you replaced that history yourself.
@@ -3256,9 +3257,10 @@ git for-each-ref refs/apinata/rewritten refs/apinata/dropped
 Names that end in `/team` are the last commit you shared with the old state, and
 those in `/mine` are your own old state. The last part before that starts with the
 time and an id of your old state; names that share that id belong together. Names
-under `refs/apinata/dropped` are the last commits of the team's old state. This lists the files that you had changed
-and not sent, except changes made only inside a merge commit. With several `/team`
-names, give them all:
+under `refs/apinata/dropped` are the last commits of the team's old state.
+
+This lists the files that you had changed and not sent, except changes made only
+inside a merge commit. With several `/team` names, give them all:
 
 ```sh
 git log --no-merges --name-only --format= refs/apinata/rewritten/.../mine --not refs/apinata/rewritten/.../team --remotes
