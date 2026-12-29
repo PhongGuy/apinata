@@ -785,3 +785,26 @@ fn picking_a_candidate_holding_the_same_value_deletes_the_old_entry_without_writ
     );
     assert_eq!(stored(&*store, col.path(), "qa", "token"), None);
 }
+
+#[gpui_kit::test]
+fn a_held_sync_says_why_and_offers_retry(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    sb.git(col.path(), &["switch", "-q", "--detach"]);
+    std::fs::write(col.path().join("b.yml"), request("b", "http://x/b")).unwrap();
+    wait_for(cx, "the hold", |cx| {
+        matches!(state(cx, &s), Some(TeamState::Blocked(Block::Held { .. })))
+    });
+    settle(cx);
+    let view = open(cx, &s);
+    assert_eq!(
+        lines(cx, &view),
+        [
+            "No branch is checked out here, as in the middle of a rebase, so nothing is sent to \
+             your team. Finish the rebase or switch to a branch. Sync goes on by itself."
+        ]
+    );
+    assert!(shown(cx, s.win, "team-retry"));
+}
