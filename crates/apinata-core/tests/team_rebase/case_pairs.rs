@@ -11,10 +11,10 @@ use std::io::Write as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use apinata_core::commit_all;
 use apinata_core::team::{
     Block, Identity, Role, SyncFailure, TeamAuth, TeamConfig, TeamState, TeamSync, classify,
 };
+use apinata_core::{commit_all, squash_unpushed};
 
 const UPPER: &str = "\u{c9}.yml";
 const LOWER: &str = "\u{e9}.yml";
@@ -780,4 +780,61 @@ fn the_team_sees_the_whole_text_of_a_refused_pull() {
     assert_eq!(classify(&error(true)), SyncFailure::Other { message });
     let message = ask("Foo.yml", "foo.yml");
     assert_eq!(classify(&error(false)), SyncFailure::Other { message });
+}
+
+fn squashed(sb: &Sandbox, col: &Path) -> Result<RebasePulled, SyncError> {
+    let copies = sb.path().join("copies");
+    squash_unpushed(col, "m", &copies, &CancelFlag::new(), &sb.options())
+}
+
+/// Two unpushed commits that cancel out.
+fn there_and_back(sb: &Sandbox, col: &Path) {
+    edit(sb, col, &[("c.txt", Some("c\n"))]);
+    edit(sb, col, &[("c.txt", None)]);
+}
+
+#[test]
+fn a_squash_that_only_moves_forward_brings_no_pair() {
+    for unpushed in [false, true] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("Foo.yml", Some("mine\n"))]);
+        if !ignores_case(&col) {
+            return;
+        }
+        if unpushed {
+            there_and_back(&sb, &col);
+        }
+        theirs(&sb, &[("foo.yml", Some("theirs\n"))]);
+        refused_by(squashed, &sb, &col, &rename_mine("Foo.yml", "foo.yml"));
+        assert_eq!(text(&col, "Foo.yml"), "mine\n", "unpushed: {unpushed}");
+    }
+}
+
+#[test]
+fn a_squash_without_a_pair_still_moves_forward() {
+    for unpushed in [false, true] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("Foo.yml", Some("mine\n"))]);
+        if unpushed {
+            there_and_back(&sb, &col);
+        }
+        let tip = theirs(&sb, &[("x.txt", Some("theirs\n"))]);
+        let got = squashed(&sb, &col).unwrap();
+        assert_eq!(got, RebasePulled::FastForwarded { to: tip.clone() });
+        assert_eq!(rev(&sb, &col, "HEAD"), tip, "unpushed: {unpushed}");
+        assert_eq!(text(&col, "x.txt"), "theirs\n");
+        assert!(clean(&sb, &col));
+    }
+}
+
+#[test]
+fn a_pull_that_checks_signatures_brings_no_pair() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("Foo.yml", Some("mine\n"))]);
+    if !ignores_case(&col) {
+        return;
+    }
+    sb.git(&col, &["config", "merge.verifySignatures", "true"]);
+    theirs(&sb, &[("foo.yml", Some("theirs\n"))]);
+    refused(&sb, &col, &rename_mine("Foo.yml", "foo.yml"));
 }

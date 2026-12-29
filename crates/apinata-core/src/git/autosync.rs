@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::branch::{self, Untracked, lines};
 use super::dotenv::{Exposed, hide_dotenv, unstage_dotenv};
-use super::rebase::{PRE_SYNC, head, replay_onto, write_step};
+use super::rebase::{PRE_SYNC, head, refuse_pair, replay_onto, write_step};
 use super::settle::{full_id, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
@@ -121,7 +121,8 @@ fn uncommitted(e: Exposed) -> GitError {
 
 /// Fetch, then fold every unpushed commit into one commit of the branch's current tree and
 /// replay that onto the upstream tip, so blobs only the dropped commits held are no longer
-/// pushed. The tip from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses.
+/// pushed. The tip from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do
+/// two names on the upstream that are one file on this disk.
 pub fn squash_unpushed(
     root: &Path,
     message: &str,
@@ -158,6 +159,7 @@ pub fn squash_unpushed(
         if behind == 0 {
             return Ok(RebasePulled::UpToDate);
         }
+        refuse_pair(root, &local, &tip, opts)?;
         fast_forward(root, &branch, &upstream, &tip, opts)?;
         return Ok(RebasePulled::FastForwarded { to: tip });
     }
@@ -170,6 +172,10 @@ pub fn squash_unpushed(
         // The unpushed commits cancel out: what is left is the upstream's own history.
         Err(CommitError::NothingStaged) if base == tip => return Ok(RebasePulled::UpToDate),
         Err(CommitError::NothingStaged) => {
+            if let Err(e) = refuse_pair(root, &local, &tip, opts) {
+                write_step(&["reset", "-q", "--soft", &local], root, opts)?;
+                return Err(e);
+            }
             fast_forward(root, &branch, &upstream, &tip, opts)?;
             return Ok(RebasePulled::FastForwarded { to: tip });
         }

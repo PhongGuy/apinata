@@ -143,6 +143,7 @@ fn pull_once(
         (0, _) => {
             // Only a merge checks signatures, so a user who asks for that keeps git's own.
             if verifies_signatures(root, opts)? {
+                refuse_pair(root, &local, &tip, opts)?;
                 fast_forward(root, &branch, &upstream, &tip, opts)?;
             } else {
                 move_to(root, &branch, &local, &tip, opts)?;
