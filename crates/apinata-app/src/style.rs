@@ -83,6 +83,10 @@ pub fn table_row(cx: &App) -> Rems {
         Density::Comfortable => ui(32.),
     }
 }
+/// Height of an environment variable's row at the chosen density.
+pub fn env_row(cx: &App) -> Rems {
+    table_row(cx) - SPACE_0
+}
 /// Height of a button in a table row at the chosen density, and the side of a square one.
 pub fn table_button(cx: &App) -> Rems {
     match settings::density(cx) {
@@ -411,8 +415,10 @@ pub const KV_ACTION_WIDTH: Rems = ROW_HEIGHT;
 pub const KV_HEAD_HEIGHT: Rems = Rems(INPUT_HEIGHT.0 + 2. * SPACE_0.0);
 /// Line height of a read-only key-value view's text.
 pub const KV_VIEW_LINE_HEIGHT: Rems = ui(20.);
-/// Vertical padding of a read-only key-value cell, centring its first line in `ROW_HEIGHT`.
-pub const KV_VIEW_PAD_Y: Rems = Rems((ROW_HEIGHT.0 - KV_VIEW_LINE_HEIGHT.0) / 2.);
+/// Vertical padding of a read-only key-value cell, centring its first line in `table_row`.
+pub fn kv_view_pad_y(cx: &App) -> Rems {
+    Rems((table_row(cx).0 - KV_VIEW_LINE_HEIGHT.0) / 2.)
+}
 /// Width of an assertion row's operator select.
 pub const OPERATOR_SELECT_WIDTH: Rems = ui(180.);
 /// The narrowest an assertion row's operator select gets in a narrow table.
