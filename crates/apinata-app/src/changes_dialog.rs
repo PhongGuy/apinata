@@ -1325,6 +1325,7 @@ impl ChangesView {
         let staged = self.stages.iter().filter(|s| s.is_full()).count();
         let total = self.files.len();
         let all = self.all_staged();
+        let count = SharedString::from(format!("{staged} staged of {total}"));
         let this = cx.entity();
         Some(
             h_flex()
@@ -1334,16 +1335,23 @@ impl ChangesView {
                 .flex_none()
                 .justify_between()
                 .child(
+                    // The count gives way, so the buttons stay inside the list and never move
+                    // from under the pointer; hovering it shows it whole.
                     div()
                         .id("changes-summary")
                         .test_support()
-                        .aria_label(format!("{staged} staged of {total}"))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .aria_label(count.clone())
+                        .tooltip(ui::text_tooltip("changes-summary-tooltip", count.clone()))
                         .text_size(style::TEXT_SMALL)
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("{staged} staged of {total}")),
+                        .child(count),
                 )
                 .child(
                     h_flex()
+                        .flex_none()
                         .gap(style::SPACE_1)
                         .child({
                             let this = this.clone();
