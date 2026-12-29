@@ -393,8 +393,8 @@ impl Driver {
     /// Reads inputs until stopped; a quiet period that reaches the debounce deadline becomes
     /// `DebounceElapsed`.
     fn run(mut self, rx: Receiver<Input>) {
-        // With the rule in the clone itself, saving a secret edits no file the team shares, which
-        // would pause a reader.
+        // With the rule in the clone itself, a `.env` needs no line in the team's `.gitignore`,
+        // which would pause a reader.
         if let Err(e) = exclude_dotenv(&self.config.root, &self.opts) {
             tracing::warn!("could not make git ignore .env: {e}");
         }
