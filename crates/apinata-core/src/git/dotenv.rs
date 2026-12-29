@@ -500,10 +500,27 @@ pub(super) fn first_to_go<'a>(
         .filter_map(|entry| Some((on_disk(&entry.path)?, entry)))
         .collect();
 
+    // A disk that ignores case can also take two spellings of an accent for one name. No list knows
+    // them all, so a name counts as gone when git doesn't list it the way it is spelled here.
+    let named = match folds {
+        true => list(&["ls-files", "--cached", "--others", "-z"])?,
+        false => Vec::new(),
+    };
+    let named: Vec<PathBuf> = named.iter().filter_map(|path| on_disk(path)).collect();
+    let respelled = |path: &Path| {
+        let at = spelled(path);
+        folds
+            && !path.to_string_lossy().is_ascii()
+            && !named.iter().any(|name| name.starts_with(&at))
+    };
+
     // Whether the reset takes away the link at `place` or makes it say something else.
     let changes = |place: &Path, says: &Path| -> Result<bool, GitError> {
         let at = spelled(place);
-        if staged.contains(&at) || replaced.iter().any(|folder| at.starts_with(folder)) {
+        if respelled(place)
+            || staged.contains(&at)
+            || replaced.iter().any(|folder| at.starts_with(folder))
+        {
             return Ok(true);
         }
         for (_, entry) in head.iter().filter(|(path, _)| path.starts_with(&at)) {
@@ -526,7 +543,11 @@ pub(super) fn first_to_go<'a>(
             || (top.join(&link.target).is_file()
                 && (head.iter())
                     .any(|(path, entry)| below(path) && (path != end || entry.is_submodule())));
-        if gives_way || git_refuses(&link.target) || staged.iter().chain(&open).any(below) {
+        if gives_way
+            || respelled(&link.target)
+            || git_refuses(&link.target)
+            || staged.iter().chain(&open).any(below)
+        {
             return Ok(Some(link));
         }
         if head.iter().any(|(path, _)| path == end) {
@@ -789,6 +810,8 @@ fn leads_nowhere(e: &io::Error) -> bool {
 mod tests {
     use super::super::testbed::Bed;
     use super::super::{commit_all, discard_changes};
+    #[cfg(unix)]
+    use std::fs;
 
     #[test]
     fn an_env_in_capitals_is_kept_out_where_the_disk_ignores_case() {
@@ -825,6 +848,36 @@ mod tests {
             assert_eq!(bed.read("api/.ENV"), "TOKEN=s3cret-value\n", "{ignorecase}");
             assert!(!bed.root.join("new").exists());
             assert_eq!(bed.status(), "");
+        }
+    }
+
+    // Two spellings of one accent, which a disk may take for one name.
+    #[cfg(unix)]
+    #[test]
+    fn discard_stops_when_a_link_spells_an_accent_in_another_way() {
+        let rows = [
+            ("caf\u{e9}.local", "cafe\u{301}.local"),
+            ("cafe\u{301}/key", "caf\u{e9}/key"),
+        ];
+        for (file, to) in rows {
+            let bed = Bed::new();
+            bed.commit(&[("a", Some("a\n"))]);
+            bed.write(file, "TOKEN=s3cret-value\n");
+            if !bed.root.join(to).exists() {
+                return;
+            }
+            std::os::unix::fs::symlink(to, bed.root.join(".env")).unwrap();
+            for _ in 0..2 {
+                let got = discard_changes(&bed.root, &bed.opts);
+                assert_eq!(bed.read(file), "TOKEN=s3cret-value\n", "{got:?}");
+                got.unwrap_err();
+            }
+            // Under the name that git lists, the rules decide as anywhere else.
+            fs::remove_file(bed.root.join(".env")).unwrap();
+            std::os::unix::fs::symlink(file, bed.root.join(".env")).unwrap();
+            bed.write(".git/info/exclude", &format!("{file}\n"));
+            discard_changes(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read(file), "TOKEN=s3cret-value\n");
         }
     }
 }
