@@ -159,11 +159,11 @@ async fn move_and_delete_return_the_new_state() {
     let moved = server
         .ok("move_item", json!({"path": "a.yml", "inside": "f"}))
         .await;
-    assert_eq!(moved, json!({"path": "f/a.yml"}));
+    assert_eq!(moved, json!({"path": "f/a.yml", "changed": true}));
     let moved = server
         .ok("move_item", json!({"path": "q.yml", "before": "b.yml"}))
         .await;
-    assert_eq!(moved, json!({"path": "q.yml"}));
+    assert_eq!(moved, json!({"path": "q.yml", "changed": true}));
     let listed = server.ok("list_items", json!({})).await;
     let seq = |path: &str| {
         let items = listed["items"].as_array().expect("items");

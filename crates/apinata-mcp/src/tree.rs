@@ -85,6 +85,15 @@ pub(crate) struct ItemPathResult {
     pub path: String,
 }
 
+/// Where `move_item` left its item.
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct Moved {
+    /// The item's collection-relative path after the call.
+    pub path: String,
+    /// Whether the path or a `seq` changed; false when the item was already in that place.
+    pub changed: bool,
+}
+
 /// What `delete_item` removed.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Deleted {
@@ -198,8 +207,8 @@ pub(crate) fn rename_item(c: &mut Collection, a: &NameItemArgs) -> Result<ItemPa
     })
 }
 
-/// Move an item into a folder or beside a sibling, renumbering as Bruno does.
-pub(crate) fn move_item(c: &mut Collection, a: &MoveArgs) -> Result<ItemPathResult, String> {
+/// Move an item into a folder or beside a sibling, renumbering from the order shown.
+pub(crate) fn move_item(c: &mut Collection, a: &MoveArgs) -> Result<Moved, String> {
     write_retrying(c, |c| {
         item_ops::move_item(
             c,
@@ -208,7 +217,10 @@ pub(crate) fn move_item(c: &mut Collection, a: &MoveArgs) -> Result<ItemPathResu
             a.before.as_deref(),
             a.after.as_deref(),
         )
-        .map(at)
+        .map(|moved| Moved {
+            path: moved.path().to_string(),
+            changed: moved.changed(),
+        })
         .map_err(Failure::item)
     })
 }

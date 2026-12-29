@@ -494,15 +494,35 @@ fn example_index(
     }
 }
 
+/// What [`move_item`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MovedItem {
+    path: ItemPath,
+    changed: bool,
+}
+
+impl MovedItem {
+    /// Where the item is now.
+    pub fn path(&self) -> &ItemPath {
+        &self.path
+    }
+
+    /// Whether the item's path or a number in its folder changed, so something was written.
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+}
+
 /// Move the item at `path` into folder `inside` (`""` for the root), or above `before` or
-/// below `after`; exactly one target must be given. Returns the item's new path.
+/// below `after`; exactly one target must be given.
 pub fn move_item(
     c: &mut Collection,
     path: &str,
     inside: Option<&str>,
     before: Option<&str>,
     after: Option<&str>,
-) -> Result<ItemPath, ItemError> {
+) -> Result<MovedItem, ItemError> {
     let item = parse_path(path)?;
     let target = match (inside, before, after) {
         (Some(p), None, None) => DropTarget::Inside(parse_path(p)?),
@@ -510,7 +530,12 @@ pub fn move_item(
         (None, None, Some(p)) => DropTarget::After(parse_path(p)?),
         _ => return Err(ItemError::Target),
     };
-    Ok(c.move_item(&item, target)?)
+    // An item that keeps its path stays in its folder, so only that folder's numbers can tell.
+    let dir = [item.parent().unwrap_or_else(ItemPath::root)];
+    let before = c.seq_record(&dir);
+    let path = c.move_item(&item, target)?;
+    let changed = path != item || c.seq_record(&dir) != before;
+    Ok(MovedItem { path, changed })
 }
 
 /// Delete the item at `path` for good (a folder with everything in it) and renumber its
