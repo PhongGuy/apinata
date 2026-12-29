@@ -163,8 +163,8 @@ pub const PREFS_NAV_ROW_HEIGHT: Rems = ui(28.);
 pub const PREFS_NAV_ICON: Rems = ui(14.);
 /// Width of the Preferences dialog: the page list beside a 639 px rows column.
 pub const PREFS_DIALOG_WIDTH: Rems = ui(880.);
-/// Height of the Preferences dialog, kept while the search filters rows out; at 100% every
-/// row fits without scrolling.
+/// Height of the Preferences dialog, the same for every page and search; rows that do not fit
+/// scroll.
 pub const PREFS_DIALOG_HEIGHT: Rems = ui(676.);
 /// Below this title row width the Preferences search drops its shortcut hint.
 pub const PREFS_SEARCH_HINT_ROOM: Rems = ui(320.);

@@ -33,6 +33,7 @@ use apinata_core::SecretStore;
 use crate::app::{AppState, VolatileSecrets};
 use crate::dialog_frame;
 use crate::executor::{parse_pac, proxy_password_key};
+use crate::focus_mode;
 use crate::font_prefs::{self, FontRole, FontSelect};
 use crate::keyboard_prefs::KeyboardPrefs;
 use crate::keymap::{ResetZoom, ZoomIn, ZoomOut};
@@ -315,6 +316,28 @@ struct Revealed {
     spot: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
+// Where the single column stands, told by a section rather than by an offset, which means
+// another row once the rows are laid out anew.
+struct Place {
+    section: SharedString,
+    // How far the view's top is into the section, as a share of the section's height; negative
+    // when the section starts lower, as a share of the view's.
+    into: f32,
+    // The offset that put the column there. Any other offset is a scroll by hand.
+    offset: Pixels,
+}
+
+// How many frames it takes to lay the rows out anew: they learn that they stack from the first.
+const RESTACK_FRAMES: u8 = 2;
+
+// The single column's rows are being laid out anew, and it goes back to its place after each
+// frame until that is done.
+struct Restack {
+    frames: u8,
+    // The text field that had the focus in view, which stays in view.
+    field: Option<Entity<InputState>>,
+}
+
 /// The dialog body over the app's settings.
 pub struct PreferencesView {
     settings: Entity<Persisted<Settings>>,
@@ -353,17 +376,18 @@ pub struct PreferencesView {
     // The id of the open page, which a search leaves as it is. The list sets it, and in the
     // single column the scrolling does.
     page: SharedString,
-    // The column was drawn for the first time and still has to scroll to the open page.
-    jump_pending: bool,
+    restack: Option<Restack>,
+    // The window's width and rem size at the last render; a change lays the rows out anew.
+    laid_for: Option<(Pixels, Pixels)>,
     // What the last render drew, or `None` before the first.
     drawn: Option<Shown>,
     // The ids of the sections the last render showed, in order: the scroll column's children.
     shown_sections: Vec<SharedString>,
     // The ids of every page, in the list's order.
     pages: Vec<SharedString>,
-    // The section the single column jumped to and the offset it left; it stays current until the
-    // rows move, since a short section at the end may not fill the view.
-    jumped: Option<(SharedString, Pixels)>,
+    // Where the single column was last put. Its section stays current until the rows move, since
+    // a short section at the end may not fill the view.
+    place: Option<Place>,
     // The window's shell, whose open collections the AI agents section links to.
     shell: Option<gpui_kit::WeakEntity<crate::shell::Shell>>,
     focus: FocusHandle,
@@ -596,11 +620,12 @@ impl PreferencesView {
             status: None,
             scroll,
             page: FIRST_PAGE.into(),
-            jump_pending: false,
+            restack: None,
+            laid_for: None,
             drawn: None,
             shown_sections: Vec::new(),
             pages: Vec::new(),
-            jumped: None,
+            place: None,
             shell: None,
             focus: cx.focus_handle(),
             nav: cx.focus_handle().tab_stop(true),
@@ -781,7 +806,7 @@ impl PreferencesView {
             Some(row) => {
                 scroll_into_view(&self.scroll, row.top(), row.bottom(), window);
                 if self.drawn == Some(Shown::All) {
-                    self.jumped = Some((self.page.clone(), self.scroll.offset().y));
+                    self.place = self.place_now();
                 }
                 // A search being typed keeps the keys too.
                 let typing = !self.search.read(cx).value().is_empty();
@@ -815,6 +840,9 @@ impl PreferencesView {
             _ => return,
         };
         cx.stop_propagation();
+        // After a click the keys take over here without moving the focus, which is all the
+        // app-wide check sees.
+        focus_mode::set(focus_mode::Modality::Keyboard, cx);
         self.nav_scroll.scroll_to_item(to);
         self.show_page(self.pages[to].clone(), window, cx);
     }
@@ -896,16 +924,17 @@ impl PreferencesView {
             })
             .collect();
         // The ring paints outside its box and must not scroll, so it lies over the list, around
-        // the entries.
-        let ring = self.nav.is_focused(window).then(|| {
+        // the entries in view. Without the keyboard the open entry's look is enough.
+        let ringed = self.nav.is_focused(window) && focus_mode::is_keyboard(cx);
+        let ring = ringed.then(|| {
             div()
                 .id("prefs-nav-ring")
                 .test_support()
                 .absolute()
-                .top(FOCUS_RING_ROOM)
+                .top_0()
                 .left(FOCUS_RING_ROOM)
                 .right(SPACE_4)
-                .bottom(FOCUS_RING_ROOM)
+                .bottom_0()
                 .rounded(radius)
                 .focus_ring_style(window, cx)
         });
@@ -918,46 +947,54 @@ impl PreferencesView {
             cx.stop_propagation();
             this.show_page(this.page.clone(), window, cx);
         });
-        // The list takes the height the search leaves and scrolls in a window too short for it.
-        div()
-            .relative()
+        // The list is as tall as its entries, or as the search leaves room for, and scrolls
+        // then. The room around it, not in it, takes the ring clear of an entry cut by the edge.
+        v_flex()
             .flex_1()
             .min_h_0()
             .w_full()
+            .py(FOCUS_RING_ROOM)
             .child(
                 v_flex()
-                    .id("prefs-nav")
-                    .test_support()
-                    .track_focus(&self.nav)
-                    .key_context(ui::DIALOG_LIST_CONTEXT)
-                    .role(Role::ListBox)
-                    .aria_label("Preferences pages")
-                    .on_key_down(cx.listener(Self::step_page))
-                    .on_action(on_enter)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.nav_scroll)
-                    .p(FOCUS_RING_ROOM)
-                    .pr(SPACE_4)
-                    .gap(SPACE_1)
-                    .children(entries),
+                    .relative()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .id("prefs-nav")
+                            .test_support()
+                            .track_focus(&self.nav)
+                            .key_context(ui::DIALOG_LIST_CONTEXT)
+                            .role(Role::ListBox)
+                            .aria_label("Preferences pages")
+                            .on_key_down(cx.listener(Self::step_page))
+                            .on_action(on_enter)
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.nav_scroll)
+                            .pl(FOCUS_RING_ROOM)
+                            .pr(SPACE_4)
+                            .gap(SPACE_1)
+                            .children(entries),
+                    )
+                    .children(ring),
             )
-            .children(ring)
     }
 
     fn scroll_to_top(&mut self) {
-        self.jumped = None;
+        self.place = None;
         self.scroll
             .set_offset(point(self.scroll.offset().x, px(0.)));
     }
 
     // In the single column the section at the top is the open page, which a wide window then
-    // shows. Before the pending jump the offsets are those of another layout and say nothing.
+    // shows. While the rows are laid out anew the offset is that of another layout.
     fn follow_scroll(&mut self) -> Option<SharedString> {
         let current = self.current_section();
         if let Some(id) = &current
             && self.drawn == Some(Shown::All)
-            && !self.jump_pending
+            && self.restack.is_none()
             && !self.landing_waits()
         {
             self.page = id.clone();
@@ -965,14 +1002,120 @@ impl PreferencesView {
         current
     }
 
-    // Scrolls the column just drawn to the open page.
-    fn land_jump(&mut self) {
-        let ix = self.shown_sections.iter().position(|id| *id == self.page);
-        if let Some(ix) = ix
-            && self.drawn == Some(Shown::All)
-        {
-            self.jump_to(ix);
+    // The open page's place in the single column as last painted.
+    fn place_now(&self) -> Option<Place> {
+        let ix = self.shown_sections.iter().position(|id| *id == self.page)?;
+        let (section, view) = (self.scroll.bounds_for_item(ix)?, self.scroll.bounds());
+        let offset = self.scroll.offset().y;
+        let above = view.top() - offset - section.top();
+        let whole = match above < px(0.) {
+            true => view.size.height,
+            false => section.size.height,
+        };
+        Some(Place {
+            section: self.page.clone(),
+            into: above / whole.max(px(1.)),
+            offset,
+        })
+    }
+
+    // Whether the column was scrolled since it was put in its place. A layout with less to
+    // scroll moves it to its own end, which nobody did.
+    fn moved_by_hand(&self) -> bool {
+        let (now, end) = (self.scroll.offset().y, -self.scroll.max_offset().y);
+        self.place.as_ref().is_none_or(|place| {
+            now != place.offset && (place.offset > end || (now - end).abs() > px(1.))
+        })
+    }
+
+    // The text field with the focus, if any of it is in view.
+    fn field_in_view(&self, window: &Window, cx: &App) -> Option<Entity<InputState>> {
+        let view = self.scroll.bounds();
+        (FIELDS.into_iter().map(|field| self.state(field)))
+            .chain([&self.proxy.password])
+            .find(|input| {
+                let input = input.read(cx);
+                input.focus_handle(cx).is_focused(window) && input.input_bounds().intersects(&view)
+            })
+            .cloned()
+    }
+
+    // The single column starts to be laid out anew. `opened` when it was not drawn before: it
+    // then goes to the open page's top. Otherwise it keeps the place it has, read from the
+    // layout still standing, unless it is on its way to one already.
+    fn start_restack(&mut self, opened: bool, window: &Window, cx: &App) {
+        if self.moved_by_hand() {
+            self.restack = None;
         }
+        let on_the_way = self.restack.take();
+        let field = match on_the_way {
+            Some(restack) if !opened => restack.field,
+            _ => self.field_in_view(window, cx),
+        };
+        if opened {
+            self.place = Some(Place {
+                section: self.page.clone(),
+                into: 0.,
+                offset: self.scroll.offset().y,
+            });
+        } else {
+            self.follow_scroll();
+            if self.moved_by_hand() {
+                self.place = self.place_now();
+            }
+        }
+        // A reveal still waiting needs as many frames to find its row's final place.
+        if let Some(revealed) = self.revealed.as_mut().filter(|r| r.frames > 0) {
+            revealed.frames = revealed.frames.max(RESTACK_FRAMES);
+        }
+        self.restack = Some(Restack { frames: 0, field });
+    }
+
+    // After a frame that laid the rows out anew: puts the column back in its place, with the
+    // field being typed in still in view. A scroll by hand ends that, and a waiting reveal
+    // scrolls by itself. Returns whether the column may have moved.
+    fn keep_place(&mut self, window: &Window, cx: &App) -> bool {
+        let Some(restack) = &self.restack else {
+            return false;
+        };
+        let (field, done) = (restack.field.clone(), restack.frames >= RESTACK_FRAMES);
+        if self.moved_by_hand() {
+            self.restack = None;
+            return true;
+        }
+        if done {
+            self.restack = None;
+        }
+        if self.landing_waits() {
+            return true;
+        }
+        let Some(place) = &self.place else {
+            return true;
+        };
+        let (section, into) = (place.section.clone(), place.into);
+        let ix = self.shown_sections.iter().position(|id| *id == section);
+        if let Some(ix) = ix {
+            let painted = self.scroll.offset().y;
+            self.put(ix, into);
+            let focused = |input: &Entity<InputState>| {
+                (input.read(cx).focus_handle(cx).is_focused(window))
+                    .then(|| input.read(cx).input_bounds())
+            };
+            if let Some(at) = field.as_ref().and_then(focused) {
+                let by = self.scroll.offset().y - painted;
+                // The bounds are the text's; the field's frame reaches past them.
+                let frame = resolve(SPACE_2, window);
+                let (top, end) = (at.top() + by - frame, at.bottom() + by + frame);
+                scroll_into_view(&self.scroll, top, end, window);
+                let offset = self.scroll.offset().y;
+                self.place = Some(Place {
+                    section,
+                    into,
+                    offset,
+                });
+            }
+        }
+        true
     }
 
     // What to draw: the search's results, else the open page, or every page without the list.
@@ -2130,11 +2273,11 @@ impl PreferencesView {
     /// offset is the one this frame paints; the sections keep the last frame's layout.
     fn current_section(&self) -> Option<SharedString> {
         let offset = self.scroll.offset().y;
-        if let Some((id, at)) = &self.jumped
-            && *at == offset
-            && self.shown_sections.contains(id)
+        if let Some(place) = &self.place
+            && place.offset == offset
+            && self.shown_sections.contains(&place.section)
         {
-            return Some(id.clone());
+            return Some(place.section.clone());
         }
         let view = self.scroll.bounds();
         let (top, height) = (view.top() - offset, view.size.height);
@@ -2151,16 +2294,30 @@ impl PreferencesView {
     /// Puts section `ix`'s top at the top of the single column now, rather than at the next
     /// layout, and keeps it the open page until the rows move.
     fn jump_to(&mut self, ix: usize) {
-        let (Some(item), Some(id)) = (
+        self.put(ix, 0.);
+    }
+
+    // Scrolls the single column to `into` section `ix`, see [`Place`].
+    fn put(&mut self, ix: usize, into: f32) {
+        let (Some(item), Some(section)) = (
             self.scroll.bounds_for_item(ix),
             self.shown_sections.get(ix).cloned(),
         ) else {
             return self.scroll.scroll_to_top_of_item(ix);
         };
-        let max = self.scroll.max_offset().y;
-        let y = (self.scroll.bounds().top() - item.top()).clamp(-max, px(0.));
-        self.scroll.set_offset(point(self.scroll.offset().x, y));
-        self.jumped = Some((id, y));
+        let (view, max) = (self.scroll.bounds(), self.scroll.max_offset().y);
+        let whole = match into < 0. {
+            true => view.size.height,
+            false => item.size.height,
+        };
+        let offset = (view.top() - item.top() - whole * into).clamp(-max, px(0.));
+        self.scroll
+            .set_offset(point(self.scroll.offset().x, offset));
+        self.place = Some(Place {
+            section,
+            into,
+            offset,
+        });
     }
 
     /// Whether rows sit below the visible ones, with 1 px of tolerance for rounding at the end.
@@ -2176,6 +2333,11 @@ impl Render for PreferencesView {
         // one column instead. The open page stays in view either way.
         let with_nav = shows_list(window);
         let what = self.shown(with_nav, cx);
+        let laid_for = (window.viewport_size().width, window.rem_size());
+        let relaid = self.laid_for.replace(laid_for) != Some(laid_for);
+        if relaid && what == Shown::All && self.drawn == Some(Shown::All) {
+            self.start_restack(false, window, cx);
+        }
         if let Some(before) = self.drawn.replace(what.clone())
             && before != what
         {
@@ -2184,11 +2346,15 @@ impl Render for PreferencesView {
                 self.rescue_focus(window, cx);
             }
             match (before, &what) {
-                (_, Shown::All) => self.jump_pending = true,
+                (_, Shown::All) => self.start_restack(true, window, cx),
                 // Further typing thins out results that are being read, so they stay put.
                 (Shown::Results(_), Shown::Results(_)) => {}
                 _ => self.scroll_to_top(),
             }
+        }
+        match &mut self.restack {
+            Some(restack) if what == Shown::All => restack.frames += 1,
+            _ => self.restack = None,
         }
         // One pass yields both the rows and the list: what a section has to draw, if it has a
         // part in what is shown, and its entry. The hits are counted from the rows' own texts.
@@ -2304,14 +2470,11 @@ impl Render for PreferencesView {
         let spot = landing.map(|l| l.spot).filter(|_| self.landing_waits());
         window.on_next_frame(move |window, cx| {
             let _ = view.update(cx, |this, cx| {
-                let jumps = std::mem::take(&mut this.jump_pending);
-                if jumps {
-                    this.land_jump();
-                }
+                let kept = this.keep_place(window, cx);
                 if let Some(spot) = &spot {
                     this.land(spot, window, cx);
                 }
-                if jumps
+                if kept
                     || this.more_below() != more_below
                     || this.follow_scroll() != current
                     || this.scroll.bounds().size.height != viewport

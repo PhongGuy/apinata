@@ -4,7 +4,8 @@ use crate::support;
 
 use apinata_app::style::{PREFS_NAV_WIDTH, at_zoom};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Role, TestAppContext, px, size};
+use gpui_kit::{AppContext as _, Bounds, Pixels, Role, ScrollDelta, TestAppContext};
+use gpui_kit::{point, px, size};
 use support::*;
 
 fn search(cx: &mut TestAppContext, s: &Started, text: &str) {
@@ -207,6 +208,110 @@ fn the_keys_bring_the_last_entry_into_view_in_a_short_window(cx: &mut TestAppCon
         last.top() >= list.top() - px(1.) && last.bottom() <= list.bottom() + px(1.),
         "{last:?} in {list:?}"
     );
+}
+
+/// Asserts that the list shows its focus ring clear of the open entry, whose accent bar it must
+/// not cover, and returns the ring's box: the band is painted around it.
+fn ring_around(cx: &mut TestAppContext, s: &Started, page: &str) -> Bounds<Pixels> {
+    let ring = bounds_of(cx, s.win, "prefs-nav-ring");
+    let edge = bounds_of(cx, s.win, format!("{}-edge", prefs_entry(page)));
+    let (bands, scale) = cx
+        .update_window(s.win, |_, w, _| (whole_quads(w), w.scale_factor()))
+        .unwrap();
+    // The band's quad reaches past the box on every side; what it paints is its border.
+    let band = bands
+        .iter()
+        .find(|q| {
+            let left = q.bounds.origin.x.0 / scale;
+            let top = q.bounds.origin.y.0 / scale;
+            let right = left + q.bounds.size.width.0 / scale;
+            let past = |by: f32| (by - 3.).abs() < 0.6;
+            q.border_widths.left.0 > 0.
+                && past(ring.left().as_f32() - left)
+                && past(ring.top().as_f32() - top)
+                && past(right - ring.right().as_f32())
+        })
+        .expect("the band around the ring's box is painted");
+    let left = (band.bounds.origin.x.0 + band.border_widths.left.0) / scale;
+    let top = (band.bounds.origin.y.0 + band.border_widths.top.0) / scale;
+    let bottom =
+        (band.bounds.origin.y.0 + band.bounds.size.height.0 - band.border_widths.bottom.0) / scale;
+    let list = bounds_of(cx, s.win, "prefs-nav");
+    let seen = edge.intersect(&list);
+    assert!(
+        seen.left().as_f32() >= left - 0.1
+            && seen.top().as_f32() >= top - 0.1
+            && seen.bottom().as_f32() <= bottom + 0.1,
+        "the band ends at {left}, {top}, {bottom}, over {seen:?}"
+    );
+    ring
+}
+
+#[gpui_kit::test]
+fn a_click_shows_no_ring_and_an_arrow_key_brings_it(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_prefs(cx, &s);
+    prefs_page(cx, &s, "prefs-scripts");
+    assert!(holds_focus(cx, s.win, "prefs-nav"));
+    assert!(!present(cx, s.win, "prefs-nav-ring"), "after a click");
+    press_key(cx, s.win, "down");
+    ring_around(cx, &s, "prefs-history");
+    prefs_page(cx, &s, "prefs-network");
+    assert!(!present(cx, s.win, "prefs-nav-ring"), "after another click");
+    press_key(cx, s.win, "home");
+    ring_around(cx, &s, "prefs-general");
+    // A key that has nowhere to go still says where the keys go.
+    prefs_page(cx, &s, "prefs-general");
+    assert!(!present(cx, s.win, "prefs-nav-ring"));
+    press_key(cx, s.win, "up");
+    ring_around(cx, &s, "prefs-general");
+}
+
+#[gpui_kit::test]
+fn the_ring_encloses_only_the_entries(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    resize(cx, &s, 1280., 800.);
+    open_prefs(cx, &s);
+    press_key(cx, s.win, &secondary("f"));
+    press_key(cx, s.win, "tab");
+    let ring = ring_around(cx, &s, "prefs-general");
+    let first = bounds_of(cx, s.win, prefs_entry("prefs-general"));
+    let last = bounds_of(cx, s.win, prefs_entry("prefs-updates"));
+    assert_eq!((ring.top(), ring.bottom()), (first.top(), last.bottom()));
+    assert_eq!((ring.left(), ring.right()), (first.left(), first.right()));
+    let rows = bounds_of(cx, s.win, "preferences-rows");
+    assert!(ring.bottom() < rows.bottom() - px(100.), "a tall window");
+}
+
+#[gpui_kit::test]
+fn the_ring_stays_inside_a_list_that_scrolls(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    resize(cx, &s, 1280., 300.);
+    open_prefs(cx, &s);
+    press_key(cx, s.win, &secondary("f"));
+    press_key(cx, s.win, "tab");
+    for (key, page) in [("end", "prefs-updates"), ("home", "prefs-general")] {
+        press_key(cx, s.win, key);
+        let ring = ring_around(cx, &s, page);
+        let list = bounds_of(cx, s.win, "prefs-nav");
+        let rows = bounds_of(cx, s.win, "preferences-rows");
+        assert!(
+            ring.top() >= list.top() && ring.bottom() <= list.bottom(),
+            "{ring:?} in {list:?}"
+        );
+        assert!(ring.bottom() + px(3.) <= rows.bottom(), "the band is whole");
+    }
+    // The wheel leaves the open entry half out of view, and the band off its bar.
+    cx.update_window(s.win, |_, w, cx| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(-14.)));
+        w.scroll("prefs-nav", delta, cx)
+    })
+    .unwrap();
+    frame(cx, s.win);
+    ring_around(cx, &s, "prefs-general");
 }
 
 #[gpui_kit::test]
