@@ -4716,11 +4716,9 @@ fn run_button(
         })
 }
 
-/// `button` as a square that leaves 1 px of its sidebar row free above and below. A locked
-/// button is laid out as one with a label, whose own least width and padding must go too.
+/// `button` as a square that leaves 1 px of its sidebar row free above and below.
 fn row_sized(button: Button, cx: &App) -> Button {
-    let side = style::sidebar_row(cx) - style::SPACE_0;
-    button.size(side).min_w(side).p_0()
+    ui::square_button(button, style::sidebar_row(cx) - style::SPACE_0)
 }
 
 /// Holds a row's actions, drawn while the row is `selected`, hovered, or an action holds

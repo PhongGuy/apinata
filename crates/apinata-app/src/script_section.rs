@@ -836,7 +836,7 @@ impl ScriptSection {
             )
         });
         div().id("script-phase").test_support().w_full().child(
-            ui::tab_strip("script-phase-tabs")
+            ui::tab_strip("script-phase-tabs", cx)
                 .selected_index(selected.unwrap_or(0))
                 .children(tabs)
                 .on_click(move |ix, _, cx| {

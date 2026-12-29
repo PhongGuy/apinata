@@ -48,12 +48,13 @@ use crate::git_status::GitChange;
 use crate::keymap::SHELL_CONTEXT;
 pub use crate::kv_grid::{KvCell, KvView, kv_view};
 use crate::notice_log::{NoticeAction, SharedAction};
+use crate::settings;
 use crate::style::{
     CHECKBOX_SIZE, DIALOG_CLOSE_INSET, DIALOG_FOOTER_GAP, DIALOG_PADDING, DISABLED_OPACITY, DOT,
     FOCUS_RING_ROOM, FORM_LABEL_LINE_HEIGHT, FORM_LABEL_WIDTH, FORM_STACK_WIDTH, INPUT_HEIGHT,
     METHOD_COLUMN, PREFS_LABEL_WIDTH, PREFS_STACK_WIDTH, RADIUS, SELECT_CHEVRON, SELECT_MAX_WIDTH,
-    SPACE_0, SPACE_1, SPACE_2, SPACE_3, SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TAB_SIZE,
-    TEXT_CONTROL, TEXT_SMALL, TEXT_UI, resolve, tab_strip_height,
+    SPACE_0, SPACE_1, SPACE_2, SPACE_3, SPACE_5, STRIP_FADE_WIDTH, TAB_LINE_HEIGHT, TEXT_CONTROL,
+    TEXT_SMALL, TEXT_UI, resolve, strip_button, strip_cap, tab_size, tab_strip_height,
 };
 use crate::theme::{self, SelectedStyle, Status, selected_look};
 use crate::zoom;
@@ -2308,14 +2309,16 @@ pub fn strip_overflow(
     cx: &App,
 ) -> impl IntoElement {
     let on_pick = Rc::new(on_pick);
+    let chevron = Button::new(id)
+        .solid_ring(cx)
+        .ghost()
+        .compact()
+        .icon(IconName::ChevronDown)
+        .accessibility_label("All tabs");
     strip_chevron(
-        Button::new(id)
-            .solid_ring(cx)
-            .ghost()
-            .compact()
-            .icon(IconName::ChevronDown)
-            .accessibility_label("All tabs")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
+        square_button(chevron, strip_button(settings::density(cx))).dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |mut menu, window, cx| {
                 let height = window.window_bounds().get_bounds().size.height;
                 menu = menu.scrollable(menu_may_overflow(labels.len(), height, window.rem_size()));
                 menu = checks_right(menu);
@@ -2329,8 +2332,15 @@ pub fn strip_overflow(
                     );
                 }
                 menu
-            }),
+            },
+        ),
     )
+}
+
+/// `button` as a square with sides of `side`. A locked button is laid out as one with a label,
+/// whose own least width and padding must go too.
+pub(crate) fn square_button(button: Button, side: Rems) -> Button {
+    button.size(side).min_w(side).p_0()
 }
 
 /// Whether a dropdown of `rows` entries may outgrow the kit's menu height in a window
@@ -3191,16 +3201,21 @@ pub fn segment_edge(selected: bool, cx: &App) -> Option<Hsla> {
 /// A tab for an app strip, held at `tab_strip_height`: the kit sets a height of its own, which
 /// the minimum and maximum bound.
 pub fn strip_tab(cx: &App) -> Tab {
-    let height = tab_strip_height(zoom::current(cx));
-    Tab::new().min_h(height).max_h(height)
+    let density = settings::density(cx);
+    let height = tab_strip_height(density, zoom::current(cx));
+    Tab::new()
+        .min_h(height)
+        .max_h(height)
+        // At the cap the kit's content is taller than the tab, and would hang from its top.
+        .when(height == strip_cap(density), |tab| tab.content_center())
 }
 
-/// The app's underline tab strip: `TabBar::new(id).underline()` at the app's one tab size.
+/// The app's underline tab strip: `TabBar::new(id).underline()` at the density's tab size.
 /// Callers add `Tab` children, the selected index, `on_click`, scroll tracking and suffixes.
-pub fn tab_strip(id: impl Into<ElementId>) -> TabBar {
+pub fn tab_strip(id: impl Into<ElementId>, cx: &App) -> TabBar {
     TabBar::new(id)
         .underline()
-        .with_size(TAB_SIZE)
+        .with_size(tab_size(settings::density(cx)))
         // The kit's own trailing space may shrink away in an overflowing strip; a fixed one
         // keeps the room past the last tab that scrolling to the end relies on.
         .last_empty_space(div().flex_none().w_3())

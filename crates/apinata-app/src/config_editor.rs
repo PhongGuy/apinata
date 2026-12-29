@@ -1335,7 +1335,7 @@ impl ConfigEditor {
                 }
             }
         };
-        let bar = ui::tab_strip("config-sections")
+        let bar = ui::tab_strip("config-sections", cx)
             .track_scroll(&self.section_scroll)
             .selected_index(selected)
             .children(tabs)

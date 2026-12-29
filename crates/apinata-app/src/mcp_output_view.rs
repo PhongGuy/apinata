@@ -646,7 +646,7 @@ impl Render for McpOutputView {
             .px_2()
             .child(
                 div().flex_1().min_w_0().child(
-                    ui::tab_strip("mcp-output-tabs")
+                    ui::tab_strip("mcp-output-tabs", cx)
                         .selected_index(self.tab as usize)
                         .child(tab("mcp-tab-result", "Result", None))
                         .child(tab("mcp-tab-tests", "Tests", tests_badge))

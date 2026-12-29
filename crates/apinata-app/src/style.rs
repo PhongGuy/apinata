@@ -31,11 +31,31 @@ pub(crate) fn snap(len: Pixels) -> Pixels {
 }
 
 /// The kit `Size` of every tab strip. Kit tabs are sized in rems meant for a 16 px rem; at
-/// the app's 13 px rem Large gives the 36 px strip and 26 px label box the app is laid out for.
-pub const TAB_SIZE: Size = Size::Large;
+/// the app's 13 px rem Large gives a 36 px strip with a 26 px label box, which Compact's
+/// strip would cut, so it takes Medium.
+pub fn tab_size(density: Density) -> Size {
+    match density {
+        Density::Compact => Size::Medium,
+        Density::Default | Density::Comfortable => Size::Large,
+    }
+}
+/// The side of a square button in a tab strip: close, pin and "All tabs".
+pub fn strip_button(density: Density) -> Rems {
+    match density {
+        Density::Compact => ui(24.),
+        Density::Default | Density::Comfortable => rems(2.),
+    }
+}
 /// The tallest a tab strip grows: its chevron at the largest zoom with its ring. px, so
 /// strips stop growing near 165% and a short zoomed window keeps room for the rows under them.
 pub const STRIP_CAP: Pixels = px(58.5);
+/// The tallest a tab strip grows at `density`: `STRIP_CAP`, less for Compact's smaller button.
+pub fn strip_cap(density: Density) -> Pixels {
+    match density {
+        Density::Compact => px(54.),
+        Density::Default | Density::Comfortable => STRIP_CAP,
+    }
+}
 
 /// Line height of tab labels, a little under the kit's 1.25 so a label with a badge beside
 /// it stays inside the tab's clipped inner box.
@@ -299,6 +319,11 @@ pub const DEFAULT_SPLIT_RATIO: f32 = 0.5;
 /// The request pane height an untouched split reserves on a short room: toolbar, section bar
 /// and the three NTLM rows.
 pub const REQUEST_PANE_NEEDED: Rems = ui(232.);
+/// `REQUEST_PANE_NEEDED` at `zoom`, plus what a section strip at `density` takes over Default's.
+pub fn request_pane_needed(density: Density, zoom: f32) -> Pixels {
+    let taller = tab_strip_height(density, zoom) - tab_strip_height(Density::Default, zoom);
+    at_zoom(REQUEST_PANE_NEEDED, zoom) + taller.max(Pixels::ZERO)
+}
 /// The response height a stacked split leaves once the request pane holds its rows, room
 /// allowing; a shorter room gives the response only what is left. px, so it does not scale.
 pub const RESPONSE_KEPT: Pixels = px(240.);
@@ -514,16 +539,21 @@ pub const DOCK_MIN: Rems = ui(84.);
 /// The space above and below the dock header's tab strip.
 pub const DOCK_HEADER_PADDING: Rems = ui(3.);
 
-/// Height of a tab strip at `zoom`: the kit's Large strip, 2.75 rem, never under its 2 rem
-/// chevron with a focus ring around it and never over `STRIP_CAP`.
-pub fn tab_strip_height(zoom: f32) -> Pixels {
-    let ringed = at_zoom(rems(2.), zoom) + FOCUS_RING_ROOM * 2.;
-    at_zoom(rems(2.75), zoom).max(ringed).min(STRIP_CAP)
+/// Height of a tab strip at `density` and `zoom`: the kit's own height for Compact and Default,
+/// never under its button with a focus ring around it and never over `strip_cap`.
+pub fn tab_strip_height(density: Density, zoom: f32) -> Pixels {
+    let wanted = match density {
+        Density::Compact => rems(2.25),
+        Density::Default => rems(2.75),
+        Density::Comfortable => ui(40.),
+    };
+    let ringed = at_zoom(strip_button(density), zoom) + FOCUS_RING_ROOM * 2.;
+    at_zoom(wanted, zoom).max(ringed).min(strip_cap(density))
 }
 
 /// The dock's header, all a collapsed dock shows: its tab strip and the padding around it.
-pub fn dock_header(zoom: f32) -> Pixels {
-    tab_strip_height(zoom) + at_zoom(DOCK_HEADER_PADDING, zoom) * 2.
+pub fn dock_header(density: Density, zoom: f32) -> Pixels {
+    tab_strip_height(density, zoom) + at_zoom(DOCK_HEADER_PADDING, zoom) * 2.
 }
 
 /// The dock's height between the bars: the preferred height, at most 40% of the room and
@@ -594,7 +624,7 @@ mod tests {
         dock_collapses(
             px(height) - bars,
             at_zoom(TAB_VIEW_MIN, zoom),
-            dock_header(zoom),
+            dock_header(Density::Default, zoom),
             at_zoom(DOCK_MIN, zoom),
         )
     }
