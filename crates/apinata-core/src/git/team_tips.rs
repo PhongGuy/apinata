@@ -936,20 +936,22 @@ pub(super) fn forget_old(root: &Path, now: u64, opts: &GitOptions) {
     }
 }
 
-/// Whether a local branch shares a commit with the kept `tip` that no branch of its remote holds.
-/// The remote is the one with the branch behind `hash`; without one, all of them count.
+/// Whether a local branch shares a commit with the kept `tip` that the branch behind `hash` lacks now.
+/// When that one is gone, the branches of all remotes count instead.
 fn still_held(root: &Path, hash: &str, tip: &str, opts: &GitOptions) -> Result<bool, SyncError> {
-    let mut present = Vec::new();
-    for remote in branch::remotes(root, opts).map_err(from_git)? {
-        let Fetched { branches, others } = fetched_from(root, &remote, opts)?;
-        let mut all = branches.iter().chain(&others);
-        let its_own = all.any(|t| self::hash(&t.tracking) == hash);
-        if its_own {
-            present.clear();
-        }
-        present.extend(branches.into_iter().map(|t| t.tip));
-        if its_own {
-            break;
+    let args = ["for-each-ref", "--format=%(objectname) %(refname)"];
+    let all = answer(root, &args, Vec::new(), opts)?;
+    let its_own = rows(&all).find_map(|line| {
+        let space = line.iter().position(|&b| b == b' ')?;
+        let (id, name) = (&line[..space], &line[space + 1..]);
+        (self::hash(name) == hash).then(|| String::from_utf8_lossy(id).into_owned())
+    });
+    // Another branch may hold the commits on purpose, and mine could still bring them back to this one.
+    let mut present: Vec<String> = its_own.into_iter().collect();
+    if present.is_empty() {
+        for remote in branch::remotes(root, opts).map_err(from_git)? {
+            let branches = fetched_from(root, &remote, opts)?.branches;
+            present.extend(branches.into_iter().map(|team| team.tip));
         }
     }
     let args = ["for-each-ref", "--format=%(objectname)", "refs/heads/"];
@@ -1529,6 +1531,26 @@ mod tests {
             let of = std::slice::from_ref(&team);
             let got = dropped(&bed.root, &mine, of, of, &bed.opts).unwrap();
             assert_eq!(got, [mine.as_str()], "{two_servers}");
+        }
+    }
+
+    /// `backup` still has the old state, which says nothing about what `main` dropped.
+    #[test]
+    fn another_branch_with_the_old_commits_lets_nothing_go() {
+        let bed = Bed::new();
+        let old = aged(&bed);
+        bed.git(&["update-ref", "refs/remotes/origin/backup", &old]);
+        let team = fetched(&bed, &bed.head());
+        assert_eq!(old_tips(&bed, &team, &["topic"]), [old.as_str()]);
+        let kept = ["refs/apinata/rewritten/*/*/team", "refs/apinata/dropped"];
+        forget_old(&bed.root, after(91), &bed.opts);
+        for below in kept {
+            assert_eq!(refs(&bed, below), [old.as_str()], "{below}");
+        }
+        bed.git(&["branch", "-D", "topic"]);
+        forget_old(&bed.root, after(91), &bed.opts);
+        for below in kept {
+            assert!(refs(&bed, below).is_empty(), "{below}");
         }
     }
 }

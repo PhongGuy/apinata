@@ -909,3 +909,48 @@ fn ordinary_work_keeps_no_old_tip() {
     hand(&sb, &col).unwrap();
     assert!(old_tips(&sb, &col).is_empty(), "{:?}", old_tips(&sb, &col));
 }
+
+/// Rename what Apinata keeps as if it had been kept `days` ago.
+fn kept_days_ago(sb: &Sandbox, col: &Path, days: u64) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let made = now.as_secs() - days * 24 * 60 * 60;
+    let args = ["for-each-ref", "--format=%(objectname) %(refname)"];
+    let places = ["refs/apinata/rewritten/", "refs/apinata/dropped/"];
+    for line in sb.git(col, &[&args[..], &places].concat()).lines() {
+        let (id, name) = line.split_once(' ').unwrap();
+        let mut parts: Vec<&str> = name.split('/').collect();
+        let (_, rest) = parts[4].split_once('-').unwrap();
+        let named = format!("{made}-{rest}");
+        parts[4] = &named;
+        sb.git(col, &["update-ref", "-d", name]);
+        sb.git(col, &["update-ref", &parts.join("/"), id]);
+    }
+}
+
+/// The team keeps the old state in `backup`. My `main` followed, and `topic`, which goes to the same
+/// branch, is still at the old commits.
+#[test]
+fn a_backup_branch_does_not_end_the_protection_of_main() {
+    for days in [1, 91] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        hand(&sb, &col).unwrap();
+        let old = rev(&sb, &col, "HEAD");
+        let seed = sb.path().join("seed");
+        sb.git(&seed, &["push", "-q", "origin", "main:backup"]);
+        sb.git(&col, &["branch", "topic", "--track", "origin/main"]);
+        rewrite(&sb, "last");
+        let (way, _) = refused(hand(&sb, &col));
+        run_named(&sb, &col, &way);
+        hand(&sb, &col).unwrap();
+        assert_eq!(old_tips(&sb, &col), [old.as_str()]);
+        kept_days_ago(&sb, &col, days);
+        forget_logs(&sb, &col);
+        hand(&sb, &col).unwrap();
+        sb.git(&col, &["switch", "-q", "topic"]);
+        local_commit(&sb, &col, "mine.txt");
+        assert_eq!(refused(send(&sb, &col)).1, [old.as_str()], "{days}");
+        let main = sb.git(&bare(&sb), &["log", "-p", "main"]);
+        assert!(!main.contains(SECRET), "{days}");
+    }
+}
