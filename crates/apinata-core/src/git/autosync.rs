@@ -11,6 +11,7 @@ use super::dotenv::{
     Exposed, Linked, exclude_dotenv, first_to_go, folder_in_the_way, hide_dotenv, linked_dotenv,
     release_dotenv, unstage_dotenv,
 };
+use super::own_files::refuse_own;
 use super::rebase::{PRE_SYNC, head, refuse_pair, replay_onto, write_step};
 use super::settle::{full_id, shown, top_folder, unmerged};
 use super::stream::CancelFlag;
@@ -132,7 +133,8 @@ fn uncommitted(e: Exposed) -> GitError {
 /// Fetch, then fold every unpushed commit into one commit of the branch's current tree and
 /// replay that onto the upstream tip, so blobs only the dropped commits held are no longer
 /// pushed. The tip from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do
-/// two names on the upstream that are one file on this disk.
+/// two names on the upstream that are one file on this disk, and a file that git does not track here
+/// and the upstream would replace.
 pub fn squash_unpushed(
     root: &Path,
     message: &str,
@@ -182,7 +184,10 @@ pub fn squash_unpushed(
         // The unpushed commits cancel out: what is left is the upstream's own history.
         Err(CommitError::NothingStaged) if base == tip => return Ok(RebasePulled::UpToDate),
         Err(CommitError::NothingStaged) => {
-            if let Err(e) = refuse_pair(root, &local, &tip, opts) {
+            // The branch is at `base` here, so a refusal has to put it back.
+            let free = refuse_pair(root, &local, &tip, opts)
+                .and_then(|()| refuse_own(root, base, &tip, opts));
+            if let Err(e) = free {
                 write_step(&["reset", "-q", "--soft", &local], root, opts)?;
                 return Err(e);
             }

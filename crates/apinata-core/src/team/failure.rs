@@ -29,6 +29,11 @@ pub enum SyncFailure {
         /// Findings beyond the listed ones.
         more: usize,
     },
+    /// The pull would replace files of the person's that git does not track; nothing was changed.
+    InTheWay {
+        /// Relative to the repository's top folder.
+        paths: Vec<String>,
+    },
     /// Anything else, with git's text.
     Other {
         /// Git's text.
@@ -105,6 +110,10 @@ const OFFLINE_SIGNS: &[&str] = &[
 /// refusal and for an unreachable host, before a push rejection's reason is read; every message
 /// kept has URL userinfo and tokens masked.
 pub fn classify(err: &SyncError) -> SyncFailure {
+    if let SyncError::InTheWay { paths } = err {
+        let paths = paths.clone();
+        return SyncFailure::InTheWay { paths };
+    }
     let stderr = match err {
         SyncError::Failed { stderr }
         | SyncError::Partial { stderr, .. }

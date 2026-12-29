@@ -1204,6 +1204,7 @@ impl EnvVarTable {
             .relative()
             .gap_2()
             .w_full()
+            .h(style::env_row(cx))
             .when(!blank, |r| {
                 r.on_drag_move(cx.listener(move |t, e: &DragMoveEvent<DraggedRow>, _, cx| {
                     let d = e.drag(cx).clone();
@@ -1285,19 +1286,24 @@ impl EnvVarTable {
                     .children(eyes.then(|| self.render_action_slot(ix, cx))),
             )
             .child(
-                div()
+                h_flex()
                     .flex_none()
+                    .w(ACTION_SLOT_WIDTH)
+                    .justify_center()
                     .track_focus(&row.remove)
                     .when(blank, |d| d.invisible())
                     .child(followed(
                         "env-delete-follow",
                         kv_grid::button_focusing(
                             slot("env-delete", "env-slot-delete"),
-                            ui::icon_button(
-                                slot("env-delete", "env-slot-delete"),
-                                IconName::Close,
-                                "Remove variable",
-                                None,
+                            ui::table_button(
+                                ui::icon_button(
+                                    slot("env-delete", "env-slot-delete"),
+                                    IconName::Close,
+                                    "Remove variable",
+                                    None,
+                                    cx,
+                                ),
                                 cx,
                             )
                             .tab_stop(!blank)
@@ -1416,6 +1422,7 @@ impl EnvVarTable {
             .id(("env-action-slot", ix))
             .flex_none()
             .w(ACTION_SLOT_WIDTH)
+            .justify_center()
             .when(secret, |d| {
                 let (face, icon, words) = if revealed {
                     ("env-hide", IconName::EyeOff, "Hide value")
@@ -1424,15 +1431,18 @@ impl EnvVarTable {
                 };
                 // One button across the flip keeps its element state, like every other eye.
                 d.child(
-                    ui::swap_icon_button(("env-eye", ix), (face, ix), icon, words, cx)
-                        .tab_stop(false)
-                        .on_click(cx.listener(move |t, _, w, cx| {
-                            if revealed {
-                                t.hide(ix, w, cx)
-                            } else {
-                                t.reveal(ix, w, cx)
-                            }
-                        })),
+                    ui::table_button(
+                        ui::swap_icon_button(("env-eye", ix), (face, ix), icon, words, cx),
+                        cx,
+                    )
+                    .tab_stop(false)
+                    .on_click(cx.listener(move |t, _, w, cx| {
+                        if revealed {
+                            t.hide(ix, w, cx)
+                        } else {
+                            t.reveal(ix, w, cx)
+                        }
+                    })),
                 )
             })
             .test_support()

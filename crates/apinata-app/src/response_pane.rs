@@ -2083,7 +2083,7 @@ impl ResponsePane {
         let picked = Rc::clone(&shown);
         // The strip clips flush with the pane's edge, so a spacer leaves the first tab's ring
         // whole and lines it up with the request column's content.
-        ui::tab_strip("response-tabs")
+        ui::tab_strip("response-tabs", cx)
             .prefix(div().w(style::FOCUS_RING_ROOM).flex_none())
             .track_scroll(&self.tab_scroll)
             .selected_index(selected)
@@ -5450,7 +5450,7 @@ impl ResponsePane {
                         // row ends the list, so it paints no edge at the dock.
                         div()
                             .relative()
-                            .h(style::EVENT_ROW_HEIGHT)
+                            .h(style::table_row(cx))
                             .w_full()
                             .overflow_hidden()
                             .when(k + 1 < count, |r| r.border_b_1().border_color(border))

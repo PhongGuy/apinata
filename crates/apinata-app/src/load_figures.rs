@@ -7,8 +7,8 @@ use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, Entity, Pixels, Role, SharedString, Stateful, TestSupportExt as _, Window,
-    div,
+    App, Context, Div, Edges, Entity, Pixels, Role, SharedString, Stateful, TestSupportExt as _,
+    Window, div, px,
 };
 
 use crate::load_chart::{self, ChartPoint};
@@ -133,7 +133,7 @@ impl LoadFigures {
             .child(
                 DataTable::new(&self.table)
                     .accessibility_label("Load figures over time")
-                    .with_size(Size::Size(style::resolve(style::ROW_HEIGHT, window))),
+                    .with_size(Size::Size(style::resolve(style::table_row(cx), window))),
             )
     }
 }
@@ -222,7 +222,15 @@ impl TableDelegate for Rows {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let (key, name) = COLUMNS[col_ix];
-        let column = Column::new(key, name).width(self.column_width);
+        // The kit's own padding above and below ignores the zoom, so `render_td` pads instead.
+        let paddings = Edges {
+            top: px(0.),
+            bottom: px(0.),
+            ..Size::default().table_cell_padding()
+        };
+        let column = Column::new(key, name)
+            .width(self.column_width)
+            .paddings(paddings);
         // Figures line up on their last digit; the time leads the row.
         if col_ix == 0 {
             column
@@ -256,9 +264,13 @@ impl TableDelegate for Rows {
         row_ix: usize,
         col_ix: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        div().w_full().children(self.cell(row_ix, col_ix))
+        let text = div()
+            .id(("load-text", row_ix * COLUMNS.len() + col_ix))
+            .test_support()
+            .children(self.cell(row_ix, col_ix));
+        div().w_full().pt(style::kv_view_pad_y(cx)).child(text)
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {

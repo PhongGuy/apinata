@@ -552,3 +552,144 @@ fn a_role_lowered_while_a_commit_is_held_settles_read_only() {
     assert_eq!(m.handle(held()), Vec::<A>::new());
     assert_eq!(m.state(), &reader);
 }
+
+fn in_the_way(count: usize) -> E {
+    let paths = (1..=count).map(|n| format!("f{n}")).collect();
+    E::PullFailed(SyncFailure::InTheWay { paths })
+}
+
+/// A machine whose pull met a file of the person's.
+fn stopped(role: Role) -> TeamMachine {
+    let (m, last) = run(role, vec![E::RemoteMoved, in_the_way(1)]);
+    assert!(
+        matches!(m.state(), S::Blocked(Block::InTheWay { .. })),
+        "{m:?}"
+    );
+    assert_eq!(last, []);
+    m
+}
+
+#[test]
+fn a_file_in_the_way_is_told_by_role() {
+    let told = |role, count| {
+        let (m, _) = run(role, vec![E::RemoteMoved, in_the_way(count)]);
+        match m.state() {
+            S::Blocked(Block::InTheWay { message }) => message.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        told(Role::Write, 1),
+        "Your team's changes would replace your own f1, which git does not track. Nothing was \
+         changed. Move it out of the collection folder; if you only rename it, it may be sent to \
+         your team. Sync then goes on by itself, or choose Retry. The team's version takes its \
+         place, and what you change there is sent to everyone."
+    );
+    assert_eq!(told(Role::Admin, 1), told(Role::Write, 1));
+    assert_eq!(
+        told(Role::Read, 1),
+        "Your team's changes would replace your own f1, which git does not track. Nothing was \
+         changed. Move it out of the collection folder; if you only rename it, sync may pause and \
+         Discard would delete it. Sync then goes on by itself, or choose Retry."
+    );
+    assert_eq!(
+        told(Role::Write, 7),
+        "Your team's changes would replace your own f1, f2, f3, f4, f5 and 2 more, which git does \
+         not track. Nothing was changed. Move them out of the collection folder; if you only \
+         rename them, they may be sent to your team. Sync then goes on by itself, or choose \
+         Retry. The team's versions take their place, and what you change there is sent to \
+         everyone."
+    );
+    assert_eq!(
+        told(Role::Read, 2),
+        "Your team's changes would replace your own f1, f2, which git does not track. Nothing was \
+         changed. Move them out of the collection folder; if you only rename them, sync may pause \
+         and Discard would delete them. Sync then goes on by itself, or choose Retry."
+    );
+}
+
+#[test]
+fn a_file_in_the_way_is_looked_for_again() {
+    for (role, other) in [(Role::Write, Role::Read), (Role::Read, Role::Write)] {
+        for event in [E::RemoteMoved, E::Retry, E::RoleChanged(other)] {
+            let mut m = stopped(role);
+            assert_eq!(m.handle(event.clone()), [A::Pull], "{role:?} {event:?}");
+            assert_eq!(m.state(), &S::Pulling);
+        }
+        let mut m = stopped(role);
+        assert_eq!(m.handle(E::Changed), [A::StartDebounce], "{role:?}");
+        assert_eq!(m.state(), stopped(role).state());
+        assert_eq!(m.handle(E::DebounceElapsed), [A::Pull], "{role:?}");
+        m.handle(pulled(0));
+        assert!(matches!(m.state(), S::Idle | S::ReadOnly { paused: false }));
+    }
+}
+
+#[test]
+fn nothing_else_wakes_a_sync_with_a_file_in_the_way() {
+    for role in [Role::Write, Role::Read] {
+        for event in [
+            E::Committed,
+            E::NothingCommitted,
+            E::Dirty(true),
+            E::Dirty(false),
+            E::Discard,
+            E::SignedIn,
+            E::Reachable,
+            E::RoleChanged(role),
+        ] {
+            let mut m = stopped(role);
+            assert_eq!(m.handle(event.clone()), [], "{role:?} {event:?}");
+            assert_eq!(m.state(), stopped(role).state(), "{role:?} {event:?}");
+        }
+    }
+}
+
+#[test]
+fn a_flush_with_a_file_in_the_way_commits_and_stays() {
+    let mut m = stopped(Role::Write);
+    assert_eq!(m.handle(E::Changed), [A::StartDebounce]);
+    // The debounce runs on, or the pull that this change asked for would be forgotten.
+    assert_eq!(m.handle(E::Flush), [A::Commit]);
+    for result in [E::Committed, E::NothingCommitted] {
+        assert_eq!(m.handle(result), []);
+        assert_eq!(m.state(), stopped(Role::Write).state());
+    }
+    assert_eq!(m.handle(E::DebounceElapsed), [A::Pull]);
+    assert_eq!(stopped(Role::Read).handle(E::Flush), []);
+}
+
+#[test]
+fn a_held_commit_keeps_the_pull_owed() {
+    let mut m = stopped(Role::Write);
+    m.handle(E::Flush);
+    m.handle(held());
+    assert_eq!(m.state(), &waiting());
+    assert_eq!(m.handle(E::NothingCommitted), [A::Pull]);
+}
+
+#[test]
+fn a_change_during_the_refused_pull_is_not_lost() {
+    for role in [Role::Write, Role::Read] {
+        let (mut m, last) = run(role, vec![E::RemoteMoved, E::Changed, in_the_way(1)]);
+        assert_eq!(last, [A::StartDebounce], "{role:?}");
+        assert_eq!(m.handle(E::DebounceElapsed), [A::Pull], "{role:?}");
+    }
+    let events = vec![E::RemoteMoved, E::Changed, E::Flush, in_the_way(1)];
+    let (mut m, last) = run(Role::Write, events);
+    assert_eq!(last, [A::Commit, A::StartDebounce]);
+    assert_eq!(m.handle(E::Committed), []);
+    assert_eq!(m.handle(E::DebounceElapsed), [A::Pull]);
+}
+
+#[test]
+fn a_refused_squash_goes_on_with_a_pull() {
+    let mut events = pushing();
+    events.extend([E::PushFailed(secret()), E::Retry, in_the_way(1)]);
+    let (mut m, _) = run(Role::Write, events);
+    assert!(
+        matches!(m.state(), S::Blocked(Block::InTheWay { .. })),
+        "{m:?}"
+    );
+    assert_eq!(m.handle(E::Retry), [A::Pull]);
+}

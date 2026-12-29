@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
+use super::own_files::{path_list, refuse_own};
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
 
@@ -112,6 +113,12 @@ pub enum SyncError {
         /// Whether the branch has `name` and not `other`, so renaming it here lets the pull through.
         here: bool,
     },
+    /// The pull would replace these files, which git does not track here; nothing was changed.
+    #[error("{}", in_the_way_text(paths))]
+    InTheWay {
+        /// Relative to the repository's top folder.
+        paths: Vec<String>,
+    },
     /// Git has no name and email to record the replayed commits with; nothing changed.
     #[error("git needs your name and email before it can replay local commits")]
     NoIdentity,
@@ -139,9 +146,19 @@ fn twins_text(name: &str, other: &str, here: bool) -> String {
     )
 }
 
+fn in_the_way_text(paths: &[String]) -> String {
+    let them = if paths.len() == 1 { "it" } else { "them" };
+    format!(
+        "Nothing was pulled: it would replace your own {}, which git does not track. Move {them} \
+         to another folder, then pull again.",
+        path_list(paths)
+    )
+}
+
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
 /// unborn branch, a missing upstream or any change refuses before the fetch; a diverged branch
-/// is refused after it, with nothing touched. Only `cancel` stops the fetch early.
+/// is refused after it, with nothing touched, and so is one that would replace a file git does not
+/// track here. Only `cancel` stops the fetch early.
 pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulled, SyncError> {
     pull_reporting(root, cancel, opts, &mut || {})
 }
@@ -325,7 +342,8 @@ pub(super) fn config_value(
     Ok(Some(text.trim_end_matches('\n').to_owned()))
 }
 
-/// Fast-forward the checked-out `branch` to `oid`, the tip of `upstream`.
+/// Fast-forward the checked-out `branch` to `oid`, the tip of `upstream`; `InTheWay` when that would
+/// replace a file git does not track here.
 pub(super) fn fast_forward(
     root: &Path,
     branch: &str,
@@ -337,6 +355,7 @@ pub(super) fn fast_forward(
     if let Ok(Some(lock)) = known_lock(root, Some(branch), opts) {
         return Err(SyncError::Busy { lock });
     }
+    refuse_own(root, "HEAD", oid, opts)?;
     // A fresh flag: stopping a checkout halfway would leave the tree half moved.
     match git_stream(
         &[

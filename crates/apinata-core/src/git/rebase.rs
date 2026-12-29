@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use super::branch::{self, Untracked, lines};
+use super::own_files::refuse_own;
 use super::renames::is_ancestor;
 use super::repo_lock::git_dir;
 use super::run::Place;
@@ -83,7 +84,8 @@ pub enum ConflictKind {
 /// nothing is unpushed, otherwise a rebase of the unpushed commits. A rebase that stops falls
 /// back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
 /// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
-/// from before is kept at `refs/apinata/pre-sync`. When another program moves the branch meanwhile,
+/// from before is kept at `refs/apinata/pre-sync`. A file in the way that git does not track here is
+/// `InTheWay`, and nothing is moved. When another program moves the branch meanwhile,
 /// the pull starts over once.
 pub fn rebase_pull(
     root: &Path,
@@ -434,7 +436,8 @@ pub(super) fn clear_folders(dir: &Path, prefix: &str) {
 
 /// Move `branch` and the user's files from `local` to `target`, or leave both as they were. A
 /// save, a commit or a switch in the way is `Dirty`; an edit that `status` does not show, or a
-/// merge the user has open, is `Failed`; two names in `target` that are one file here are `Twins`.
+/// merge the user has open, is `Failed`; two names in `target` that are one file here are `Twins`; a
+/// file in the way that git does not track here is `InTheWay`.
 fn move_to(
     root: &Path,
     branch: &str,
@@ -469,6 +472,8 @@ fn move_under(
     refuse_pair(root, local, target, opts)?;
     settle::prove(root, guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
     stands(root, branch, local, opts)?;
+    // After the slow checks and before the move is recorded, so a refusal has nothing to undo.
+    refuse_own(root, local, target, opts)?;
     // A file touched but not changed would make the reset refuse; what git thinks of it is no
     // matter.
     let _ = run::git_write(&["update-index", "-q", "--refresh"], &[], root, opts);
@@ -571,7 +576,8 @@ fn refused(stderr: &str) -> bool {
 
 /// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
 /// are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
-/// when that holds two names that are one file here. An error leaves the copies as they were.
+/// when that holds two names that are one file here, `InTheWay` when it would replace a file that
+/// git does not track. An error leaves the copies as they were.
 fn fall_back(
     root: &Path,
     branch: &str,
@@ -593,11 +599,8 @@ fn fall_back(
         false => commit_on(&guard, root, remote, &alone, opts)?,
     };
     refuse_pair(root, local, &target, opts)?;
-    // A save or commit made since must stop the move before anything is kept.
-    stands(root, branch, local, opts)?;
-    branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
-    let mut kept = Kept::default();
     let mut paths = Vec::new();
+    let mut texts = Vec::new();
     for (path, l) in &mine {
         let Some(r) = theirs.get(path) else { continue };
         let kind = match (l.mode == GONE, r.mode == GONE) {
@@ -609,16 +612,29 @@ fn fall_back(
         let name = String::from_utf8_lossy(path).into_owned();
         let rel = settle::rel_path(path)
             .map_err(|_| failed(format!("{name} is no file name on this computer")))?;
-        let mark = deleted_marks(copies).join(&rel);
-        // The mark is empty, its path is the whole message.
-        if kind == ConflictKind::DeletedLocally {
-            kept.put(mark, Some(Vec::new()))?;
-        } else {
-            // The newest conflict on a path wins, so a copy replaces an older delete's mark.
-            kept.put(copies.join(&rel), Some(contents(root, &l.id, opts)?))?;
-            kept.put(mark, None)?;
-        }
+        let text = match kind {
+            ConflictKind::DeletedLocally => None,
+            _ => Some(contents(root, &l.id, opts)?),
+        };
+        texts.push((rel, text));
         paths.push(ConflictPath { path: name, kind });
+    }
+    // Whatever was saved or committed meanwhile must stop the move before the first copy.
+    stands(root, branch, local, opts)?;
+    branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+    refuse_own(root, local, &target, opts)?;
+    let mut kept = Kept::default();
+    for (rel, text) in texts {
+        let mark = deleted_marks(copies).join(&rel);
+        match text {
+            // The mark is empty, its path is the whole message.
+            None => kept.put(mark, Some(Vec::new()))?,
+            // The newest conflict on a path wins, so a copy replaces an older delete's mark.
+            Some(text) => {
+                kept.put(copies.join(&rel), Some(text))?;
+                kept.put(mark, None)?;
+            }
+        }
     }
     let moved = move_under(&guard, root, branch, local, &target, opts);
     // Once HEAD has left my commit, or may have, these can be the only copies in sight.
@@ -1165,6 +1181,23 @@ mod move_tests {
         assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
         assert_eq!(bed.git(&["log", "-1", "--format=%s"]), "late\n");
         assert_eq!(bed.read("a.txt"), "old text\n");
+        nothing_left(&bed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_look_for_own_files_stops_the_move() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.write(".git/info/exclude", "new.txt\n");
+        bed.write("new.txt", "mine\n");
+        let opts = bed.with_git("case \"$*\" in *'ls-files -s -z') echo broken >&2; exit 1;; esac");
+        let got = move_to(&bed.root, "main", &local, &target, &opts);
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("broken")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.read("new.txt")), (local, "mine\n".into()));
         nothing_left(&bed);
     }
 }

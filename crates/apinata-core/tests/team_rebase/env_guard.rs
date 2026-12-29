@@ -1283,3 +1283,26 @@ fn a_line_added_before_the_rule_goes_with_one_discard() {
     assert!(!col.join(".gitignore").exists());
     assert!(clean(&sb, &col));
 }
+
+#[test]
+fn a_renamed_env_is_a_new_file_and_one_moved_to_another_folder_is_not() {
+    for discards in [true, false] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        exclude_dotenv(&col, &sb.options()).unwrap();
+        write(&col, "api/.env", SECRET);
+        assert!(clean(&sb, &col), "one that only moved pauses nobody");
+        write(&col, ".env.old", "HOST=mine\n");
+        assert!(!clean(&sb, &col));
+        if discards {
+            discard_changes(&col, &sb.options()).unwrap();
+            assert!(!col.join(".env.old").exists());
+        } else {
+            commit_all(&col, "m", &sb.options()).unwrap().unwrap();
+            let sent = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+            assert_eq!(sent, ".env.old\n");
+        }
+        safe(&sb, &col, "api/.env");
+        assert!(clean(&sb, &col));
+    }
+}

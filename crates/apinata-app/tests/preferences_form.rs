@@ -662,7 +662,10 @@ fn density_is_chosen_below_the_zoom_and_says_what_it_changes(cx: &mut TestAppCon
     cx.update_window(s.win, |_, w, cx| {
         w.render_frame(cx);
         let note = w.find("prefs-density-note");
-        assert_eq!(note.label(), Some("Row height in the sidebar"));
+        assert_eq!(
+            note.label(),
+            Some("Row height in the sidebar, tabs and tables")
+        );
         let zoom = w.find("pref-zoom").bounds();
         let density = w.find("pref-density").bounds();
         assert!(zoom.bottom() <= density.top(), "{density:?} below {zoom:?}");

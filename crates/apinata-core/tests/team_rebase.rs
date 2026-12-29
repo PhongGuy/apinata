@@ -6,6 +6,7 @@ mod case_pairs;
 mod env_guard;
 pub mod half_done;
 mod held;
+mod own_files;
 mod replay;
 
 use crate::git_branch::cloned;
