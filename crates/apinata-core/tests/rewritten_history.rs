@@ -926,3 +926,181 @@ fn nothing_moves_when_the_old_commits_cannot_be_kept() {
         }
     }
 }
+
+/// On `topic`, which was published before `main` had the secret, with my unsent commits. `main` is
+/// merged in, or `topic` was moved `forward` onto it. Then `main` was replaced.
+pub fn took_in_main(sb: &Sandbox, how: &str, forward: bool) -> PathBuf {
+    let col = shared(sb);
+    sb.git(&col, &["switch", "-q", "-c", "topic", "HEAD~2"]);
+    if forward {
+        publish(sb, &col).unwrap();
+        sb.git(&col, &["merge", "-q", "--ff-only", "main"]);
+    } else {
+        local_commit(sb, &col, "topic.txt");
+        publish(sb, &col).unwrap();
+        local_commit(sb, &col, "before.txt");
+        let args = ["merge", "-q", "--no-ff", "-m", "take main", "main"];
+        sb.git(&col, &args);
+    }
+    local_commit(sb, &col, "mine.txt");
+    rewrite(sb, how);
+    sb.git(&col, &["fetch", "-q"]);
+    col
+}
+
+/// A teammate adds a commit to `topic` on the server.
+pub fn push_to_topic(sb: &Sandbox) {
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["fetch", "-q"]);
+    sb.git(&seed, &["switch", "-q", "topic"]);
+    local_commit(sb, &seed, "theirs.txt");
+    sb.git(&seed, &["push", "-q", "origin", "topic"]);
+}
+
+/// The text and the way out of a refusal that is only about another branch, `name`.
+fn refused_for<T: std::fmt::Debug>(name: &str, got: Result<T, SyncError>) -> (String, WayOut) {
+    let error = got.unwrap_err();
+    let text = error.to_string();
+    match error {
+        SyncError::Rewritten {
+            branch,
+            way,
+            other: true,
+            ..
+        } if branch == name => (text, *way),
+        other => panic!("expected Rewritten, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_merged_branch_that_was_purged_is_not_sent() {
+    for how in KINDS {
+        let sb = Sandbox::new();
+        let col = took_in_main(&sb, how, false);
+        let head = rev(&sb, &col, "HEAD");
+        let (text, way) = refused_for("main", send(&sb, &col));
+        assert_eq!(rev(&sb, &col, "HEAD"), head);
+        let start = "The history of main was replaced, and topic still holds commits that were \
+                     removed from it. Nothing was sent.";
+        assert!(text.starts_with(start), "{text}");
+        assert!(matches!(way, WayOut::Reset { .. }), "{how}: {way:?}");
+        run_named(&sb, &col, &way);
+        assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/topic"));
+        let files = unsent(&sb, &col);
+        let mut files: Vec<&str> = files.split_whitespace().collect();
+        files.sort();
+        assert_eq!(files, ["before.txt", "mine.txt"], "{how}");
+        local_commit(&sb, &col, "mine.txt");
+        send(&sb, &col).unwrap();
+        assert!(!sent(&sb).contains(SECRET), "{how}");
+    }
+}
+
+/// A replay would put the old commits of `main` on the teammate's under new ids.
+#[test]
+fn a_teammates_push_does_not_launder_a_merged_branch() {
+    for go in [team, squash] {
+        let sb = Sandbox::new();
+        let col = took_in_main(&sb, "purged", false);
+        push_to_topic(&sb);
+        let head = rev(&sb, &col, "HEAD");
+        for _ in 0..2 {
+            refused_for("main", go(&sb, &col));
+            assert!(rev(&sb, &col, "HEAD") == head && clean(&sb, &col));
+        }
+        let (_, way) = refused_for("main", send(&sb, &col));
+        run_named(&sb, &col, &way);
+        assert_eq!(go(&sb, &col).unwrap(), RebasePulled::UpToDate);
+        assert!(col.join("theirs.txt").is_file());
+        assert!(!sent(&sb).contains(SECRET));
+    }
+}
+
+/// The new `main` holds all that `topic` had published, so my commits can go on it.
+#[test]
+fn a_branch_moved_onto_the_old_main_goes_on_the_new_one() {
+    let sb = Sandbox::new();
+    let col = took_in_main(&sb, "purged", true);
+    let (_, way) = refused_for("main", send(&sb, &col));
+    assert!(matches!(way, WayOut::Rebase { .. }), "{way:?}");
+    run_named(&sb, &col, &way);
+    send(&sb, &col).unwrap();
+    assert!(col.join("mine.txt").is_file() && !col.join("s.yml").exists());
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+#[test]
+fn two_merged_branches_go_back_to_my_published_state() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "topic", "HEAD~2"]);
+    local_commit(&sb, &col, "topic.txt");
+    publish(&sb, &col).unwrap();
+    sb.git(&col, &["merge", "-q", "--no-ff", "-m", "main", "main"]);
+    merge_zed(&sb, &col);
+    rewrite(&sb, "purged");
+    purge_zed(&sb);
+    sb.git(&col, &["fetch", "-q"]);
+    let (_, way) = refused_for("main", send(&sb, &col));
+    assert!(matches!(way, WayOut::Reset { .. }), "{way:?}");
+    run_named(&sb, &col, &way);
+    assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/topic"));
+}
+
+#[test]
+fn a_branch_deleted_on_the_server_stops_no_push() {
+    let sb = Sandbox::new();
+    let col = stacked(&sb, true);
+    sb.git(&col, &["push", "-q", "origin", ":a"]);
+    sb.git(&col, &["fetch", "-q", "--prune"]);
+    local_commit(&sb, &col, "more.yml");
+    send(&sb, &col).unwrap();
+}
+
+/// Merged and then deleted on the server, amended without me, or moved on: nothing I hold was removed.
+#[test]
+fn what_others_do_with_their_branches_stops_nothing() {
+    for go in [team, squash, |sb: &Sandbox, col: &Path| {
+        hand(sb, col).map(|_| RebasePulled::UpToDate)
+    }] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        merge_zed(&sb, &col);
+        let seed = sb.path().join("seed");
+        sb.git(&seed, &["switch", "-q", "main"]);
+        sb.git(&seed, &["merge", "-q", "--no-ff", "-m", "zed", "zed"]);
+        sb.git(&seed, &["push", "-q", "origin", "main"]);
+        sb.git(&seed, &["switch", "-q", "-c", "amended"]);
+        local_commit(&sb, &seed, "a.txt");
+        sb.git(&seed, &["push", "-q", "origin", "amended"]);
+        sb.git(&col, &["reset", "-q", "--hard", "HEAD~1"]);
+        go(&sb, &col).unwrap();
+        local_commit(&sb, &col, "mine.txt");
+        sb.git(&seed, &["commit", "-q", "--amend", "-m", "again"]);
+        sb.git(
+            &seed,
+            &["push", "-q", "--force", "origin", "amended", ":zed"],
+        );
+        go(&sb, &col).unwrap();
+        send(&sb, &col).unwrap();
+        assert!(kept(&sb, &col).is_empty());
+        assert!(sent(&sb).contains("mine.txt"));
+    }
+}
+
+#[test]
+fn zz_probe() {
+    let Ok(repo) = std::env::var("PROBE_REPO") else {
+        return;
+    };
+    let sb = Sandbox::new();
+    let col = PathBuf::from(repo);
+    for _ in 0..8 {
+        let t = std::time::Instant::now();
+        hand(&sb, &col).unwrap();
+        let a = t.elapsed();
+        let t = std::time::Instant::now();
+        send(&sb, &col).unwrap();
+        eprintln!("PROBE pull {a:?} push {:?}", t.elapsed());
+    }
+}

@@ -97,9 +97,9 @@ pub enum ConflictKind {
 /// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
 /// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
 /// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
-/// disagree are the error of that name. A file in the way that git does not track here is
-/// `InTheWay`, and nothing is moved. When another program moves the branch meanwhile,
-/// the pull starts over once.
+/// disagree, and commits that only another branch dropped, are the error of that name. A file in the
+/// way that git does not track here is `InTheWay`, and nothing is moved. When another program moves
+/// the branch meanwhile, the pull starts over once.
 pub fn rebase_pull(
     root: &Path,
     copies: &Path,
@@ -159,8 +159,9 @@ fn pull_once(
     let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
     // Before the counts: a server that went back gives nothing to pull there.
     let found = team_tips::look(root, &remote, &local, Some(&team), opts)?;
-    if let Some(found) = found.filter(|found| !found.other) {
-        let [(dropped_by, base)] = &found.bases[..] else {
+    if let Some(found) = found {
+        // With new ids, what another branch dropped could never be told from my own commits again.
+        let ([(dropped_by, base)], false) = (&found.bases[..], found.other) else {
             return Err(team_tips::refusal(
                 root,
                 &remote,

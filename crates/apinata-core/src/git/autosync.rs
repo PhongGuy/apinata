@@ -136,8 +136,8 @@ fn uncommitted(e: Exposed) -> GitError {
 /// pushed. The tip from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do
 /// two names on the upstream that are one file on this disk, and a file that git does not track here
 /// and the upstream would replace. When the team replaced its history, only what came after the last
-/// commit shared with the old one is folded, which is `Rewritten`; old histories that disagree are the
-/// error of that name.
+/// commit shared with the old one is folded, which is `Rewritten`; old histories that disagree, and
+/// commits that only another branch dropped, are the error of that name.
 pub fn squash_unpushed(
     root: &Path,
     message: &str,
@@ -174,12 +174,13 @@ pub fn squash_unpushed(
     let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
     // Before the counts: a server that went back gives nothing to pull there.
     let found = team_tips::look(root, &remote, &local, Some(&team), opts)?;
-    let done = match found.filter(|found| !found.other) {
+    let done = match found {
         None => squash_onto(
             root, &branch, &upstream, &local, &tip, copies, message, opts,
         )?,
         Some(found) => {
-            let [(dropped_by, base)] = &found.bases[..] else {
+            // Folded into my commit, what another branch dropped could never be told from my own.
+            let ([(dropped_by, base)], false) = (&found.bases[..], found.other) else {
                 return Err(team_tips::refusal(
                     root,
                     &remote,

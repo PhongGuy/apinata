@@ -5,7 +5,10 @@
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
 use crate::git_sync::{rev, wrapped};
-use crate::rewritten_history::{KINDS, SECRET as PURGED, disagree, rewrite, sent, shared};
+use crate::rewritten_history::{
+    KINDS, SECRET as PURGED, disagree, kept, push_to_topic, rewrite, run_named, sent, shared,
+    took_in_main,
+};
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
@@ -17,7 +20,9 @@ use std::time::{Duration, Instant};
 
 use apinata_core::team::ConflictCopies;
 use apinata_core::team::{Block, Identity, Role, TeamAuth, TeamConfig, TeamState, TeamSync};
-use apinata_core::{Collection, ConflictKind, MemoryStore, PullRange, SecretStore};
+use apinata_core::{
+    CancelFlag, Collection, ConflictKind, MemoryStore, PullRange, SecretStore, SyncError, push,
+};
 
 fn config(sb: &Sandbox, col: &Path, role: Role) -> TeamConfig {
     let copies = sb.path().join("copies").join(col.file_name().unwrap());
@@ -1020,4 +1025,37 @@ fn a_rewrite_without_a_changed_file_tells_nothing() {
     });
     assert_eq!(sync.status().replaced, None);
     assert!(!sb.path().join("copies/col.replaced").exists());
+}
+
+#[test]
+fn team_sync_stops_when_another_branch_was_replaced() {
+    let sb = Sandbox::new();
+    let a = took_in_main(&sb, "purged", false);
+    push_to_topic(&sb);
+    let head = rev(&sb, &a, "HEAD");
+    let sync = start(config(&sb, &a, Role::Write));
+    let stopped = || match sync.status().state {
+        TeamState::Blocked(Block::Failed { message }) => {
+            message.starts_with("The history of main was replaced, and topic still holds")
+        }
+        _ => false,
+    };
+    wait("the refusal", stopped);
+    // Retry before the command was run changes nothing.
+    for _ in 0..3 {
+        sync.retry();
+        assert!(sync.flush(Duration::from_secs(20)));
+        assert!(stopped() && rev(&sb, &a, "HEAD") == head);
+    }
+    let Err(SyncError::Rewritten { way, .. }) = push(&a, None, &CancelFlag::new(), &sb.options())
+    else {
+        panic!("the push went through");
+    };
+    run_named(&sb, &a, &way);
+    let mine = kept(&sb, &a)[0].clone();
+    assert!(mine.ends_with("/mine") && rev(&sb, &a, &mine) == head);
+    sync.retry();
+    wait("idle", || settled(&sync));
+    assert!(a.join("theirs.txt").is_file());
+    assert!(!sent(&sb).contains(PURGED));
 }

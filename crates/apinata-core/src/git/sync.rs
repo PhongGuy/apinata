@@ -288,6 +288,7 @@ pub fn pull_reporting(
     // Before the counts: a server that went back gives nothing to pull there.
     let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
     if let Some(found) = team_tips::look(root, &remote, &head, Some(&team), opts)?
+        // What another branch dropped may stay for now: nothing here gets a new id, and a push looks.
         && !found.other
     {
         return Err(team_tips::refusal(
@@ -489,12 +490,12 @@ pub(super) fn fast_forward(
 
 /// Push the branch HEAD is on to its upstream, or with `set_upstream` to the same name on that
 /// remote and make it the upstream. A push to the upstream only ever adds to the tip that was last
-/// fetched: it is `Rewritten` when the branch holds commits the upstream dropped, and `Rejected` when
-/// it lacks that tip or the server's is another. Publishing fetches first, and is `Rewritten` when any
-/// branch of the remote dropped commits that the branch holds. A detached HEAD, an unborn branch, a
-/// missing or gone upstream or an unknown remote refuses before git pushes. Uncommitted changes do
-/// not matter. A branch that was sent, but whose upstream could not be set, is no error; `Pushed`
-/// tells why.
+/// fetched: it is `Rejected` when the branch lacks that tip or the server's is another. Publishing
+/// fetches first. Either is `Rewritten` when the branch holds commits that the upstream dropped, or
+/// that another branch of the remote dropped and none of them holds now. A detached HEAD, an unborn
+/// branch, a missing or gone upstream or an unknown remote refuses before git pushes. Uncommitted
+/// changes do not matter. A branch that was sent, but whose upstream could not be set, is no error;
+/// `Pushed` tells why.
 pub fn push(
     root: &Path,
     set_upstream: Option<&str>,
@@ -651,10 +652,9 @@ fn track(
     Ok(())
 }
 
-/// Look before a push of my `branch` at `local`. Commits that the upstream behind `tracking` dropped
-/// are `Rewritten`, and with `publishes` also those that any other branch of `remote` did. Returns the
-/// upstream as last fetched, `None` when the server has none yet; a branch that lacks its tip is
-/// `Rejected`.
+/// Look before a push of my `branch` at `local`. Commits that the upstream behind `tracking` or another
+/// branch dropped are `Rewritten`. Returns the upstream as last fetched, `None` when `publishes` and the
+/// server has none yet; a branch that lacks its tip is `Rejected`.
 fn checked(
     root: &Path,
     remote: &str,
@@ -675,9 +675,7 @@ fn checked(
         None if publishes => None,
         None => return Err(failed(format!("{tracking} does not name a commit"))),
     };
-    if let Some(found) = team_tips::look(root, remote, local, own.as_ref(), opts)?
-        && (publishes || !found.other)
-    {
+    if let Some(found) = team_tips::look(root, remote, local, own.as_ref(), opts)? {
         return Err(team_tips::refusal(
             root,
             remote,

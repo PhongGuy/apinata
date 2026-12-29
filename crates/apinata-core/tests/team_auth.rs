@@ -10,7 +10,7 @@ use std::fs;
 use apinata_core::team::{
     Finding, Identity, SyncFailure, TeamAuth, classify, escape_hidden, redact_token, team_options,
 };
-use apinata_core::{CancelFlag, SyncError, commit_all, push};
+use apinata_core::{CancelFlag, SyncError, WayOut, commit_all, push};
 
 pub const TOKEN: &str = "plk_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const UNAUTHORIZED: &str = "HTTP/1.1 401 Unauthorized\r\nwww-authenticate: Basic realm=\"potluck\"\r\ncontent-length: 0\r\n\r\n";
@@ -411,4 +411,25 @@ fn the_team_options_debug_form_hides_a_token_without_the_usual_prefix() {
         !shown.contains(token) && shown.contains("GIT_CONFIG_VALUE_0"),
         "{shown}"
     );
+}
+
+#[test]
+fn only_a_replaced_branch_of_my_own_is_pulled() {
+    let rewritten = |other| SyncError::Rewritten {
+        branch: "main".into(),
+        local: "topic".into(),
+        other,
+        bases: vec!["b".repeat(40)],
+        way: Box::new(WayOut::Rebase {
+            onto: "a".repeat(40),
+            from: "b".repeat(40),
+            merges: false,
+        }),
+        paths: Vec::new(),
+    };
+    assert_eq!(classify(&rewritten(false)), SyncFailure::NonFastForward);
+    let SyncFailure::Other { message } = classify(&rewritten(true)) else {
+        panic!("another branch's rewrite can't be pulled away");
+    };
+    assert_eq!(message, rewritten(true).to_string());
 }
