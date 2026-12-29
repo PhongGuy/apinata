@@ -176,29 +176,45 @@ fn in_the_way_text(paths: &[String]) -> String {
 /// mind about it, one item to a line so that the command can be copied. With `other` it blames nobody,
 /// since the person may have replaced that history from here.
 fn rewritten_text(branch: &str, local: &str, way: &WayOut, other: bool) -> String {
-    let what = match other {
-        false => format!(
+    let removed = format!(
+        "The history of {branch} was replaced, and {local} still holds commits that were removed \
+         from it. Nothing was sent."
+    );
+    let what = match (way, other) {
+        (WayOut::Rebase { .. }, false) => format!(
             "Your team replaced the history of {branch}. Nothing was changed or sent. To take over \
              the new history and keep your own commits"
         ),
-        true => format!(
-            "The history of {branch} was replaced, and {local} still holds commits that were \
-             removed from it. Nothing was sent. To take them out and keep your own commits"
+        (WayOut::Rebase { .. }, true) => {
+            format!("{removed} To take them out and keep your own commits")
+        }
+        (WayOut::Reset { .. }, false) => format!(
+            "Your team replaced the history of {branch}, and Apinata can't tell which commits here \
+             are only yours. Nothing was changed or sent. To take the team's version"
+        ),
+        (WayOut::Reset { .. }, true) => format!(
+            "{removed} Apinata can't take them out and keep your own commits in place. To go back \
+             to a state without them"
         ),
     };
-    let mut text = format!(
+    let mind = match way {
+        WayOut::Rebase { merges: false, .. } => {
+            "If git reports a conflict, git rebase --abort takes you back."
+        }
+        WayOut::Rebase { merges: true, .. } => {
+            "If git reports a conflict, git rebase --abort takes you back.\n\
+             What you changed inside a merge commit is not carried over; check it afterwards."
+        }
+        WayOut::Reset { .. } => {
+            "Your old files stay on this computer for 90 days; the guide says how to list what you \
+             had not sent and copy it back."
+        }
+    };
+    format!(
         "{what}, run this in the collection's folder: {way}\n\
          Run it while {local} is checked out, before you commit or fetch again; otherwise pull or \
-         push again for a new command.\n\
-         If git reports a conflict, git rebase --abort takes you back."
-    );
-    let WayOut::Rebase { merges, .. } = way;
-    if *merges {
-        text.push_str(
-            "\nWhat you changed inside a merge commit is not carried over; check it afterwards.",
-        );
-    }
-    text
+         push again for a new command.\n{mind}"
+    )
 }
 
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
@@ -247,7 +263,15 @@ pub fn pull_reporting(
     if let Some(found) = team_tips::look(root, &remote, &head, Some(&team), opts)?
         && !found.other
     {
-        return Err(team_tips::refusal(root, &found, &branch, &head, opts));
+        return Err(team_tips::refusal(
+            root,
+            &remote,
+            &found,
+            Some(&team),
+            &branch,
+            &head,
+            opts,
+        ));
     }
     let (ahead, behind) = counts(root, &full, &oid, opts)?;
     let pulled = |to: String| Pulled {
@@ -604,7 +628,15 @@ fn checked(
     if let Some(found) = team_tips::look(root, remote, local, own.as_ref(), opts)?
         && (publishes || !found.other)
     {
-        return Err(team_tips::refusal(root, &found, branch, local, opts));
+        return Err(team_tips::refusal(
+            root,
+            remote,
+            &found,
+            own.as_ref(),
+            branch,
+            local,
+            opts,
+        ));
     }
     // A leased push would overwrite what the branch lacks. Another server's tip is not known here,
     // so there git itself refuses.

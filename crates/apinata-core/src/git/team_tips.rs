@@ -41,6 +41,11 @@ pub enum WayOut {
         /// Whether a merge is among them; a rebase leaves out what was changed inside one.
         merges: bool,
     },
+    /// `git reset --keep <to>`: the branch goes to `to`, and my commits are only kept aside.
+    Reset {
+        /// Where the branch goes.
+        to: String,
+    },
 }
 
 impl fmt::Display for WayOut {
@@ -50,6 +55,7 @@ impl fmt::Display for WayOut {
             WayOut::Rebase { onto, from, .. } => {
                 write!(f, "git rebase --onto {} {}", short(onto), short(from))
             }
+            WayOut::Reset { to } => write!(f, "git reset --keep {}", short(to)),
         }
     }
 }
@@ -615,34 +621,87 @@ fn still_held(root: &Path, hash: &str, tip: &str, opts: &GitOptions) -> Result<b
     Ok(false)
 }
 
-/// The error for what a look found in my `branch` at `local`. The pairs are kept first, best effort.
+/// Whether nothing in `<base>..<local>` was ever on the server: no known and no present tip of
+/// `own` or of the branches of `remote` holds a commit of it.
+fn only_mine(
+    root: &Path,
+    remote: &str,
+    own: Option<&Team>,
+    base: &str,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<bool, SyncError> {
+    let teams = with_own(teams_of(root, remote, opts)?, own);
+    let mut tips = known_tips(root, &teams, opts)?;
+    tips.extend(teams.into_iter().map(|team| team.tip));
+    // Not by counting commits, which goes wrong when clocks disagree.
+    for commit in shared(root, local, &tips, PART, opts)? {
+        if !is_ancestor(root, &commit, base, opts).map_err(from_git)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The error for what a look found in my `branch` at `local`. The pairs are kept first; one that
+/// can't be is the error when the way out is a reset, which would lose my commits.
 pub(super) fn refusal(
     root: &Path,
+    remote: &str,
     found: &Found,
+    own: Option<&Team>,
     branch: &str,
     local: &str,
     opts: &GitOptions,
 ) -> SyncError {
-    for (tracking, base) in &found.bases {
-        let _ = keep(root, tracking, base, local, opts);
+    match way_out(root, remote, found, own, local, opts) {
+        Ok(way) => SyncError::Rewritten {
+            branch: found.team.name.clone(),
+            local: branch.to_owned(),
+            bases: found.bases.iter().map(|(_, base)| base.clone()).collect(),
+            way: Box::new(way),
+            other: found.other,
+        },
+        Err(e) => e,
     }
-    let bases: Vec<String> = found.bases.iter().map(|(_, base)| base.clone()).collect();
-    let from = bases.first().cloned().unwrap_or_default();
-    let merges = match has_merges(root, &from, local, opts) {
-        Ok(merges) => merges,
-        Err(e) => return e,
+}
+
+/// Keep what `found` names, and the command that is safe for `local`.
+fn way_out(
+    root: &Path,
+    remote: &str,
+    found: &Found,
+    own: Option<&Team>,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<WayOut, SyncError> {
+    // Each one is tried, whatever becomes of the others.
+    let kept: Vec<Result<(), SyncError>> = found
+        .bases
+        .iter()
+        .map(|(tracking, base)| keep(root, tracking, base, local, opts))
+        .collect();
+    let onto = &found.team.tip;
+    let holds_own = match own {
+        Some(own) => holds(root, onto, &own.tip, opts)?,
+        None => true,
     };
-    SyncError::Rewritten {
-        branch: found.team.name.clone(),
-        local: branch.to_owned(),
-        way: Box::new(WayOut::Rebase {
-            onto: found.team.tip.clone(),
-            from,
-            merges,
-        }),
-        bases,
-        other: found.other,
+    // A rebase gives commits new ids. One that was on the server could be removed there later, and no
+    // look would find it under its new id.
+    if let [(_, from)] = &found.bases[..]
+        && holds_own
+        && only_mine(root, remote, own, from, local, opts)?
+    {
+        return Ok(WayOut::Rebase {
+            onto: onto.clone(),
+            from: from.clone(),
+            merges: has_merges(root, from, local, opts)?,
+        });
     }
+    kept.into_iter().collect::<Result<(), SyncError>>()?;
+    Ok(WayOut::Reset {
+        to: own.map_or(onto, |own| &own.tip).clone(),
+    })
 }
 
 /// Whether a merge is among the commits that `local` has after `base`.
@@ -912,5 +971,23 @@ mod tests {
         let c = line(&mut bed, &[86400, 60, 120, 180, 240, 300, 360, 420, 480]);
         assert!(holds(&bed.root, &c[8], &c[0], &bed.opts).unwrap());
         assert!(!holds(&bed.root, &c[0], &c[8], &bed.opts).unwrap());
+    }
+
+    #[test]
+    fn a_teammates_commit_is_not_only_mine_when_their_clock_is_behind() {
+        let mut bed = Bed::new();
+        bed.git(&["remote", "add", "origin", "/nowhere/origin.git"]);
+        let c = line(&mut bed, &[DAY, DAY + 60, DAY + 120]);
+        bed.git(&["switch", "-q", "-c", "theirs"]);
+        let theirs = line(&mut bed, &[180, 240, 300, 360, 420]);
+        let team = fetched(&bed, &theirs[4]);
+        bed.git(&["switch", "-q", "main"]);
+        let mine = line(&mut bed, &[DAY + 480]);
+        let ask = |base: &str| {
+            let own = Some(&team);
+            only_mine(&bed.root, "origin", own, base, &mine[0], &bed.opts).unwrap()
+        };
+        assert!(!ask(&c[1]), "the team holds the commit after it");
+        assert!(ask(&c[2]));
     }
 }

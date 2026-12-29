@@ -4,7 +4,7 @@
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
 use crate::git_sync::{clean, local_commit, logged, rev, unborn, wrapped};
-use crate::team_rebase::{base_with, teammate};
+use crate::team_rebase::{base_with, edit, teammate};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -502,4 +502,179 @@ fn what_is_no_rewrite_is_sent() {
     publish(&sb, &col).unwrap();
     local_commit(&sb, &col, "more.txt");
     send(&sb, &col).unwrap();
+}
+
+/// A clone that merged the old history with the new one in a terminal, and then the team replaced
+/// it once more: two old tips that disagree.
+pub fn disagree(sb: &Sandbox) -> PathBuf {
+    let col = shared(sb);
+    rewrite(sb, "purged");
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git(&col, &["merge", "-q", "-m", "both", "origin/main"]);
+    local_commit(sb, &col, "mine.txt");
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    local_commit(sb, &seed, "n.txt");
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    col
+}
+
+#[test]
+fn old_tips_that_disagree_are_refused_and_the_named_command_gets_out() {
+    let sb = Sandbox::new();
+    let col = disagree(&sb);
+    write(&col, ".git/info/exclude", ".env\n");
+    write(&col, ".env", "TOKEN=mine\n");
+    let head = rev(&sb, &col, "HEAD");
+    let error = hand(&sb, &col).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("can't tell which commits here are only yours"));
+    assert!(text.contains("\nRun it while main is checked out, before you"));
+    assert!(text.contains("\nYour old files stay on this computer"));
+    let (way, bases) = refused::<()>(Err(error));
+    assert_eq!(bases.len(), 2);
+    assert_eq!(rev(&sb, &col, "HEAD"), head);
+    assert!(clean(&sb, &col));
+    assert_eq!(kept(&sb, &col).len(), 4);
+    run_named(&sb, &col, &way);
+    assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/main"));
+    hand(&sb, &col).unwrap();
+    let env = fs::read_to_string(col.join(".env")).unwrap();
+    assert_eq!(env, "TOKEN=mine\n");
+}
+
+#[test]
+fn a_merge_of_my_own_is_named_after_the_command() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    local_commit(&sb, &col, "side.txt");
+    sb.git(&col, &["switch", "-q", "main"]);
+    sb.git(&col, &["merge", "-q", "--no-ff", "-m", "mine", "side"]);
+    rewrite(&sb, "last");
+    let text = hand(&sb, &col).unwrap_err().to_string();
+    let last = "What you changed inside a merge commit is not carried over; check it afterwards.";
+    assert_eq!(text.lines().last(), Some(last), "{text}");
+}
+
+#[test]
+fn a_conflict_can_be_aborted() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    write(&col, "s.yml", "token: sk-live-7f3a\nname: mine\n");
+    sb.commit_all(&col, "mine");
+    let head = rev(&sb, &col, "HEAD");
+    rewrite(&sb, "purged");
+    let error = hand(&sb, &col).unwrap_err();
+    assert!(error.to_string().contains("git rebase --abort"));
+    let (way, _) = refused::<()>(Err(error));
+    let command = way.to_string();
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    sb.git_fails(&col, &args);
+    sb.git(&col, &["rebase", "--abort"]);
+    assert!(rev(&sb, &col, "HEAD") == head && clean(&sb, &col));
+}
+
+/// Merge a teammate's branch `zed`, which holds a secret of its own, into the checked-out branch.
+pub fn merge_zed(sb: &Sandbox, col: &Path) {
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "-c", "zed", "main~2"]);
+    edit(sb, &seed, &[("k.yml", Some("key: zed-secret\n"))]);
+    sb.git(&seed, &["push", "-q", "origin", "zed"]);
+    sb.git(col, &["fetch", "-q"]);
+    let args = ["merge", "-q", "--no-ff", "-m", "zed", "origin/zed"];
+    sb.git(col, &args);
+}
+
+/// Take the secret out of `zed` on the server.
+pub fn purge_zed(sb: &Sandbox) {
+    let args = ["push", "-q", "--force", "origin", "zed~1:zed"];
+    sb.git(&sb.path().join("seed"), &args);
+}
+
+/// The unsent files in a kept pair, as the guide lists them.
+pub fn unsent(sb: &Sandbox, col: &Path) -> String {
+    let names = kept(sb, col);
+    let mut args = vec![
+        "log",
+        "--no-merges",
+        "--name-only",
+        "--format=",
+        names[0].as_str(),
+    ];
+    args.push("--not");
+    args.extend(
+        names
+            .iter()
+            .filter(|n| n.ends_with("/team"))
+            .map(String::as_str),
+    );
+    args.push("--remotes");
+    sb.git(col, &args).trim().to_owned()
+}
+
+/// Commits that are still on the server could be removed there before the command is run.
+#[test]
+fn a_range_with_a_teammates_commits_names_the_reset() {
+    for live_branch in [false, true] {
+        let sb = Sandbox::new();
+        let col = shared(&sb);
+        local_commit(&sb, &col, "mine.txt");
+        if live_branch {
+            merge_zed(&sb, &col);
+        }
+        rewrite(&sb, "purged");
+        sb.git(&col, &["fetch", "-q"]);
+        if !live_branch {
+            sb.git(&col, &["merge", "-q", "-m", "both", "origin/main"]);
+        }
+        let (way, bases) = refused(hand(&sb, &col));
+        assert!(matches!(way, WayOut::Reset { .. }), "{way:?}");
+        assert_eq!(bases.len(), 1);
+        run_named(&sb, &col, &way);
+        assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/main"));
+        assert_eq!(unsent(&sb, &col), "mine.txt");
+    }
+}
+
+#[test]
+fn terminal_pulls_keep_the_rebase() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    local_commit(&sb, &col, "one.txt");
+    teammate(&sb, &[("t.txt", Some("t\n"))]);
+    sb.git(&col, &["pull", "-q", "--no-rebase", "--no-edit"]);
+    local_commit(&sb, &col, "two.txt");
+    let seed = sb.path().join("seed");
+    let purge = ["rebase", "-q", "--onto", "HEAD~3", "HEAD~2", "main"];
+    sb.git(&seed, &purge);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    let (way, _) = refused(hand(&sb, &col));
+    assert!(matches!(way, WayOut::Rebase { .. }), "{way:?}");
+    run_named(&sb, &col, &way);
+    send(&sb, &col).unwrap();
+    assert!(col.join("one.txt").is_file() && col.join("two.txt").is_file());
+    assert!(!sent(&sb).contains(SECRET));
+}
+
+/// A rebase after one base would give the other branch's removed commits new ids.
+#[test]
+fn two_replaced_branches_name_the_reset() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    local_commit(&sb, &col, "mine.txt");
+    merge_zed(&sb, &col);
+    rewrite(&sb, "purged");
+    purge_zed(&sb);
+    assert_eq!(refused(hand(&sb, &col)).1.len(), 2);
+    refused(send(&sb, &col));
+    // A new branch from here is stopped as well, and gets the same way out.
+    sb.git(&col, &["switch", "-q", "-c", "topic"]);
+    let (way, bases) = refused(publish(&sb, &col));
+    assert!(matches!(way, WayOut::Reset { .. }) && bases.len() == 2);
+    run_named(&sb, &col, &way);
+    publish(&sb, &col).unwrap();
+    assert_eq!(unsent(&sb, &col), "mine.txt");
+    let all = sent(&sb);
+    assert!(!all.contains(SECRET) && !all.contains("zed-secret"));
 }
