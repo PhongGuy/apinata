@@ -934,3 +934,81 @@ fn a_git_change_wakes_no_other_state(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(runs_of(&runs), before);
 }
+
+#[gpui_kit::test]
+fn files_moved_away_one_by_one_are_one_problem_event(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    shared_origin(&sb, col.path());
+    write(col.path(), ".git/info/exclude", ".env\nkeys.own\n");
+    let mate = sb.path().join("mate");
+    for rel in [".env", "keys.own"] {
+        write(col.path(), rel, "mine\n");
+        write(&mate, rel, "theirs\n");
+    }
+    sb.commit_all(&mate, "both");
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let seen = events(cx, &s.ws);
+    sb.git(&mate, &["push", "-q"]);
+    s.ws.read_with(cx, |w, _| w.team_sync(&s.root))
+        .unwrap()
+        .remote_moved(None);
+    let named = |cx: &mut TestAppContext, files: &str| {
+        s.ws.read_with(cx, |w, _| match w.team_status(&s.root).map(|t| t.state) {
+            Some(TeamState::Blocked(Block::InTheWay { message })) => {
+                message.contains(&format!("your own {files}, which"))
+            }
+            _ => false,
+        })
+    };
+    wait_for(cx, "both files", |cx| named(cx, ".env, keys.own"));
+    settle(cx);
+    std::fs::rename(col.path().join(".env"), sb.path().join("away")).unwrap();
+    wait_for(cx, "the other file", |cx| named(cx, "keys.own"));
+    settle(cx);
+    assert_eq!(problems(&seen), 1);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_git_change_does_not_wake_a_sync_with_a_file_in_the_way(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    shared_origin(&sb, col.path());
+    write(col.path(), ".git/info/exclude", ".env\n");
+    write(col.path(), ".env", "HOST=mine\n");
+    // Every fetch and every look at the remote starts this once.
+    let log = sb.path().join("fetches");
+    let body = format!(
+        "#!/bin/sh\necho x >> '{}'\nexec git upload-pack \"$@\"\n",
+        log.display()
+    );
+    let tool = sb.fake_tool("tools", "upload", &body).join("upload");
+    let args = ["config", "remote.origin.uploadpack", tool.to_str().unwrap()];
+    sb.git(col.path(), &args);
+    let fetches = || std::fs::read_to_string(&log).unwrap().lines().count();
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let mate = sb.path().join("mate");
+    write(&mate, ".env", "HOST=team\n");
+    sb.commit_all(&mate, "env");
+    sb.git(&mate, &["push", "-q"]);
+    s.ws.read_with(cx, |w, _| w.team_sync(&s.root))
+        .unwrap()
+        .remote_moved(None);
+    let stopped =
+        |cx: &mut TestAppContext| blocked(cx, &s, |b| matches!(b, Block::InTheWay { .. }));
+    wait_for(cx, "the refusal", stopped);
+    settle(cx);
+    let before = fetches();
+
+    // Only git's index changes, no file of the collection.
+    sb.git(col.path(), &["rm", "-q", "--cached", "a.yml"]);
+    wait_for(cx, "the app to see the index", |cx| {
+        s.ws.read_with(cx, |w, _| {
+            (w.git_changes(&s.root)).is_some_and(|c| c.get("a.yml").is_some())
+        })
+    });
+    settle(cx);
+    assert_eq!(fetches(), before, "a change in git started a pull");
+    assert!(stopped(cx));
+}

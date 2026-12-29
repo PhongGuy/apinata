@@ -128,15 +128,28 @@ fn no_text_uses_a_double_dash_an_emoji_or_another_client_name() {
     let mut texts: Vec<String> = (all().iter())
         .flat_map(|e| [error_text(e), sign_in_error_text(e)])
         .collect();
-    for message in [
+    let held = [
         "a.yml has a conflict from git that is not resolved yet, so nothing is sent to your team. \
          Resolve it, then stage it in Changes or run git add. Sync goes on by itself.",
         "No branch is checked out here, as in the middle of a rebase, so nothing is sent to your \
          team. Finish the rebase or switch to a branch. Sync goes on by itself.",
-    ] {
-        let block = Block::Held {
-            message: message.into(),
-        };
+    ]
+    .map(|message| Block::Held {
+        message: message.into(),
+    });
+    let in_the_way = [
+        "Your team's changes would replace your own f1, which git does not track. Nothing was \
+         changed. Move it out of the collection folder; if you only rename it, it may be sent to \
+         your team. Sync then goes on by itself, or choose Retry. The team's version takes its \
+         place, and what you change there is sent to everyone.",
+        "Your team's changes would replace your own f1, which git does not track. Nothing was \
+         changed. Move it out of the collection folder; if you only rename it, sync may pause and \
+         Discard would delete it. Sync then goes on by itself, or choose Retry.",
+    ]
+    .map(|message| Block::InTheWay {
+        message: message.into(),
+    });
+    for block in held.into_iter().chain(in_the_way) {
         texts.push(problem_toast("api", &block));
         let status = TeamStatus::new(TeamState::Blocked(block), 1, vec![]);
         texts.extend(problem_lines(&status, 0, 0));
@@ -580,5 +593,28 @@ fn a_held_sync_shows_its_own_text_and_waits_for_the_person() {
     assert_eq!(
         sync_status(&status, false, 0, 0),
         (SyncKind::Problem, "problem: waiting for you".to_owned())
+    );
+}
+
+#[test]
+fn a_file_in_the_way_shows_its_own_text() {
+    let block = Block::InTheWay {
+        message: "Your team's changes would replace your own .env.".into(),
+    };
+    assert_eq!(
+        problem_toast("api", &block),
+        "Sync of api stopped: your file is in the way."
+    );
+    let status = TeamStatus::new(TeamState::Blocked(block), 0, vec![]);
+    assert_eq!(
+        problem_lines(&status, 0, 0),
+        ["Your team's changes would replace your own .env."]
+    );
+    assert_eq!(
+        sync_status(&status, false, 0, 0),
+        (
+            SyncKind::Problem,
+            "problem: your file is in the way".to_owned()
+        )
     );
 }

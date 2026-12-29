@@ -808,3 +808,58 @@ fn a_held_sync_says_why_and_offers_retry(cx: &mut TestAppContext) {
     );
     assert!(shown(cx, s.win, "team-retry"));
 }
+
+#[gpui_kit::test]
+fn a_file_in_the_way_is_named_and_sync_goes_on_once_it_is_away(cx: &mut TestAppContext) {
+    use apinata_app::open_external::{self, FileOpener};
+    use std::sync::{Arc, Mutex};
+    let (sb, col) = (Sandbox::new(), collection());
+    shared_origin(&sb, col.path());
+    write(col.path(), ".git/info/exclude", ".env\n");
+    write(col.path(), ".env", "HOST=mine\n");
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let mate = sb.path().join("mate");
+    write(&mate, ".env", "HOST=team\n");
+    sb.commit_all(&mate, "env");
+    sb.git(&mate, &["push", "-q"]);
+    s.ws.read_with(cx, |w, _| w.team_sync(&s.root))
+        .unwrap()
+        .remote_moved(None);
+    wait_for(cx, "the refusal", |cx| {
+        matches!(
+            state(cx, &s),
+            Some(TeamState::Blocked(Block::InTheWay { .. }))
+        )
+    });
+    settle(cx);
+    let view = open(cx, &s);
+    assert_eq!(
+        lines(cx, &view),
+        [
+            "Your team's changes would replace your own .env, which git does not track. Nothing \
+             was changed. Move it out of the collection folder; if you only rename it, it may be \
+             sent to your team. Sync then goes on by itself, or choose Retry. The team's version \
+             takes its place, and what you change there is sent to everyone."
+        ]
+    );
+    assert!(shown(cx, s.win, "team-retry"));
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let opener: FileOpener = Arc::new(move |p, _| log.lock().unwrap().push(p.to_path_buf()));
+    let base = tempfile::tempdir().unwrap();
+    let dir = base.path().to_path_buf();
+    cx.update(|cx| open_external::install(opener, dir, cx));
+    click(cx, &s, "team-show-files");
+    assert_eq!(*seen.lock().unwrap(), std::slice::from_ref(&s.root));
+
+    // Nobody presses Retry: the watcher sees the file go.
+    let env = col.path().join(".env");
+    std::fs::rename(&env, sb.path().join("away")).unwrap();
+    wait_for(cx, "the team's file", |_| {
+        std::fs::read_to_string(&env).is_ok_and(|text| text == "HOST=team\n")
+    });
+    wait_for(cx, "in sync", |cx| lines(cx, &view) == ["In sync."]);
+    assert!(!shown(cx, s.win, "team-show-files"));
+}

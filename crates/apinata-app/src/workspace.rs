@@ -5768,11 +5768,13 @@ fn carry_clashes(
 
 // Whether `next` is the block `last` already announced. A commit hook's output may change on
 // every retry (a timestamp, a counter), so any two hook refusals are one problem, and so are two
-// holds, since files are resolved one by one; the other blocks compare whole, since a secret
-// refusal's findings are parsed fields, not raw output.
+// holds or two refusals over files in the way, since files are resolved one by one; the other
+// blocks compare whole, since a secret refusal's findings are parsed fields, not raw output.
 fn same_problem(last: &Block, next: &Block) -> bool {
     match (last, next) {
-        (Block::Hook { .. }, Block::Hook { .. }) | (Block::Held { .. }, Block::Held { .. }) => true,
+        (Block::Hook { .. }, Block::Hook { .. })
+        | (Block::Held { .. }, Block::Held { .. })
+        | (Block::InTheWay { .. }, Block::InTheWay { .. }) => true,
         _ => last == next,
     }
 }
