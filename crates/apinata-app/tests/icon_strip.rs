@@ -3,14 +3,21 @@
 
 use crate::support;
 
+use apinata_app::command::{Command, TreeOp};
 use apinata_app::request_editor::TabAreaRoom;
 use apinata_app::style::{SideRoom, side_room};
+use apinata_core::ItemPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Pixels, TestAppContext, VisualTestContext, px, size};
 use support::*;
 
-const STRIP: &[&str] = &["strip-cookies", "strip-preferences"];
+const STRIP: &[&str] = &[
+    "strip-search",
+    "strip-history",
+    "strip-cookies",
+    "strip-preferences",
+];
 
 fn room(cx: &mut TestAppContext, s: &Started, w: f32, h: f32, zoom: f32) {
     VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(w), px(h)));
@@ -271,4 +278,111 @@ fn cookies_and_preferences_open_from_the_strip(cx: &mut TestAppContext) {
         frame(cx, s.win);
         assert!(!present(cx, s.win, opens), "{opens} closed");
     }
+}
+
+#[gpui_kit::test]
+fn search_opens_from_the_strip(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    assert_eq!(label(cx, &s, "strip-search"), "Search collection…");
+    click(cx, &s, "strip-search");
+    assert!(present(cx, s.win, "collection-search"));
+}
+
+#[gpui_kit::test]
+fn history_opens_from_the_strip_and_not_from_the_filter_row(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    assert!(
+        present(cx, s.win, "sidebar-expand-all"),
+        "the filter row is drawn"
+    );
+    assert!(!present(cx, s.win, "sidebar-history"));
+    assert!(
+        present(cx, s.win, "sidebar-filter-kbd"),
+        "the key hint has room again"
+    );
+    assert_eq!(label(cx, &s, "strip-history"), "History…");
+    click(cx, &s, "strip-history");
+    wait_real(cx, |cx| {
+        frame(cx, s.win);
+        present(cx, s.win, "history-palette")
+    });
+}
+
+// Only a dirty view is drawn after the open, so a strip that missed it would stay locked.
+#[gpui_kit::test]
+fn search_and_history_are_locked_until_a_collection_opens(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    let locked = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, _| {
+            STRIP
+                .iter()
+                .copied()
+                .filter(|id| w.find(*id).disabled() == Some(true))
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    assert_eq!(locked(cx), ["strip-search", "strip-history"]);
+    assert_eq!(label(cx, &s, "strip-search"), "Search collection…");
+    assert_eq!(label(cx, &s, "strip-history"), "History…");
+    let b = bounds_of(cx, s.win, "strip-search");
+    assert!(
+        near(b.size.width, 32.),
+        "a locked button stays square: {b:?}"
+    );
+    let col = two_requests();
+    let root = col.path().to_path_buf();
+    s.ws.update(cx, |w, cx| w.open(root.clone(), cx));
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    assert_eq!(locked(cx), Vec::<&str>::new());
+    s.ws.update(cx, |w, cx| w.close(&root, cx));
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    assert_eq!(locked(cx), ["strip-search", "strip-history"]);
+}
+
+// The scratch pad listed for a draft without a tab: there is no collection to search, but its
+// history opens, as it did from the filter row.
+#[gpui_kit::test]
+fn history_opens_with_only_the_scratch_pad_listed(cx: &mut TestAppContext) {
+    let s = started_blank(cx, blank_data_dir());
+    room(cx, &s, 1280., 800., 1.);
+    let scratch = s.ws.update(cx, |w, cx| w.open_scratch(cx)).unwrap();
+    cx.run_until_parked();
+    // Sent directly, not through `new_draft`, so no tab opens for the draft.
+    let draft = Command::Tree(TreeOp::CreateDraftFromPresets {
+        parent: ItemPath::root(),
+    });
+    s.ws.update(cx, |w, cx| w.send(&scratch, draft, cx));
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    let (tabs, root, listed) = s.ws.read_with(cx, |w, cx| {
+        (
+            w.tabs().entries().len(),
+            w.current_root(),
+            w.listed_collections(cx).len(),
+        )
+    });
+    assert_eq!(
+        (tabs, root, listed),
+        (0, None, 1),
+        "only the scratch is listed"
+    );
+    let disabled = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(s.win, |_, w, _| w.find(id).disabled())
+            .unwrap()
+    };
+    assert_eq!(disabled(cx, "strip-search"), Some(true));
+    assert_ne!(disabled(cx, "strip-history"), Some(true));
+    click(cx, &s, "strip-history");
+    wait_real(cx, |cx| {
+        frame(cx, s.win);
+        present(cx, s.win, "history-palette")
+    });
 }

@@ -60,11 +60,7 @@ fn click_row(cx: &mut TestAppContext, h: &SidebarHarness, path: &str) {
     frame(cx, h.win);
 }
 
-const HEADER: [&str; 3] = [
-    "sidebar-collapse-all",
-    "sidebar-expand-all",
-    "sidebar-history",
-];
+const HEADER: [&str; 2] = ["sidebar-collapse-all", "sidebar-expand-all"];
 
 #[gpui_kit::test]
 fn new_request_on_the_empty_screen_shows_its_key(cx: &mut TestAppContext) {

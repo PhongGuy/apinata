@@ -277,8 +277,8 @@ impl Shell {
     /// saving window bounds and the sidebar width into the workspace's session.
     pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let split = cx.new(|_| ResizableState::default());
-        let icon_strip = cx.new(IconStrip::new);
         let sidebar = cx.new(|cx| Sidebar::new(workspace.clone(), window, cx));
+        let icon_strip = cx.new(|cx| IconStrip::new(workspace.clone(), sidebar.clone(), cx));
         let tab_area = cx.new(|cx| TabArea::new(workspace.clone(), window, cx));
         let tree = sidebar.read(cx).tree().clone();
         tab_area.update(cx, |a, _| a.set_empty_focus(tree));

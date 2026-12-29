@@ -937,6 +937,17 @@ fn a_body_key_redraws_neither_the_tab_strip_nor_the_bars(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_body_key_never_redraws_the_icon_strip(cx: &mut TestAppContext) {
+    let (s, _editor, _col) = typing_after_a_send(cx);
+    assert!(visible(cx, s.win, "icon-strip"), "the strip is on screen");
+    let strip = s.shell.read_with(cx, |sh, _| sh.icon_strip().clone());
+    let before = strip.read_with(cx, |v, _| v.renders());
+    assert!(before > 0, "the strip has drawn");
+    type_burst(cx, s.win);
+    assert_eq!(strip.read_with(cx, |v, _| v.renders()), before);
+}
+
+#[gpui_kit::test]
 fn the_tab_strip_follows_a_rename(cx: &mut TestAppContext) {
     let (s, _tabs, _col) = two_tabs_typing(cx);
     type_burst(cx, s.win);

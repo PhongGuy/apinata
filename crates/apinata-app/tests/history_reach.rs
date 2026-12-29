@@ -1,11 +1,10 @@
-//! History is one step away: a Shell shortcut, a sidebar button, the app menu.
+//! History is one step away: a Shell shortcut, a strip button, the app menu.
 
 use crate::support;
 
 use apinata_app::app_menu::app_menu_groups;
 use apinata_app::commands::registry;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext, px};
+use gpui_kit::TestAppContext;
 use support::*;
 
 const CHORD: &str = if cfg!(target_os = "macos") {
@@ -60,33 +59,13 @@ fn ctrl_h_in_a_text_field_leaves_history_closed(cx: &mut TestAppContext) {
     assert!(!history_open(cx, &s));
 }
 
-#[gpui_kit::test]
-fn the_sidebar_button_sits_right_of_the_filter_and_opens_history(cx: &mut TestAppContext) {
-    let col = two_requests();
-    let s = started(cx, &col);
-    cx.update_window(s.win, |_, w, cx| {
-        w.render_frame(cx);
-        let field = w.find("sidebar-filter-input").bounds();
-        let button = w.find("sidebar-history").bounds();
-        assert!(button.left() >= field.right(), "{button:?} vs {field:?}");
-        assert!(
-            (button.center().y - field.center().y).abs() < px(4.),
-            "{button:?} vs {field:?}"
-        );
-        assert_eq!(w.find("sidebar-history").label(), Some("History…"));
-    })
-    .unwrap();
-    cx.update_window(s.win, |_, w, cx| w.click("sidebar-history", cx))
-        .unwrap();
-    wait_real(cx, |cx| history_open(cx, &s));
-}
-
 // The request body is a searchable editor, so ctrl-h there stays the kit's replace panel.
 #[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 fn ctrl_h_in_the_request_body_opens_replace_not_history(cx: &mut TestAppContext) {
     use apinata_app::request_editor::Section;
-    use gpui_kit::Focusable as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Focusable as _};
     let a = "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: POST\n  url: \"http://x/0\"\n  body:\n    type: json\n    data: \"{}\"\n";
     let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", a)]);
     let s = started(cx, &col);

@@ -350,10 +350,10 @@ fn an_open_select_list_keeps_its_own_ctrl_enter(cx: &mut TestAppContext) {
     );
 }
 
-// The History button, then the tree itself, are the Tab stops after the filter, ahead of
-// the rows' buttons, so the arrows and Enter reach its rows.
+// The tree itself is the Tab stop after the filter, ahead of the rows' buttons, so the
+// arrows and Enter reach its rows.
 #[gpui_kit::test]
-fn tab_from_the_sidebar_filter_passes_history_to_the_tree(cx: &mut TestAppContext) {
+fn tab_from_the_sidebar_filter_reaches_the_tree(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     let tree = sidebar(cx, &s).read_with(cx, |v, _| v.tree().clone());
@@ -371,20 +371,13 @@ fn tab_from_the_sidebar_filter_passes_history_to_the_tree(cx: &mut TestAppContex
     frame(cx, s.win);
     cx.simulate_keystrokes(s.win, "tab");
     frame(cx, s.win);
-    let on_history = cx
-        .update_window(s.win, |_, w, _| w.find("sidebar-history").focused())
-        .unwrap();
-    assert_eq!(on_history, Some(true), "tab reaches History first");
-    cx.simulate_keystrokes(s.win, "tab");
-    frame(cx, s.win);
     let now = cx.update_window(s.win, |_, w, cx| w.focused(cx)).unwrap();
     assert_eq!(now, tree_handle);
 }
 
-// Shift+tab leaves the tree for History, then the filter, instead of landing back on the
-// tree's stand-in.
+// Shift+tab leaves the tree for the filter instead of landing back on the tree's stand-in.
 #[gpui_kit::test]
-fn shift_tab_from_the_tree_passes_history_to_the_sidebar_filter(cx: &mut TestAppContext) {
+fn shift_tab_from_the_tree_reaches_the_sidebar_filter(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     cx.update_window(s.win, |_, w, _| w.activate_window())
@@ -394,12 +387,6 @@ fn shift_tab_from_the_tree_passes_history_to_the_sidebar_filter(cx: &mut TestApp
     cx.update_window(s.win, |_, w, cx| tree.update(cx, |t, cx| t.focus(w, cx)))
         .unwrap();
     frame(cx, s.win);
-    cx.simulate_keystrokes(s.win, "shift-tab");
-    frame(cx, s.win);
-    let on_history = cx
-        .update_window(s.win, |_, w, _| w.find("sidebar-history").focused())
-        .unwrap();
-    assert_eq!(on_history, Some(true), "shift+tab reaches History first");
     cx.simulate_keystrokes(s.win, "shift-tab");
     frame(cx, s.win);
     let (on_filter, in_tree) = cx
@@ -414,7 +401,7 @@ fn shift_tab_from_the_tree_passes_history_to_the_sidebar_filter(cx: &mut TestApp
     assert_eq!(in_tree, Some(false));
 }
 
-// Shift+tab from the stop after the tree returns to the tree, not past it to History. The
+// Shift+tab from the stop after the tree returns to the tree, not past it to the filter. The
 // tree is one stop, so Tab leaves the sidebar at once.
 #[gpui_kit::test]
 fn shift_tab_from_the_stop_after_the_tree_lands_on_the_tree(cx: &mut TestAppContext) {

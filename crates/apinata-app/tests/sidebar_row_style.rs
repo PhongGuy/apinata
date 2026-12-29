@@ -175,12 +175,9 @@ fn tabbing_into_a_tree_without_a_selection_selects_the_first_row(cx: &mut TestAp
         h.view.read_with(cx, |s, cx| s.selected(cx)).is_none(),
         "the case needs a tree with nothing selected"
     );
-    // The History button is the stop between the filter and the tree.
-    for _ in 0..2 {
-        cx.update_window(h.win, |_, w, cx| w.focus_next(cx))
-            .unwrap();
-        frame(cx, h.win);
-    }
+    cx.update_window(h.win, |_, w, cx| w.focus_next(cx))
+        .unwrap();
+    frame(cx, h.win);
     let tree = h.view.read_with(cx, |s, _| s.tree().clone());
     let (ix, first) = tree.read_with(cx, |t, _| {
         (t.selected_index(), t.entry(0).map(|e| e.item().id.clone()))

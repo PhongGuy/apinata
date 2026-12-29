@@ -301,7 +301,7 @@ fn a_dialog_opened_by_a_button_since_hidden_hands_focus_on(cx: &mut TestAppConte
         let (_col, s) = wide(cx);
         cx.update(|cx| cx.set_reduce_motion(still));
         focus_url(cx, &s);
-        tab_to(cx, s.win, "sidebar-history");
+        tab_to(cx, s.win, "strip-search");
         keys(cx, &s, &key(","));
         assert!(dialog_open(cx, &s), "Preferences opens");
         entered(cx, &s);

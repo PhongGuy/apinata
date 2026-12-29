@@ -447,8 +447,8 @@ pub const STRIP_BUTTON: Rems = ui(32.);
 /// Side of the icon in an icon strip button.
 pub const STRIP_ICON: Rems = ui(18.);
 /// The part of the narrowest sidebar that follows the zoom, unless the cap is narrower
-/// still: the filter row's three buttons, gaps and padding (98), the search icon (11.5) and
-/// a text area of about seven characters (48), measured at 100%.
+/// still: room for a root row's three buttons beside a name and its folder hint, which is
+/// more than the filter row needs.
 pub const SIDEBAR_MIN: Rems = ui(158.);
 /// The filter input's side paddings (11 each) and icon gap (6), fixed px at every zoom,
 /// which the narrowest sidebar adds to [`SIDEBAR_MIN`].
@@ -492,14 +492,15 @@ pub fn side_room(
 }
 
 /// The part of the narrowest filter field that shows its key hint which follows the zoom:
-/// icon and gap (15), placeholder (41) and hint (42), measured at 100%.
-pub const FILTER_HINT_MIN_CONTENT: Rems = ui(98.);
-/// The kit input's two side paddings, 11 px each at every zoom.
-pub const INPUT_SIDE_PADDINGS: Pixels = px(22.);
+/// icon (11.5), placeholder (41) and hint (42), measured at 100%.
+pub const FILTER_HINT_MIN_CONTENT: Rems = ui(95.);
+/// What the kit input adds around them at every zoom: two side paddings of 11 px and a 6 px
+/// gap on either side of the text.
+pub const FILTER_HINT_FIXED: Pixels = px(34.);
 
 /// The narrowest filter field that shows its key hint, at `window`'s zoom.
 pub fn filter_hint_min_field(window: &Window) -> Pixels {
-    resolve(FILTER_HINT_MIN_CONTENT, window) + INPUT_SIDE_PADDINGS
+    resolve(FILTER_HINT_MIN_CONTENT, window) + FILTER_HINT_FIXED
 }
 /// The console dock's height each time it opens; neither it nor a dragged height is kept.
 pub const DOCK_HEIGHT: Rems = ui(240.);

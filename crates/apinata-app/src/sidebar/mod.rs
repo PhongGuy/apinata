@@ -14,7 +14,6 @@ use crate::hidden_tokens::HiddenTokens as _;
 use crate::mock_server::MockState;
 use crate::ui::LockButton as _;
 use crate::ui::PushToast as _;
-use crate::ui::SolidRing as _;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,7 +46,6 @@ use crate::command::{Command, NoticeKind, TreeOp};
 use crate::commands::label;
 use crate::export::ExportFormat;
 use crate::git_status::{self, GitChange, GitChanges};
-use crate::history_palette::OpenHistory;
 use crate::keymap::{
     NewGraphqlRequest, NewGrpcRequest, NewMcpRequest, NewRequest, NewSocketIoRequest,
     NewWebsocketRequest, OpenCollectionSettings, RunCollection, RunFolder, SHELL_CONTEXT,
@@ -2511,6 +2509,11 @@ impl Sidebar {
         (self.batches).push(if trash { batch.into_trash() } else { batch });
     }
 
+    /// Whether no rows are listed and no filter hides any, so the header has nothing to act on.
+    pub fn idle(&self) -> bool {
+        self.nodes.is_empty() && self.filter_text.trim().is_empty()
+    }
+
     /// Tells the sidebar whether the shell draws it now.
     pub fn set_drawn(&mut self, drawn: bool) {
         self.drawn = drawn;
@@ -3162,8 +3165,7 @@ impl Render for Sidebar {
         let filter_hint = Kbd::binding_for_action(&FocusFilter, Some(KEY_CONTEXT), window)
             .filter(|_| !was_cramped);
         let no_match = !self.filter_text.trim().is_empty() && self.nodes.is_empty();
-        // With no rows at all the header has nothing to act on.
-        let idle = self.nodes.is_empty() && !no_match;
+        let idle = self.idle();
         // Member row ids, built once per frame; empty unless the set is active.
         let members: std::rc::Rc<std::collections::HashSet<SharedString>> =
             std::rc::Rc::new(if self.multi.is_active() {
@@ -3226,7 +3228,7 @@ impl Render for Sidebar {
             // in the Tab order; the stand-in's brief focus is gone before any frame sees it.
             // Any control inside a row matches the same binding. Asking the tree for focus
             // moves a control's focus to it and leaves the tree's own focus where it was, which
-            // is the cue to go on to History.
+            // is the cue to go on to the filter.
             .on_action(cx.listener(|this, _: &LeaveTree, window, cx| {
                 let before = window.focused(cx);
                 let on_stand_in = this.tree_focus.is_focused(window);
@@ -3368,8 +3370,8 @@ impl Render for Sidebar {
                                     )),
                             )
                             .child(
-                                // Mouse shortcuts: the palette commands are the keyboard path, and
-                                // History stays the one Tab stop between the filter and the tree.
+                                // Mouse shortcuts: the palette commands are the keyboard path, so
+                                // Tab goes from the filter straight to the tree.
                                 Button::new("sidebar-collapse-all")
                                     .lock(idle, cx)
                                     .tab_stop(false)
@@ -3402,24 +3404,6 @@ impl Render for Sidebar {
                                         this.set_folders_open(None, true, window, cx)
                                     }))
                                     .accessibility_label(label("collection.expand_all")),
-                            )
-                            .child(
-                                Button::new("sidebar-history")
-                                    .solid_ring(cx)
-                                    .lock(idle, cx)
-                                    .ghost()
-                                    .compact()
-                                    .aspect_ratio(1.)
-                                    .icon(IconName::RotateCcwClock)
-                                    .tooltip_with_action(
-                                        label("view.history"),
-                                        &OpenHistory,
-                                        Some(SHELL_CONTEXT),
-                                    )
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(OpenHistory), cx)
-                                    })
-                                    .accessibility_label(label("view.history")),
                             ),
                     ),
             )
