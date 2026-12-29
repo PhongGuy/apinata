@@ -684,6 +684,25 @@ fn a_discard_that_cannot_write_the_rule_is_shown_and_can_be_repeated() {
     assert_eq!(text(&a, ".gitignore"), "target/\n");
 }
 
+/// A reader presses Discard, Retry and Discard. Both times the text names `link`, and the secret in
+/// `my.local` stays.
+#[cfg(unix)]
+fn refused_twice(sb: &Sandbox, a: &Path, link: &str) {
+    let start_of_text = format!("Nothing was discarded: {link} is a link to my.local,");
+    let sync = start(config(sb, a, Role::Read));
+    for _ in 0..2 {
+        wait("the pause", || read_only(&sync, true));
+        sync.discard();
+        wait("the block", || {
+            matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+                if message.starts_with(&start_of_text))
+        });
+        assert_eq!(text(a, "my.local"), SECRET);
+        assert!(a.join(link).is_symlink());
+        sync.retry();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_refused_discard_is_refused_again_after_retry() {
@@ -695,18 +714,21 @@ fn a_refused_discard_is_refused_again_after_retry() {
     std::fs::remove_file(a.join("team")).unwrap();
     std::fs::create_dir(a.join("team")).unwrap();
     std::os::unix::fs::symlink("../my.local", a.join("team/.env")).unwrap();
-    let sync = start(config(&sb, &a, Role::Read));
-    for _ in 0..2 {
-        wait("the pause", || read_only(&sync, true));
-        sync.discard();
-        wait("the block", || {
-            matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
-                if message.starts_with("Nothing was discarded: team/.env is a link to my.local,"))
-        });
-        assert_eq!(text(&a, "my.local"), SECRET);
-        assert!(a.join("team/.env").is_symlink());
-        sync.retry();
-    }
+    refused_twice(&sb, &a, "team/.env");
+}
+
+// Without the refusal the first Discard would delete `current` and the ignore file, and pause again
+// at once, so that a second click deletes the secret.
+#[cfg(unix)]
+#[test]
+fn a_new_link_between_env_and_its_file_is_refused_again_after_retry() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    write(&a, ".gitignore", "*.local\n");
+    write(&a, "my.local", SECRET);
+    std::os::unix::fs::symlink("my.local", a.join("current")).unwrap();
+    std::os::unix::fs::symlink("current", a.join(".env")).unwrap();
+    refused_twice(&sb, &a, ".env");
 }
 
 #[test]

@@ -1059,7 +1059,7 @@ fn discard_stops_when_env_links_to_a_file_it_would_delete() {
             write(col, "q", SECRET);
             link(col, ".env", "q");
         }),
-        // Task 3 passes over this link.
+        // A link holds no secret, so the look at folders that give way passes over it.
         ("team/.env", "mine", |_, col| {
             write(col, "mine", SECRET);
             fs::remove_file(col.join("team")).unwrap();

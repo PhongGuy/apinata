@@ -815,6 +815,14 @@ fn a_team_clone_ignores_env_before_it_is_bound(cx: &mut TestAppContext) {
     assert!(has_rule(), "an existing clone");
     drop(lock);
 
+    // The app never writes through such a link, and the clone has to open all the same.
+    #[cfg(unix)]
+    {
+        let (exclude, outside) = (root.join(".git/info/exclude"), sb.path().join("rules"));
+        std::fs::rename(&exclude, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &exclude).unwrap();
+        apinata_core::exclude_dotenv(&root, &sb.options()).unwrap_err();
+    }
     open_again(cx);
     wait_for(cx, "the check of the opened collection", |cx| {
         s.ws.read_with(cx, |w, _| w.git_changes(&root).is_some())
