@@ -4696,36 +4696,38 @@ fn item_row(
     paints: &ui::TagPaints,
     muted: Hsla,
 ) -> gpui_kit::Div {
-    h_flex()
+    let row = h_flex()
         .gap(style::SPACE_1)
         .min_w_0()
-        .child(item_lead(n, toggle, paints))
-        .child(
-            marker("name", n)
-                .flex_shrink(1.)
-                .min_w_0()
-                .child(div().truncate().child(n.shown_name())),
-        )
-        // The file name tells apart two sibling requests that share a name; a draft's folder is
-        // cut with an ellipsis, as a collection's hint is, but gives way first.
-        .children(n.shown_hint().map(|hint| {
-            match n.kind {
-                NodeKind::Draft => marker("draft-folder", n)
-                    .min_w_0()
-                    .flex_shrink(DRAFT_FOLDER_SHRINK)
-                    .truncate()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(hint)
-                    .into_any_element(),
-                _ => marker("file", n)
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(hint)
-                    .into_any_element(),
-            }
-        }))
+        .child(item_lead(n, toggle, paints));
+    let name = marker("name", n)
+        .flex_shrink(1.)
+        .min_w_0()
+        .child(div().truncate().child(n.shown_name()));
+    let Some(hint) = n.shown_hint() else {
+        return row.child(name);
+    };
+    if n.kind == NodeKind::Draft {
+        // A draft's folder is cut with an ellipsis, as a collection's hint is, but gives way
+        // first. Its space is inside the clipped box, so a folder with no room costs the name
+        // nothing.
+        let folder = marker("draft-folder", n)
+            .min_w_0()
+            .flex_shrink(DRAFT_FOLDER_SHRINK)
+            .overflow_hidden()
+            .text_xs()
+            .text_color(muted)
+            .child(div().pl(style::SPACE_1).truncate().child(hint));
+        return row.child(h_flex().min_w_0().child(name).child(folder));
+    }
+    // The file name tells apart two sibling requests that share a name.
+    row.child(name).child(
+        marker("file", n)
+            .flex_none()
+            .text_xs()
+            .text_color(muted)
+            .child(hint),
+    )
 }
 
 /// What stands before a folder or request row's name: the chevron slot, then the folder icon

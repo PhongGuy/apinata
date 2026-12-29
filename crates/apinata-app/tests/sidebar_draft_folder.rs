@@ -134,3 +134,60 @@ fn a_long_folder_is_cut_before_the_drafts_name(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+// Draws the sidebar afresh at the saved width `region`.
+fn save_width(cx: &mut TestAppContext, s: &Started, region: f32) {
+    s.ws.update(cx, |w, cx| {
+        w.session().update(cx, |p, cx| {
+            p.update(cx, |st| st.sidebar_width = Some(region))
+        })
+    });
+    cx.update_window(s.win, |_, w, _| w.refresh()).unwrap();
+    frame(cx, s.win);
+    frame(cx, s.win);
+}
+
+#[gpui_kit::test]
+fn a_folder_stands_one_space_after_the_name_where_there_is_room(cx: &mut TestAppContext) {
+    let col = collection();
+    let s = started(cx, &col);
+    save_width(cx, &s, 440.);
+    let draft = draft_in(cx, &s, "users");
+    let name = bounds_of(cx, s.win, marker_id("name", &row(&draft)));
+    let folder = bounds_of(cx, s.win, marker_id("draft-folder", &row(&draft)));
+    let (text, gap) = cx
+        .update_window(s.win, |_, w, _| {
+            let rem = w.rem_size();
+            let run = w.text_style().to_run("Users".len());
+            let size = gpui_kit::rems(0.75).to_pixels(rem);
+            let line = (w.text_system()).shape_line("Users".into(), size, &[run], None);
+            (line.width, apinata_app::style::SPACE_1.to_pixels(rem))
+        })
+        .unwrap();
+    // The folder's box starts at the name and holds the space, then the whole text.
+    let start = folder.left() - name.right();
+    assert!(start.abs() < gpui_kit::px(0.6), "{folder:?} after {name:?}");
+    let space = folder.size.width - text;
+    assert!(
+        (space - gap).abs() < gpui_kit::px(1.),
+        "{space:?} of {gap:?}"
+    );
+}
+
+// In the narrowest panel a long folder has no room at all; the tooltip and the row's spoken
+// name still say where Save writes.
+#[gpui_kit::test]
+fn a_folder_with_no_room_is_still_told_by_tooltip_and_name(cx: &mut TestAppContext) {
+    let col = collection();
+    let s = started(cx, &col);
+    save_width(cx, &s, 100.);
+    let draft = draft_in(cx, &s, "long");
+    let hint = bounds_of(cx, s.win, marker_id("draft-folder", &row(&draft)));
+    assert!(hint.size.width < gpui_kit::px(1.), "no room: {hint:?}");
+    let told = label(cx, s.win, row(&draft)).expect("a spoken name");
+    assert!(told.ends_with(&format!(", saves into {LONG}")), "{told}");
+    assert_eq!(
+        tooltip(cx, s.win, &draft),
+        Some(format!("Saves into {LONG}"))
+    );
+}
