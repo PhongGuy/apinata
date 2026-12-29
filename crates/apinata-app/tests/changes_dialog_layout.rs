@@ -173,3 +173,76 @@ fn the_diff_keeps_six_rows_at_1000_by_500_and_200_percent(cx: &mut TestAppContex
 fn the_diff_keeps_six_rows_stacked_at_500_by_500(cx: &mut TestAppContext) {
     assert_six_rows(cx, 500., 500., 1.0);
 }
+
+// Twelve new files in a window `w` px wide at `zoom`: the header fits with either button text.
+fn assert_header_fits(cx: &mut TestAppContext, w: f32, zoom: f32) {
+    use apinata_app::git_status::GitStage::Staged;
+    use gpui_kit::{VisualTestContext, px, size};
+    let sb = Sandbox::new();
+    let col = committed(&sb, &[("opencollection.yml", ROOT)]);
+    for i in 0..12 {
+        write(
+            col.path(),
+            &format!("r{i}.yml"),
+            &request("r", "http://x/r"),
+        );
+    }
+    let s = git_started(cx, &sb, &col);
+    VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(w), px(600.)));
+    set_zoom(cx, zoom);
+    open_on(cx, &s, col.path());
+    for text in ["0 staged of 12", "12 staged of 12"] {
+        assert_eq!(label(cx, &s, "changes-summary").as_deref(), Some(text));
+        let list = bounds(cx, &s, "changes-files");
+        let count = bounds(cx, &s, "changes-summary");
+        let discard = bounds(cx, &s, "changes-discard");
+        let all = bounds(cx, &s, "changes-toggle-all");
+        assert!(all.right() <= list.right(), "{text}: {all:?} in {list:?}");
+        assert!(
+            count.right() <= discard.left(),
+            "{text}: {count:?}, {discard:?}"
+        );
+        assert!(count.size.width > px(0.), "{text}: the count is gone");
+        if text.starts_with('0') {
+            click(cx, &s, "changes-toggle-all");
+            idle(cx, &s);
+            wait_for(cx, "all staged", |cx| {
+                stages(cx).iter().all(|s| *s == Staged)
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_list_header_fits_its_frame_at_640(cx: &mut TestAppContext) {
+    assert_header_fits(cx, 640., 1.0);
+}
+
+#[gpui_kit::test]
+fn the_list_header_fits_its_frame_at_640_and_200_percent(cx: &mut TestAppContext) {
+    assert_header_fits(cx, 640., 2.0);
+}
+
+#[gpui_kit::test]
+fn the_list_header_fits_its_frame_in_a_wide_window(cx: &mut TestAppContext) {
+    assert_header_fits(cx, 1000., 1.0);
+}
+
+#[gpui_kit::test]
+fn hovering_the_count_shows_it_whole(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.hover("changes-summary", cx)
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    assert_eq!(
+        label(cx, &s, "changes-summary-tooltip").as_deref(),
+        Some("0 staged of 2")
+    );
+}

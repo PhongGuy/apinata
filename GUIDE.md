@@ -161,6 +161,11 @@ relative to the working directory to stage them first, or pass `--all` for the
 whole collection; with neither, it commits what is already staged. The
 repository's git hooks run, and nothing is pushed.
 
+A folder or `--all` is refused with exit 3 while a file in it has a conflict from
+git, and nothing is staged. Resolve the file, then name it to say so. In the app,
+Stage all in the Changes dialog stages the rest and says which files it left out;
+tick a file's box once it is resolved.
+
 ```sh
 apinata git commit -m "Fix the users URL" users/get-user.yml
 apinata git commit -m "Update everything" --all
@@ -3437,7 +3442,7 @@ Environments:
 Git:
 
 - `git_status` and `git_diff`: the changed files, and one file's changed sections and line diff since the last commit.
-- `git_commit`: commit collection changes locally.
+- `git_commit`: commit collection changes locally. A folder is refused while a file in it has a conflict.
 - `git_branches`, `git_switch_branch`, `git_pull` and `git_push`: list and switch branches, and sync with the upstream.
 
 The agent can also work with branches and the remote. `git_branches` lists the

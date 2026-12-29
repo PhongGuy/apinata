@@ -29,7 +29,7 @@ fn stage_under_a_held_lock_is_busy_and_stages_nothing() {
     let lock = repo.join(".git/index.lock");
     fs::write(&lock, "").unwrap();
 
-    assert_busy(stage(&repo, &["b.yml"], &sb.options()), &lock);
+    assert_busy(stage(&repo, &["b.yml"], &sb.options()).map(drop), &lock);
     assert_eq!(sb.git(&repo, &["diff", "--cached", "--name-only"]), "");
 }
 

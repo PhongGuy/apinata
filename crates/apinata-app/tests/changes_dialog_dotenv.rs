@@ -99,3 +99,68 @@ fn ticking_dotenv_asks_once_and_cancel_leaves_it(cx: &mut TestAppContext) {
         stages(cx) == [Staged, Unstaged]
     });
 }
+
+#[gpui_kit::test]
+fn stage_all_leaves_a_conflicted_dotenv_open(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = tracked_dotenv(&sb);
+    sb.git(col.path(), &["checkout", "-q", "-b", "side"]);
+    write(col.path(), ".env", "API_KEY=side\n");
+    sb.commit_all(col.path(), "side");
+    sb.git(col.path(), &["checkout", "-q", "main"]);
+    write(col.path(), ".env", "API_KEY=main\n");
+    sb.commit_all(col.path(), "main");
+    sb.git_fails(col.path(), &["merge", "side"]);
+    write(col.path(), "a.yml", &request("a", "http://x/later"));
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "a.yml staged", |cx| stages(cx) == [Unstaged, Staged]);
+    let open = sb.git(col.path(), &["ls-files", "-u", "--", ".env"]);
+    assert!(!open.is_empty(), "the conflict is still open");
+    let text = label(cx, &s, "changes-notice").expect("a notice");
+    assert!(text.starts_with(".env still has a conflict"), "{text}");
+}
+
+// The wrapped git fails once the tracked files are staged.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_stage_all_that_fails_halfway_still_leaves_dotenv_out(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = tracked_dotenv(&sb);
+    let commit = |text: &str, message: &str| {
+        write(col.path(), "c.yml", &request("c", text));
+        sb.git(col.path(), &["add", "c.yml"]);
+        sb.git(col.path(), &["commit", "-q", "-m", message]);
+    };
+    sb.git(col.path(), &["checkout", "-q", "-b", "side"]);
+    commit("http://x/side", "side");
+    sb.git(col.path(), &["checkout", "-q", "main"]);
+    commit("http://x/main", "main");
+    sb.git_fails(col.path(), &["merge", "side"]);
+    write(col.path(), "new.yml", &request("n", "http://x/n"));
+    let s = git_started(cx, &sb, &col);
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *'add -A --pathspec-from-file'*) echo broken >&2; exit 1 ;; \
+         esac\nexec '{}' \"$@\"\n",
+        git_support::real_git().display()
+    );
+    let bin = sb.fake_git("halfway", &body);
+    let options = sb.options().env("PATH", git_support::path_with(&bin));
+    s.ws.update(cx, |w, cx| w.set_git(Some(options), cx));
+    frame(cx, s.win);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "only a.yml staged", |cx| {
+        stages(cx) == [Unstaged, Staged, Unstaged, Unstaged]
+    });
+    let env = sb.git(
+        col.path(),
+        &["diff", "--cached", "--name-only", "--", ".env"],
+    );
+    assert_eq!(env, "");
+    let text = label(cx, &s, "changes-notice").expect("a notice");
+    assert!(text.contains("broken"), "{text}");
+}
