@@ -321,20 +321,27 @@ pub(super) fn unmerged(
     top: &Path,
     options: &GitOptions,
 ) -> Result<Option<(String, usize)>, GitError> {
-    let args = ["ls-files", "-u", "-z"];
-    let out = run::git(&args, top, options)?;
-    if !out.status.success() {
-        return Err(out.failed(&args));
-    }
-    // A line per side that has the file, those of one file together, each path after a tab.
-    let mut paths: Vec<&[u8]> = (out.stdout.split(|b| *b == 0))
-        .filter_map(|entry| entry.splitn(2, |b| *b == b'\t').nth(1))
-        .collect();
-    paths.dedup();
+    let paths = unmerged_paths(top, options)?;
     let first = paths
         .first()
         .map(|p| String::from_utf8_lossy(p).into_owned());
     Ok(first.map(|first| (first, paths.len() - 1)))
+}
+
+/// The unmerged files git lists below `cwd`, relative to it, each once.
+pub(super) fn unmerged_paths(cwd: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
+    let args = ["ls-files", "-u", "-z"];
+    let out = run::git(&args, cwd, options)?;
+    if !out.status.success() {
+        return Err(out.failed(&args));
+    }
+    // A line per side that has the file, those of one file together, each path after a tab.
+    let mut paths: Vec<Vec<u8>> = (out.stdout.split(|b| *b == 0))
+        .filter_map(|entry| entry.splitn(2, |b| *b == b'\t').nth(1))
+        .map(<[u8]>::to_vec)
+        .collect();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// Log the files of the target that were left alone because they lie in another repository.

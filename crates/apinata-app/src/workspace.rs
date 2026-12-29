@@ -2895,13 +2895,13 @@ impl Workspace {
                         GitWriteDone::Failed(crate::sentence_case::sentence_case(&e.to_string()))
                     }),
                 GitWrite::Stage(paths) => stage(&dir, &paths, &options)
-                    .map(|()| GitWriteDone::Done)
+                    .map(|_| GitWriteDone::Done)
                     .unwrap_or_else(|e| GitWriteDone::Failed(e.to_string())),
                 GitWrite::Unstage(paths) => unstage(&dir, &paths, &options)
                     .map(|()| GitWriteDone::Done)
                     .unwrap_or_else(|e| GitWriteDone::Failed(e.to_string())),
                 GitWrite::StageAllBut(kept) => stage(&dir, &[Path::new(".")], &options)
-                    .and_then(|()| unstage(&dir, &kept, &options))
+                    .and_then(|_| unstage(&dir, &kept, &options))
                     .map(|()| GitWriteDone::Done)
                     .unwrap_or_else(|e| GitWriteDone::Failed(e.to_string())),
                 GitWrite::Commit(message) => commit_done(&dir, &message, &options),
