@@ -139,6 +139,7 @@ fn a_collection_row_marks_hidden_characters_in_its_name(cx: &mut TestAppContext)
     )]);
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "prefs-mcp");
     let label = cx
         .update_window(s.win, |_, w, cx| {
             w.render_frame(cx);

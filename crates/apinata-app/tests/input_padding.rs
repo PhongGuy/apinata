@@ -195,7 +195,9 @@ fn the_preferences_inputs_take_edge_presses(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "zoom");
     both(cx, s.win, "zoom");
+    prefs_show(cx, &s, "editor-font-size");
     both(cx, s.win, "editor-font-size");
 }
 

@@ -138,6 +138,7 @@ fn an_unconfigured_build_says_so(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "updates-disabled");
     assert!(present(cx, s.win, "updates-disabled"));
 }
 
@@ -149,6 +150,7 @@ fn preferences_toggle_the_setting_and_check_now(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "check-updates");
     assert!(!present(cx, s.win, "updates-disabled"));
     click(cx, &s, "check-updates");
     let on = cx.update(|cx| {
@@ -172,6 +174,7 @@ fn check_now_is_absent_when_checks_are_not_configured(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "updates-disabled");
     assert!(present(cx, s.win, "updates-disabled"));
     assert!(!present(cx, s.win, "check-updates-now"), "nothing to press");
 }

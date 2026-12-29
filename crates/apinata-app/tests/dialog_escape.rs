@@ -71,19 +71,19 @@ fn escape_closes_prefs_after(cx: &mut TestAppContext, clicks: &[Click]) {
 #[gpui_kit::test]
 fn escape_closes_preferences_after_a_theme_click(cx: &mut TestAppContext) {
     for ix in 0..3 {
-        escape_closes_prefs_after(cx, &[Click::Segment("theme", ix)]);
+        escape_closes_prefs_after(cx, &[Click::SegmentShown("theme", ix)]);
     }
 }
 
 #[gpui_kit::test]
 fn escape_closes_preferences_after_the_other_appearance_segments(cx: &mut TestAppContext) {
-    escape_closes_prefs_after(cx, &[Click::Segment("orientation", 1)]);
-    escape_closes_prefs_after(cx, &[Click::Segment("title-bar-mode", 1)]);
+    escape_closes_prefs_after(cx, &[Click::SegmentShown("orientation", 1)]);
+    escape_closes_prefs_after(cx, &[Click::SegmentShown("title-bar-mode", 1)]);
 }
 
 #[gpui_kit::test]
 fn escape_closes_preferences_after_the_network_and_script_segments(cx: &mut TestAppContext) {
-    let network = || Click::On(("prefs-nav-entry", 2usize).into());
+    let network = || Click::On("prefs-nav-network".into());
     escape_closes_prefs_after(cx, &[network(), Click::Segment("http-version", 1)]);
     // Manual shows the proxy fields; Off then removes the field that took focus.
     escape_closes_prefs_after(
@@ -96,7 +96,7 @@ fn escape_closes_preferences_after_the_network_and_script_segments(cx: &mut Test
             Click::SegmentShown("global-proxy-mode", 0),
         ],
     );
-    let scripts = Click::On(("prefs-nav-entry", 3usize).into());
+    let scripts = Click::On("prefs-nav-scripts".into());
     escape_closes_prefs_after(cx, &[scripts, Click::Segment("run-scripts", 1)]);
 }
 
@@ -105,9 +105,9 @@ fn escape_closes_preferences_after_the_network_and_script_segments(cx: &mut Test
 #[gpui_kit::test]
 fn escape_closes_preferences_after_a_click_on_other_controls(cx: &mut TestAppContext) {
     escape_closes_prefs_after(cx, &[Click::On("autosave".into())]);
-    escape_closes_prefs_after(cx, &[Click::On(("prefs-nav-entry", 1usize).into())]);
-    escape_closes_prefs_after(cx, &[Click::On("zoom".into())]);
-    escape_closes_prefs_after(cx, &[Click::On("zoom-reset".into())]);
+    escape_closes_prefs_after(cx, &[Click::On("prefs-nav-appearance".into())]);
+    escape_closes_prefs_after(cx, &[Click::OnShown("zoom")]);
+    escape_closes_prefs_after(cx, &[Click::OnShown("zoom-reset")]);
 }
 
 // The clicks must not cost the search its first Escape: with text in it, Escape clears it.

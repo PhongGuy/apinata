@@ -97,7 +97,9 @@ fn the_preferences_dialog_edits_the_settings(cx: &mut TestAppContext) {
         cx.update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
             .unwrap()
     );
+    prefs_show(cx, &s, "prefs-network-note");
     assert!(present(cx, s.win, "prefs-network-note"));
+    prefs_show(cx, &s, "pref-theme");
     cx.update_window(s.win, |_, w, cx| {
         w.within("theme").click(2usize, cx);
         w.within("orientation").click(1usize, cx);

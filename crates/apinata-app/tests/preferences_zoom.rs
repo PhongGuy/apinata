@@ -42,6 +42,7 @@ fn the_zoom_row_takes_whole_percent_and_resets(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-zoom");
     assert!(present(cx, s.win, "pref-zoom"));
     enter(cx, &s, "zoom", "150");
     assert_eq!(settings(cx).zoom, 1.5);
@@ -60,6 +61,7 @@ fn the_response_row_takes_whole_px_and_resets(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-response-font");
     assert!(present(cx, s.win, "pref-response-font"));
     enter(cx, &s, "response-font-size", "14");
     assert_eq!(
@@ -174,6 +176,7 @@ fn escape_closes_preferences_with_a_typed_zoom_and_keeps_it(cx: &mut TestAppCont
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "zoom");
     replace_input(cx, s.win, None, "zoom", "150");
     escape(cx, &s);
     assert!(!dialog_open(cx, &s));
@@ -185,6 +188,7 @@ fn escape_with_typed_zoom(cx: &mut TestAppContext, typed: &str) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "zoom");
     replace_input(cx, s.win, None, "zoom", typed);
     escape(cx, &s);
     assert!(!dialog_open(cx, &s), "Escape closes with {typed:?} typed");
@@ -208,6 +212,7 @@ fn escape_closes_preferences_when_zoom_was_reached_by_tab(cx: &mut TestAppContex
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "zoom");
     cx.update(|cx| focus_mode::set(Modality::Keyboard, cx));
     tab_to(cx, s.win, "zoom");
     escape(cx, &s);

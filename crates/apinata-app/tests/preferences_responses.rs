@@ -36,6 +36,7 @@ fn the_toggle_switches_remembering(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     open_prefs(cx, &s);
+    prefs_show(cx, &s, "pref-remember-responses");
     assert!(present(cx, s.win, "pref-remember-responses"));
     assert!(remembering(cx));
     click(cx, &s, "remember-responses");
@@ -107,7 +108,8 @@ fn clear_says_so_inside_preferences(cx: &mut TestAppContext) {
 }
 
 // Clear's status line shows under the rows; with the Clear row scrolled to the bottom
-// edge of the rows, the row must still end above the status once it shows.
+// edge of the rows, the row must still end above the status once it shows. The window is narrow
+// so that every section stands in one column and the row starts below the fold.
 #[gpui_kit::test]
 fn the_status_line_never_covers_the_rows(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
@@ -115,7 +117,7 @@ fn the_status_line_never_covers_the_rows(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     gpui_kit::VisualTestContext::from_window(s.win, cx)
-        .simulate_resize(gpui_kit::size(px(1000.), px(600.)));
+        .simulate_resize(gpui_kit::size(px(700.), px(600.)));
     open_prefs(cx, &s);
     let (row, rows) = cx
         .update_window(s.win, |_, w, _| {
@@ -160,6 +162,7 @@ fn enter_on_the_focused_clear_button_clears_saved_responses(cx: &mut TestAppCont
         .unwrap()
         .expect("Preferences");
     frame(cx, s.win);
+    prefs_show(cx, &s, "clear-responses");
     enter_on(cx, s.win, "clear-responses");
     assert_eq!(
         prefs.read_with(cx, |p, _| p.status()).as_deref(),

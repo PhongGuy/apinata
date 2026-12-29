@@ -2974,29 +2974,39 @@ nor its Open in browser copy runs scripts, so tables work but charts drawn by
 JavaScript do not; when the HTML holds a script, the tab says so. The
 visualization belongs to that one response and is not kept in history.
 
-The search in Preferences looks through each setting's name, its help text and the
-names of its choices, and through every command's name and keys. Type several words in
-any order, such as `font editor`, or a key such as `Ctrl+Shift+P`. A setting that is hidden
-right now is found too: "bypass" shows the Proxy row with the line "Bypass: shown when
-Proxy is Manual". What you typed into a field is never searched.
+Preferences has a page for each group of settings, listed on the left. Click one, or use
+Up, Down, Home and End in the list. A narrow window hides the list and shows every page in
+one column. The Editor page holds the editor font, the font sizes of the editor and the
+response, line wrapping, line numbers and the editor key map. The notes on a request's
+timeout, on a collection's scripts and on a collection's proxy while it follows Preferences
+have an Open in Preferences link, which opens the page with that setting marked.
 
-Interface font and Editor font in Preferences' Appearance section pick the
-typeface of the app's text and of the code editors and response body from the
-fonts installed on your computer; type in the list to search it. A choice applies
-at once and stays across themes and light or dark mode, and its reset button goes
-back to the theme's font, Inter and JetBrains Mono in the built-in themes. A font
-that is no longer installed is kept as your choice, but the theme's font is drawn
-in its place and the row says "Not installed" until the font is back.
+Preferences opens ready to type in its search, which shows results from every page and,
+in the list, a count beside each page that has any. It looks through each setting's
+name, its help text and the names of its choices, and through every command's name and
+keys. Type several words in any order, such as `font editor`, or a key such as
+`Ctrl+Shift+P`. A setting that is hidden right now is found too: "bypass" shows the
+Proxy row with the line "Bypass: shown when Proxy is Manual". What you typed into a
+field is never searched.
 
-Density in Preferences sets the row height in the sidebar: Compact, Default or
-Comfortable. Compact fits the most rows but gives the smallest targets to click;
-Comfortable is the height of earlier versions.
+Interface font, on the Appearance page of Preferences, picks the typeface of the
+app's text, and Editor font, on the Editor page, that of the code editors and
+the response body, from the fonts installed on your computer; type in the list
+to search it. A choice applies at once and stays across themes and light or dark
+mode, and its reset button goes back to the theme's font, Inter and JetBrains
+Mono in the built-in themes. A font that is no longer installed is kept as your
+choice, but the theme's font is drawn in its place and the row says "Not
+installed" until the font is back.
 
-Show line numbers in Preferences shows or hides the line numbers of the code
-editors and the response body. It is on by default, and Toggle line numbers in
-the command palette switches it.
+Density, on the Appearance page, sets the row height in the sidebar: Compact,
+Default or Comfortable. Compact fits the most rows but gives the smallest
+targets to click; Comfortable is the height of earlier versions.
 
-Editor key map in Preferences sets the keys of the body, script and docs
+Show line numbers, on the Editor page, shows or hides the line numbers of the
+code editors and the response body. It is on by default, and Toggle line numbers
+in the command palette switches it.
+
+Editor key map, on the Editor page, sets the keys of the body, script and docs
 editors: Default, Vim, Emacs or Sublime. Vim has Normal and Insert modes, with
 the mode shown under the editor. Emacs moves with Ctrl+A, E, F, B, N and P and
 Alt+F and B; Ctrl+K cuts to the line's end, and kills in a row collect on the
@@ -3576,7 +3586,7 @@ apinata trust list --collection ./my-api
 `apinata trust list` prints the trusted hosts, then the denied ones;
 `apinata trust deny` and `apinata trust remove` change the lists. Each takes a host or a
 pasted `http` or `https` URL, which keeps only its host, or a socket as `unix:/path/to.sock`. In the desktop app the same lists
-are on a collection's AI access settings tab, and Preferences has an AI agents (MCP) section
+are on a collection's AI access settings tab, and Preferences has an AI agents (MCP) page
 with the connect command. A host on both lists is denied. Each entry names one host;
 ranges and patterns are not supported. A denied range or pattern that Apinata can't read as a
 host, such as `*.example.com` or `10.0.0.0/8`, pauses the collection's trusted hosts until it

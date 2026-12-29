@@ -335,6 +335,11 @@ impl Render for ScriptSettingsView {
                 group,
             ))
             .child(ui::form_note("script-decision-note", DECISION_NOTE))
+            .child(crate::preferences::open_link(
+                "script-decision-open-prefs",
+                "pref-run-scripts",
+                cx,
+            ))
             .child(
                 ui::checkbox("outside-files", self.files == FileAccess::Anywhere)
                     .label("Read files outside this collection")

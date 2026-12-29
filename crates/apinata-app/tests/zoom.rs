@@ -135,6 +135,7 @@ fn app_text_grows_with_the_zoom(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, cx| apinata_app::preferences::open(w, cx))
         .unwrap();
     frame(cx, s.win);
+    prefs_show(cx, &s, "pref-theme");
     let heading = |cx: &mut TestAppContext| {
         cx.update_window(s.win, |_, w, cx| {
             use gpui_kit::test::TestWindowExt as _;
