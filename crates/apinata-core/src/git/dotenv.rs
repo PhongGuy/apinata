@@ -93,14 +93,15 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
             return Ok(());
         };
         let rules = match own_names {
-            false => BTreeSet::from([".env"]),
+            false => BTreeSet::from([&b".env"[..]]),
             true => open.iter().map(|path| last_name(path)).collect(),
         };
         for rule in rules {
-            exclude(top, rule, options).map_err(|why| Exposed {
+            exclude(top, &shown(rule), options).map_err(|why| Exposed {
                 what: format!(
-                    "{file} may hold secrets, git does not ignore it, and the rule for that \
-                     could not be written: {why}"
+                    "{} may hold secrets, git does not ignore it, and the rule for that could \
+                     not be written: {why}",
+                    shown(file)
                 ),
                 advice: "Add a line with .env to a .gitignore",
             })?;
@@ -112,8 +113,9 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
         None => Ok(()),
         Some(file) => Err(Exposed {
             what: format!(
-                "git would still take in {file}, which may hold secrets, because a rule that \
-                 starts with ! brings it back"
+                "git would still take in {}, which may hold secrets, because a rule that starts \
+                 with ! brings it back",
+                shown(file)
             ),
             advice: "Remove that rule from the .gitignore, or commit the file by hand",
         }),
@@ -121,8 +123,46 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
 }
 
 /// Take every `.env` that HEAD does not have out of the index again; the files stay. One saved
-/// after [`hide_dotenv`] looked can still have got in.
+/// after [`hide_dotenv`] looked can still have got in. One that an open merge, cherry-pick or
+/// revert brings is the team's own and stays staged.
 pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exposed> {
+    let mut staged = new_dotenv(top, options).map_err(unknown)?;
+    let Some(first) = staged.first() else {
+        return Ok(());
+    };
+    // Without an answer it is neither committed nor unstaged: the next commit would then delete
+    // the team's file for everybody.
+    let theirs = brought_in(top, options).map_err(|why| Exposed {
+        what: format!(
+            "{}, which may hold secrets, is new here, and it is unclear whether your team shares \
+             it: {why}",
+            shown(first)
+        ),
+        advice: "Fix this",
+    })?;
+    staged.retain(|path| !theirs.contains(path));
+    let Some(file) = staged.first() else {
+        return Ok(());
+    };
+    unstage(top, &staged, options).map_err(|why| Exposed {
+        what: format!(
+            "{}, which may hold secrets, is new in git's index and could not be taken out: {why}",
+            shown(file)
+        ),
+        advice: "Fix this",
+    })?;
+    Err(Exposed {
+        what: format!(
+            "{}, which may hold secrets, was about to be committed for the first time, so it was \
+             unstaged; the file itself is still there",
+            shown(file)
+        ),
+        advice: "If your team should have it, commit it by hand with git add -f",
+    })
+}
+
+/// Every `.env` in the index that HEAD does not have.
+fn new_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
     let args = [
         "diff",
         "--cached",
@@ -131,34 +171,68 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
         "--diff-filter=A",
         "-z",
     ];
-    let staged = dotenv_among(&args, top, options).map_err(unknown)?;
-    let Some(file) = staged.first() else {
-        return Ok(());
-    };
-    for path in &staged {
-        unstage(top, path, options).map_err(|why| Exposed {
-            what: format!(
-                "{path}, which may hold secrets, is new in git's index and could not be taken \
-                 out: {why}"
-            ),
-            advice: "Fix this",
-        })?;
-    }
-    Err(Exposed {
-        what: format!(
-            "{file}, which may hold secrets, was about to be committed for the first time, so it \
-             was unstaged; the file itself is still there"
-        ),
-        advice: "If your team should have it, commit it by hand with git add -f",
-    })
+    dotenv_among(&args, top, options)
 }
 
-fn unstage(top: &Path, path: &str, options: &GitOptions) -> Result<(), GitError> {
-    let args = ["update-index", "--force-remove", "--", path];
-    let out = run::git_write(&args, &[], top, options)?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err(out.failed(&args)),
+/// Take `paths` out of the index and look whether they are gone: git says nothing about a path it
+/// did not find.
+fn unstage(top: &Path, paths: &[Vec<u8>], options: &GitOptions) -> Result<(), GitError> {
+    let args = ["update-index", "--force-remove", "-z", "--stdin"];
+    let mut input = paths.join(&0);
+    input.push(0);
+    let out = run::git_input(&args, input, top, options)?;
+    if !out.status.success() {
+        return Err(out.failed(&args));
+    }
+    let left = new_dotenv(top, options)?;
+    match left.iter().any(|path| paths.contains(path)) {
+        true => Err(GitError::Malformed("git left it there".to_owned())),
+        false => Ok(()),
+    }
+}
+
+/// Every `.env` in the commits that an unfinished merge, cherry-pick or revert takes files from.
+fn brought_in(top: &Path, options: &GitOptions) -> Result<BTreeSet<Vec<u8>>, GitError> {
+    let names = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+    let named = run::git_paths(top, options, &names);
+    let Some([merge, pick, revert]) = named.as_deref() else {
+        let why = "git did not name its folder";
+        return Err(GitError::Malformed(why.to_owned()));
+    };
+    let mut commits = commits_in(merge)?;
+    commits.extend(commits_in(pick)?);
+    // A revert brings back what was there before the commit it names.
+    for id in commits_in(revert)? {
+        let parents = printed(&["rev-parse", &format!("{id}^@")], top, options)?;
+        let parents = String::from_utf8_lossy(&parents);
+        commits.extend(parents.lines().map(str::to_owned));
+    }
+    let mut found = BTreeSet::new();
+    for id in &commits {
+        let args = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", id];
+        found.extend(dotenv_among(&args, top, options)?);
+    }
+    Ok(found)
+}
+
+/// The commits that git's state file at `path` names, one a line; none without the file.
+fn commits_in(path: &Path) -> Result<Vec<String>, GitError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            let why = format!("{} cannot be read: {e}", path.display());
+            return Err(GitError::Malformed(why));
+        }
+    };
+    let id =
+        |line: &str| matches!(line.len(), 40 | 64) && line.bytes().all(|b| b.is_ascii_hexdigit());
+    match !text.is_empty() && text.lines().all(id) {
+        true => Ok(text.lines().map(str::to_owned).collect()),
+        false => {
+            let why = format!("{} names no commit", path.display());
+            Err(GitError::Malformed(why))
+        }
     }
 }
 
@@ -171,35 +245,44 @@ fn unknown(why: GitError) -> Exposed {
 
 /// Every `.env` below `top` that git neither tracks nor ignores. Git does not look into another
 /// repository's folder, and no setting of `status` hides a file here.
-fn open_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<String>, GitError> {
+fn open_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
     let args = ["ls-files", "--others", "--exclude-standard", "-z"];
     dotenv_among(&args, top, options)
 }
 
 /// The paths named `.env` that the git call `args` lists, in any case where the disk ignores it.
-fn dotenv_among(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<String>, GitError> {
-    let out = run::git(args, top, options)?;
-    if !out.status.success() {
-        return Err(out.failed(args));
-    }
-    let mut found: Vec<String> = out
-        .stdout
+/// They stay git's own bytes, since a folder above may have a name that is no UTF-8.
+fn dotenv_among(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
+    let listed = printed(args, top, options)?;
+    let mut found: Vec<Vec<u8>> = listed
         .split(|&b| b == 0)
-        .map(|path| String::from_utf8_lossy(path).into_owned())
-        .filter(|path| last_name(path).eq_ignore_ascii_case(".env"))
+        .filter(|path| last_name(path).eq_ignore_ascii_case(b".env"))
+        .map(<[u8]>::to_vec)
         .collect();
-    if found.iter().any(|path| last_name(path) != ".env") {
+    if found.iter().any(|path| last_name(path) != b".env") {
         let folds = match twins::ignores_case(top)? {
             Some(folds) => folds,
             None => config_bool(top, "core.ignorecase", false, options)?,
         };
-        found.retain(|path| folds || last_name(path) == ".env");
+        found.retain(|path| folds || last_name(path) == b".env");
     }
     Ok(found)
 }
 
-fn last_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+fn printed(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<u8>, GitError> {
+    let out = run::git(args, top, options)?;
+    match out.status.success() {
+        true => Ok(out.stdout),
+        false => Err(out.failed(args)),
+    }
+}
+
+fn last_name(path: &[u8]) -> &[u8] {
+    path.rsplit(|&b| b == b'/').next().unwrap_or(path)
+}
+
+fn shown(path: &[u8]) -> String {
+    String::from_utf8_lossy(path).into_owned()
 }
 
 /// Give `rule` the last word in the ignore file that belongs to the repository alone. Anything but

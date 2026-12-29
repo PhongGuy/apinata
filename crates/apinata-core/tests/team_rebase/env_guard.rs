@@ -266,3 +266,133 @@ fn a_reader_who_discards_after_an_undo_keeps_env() {
     discard_changes(&h.col, &sb.options()).unwrap();
     safe(&sb, &h.col, ".env");
 }
+
+const TEAMS: &str = "HOST=team\n";
+
+/// `main` with an edit of its own, and a branch `theirs` whose last commit adds `.env` and, with
+/// `conflict`, edits the same file as mine.
+fn theirs_adds_env(sb: &Sandbox, conflict: bool) -> PathBuf {
+    let col = base_with(sb, &[("b.txt", Some("base\n"))]);
+    sb.git(&col, &["branch", "other"]);
+    sb.git(&col, &["switch", "-q", "-c", "theirs"]);
+    let b = if conflict { "theirs\n" } else { "base\n" };
+    edit(sb, &col, &[(".env", Some(TEAMS)), ("b.txt", Some(b))]);
+    sb.git(&col, &["switch", "-q", "other"]);
+    edit(sb, &col, &[("o.txt", Some("o\n"))]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    edit(sb, &col, &[("b.txt", Some("mine\n"))]);
+    col
+}
+
+/// The next automatic commit holds the team's `.env`, and a new one of mine stays out of it.
+fn commits_only_theirs(sb: &Sandbox, col: &Path) {
+    write(col, "own/.env", SECRET);
+    commit_all(col, "m", &sb.options()).unwrap().unwrap();
+    let names = sb.git(col, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(names.lines().any(|name| name == ".env"), "{names}");
+    assert!(!names.contains("own/.env"), "{names}");
+    assert_eq!(sb.git(col, &["show", "HEAD:.env"]), TEAMS);
+    safe(sb, col, "own/.env");
+}
+
+#[test]
+fn a_merge_keeps_the_env_of_the_team() {
+    let clean: &[&[&str]] = &[&["theirs"], &["other", "theirs"]];
+    for heads in clean {
+        let sb = Sandbox::new();
+        let col = theirs_adds_env(&sb, false);
+        sb.git(&col, &[&["merge", "-q", "--no-commit"], *heads].concat());
+        commits_only_theirs(&sb, &col);
+        let parents = sb.git(&col, &["log", "-1", "--format=%P"]);
+        assert_eq!(parents.split_whitespace().count(), heads.len() + 1);
+        assert!(clean_against(&sb, &col, "theirs"), "{heads:?}");
+    }
+    let sb = Sandbox::new();
+    let col = theirs_adds_env(&sb, true);
+    sb.git_fails(&col, &["merge", "-q", "theirs"]);
+    write(&col, "b.txt", "both\n");
+    commits_only_theirs(&sb, &col);
+    assert_eq!(rev(&sb, &col, "HEAD^2"), rev(&sb, &col, "theirs"));
+}
+
+/// Whether HEAD deletes nothing that `other` has.
+fn clean_against(sb: &Sandbox, col: &Path, other: &str) -> bool {
+    let args = ["diff", "--name-only", "--diff-filter=D", other, "HEAD"];
+    sb.git(col, &args).is_empty()
+}
+
+#[test]
+fn a_cherry_pick_and_a_revert_keep_the_env_of_the_team() {
+    let sb = Sandbox::new();
+    let col = theirs_adds_env(&sb, true);
+    sb.git_fails(&col, &["cherry-pick", "theirs"]);
+    write(&col, "b.txt", "both\n");
+    commits_only_theirs(&sb, &col);
+
+    let sb = Sandbox::new();
+    let start = [(".env", Some(TEAMS)), ("b.txt", Some("base\n"))];
+    let col = base_with(&sb, &start);
+    edit(&sb, &col, &[(".env", None), ("b.txt", Some("one\n"))]);
+    edit(&sb, &col, &[("b.txt", Some("two\n"))]);
+    sb.git_fails(&col, &["revert", "--no-edit", "HEAD~1"]);
+    write(&col, "b.txt", "both\n");
+    commits_only_theirs(&sb, &col);
+}
+
+#[test]
+fn my_env_staged_in_a_merge_is_taken_out_and_theirs_stays() {
+    let sb = Sandbox::new();
+    let col = theirs_adds_env(&sb, false);
+    sb.git(&col, &["merge", "-q", "--no-commit", "theirs"]);
+    write(&col, "own/.env", SECRET);
+    sb.git(&col, &["add", "-f", "own/.env"]);
+    let told = refusal(commit_all(&col, "m", &sb.options()));
+    let start = "Nothing was committed: own/.env, which may hold secrets, was about to be";
+    assert!(told.starts_with(start), "{told}");
+    assert_eq!(sb.git(&col, &["ls-files", "--", ".env", "own"]), ".env\n");
+    commits_only_theirs(&sb, &col);
+}
+
+#[test]
+fn a_merge_that_cannot_be_read_stops_the_commit_and_unstages_nothing() {
+    let sb = Sandbox::new();
+    let col = theirs_adds_env(&sb, false);
+    let head = rev(&sb, &col, "HEAD");
+    sb.git(&col, &["merge", "-q", "--no-commit", "theirs"]);
+    let merge = col.join(".git/MERGE_HEAD");
+    let ids = fs::read_to_string(&merge).unwrap();
+    for broken in [Some("no commit\n"), None] {
+        fs::remove_file(&merge).unwrap();
+        match broken {
+            Some(text) => fs::write(&merge, text).unwrap(),
+            None => fs::create_dir(&merge).unwrap(),
+        }
+        let told = refusal(commit_all(&col, "m", &sb.options()));
+        let start = "Nothing was committed: .env, which may hold secrets, is new here, and it is \
+                     unclear whether your team shares it: ";
+        assert!(told.starts_with(start), "{told}");
+        assert_eq!(rev(&sb, &col, "HEAD"), head);
+        assert_eq!(sb.git(&col, &["ls-files", "--", ".env"]), ".env\n");
+    }
+    fs::remove_dir(&merge).unwrap();
+    fs::write(&merge, ids).unwrap();
+    commits_only_theirs(&sb, &col);
+}
+
+// Only Linux keeps such a name on every disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_env_below_a_name_that_is_not_utf8_is_unstaged() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let folder = col.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(".env"), SECRET).unwrap();
+    sb.git(&col, &["add", "-f", "-A"]);
+    let told = refusal(commit_all(&col, "m", &sb.options()));
+    assert!(told.contains("so it was unstaged"), "{told}");
+    assert_eq!(sb.git(&col, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(fs::read_to_string(folder.join(".env")).unwrap(), SECRET);
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+}
