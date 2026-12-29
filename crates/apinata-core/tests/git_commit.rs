@@ -1239,3 +1239,50 @@ fn a_conflict_whose_name_is_not_utf8_is_left_out_and_can_be_named() {
     assert_eq!(left, paths(&[]));
     assert_eq!(sb.git(&col, &["ls-files", "-u"]), "");
 }
+
+#[test]
+fn unstaging_everything_keeps_conflicts_open() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml", "sub/x.yml"]);
+    write(&col, "b.yml", "changed\n");
+    write(&col, "sub/new.yml", "new\n");
+    sb.git(&col, &["add", "b.yml", "sub/new.yml"]);
+    sb.git(&col, &["mv", "c.yml", "c2.yml"]);
+    assert_eq!(
+        staged(&sb, &col),
+        ["b.yml", "c.yml", "c2.yml", "sub/new.yml"]
+    );
+    unstage(&col, &["."], &sb.options()).expect("unstage");
+    assert_eq!(staged(&sb, &col), [""; 0]);
+    assert_eq!(unmerged(&sb, &col), ["a.yml", "sub/x.yml"]);
+}
+
+#[test]
+fn unstaging_a_conflicted_file_by_name_changes_nothing() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml"]);
+    write(&col, "b.yml", "changed\n");
+    sb.git(&col, &["add", "b.yml"]);
+    unstage(&col, &["a.yml"], &sb.options()).expect("nothing to do");
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+    assert_eq!(staged(&sb, &col), ["b.yml"]);
+    unstage(&col, &["a.yml", "b.yml"], &sb.options()).expect("the other one");
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+    assert_eq!(staged(&sb, &col), [""; 0]);
+}
+
+#[test]
+fn unstaging_everything_beside_a_conflict_takes_a_hidden_submodule_too() {
+    let sb = Sandbox::new();
+    let (repo, col) = committed(&sb);
+    conflict_in(&sb, &repo, &col, &["a.yml"]);
+    sb.git(&repo, &["config", "diff.ignoreSubmodules", "all"]);
+    let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let link = format!("160000,{},col/module", head.trim());
+    sb.git(&repo, &["update-index", "--add", "--cacheinfo", &link]);
+    unstage(&col, &["."], &sb.options()).expect("unstage");
+    assert_eq!(sb.git(&col, &["ls-files", "module"]), "");
+    assert_eq!(unmerged(&sb, &col), ["a.yml"]);
+}

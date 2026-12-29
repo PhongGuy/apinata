@@ -525,6 +525,8 @@ pub(super) fn under_link(root: &Path, path: &Path) -> bool {
 
 /// Unstage `paths` (relative to the collection `root`) as `git reset -q`; the old name of a
 /// staged rename among them is reset too, so the pair separates. Path rules as for [`stage`].
+/// An unmerged file is never touched, named or not, since a reset would make git forget the
+/// conflict.
 /// Outside a repository the error is `Failed`; without git, `Io` of kind `NotFound`.
 pub fn unstage(
     root: &Path,
@@ -557,9 +559,29 @@ pub fn unstage(
             specs.push(from.clone().into_os_string());
         }
     }
-    let mut args: Vec<OsString> = vec!["reset".into(), "-q".into(), "--".into()];
-    args.extend(specs);
-    run_write(&args, root, options)
+    let left: Vec<PathBuf> = unmerged_paths(root, options)?
+        .iter()
+        .map(|name| os_path(name))
+        .collect();
+    if left.is_empty() {
+        let mut args: Vec<OsString> = vec!["reset".into(), "-q".into(), "--".into()];
+        args.extend(specs);
+        return run_write(&args, root, options);
+    }
+    specs.retain(|spec| !left.contains(&plain(Path::new(spec))));
+    let (folders, mut files) = split_wide(specs, &left);
+    // Git's settings can hide a staged submodule from the list, so it is asked for by option.
+    let list = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--relative",
+        "-z",
+    ];
+    files.extend(beside(root, &list, &folders, &left, options)?);
+    run_listed(&["reset", "-q"], &files, root, options)
 }
 
 /// The pathspecs for `paths` after the root and path checks; `None` when there are none.
