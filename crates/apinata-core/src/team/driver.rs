@@ -510,8 +510,8 @@ impl Driver {
     }
 
     /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused,
-    /// `CommitFailed` when a cut-off pull or a new `.env` is in the way, or `CommitHeld` while git
-    /// waits for the person.
+    /// `CommitFailed` when a cut-off pull or a new `.env` is in the way or HEAD holds two names
+    /// that are one file here, or `CommitHeld` while git waits for the person.
     fn commit(&self) -> Result<bool, TeamEvent> {
         match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok(made) => Ok(made.is_some()),
@@ -521,6 +521,9 @@ impl Driver {
             Err(CommitError::Git(GitError::Unfinished(message))) => {
                 Err(TeamEvent::CommitFailed { message })
             }
+            Err(e @ CommitError::Twins { .. }) => Err(TeamEvent::CommitFailed {
+                message: e.to_string(),
+            }),
             Err(CommitError::Held(message)) => Err(TeamEvent::CommitHeld { message }),
             Err(e) => Err(TeamEvent::CommitRefused {
                 output: e.to_string(),
@@ -573,6 +576,12 @@ impl Driver {
             Ok(RebasePulled::Conflicted { paths, .. }) => (paths, true),
             Ok(_) => (Vec::new(), false),
             Err(SyncError::Dirty) => return TeamEvent::Dirty(true),
+            // A reader's own rename is never sent, so only a teammate can part the names.
+            Err(SyncError::Twins { name, other, .. }) if self.machine.role() == Role::Read => {
+                let here = false;
+                let error = SyncError::Twins { name, other, here };
+                return TeamEvent::PullFailed(classify(&error));
+            }
             Err(e) => return TeamEvent::PullFailed(classify(&e)),
         };
         lock(&self.shared).status.conflicts = paths;

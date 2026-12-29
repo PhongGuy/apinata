@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use super::settle::{config_bool, sync_folder};
+use super::settle::sync_folder;
 use super::{
     GitError, GitOptions, check_root, is_not_a_repo, run, settle_move, show_prefix, twins,
 };
@@ -209,20 +209,29 @@ fn new_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError
     dotenv_among(&args, top, options)
 }
 
-/// Take `paths` out of the index and look whether they are gone: git says nothing about a path it
-/// did not find.
+/// Take the `.env` files `paths` out of the index and look whether they are gone.
 fn unstage(top: &Path, paths: &[Vec<u8>], options: &GitOptions) -> Result<(), GitError> {
-    let args = ["update-index", "--force-remove", "-z", "--stdin"];
-    let mut input = paths.join(&0);
-    input.push(0);
-    let out = run::git_input(&args, input, top, options)?;
-    if !out.status.success() {
-        return Err(out.failed(&args));
-    }
+    take_out(top, paths, options)?;
     let left = new_dotenv(top, options)?;
     match left.iter().any(|path| paths.contains(path)) {
         true => Err(GitError::Malformed("git left it there".to_owned())),
         false => Ok(()),
+    }
+}
+
+/// Take `paths` out of the index; git says nothing about one it did not find.
+pub(super) fn take_out(
+    top: &Path,
+    paths: &[Vec<u8>],
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    let args = ["update-index", "--force-remove", "-z", "--stdin"];
+    let mut input = paths.join(&0);
+    input.push(0);
+    let out = run::git_input(&args, input, top, options)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(out.failed(&args)),
     }
 }
 
@@ -371,16 +380,18 @@ fn dotenv_among(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<V
         .map(<[u8]>::to_vec)
         .collect();
     if found.iter().any(|path| last_name(path) != b".env") {
-        let folds = match twins::ignores_case(top)? {
-            Some(folds) => folds,
-            None => config_bool(top, "core.ignorecase", false, options)?,
-        };
+        let folds = twins::folds(top, options)?;
         found.retain(|path| folds || last_name(path) == b".env");
     }
     Ok(found)
 }
 
-fn printed(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<u8>, GitError> {
+/// What the git call `args` prints; an error when it fails.
+pub(super) fn printed(
+    args: &[&str],
+    top: &Path,
+    options: &GitOptions,
+) -> Result<Vec<u8>, GitError> {
     let out = run::git(args, top, options)?;
     match out.status.success() {
         true => Ok(out.stdout),

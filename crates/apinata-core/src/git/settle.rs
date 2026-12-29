@@ -25,13 +25,13 @@ use super::{GitError, GitOptions, SyncError, redact_url};
 const MOVE_REF: &str = "refs/worktree/apinata-move";
 const LOCK: &str = "apinata-move.lock";
 /// How the names of the folders in the git dir start that an end is written to.
-const FOLDER: &str = "apinata-move-";
+pub(super) const FOLDER: &str = "apinata-move-";
 const BUSY: &str =
     "Another Apinata window or command is finishing a team pull here. Try again in a moment.";
 
 /// The lock a move and its undo hold; `dir` is the absolute git dir it lies in.
 pub(super) struct MoveLock {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     _held: Option<FileLock>,
 }
 
@@ -392,7 +392,11 @@ fn read_ref(root: &Path, options: &GitOptions) -> Result<Option<String>, GitErro
 }
 
 /// The full id `name` resolves to; `None` when git fails or prints anything but an id.
-fn full_id(cwd: &Path, name: &str, options: &GitOptions) -> Result<Option<String>, GitError> {
+pub(super) fn full_id(
+    cwd: &Path,
+    name: &str,
+    options: &GitOptions,
+) -> Result<Option<String>, GitError> {
     printed_id(&["rev-parse", "--verify", "-q", name], cwd, options)
 }
 
@@ -1153,7 +1157,7 @@ fn link(text: &Path, path: &Path) -> io::Result<()> {
 }
 
 /// Git's `path` as one of this system's, refused unless it stays inside the user's files.
-fn rel_path(path: &[u8]) -> Result<PathBuf, GitError> {
+pub(super) fn rel_path(path: &[u8]) -> Result<PathBuf, GitError> {
     let refused = || {
         let name = String::from_utf8_lossy(path);
         cannot(&format!("{name} is no file name on this computer"))

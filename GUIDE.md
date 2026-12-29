@@ -3113,6 +3113,46 @@ server is back. Syncing needs git 2.31 or newer.
 Automatic sync never sends a new `.env`, since it may hold secrets; to share one
 on purpose, commit it by hand with `git add -f`.
 
+Windows and most Macs take `Foo.yml` and `foo.yml`, or a folder `A` and a file
+`a`, for the same file. When a teammate's change would put two such names side by
+side, sync stops, changes nothing and names both. Rename your own file and choose
+Retry, or ask a teammate to rename theirs. With read-only access, ask a teammate
+to rename it: your own rename is not sent. Changing only the case of a letter
+such as É is refused too; choose another name.
+
+When both names are already in the repository, don't rename or delete them in the
+app. If you edited one of them, copy it somewhere else first, since these steps
+put back the committed text. Then rename one in a terminal, in the collection's
+folder:
+
+```sh
+git mv Foo.yml Foo-2.yml
+git restore Foo-2.yml foo.yml
+git commit -m "Rename Foo.yml"
+```
+
+For a file and a folder, `git mv` takes the one you see on disk, and
+`git restore` the new name and the other one. Then choose Retry in the Team sync
+dialog. If a teammate already renamed one, and you have no changes that aren't
+saved and pushed, close Apinata, run `git fetch` and then
+`git reset --hard "@{u}"` twice, and open Apinata again: the first run can leave
+one of the files missing.
+
+The same steps help when sync says that both names are in git's index, which a
+merge, a squash or a cherry-pick in a terminal can do. Here, close Apinata before
+the first step and open it again after the last, since an automatic commit in
+between would leave out a file. In a rebase, run `git rebase --continue` instead
+of the `git commit`. Resolve any open conflict and `git add` that file before
+this last step. Don't just abort: git then deletes the one file on disk, and
+automatic sync would delete it for everybody. Even if another message says to
+abort, close Apinata first and restore afterwards: after `git merge --abort` run
+`git restore Foo.yml`, and after `git rebase --abort` restore the file that
+`git status` lists as deleted. If no merge or rebase is open and you staged your
+own `foo.yml` by mistake, `git restore --staged -- foo.yml` takes it out again.
+Run the same command with the new name when sync says that git's index could not
+be corrected. Put a name with special characters in single quotes, or in Command
+Prompt in double quotes.
+
 If you can write to the workspace, automatic sync sends and fetches nothing
 while a file has a conflict from a merge, rebase, cherry-pick or stash of your
 own, or no branch is checked out, and the Team sync dialog says what it waits
