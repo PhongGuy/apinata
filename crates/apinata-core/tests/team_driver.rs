@@ -622,3 +622,64 @@ fn stopping_the_merge_lets_the_owed_pull_run() {
     wait("the pull", || rev(&sb, &a, "HEAD") == tip && settled(&sync));
     assert_eq!(text(&a, "a.txt"), "main\n");
 }
+
+const SECRET: &str = "TOKEN=s3cret-value\n";
+
+fn read_only(sync: &TeamSync, paused: bool) -> bool {
+    sync.status().state == TeamState::ReadOnly { paused }
+}
+
+/// A reader's clone in which an older version added the `.env` line to the team's `.gitignore`.
+fn older_edit(sb: &Sandbox) -> PathBuf {
+    let a = base_with(sb, &[(".gitignore", Some("target/\n"))]);
+    write(&a, ".gitignore", "target/\n.env\n");
+    write(&a, ".env", SECRET);
+    a
+}
+
+#[test]
+fn an_older_gitignore_edit_is_cleared_by_one_discard() {
+    let sb = Sandbox::new();
+    let a = older_edit(&sb);
+    let sync = start(config(&sb, &a, Role::Read));
+    wait("the pause", || read_only(&sync, true));
+    sync.discard();
+    wait("the rest", || read_only(&sync, false));
+    assert_eq!(text(&a, ".env"), SECRET);
+    assert_eq!(text(&a, ".gitignore"), "target/\n");
+    // Another change is looked at and does not pause it again.
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.changed();
+    sync.remote_moved(None);
+    wait("the next pull", || {
+        a.join("x.txt").is_file() && read_only(&sync, false)
+    });
+    assert_eq!(text(&a, ".env"), SECRET);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_discard_that_cannot_write_the_rule_is_shown_and_can_be_repeated() {
+    let sb = Sandbox::new();
+    let a = older_edit(&sb);
+    let exclude = a.join(".git/info/exclude");
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&exclude);
+    std::os::unix::fs::symlink(sb.path().join("outside"), &exclude).unwrap();
+    let sync = start(config(&sb, &a, Role::Read));
+    wait("the pause", || read_only(&sync, true));
+    sync.discard();
+    wait("the block", || {
+        matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
+            if message.starts_with("Nothing was discarded: ")
+                && message.ends_with("choose Retry, then Discard again."))
+    });
+    assert_eq!(text(&a, ".gitignore"), "target/\n.env\n");
+    std::fs::remove_file(&exclude).unwrap();
+    sync.retry();
+    wait("the pause after Retry", || read_only(&sync, true));
+    sync.discard();
+    wait("the rest", || read_only(&sync, false));
+    assert_eq!(text(&a, ".env"), SECRET);
+    assert_eq!(text(&a, ".gitignore"), "target/\n");
+}

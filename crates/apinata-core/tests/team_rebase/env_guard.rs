@@ -6,8 +6,8 @@ use super::*;
 use crate::git_sync::wrapped;
 
 use apinata_core::{
-    Collection, CommitError, CommitOutcome, GitError, GitOptions, commit_all, discard_changes,
-    ignore_dotenv, settle_move,
+    Collection, CommitError, CommitOutcome, DotenvGit, GitError, GitOptions, commit_all,
+    discard_changes, ignore_dotenv, settle_move,
 };
 
 const SECRET: &str = "TOKEN=s3cret-value\n";
@@ -570,4 +570,269 @@ fn a_merge_with_an_edited_env_can_be_finished_by_hand() {
     assert_eq!(sb.git(&col, &["show", "HEAD:.env"]), "HOST=both\n");
     assert_eq!(rev(&sb, &col, "HEAD^^2"), rev(&sb, &col, "theirs"));
     assert_eq!(rules(&col), 0);
+}
+
+fn stopped(got: Result<(), GitError>) -> String {
+    match got {
+        Err(GitError::Unfinished(text)) => text,
+        other => panic!("expected Unfinished, got {other:?}"),
+    }
+}
+
+#[test]
+fn discard_keeps_env_when_gitignore_was_edited() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[(".gitignore", Some("target/\n"))]);
+    let got = ignore_dotenv(&col, &sb.options()).unwrap();
+    assert_eq!(got, DotenvGit::Added);
+    write(&col, ".env", SECRET);
+    write(&col, "a.txt", "mine\n");
+    write(&col, "new.txt", "n\n");
+    discard_changes(&col, &sb.options()).unwrap();
+    safe(&sb, &col, ".env");
+    assert_eq!(text(&col, ".gitignore"), "target/\n");
+    assert_eq!(text(&col, "a.txt"), "a\n");
+    assert!(!col.join("new.txt").exists());
+    assert_eq!(rules(&col), 1);
+    assert!(clean(&sb, &col), "nothing pauses the reader again");
+}
+
+#[test]
+fn a_second_discard_keeps_env_when_the_app_made_gitignore() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let got = ignore_dotenv(&col, &sb.options()).unwrap();
+    assert_eq!(got, DotenvGit::Added);
+    write(&col, ".env", SECRET);
+    for _ in 0..2 {
+        discard_changes(&col, &sb.options()).unwrap();
+        safe(&sb, &col, ".env");
+        assert!(!col.join(".gitignore").exists());
+    }
+    assert!(clean(&sb, &col));
+    assert_eq!(rules(&col), 1);
+}
+
+#[test]
+fn discard_keeps_every_env_below_the_root() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let files = [".env", "api/.env", "api/v1/.env"];
+    for file in files {
+        write(&col, file, SECRET);
+    }
+    write(&col, "api/v1/new.txt", "n\n");
+    discard_changes(&col, &sb.options()).unwrap();
+    for file in files {
+        safe(&sb, &col, file);
+    }
+    assert!(!col.join("api/v1/new.txt").exists());
+    assert!(clean(&sb, &col));
+}
+
+#[test]
+fn discard_puts_an_env_the_team_shares_back() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[(".env", Some(TEAMS))]);
+    write(&col, ".env", "HOST=mine\n");
+    discard_changes(&col, &sb.options()).unwrap();
+    assert_eq!(text(&col, ".env"), TEAMS);
+}
+
+#[test]
+fn discard_in_a_linked_worktree_keeps_its_env() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let side = sb.path().join("side");
+    let args = [
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "side",
+        side.to_str().unwrap(),
+    ];
+    sb.git(&col, &args);
+    write(&side, ".env", SECRET);
+    write(&side, "new.txt", "n\n");
+    discard_changes(&side, &sb.options()).unwrap();
+    safe(&sb, &side, ".env");
+    assert!(!side.join("new.txt").exists());
+    assert_eq!(rules(&col), 1);
+}
+
+#[test]
+fn discard_leaves_a_repository_inside_mine_alone() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    sb.git(&col, &["init", "-q", "-b", "main", "inner"]);
+    write(&col, "inner/.env", SECRET);
+    discard_changes(&col, &sb.options()).unwrap();
+    assert_eq!(text(&col, "inner/.env"), SECRET);
+}
+
+#[test]
+fn discard_stops_before_the_clean_when_a_rule_brings_env_back() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("api/.gitignore", Some("!.env\n"))]);
+    write(&col, "api/.env", SECRET);
+    write(&col, "a.txt", "mine\n");
+    write(&col, "new.txt", "n\n");
+    assert_eq!(
+        stopped(discard_changes(&col, &sb.options())),
+        "Your edits were undone, but new files were left, because git does not ignore api/.env, \
+         which may hold secrets. Move that file out of the collection, choose Retry, then Discard \
+         again."
+    );
+    safe(&sb, &col, "api/.env");
+    assert_eq!(text(&col, "a.txt"), "a\n");
+    assert_eq!(text(&col, "new.txt"), "n\n");
+    // The way out that the text names.
+    fs::rename(col.join("api/.env"), sb.path().join("away.env")).unwrap();
+    discard_changes(&col, &sb.options()).unwrap();
+    assert!(!col.join("new.txt").exists());
+    assert!(clean(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_keeps_an_env_that_is_a_link() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let outside = sb.path().join("outside.env");
+    fs::write(&outside, SECRET).unwrap();
+    std::os::unix::fs::symlink(&outside, col.join(".env")).unwrap();
+    discard_changes(&col, &sb.options()).unwrap();
+    assert_eq!(fs::read_link(col.join(".env")).unwrap(), outside);
+    assert_eq!(fs::read_to_string(&outside).unwrap(), SECRET);
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_changes_nothing_when_the_rule_cannot_be_written() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[(".gitignore", Some("target/\n"))]);
+    let exclude = col.join(".git/info/exclude");
+    let outside = sb.path().join("outside");
+    fs::write(&outside, "mine\n").unwrap();
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(&exclude);
+    std::os::unix::fs::symlink(&outside, &exclude).unwrap();
+    let mine = [
+        (".gitignore", "target/\n.env\n"),
+        (".env", SECRET),
+        ("a.txt", "mine\n"),
+        ("new.txt", "n\n"),
+    ];
+    for (file, now) in mine {
+        write(&col, file, now);
+    }
+    let told = stopped(discard_changes(&col, &sb.options()));
+    assert!(told.starts_with("Nothing was discarded: "), "{told}");
+    let end = "exclude is a link or no file. Replace the link with a copy of what it leads to, \
+               choose Retry, then Discard again.";
+    assert!(told.ends_with(end), "{told}");
+    for (file, now) in mine {
+        assert_eq!(text(&col, file), now, "{file}");
+    }
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "mine\n");
+    // The way out that the text names.
+    fs::remove_file(&exclude).unwrap();
+    fs::copy(&outside, &exclude).unwrap();
+    discard_changes(&col, &sb.options()).unwrap();
+    safe(&sb, &col, ".env");
+    assert_eq!(text(&col, ".git/info/exclude"), "mine\n.env\n");
+    assert!(clean(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_ignore_file_that_leads_nowhere_is_to_be_removed() {
+    for (at, to) in [
+        (".git/info/exclude", "nowhere"),
+        (".git/info/exclude", "exclude"),
+        (".git/info", "nowhere"),
+    ] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        let _ = fs::remove_dir_all(col.join(".git/info"));
+        if at != ".git/info" {
+            fs::create_dir(col.join(".git/info")).unwrap();
+        }
+        std::os::unix::fs::symlink(to, col.join(at)).unwrap();
+        write(&col, ".env", SECRET);
+        write(&col, "a.txt", "mine\n");
+        let told = stopped(discard_changes(&col, &sb.options()));
+        assert!(told.starts_with("Nothing was discarded: "), "{told}");
+        let end = ". Remove the link, choose Retry, then Discard again.";
+        assert!(told.ends_with(end), "{told}");
+        assert_eq!(text(&col, "a.txt"), "mine\n");
+        // The way out that the text names.
+        fs::remove_file(col.join(at)).unwrap();
+        discard_changes(&col, &sb.options()).unwrap();
+        safe(&sb, &col, ".env");
+        assert_eq!(rules(&col), 1);
+        assert!(clean(&sb, &col));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_names_the_ignore_file_it_may_not_write() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let exclude = col.join(".git/info/exclude");
+    write(&col, ".git/info/exclude", "x\n");
+    fs::set_permissions(&exclude, fs::Permissions::from_mode(0o444)).unwrap();
+    // Root may write it anyway.
+    if fs::OpenOptions::new().append(true).open(&exclude).is_ok() {
+        return;
+    }
+    write(&col, ".env", SECRET);
+    write(&col, "a.txt", "mine\n");
+    let told = stopped(discard_changes(&col, &sb.options()));
+    let start = format!(
+        "Nothing was discarded: {} could not be updated: ",
+        exclude.display()
+    );
+    assert!(told.starts_with(&start), "{told}");
+    assert_eq!(text(&col, "a.txt"), "mine\n");
+    assert_eq!(text(&col, ".env"), SECRET);
+    fs::set_permissions(&exclude, fs::Permissions::from_mode(0o644)).unwrap();
+    discard_changes(&col, &sb.options()).unwrap();
+    safe(&sb, &col, ".env");
+}
+
+#[test]
+fn an_ignore_file_that_is_not_utf8_gets_the_rule() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    fs::create_dir_all(col.join(".git/info")).unwrap();
+    let exclude = col.join(".git/info/exclude");
+    fs::write(&exclude, b"# caf\xe9\r\nx/").unwrap();
+    write(&col, ".env", SECRET);
+    write(&col, "a.txt", "mine\n");
+    for _ in 0..2 {
+        discard_changes(&col, &sb.options()).unwrap();
+        safe(&sb, &col, ".env");
+        let now = fs::read(&exclude).unwrap();
+        assert_eq!(now, b"# caf\xe9\r\nx/\r\n.env\r\n");
+    }
+    assert_eq!(text(&col, "a.txt"), "a\n");
+    assert!(clean(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_env_saved_right_before_the_clean_is_kept() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("api/.gitignore", Some("!.env\n"))]);
+    write(&col, "new.txt", "n\n");
+    let env = col.join("api/.env");
+    let save = format!("echo TOKEN=s3cret-value > '{}'", env.display());
+    let (opts, _) = wrapped(&sb, "late", "clean", &save, "");
+    discard_changes(&col, &opts).unwrap();
+    safe(&sb, &col, "api/.env");
+    assert!(!col.join("new.txt").exists());
 }

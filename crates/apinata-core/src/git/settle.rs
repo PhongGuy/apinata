@@ -228,7 +228,7 @@ pub(super) fn finish(
     // The rule that kept a `.env` out may have been the target's, and it is gone again now.
     if rules_change(top, local, target, options)? {
         hide_dotenv(top, options).map_err(|e| {
-            let advice = match e.found {
+            let advice = match e.file.is_some() {
                 true => "Move that file out of the collection",
                 false => e.advice,
             };

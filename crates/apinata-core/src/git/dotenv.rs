@@ -75,14 +75,21 @@ fn standing(root: &Path, options: &GitOptions) -> Result<Option<DotenvGit>, GitE
     }
 }
 
+/// Write the `.env` rule into the ignore file that belongs to this repository alone, whether or
+/// not a `.env` is there. No commit and no pull changes that file.
+pub(super) fn exclude_dotenv(root: &Path, options: &GitOptions) -> Result<(), GitError> {
+    check_root(root)?;
+    exclude(root, ".env", options).map_err(GitError::Io)
+}
+
 /// A `.env` that an automatic commit would take in: what is wrong, and what the user can do. Both
 /// are parts of a sentence, since an undo and a commit each put their own words around them.
 pub(super) struct Exposed {
     pub(super) what: String,
     pub(super) advice: &'static str,
-    /// Whether it is about a file git found. An undo judges every `.gitignore` anew, so there only
-    /// moving that file away is sure to help.
-    pub(super) found: bool,
+    /// The file it is about, when git found one. An undo judges every `.gitignore` anew, so there
+    /// only moving that file away is sure to help.
+    pub(super) file: Option<String>,
 }
 
 /// Have git ignore every untracked `.env` in the repository at `top`. A missing rule goes into the
@@ -107,7 +114,7 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
                     shown(file)
                 ),
                 advice: "Add a line with .env to a .gitignore",
-                found: true,
+                file: Some(shown(file)),
             })?;
         }
         // Asked anew, not taken for granted: this is exactly what `add -A` would take in.
@@ -122,7 +129,7 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
                 shown(file)
             ),
             advice: "Remove that rule from the .gitignore, or commit the file by hand",
-            found: true,
+            file: Some(shown(file)),
         }),
     }
 }
@@ -145,7 +152,7 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
             shown(first)
         ),
         advice: "Fix this",
-        found: true,
+        file: Some(shown(first)),
     };
     let mut theirs = Vec::new();
     for operation in OPERATIONS {
@@ -169,7 +176,7 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
                         operation.name
                     ),
                     advice: operation.advice,
-                    found: true,
+                    file: Some(shown(&blob.path)),
                 });
             }
         }
@@ -183,7 +190,7 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
             shown(file)
         ),
         advice: "Fix this",
-        found: true,
+        file: Some(shown(file)),
     })?;
     Err(Exposed {
         what: format!(
@@ -192,7 +199,7 @@ pub(super) fn unstage_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exp
             shown(file)
         ),
         advice: "If your team should have it, commit it by hand with git add -f",
-        found: true,
+        file: Some(shown(file)),
     })
 }
 
@@ -359,7 +366,7 @@ fn unknown(why: GitError) -> Exposed {
     Exposed {
         what: format!("git could not tell whether it ignores every .env: {why}"),
         advice: "Fix this",
-        found: false,
+        file: None,
     }
 }
 
@@ -408,7 +415,7 @@ fn shown(path: &[u8]) -> String {
 }
 
 /// Give `rule` the last word in the ignore file that belongs to the repository alone. Anything but
-/// a plain file in a plain folder there is an error and stays as it is.
+/// a plain file in a plain folder there is an error, see [`not_plain`], and stays as it is.
 fn exclude(top: &Path, rule: &str, options: &GitOptions) -> io::Result<()> {
     let named = run::git_paths(top, options, &["info/exclude"]);
     let Some([path]) = named.as_deref() else {
@@ -417,36 +424,57 @@ fn exclude(top: &Path, rule: &str, options: &GitOptions) -> io::Result<()> {
     let folder = path.parent().unwrap_or(top);
     match folder.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            let text = format!("{} is a link or no folder", folder.display());
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, text));
+        Ok(meta) => return Err(not_plain(folder, &meta, "folder")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(folder).map_err(|e| not_updated(folder, &e))?;
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(folder)?,
-        Err(e) => return Err(e),
+        Err(e) => return Err(not_updated(folder, &e)),
     }
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => {}
-        Ok(_) => {
-            let text = format!("{} is a link or no file", path.display());
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, text));
-        }
+        Ok(meta) => return Err(not_plain(path, &meta, "file")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+        Err(e) => return Err(not_updated(path, &e)),
     }
-    add_last_rule(path, rule)?;
+    add_last_rule(path, rule).map_err(|e| not_updated(path, &e))?;
     // An undo drops its ref right after this, so the rule has to outlive a power cut.
     if cfg!(unix) {
         for folder in [Some(folder), folder.parent()].into_iter().flatten() {
-            sync_folder(folder)?;
+            sync_folder(folder).map_err(|e| not_updated(folder, &e))?;
         }
     }
     Ok(())
 }
 
+/// What stands at `path` is no plain file or folder. The kind tells the ways out apart:
+/// `InvalidInput` is a link, `NotFound` a link that leads nowhere, and `Other` anything else.
+fn not_plain(path: &Path, meta: &fs::Metadata, wanted: &str) -> io::Error {
+    let kind = match path.metadata() {
+        _ if !meta.is_symlink() => io::ErrorKind::Other,
+        Err(e) if leads_nowhere(&e) => io::ErrorKind::NotFound,
+        _ => io::ErrorKind::InvalidInput,
+    };
+    io::Error::new(kind, format!("{} is a link or no {wanted}", path.display()))
+}
+
+/// A system error names no file. Its kind goes, since [`not_plain`] gives kinds a meaning.
+fn not_updated(path: &Path, e: &io::Error) -> io::Error {
+    io::Error::other(format!("{} could not be updated: {e}", path.display()))
+}
+
+/// Whether following a link failed because nothing is at its end or it leads back to itself.
+fn leads_nowhere(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    const LOOP: i32 = libc::ELOOP;
+    #[cfg(not(unix))]
+    const LOOP: i32 = 1921;
+    twins::not_there(e) || e.raw_os_error() == Some(LOOP)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::commit_all;
     use super::super::testbed::Bed;
+    use super::super::{commit_all, discard_changes};
 
     #[test]
     fn an_env_in_capitals_is_kept_out_where_the_disk_ignores_case() {
@@ -465,6 +493,24 @@ mod tests {
             assert_eq!(bed.git(&["ls-files"]), "a\n");
             assert_eq!(bed.read(".git/info/exclude"), rules);
             assert_eq!(bed.read("api/.ENV"), "TOKEN=s3cret-value\n");
+        }
+    }
+
+    #[test]
+    fn discard_keeps_an_env_in_capitals_where_the_disk_ignores_case() {
+        for ignorecase in ["true", "false"] {
+            let bed = Bed::new();
+            if !bed.ignores_case() {
+                return;
+            }
+            bed.commit(&[("a", Some("a\n"))]);
+            bed.git(&["config", "core.ignorecase", ignorecase]);
+            bed.write("api/.ENV", "TOKEN=s3cret-value\n");
+            bed.write("new", "n\n");
+            discard_changes(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("api/.ENV"), "TOKEN=s3cret-value\n", "{ignorecase}");
+            assert!(!bed.root.join("new").exists());
+            assert_eq!(bed.status(), "");
         }
     }
 }

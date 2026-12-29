@@ -206,8 +206,9 @@ fn with_line(text: &str, name: &str, line: &str) -> String {
 /// was appended. A pipe, socket or device there is `InvalidInput`.
 pub(crate) fn add_dotenv_rule(path: &Path) -> std::io::Result<bool> {
     refuse_special(path)?;
-    let text = read_optional(path)?;
-    if text.lines().any(|l| matches!(l.trim(), ".env" | "/.env")) {
+    let text = read_bytes(path)?.unwrap_or_default();
+    let mut lines = text.split(|&b| b == b'\n').map(<[u8]>::trim_ascii);
+    if lines.any(|line| matches!(line, b".env" | b"/.env")) {
         return Ok(false);
     }
     append_dotenv_rule(path)?;
@@ -215,7 +216,8 @@ pub(crate) fn add_dotenv_rule(path: &Path) -> std::io::Result<bool> {
 }
 
 /// Append a `.env` line to the ignore file at `path`, in the file's own line-ending style. The
-/// file is replaced whole or not at all, and a link to it stays a link.
+/// file is replaced whole or not at all, and a link to it stays a link. Like git this takes the
+/// file as bytes, so it need not be UTF-8.
 pub(crate) fn append_dotenv_rule(path: &Path) -> std::io::Result<()> {
     append_rule(path, ".env")
 }
@@ -224,11 +226,11 @@ pub(crate) fn append_dotenv_rule(path: &Path) -> std::io::Result<()> {
 /// the last line there that names or takes back this rule.
 pub(crate) fn add_last_rule(path: &Path, rule: &str) -> std::io::Result<()> {
     refuse_special(path)?;
-    let text = read_optional(path)?;
+    let text = read_bytes(path)?.unwrap_or_default();
     let undone = format!("!{rule}");
-    let mut lines = text.lines().map(str::trim);
-    match lines.rfind(|line| *line == rule || *line == undone) {
-        Some(last) if last == rule => Ok(()),
+    let mut lines = text.split(|&b| b == b'\n').map(<[u8]>::trim_ascii);
+    match lines.rfind(|line| *line == rule.as_bytes() || *line == undone.as_bytes()) {
+        Some(last) if last == rule.as_bytes() => Ok(()),
         _ => append_rule(path, rule),
     }
 }
@@ -237,7 +239,7 @@ fn append_rule(path: &Path, rule: &str) -> std::io::Result<()> {
     refuse_special(path)?;
     let path = &symlink_target(path);
     let seen = Fingerprint::of(path);
-    let mut text = read_optional(path)?;
+    let mut text = read_bytes(path)?.unwrap_or_default();
     // A rename asks nothing of the file it replaces, so one the user may not write is refused
     // here. Windows refuses to rename over a read-only file itself.
     #[cfg(unix)]
@@ -246,13 +248,16 @@ fn append_rule(path: &Path, rule: &str) -> std::io::Result<()> {
     {
         return Err(e);
     }
-    let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push_str(ending);
+    let ending: &[u8] = match text.windows(2).any(|pair| pair == b"\r\n") {
+        true => b"\r\n",
+        false => b"\n",
+    };
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.extend_from_slice(ending);
     }
-    text.push_str(rule);
-    text.push_str(ending);
-    write_replacing(path, text.as_bytes(), seen, NewFile::Shared)
+    text.extend_from_slice(rule.as_bytes());
+    text.extend_from_slice(ending);
+    write_replacing(path, &text, seen, NewFile::Shared)
 }
 
 /// The file's bytes, or None when it does not exist.
