@@ -2216,7 +2216,8 @@ impl ApinataServer {
         description = "Fetch the current branch's upstream and fast-forward to it. Refused \
                        with uncommitted changes, when the branches have diverged, or when it \
                        would replace a file that git does not track; never merges or \
-                       rebases. A remote on a host that is not local needs that host trusted \
+                       rebases. `left` in the answer names a file that the pull could not \
+                       remove. A remote on a host that is not local needs that host trusted \
                        for the collection, as sends do; otherwise the user is asked in the \
                        Apinata app and nothing is pulled.",
         annotations(

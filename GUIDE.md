@@ -144,6 +144,8 @@ replaced, both can stop with exit code 3 and name
 [the command to go on](#when-a-team-replaces-its-history). A pull that would
 replace your own file stops with exit code 3: it names one that git ignores, and a
 new one counts as an uncommitted change. A switch stops too and names both kinds.
+If a pull could not remove a file that your team deleted, it says so and exits with
+0; the next pull, commit or switch tries again and stops while the file is still there.
 
 A new branch with no upstream yet takes `--set-upstream <REMOTE>`, which
 publishes it under its own name on that remote and tracks it from then on:
@@ -3760,7 +3762,8 @@ Untracked files are carried over, unless the branch holds one of them; then the
 switch is refused with the files named. `git_pull`
 fast-forwards the current branch to its upstream, and `git_push` pushes it to
 its existing upstream, never forced and never setting a new upstream. Both stop
-when the team replaced the history of the branch. Pull and push follow the same
+when the team replaced the history of the branch. `left` in the answer
+of `git_pull` names a file that could not be removed here. Pull and push follow the same
 trust rule as sends: a remote on a host other than a local path, a `file://` URL,
 `localhost` or a loopback address needs that host trusted for the collection, and
 an untrusted one is refused before git runs and waits for your approval in the

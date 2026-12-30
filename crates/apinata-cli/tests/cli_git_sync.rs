@@ -249,3 +249,56 @@ fn a_push_whose_upstream_cannot_be_set_says_so() {
     let note = "note: topic was sent, but origin/topic could not be made its upstream: ";
     assert!(err.contains(note) && err.contains("config"), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pull_names_a_file_it_could_not_remove() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for json in [false, true] {
+        let sb = Sandbox::new();
+        let seed = sb.path().join("seed");
+        let col = cloned(&sb);
+        advance(&sb, "ro/gone.txt");
+        cli(&sb, &col).args(["git", "pull"]).assert().code(0);
+        sb.git(&seed, &["rm", "-q", "ro/gone.txt"]);
+        let tip = advance(&sb, "c.txt");
+        let mode = |m| {
+            let mode = std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(col.join("ro"), mode).unwrap();
+        };
+        mode(0o555);
+        let args: &[&str] = if json {
+            &["git", "pull", "--json"]
+        } else {
+            &["git", "pull"]
+        };
+        let out = cli(&sb, &col).args(args).assert();
+        let refused = cli(&sb, &col).args(["git", "pull"]).assert();
+        mode(0o755);
+        let (said, noted) = (out_text(&out), err_text(&out));
+        out.code(0);
+        assert_eq!(head(&sb, &col), tip);
+        let told =
+            "ro/gone.txt was deleted or renamed by your team but could not be removed here: ";
+        let done = " Everything else is up to date.";
+        if json {
+            let v: serde_json::Value = serde_json::from_str(&said).unwrap();
+            let left = v["left"].as_str().unwrap();
+            assert!(left.starts_with(told) && left.ends_with(done), "{v}");
+        } else {
+            assert!(said.starts_with("Fast-forwarded main to "), "{said}");
+            assert!(noted.contains(&format!("note: {told}")), "{noted}");
+            assert!(noted.contains(done), "{noted}");
+        }
+        // While the file is there, the next pull stops and says that it waits.
+        let again = err_text(&refused);
+        refused.code(3);
+        assert!(again.contains(&format!("error: {told}")), "{again}");
+        assert!(
+            again.contains(" wait until it is gone.") && !again.contains(done),
+            "{again}"
+        );
+        cli(&sb, &col).args(["git", "pull"]).assert().code(0);
+        assert!(!col.join("ro").exists());
+    }
+}

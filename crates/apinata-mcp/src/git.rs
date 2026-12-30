@@ -428,6 +428,10 @@ pub(crate) struct PulledDoc {
     to: String,
     /// How many local commits the upstream does not have.
     ahead: usize,
+    /// Names a file the pull could not remove here and says what to do; absent when there is
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<String>,
 }
 
 /// What a push sent.
@@ -502,6 +506,7 @@ pub(crate) fn pull_branch(
         from: done.from,
         to: done.to,
         ahead: done.ahead,
+        left: done.left,
     })
 }
 
