@@ -209,7 +209,8 @@ there is no trash to keep it in. When the trash cannot take a file, nothing is d
 
 `apinata search [collection] <text>` finds text in the collection's requests and its folder
 and collection scripts, as lines of file, field and snippet, or with `--json` as data. It
-lists at most 500 hits and says when more matched. Secret variable values are never searched.
+lists at most 500 hits and says when more matched; `--limit N` and `--offset N` page
+through them. Secret variable values are never searched.
 
 ### Check
 
@@ -280,7 +281,8 @@ resolved. Findings are sorted by item, kind, environment and message.
 
 `apinata ls [collection] [path]` prints the collection's folders and requests as a tree,
 each request as its method, name and the path `apinata run` takes. `--tags`
-adds the request tags and `--json` prints data. A folder whose name differs from
+adds the request tags and `--json` prints data. `--depth N` stops after N levels, and
+`--limit N` with `--offset N` pages through a large folder. A folder whose name differs from
 its directory shows both, and either one works in `path`. A file that fails to
 load is listed last as `broken`, with the reason, and a folder whose `folder.yml`
 fails shows the reason on its line; neither changes the exit code.
@@ -2756,7 +2758,9 @@ Drag requests and folders in the sidebar to arrange them. A line or a filled row
 shows where the item lands. Near the top or bottom edge of the list, hold the drag
 still and the list scrolls, faster the closer you are to the edge. Hold it over a
 closed folder for half a second and the folder opens, so you can pick a place inside.
-It stays open when you drop something in it, and closes again when you don't. Escape
+It stays open when you drop something in it, and closes again when you don't.
+Drop an item on the empty space below the list to move it to the end of the
+collection's top level. Escape
 cancels the drag, and so does hiding the sidebar or switching to another window.
 
 Delete in the sidebar moves the selected items to the system trash, and Undo on the
@@ -3237,6 +3241,14 @@ on by itself.
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
 so. Remove the secrets or fix what it names, save, then choose Retry.
+
+If the workspace itself is no longer on the server, or you no longer have access to
+it, sync stops. The Team sync dialog says so and counts the local commits that were
+never sent. The files in the folder stay as they are. Ask your team whether the
+workspace was replaced; Team workspaces in the dialog leads to the list, where you can
+open the new one. Keep the old folder until you have what you need from it, and make
+your changes again in the new workspace instead of copying whole files: an old file can
+bring back what your team removed, such as a leaked secret.
 
 ### When a team replaces its history
 

@@ -131,6 +131,7 @@ make windows-check  # type-checks the headless crates and their tests for Window
 make pilot-check    # fmt, clippy and the tests of tools/apinata-pilot
 make icons-check    # the icon exports match the SVG sources
 make workflows-lint # actionlint over .github/workflows (Linux x86_64 or arm64)
+make container-check # builds and tests the container image
 make licenses-check # every dependency's licence is allowed (needs cargo-about 0.9.3)
 ```
 
@@ -181,7 +182,8 @@ on demand. It is not a required check.
   `fix(cli): keep the exit code when a report fails to write`. The types are
   `feat`, `fix`, `chore`, `refactor`, `docs` and `test`. Keep each commit to
   one change.
-- One pull request per issue, with `Closes #N` in its body.
+- One pull request per issue, or per group of small related issues, with a
+  `Closes #N` line for each.
 - Public types in `apinata-core` are `#[non_exhaustive]`, and no dependency's
   type appears in a public signature.
 - Comments explain the intent and the one non-obvious constraint in a line or

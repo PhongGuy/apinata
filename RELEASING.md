@@ -47,7 +47,7 @@ The app checks a signed `latest.json` and installs the release it names. The wor
 - `build` packages each platform with no secrets.
 - `changes` holds `contents: write`, which generate-notes needs, `issues: read` and `pull-requests: read`, and no secrets. It fetches the published releases (drafts and pre-releases are filtered out before anything is saved), the generated notes of `v<version>` since the last of them, with the issues listed under each pull request that closed two or more, and the tag's annotation, into the `notes-inputs-<version>` artifact, kept for 35 days, the longest a run can live, because `draft` reads it after the approval. It runs in every run, dry runs included, and a failed lookup fails the run.
 - `assemble`, read-only, builds `notes.json` from those, then writes `SHA256SUMS` and the unsigned manifest, whose `notes_asset` names `notes.json` by its versioned URL, size and SHA-256.
-- `sign` is the only job bound to the `release` environment and the only one that reads the signing key. It downloads the assembled files, checks `notes.json` against the manifest's `notes_asset` and `SHA256SUMS`, installs Ubuntu's `minisign` package at a pinned version, signs `update/latest.json` with it (the key and password are piped in, never written to disk), and uploads the result. It runs nothing from the repository.
+- `sign` and `image-publish` are the two jobs bound to the `release` environment, so a release waits for approval twice. `sign` is the only one that reads the signing key. `sign` downloads the assembled files, checks `notes.json` against the manifest's `notes_asset` and `SHA256SUMS`, installs Ubuntu's `minisign` package at a pinned version, signs `update/latest.json` with it (the key and password are piped in, never written to disk), and uploads the result. It runs nothing from the repository.
 - `draft` writes the notes from the same `notes-inputs-<version>` artifact as `notes.json`, without asking GitHub again, and uploads to the draft after every other artifact, with `latest.json.sig` last.
 
 ### Keys
@@ -84,7 +84,7 @@ To rotate, generate a new pair, append its public key to `keys.txt`, ship a rele
 
 The release job drafts the notes with `scripts/release.sh notes`, in this order:
 
-1. A one-line intro counting the changes, such as "This release adds 3 features and fixes 5 bugs." For the first release it reads "The first release of Apinata." Reword it in the draft before publishing.
+1. A one-line intro counting the `feat` and `fix` commits, such as "This release adds 3 features and fixes 5 bugs." For the first release it reads "The first release of Apinata." Replace it with the tag's message before publishing.
 2. `## What's Changed`: the pull requests merged since the last published release, as GitHub generates them, each with the issues it closed when there are two or more. `.github/release.yml` groups them by label and leaves out the labels it excludes, such as `chore`, `ci` and `dependencies`. A `**Full Changelog**` compare link follows, except on the first release.
 3. `## Downloads`: the versioned file names per platform, and how to check them against `SHA256SUMS` and with `gh attestation verify`.
 4. `## Before you install`: SmartScreen on Windows, Gatekeeper and the `xattr` commands on macOS, nothing extra on Linux.
@@ -125,7 +125,7 @@ Packaging writes its cargo-packager config with `cargo xtask-lite packager-confi
    together, then run `make check` and commit both as
    `chore(core): update the public suffix list`.
 2. Run `make licenses-check` (needs `cargo install --locked cargo-about --version 0.9.3 --features cli`). It fails when a dependency's licence is outside the allow-list in `about.toml`; review the licence and add it there. The release scripts generate `THIRD-PARTY-CRATES.md` themselves.
-3. Set `[workspace.package] version` in `Cargo.toml` and commit.
+3. Set `[workspace.package] version` in `Cargo.toml`, update `Cargo.lock` and `tools/apinata-pilot/Cargo.lock` to match, and change the version in GUIDE.md's CI examples and container tags. Commit them together. Then check README.md, GUIDE.md and the pictures in `assets/screenshots` against the app; the status bar shows the version, so take the pictures after this step.
 4. Read the notes this release will get. The app's copy is signed, so an edit on the release page does not reach it. An issue's name comes from the pull request's heading `## <name> (#<number>)`, else from the issue's title. Fix a wrong name or label on GitHub before you tag:
 
    ```sh
@@ -134,7 +134,14 @@ Packaging writes its cargo-packager config with `cargo xtask-lite packager-confi
 
    `v<previous>` is the last published release, which may not be the last tag.
 
-5. `git tag v<version>`
+5. Tag with a message, which becomes the intro the app shows (see "Release notes"). The first line only names the version, then an empty line, then one to three sentences on what is new:
+
+   ```sh
+   git tag -a v<version> -m "Apinata <version>" -m "<intro>"
+   ```
+
+   A tag without a message leaves the app's notes without an intro.
+
 6. `git push origin v<version>`
 7. Before approving `sign`, read `dist/notes.json` in the run's `release-<version>` artifact. It is the exact text the app will show. If it is wrong:
    1. Reject `sign` and fix the name or label on GitHub.
@@ -155,11 +162,10 @@ The guard fails on a tag that does not match the workspace version, before any b
 
 ## Actions minutes
 
-Each job is billed in whole minutes; Windows bills 2x and macOS 10x.
+Standard GitHub runners are free while the repository is public. In a private one each job is billed in whole minutes; Windows bills 2x and macOS 10x.
 
-- A CI run takes 10 to 12 billed minutes (measured on two pushes).
-- A cold Linux release rehearsal measured 24 billed minutes for the x86_64 leg; the aarch64 leg failed in package verify after 16 (since fixed). ASSUMED: a full Linux pair is about 50. Release builds restore no cache, so every run is cold.
-- ASSUMED: a full release is about 500: Linux about 50, Windows 25 x 2, macOS 2 x 20 x 10.
-- ASSUMED: a `linux,windows` rehearsal is about 100.
+- A CI run is about 155 weighted minutes: Linux 56, Windows 24 x 2, macOS 5 x 10 (measured on 30 Dec 2026).
+- A full release is about 720: Linux about 80, Windows 35 x 2, macOS 57 x 10 (measured on v0.6.0). Release builds restore no cache, so every run is cold.
+- A `linux,windows` rehearsal is about 150, worked out from the same run.
 
 Every job's `timeout-minutes` caps what a hung run can cost, in minutes: `guard` 5, `build` 90, `cli-static` 45, `image` 30, `changes` 10, `assemble` 45, `sign` 15, `draft` 15, `image-publish` 20.
