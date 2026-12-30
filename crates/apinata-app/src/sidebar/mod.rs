@@ -92,9 +92,12 @@ pub const FILTER_TOOLTIP: &str = "Filter by name. Use tag:name or method:get.";
 // so the hint is what tells them apart and keeps its room until the name is gone.
 const HINT_SHRINK: f32 = 1. / 10_000.;
 
-// A draft's folder shrinks this many times faster than its name, so a long path is cut before
-// the name loses a letter.
-const DRAFT_FOLDER_SHRINK: f32 = 10_000.;
+// The least width a draft's folder is shown at; a longer one is cut there, and with less room
+// it is left out of the row.
+const DRAFT_FOLDER_MIN: gpui_kit::Rems = gpui_kit::rems(3.);
+
+// A folder of at most this many characters is about as wide as that, so it is never cut.
+const DRAFT_FOLDER_WHOLE: usize = 6;
 
 // The group every tree row carries, so a row's run button shows while the row is hovered.
 const ROW_GROUP: &str = "sidebar-row";
@@ -3904,7 +3907,7 @@ impl Render for Sidebar {
                                     let view = view.clone();
                                     let (root, path) = (n.root.clone(), n.path.clone());
                                     item.child(with_suffix(
-                                        item_row(n, toggle, &paints, muted),
+                                        item_row(n, toggle, &paints, muted, cx),
                                         n,
                                         &git,
                                         false,
@@ -3988,7 +3991,7 @@ impl Render for Sidebar {
                                     let view = view.clone();
                                     let (root, path) = (n.root.clone(), n.path.clone());
                                     let content = with_suffix(
-                                        item_row(n, None, &paints, muted)
+                                        item_row(n, None, &paints, muted, cx)
                                             .italic()
                                             .text_color(cx.theme().muted_foreground),
                                         n,
@@ -4041,7 +4044,7 @@ impl Render for Sidebar {
                                     let view = view.clone();
                                     let unsupported = n.unsupported;
                                     let content = with_suffix(
-                                        item_row(n, None, &paints, muted)
+                                        item_row(n, None, &paints, muted, cx)
                                             .text_color(cx.theme().muted_foreground),
                                         n,
                                         &git,
@@ -4128,7 +4131,7 @@ impl Render for Sidebar {
                                             .gap(style::SPACE_1)
                                             .child(
                                                 with_suffix(
-                                                    item_row(n, None, &paints, muted),
+                                                    item_row(n, None, &paints, muted, cx),
                                                     n,
                                                     &git,
                                                     rollup.contains(&n.id) && !n.expanded,
@@ -4853,6 +4856,7 @@ fn item_row(
     toggle: Option<gpui_kit::AnyElement>,
     paints: &ui::TagPaints,
     muted: Hsla,
+    cx: &App,
 ) -> gpui_kit::Div {
     let row = h_flex()
         .gap(style::SPACE_1)
@@ -4866,17 +4870,35 @@ fn item_row(
         return row.child(name);
     };
     if n.kind == NodeKind::Draft {
-        // A draft's folder is cut with an ellipsis, as a collection's hint is, but gives way
-        // first. Its space is inside the clipped box, so a folder with no room costs the name
-        // nothing.
+        // The name and the folder wrap in a box one row high, so a folder without room for a
+        // readable part drops to a second line, which is clipped. Its space is its own, so a
+        // folder that is not shown costs the name nothing.
+        let height = style::sidebar_row(cx);
+        let whole = hint.chars().count() <= DRAFT_FOLDER_WHOLE;
         let folder = marker("draft-folder", n)
-            .min_w_0()
-            .flex_shrink(DRAFT_FOLDER_SHRINK)
             .overflow_hidden()
             .text_xs()
             .text_color(muted)
             .child(div().pl(style::SPACE_1).truncate().child(hint));
-        return row.child(h_flex().min_w_0().child(name).child(folder));
+        let folder = h_flex().h(height).map(|slot| match whole {
+            true => slot.flex_none().child(folder),
+            false => slot
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(DRAFT_FOLDER_MIN)
+                .min_w(DRAFT_FOLDER_MIN)
+                .child(folder.flex_1().min_w_0()),
+        });
+        let line = h_flex()
+            .flex_1()
+            .flex_wrap()
+            .content_start()
+            .min_w_0()
+            .h(height)
+            .overflow_hidden()
+            .child(h_flex().h(height).min_w_0().child(name))
+            .child(folder);
+        return row.flex_1().child(line);
     }
     // The file name tells apart two sibling requests that share a name.
     row.child(name).child(
