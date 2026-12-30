@@ -14,10 +14,10 @@ use apinata_core::team::{
     TeamNotice, TeamState, TeamStatus, TeamSync, follow_events,
 };
 use apinata_core::{
-    CommitError, DotenvGit, DraftSnapshot, EnvOverlay, EnvVariable, GIT_TIMEOUT, GitError,
-    GitOptions, GitState, GlobalEnvironments, IdentityScope, ItemPath, OpenError, PullRange,
-    RequestKind, RuntimeVars, ScriptPhase, SecretName, SecretRenames, SecretStore, StageState,
-    WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv, init_repo,
+    CommitError, DiscardError, DotenvGit, DraftSnapshot, EnvOverlay, EnvVariable, GIT_TIMEOUT,
+    GitError, GitOptions, GitState, GlobalEnvironments, IdentityScope, ItemPath, OpenError,
+    PullRange, RequestKind, RuntimeVars, ScriptPhase, SecretName, SecretRenames, SecretStore,
+    StageState, WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv, init_repo,
     is_workspace_dir, set_identity, stage, undo_discard, unstage,
 };
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task};
@@ -2912,7 +2912,12 @@ impl Workspace {
                 GitWrite::Discard(path) => discard(&dir, &[path], trash.as_ref(), &options)
                     .map(GitWriteDone::Discarded)
                     .unwrap_or_else(|e| {
-                        GitWriteDone::Failed(crate::sentence_case::sentence_case(&e.to_string()))
+                        let text = e.to_string();
+                        GitWriteDone::Failed(match e {
+                            // It starts with a file's name, which keeps its case.
+                            DiscardError::Git(GitError::NotRemoved { .. }) => text,
+                            _ => crate::sentence_case::sentence_case(&text),
+                        })
                     }),
                 GitWrite::UndoDiscard(done) => undo_discard(&dir, &done, trash.as_ref(), &options)
                     .map(|()| GitWriteDone::Done)
