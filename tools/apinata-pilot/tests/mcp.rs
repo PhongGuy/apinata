@@ -361,15 +361,17 @@ fn centre(bounds: &Value) -> (f64, f64) {
     (b("x") + b("w") / 2.0, b("y") + b("h") / 2.0)
 }
 
-/// Kit Buttons fire on the key-up of Enter, so this pins that `key` sends a full press. The
-/// title bar's environments button is the fourth tab stop, after the switcher (whose popover
-/// binds Enter on key-down), the environment picker and the variables button.
+/// Kit Buttons fire on the key-up of Enter, so this pins that `key` sends a full press. The icon
+/// strip is the fifth tab stop, after the title bar's switcher, environment picker, variables
+/// button and app menu, and its environments button is two below the first.
 #[tokio::test(flavor = "multi_thread")]
 async fn enter_on_a_focused_kit_button_presses_it() {
     let collection = fixture();
     let pilot = Pilot::start().await;
     launch_on(&pilot, &collection).await;
-    pilot.ok("key", json!({ "keys": "tab tab tab tab" })).await;
+    pilot
+        .ok("key", json!({ "keys": "tab tab tab tab tab down down" }))
+        .await;
     let focused = last_segments(&pilot.ok("tree", json!({})).await);
     assert!(!focused.contains(&"env-editor".to_owned()), "{focused:?}");
 
