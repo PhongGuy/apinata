@@ -1359,6 +1359,11 @@ impl Workspace {
         self.batched.remove(&(absolute(root), command))
     }
 
+    /// Whether `command` of `root` is tracked by `track_batch`, which leaves it tracked.
+    pub fn is_batched(&self, root: &Path, command: u64) -> bool {
+        self.batched.contains(&(absolute(root), command))
+    }
+
     /// Reopens the saved workspace folder, then every collection root the session had open.
     /// The workspace goes first so its environments are listed; a folder that no longer opens
     /// drops out of the session. The workspace's environment selection is not restored.
@@ -4912,7 +4917,9 @@ impl Workspace {
     // for the next try.
     fn reopen_restored(&mut self, root: &Path, notices: &[Notice], content: &Content) {
         let root = absolute(root);
-        for notice in notices {
+        // A warning comes before the answer to its command, and is none.
+        let answers = |n: &&Notice| !matches!(n.kind, NoticeKind::Warnings(_));
+        for notice in notices.iter().filter(answers) {
             let Some(ticket) = self.restores.remove(&(root.clone(), notice.command)) else {
                 continue;
             };

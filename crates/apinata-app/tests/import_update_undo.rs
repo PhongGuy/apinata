@@ -5,6 +5,7 @@ use crate::import_update::{Rig, applied, phase, preview, rig, serve};
 use crate::sidebar_trash::{click_undo, ctrl_z, expire_toasts, has};
 use crate::support::*;
 
+use apinata_app::command::{Command, Edit, Target};
 use apinata_app::import_link::Phase;
 use apinata_core::import::UpdateSummary;
 use gpui_kit::TestAppContext;
@@ -137,4 +138,42 @@ fn ctrl_z_restores_every_pruned_request_after_the_toast_expired(cx: &mut TestApp
     assert_eq!(seqs(cx, &r, &root), numbers);
     assert_eq!(r.bin.len(), 0);
     assert!(!has(cx, &h, "toast-error") && !has(cx, &h, "toast-warning"));
+}
+
+// Unsaved settings keep the spec record from being put back, which comes as a warning before the
+// answer to the undo.
+#[gpui_kit::test]
+fn an_undo_with_a_warning_reopens_the_tabs_and_says_each_thing_once(cx: &mut TestAppContext) {
+    let (r, root, ..) = opened(cx);
+    let h = harness(cx, &r, root.clone());
+    for rel in [LEGACY[0], LEGACY[2]] {
+        open_tab(cx, &h.ws, &root, rel);
+    }
+    let tabs = tab_names(cx, &h.ws);
+    prune_two(cx, &r, &root);
+    assert_ne!(tab_names(cx, &h.ws), tabs, "the update closed them");
+    let edit = Command::Edit {
+        target: Target::Collection,
+        edit: Edit::Docs("unsaved".into()),
+    };
+    h.ws.update(cx, |w, cx| w.send(&root, edit, cx));
+    cx.run_until_parked();
+    let log = cx.update(apinata_app::notice_log::log);
+    log.update(cx, |log, cx| log.clear(cx));
+    click_undo(cx, &h);
+    cx.run_until_parked();
+    assert_eq!(r.bin.len(), 0);
+    assert_eq!(tab_names(cx, &h.ws), tabs, "their tabs are back");
+    let mut said: Vec<String> = log.read_with(cx, |log, _| {
+        log.records().map(|r| r.text.to_string()).collect()
+    });
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "Restored 2 items",
+            "restored, but later updates will leave it alone: its spec record was not put back, \
+             since the collection settings have unsaved edits",
+        ]
+    );
 }
