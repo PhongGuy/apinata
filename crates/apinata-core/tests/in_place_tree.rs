@@ -446,6 +446,10 @@ fn what_blocks_a_restore_is_the_outermost_folder_that_is_not_real_or_the_taken_n
         Some((ip("f"), BlockedBy::NotAFolder)),
         "before the taken name"
     );
+    let below_a_file = restore_blocker(&root.join("a.yml/c"), &ip("new.yml"));
+    let why = below_a_file.map(|b| (b.at, b.why));
+    let gone = Some((ItemPath::root(), BlockedBy::NotAFolder));
+    assert_eq!(why, gone, "a file is above the root");
     let elsewhere = TempDir::new().expect("tempdir");
     let via = elsewhere.path().join("via");
     link(root, &via);

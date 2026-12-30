@@ -1035,9 +1035,8 @@ impl Collection {
     }
 
     /// Put an item back where [`Collection::trash`] took it from. The seqs of its folder end up
-    /// 1..n, with the item placed by its tail. A sibling that could not be
-    /// renumbered is reported by [`RestoredItem::renumber_failure`]: the item is back all the
-    /// same.
+    /// 1..n, with the item placed by its tail. A sibling that could not be renumbered is reported
+    /// by [`RestoredItem::renumber_failure`]: the item is back all the same.
     ///
     /// Fails with `RestoreClash` when something is at the original path now, leaving the item
     /// in the bin: a restore never overwrites. Fails with `ChangedOnDisk`, which leaves it there

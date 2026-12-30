@@ -366,10 +366,13 @@ pub enum BlockedBy {
 /// when its name is taken. `None` says it can go back.
 pub fn restore_blocker(root: &Path, item: &ItemPath) -> Option<RestoreBlocker> {
     let blocked = |at: ItemPath, why| Some(RestoreBlocker { at, why });
+    // With a file in a folder's place nothing is below it, which no permission changes.
+    let is_gone =
+        |e: &io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
     // Only the root may be a link, as a collection can be opened through one.
     match fs::metadata(root) {
         Ok(meta) if meta.is_dir() => {}
-        Err(e) if e.kind() != ErrorKind::NotFound => {
+        Err(e) if !is_gone(&e) => {
             return blocked(ItemPath::root(), BlockedBy::Unreadable);
         }
         _ => return blocked(ItemPath::root(), BlockedBy::NotAFolder),

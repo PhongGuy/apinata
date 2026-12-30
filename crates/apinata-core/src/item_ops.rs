@@ -634,9 +634,9 @@ impl Restored {
 /// folder 1..n, the item placed by its record's tail. Only the handle in the record reaches
 /// `bin`, and only when it names a path inside the collection; the trash itself is never searched.
 ///
-/// A clash, a missing folder or one that is no longer real refuses and keeps the record, as does
-/// any other failure to bring the item back; an item gone from the bin or an invalid record drops
-/// it. A sibling that cannot be renumbered once the item is back is a warning.
+/// A clash or a folder that is missing, no longer real or can't be opened refuses and keeps the
+/// record, as does any other failure to bring the item back; an item gone from the bin or an
+/// invalid record drops it. A sibling that cannot be renumbered once the item is back is a warning.
 pub fn restore_last_trashed(
     c: &mut Collection,
     bin: &dyn Trash,
