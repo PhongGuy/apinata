@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use apinata_app::changes_dialog::{Notice, left_out_text};
 use apinata_app::git_status::GitStage::{Both, Staged, Unstaged};
 use git_support::{Sandbox, write};
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, px, size};
 use h::*;
 use support::*;
 
@@ -233,4 +233,67 @@ fn the_left_out_text_counts_the_other_files() {
         "a.yml and 2 more files still have conflicts, so Stage all left them out. Resolve them, \
          then tick their boxes."
     );
+}
+
+/// The Changes dialog of a merge in a `width` by `height` window at `zoom`, just after Stage
+/// all left the conflicted file out.
+fn left_out_at(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+    zoom: f32,
+) -> (Sandbox, tempfile::TempDir, Started) {
+    let sb = Sandbox::new();
+    let col = merging(&sb);
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "b.yml staged", |cx| stages(cx) == [Unstaged, Staged]);
+    set_prefs(cx, |p| p.zoom = zoom);
+    let window = size(px(width), px(height));
+    VisualTestContext::from_window(s.win, cx).simulate_resize(window);
+    frame(cx, s.win);
+    frame(cx, s.win);
+    (sb, col, s)
+}
+
+#[gpui_kit::test]
+fn a_small_window_shows_the_whole_left_out_notice(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    for zoom in [1.0, 2.0] {
+        let (_sb, _col, s) = left_out_at(cx, 640., 480., zoom);
+        cx.update_window(s.win, |_, w, _| {
+            let notice = w.find("changes-notice");
+            let (text, notice) = (notice.label().unwrap().to_owned(), notice.bounds());
+            // The short note above it is one line of the same small text.
+            let line = w.find("changes-push-note").bounds().size.height;
+            let small = apinata_app::style::TEXT_SMALL.to_pixels(w.rem_size());
+            let rows = wrapped_rows(w, &text, small, notice.size.width).len() as f32;
+            assert!(rows > 1., "{zoom}: the text wraps");
+            assert!(
+                (notice.size.height - line * rows).abs() < px(1.),
+                "{zoom}: {notice:?} holds {rows} lines of {line:?}"
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn the_left_out_notice_keeps_the_footer_in_a_small_window(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    for (width, height) in [(1000., 500.), (640., 480.)] {
+        let (_sb, _col, s) = left_out_at(cx, width, height, 1.0);
+        cx.update_window(s.win, |_, w, _| {
+            for id in ["changes-notice", "changes-close", "changes-commit"] {
+                let b = w.find(id).bounds();
+                assert!(
+                    b.bottom() <= px(height),
+                    "{id} at {b:?} in {width}x{height}"
+                );
+            }
+        })
+        .unwrap();
+    }
 }
