@@ -2751,8 +2751,14 @@ impl Actor {
                 self.changed.insert(target.clone());
                 Ok(())
             }
-            result => result.map_err(|e| failed(target, e)),
+            result => result.map_err(|e| self.save_failed(target, &e)),
         }
+    }
+
+    // A failed save, naming its files from the collection's folder on.
+    fn save_failed(&self, target: &Target, error: &SaveError) -> NoticeKind {
+        let text = relative_to_root(&error.to_string(), self.collection.root());
+        failed(target, text)
     }
 
     // Whether a save of the collection file would only add the person's own edits to what
@@ -2859,7 +2865,7 @@ impl Actor {
             self.keep_held_env(id, target);
             self.settle_kept(kept);
         }
-        result.map_err(|e| failed(target, e))
+        result.map_err(|e| self.save_failed(target, &e))
     }
 
     // Whether only the edits of `target` are left, as no file has its name any more.

@@ -643,40 +643,36 @@ fn a_long_file_in_the_report_wraps_in_full(cx: &mut TestAppContext) {
         item = format!(r#"{{"name":"a-rather-long-folder-name-{i}","item":[{item}]}}"#);
     }
     let text = format!(r#"{{"info":{{"name":"Shop","schema":"{V21}"}},"item":[{item}]}}"#);
-    let (files, win, _view) = shell(cx);
-    let into = tempfile::tempdir().unwrap();
-    click_import(cx, win);
-    answer(cx, input(files.path(), &text), into.path().to_path_buf());
-    assert!(dialog(cx, win));
-    let (file, kind, place, name) = cx
-        .update_window(win, |_, w, cx| {
-            w.render_frame(cx);
-            let note = w.within(("import-note", 0usize));
-            let file = note.find(("report-file", 0usize));
-            let name = file.label().unwrap_or_default().to_owned();
-            let file = file.bounds();
-            let kind = note.find("report-kind").bounds();
-            let place = note.find(("report-place", 0usize)).bounds();
-            (file, kind, place, name)
-        })
-        .unwrap();
-    assert!(name.ends_with("/Get user.yml"), "{name}");
+    let row = place_row(&text, cx);
+    assert!(row.label.ends_with("/Get user.yml"), "{}", row.label);
     assert!(
-        file.size.height > kind.size.height,
-        "{name} wraps onto more lines"
+        row.place.size.height > row.line,
+        "{} wraps onto more lines",
+        row.label
     );
-    assert!(file.right() <= place.right(), "{file:?} stays in {place:?}");
+    assert!(
+        row.place.right() <= row.note.right(),
+        "{:?} stays in {:?}",
+        row.place,
+        row.note
+    );
 }
 
-/// The first note's first place row and its file, laid out after importing `text`.
-fn place_and_file(
-    text: &str,
-    cx: &mut TestAppContext,
-) -> (
-    String,
-    gpui_kit::Bounds<gpui_kit::Pixels>,
-    gpui_kit::Bounds<gpui_kit::Pixels>,
-) {
+/// The first place row of the first note about a request's own file, laid out in the report.
+struct PlaceRow {
+    label: String,
+    note: gpui_kit::Bounds<gpui_kit::Pixels>,
+    place: gpui_kit::Bounds<gpui_kit::Pixels>,
+    /// The height of one line of the report's text.
+    line: gpui_kit::Pixels,
+    /// The place as it is drawn.
+    drawn: Vec<String>,
+    /// Whether the file is an element of its own, which would wrap in its own column.
+    split: bool,
+}
+
+/// Imports `text` and answers the [`PlaceRow`] of its report.
+fn place_row(text: &str, cx: &mut TestAppContext) -> PlaceRow {
     let (files, win, _view) = shell(cx);
     let into = tempfile::tempdir().unwrap();
     click_import(cx, win);
@@ -693,51 +689,81 @@ fn place_and_file(
                 })
             })
             .expect("a note about a request");
+        let whole = w.find(("import-note", ix)).bounds();
+        let line = w.find("import-summary").bounds().size.height;
+        let split = w.try_find(("report-file", 0usize)).is_some();
         let note = w.within(("import-note", ix));
         let place = note.find(("report-place", 0usize));
-        let label = place.label().unwrap_or_default().to_owned();
-        (
-            label,
-            place.bounds(),
-            note.find(("report-file", 0usize)).bounds(),
-        )
+        PlaceRow {
+            label: place.label().unwrap_or_default().to_owned(),
+            note: whole,
+            place: place.bounds(),
+            line,
+            drawn: drawn_in(
+                w,
+                &[("import-note", ix).into(), ("report-place", 0usize).into()],
+            ),
+            split,
+        }
     })
     .unwrap()
 }
 
-// A description that wraps hands its file to the next line, where the phrase continues,
-// rather than leaving it alone beside the first line.
+// A description that wraps is one text with its file, so every line starts at the same indent.
 #[gpui_kit::test]
-fn a_wrapped_report_place_is_followed_by_its_file(cx: &mut TestAppContext) {
+fn a_wrapped_report_place_is_one_text_with_its_file(cx: &mut TestAppContext) {
     let long = "Fetch the complete order history of a customer ".repeat(4);
     let text = shop(true).replace("Get user", long.trim());
-    let (label, place, file) = place_and_file(&text, cx);
-    assert!(label.contains(", in "), "{label}");
+    let row = place_row(&text, cx);
+    assert!(row.label.contains(", in "), "{}", row.label);
+    assert!(!row.label.contains('\u{a0}'), "spoken as plain text");
+    let held = |text: &String| text.contains(", in\u{a0}");
     assert!(
-        file.top() > place.top(),
-        "{label}: {file:?} sits under the description in {place:?}"
+        !row.drawn.is_empty() && row.drawn.iter().all(held),
+        "{:?}",
+        row.drawn
     );
-    assert_eq!(
-        file.bottom(),
-        place.bottom(),
-        "{label}: the file ends the row"
-    );
-    assert_eq!(
-        file.left(),
-        place.left(),
-        "{label}: the file starts its line"
-    );
+    assert!(!row.split, "{}: the file has no column", row.label);
+    assert!(row.place.size.height > row.line, "{}", row.label);
 }
 
 // A short description keeps its file beside it on the same line.
 #[gpui_kit::test]
-fn a_short_report_place_keeps_its_file_beside_it(cx: &mut TestAppContext) {
-    let (label, place, file) = place_and_file(&shop(true), cx);
-    assert!(label.contains(", in "), "{label}");
-    assert_eq!(file.top(), place.top(), "{label}: one line");
-    assert_eq!(file.bottom(), place.bottom(), "{label}: one line");
-    assert!(
-        file.left() > place.left(),
-        "{label}: the file follows the description"
+fn a_short_report_place_stays_on_one_line_with_its_file(cx: &mut TestAppContext) {
+    let row = place_row(&shop(true), cx);
+    assert!(row.label.contains(", in "), "{}", row.label);
+    assert_eq!(row.place.size.height, row.line, "{}", row.label);
+}
+
+#[test]
+fn a_place_ties_the_last_in_to_its_file() {
+    use import_report::place_text;
+    assert_eq!(place_text("Get user"), "Get user");
+    assert_eq!(
+        place_text("Get user, in Users/Get user.yml"),
+        "Get user, in\u{a0}Users/Get user.yml"
     );
+    assert_eq!(
+        place_text("Log in, in time, in a.yml"),
+        "Log in, in time, in\u{a0}a.yml"
+    );
+}
+
+// However narrow the report, no line ends on the word that leads into the file.
+#[gpui_kit::test]
+fn no_width_leaves_in_alone_before_its_file(cx: &mut TestAppContext) {
+    let (_files, win, _view) = shell(cx);
+    let text = import_report::place_text(
+        "Fetch the complete order history of a customer, in Orders/History.yml",
+    );
+    cx.update_window(win, |_, w, _| {
+        for width in 200..900 {
+            let rows = wrapped_rows(w, &text, gpui_kit::px(13.), gpui_kit::px(width as f32));
+            assert!(
+                !rows.iter().any(|row| row.trim_end().ends_with(", in")),
+                "{width}: {rows:?}"
+            );
+        }
+    })
+    .unwrap();
 }

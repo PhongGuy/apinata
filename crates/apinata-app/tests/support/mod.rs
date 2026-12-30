@@ -3716,3 +3716,35 @@ pub fn file_drag_after_a_hidden_release(
     })
     .unwrap();
 }
+
+/// The rows `text` is drawn on at font size `size` when it wraps at `width`, in the window's font.
+pub fn wrapped_rows(
+    w: &gpui_kit::Window,
+    text: &str,
+    size: gpui_kit::Pixels,
+    width: gpui_kit::Pixels,
+) -> Vec<String> {
+    let run = w.text_style().to_run(text.len());
+    let lines = (w.text_system())
+        .shape_text(text.to_owned().into(), size, &[run], Some(width), None)
+        .unwrap();
+    let mut rows = Vec::new();
+    for line in &lines {
+        let mut from = 0;
+        for at in line.wrap_boundaries() {
+            let glyph = &line.unwrapped_layout.runs[at.run_ix].glyphs[at.glyph_ix];
+            rows.push(line.text[from..glyph.index].to_owned());
+            from = glyph.index;
+        }
+        rows.push(line.text[from..].to_owned());
+    }
+    rows
+}
+
+/// The texts the last frame drew inside every element of `ids`, in paint order.
+pub fn drawn_in(w: &gpui_kit::Window, ids: &[gpui_kit::ElementId]) -> Vec<String> {
+    (gpui_kit::base::test_support::texts(w).iter())
+        .filter(|t| ids.iter().all(|id| t.path().contains(id)))
+        .map(|t| t.text().to_owned())
+        .collect()
+}

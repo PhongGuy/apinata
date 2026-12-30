@@ -254,3 +254,35 @@ fn a_dirty_request_reloaded_as_the_other_kind_and_back_follows_the_disk(cx: &mut
     );
     assert_eq!(view.url, "http://x/back");
 }
+
+#[gpui_kit::test]
+fn saving_into_a_folder_that_is_a_file_now_names_it_inside_the_collection(cx: &mut TestAppContext) {
+    let dir = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("Users/Get user.yml", &request("Get user", "http://x/0")),
+    ]);
+    let model = open(cx, &dir);
+    send(cx, &model, edit_url("Users/Get user.yml", "http://x/mine"));
+    cx.run_until_parked();
+    let users = dir.path().join("Users");
+    std::fs::remove_dir_all(&users).unwrap();
+    std::fs::write(&users, "mine\n").unwrap();
+    send(cx, &model, reload(&dir, "Users"));
+    let target = Target::Request(ip("Users/Get user.yml"));
+    for command in [Command::Save(target.clone()), Command::Overwrite(target)] {
+        let before = notices(cx, &model).len();
+        send(cx, &model, command);
+        cx.run_until_parked();
+        let said: Vec<_> = (notices(cx, &model).iter().skip(before))
+            .filter_map(apinata_app::shell::notice_message)
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "\"Users\" is a file now, so \"Users/Get user.yml\" cannot be saved. Move or \
+                 rename that file, then save again."
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&users).unwrap(), "mine\n");
+    }
+}

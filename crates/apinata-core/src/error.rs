@@ -116,6 +116,18 @@ pub enum SaveError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// A folder on the way to the file is a file now, so nothing was written.
+    #[error(
+        "`{}` is a file now, so `{}` cannot be saved. Move or rename that file, then save again.",
+        folder.display(),
+        path.display()
+    )]
+    FolderIsFile {
+        /// The file that was to be saved.
+        path: PathBuf,
+        /// What stands where its folder was.
+        folder: PathBuf,
+    },
     /// An edit earlier refused for the request's kind left the draft unsaveable.
     #[error("{}: `{field}` cannot be set on {} requests", path.display(), kind.label())]
     Refused {
@@ -134,6 +146,7 @@ impl SaveError {
         match &mut self {
             SaveError::Conflict { path }
             | SaveError::Io { path, .. }
+            | SaveError::FolderIsFile { path, .. }
             | SaveError::Refused { path, .. } => *path = at,
         }
         self
@@ -1381,6 +1394,18 @@ pub enum TreeError {
         /// Why the renumbering stopped.
         source: Box<TreeError>,
     },
+    /// A folder on the way to the file is a file now, so nothing was written.
+    #[error(
+        "`{}` is a file now, so `{}` cannot be saved. Move or rename that file, then save again.",
+        folder.display(),
+        path.display()
+    )]
+    FolderIsFile {
+        /// The file that was to be saved.
+        path: PathBuf,
+        /// What stands where its folder was.
+        folder: PathBuf,
+    },
     /// A request's draft holds an edit refused for its kind, so its file was not written.
     #[error("{}: `{field}` cannot be set on {} requests", path.display(), kind.label())]
     Refused {
@@ -1398,6 +1423,7 @@ impl From<SaveError> for TreeError {
         match error {
             SaveError::Conflict { path } => TreeError::Conflict { path },
             SaveError::Io { path, source } => TreeError::Io { path, source },
+            SaveError::FolderIsFile { path, folder } => TreeError::FolderIsFile { path, folder },
             SaveError::Refused { path, field, kind } => TreeError::Refused { path, field, kind },
         }
     }

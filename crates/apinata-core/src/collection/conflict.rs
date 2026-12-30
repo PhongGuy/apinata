@@ -55,7 +55,8 @@ impl Collection {
     }
 
     /// Write the draft at `path` whatever the disk holds, recreating missing directories.
-    /// A new-request draft has no file, so it fails with `Io` (`NotFound`) and writes nothing.
+    /// A new-request draft has no file, so it fails with `Io` (`NotFound`) and writes nothing;
+    /// a file where a folder has to be fails it with `FolderIsFile` and is left alone.
     /// Where the file has its name in another case now, the draft goes into that one, and the
     /// document stays open under its old name until the next reload.
     pub fn save_overwrite(&mut self, path: &Path) -> Result<(), SaveError> {

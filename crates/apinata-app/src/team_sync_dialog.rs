@@ -8,6 +8,7 @@ use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
 use apinata_core::team::{Block, ConflictCopies, TeamState, TeamStore, TeamSync};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -20,7 +21,7 @@ use crate::app::AppState;
 use crate::sidebar::batch::single_delete_ask;
 use crate::style::{SPACE_2, TEXT_SMALL};
 use crate::team_renames::row_text;
-use crate::team_text::problem_lines;
+use crate::team_text::{flags_whole, problem_lines};
 use crate::ui::dialog_footer;
 use crate::workspace::{Clash, ClashAnswer, ClashKind, Workspace};
 
@@ -268,7 +269,8 @@ impl Render for SyncView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = (self.workspace.read(cx).team_status(&self.root)).map(|s| s.state);
         // Retry is the fix for a refusal the user can correct here; Discard unblocks pulls in a
-        // read-only folder held back by outside edits; a lapsed session needs a new sign-in.
+        // read-only folder held back by outside edits; a lapsed session needs a new sign-in; a
+        // workspace that is gone may have a new one in the list.
         let retry = matches!(
             state,
             Some(TeamState::Blocked(
@@ -307,6 +309,15 @@ impl Render for SyncView {
                 .label("Sign in again")
                 .on_click(cx.listener(|this, _, window, cx| this.sign_in_again(window, cx)))
         });
+        let workspaces = matches!(state, Some(TeamState::Blocked(Block::Gone))).then(|| {
+            Button::new("team-open-workspaces")
+                .solid_ring(cx)
+                .label(crate::commands::label("collection.team_workspaces"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.close_dialog(cx);
+                    crate::team_workspaces::open(&this.workspace, window, cx);
+                }))
+        });
         // A hook's output or git's message follows its heading line in a mono font.
         let output_at = matches!(
             state,
@@ -317,6 +328,7 @@ impl Render for SyncView {
         .then_some(1);
         let mono = cx.theme().mono_font_family.clone();
         let lines = self.lines(cx).into_iter().enumerate().map(|(ix, line)| {
+            let drawn = flags_whole(&line);
             div()
                 .id(("team-line", ix))
                 .test_support()
@@ -324,7 +336,7 @@ impl Render for SyncView {
                 .when(output_at == Some(ix), |el| {
                     el.font_family(mono.clone()).text_size(TEXT_SMALL)
                 })
-                .child(line)
+                .child(drawn.clone().test_text(drawn))
         });
         let (clashes, read_only) = {
             let w = self.workspace.read(cx);
@@ -344,7 +356,7 @@ impl Render for SyncView {
             .label("Close")
             .on_click(|_, window, cx| window.close_dialog(cx));
         // The fix is the primary button when there is one, then Move all; otherwise Close is.
-        let footer = match (retry.or(discard).or(sign_in), move_all) {
+        let footer = match (retry.or(discard).or(sign_in).or(workspaces), move_all) {
             (Some(fix), move_all) => {
                 let others = show_files.into_iter().chain(move_all);
                 dialog_footer(Some(close), others, fix.primary())

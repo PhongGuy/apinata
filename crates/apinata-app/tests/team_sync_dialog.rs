@@ -863,3 +863,103 @@ fn a_file_in_the_way_is_named_and_sync_goes_on_once_it_is_away(cx: &mut TestAppC
     wait_for(cx, "in sync", |cx| lines(cx, &view) == ["In sync."]);
     assert!(!shown(cx, s.win, "team-show-files"));
 }
+
+/// The app over a team folder whose workspace the server just reported gone, with its dialog.
+/// Call `http_ready` before this.
+fn gone(
+    cx: &mut TestAppContext,
+    sb: &Sandbox,
+    col: &tempfile::TempDir,
+    prepare: impl FnOnce(&apinata_app::persist::Paths, &apinata_core::MemoryStore),
+) -> Started {
+    shared_origin(sb, col.path());
+    let s = team_started(cx, sb, col, prepare).0;
+    start_team_as(cx, sb, &s, Role::Write, FAST);
+    s.ws.read_with(cx, |w, _| w.team_sync(&s.root))
+        .unwrap()
+        .gone();
+    wait_for(cx, "gone", |cx| {
+        state(cx, &s) == Some(TeamState::Blocked(Block::Gone))
+    });
+    settle(cx);
+    open(cx, &s);
+    s
+}
+
+#[gpui_kit::test]
+fn a_gone_workspace_leads_to_the_team_workspaces(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), collection());
+    let server = potluck_server(cx);
+    let s = gone(cx, &sb, &col, |paths, secrets| {
+        signed_in(paths, secrets, &server, false);
+    });
+    for ix in 0..4usize {
+        assert!(shown(cx, s.win, ("team-line", ix)), "line {ix} is its own");
+    }
+    assert!(shown(cx, s.win, "team-sync-close"));
+    click(cx, &s, "team-open-workspaces");
+    assert!(!shown(cx, s.win, "team-sync-dialog"));
+    assert!(shown(cx, s.win, "team-workspaces-dialog"));
+}
+
+#[gpui_kit::test]
+fn a_gone_workspace_without_an_account_leads_to_signing_in(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), collection());
+    let s = gone(cx, &sb, &col, |_, _| {});
+    click(cx, &s, "team-open-workspaces");
+    assert!(!shown(cx, s.win, "team-sync-dialog"));
+    let join = cx.update(|cx| apinata_app::team_join::current(cx));
+    assert!(join.is_some(), "the sign-in form is open");
+}
+
+// However narrow the dialog, a command's flag stays on one row, so it can be typed as shown.
+#[gpui_kit::test]
+fn no_width_splits_a_flag(cx: &mut TestAppContext) {
+    use apinata_app::team_text::flags_whole;
+    let col = collection();
+    let s = started(cx, &col);
+    let line = "To keep both sides, run this in the folder: git merge --no-ff 0123456789ab\n\
+                If git reports a conflict, git merge --abort takes you back. Then try again.";
+    cx.update_window(s.win, |_, w, _| {
+        for width in 160..900 {
+            let rows = wrapped_rows(w, &flags_whole(line), px(13.), px(width as f32));
+            let whole = |flag: &str| {
+                let flag = flags_whole(flag);
+                rows.iter().any(|row| row.contains(&flag))
+            };
+            assert!(whole("--no-ff") && whole("--abort"), "{width}: {rows:?}");
+        }
+    })
+    .unwrap();
+}
+
+// The dialog draws a command's flag whole, and speaks it as it is typed.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_dialog_draws_flags_whole_and_speaks_them_plain(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (sb, col) = (Sandbox::new(), collection());
+    shared_origin(&sb, col.path());
+    let hook = col.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho use --no-ff >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    write(col.path(), "b.yml", &request("b", "http://x/b"));
+    wait_for(cx, "the hook block", |cx| {
+        matches!(state(cx, &s), Some(TeamState::Blocked(Block::Hook { .. })))
+    });
+    open(cx, &s);
+    cx.update_window(s.win, |_, w, _| {
+        let line = w.find(("team-line", 1usize));
+        assert_eq!(line.label(), Some("use --no-ff"));
+        assert_eq!(
+            drawn_in(w, &[("team-line", 1usize).into()]),
+            ["use -\u{2060}-\u{2060}no-\u{2060}ff"]
+        );
+    })
+    .unwrap();
+}

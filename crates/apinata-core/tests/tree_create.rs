@@ -156,3 +156,22 @@ fn folder_names_get_suffixes_and_the_root_reserves_environments() {
         ip("Admin/environments")
     );
 }
+
+#[test]
+fn a_request_name_is_checked_as_creating_one_would_without_writing() {
+    use apinata_core::check_request_name;
+    for name in ["folder", "collection", "con", "a/b"] {
+        let (_dir, mut c) = open(&[("opencollection.yml", ROOT)]);
+        let created = c.create_request(&ItemPath::root(), name).map(|_| ());
+        let checked = check_request_name(name);
+        assert_eq!(
+            checked.map_err(|e| e.to_string()),
+            created.map_err(|e| e.to_string()),
+            "{name}"
+        );
+    }
+    assert!(check_request_name("folder").is_err());
+    assert!(check_request_name("con").is_err());
+    assert!(check_request_name("folder 1").is_ok());
+    assert!(check_request_name("Get user").is_ok());
+}

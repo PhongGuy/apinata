@@ -1560,13 +1560,18 @@ impl Render for ChangesView {
         let notice_room = self.notice.as_ref().map_or(px(0.), |n| match n {
             Notice::Committed(_) => row + gap,
             Notice::Failed(_) => notice_cap + gap,
-            Notice::LeftOut(_) => left_out_cap(notice_cap, row) + gap,
+            Notice::LeftOut(_) => left_out_cap(row) + gap,
             // The note, the fields and the scope row, plus the error line when there is one.
             Notice::NeedsIdentity { error } => {
                 let lines = if error.is_some() { 4. } else { 3. };
                 (row + gap) * lines
             }
         });
+        // The left-out notice says what to do, so in a small window the panes give a row for it.
+        let min_panes = match self.notice {
+            Some(Notice::LeftOut(_)) => min_panes - row,
+            _ => min_panes,
+        };
         let room = base - notice_room;
         let height = style::resolve(style::CHANGES_DIALOG_HEIGHT, window).min(room.max(min_panes));
         // A clean tree has no list or diff, so its note takes the whole panes area, centred.
@@ -1630,9 +1635,10 @@ impl Render for ChangesView {
     }
 }
 
-// The most height the left-out notice takes, so a long path cannot push the footer out.
-fn left_out_cap(notice_cap: Pixels, row: Pixels) -> Pixels {
-    notice_cap.min(row * 3.)
+// The most height the left-out notice takes: room for its text in a small window too. The rest
+// of a very long path scrolls, so it cannot push the footer far.
+fn left_out_cap(row: Pixels) -> Pixels {
+    row * 3.
 }
 
 impl ChangesView {
@@ -1673,7 +1679,7 @@ impl ChangesView {
                     .id("changes-notice")
                     .test_support()
                     .aria_label(text.clone())
-                    .max_h(left_out_cap(notice_cap, row))
+                    .max_h(left_out_cap(row))
                     .overflow_y_scroll()
                     .text_size(style::TEXT_SMALL)
                     .text_color(theme.warning)

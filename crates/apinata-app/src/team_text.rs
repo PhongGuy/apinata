@@ -157,6 +157,20 @@ pub fn finding_line(f: &Finding) -> String {
     format!("{place}: {rule}{note} on {git_ref}")
 }
 
+/// `line` as it is drawn: a word joiner follows each hyphen of a command flag such as
+/// `--no-ff`, so a wrapped line never breaks inside one. Spoken text keeps the plain line.
+pub fn flags_whole(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for word in line.split_inclusive(char::is_whitespace) {
+        let flag = word.starts_with('-') && word.trim_end() != "-";
+        match flag {
+            true => out.push_str(&word.replace('-', "-\u{2060}")),
+            false => out.push_str(word),
+        }
+    }
+    out
+}
+
 /// What the person is told after the team replaced its history.
 pub fn replaced_text(files: usize) -> String {
     let files = match files {
@@ -172,7 +186,8 @@ pub fn replaced_text(files: usize) -> String {
 
 /// What the sync dialog says about `status` with `clashes` unsettled and `renames` secrets to
 /// move, one line each. Offline, read-only and blocked folders end with how many local commits
-/// wait for the server. A history that the team replaced comes last, in every state.
+/// wait for the server; a folder whose workspace is gone counts them among its own lines. A
+/// history that the team replaced comes last, in every state.
 pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let waits = match &status.state {
@@ -203,6 +218,11 @@ pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec
             }
             true
         }
+        // Nothing waits for a workspace that is gone, so its lines count the commits themselves.
+        TeamState::Blocked(Block::Gone) => {
+            gone_lines(status.unpushed, &mut lines);
+            false
+        }
         TeamState::Blocked(block) => {
             block_lines(block, &mut lines);
             true
@@ -220,6 +240,30 @@ pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec
     }
     lines.extend(status.replaced.as_ref().map(|r| replaced_text(r.files)));
     lines
+}
+
+// A workspace that was deleted and one the person was taken out of look the same from here, so
+// the first line claims neither.
+fn gone_lines(unpushed: usize, lines: &mut Vec<String>) {
+    lines.extend(
+        [
+            "This workspace is no longer on the server, or you no longer have access to it.",
+            "Ask your team whether it was replaced. If it was, open the new one from Team workspaces.",
+            "The files in this folder stay as they are, but nothing is sent or fetched anymore.",
+        ]
+        .map(str::to_owned),
+    );
+    match unpushed {
+        0 => {}
+        1 => lines.push("1 local commit was never sent.".into()),
+        n => lines.push(format!("{n} local commits were never sent.")),
+    }
+    lines.push(
+        "Keep this folder until you have what you need from it. Don't copy whole files into the \
+         new workspace: they can bring back what your team removed, such as a leaked secret. Make \
+         your changes there again."
+            .into(),
+    );
 }
 
 fn block_lines(block: &Block, lines: &mut Vec<String>) {
@@ -249,7 +293,6 @@ fn block_lines(block: &Block, lines: &mut Vec<String>) {
             "You are signed out of this team server. Changes are committed here until you sign in again."
                 .into(),
         ),
-        Block::Gone => lines.push("This workspace is no longer on the server.".into()),
         Block::Hook { output } => {
             lines.push("A commit hook refused the commit:".into());
             lines.push(output.trim().into());
@@ -316,7 +359,7 @@ pub fn sync_status(
             Block::Refused { findings, .. } if any_secret(findings) => "secrets found",
             Block::Refused { .. } => "push refused",
             Block::SignedOut => "signed out",
-            Block::Gone => "workspace gone",
+            Block::Gone => "workspace unavailable",
             Block::Hook { .. } => "commit hook refused",
             Block::Failed { .. } => "sync failed",
             Block::Held { .. } => "waiting for you",
@@ -344,7 +387,7 @@ pub fn problem_toast(name: &str, block: &Block) -> String {
         Block::Refused { findings, .. } if any_secret(findings) => "the server found secrets",
         Block::Refused { .. } => "the server refused the push",
         Block::SignedOut => "you are signed out",
-        Block::Gone => "the workspace is gone from the server",
+        Block::Gone => "the workspace is gone, or you no longer have access to it",
         Block::Hook { .. } => "a commit hook refused the commit",
         Block::Failed { .. } => "git failed",
         Block::Held { .. } => "something in git is waiting for you",

@@ -1,5 +1,6 @@
-//! A draft row under Unsaved names the folder its Save writes into, as a muted suffix that gives
-//! way before the draft's name does; a draft at the collection root shows none.
+//! A draft row under Unsaved names the folder its Save writes into, as a muted suffix shown only
+//! where a readable part of it fits after the whole name; a draft at the collection root shows
+//! none.
 
 use crate::support;
 
@@ -75,6 +76,7 @@ fn a_root_draft_shows_no_folder(cx: &mut TestAppContext) {
 fn a_nested_draft_shows_its_folder_after_its_name(cx: &mut TestAppContext) {
     let col = collection();
     let s = started(cx, &col);
+    save_width(cx, &s, 440.);
     let draft = draft_in(cx, &s, "users/todos");
     let folder = marker_id("draft-folder", &row(&draft));
     assert!(shown(cx, s.win, folder.clone()));
@@ -111,28 +113,104 @@ fn a_draft_rows_accessible_name_includes_its_folder(cx: &mut TestAppContext) {
     );
 }
 
-// The panel is narrow, so a long folder is cut and the draft's name keeps the width it has on
-// a root draft's row.
+// Whether the folder of the draft row at `path` is drawn inside the row's one line.
+fn folder_shows(cx: &mut TestAppContext, s: &Started, path: &str) -> bool {
+    let line = bounds_of(cx, s.win, row(path));
+    let id = marker_id("draft-folder", &row(path));
+    let folder = bounds_of(cx, s.win, id.clone());
+    let inside = folder.top() < line.bottom();
+    let visible = cx
+        .update_window(s.win, |_, w, _| w.find(id).visible())
+        .unwrap();
+    assert_eq!(visible, inside, "{path}: {folder:?} is clipped to {line:?}");
+    inside
+}
+
+// Every row height and zoom keeps the folder either in the row's one line or out of sight.
 #[gpui_kit::test]
-fn a_long_folder_is_cut_before_the_drafts_name(cx: &mut TestAppContext) {
+fn density_and_zoom_never_draw_the_folder_below_its_row(cx: &mut TestAppContext) {
+    use apinata_app::settings::Density;
+    let col = collection();
+    let s = started(cx, &col);
+    let draft = draft_in(cx, &s, "users");
+    for density in [Density::Compact, Density::Default, Density::Comfortable] {
+        for zoom in [0.8, 1.0, 1.5] {
+            set_prefs(cx, |p| {
+                p.density = density;
+                p.zoom = zoom;
+            });
+            let shows = [200., 600.].map(|width| {
+                save_width(cx, &s, width);
+                folder_shows(cx, &s, &draft)
+            });
+            assert_eq!(shows, [false, true], "{density:?} at {zoom}");
+        }
+    }
+}
+
+// The default panel has no room for a folder, so the draft's name keeps the width it has on a
+// root draft's row, down to the panel's own edge.
+#[gpui_kit::test]
+fn the_default_panel_shows_the_whole_name_and_no_folder(cx: &mut TestAppContext) {
     let col = collection();
     let s = started(cx, &col);
     let root = draft_in(cx, &s, "");
-    let long = draft_in(cx, &s, "long");
-    frame(cx, s.win);
-    cx.update_window(s.win, |_, w, _| {
-        let sidebar = w.find("sidebar").bounds();
-        let plain = w.find(marker_id("name", &row(&root))).bounds();
-        let name = w.find(marker_id("name", &row(&long))).bounds();
-        let hint = w.find(marker_id("draft-folder", &row(&long))).bounds();
+    let plain = bounds_of(cx, s.win, marker_id("name", &row(&root)));
+    for parent in ["users", "users/todos", "long"] {
+        let draft = draft_in(cx, &s, parent);
+        let name = bounds_of(cx, s.win, marker_id("name", &row(&draft)));
         assert!(
             name.size.width + gpui_kit::px(1.) >= plain.size.width,
-            "name {name:?} squeezed below {plain:?}"
+            "{parent}: name {name:?} squeezed below {plain:?}"
         );
-        assert!(hint.left() >= name.right(), "{hint:?} over {name:?}");
-        assert!(hint.right() <= sidebar.right(), "{hint:?} past {sidebar:?}");
-    })
-    .unwrap();
+        assert!(!folder_shows(cx, &s, &draft), "{parent}: no sliver of it");
+    }
+}
+
+// Where there is room, a long folder fills what the name leaves and is cut inside the panel.
+#[gpui_kit::test]
+fn a_long_folder_is_cut_at_the_edge_of_a_wide_panel(cx: &mut TestAppContext) {
+    let col = collection();
+    let s = started(cx, &col);
+    save_width(cx, &s, 440.);
+    let draft = draft_in(cx, &s, "long");
+    let sidebar = bounds_of(cx, s.win, "sidebar");
+    let name = bounds_of(cx, s.win, marker_id("name", &row(&draft)));
+    let folder = bounds_of(cx, s.win, marker_id("draft-folder", &row(&draft)));
+    assert!(folder_shows(cx, &s, &draft));
+    assert!(folder.left() >= name.right(), "{folder:?} over {name:?}");
+    assert!(
+        folder.right() <= sidebar.right(),
+        "{folder:?} past {sidebar:?}"
+    );
+}
+
+// At every width the folder either has a readable part in the row or is not in it at all.
+#[gpui_kit::test]
+fn no_width_shows_a_sliver_of_the_folder(cx: &mut TestAppContext) {
+    let col = collection();
+    let s = started(cx, &col);
+    let short = draft_in(cx, &s, "users");
+    let long = draft_in(cx, &s, "long");
+    let mut seen = [false; 2];
+    for region in (200..=600).step_by(8) {
+        save_width(cx, &s, region as f32);
+        let rem = cx.update_window(s.win, |_, w, _| w.rem_size()).unwrap();
+        for draft in [&short, &long] {
+            let shows = folder_shows(cx, &s, draft);
+            seen[usize::from(shows)] = true;
+            if shows {
+                let name = bounds_of(cx, s.win, marker_id("name", &row(draft)));
+                let folder = bounds_of(cx, s.win, marker_id("draft-folder", &row(draft)));
+                assert!(
+                    folder.size.width + gpui_kit::px(1.) >= rem * 3. || draft == &short,
+                    "{region}: {folder:?}"
+                );
+                assert!(folder.left() + gpui_kit::px(1.) >= name.right(), "{region}");
+            }
+        }
+    }
+    assert_eq!(seen, [true, true], "both kinds of width were tried");
 }
 
 // Draws the sidebar afresh at the saved width `region`.
@@ -174,16 +252,15 @@ fn a_folder_stands_one_space_after_the_name_where_there_is_room(cx: &mut TestApp
     );
 }
 
-// In the narrowest panel a long folder has no room at all; the tooltip and the row's spoken
-// name still say where Save writes.
+// In the narrowest panel the folder is not in the row; the tooltip and the row's spoken name
+// still say where Save writes.
 #[gpui_kit::test]
 fn a_folder_with_no_room_is_still_told_by_tooltip_and_name(cx: &mut TestAppContext) {
     let col = collection();
     let s = started(cx, &col);
     save_width(cx, &s, 100.);
     let draft = draft_in(cx, &s, "long");
-    let hint = bounds_of(cx, s.win, marker_id("draft-folder", &row(&draft)));
-    assert!(hint.size.width < gpui_kit::px(1.), "no room: {hint:?}");
+    assert!(!folder_shows(cx, &s, &draft));
     let told = label(cx, s.win, row(&draft)).expect("a spoken name");
     assert!(told.ends_with(&format!(", saves into {LONG}")), "{told}");
     assert_eq!(

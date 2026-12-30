@@ -45,7 +45,9 @@ impl Failure {
     pub(crate) fn save(e: SaveError) -> Failure {
         match e {
             SaveError::Conflict { path } => Failure::Conflict(path),
-            SaveError::Io { ref path, .. } => Failure::at(path, e.to_string()),
+            SaveError::Io { ref path, .. } | SaveError::FolderIsFile { ref path, .. } => {
+                Failure::at(path, e.to_string())
+            }
             other => Failure::refused(other.to_string()),
         }
     }
@@ -287,5 +289,26 @@ mod tests {
         assert_eq!(err, "refused for a reason");
         let req = c.request(&r()).expect("request");
         assert!(!req.is_dirty() && req.method() == "GET");
+    }
+
+    #[test]
+    fn a_folder_that_became_a_file_is_named_and_the_draft_is_dropped() {
+        let (dir, mut c) = open();
+        let folder = dir.path().join("f");
+        fs::create_dir(&folder).expect("folder");
+        fs::write(folder.join("r.yml"), request("http://localhost/a")).expect("write");
+        c.reload();
+        let at = ItemPath::new("f/r.yml").expect("path");
+        let err = write_retrying(&mut c, |c| {
+            let req = c.request_mut(&at).expect("request");
+            req.set_method("POST");
+            fs::remove_dir_all(&folder).expect("remove");
+            fs::write(&folder, "mine").expect("a file in its place");
+            req.save().map_err(Failure::save)
+        })
+        .expect_err("fails");
+        assert!(err.contains("is a file now"), "{err}");
+        assert!(c.request(&at).is_none_or(|r| !r.is_dirty()), "dropped");
+        assert_eq!(fs::read_to_string(&folder).expect("read"), "mine");
     }
 }
