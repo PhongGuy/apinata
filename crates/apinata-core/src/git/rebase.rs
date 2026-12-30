@@ -1055,13 +1055,16 @@ fn move_under(
     });
     args.push(target);
     // A fresh flag: nothing may stop git while it writes files.
-    let error = match git_stream(&args, root, opts, &CancelFlag::new(), &mut |_| {}) {
+    // Each line is looked at as it comes: only the last ones are kept, and a merge names every file.
+    let mut refusal = false;
+    let look = &mut |line: &str| refusal |= refused(line);
+    let error = match git_stream(&args, root, opts, &CancelFlag::new(), look) {
         // A ref that stays is dropped by the next settling call: HEAD is no longer `local`.
         Ok(done) if done.success => {
             let _ = settle::drop_ref(root, &id, opts);
             return Ok(());
         }
-        Ok(done) if refused(&done.stderr) => {
+        Ok(done) if refusal => {
             let _ = settle::drop_ref(root, &id, opts);
             // An edit git was told not to look at can't be committed, so only git's text helps.
             return Err(match branch::ready(root, opts, Untracked::Refuse) {
@@ -1130,9 +1133,9 @@ fn stands(root: &Path, branch: &str, local: &str, opts: &GitOptions) -> Result<(
     Err(failed(text.to_owned()))
 }
 
-/// Whether `reset --keep` or `merge --ff-only` refused, which both do before they change anything:
-/// over the user's work or, for a merge, over a signature.
-fn refused(stderr: &str) -> bool {
+/// Whether `line` says that `reset --keep` or `merge --ff-only` refused, which both do before they
+/// change anything: over the user's work or, for a merge, over a signature.
+fn refused(line: &str) -> bool {
     const REFUSALS: [&str; 11] = [
         "error: Entry '",
         "error: Untracked working tree file '",
@@ -1144,10 +1147,25 @@ fn refused(stderr: &str) -> bool {
         "error: Updating the following directories would lose untracked files in them:",
         "error: Merging is not possible because you have unmerged files.",
         "fatal: You have not concluded your merge",
-        "fatal: Commit ",
+        "fatal: You have not concluded your cherry-pick",
     ];
-    let refusal = |line: &str| REFUSALS.iter().any(|start| line.starts_with(start));
-    stderr.lines().any(refusal)
+    REFUSALS.iter().any(|start| line.starts_with(start)) || refused_signature(line)
+}
+
+/// Whether `line` is git's refusal of a commit for its signature. A hook may start its own words
+/// the same way, and it speaks after the files are written.
+fn refused_signature(line: &str) -> bool {
+    const REASONS: [&str; 3] = [
+        "does not have a GPG signature",
+        "has a bad GPG signature",
+        "has an untrusted GPG signature",
+    ];
+    let rest = line.strip_prefix("fatal: Commit ");
+    rest.and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(id, why)| {
+            id.bytes().all(|b| b.is_ascii_hexdigit())
+                && REASONS.iter().any(|reason| why.starts_with(reason))
+        })
 }
 
 /// After a merge or a replay that stopped: copy out each conflicted path's local bytes, and only once
@@ -2265,5 +2283,95 @@ mod move_tests {
         assert_eq!((bed.head(), bed.status()), (local, String::new()));
         assert_eq!(bed.read("a.txt"), "old\n");
         nothing_left(&bed);
+    }
+
+    // Git names every file, and only the end of what it says is kept.
+    #[test]
+    fn a_merge_refused_over_many_files_undoes_nothing() {
+        let names: Vec<String> = (0..60).map(|n| format!("f{n:02}.yml")).collect();
+        let all = |text| {
+            names
+                .iter()
+                .map(|name| (name.as_str(), text))
+                .collect::<Vec<_>>()
+        };
+        for staged in [false, true] {
+            let bed = Bed::new();
+            let local = bed.commit(&all(Some("old\n")));
+            let target = bed.commit(&all((!staged).then_some("new\n")));
+            bed.git(&["reset", "-q", "--hard", &local]);
+            for name in &names {
+                match staged {
+                    true => drop(bed.git(&["rm", "-q", "--cached", name])),
+                    // The team's own text, which an undo would take for a move cut short.
+                    false => bed.write(name, "new\n"),
+                }
+            }
+            let before = bed.status();
+            let got = merged(&bed, &local, &target, &bed.opts);
+            assert!(matches!(got, Err(SyncError::Dirty)), "{staged}: {got:?}");
+            assert_eq!((bed.head(), bed.status()), (local, before), "{staged}");
+            nothing_left(&bed);
+        }
+    }
+
+    #[test]
+    fn a_merge_refused_over_an_open_cherry_pick_undoes_nothing() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.git(&["update-ref", "CHERRY_PICK_HEAD", &target]);
+        bed.write("a.txt", "mine\n");
+        bed.git(&["add", "a.txt"]);
+        let before = bed.status();
+        let got = merged(&bed, &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (local, before));
+        nothing_left(&bed);
+    }
+
+    // The branch moves last, so git has written every file when the hook says no.
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_words_its_no_like_git_does_not_stop_the_undo() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let hook = bed.root.join(".git/hooks/reference-transaction");
+        let body = "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\ngrep -q refs/heads/main || exit 0\n\
+                    echo 'fatal: Commit rejected by policy' >&2\nexit 1\n";
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, body).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let got = merged(&bed, &local, &target, &bed.opts);
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("by policy")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.read("a.txt"), "old text\n");
+        nothing_left(&bed);
+    }
+
+    #[test]
+    fn only_gits_own_words_about_a_signature_are_a_refusal() {
+        for (line, refusal) in [
+            ("fatal: Commit 1a2b3c4 does not have a GPG signature.", true),
+            (
+                "fatal: Commit 1a2b3c4 has a bad GPG signature allegedly by A.",
+                true,
+            ),
+            (
+                "fatal: Commit 1a2b3c4 has an untrusted GPG signature, allegedly by A.",
+                true,
+            ),
+            ("fatal: Commit rejected by policy", false),
+            (
+                "fatal: Commit message does not have a GPG signature.",
+                false,
+            ),
+            ("fatal: Commit 1a2b3c4 is not allowed here", false),
+        ] {
+            assert_eq!(refused(line), refusal, "{line}");
+        }
     }
 }
