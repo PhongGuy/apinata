@@ -3242,8 +3242,8 @@ merged the other branch into yours, or made yours from it, before it was replace
 amended. The other branch can also be one of another remote, such as the project you
 made a fork of; the message then names it as `upstream/main`. A team collection
 stops in the same way, with the command in the Team sync dialog; press Retry after
-you ran it. If a teammate pushed while you have such work unsent that your main
-branch or another remote's still has, team sync stops and names a `git merge` instead. It
+you ran it. If a teammate pushed while you have such work unsent, and the main branch
+of a remote still has that work, team sync stops and names a `git merge` instead. It
 keeps all your commits; press Retry after it. With the Read role this can come back
 after the next push of a teammate. If the server refused a secret and Retry would
 fold such work into one commit, team sync stops too and names the reset. A pull by
@@ -3256,7 +3256,9 @@ push it by force in a terminal, and later merge the main branch into it. Its old
 commits don't stop you while the main branch has all of them. Before such a push,
 Apinata asks the server whether that is still so. If the main branch has moved on,
 pull first. If the server has another main branch now, the message names two
-commands that tell Apinata.
+commands that tell Apinata. If a teammate pushed to your branch meanwhile, a pull
+names a `git merge`. Use that and not a rebase: a rebase copies the old commits, and
+Apinata can't recognize the copies if they are removed later.
 
 Know these limits:
 

@@ -367,7 +367,7 @@ pub(super) fn look(
     let mut here = fetched_from(root, remote, opts)?;
     // Only now: finding the drop also kept the old tips, which tell when this excuse is gone.
     let held_by = match own {
-        Some(own) => holds_all(root, own, here.default_branch(), &bases, opts)?,
+        Some(own) => holds_all(root, local, own, here.default_branch(), &bases, opts)?,
         None => None,
     };
     if held_by.is_some() && excuses == Excuses::Count {
@@ -419,16 +419,21 @@ pub(super) fn look(
 /// at `bases`. Not when a look has seen it drop any of that: it may only have it back by mistake.
 fn holds_all(
     root: &Path,
+    local: &str,
     own: &Team,
     main: Option<&Team>,
     bases: &[(Vec<u8>, String)],
     opts: &GitOptions,
 ) -> Result<Option<Team>, SyncError> {
     // What the server that is fetched from holds says nothing about another one.
-    let main = main.filter(|main| main.tracking != own.tracking && !own.two_servers);
+    let main = main.filter(|_| !own.two_servers);
     let Some(main) = main.filter(|_| !bases.is_empty()) else {
         return Ok(None);
     };
+    // By itself, which keeps its old tips: asked with the others, a branch that still holds the
+    // commits would hide that this one dropped them.
+    let alone = std::slice::from_ref(main);
+    dropped(root, local, alone, alone, opts)?;
     let below = format!("{DROPPED}{}/", hash(&main.tracking));
     let args = ["for-each-ref", "--format=%(objectname)", &below];
     let old = lines(root, &args, opts).map_err(from_git)?;

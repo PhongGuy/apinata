@@ -1096,6 +1096,38 @@ fn team_sync_sends_a_reused_branch() {
     }
 }
 
+/// Retry would fold my commits into one after the server refused a secret among them.
+#[cfg(unix)]
+#[test]
+fn a_stopped_squash_of_a_reused_branch_names_the_reset() {
+    let sb = Sandbox::new();
+    let a = my_reused(&sb, "old base", false);
+    sb.fake_tool("origin.git/hooks", "pre-receive", REFUSES_SECRETS);
+    write(&a, "environments/dev.yml", "value: s3cr3t\n");
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("the server's refusal", || {
+        let state = sync.status().state;
+        matches!(state, TeamState::Blocked(Block::Refused { .. }))
+    });
+    let head = rev(&sb, &a, "HEAD");
+    sync.retry();
+    let command = || match sync.status().state {
+        TeamState::Blocked(Block::Failed { message }) => {
+            let (_, rest) = message.split_once("folder: git ")?;
+            Some(rest.lines().next().unwrap().to_owned())
+        }
+        _ => None,
+    };
+    wait("the named command", || command().is_some());
+    let command = command().unwrap();
+    assert!(command.starts_with("reset --keep "), "{command}");
+    assert_eq!(rev(&sb, &a, "HEAD"), head);
+    sb.git(&a, &command.split(' ').collect::<Vec<_>>());
+    sync.retry();
+    wait("idle", || settled(&sync));
+    assert_eq!(rev(&sb, &a, "HEAD"), rev(&sb, &a, "origin/dev"));
+}
+
 /// Sync commits what I save by itself, so the commits that are kept for me have to follow, also while
 /// the server can't be reached.
 #[test]

@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
 use super::own_files::{path_list, refuse_own};
-use super::rebase::write_step;
+use super::rebase::{name_a_merge, write_step};
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
 use super::team_tips::{self, Excuses, Team, WayOut};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
@@ -249,8 +249,9 @@ fn rewritten_text(
 /// Fetch the upstream of the branch HEAD is on and fast-forward to it. A detached HEAD, an
 /// unborn branch, a missing upstream or any change refuses before the fetch; a diverged branch
 /// is refused after it, with nothing touched, and so is one that would replace a file git does not
-/// track here, or that holds commits the upstream dropped, which is `Rewritten`. Only `cancel` stops
-/// the fetch early.
+/// track here, or that holds commits the upstream dropped, which is `Rewritten`. When the remote's
+/// default branch holds those, only a diverged branch is refused, with a merge that keeps their ids.
+/// Only `cancel` stops the fetch early.
 pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulled, SyncError> {
     pull_reporting(root, cancel, opts, &mut || {})
 }
@@ -292,14 +293,14 @@ pub fn pull_reporting(
     // Before the counts: a server that went back gives nothing to pull there.
     let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
     let looked = team_tips::look(root, &remote, &head, Some(&team), Excuses::Count, opts)?;
-    if let Some(found) = looked.found
+    if let Some(found) = &looked.found
         // What another branch dropped may stay for now: nothing here gets a new id, and a push looks.
         && !found.other
     {
         return Err(team_tips::refusal(
             root,
             &remote,
-            &found,
+            found,
             Some(&team),
             &branch,
             &head,
@@ -320,6 +321,11 @@ pub fn pull_reporting(
             return Ok(pulled(head.clone()));
         }
         (0, _) => {}
+        // A rebase in a terminal, as `Diverged` advises, would hide those commits from every later look.
+        _ if looked.held_by.is_some() => {
+            let name = &team.name;
+            return Err(name_a_merge(root, name, false, &branch, &head, &oid, opts));
+        }
         _ => {
             return Err(SyncError::Diverged {
                 upstream,
@@ -751,9 +757,15 @@ fn still_main(
         Err(StreamError::Io(e)) => return Err(SyncError::Io(e)),
         Err(StreamError::Cancelled { .. }) => return Err(SyncError::Cancelled),
     };
-    if let Some((branch, tip)) = remote_head(&answer)
-        && team_tips::fetched_to(root, remote, branch, &main.tracking, opts)?
-    {
+    let Some((branch, tip)) = remote_head(&answer) else {
+        return Err(failed(format!(
+            "The server doesn't say which branch is the main branch of {remote}. Nothing was sent. Run \
+             this in the collection's folder, then push again:\n\
+             git fetch --prune {remote}\n\
+             If that doesn't help, the main branch has to be set on the server."
+        )));
+    };
+    if team_tips::fetched_to(root, remote, branch, &main.tracking, opts)? {
         return match tip == main.tip {
             true => Ok(()),
             false => Err(SyncError::Rejected {
