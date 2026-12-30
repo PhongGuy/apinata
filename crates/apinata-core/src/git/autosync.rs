@@ -178,6 +178,9 @@ pub fn squash_unpushed(
     let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
     // Before the counts: a server that went back gives nothing to pull there.
     let looked = team_tips::look(root, &remote, &local, Some(&team), Excuses::Ignore, opts)?;
+    // Another window may have pulled during the fetch. Going back to the old base would then bring
+    // back a file the team deleted, and drop the record of one that is stuck here.
+    stands(root, &branch, &local, opts)?;
     let done = match looked.found {
         None => squash_onto(
             root, &branch, &upstream, &local, &tip, copies, message, opts,

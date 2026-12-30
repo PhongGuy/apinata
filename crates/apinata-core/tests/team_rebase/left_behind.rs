@@ -2,13 +2,21 @@
 
 #[cfg(unix)]
 use super::case_pairs::{squashed, there_and_back};
+#[cfg(unix)]
+use super::half_done::LEFT;
 use super::half_done::{marked, text};
 #[cfg(unix)]
 use super::replay::signed;
 use super::*;
 #[cfg(unix)]
 use crate::common;
+#[cfg(unix)]
+use crate::git_support::real_git;
+#[cfg(unix)]
+use crate::git_sync::wrapped;
 
+#[cfg(unix)]
+use apinata_core::squash_unpushed;
 use apinata_core::{CommitError, GitError, commit_all};
 
 /// A pull by team sync or, with `by_hand`, the one behind the Pull button and `git pull`.
@@ -185,6 +193,9 @@ fn a_file_that_cannot_be_removed_is_not_committed_and_goes_at_the_next_try() {
         way.go(&sb, &col);
         assert_eq!(text(&col, "b.txt"), "theirs\n", "{way:?}");
         assert_eq!(text(&col, "new/name.yml"), "renamed\n");
+        if let Way::Conflict = way {
+            assert_eq!(text(&sb.path().join("copies"), "b.txt"), "mine\n");
+        }
         let head = rev(&sb, &col, "HEAD");
         write(&col, "own.yml", "mine\n");
         let got = commit_all(&col, "m", &sb.options());
@@ -221,5 +232,29 @@ fn an_amended_tip_does_not_bring_a_stuck_file_back() {
     commit_all(&col, "m", &sb.options()).unwrap().unwrap();
     let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(names, "own.yml\n");
+    assert!(clean(&sb, &col) && !marked(&sb, &col));
+}
+
+// The other window pulls while this one fetches, and leaves its record of the stuck files.
+#[cfg(unix)]
+#[test]
+fn a_squash_stops_when_another_window_pulled_meanwhile() {
+    let sb = Sandbox::new();
+    let (col, guard) = Way::Replay.closed(&sb);
+    let git = format!("'{}'", real_git().display());
+    let other = format!(
+        "local=$({git} rev-parse HEAD); {git} rebase -q origin/main; \
+         id=$({git} commit-tree 'HEAD^{{tree}}' -p \"$local\" -p HEAD -m x); \
+         {git} update-ref {LEFT} \"$id\""
+    );
+    let (opts, _) = wrapped(&sb, "other", "fetch", "", &other);
+    let copies = sb.path().join("copies");
+    let got = squash_unpushed(&col, "m", &copies, &CancelFlag::new(), &opts);
+    assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+    assert_eq!(rev(&sb, &col, "HEAD^"), rev(&sb, &col, "origin/main"));
+    assert_ne!(sb.git(&col, &["for-each-ref", LEFT]), "");
+    guard.restore();
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+    assert!(!col.join("ro").exists());
     assert!(clean(&sb, &col) && !marked(&sb, &col));
 }

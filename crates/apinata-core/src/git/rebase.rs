@@ -1031,8 +1031,10 @@ fn move_under(
     if let Some(lock) = known_lock(root, Some(branch), opts).map_err(failed)? {
         return Err(SyncError::Busy { lock });
     }
-    // One record at most. The caller has settled, so this one is another window's.
+    // One record at most. The caller has settled, so this one is another window's. Where that moved
+    // the branch too, `Dirty` has the caller start over, which settles the record.
     if settle::waiting(root, opts).map_err(from_git)? {
+        stands(root, branch, local, opts)?;
         return Err(failed(settle::BUSY.to_owned()));
     }
     // Callers of the merge that need this ask for it themselves.
@@ -2424,6 +2426,20 @@ mod move_tests {
         let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
         assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
         assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
+    }
+
+    // The other window has finished the same pull, so the caller only has to start over.
+    #[test]
+    fn a_record_of_a_move_that_took_the_branch_is_dirty() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.git(&["update-ref", LEFT, &local]);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (target, String::new()));
+        assert_ne!(bed.git(&["for-each-ref", LEFT]), "");
         assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
     }
 
