@@ -322,8 +322,8 @@ fn a_save_during_the_replay_survives() {
     assert!(!marked(&sb, &col));
 }
 
-// The fallback asks for the merge base first, so a save made there is newer than every check
-// but the one right before the reset.
+// The merge bases are asked for after the pull looked at the files, so a save made there is newer
+// than every check but the one right before the copies.
 #[cfg(unix)]
 #[test]
 fn a_save_before_the_fallback_resets_is_kept() {

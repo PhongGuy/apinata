@@ -20,7 +20,7 @@ fn rename_mine(name: &str) -> String {
 }
 
 /// Commits `files` here. A folder that a deletion leaves empty goes too, so a file can follow.
-fn commit_mine(sb: &Sandbox, col: &Path, files: Files<'_>) {
+pub(super) fn commit_mine(sb: &Sandbox, col: &Path, files: Files<'_>) {
     for (rel, text) in files {
         if let Some(text) = text {
             write(col, rel, text);
@@ -35,7 +35,7 @@ fn commit_mine(sb: &Sandbox, col: &Path, files: Files<'_>) {
 }
 
 /// Nothing of a conflict was kept outside the repository.
-fn nothing_kept(sb: &Sandbox) -> bool {
+pub(super) fn nothing_kept(sb: &Sandbox) -> bool {
     let kept = ["copies", "copies.deleted"];
     kept.iter().all(|dir| !sb.path().join(dir).exists())
 }

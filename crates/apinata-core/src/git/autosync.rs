@@ -6,13 +6,13 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use super::branch::{self, Untracked, lines};
+use super::branch::{self, Untracked};
 use super::dotenv::{
     Exposed, Linked, exclude_dotenv, first_to_go, folder_in_the_way, hide_dotenv, linked_dotenv,
     release_dotenv, unstage_dotenv,
 };
 use super::own_files::refuse_own;
-use super::rebase::{PRE_SYNC, follow, head, refuse_pair, replay_onto, write_step};
+use super::rebase::{PRE_SYNC, bases, follow, head, refuse_pair, replay_onto, write_step};
 use super::settle::{full_id, shown, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
@@ -135,8 +135,8 @@ fn uncommitted(e: Exposed) -> GitError {
 /// onto the upstream tip, so blobs only the dropped commits held are no longer pushed. The tip from
 /// before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do two names on the upstream
 /// that are one file on this disk, and a file that git does not track here and the upstream would
-/// replace. `FileAgainstFolder` is found while replaying, so nothing is moved onto the upstream, but my
-/// commits stay folded into one. When the team replaced its history, only what came after the last
+/// replace, and `NoSharedCommit` when the two have no commit in common. `FileAgainstFolder` is found
+/// while replaying, so nothing is moved onto the upstream, but my commits stay folded into one. When the team replaced its history, only what came after the last
 /// commit shared with the old one is folded, which is `Rewritten`. Old histories that disagree, commits
 /// that only another branch dropped, and dropped ones that the main branch holds are the error of that
 /// name.
@@ -225,8 +225,8 @@ fn squash_onto(
         return Ok(RebasePulled::FastForwarded { to: tip.to_owned() });
     }
 
-    let base = lines(root, &["merge-base", local, tip], opts).map_err(from_git)?;
-    let base = base.trim();
+    let bases = bases(root, local, tip, opts)?;
+    let base = bases.first().ok_or(SyncError::NoSharedCommit)?;
     let Some(squashed) = squash_to(root, local, base, message, opts)? else {
         // The unpushed commits cancel out: what is left is the upstream's own history.
         if base == tip {

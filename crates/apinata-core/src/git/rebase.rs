@@ -98,9 +98,9 @@ pub enum ConflictKind {
 /// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
 /// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
 /// disagree, and commits that only another branch dropped, are the error of that name. A file in the
-/// way that git does not track here is `InTheWay`, and nothing is moved. When the fallback would drop a
-/// file of the team's for a file or folder of mine, it is `FileAgainstFolder`, and nothing is moved
-/// either. When another program moves the branch meanwhile, the pull starts over once.
+/// way that git does not track here is `InTheWay`, and nothing is moved. Neither is it without a commit
+/// in common, which is `NoSharedCommit`, nor when the fallback would drop a file of the team's for a
+/// file or folder of mine, which is `FileAgainstFolder`. When another program moves the branch meanwhile, the pull starts over once.
 pub fn rebase_pull(
     root: &Path,
     copies: &Path,
@@ -326,6 +326,10 @@ pub(super) fn replay_onto(
     // Replayed commits need a committer, and the fallback commit an author too.
     if !has_identity(root, opts).map_err(from_git)? {
         return Err(SyncError::NoIdentity);
+    }
+    // Without one, everything the team removed would count as mine and be sent again.
+    if base.is_none() {
+        bases(root, local, remote, opts)?;
     }
     let tip = match replay(root, local, remote, base, opts)? {
         Replayed::Clean(tip) => tip,
@@ -740,7 +744,7 @@ fn refused(stderr: &str) -> bool {
 /// when that holds two names that are one file here, `FileAgainstFolder` when one of mine takes the
 /// place of something on `remote`, `InTheWay` when it would replace a file that git does not track.
 /// An error leaves the copies as they were. What is local and what is the remote's counts from
-/// `base`, or without one from their last shared commit.
+/// `base`, or without one from every merge base.
 fn fall_back(
     root: &Path,
     branch: &str,
@@ -750,32 +754,33 @@ fn fall_back(
     base: Option<&str>,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
-    let mine_after = |base: &str| changed(root, base, local, opts);
-    let (base, mine) = match base {
-        None => {
-            let base = lines(root, &["merge-base", local, remote], opts).map_err(from_git)?;
-            let base = base.trim().to_owned();
-            let mine = mine_after(&base)?;
-            (base, mine)
-        }
+    let bases = match base {
+        None => bases(root, local, remote, opts)?,
+        Some(base) => vec![base.to_owned()],
+    };
+    let mine = match base {
+        None => changed_since(root, &bases, local, opts)?,
         Some(base) => {
-            let mut mine = mine_after(base)?;
+            let mut mine = changed(root, base, local, opts)?;
             // A part of the new history that I merged by hand is not mine: what the team deleted
             // since would come back.
             if let Some(merged) = merge_base(root, local, remote, opts)?
                 && !is_ancestor(root, &merged, base, opts).map_err(from_git)?
             {
-                let since = mine_after(&merged)?;
+                let since = changed(root, &merged, local, opts)?;
                 mine.retain(|path, _| since.contains_key(path));
             }
-            (base.to_owned(), mine)
+            mine
         }
     };
-    let base = base.as_str();
-    let theirs = changed(root, base, remote, opts)?;
+    let theirs = changed_since(root, &bases, remote, opts)?;
     // Held to the end: another window's pull must not meet copies that this one may take back.
     let guard = lock_moves(root, opts)?;
-    let alone = |(path, _): &(&Vec<u8>, &Entry)| !theirs.contains_key(*path);
+    let alone = |(path, l): &(&Vec<u8>, &Entry)| match theirs.get(*path) {
+        None => true,
+        // The same text on both sides and a mode that only I set.
+        Some(r) => base.is_none() && l.id == r.id && l.mode != r.mode && !r.new_mode,
+    };
     let alone: Vec<_> = mine.iter().filter(alone).collect();
     let target = match alone.is_empty() {
         true => remote.to_owned(),
@@ -798,7 +803,7 @@ fn fall_back(
         if l.mode == SUBMODULE {
             let shown = match &mut shown {
                 Some(shown) => shown,
-                none => none.insert(listed(root, base, local, &[], opts)?),
+                none => none.insert(listed_since(root, &bases, local, &[], opts)?),
             };
             if !shown.contains_key(path) {
                 continue;
@@ -838,6 +843,27 @@ fn fall_back(
         kept.folders.clear();
     }
     moved.map(|()| RebasePulled::Conflicted { to: target, paths })
+}
+
+/// The commits that `local` and `remote` are compared with: all of their merge bases, never none.
+/// `NoSharedCommit` without one.
+pub(super) fn bases(
+    root: &Path,
+    local: &str,
+    remote: &str,
+    opts: &GitOptions,
+) -> Result<Vec<String>, SyncError> {
+    let args = ["merge-base", "--all", local, remote];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(from_git(out.failed(&args)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let bases: Vec<_> = text.lines().map(str::to_owned).collect();
+    match bases.is_empty() {
+        true => Err(SyncError::NoSharedCommit),
+        false => Ok(bases),
+    }
 }
 
 /// The last commit that `a` and `b` share, `None` when they share nothing.
@@ -953,7 +979,7 @@ fn commit_on(
     let mut changes = given.to_vec();
     changes.sort_by_key(|(_, entry)| entry.mode != GONE);
     let mut input = Vec::new();
-    for (path, Entry { mode, id }) in changes {
+    for (path, Entry { mode, id, .. }) in changes {
         input.extend_from_slice(format!("{mode} {id}\t").as_bytes());
         input.extend_from_slice(path);
         input.push(0);
@@ -1008,6 +1034,8 @@ fn refuse_dropped(
 struct Entry {
     mode: String,
     id: String,
+    /// Whether a commit it was compared with has another mode there, or no such path.
+    new_mode: bool,
 }
 
 const GONE: &str = "000000";
@@ -1022,6 +1050,35 @@ fn changed(
     opts: &GitOptions,
 ) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
     listed(root, from, to, &["--ignore-submodules=none"], opts)
+}
+
+/// `changed` from each of `bases`, as one list.
+fn changed_since(
+    root: &Path,
+    bases: &[String],
+    to: &str,
+    opts: &GitOptions,
+) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
+    listed_since(root, bases, to, &["--ignore-submodules=none"], opts)
+}
+
+/// `listed` from each of `bases`, as one list.
+fn listed_since(
+    root: &Path,
+    bases: &[String],
+    to: &str,
+    flags: &[&str],
+    opts: &GitOptions,
+) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
+    let mut all: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
+    for base in bases {
+        for (path, entry) in listed(root, base, to, flags, opts)? {
+            // Each list has the path as it is in `to`, so only the comparison can differ.
+            let new_mode = entry.new_mode;
+            all.entry(path).or_insert(entry).new_mode |= new_mode;
+        }
+    }
+    Ok(all)
 }
 
 /// `changed` with `flags` for git; without one, what git was told to hide is left out.
@@ -1047,11 +1104,15 @@ fn listed(
     while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
         // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
         let meta = String::from_utf8_lossy(meta);
-        let [_, mode, _, id, _] = meta.split(' ').collect::<Vec<_>>()[..] else {
+        let [old_mode, mode, _, id, _] = meta.split(' ').collect::<Vec<_>>()[..] else {
             return Err(failed(format!("unexpected diff-tree output: {meta}")));
         };
-        let (mode, id) = (mode.to_owned(), id.to_owned());
-        changed.insert(path.to_vec(), Entry { mode, id });
+        let entry = Entry {
+            mode: mode.to_owned(),
+            id: id.to_owned(),
+            new_mode: old_mode.trim_start_matches(':') != mode,
+        };
+        changed.insert(path.to_vec(), entry);
     }
     Ok(changed)
 }

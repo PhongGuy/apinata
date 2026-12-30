@@ -3201,6 +3201,14 @@ access, ask a teammate to rename theirs. Sync can miss this when you first
 committed the very same file as your teammate and then made it a folder: it then
 takes theirs out.
 
+Sync also stops when your copy and the team's have no commit in common. This can
+happen when the team replaced its whole history and Apinata never saw the old one.
+It changes nothing then. To go on, close Apinata and copy the whole collection
+folder to another place. Run `git reset --hard "@{u}"` in the collection's folder,
+which replaces your saved work with the team's. Put back only what you changed
+yourself, since the team may have removed the rest on purpose, and open Apinata
+again. Keep the copy until you have checked that nothing of yours is missing.
+
 A pull never replaces a file of yours that git doesn't track, such as your own
 `.env`, when a teammate shares one with the same name. If you have no `.env`, or
 the same one, the shared one arrives and git tracks it from then on. If yours
