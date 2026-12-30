@@ -3244,10 +3244,12 @@ made a fork of; the message then names it as `upstream/main`. A team collection
 stops in the same way, with the command in the Team sync dialog; press Retry after
 you ran it. If a teammate pushed while you have such work unsent that another
 remote's main branch still has, team sync stops and names a `git merge` instead. It
-keeps all your commits; press Retry after it. A pull by hand still works. Pushes go
-on stopping until the removed commits are out of your branch, however long ago they
-were removed. Git itself doesn't check this, so `git push` in a terminal sends the
-branch as it is.
+keeps all your commits; press Retry after it. With the Read role this can come back
+after the next push of a teammate. If the server refused a secret and Retry would
+fold such work into one commit, team sync stops too and names the reset. A pull by
+hand still works. Pushes go on stopping until the removed commits are out of your
+branch, however long ago they were removed. Git itself doesn't check this, so
+`git push` in a terminal sends the branch as it is.
 
 Know these limits:
 
@@ -3259,10 +3261,10 @@ Know these limits:
 - Apinata knows only what was fetched. If nobody fetched here since a branch was
   replaced, or the branch was deleted or renamed after that, its removed commits
   can still go along with another branch.
-- With more than one remote, a push also stops when a teammate sets the main branch of
-  their fork back. Work that was merged into another remote's main branch doesn't stop
-  it, once Apinata knows which branch that is; `git remote set-head <remote> --auto`
-  tells it.
+- With more than one remote, a push also stops when a teammate sets the main branch
+  of their fork back. Work that was merged into another remote's main branch doesn't
+  stop it, once Apinata knows the main branch of both remotes;
+  `git remote set-head <remote> --auto` for each of them tells it.
 - For the same reason, a removed commit can still be sent while another remote's main
   branch has it. For example, the main project removed it too, but that wasn't fetched
   here; or it was removed from a side branch that a fork had merged into its main

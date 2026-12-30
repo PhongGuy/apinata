@@ -1466,6 +1466,7 @@ fn merged_as_named(sb: &Sandbox, col: &Path) {
 fn a_team_pull_does_not_copy_an_excused_drop() {
     let sb = Sandbox::new();
     let col = reused(&sb, "old base", false, true);
+    sb.git(&col, &["config", "merge.ff", "only"]);
     pushed_to_work(&sb, "theirs.txt");
     merged_as_named(&sb, &col);
     assert_eq!(team(&sb, &col).unwrap(), RebasePulled::UpToDate);

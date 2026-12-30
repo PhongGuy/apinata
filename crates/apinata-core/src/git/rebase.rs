@@ -229,7 +229,7 @@ fn name_a_merge(
          from it. The main branch of another remote still has them. A pull would copy them, and \
          Apinata could no longer recognize them. Nothing was changed.\n\
          To take in what is new and keep your commits as they are, run this in the collection's \
-         folder: git merge {tip:.12}\n\
+         folder: git merge --no-ff {tip:.12}\n\
          If git reports a conflict, git merge --abort takes you back. Then try again."
     ))
 }
