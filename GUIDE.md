@@ -2751,6 +2751,13 @@ the tab turns into the request's own tab, and a request tab whose file breaks on
 disk turns into the read-only tab instead of closing. A tab with unsaved edits keeps
 its banner. A folder that cannot be read is listed too, with Show in file manager.
 
+Drag requests and folders in the sidebar to arrange them. A line or a filled row
+shows where the item lands. Near the top or bottom edge of the list, hold the drag
+still and the list scrolls, faster the closer you are to the edge. Hold it over a
+closed folder for half a second and the folder opens, so you can pick a place inside.
+It stays open when you drop something in it, and closes again when you don't. Escape
+cancels the drag, and so does hiding the sidebar or switching to another window.
+
 Delete in the sidebar moves the selected items to the system trash, and Undo on the
 notice that follows, or in Recent notices, puts them back. When unsaved edits would go
 with an item, the app asks first, even when the filter hides them: Undo brings the
