@@ -466,15 +466,30 @@ fn name_foreign(top: &Path, changes: &[Change]) {
     }
 }
 
-/// Both refs, each with its id and the parents of its commit, from one git call. A git that fails
-/// here has no repository or refuses this one, which the caller's own git call reports.
+/// Both refs, each with its id and the parents of its commit, from one git call. A ref whose commit
+/// git cannot read is `Unfinished`. A git that lists neither has no repository or refuses this one,
+/// which the caller's own git call reports.
 fn records(root: &Path, options: &GitOptions) -> Result<Records, GitError> {
     // Not `rev-parse`, which would also take a tag or branch of this name that a fetch brought.
-    let format = "--format=%(refname) %(objectname) %(parent)";
-    let out = run::git(&["for-each-ref", format, LEFT_REF, MOVE_REF], root, options)?;
-    let text = match out.status.success() {
-        true => String::from_utf8_lossy(&out.stdout),
-        false => "".into(),
+    let list = |format: &str, names: &[&str]| -> Result<Option<String>, GitError> {
+        let out = run::git(&[&["for-each-ref", format], names].concat(), root, options)?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        Ok(out.status.success().then_some(text))
+    };
+    let whole = "--format=%(refname) %(objectname) %(parent)";
+    let text = match list(whole, &[LEFT_REF, MOVE_REF])? {
+        Some(text) => text,
+        // One unreadable commit fails the call for both refs; their names alone need no commit.
+        None => {
+            let names = list("--format=%(refname)", &[LEFT_REF, MOVE_REF])?.unwrap_or_default();
+            let mut text = String::new();
+            for name in [LEFT_REF, MOVE_REF] {
+                if names.lines().any(|line| line == name) {
+                    text += &list(whole, &[name])?.ok_or_else(|| unreadable(name))?;
+                }
+            }
+            text
+        }
     };
     // Compared whole, since git also lists the refs below a name.
     let find = |name: &'static str| {
@@ -1686,6 +1701,24 @@ fn not_closed(e: GitError) -> GitError {
         "A pull is done, but Apinata could not clean up after it: {}. Nothing is lost. {advice}, \
          then try again.",
         what.trim_end_matches('.')
+    ))
+}
+
+/// Git cannot read the commit of the ref `name`, so nobody knows which files its pull was about.
+fn unreadable(name: &str) -> GitError {
+    let (what, look) = match name {
+        LEFT_REF => (
+            "A pull is done, but git cannot read its record, so a file your team deleted may still \
+             be here",
+            "Look for such a file among the changed files",
+        ),
+        _ => (
+            "A pull may be half done here, and git cannot read its record",
+            "Compare the changed files with the last commit",
+        ),
+    };
+    GitError::Unfinished(format!(
+        "{what}. Apinata changed nothing. {look}, then run git update-ref -d {name} and try again."
     ))
 }
 
@@ -3207,5 +3240,66 @@ mod tests {
         }
         settle_move(&bed.root, &bed.opts).unwrap();
         assert_eq!(refs(&bed), (false, false));
+    }
+
+    /// Leave the commit behind the ref `name` as an empty file, or without one.
+    #[cfg(unix)]
+    fn lose_commit(bed: &Bed, name: &str, empty: bool) {
+        let id = bed.git(&["rev-parse", name]);
+        let (folder, file) = id.trim().split_at(2);
+        let path = bed.root.join(".git/objects").join(folder).join(file);
+        fs::remove_file(&path).unwrap();
+        if empty {
+            fs::write(&path, "").unwrap();
+        }
+    }
+
+    // A power loss can leave the commit empty.
+    #[cfg(unix)]
+    #[test]
+    fn a_move_whose_commit_is_unreadable_is_named_until_its_ref_goes() {
+        for empty in [true, false] {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+            let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+            started(&bed, &local, &target);
+            bed.write("a.txt", "new te");
+            lose_commit(&bed, MOVE_REF, empty);
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.contains("may be half done"), "{text}");
+            let way_out = format!("git update-ref -d {MOVE_REF}");
+            assert!(text.contains(&way_out), "{text}");
+            assert_eq!((bed.head(), bed.read("a.txt")), (local, "new te".into()));
+            bed.git(&["update-ref", "-d", MOVE_REF]);
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("a.txt"), "new te");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_whose_commit_is_unreadable_does_not_hide_a_move() {
+        for empty in [true, false] {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))]);
+            let middle = bed.commit(&[("gone.yml", None)]);
+            let target = bed.commit(&[("a.txt", Some("new\n"))]);
+            started(&bed, &local, &middle);
+            record(&bed);
+            started(&bed, &middle, &target);
+            bed.write("a.txt", "new\n");
+            bed.write("gone.yml", "theirs\n");
+            lose_commit(&bed, LEFT_REF, empty);
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.starts_with("A pull is done, but "), "{text}");
+            let way_out = format!("git update-ref -d {LEFT_REF}");
+            assert!(text.contains(&way_out), "{text}");
+            assert_eq!(bed.status(), " M a.txt\n?? gone.yml\n");
+            bed.git(&["update-ref", "-d", LEFT_REF]);
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("a.txt"), "old\n");
+            assert_eq!(bed.read("gone.yml"), "theirs\n");
+            assert_eq!(refs(&bed), (false, false));
+        }
     }
 }
