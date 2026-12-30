@@ -715,6 +715,11 @@ impl Driver {
                 let error = SyncError::Twins { name, other, here };
                 return TeamEvent::PullFailed(classify(&error));
             }
+            Err(SyncError::FileAgainstFolder { name, .. }) if self.machine.role() == Role::Read => {
+                let here = false;
+                let error = SyncError::FileAgainstFolder { name, here };
+                return TeamEvent::PullFailed(classify(&error));
+            }
             // A pull goes over to a new history by itself when it can, so what is left needs the person.
             Err(e @ SyncError::Rewritten { .. }) => {
                 let message = redact_token(&redact_url(&e.to_string()));

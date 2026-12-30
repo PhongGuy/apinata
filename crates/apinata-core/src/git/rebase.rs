@@ -3,7 +3,7 @@
 //! conflicted path are kept outside the repository, and the same step goes to the remote tip, with
 //! the local changes that did not conflict in one commit on top.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -98,8 +98,9 @@ pub enum ConflictKind {
 /// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
 /// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
 /// disagree, and commits that only another branch dropped, are the error of that name. A file in the
-/// way that git does not track here is `InTheWay`, and nothing is moved. When another program moves
-/// the branch meanwhile, the pull starts over once.
+/// way that git does not track here is `InTheWay`, and nothing is moved. When the fallback would drop a
+/// file of the team's for a file or folder of mine, it is `FileAgainstFolder`, and nothing is moved
+/// either. When another program moves the branch meanwhile, the pull starts over once.
 pub fn rebase_pull(
     root: &Path,
     copies: &Path,
@@ -736,9 +737,10 @@ fn refused(stderr: &str) -> bool {
 
 /// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
 /// are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
-/// when that holds two names that are one file here, `InTheWay` when it would replace a file that
-/// git does not track. An error leaves the copies as they were. What is local and what is the
-/// remote's counts from `base`, or without one from their last shared commit.
+/// when that holds two names that are one file here, `FileAgainstFolder` when one of mine takes the
+/// place of something on `remote`, `InTheWay` when it would replace a file that git does not track.
+/// An error leaves the copies as they were. What is local and what is the remote's counts from
+/// `base`, or without one from their last shared commit.
 fn fall_back(
     root: &Path,
     branch: &str,
@@ -782,6 +784,7 @@ fn fall_back(
     refuse_pair(root, local, &target, opts)?;
     let mut paths = Vec::new();
     let mut texts = Vec::new();
+    let mut shown = None;
     for (path, l) in &mine {
         let Some(r) = theirs.get(path) else { continue };
         let kind = match (l.mode == GONE, r.mode == GONE) {
@@ -790,6 +793,17 @@ fn fall_back(
             (_, true) => ConflictKind::DeletedRemotely,
             _ => ConflictKind::BothChanged,
         };
+        // A submodule that both moved has no text to keep. Where git was told to hide it, theirs
+        // stays, since a failure would stop every pull.
+        if l.mode == SUBMODULE {
+            let shown = match &mut shown {
+                Some(shown) => shown,
+                none => none.insert(listed(root, base, local, &[], opts)?),
+            };
+            if !shown.contains_key(path) {
+                continue;
+            }
+        }
         let name = String::from_utf8_lossy(path).into_owned();
         let rel = settle::rel_path(path)
             .map_err(|_| failed(format!("{name} is no file name on this computer")))?;
@@ -907,7 +921,8 @@ fn set(at: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
 }
 
 /// A commit on `remote` with `changes` on top, made in an index of its own: the user's index and
-/// files are not touched, and no path is an argument.
+/// files are not touched, and no path is an argument. `FileAgainstFolder` when one of them would
+/// take the place of anything else on `remote`.
 fn commit_on(
     guard: &MoveLock,
     root: &Path,
@@ -934,7 +949,8 @@ fn commit_on(
         }
     };
     // Removals go first: such a name may be the folder of a new one.
-    let mut changes = changes.to_vec();
+    let given = changes;
+    let mut changes = given.to_vec();
     changes.sort_by_key(|(_, entry)| entry.mode != GONE);
     let mut input = Vec::new();
     for (path, Entry { mode, id }) in changes {
@@ -945,11 +961,47 @@ fn commit_on(
     git(&["read-tree", remote], None)?;
     git(&["update-index", "-z", "--index-info"], Some(input))?;
     let tree = git(&["write-tree"], None)?;
+    // Before signing, which may ask for a passphrase.
+    refuse_dropped(root, remote, &tree, given, opts)?;
     // Only `git commit` follows this setting by itself.
     let sign = settle::config_bool(root, "commit.gpgSign", false, opts).map_err(from_git)?;
     let sign = if sign { &["-S"][..] } else { &[] };
     let args = ["-p", remote, "-m", FALLBACK_MESSAGE, &tree];
     git(&[&["commit-tree"], sign, &args].concat(), None)
+}
+
+/// `FileAgainstFolder` when `tree` differs from `remote` in a path that is not in `given`: git
+/// dropped it for one of those. Changes nothing.
+fn refuse_dropped(
+    root: &Path,
+    remote: &str,
+    tree: &str,
+    given: &[(&Vec<u8>, &Entry)],
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let given: HashMap<&[u8], &Entry> = given.iter().map(|(p, e)| (p.as_slice(), *e)).collect();
+    let differs = changed(root, remote, tree, opts)?;
+    let Some(lost) = differs.keys().find(|path| !given.contains_key(&path[..])) else {
+        return Ok(());
+    };
+    let stays = |path: &[u8]| given.get(path).is_some_and(|entry| entry.mode != GONE);
+    let mut folders = (0..lost.len()).filter(|&at| lost[at] == b'/');
+    let name = match folders.find(|&at| stays(&lost[..at])) {
+        Some(at) => &lost[..at],
+        None => &lost[..],
+    };
+    let below = |path: &&[u8]| {
+        path.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(b"/"))
+    };
+    let mine = stays(name) || given.keys().any(|path| below(path) && stays(path));
+    let name = String::from_utf8_lossy(name).into_owned();
+    Err(match mine {
+        true => SyncError::FileAgainstFolder { name, here: true },
+        false => failed(format!(
+            "The pull would have dropped {name}, which your team has, so nothing was changed."
+        )),
+    })
 }
 
 /// Git's mode and id of a path in a commit; `GONE` and zeros where the commit lacks it.
@@ -959,16 +1011,33 @@ struct Entry {
 }
 
 const GONE: &str = "000000";
+const SUBMODULE: &str = "160000";
 
 /// The paths that differ between `from` and `to`, renames counted as a delete and an add, each
-/// as it is in `to`.
+/// as it is in `to`. Submodules that git was told to hide are in it too.
 fn changed(
     root: &Path,
     from: &str,
     to: &str,
     opts: &GitOptions,
 ) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
-    let args = ["diff-tree", "-r", "-z", "--no-renames", from, to];
+    listed(root, from, to, &["--ignore-submodules=none"], opts)
+}
+
+/// `changed` with `flags` for git; without one, what git was told to hide is left out.
+fn listed(
+    root: &Path,
+    from: &str,
+    to: &str,
+    flags: &[&str],
+    opts: &GitOptions,
+) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
+    let args = [
+        &["diff-tree", "-r", "-z", "--no-renames"],
+        flags,
+        &[from, to],
+    ]
+    .concat();
     let out = run::git(&args, root, opts).map_err(from_git)?;
     if !out.status.success() {
         return Err(from_git(out.failed(&args)));

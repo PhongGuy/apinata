@@ -72,7 +72,7 @@ pub(super) fn ignores_case(col: &Path) -> bool {
 }
 
 /// The text of the refusal.
-fn told<T: Debug, E: Display>(got: Result<T, E>) -> String {
+pub(super) fn told<T: Debug, E: Display>(got: Result<T, E>) -> String {
     match got {
         Err(e) => e.to_string(),
         Ok(done) => panic!("expected a refusal, got {done:?}"),
@@ -86,7 +86,7 @@ fn in_head(first: &str, second: &str) -> String {
     )
 }
 
-fn start(sb: &Sandbox, col: &Path, role: Role) -> TeamSync {
+pub(super) fn start(sb: &Sandbox, col: &Path, role: Role) -> TeamSync {
     let config = TeamConfig::new(
         col.to_path_buf(),
         sb.path().join("copies"),
@@ -100,7 +100,7 @@ fn start(sb: &Sandbox, col: &Path, role: Role) -> TeamSync {
 }
 
 /// Wait until sync is up to date (`None`) or stopped with exactly this text.
-fn wait_for(sync: &TeamSync, blocked: Option<&str>) {
+pub(super) fn wait_for(sync: &TeamSync, blocked: Option<&str>) {
     let begun = Instant::now();
     loop {
         let status = sync.status();
@@ -784,7 +784,7 @@ fn refused(sb: &Sandbox, col: &Path, want: &str) {
     refused_by(pulled, sb, col, want);
 }
 
-fn refused_by(go: Go, sb: &Sandbox, col: &Path, want: &str) {
+pub(super) fn refused_by(go: Go, sb: &Sandbox, col: &Path, want: &str) {
     let before = (rev(sb, col, "HEAD"), snapshot(col));
     assert_eq!(told(go(sb, col)), want);
     assert_eq!((rev(sb, col, "HEAD"), snapshot(col)), before);

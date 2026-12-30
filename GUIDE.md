@@ -3125,8 +3125,12 @@ and Keep theirs or Use mine settles it. When you deleted a file that a teammate
 changed, Delete again moves it to the trash; without a trash it asks before
 deleting it for good. If the name of the file or of a folder above it is spelled
 differently on disk by then, even only in capitals, Delete again and Use mine
-change nothing and say so. Offline, changes are committed and pushed once the
-server is back. Syncing needs git 2.31 or newer.
+change nothing and say so. Use mine does the same when a file now has the name of
+the folder your side was in: rename that file first, then choose Use mine again.
+Offline, changes are committed and pushed once the server is back. If a teammate's
+changes meet several commits of yours that aren't pushed yet, sync may combine
+yours into one, and messages that you wrote yourself are then gone from the branch.
+Syncing needs git 2.31 or newer.
 
 Automatic sync never sends a new `.env`, since it may hold secrets; to share one
 on purpose, commit it by hand with `git add -f`.
@@ -3190,6 +3194,14 @@ own `foo.yml` by mistake, `git restore --staged -- foo.yml` takes it out again.
 Run the same command with the new name when sync says that git's index could not
 be corrected. Put a name with special characters in single quotes, or in Command
 Prompt in double quotes.
+
+A name can't be a file on one side and a folder on the other either. When you add
+a folder `a` and a teammate adds a file `a`, or the other way round, sync stops,
+changes nothing and names it. Rename yours and choose Retry; both are kept. A file
+that the sidebar doesn't show can be renamed in your file manager. With read-only
+access, ask a teammate to rename theirs. Sync can miss this when you first
+committed the very same file as your teammate and then made it a folder: it then
+takes theirs out.
 
 A pull never replaces a file of yours that git doesn't track, such as your own
 `.env`, when a teammate shares one with the same name. If you have no `.env`, or

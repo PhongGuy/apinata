@@ -635,3 +635,26 @@ fn a_replaced_history_says_what_changed_and_where_the_old_files_are() {
     status.replaced = Some(Replaced::new(3, "a1".into()));
     assert_eq!(problem_lines(&status, 0, 0), ["In sync.".to_owned(), text]);
 }
+
+#[test]
+fn use_mine_names_the_way_out_only_for_a_file_in_the_way() {
+    let (mine, delete) = (ClashAnswer::UseMine, ClashAnswer::DeleteAgain);
+    let there = "something else is in the place of the file or a folder above it";
+    assert_eq!(
+        clash_text(mine, &ClashError::NotAFile),
+        format!(
+            "{there}, so nothing was written and your side is still kept. Rename what is there \
+             and try again, or choose Keep theirs to drop your side."
+        )
+    );
+    for (answer, error) in [
+        (delete, ClashError::NotAFile),
+        (ClashAnswer::DeleteWithoutTrash, ClashError::NotAFile),
+        (mine, ClashError::Linked),
+        (delete, ClashError::Linked),
+        (mine, ClashError::UnsafeName),
+    ] {
+        let want = format!("{error}, so nothing was changed.");
+        assert_eq!(clash_text(answer, &error), want);
+    }
+}

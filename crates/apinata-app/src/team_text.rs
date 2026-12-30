@@ -27,6 +27,10 @@ pub fn clash_text(answer: ClashAnswer, error: &ClashError) -> String {
         ClashError::TrashCannotHold { why } => format!(
             "{why}, so nothing was deleted. Delete it in your file manager, or choose Keep theirs."
         ),
+        ClashError::NotAFile if matches!(answer, ClashAnswer::UseMine) => format!(
+            "{error}, so nothing was written and your side is still kept. Rename what is there \
+             and try again, or choose Keep theirs to drop your side."
+        ),
         ClashError::Linked | ClashError::NotAFile | ClashError::UnsafeName => {
             format!("{error}, so nothing was changed.")
         }
