@@ -30,7 +30,7 @@ const LEFT_REF: &str = "refs/worktree/apinata-left";
 const LOCK: &str = "apinata-move.lock";
 /// How the names of the folders in the git dir start that an end is written to.
 pub(super) const FOLDER: &str = "apinata-move-";
-const BUSY: &str =
+pub(super) const BUSY: &str =
     "Another Apinata window or command is finishing a pull here. Try again in a moment.";
 
 /// The lock a move and its undo hold; `dir` is the absolute git dir it lies in.
@@ -215,6 +215,11 @@ pub fn settle_move(root: &Path, options: &GitOptions) -> Result<(), GitError> {
         }
         _ => Ok(()),
     }
+}
+
+/// Whether a finished move still waits for files.
+pub(super) fn waiting(root: &Path, options: &GitOptions) -> Result<bool, GitError> {
+    Ok(records(root, options)?.left.is_some())
 }
 
 /// Close the move `id`, which git has finished: drop its ref when nothing is left at `gone`, else
@@ -1333,7 +1338,7 @@ fn deleted(changes: &[Change]) -> impl Iterator<Item = &Change> {
 }
 
 /// Whether something that is no folder is still at one of `gone`. One look at the disk each.
-pub(super) fn any_left(gone: &[PathBuf]) -> bool {
+fn any_left(gone: &[PathBuf]) -> bool {
     gone.iter().any(|path| still_there(path))
 }
 
@@ -1350,7 +1355,7 @@ fn still_there(path: &Path) -> bool {
 /// nor the index has it, wherever HEAD is; all others stay. `Ok` when none is left over any more,
 /// `NotRemoved` for the first that would not go or that git cannot compare. `Unfinished` once git
 /// holds a lock: from then on nothing is removed.
-pub(super) fn clear_left(
+fn clear_left(
     top: &Path,
     lock: &MoveLock,
     local: &str,

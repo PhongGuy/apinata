@@ -1031,10 +1031,16 @@ fn move_under(
     if let Some(lock) = known_lock(root, Some(branch), opts).map_err(failed)? {
         return Err(SyncError::Busy { lock });
     }
+    // One record at most. The caller has settled, so this one is another window's.
+    if settle::waiting(root, opts).map_err(from_git)? {
+        return Err(failed(settle::BUSY.to_owned()));
+    }
     // Callers of the merge that need this ask for it themselves.
     if let Mover::Reset = mover {
         refuse_pair(root, local, target, opts)?;
     }
+    // Asked before the move, which may take the folder `root` with it.
+    let top = settle::top_folder(root, opts).map_err(from_git)?;
     let gone = settle::prove(root, guard, local, target, opts);
     let gone = gone.map_err(|e| failed(redact_url(&e)))?;
     stands(root, branch, local, opts)?;
@@ -1060,15 +1066,10 @@ fn move_under(
     let mut refusal = false;
     let look = &mut |line: &str| refusal |= refused(line);
     let error = match git_stream(&args, root, opts, &CancelFlag::new(), look) {
-        // A ref that stays is dropped by the next settling call: HEAD is no longer `local`.
+        // Never `finish`, which would undo the pull if HEAD is back at `local` by now. What could
+        // not be closed or removed is still on record, and the next settling call names it.
         Ok(done) if done.success => {
-            // What held a file while git ran may have let go of it. The move is done either way.
-            if settle::any_left(&gone)
-                && let Ok(top) = settle::top_folder(root, opts)
-            {
-                let _ = settle::clear_left(&top, guard, local, target, opts);
-            }
-            let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
+            let _ = settle::moved(&top, guard, &id, (local, target), &gone, opts);
             return Ok(());
         }
         Ok(done) if refusal => {
@@ -2023,6 +2024,7 @@ mod move_tests {
     use super::*;
 
     const MOVE: &str = "refs/worktree/apinata-move";
+    const LEFT: &str = "refs/worktree/apinata-left";
 
     /// `main` at the first commit; the second also adds `new.txt` and makes folder `d` a file.
     fn two(bed: &Bed) -> (String, String) {
@@ -2038,7 +2040,7 @@ mod move_tests {
     }
 
     fn nothing_left(bed: &Bed) {
-        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
+        assert_eq!(bed.git(&["for-each-ref", MOVE, LEFT]), "");
         assert_eq!(bed.left("apinata-move-"), Vec::<String>::new());
     }
 
@@ -2412,5 +2414,72 @@ mod move_tests {
             assert_eq!((bed.head(), bed.status()), (target, String::new()));
             nothing_left(&bed);
         }
+    }
+
+    #[test]
+    fn a_move_waits_for_the_record_of_another() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.git(&["update-ref", LEFT, &local]);
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
+    }
+
+    // HEAD at the start usually means that a move was cut short; here git has said it is done.
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_move_is_not_undone_when_head_is_back_at_its_start() {
+        for merge in [false, true] {
+            for left in [false, true] {
+                let bed = Bed::new();
+                let old = [("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))];
+                let local = bed.commit(&old);
+                let target = bed.commit(&[("a.txt", Some("new\n")), ("gone.yml", None)]);
+                let index = bed.git(&["ls-files", "-s"]);
+                bed.git(&["reset", "-q", "--hard", &local]);
+                let stuck = if left {
+                    "printf 'theirs\\n' > gone.yml"
+                } else {
+                    ":"
+                };
+                let opts = bed.with_git(&format!(
+                    "case \"$*\" in *' --keep '*|*' --ff-only '*)\n\
+                     \"$real\" \"$@\" || exit; {stuck}\n\
+                     exec \"$real\" update-ref refs/heads/main {local} ;; esac"
+                ));
+                if merge {
+                    merged(&bed, &local, &target, &opts).unwrap();
+                } else {
+                    move_to(&bed.root, "main", &local, &target, &opts).unwrap();
+                }
+                let row = format!("merge: {merge}, left: {left}");
+                assert_eq!(bed.head(), local, "{row}");
+                assert_eq!(bed.read("a.txt"), "new\n", "{row}");
+                assert_eq!(bed.git(&["ls-files", "-s"]), index, "{row}");
+                assert_eq!(bed.root.join("gone.yml").exists(), left, "{row}");
+                nothing_left(&bed);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_waits_for_a_record_that_git_cannot_read() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let tree = format!("{target}^{{tree}}");
+        let id = bed.git(&["commit-tree", &tree, "-p", &local, "-p", &target, "-m", "x"]);
+        bed.git(&["update-ref", LEFT, id.trim()]);
+        let (folder, file) = id.trim().split_at(2);
+        fs::remove_file(bed.root.join(".git/objects").join(folder).join(file)).unwrap();
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("cannot read")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
     }
 }

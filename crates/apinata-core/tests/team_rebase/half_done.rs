@@ -13,6 +13,7 @@ use apinata_core::{
 };
 
 pub const MOVE: &str = "refs/worktree/apinata-move";
+pub const LEFT: &str = "refs/worktree/apinata-left";
 pub const OLD: &str = "old text one\n";
 pub const NEW: &str = "new text two\n";
 
@@ -61,8 +62,9 @@ fn plain_target(c: &Path) {
     fs::remove_file(c.join("gone.yml")).unwrap();
 }
 
+/// Whether a move is open here or still waits for files.
 pub fn marked(sb: &Sandbox, col: &Path) -> bool {
-    !sb.git(col, &["for-each-ref", MOVE]).is_empty()
+    !sb.git(col, &["for-each-ref", MOVE, LEFT]).is_empty()
 }
 
 pub fn text(col: &Path, rel: &str) -> String {

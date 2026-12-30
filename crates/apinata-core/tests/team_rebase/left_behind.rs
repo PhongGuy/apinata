@@ -1,9 +1,15 @@
 //! Files the team deleted or renamed that could not be removed here.
 
-use super::half_done::text;
+#[cfg(unix)]
+use super::case_pairs::{squashed, there_and_back};
+use super::half_done::{marked, text};
+#[cfg(unix)]
+use super::replay::signed;
 use super::*;
 #[cfg(unix)]
 use crate::common;
+
+use apinata_core::{CommitError, GitError, commit_all};
 
 /// A pull by team sync or, with `by_hand`, the one behind the Pull button and `git pull`.
 fn go(sb: &Sandbox, col: &Path, by_hand: bool) {
@@ -56,7 +62,15 @@ fn a_held_file_does_not_stop_a_pull() {
         assert_eq!(rev(&sb, &col, "HEAD"), tip, "by hand: {by_hand}");
         assert_eq!(text(&col, "new.yml"), "new\n");
         assert_eq!(text(&col, "ro/gone.yml"), "theirs\n");
+        let got = commit_all(&col, "m", &sb.options());
+        assert!(
+            matches!(&got, Err(CommitError::Git(GitError::NotRemoved { path, .. })) if path == "ro/gone.yml"),
+            "{got:?}"
+        );
         drop(holder);
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+        assert!(!col.join("ro").exists());
+        assert!(clean(&sb, &col) && !marked(&sb, &col));
         if by_hand {
             tell_times(&sb, &col, took);
         }
@@ -83,4 +97,129 @@ fn tell_times(sb: &Sandbox, col: &Path, pull: u128) {
     // The test runner hides what `println!` says in a test that passes, but not this.
     let told = format!("pull by hand {pull} ms; git fetch {fetch} ms, git merge {merge} ms");
     writeln!(std::io::stderr(), "{told}").unwrap();
+}
+
+/// The ways to the team's tip.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Forward,
+    Signed,
+    ByHand,
+    Replay,
+    Conflict,
+    Squash,
+    /// A squash of commits that cancel out.
+    SquashNothing,
+}
+
+#[cfg(unix)]
+const WAYS: [Way; 7] = [
+    Way::Forward,
+    Way::Signed,
+    Way::ByHand,
+    Way::Replay,
+    Way::Conflict,
+    Way::Squash,
+    Way::SquashNothing,
+];
+
+#[cfg(unix)]
+impl Way {
+    /// A clone that takes this way once the teammate has deleted `ro/gone.yml` and renamed
+    /// `ro/old.yml` to `new/name.yml`. The folder `ro` is closed, so neither file can go.
+    fn closed(self, sb: &Sandbox) -> (PathBuf, common::ModeGuard) {
+        let files = [
+            ("ro/gone.yml", Some("gone\n")),
+            ("ro/old.yml", Some("renamed\n")),
+            ("b.txt", Some("base\n")),
+        ];
+        let col = base_with(sb, &files);
+        match self {
+            Way::Forward | Way::ByHand | Way::Squash => {}
+            Way::Signed => {
+                sb.git(&col, &["config", "merge.verifySignatures", "true"]);
+            }
+            Way::Replay => {
+                edit(sb, &col, &[("c.txt", Some("c\n"))]);
+            }
+            Way::Conflict => {
+                edit(sb, &col, &[("b.txt", Some("mine\n"))]);
+            }
+            Way::SquashNothing => there_and_back(sb, &col),
+        }
+        let edits = [
+            ("ro/gone.yml", None),
+            ("ro/old.yml", None),
+            ("new/name.yml", Some("renamed\n")),
+            ("b.txt", Some("theirs\n")),
+        ];
+        teammate(sb, &edits);
+        let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+        (col, guard)
+    }
+
+    fn go(self, sb: &Sandbox, col: &Path) {
+        let (copies, cancel) = (sb.path().join("copies"), CancelFlag::new());
+        let done = match self {
+            Way::ByHand => {
+                go(sb, col, true);
+                return;
+            }
+            Way::Signed => rebase_pull(col, &copies, &cancel, &signed(sb, "signed", ":")),
+            Way::Squash | Way::SquashNothing => squashed(sb, col),
+            _ => pull(sb, col, &copies),
+        };
+        let conflicted = matches!(done, Ok(RebasePulled::Conflicted { .. }));
+        assert_eq!(conflicted, matches!(self, Way::Conflict), "{done:?}");
+        done.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_removed_is_not_committed_and_goes_at_the_next_try() {
+    for way in WAYS {
+        let sb = Sandbox::new();
+        let (col, guard) = way.closed(&sb);
+        way.go(&sb, &col);
+        assert_eq!(text(&col, "b.txt"), "theirs\n", "{way:?}");
+        assert_eq!(text(&col, "new/name.yml"), "renamed\n");
+        let head = rev(&sb, &col, "HEAD");
+        write(&col, "own.yml", "mine\n");
+        let got = commit_all(&col, "m", &sb.options());
+        match &got {
+            Err(CommitError::Git(GitError::NotRemoved { path, .. })) => {
+                assert_eq!(path, "ro/gone.yml", "{way:?}")
+            }
+            other => panic!("{way:?}: {other:?}"),
+        }
+        assert_eq!(rev(&sb, &col, "HEAD"), head, "{way:?}");
+        guard.restore();
+        commit_all(&col, "m", &sb.options()).unwrap().unwrap();
+        let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(names, "own.yml\n", "{way:?}");
+        assert!(!col.join("ro").exists(), "{way:?}");
+        assert!(clean(&sb, &col) && !marked(&sb, &col), "{way:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_amended_tip_does_not_bring_a_stuck_file_back() {
+    let sb = Sandbox::new();
+    let (col, guard) = Way::Forward.closed(&sb);
+    Way::Forward.go(&sb, &col);
+    sb.git(&col, &["commit", "-q", "--amend", "-m", "mine"]);
+    write(&col, "own.yml", "mine\n");
+    let got = commit_all(&col, "m", &sb.options());
+    assert!(
+        matches!(&got, Err(CommitError::Git(GitError::NotRemoved { path, .. })) if path == "ro/gone.yml"),
+        "{got:?}"
+    );
+    guard.restore();
+    commit_all(&col, "m", &sb.options()).unwrap().unwrap();
+    let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(names, "own.yml\n");
+    assert!(clean(&sb, &col) && !marked(&sb, &col));
 }
