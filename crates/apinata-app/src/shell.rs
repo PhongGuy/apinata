@@ -199,12 +199,14 @@ pub(crate) static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
 pub struct Shell {
     workspace: Entity<Workspace>,
     split: Entity<ResizableState>,
-    // The shown panel width, viewport width, and whether strip and sidebar show, as the split
-    // was last laid out with.
-    sidebar_applied: (Pixels, Pixels, bool, bool),
+    // The shown panel width, viewport width, the strip's drawn width and whether the sidebar
+    // shows, as the split was last laid out with.
+    sidebar_applied: (Pixels, Pixels, Pixels, bool),
     icon_strip: Entity<IconStrip>,
-    // The strip's width at the current zoom; a saved sidebar width counts it, shown or not.
-    strip_width: Pixels,
+    // Whether the strip was drawn last frame.
+    strip_shown: bool,
+    // What a saved sidebar width counts beside the panel at the current zoom.
+    strip_allowance: Pixels,
     sidebar: Entity<Sidebar>,
     tab_area: Entity<TabArea>,
     autosave: Entity<Autosave>,
@@ -431,10 +433,10 @@ impl Shell {
                 if !this.sidebar_visible {
                     return;
                 }
-                // Strip and panel together, also where the strip is hidden, so the panel keeps
-                // the dragged width when the strip comes or goes.
+                // The panel and a fixed allowance, so the panel keeps the dragged width when the
+                // strip or its names come or go.
                 let width = (split.read(cx).sizes().first())
-                    .map(|panel| f32::from(*panel + this.strip_width));
+                    .map(|panel| f32::from(*panel + this.strip_allowance));
                 this.save_session(cx, move |s| s.sidebar_width = width);
             }),
         ];
@@ -611,9 +613,10 @@ impl Shell {
         let mut shell = Shell {
             workspace,
             split,
-            sidebar_applied: (px(0.), px(0.), true, true),
+            sidebar_applied: (px(0.), px(0.), px(0.), true),
             icon_strip,
-            strip_width: px(0.),
+            strip_shown: true,
+            strip_allowance: px(0.),
             sidebar,
             tab_area,
             autosave,
@@ -3756,15 +3759,29 @@ impl Render for Shell {
             // nothing else catches that.
             cx.defer_in(window, Self::take_stranded_focus);
         }
-        // The strip leaves with the sidebar's own auto-hide. A saved width counts it either
-        // way, and one saved under an older, smaller minimum shows at today's.
-        let strip = style::resolve(style::STRIP_WIDTH, window);
-        let strip_shown = !self.narrow;
-        self.strip_width = strip;
+        // The strip leaves with the sidebar's own auto-hide, or by the user's choice, and takes
+        // the focus on its buttons with it. A width saved under an older, smaller minimum shows
+        // at today's.
+        let strip_shown = !self.narrow && crate::settings::icon_strip(cx);
+        if strip_shown != self.strip_shown {
+            self.strip_shown = strip_shown;
+            cx.defer_in(window, Self::take_stranded_focus);
+        }
+        let strip_width = if crate::settings::strip_names(cx) {
+            style::STRIP_NAMED_WIDTH
+        } else {
+            style::STRIP_WIDTH
+        };
+        let strip = if strip_shown {
+            style::resolve(strip_width, window)
+        } else {
+            px(0.)
+        };
+        self.strip_allowance = style::resolve(style::STRIP_ALLOWANCE, window);
         let side = style::side_room(
             preferred,
+            self.strip_allowance,
             strip,
-            strip_shown,
             style::sidebar_min(window),
             cap,
         );
@@ -3777,7 +3794,7 @@ impl Render for Shell {
         }
         // A tab area measured beside a hidden sidebar would keep that width on reveal, so
         // visibility counts too, read after this frame's auto-hide crossing.
-        let beside = if strip_shown { strip } else { px(0.) }
+        let beside = strip
             + if self.sidebar_visible {
                 side.panel
             } else {
@@ -3790,7 +3807,7 @@ impl Render for Shell {
         self.icon_strip
             .update(cx, |s, cx| s.set_sidebar_shown(drawn, cx));
         cx.set_global(crate::request_editor::TabAreaRoom(viewport - beside));
-        let applied = (side.panel, viewport, strip_shown, self.sidebar_visible);
+        let applied = (side.panel, viewport, strip, self.sidebar_visible);
         if applied != self.sidebar_applied {
             if self.sidebar_applied.3 && !self.sidebar_visible {
                 cx.defer_in(window, Self::leave_hidden_sidebar);
@@ -4301,7 +4318,7 @@ impl Render for Shell {
                         row.child(
                             div()
                                 .flex_none()
-                                .w(style::STRIP_WIDTH)
+                                .w(strip_width)
                                 .h_full()
                                 .child(ui::cached(&self.icon_strip, window)),
                         )

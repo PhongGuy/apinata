@@ -869,6 +869,7 @@ mod stream_stable;
 mod stream_status;
 mod stream_stop;
 mod stream_timeline;
+mod strip_names;
 mod strip_overflow;
 mod style_icons;
 mod subscription_errors;

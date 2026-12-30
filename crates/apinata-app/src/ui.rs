@@ -1917,7 +1917,28 @@ pub fn icon_button(
     action: Option<&dyn Action>,
     cx: &App,
 ) -> Button {
-    let button = icon_base(id, icon, tooltip, cx);
+    tipped(icon_base(id, icon, tooltip, cx), tooltip, action)
+}
+
+/// An [`icon_button`] without its icon: the caller adds everything it shows as a child and sets
+/// its size.
+pub fn face_button(
+    id: impl Into<ElementId>,
+    tooltip: &str,
+    action: Option<&dyn Action>,
+    cx: &App,
+) -> Button {
+    debug_assert!(!tooltip.trim().is_empty(), "the button needs a name");
+    let button = Button::new(id)
+        .solid_ring(cx)
+        .ghost()
+        .compact()
+        .accessibility_label(tooltip.to_string());
+    tipped(button, tooltip, action)
+}
+
+// `button` with `tooltip`; with an action, the tooltip shows its key and a click runs it.
+fn tipped(button: Button, tooltip: &str, action: Option<&dyn Action>) -> Button {
     match action {
         Some(action) => {
             let owned = action.boxed_clone();

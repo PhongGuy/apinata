@@ -101,6 +101,7 @@ const HTTP_VERSIONS: [(HttpVersionPref, &str); 3] = [
 const HTTP_VERSION_HINT: &str = "Keep HTTP/1.1 unless a server needs HTTP/2. Auto switches to \
     HTTP/2 when a secure (https) server supports it. HTTP/2 uses it for every request, even \
     without https, and fails on servers that do not support it.";
+const STRIP_NAMES_NOTE: &str = "Show the icon strip to change this";
 const DENSITY_NOTE: &str = "Row height in the sidebar, tabs and tables";
 const PROXY_PROTOCOLS: [&str; 4] = ["http", "https", "socks4", "socks5"];
 
@@ -1899,7 +1900,7 @@ impl PreferencesView {
         let updates_enabled = self.updates.as_ref().is_some_and(|u| u.read(cx).enabled());
 
         let mut appearance = PrefsSection::new("prefs-appearance", "Appearance")
-            .about("Theme, layout, zoom and density.")
+            .about("Theme, layout, zoom, density and the icon strip.")
             .row(
                 "pref-theme",
                 RowText::new("Theme").options(choice_names(&THEMES)),
@@ -1956,7 +1957,31 @@ impl PreferencesView {
                 RowText::new("Density").options(choice_names(&DENSITIES)),
                 density,
             )
-            .row_note("prefs-density-note", DENSITY_NOTE);
+            .row_note("prefs-density-note", DENSITY_NOTE)
+            .row(
+                "pref-icon-strip",
+                "Show the icon strip",
+                ui::checkbox("show-icon-strip", current.show_icon_strip).on_click(cx.listener(
+                    |this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.edit(|s| s.show_icon_strip = on, cx)
+                    },
+                )),
+            )
+            .row(
+                "pref-strip-names",
+                RowText::new("Show names in the icon strip").keywords(["labels"]),
+                ui::checkbox("strip-names", current.show_strip_names)
+                    .disabled(!current.show_icon_strip)
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.edit(|s| s.show_strip_names = on, cx)
+                    })),
+            );
+        let appearance = match current.show_icon_strip {
+            true => appearance,
+            false => appearance.row_note("prefs-strip-names-note", STRIP_NAMES_NOTE),
+        };
         let editor = PrefsSection::new("prefs-editor", "Editor")
             .about("Fonts, wrapping, line numbers and keys in code editors.")
             .row(

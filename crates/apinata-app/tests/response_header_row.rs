@@ -148,7 +148,7 @@ fn the_body_keeps_its_place_across_widths(cx: &mut TestAppContext) {
 fn a_narrower_pane_cuts_the_address_and_keeps_every_button(cx: &mut TestAppContext) {
     let (s, server) = redirected(cx, 2400.);
     let natural = bounds(cx, s.win, "response-address").size.width;
-    resize(cx, &s, 1130.);
+    resize(cx, &s, 1174.);
     assert!(!present(cx, s.win, "response-more"), "still a wide pane");
     assert_eq!(
         on_offer(cx, s.win),
@@ -230,19 +230,23 @@ fn tabs_end(cx: &mut TestAppContext, win: AnyWindowHandle) -> Pixels {
     .unwrap()
 }
 
-// At 1280 the whole row fits with room to spare: the address uncut, every tab whole, and at
-// least 40 px between the row's width and what its content needs.
+// At 1280 no tab scrolls out. With the icon strip's names off the whole row fits with room to
+// spare: the address uncut, and at least 40 px between the row's width and its content.
 #[gpui_kit::test]
 fn at_1280_the_row_fits_whole_with_room_to_spare(cx: &mut TestAppContext) {
     let (s, _server) = redirected(cx, 2400.);
     let natural = bounds(cx, s.win, "response-address").size.width;
     resize(cx, &s, 1280.);
+    for names in [true, false] {
+        set_prefs(cx, |p| p.show_strip_names = names);
+        settle(cx, s.win);
+        assert!(
+            !present(cx, s.win, "response-tab-overflow"),
+            "names {names}: a tab is scrolled out"
+        );
+    }
     let address = bounds(cx, s.win, "response-address").size.width;
     assert_eq!(address, natural, "the address is cut at 1280");
-    assert!(
-        !present(cx, s.win, "response-tab-overflow"),
-        "a tab is scrolled out"
-    );
     let strip = bounds(cx, s.win, "response-tab-strip");
     let spare = strip.right() - tabs_end(cx, s.win);
     assert!(spare >= px(40.), "only {spare:?} to spare at 1280");
@@ -262,7 +266,7 @@ fn set_zoom(cx: &mut TestAppContext, s: &Started, zoom: f32) {
 // once the zoom is back at 1x.
 #[gpui_kit::test]
 fn a_zoom_round_trip_leaves_the_pane_wide(cx: &mut TestAppContext) {
-    let (s, _server) = redirected(cx, 1100.);
+    let (s, _server) = redirected(cx, 1144.);
     assert!(!present(cx, s.win, "response-more"), "wide at 1x");
     set_zoom(cx, &s, 2.0);
     assert!(present(cx, s.win, "response-more"), "compact at 2x");

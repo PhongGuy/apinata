@@ -130,7 +130,7 @@ fn an_auto_hide_keeps_the_dragged_width(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     let col = two_requests();
     let s = started(cx, &col);
-    width(cx, &s, 1000.);
+    width(cx, &s, 1100.);
     let split = s.shell.read_with(cx, |sh, _| sh.split().clone());
     cx.update_window(s.win, |_, w, cx| {
         split.update(cx, |sp, cx| sp.resize_panel(0, px(320.), w, cx))
@@ -139,7 +139,7 @@ fn an_auto_hide_keeps_the_dragged_width(cx: &mut TestAppContext) {
     frame(cx, s.win);
     width(cx, &s, 700.);
     assert!(!visible(cx, &s));
-    width(cx, &s, 1000.);
+    width(cx, &s, 1100.);
     assert!(visible(cx, &s));
     let sidebar = cx
         .update_window(s.win, |_, w, _| w.find("sidebar").bounds())

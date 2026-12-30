@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Placement, Sizable as _, Size, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Placement, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, App, Context, Entity, FocusHandle, KeyDownEvent, Orientation, Role, ScrollHandle,
@@ -22,7 +22,7 @@ use crate::sidebar::{Sidebar, selection_edge_color};
 use crate::tabs::TabKind;
 use crate::ui::{ChooseButton as _, LockButton as _};
 use crate::workspace::Workspace;
-use crate::{commands, style, ui};
+use crate::{commands, settings, style, ui};
 
 /// The tooltip of the locked Search button.
 pub const SEARCH_LOCKED_TIP: &str = "Open a collection to search it";
@@ -42,6 +42,9 @@ pub fn theme_icon(choice: ThemeChoice) -> IconName {
 pub const REQUESTS_EDGE_ID: &str = "strip-requests-edge";
 /// Id of the accent edge on the Environments button while an environments tab is active.
 pub const ENVIRONMENTS_EDGE_ID: &str = "strip-environments-edge";
+
+// The Requests button's name, on screen and announced.
+const REQUESTS: &str = "Requests";
 
 // The strip's buttons, from the top.
 #[derive(Clone, Copy, PartialEq)]
@@ -79,6 +82,7 @@ struct Shown {
     sidebar: bool,
     environments: bool,
     theme: ThemeChoice,
+    names: bool,
 }
 
 impl Shown {
@@ -97,6 +101,7 @@ impl Shown {
             sidebar: sidebar_shown,
             environments: (ws.tabs().active()).is_some_and(|t| t.kind == TabKind::Environments),
             theme: settings.map_or(ThemeChoice::System, |s| s.read(cx).get().theme),
+            names: settings::strip_names(cx),
         }
     }
 
@@ -129,6 +134,20 @@ impl Entry {
             Entry::Cookies => ("strip-cookies", "strip-cookies-follow"),
             Entry::Preferences => ("strip-preferences", "strip-preferences-follow"),
             Entry::Theme => ("strip-theme", "strip-theme-follow"),
+        }
+    }
+
+    // The word under the icon and the id it is drawn with. The button's announced name contains
+    // it, so voice control finds the button by what is on screen.
+    fn name(self) -> (&'static str, &'static str) {
+        match self {
+            Entry::Requests => ("strip-requests-name", REQUESTS),
+            Entry::Search => ("strip-search-name", "Search"),
+            Entry::Environments => ("strip-environments-name", "Environments"),
+            Entry::History => ("strip-history-name", "History"),
+            Entry::Cookies => ("strip-cookies-name", "Cookies"),
+            Entry::Preferences => ("strip-preferences-name", "Preferences"),
+            Entry::Theme => ("strip-theme-name", "Theme"),
         }
     }
 
@@ -287,7 +306,7 @@ impl IconStrip {
 }
 
 impl Render for IconStrip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         // A lock moves the one Tab stop on to the next button that works.
         let stop = self.shown.next_open(self.last, 1);
@@ -309,7 +328,7 @@ impl Render for IconStrip {
                         .min_h(style::SPACE_2),
                 );
             }
-            let button = strip_button(entry, self.shown, window, cx)
+            let button = strip_button(entry, self.shown, cx)
                 .track_focus(&self.buttons[ix])
                 .tab_stop(stop == Some(ix));
             // The wrapper would take the focus of a click on a locked button.
@@ -357,31 +376,55 @@ fn lit_edge(entry: Entry, shown: Shown, cx: &App) -> Option<impl IntoElement> {
     )
 }
 
-// The square button of `entry`, locked for the reason its tooltip then gives. The tooltip
-// opens beside the strip instead of over the next button. The box is explicit, since a locked
-// icon button is not square by itself.
-fn strip_button(entry: Entry, shown: Shown, window: &Window, cx: &App) -> Button {
-    let (id, icon, tip) = (
-        entry.ids().0,
-        entry.icon(shown.theme),
-        entry.tip(shown.theme),
-    );
+// The button of `entry`, with its name when names show, locked for the reason its tooltip then
+// gives. The tooltip opens beside the strip instead of over the next button.
+fn strip_button(entry: Entry, shown: Shown, cx: &App) -> Button {
+    let (id, tip) = (entry.ids().0, entry.tip(shown.theme));
     let button = match shown.locked(entry) {
-        Some(reason) => ui::icon_button(id, icon, &tip, None, cx)
+        Some(reason) => ui::face_button(id, &tip, None, cx)
             .tooltip(reason)
             .lock(true, cx),
-        None => ui::icon_button(id, icon, &tip, Some(entry.action().as_ref()), cx),
+        None => ui::face_button(id, &tip, Some(entry.action().as_ref()), cx),
     };
-    // The kit draws a button's icon at three quarters of its custom size.
-    let size = style::resolve(style::STRIP_ICON, window) / 0.75;
+    let (width, height) = match shown.names {
+        true => (style::STRIP_NAMED_BUTTON, style::STRIP_NAMED_HEIGHT),
+        false => (style::STRIP_BUTTON, style::STRIP_BUTTON),
+    };
     button
         .when(entry == Entry::Requests, |b| {
-            b.accessibility_label("Requests")
+            b.accessibility_label(REQUESTS)
         })
         .when_some(entry.view(shown), |b, (on, _)| b.view_shown(on, cx))
-        .with_size(Size::Size(size))
-        .w(style::STRIP_BUTTON)
-        .h(style::STRIP_BUTTON)
+        .w(width)
+        .h(height)
         .p_0()
         .tooltip_placement(Placement::Right)
+        .child(face(entry, shown))
+}
+
+// What a button shows: its icon, and under it its name, cut with an ellipsis only by an
+// interface font wider than the theme's.
+fn face(entry: Entry, shown: Shown) -> impl IntoElement {
+    let (id, name) = entry.name();
+    v_flex()
+        .size_full()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .gap(style::SPACE_0)
+        .child(Icon::new(entry.icon(shown.theme)).size(style::STRIP_ICON))
+        .when(shown.names, |face| {
+            face.child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .w_full()
+                    .text_size(style::STRIP_NAME_TEXT)
+                    .text_center()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(name),
+            )
+        })
 }

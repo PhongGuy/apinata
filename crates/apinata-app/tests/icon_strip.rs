@@ -63,21 +63,24 @@ fn click(cx: &mut TestAppContext, s: &Started, id: &'static str) {
 
 #[test]
 fn the_side_region_is_divided_between_the_strip_and_the_panel() {
-    let at = |preferred: f32, shown: bool, cap: f32| {
-        side_room(px(preferred), px(40.), shown, px(186.), px(cap))
+    // A 40 px allowance in every preferred width, and the strip as wide as it is drawn.
+    let at = |preferred: f32, strip: f32, cap: f32| {
+        side_room(px(preferred), px(40.), px(strip), px(186.), px(cap))
     };
     let want = |panel: f32, from: f32, to: f32| SideRoom {
         panel: px(panel),
         range: px(from)..px(to),
     };
-    // The default, a width over the cap, and one under the minimum.
-    assert_eq!(at(240., true, 512.), want(200., 186., 472.));
-    assert_eq!(at(700., true, 400.), want(360., 186., 360.));
-    assert_eq!(at(100., true, 512.), want(186., 186., 472.));
-    // Without the strip the panel is the same, and the whole cap is its own.
-    assert_eq!(at(240., false, 280.), want(200., 186., 280.));
+    // The default width with names, without names and without a strip: the panel is the same.
+    assert_eq!(at(240., 84., 512.), want(200., 186., 428.));
+    assert_eq!(at(240., 40., 512.), want(200., 186., 472.));
+    assert_eq!(at(240., 0., 280.), want(200., 186., 280.));
+    // A width over the cap, which the drawn strip counts toward, and one under the minimum.
+    assert_eq!(at(700., 84., 400.), want(316., 186., 316.));
+    assert_eq!(at(700., 40., 400.), want(360., 186., 360.));
+    assert_eq!(at(100., 84., 512.), want(186., 186., 428.));
     // A cap under the minimum wins, as in a very narrow window.
-    assert_eq!(at(240., false, 128.), want(128., 128., 128.));
+    assert_eq!(at(240., 0., 128.), want(128., 128., 128.));
 }
 
 #[gpui_kit::test]
@@ -91,14 +94,14 @@ fn the_strip_stands_left_of_the_sidebar_between_the_bars(cx: &mut TestAppContext
     let title = bounds_of(cx, s.win, "title-bar");
     let status = bounds_of(cx, s.win, "status-bar");
     assert!(
-        near(strip.left(), 0.) && near(strip.size.width, 40.),
+        near(strip.left(), 0.) && near(strip.size.width, 84.),
         "{strip:?}"
     );
     assert!(
-        near(panel.left(), 40.) && near(panel.size.width, 200.),
+        near(panel.left(), 84.) && near(panel.size.width, 200.),
         "{panel:?}"
     );
-    assert!((f32::from(tabs.left()) - 240.).abs() < 4., "{tabs:?}");
+    assert!((f32::from(tabs.left()) - 284.).abs() < 4., "{tabs:?}");
     assert!(
         strip.top() >= title.bottom() - px(0.5),
         "{strip:?} {title:?}"
@@ -107,7 +110,7 @@ fn the_strip_stands_left_of_the_sidebar_between_the_bars(cx: &mut TestAppContext
         strip.bottom() <= status.top() + px(0.5),
         "{strip:?} {status:?}"
     );
-    assert!(near(tab_room(cx), 1040.), "the tabs keep today's width");
+    assert!(near(tab_room(cx), 996.), "the tabs take the rest");
 }
 
 #[gpui_kit::test]
@@ -119,9 +122,9 @@ fn the_strip_stays_when_the_sidebar_is_hidden(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert!(!s.shell.read_with(cx, |sh, _| sh.sidebar_visible()));
     assert!(present(cx, s.win, "icon-strip"));
-    assert!(near(tab_room(cx), 1240.));
+    assert!(near(tab_room(cx), 1196.));
     let tabs = bounds_of(cx, s.win, "tab-area");
-    assert!((f32::from(tabs.left()) - 40.).abs() < 4., "{tabs:?}");
+    assert!((f32::from(tabs.left()) - 84.).abs() < 4., "{tabs:?}");
 }
 
 #[gpui_kit::test]
@@ -156,11 +159,11 @@ fn the_strip_follows_the_zoom(cx: &mut TestAppContext) {
     room(cx, &s, 1500., 800., 2.);
     let strip = bounds_of(cx, s.win, "icon-strip");
     let panel = bounds_of(cx, s.win, "sidebar");
-    assert!(near(strip.size.width, 80.), "{strip:?}");
+    assert!(near(strip.size.width, 168.), "{strip:?}");
     assert!(near(panel.size.width, 400.), "{panel:?}");
 }
 
-// Strip and panel add up to the width a drag chose, through a narrow window and back.
+// The saved width counts a fixed 40 px beside the panel, through a narrow window and back.
 #[gpui_kit::test]
 fn a_dragged_width_survives_the_strip_going_and_coming(cx: &mut TestAppContext) {
     let col = two_requests();
@@ -190,7 +193,7 @@ fn saved(cx: &mut TestAppContext, s: &Started) -> f32 {
         .expect("a saved width")
 }
 
-// The width saved in a narrow window counts the strip that is not there, so neither the drag
+// The width saved in a narrow window counts the same 40 px for a strip that is not there, so neither the drag
 // itself nor the widening after it moves the panel's edge.
 #[gpui_kit::test]
 fn a_drag_in_a_narrow_window_keeps_its_width_when_widened(cx: &mut TestAppContext) {
@@ -216,7 +219,7 @@ fn a_drag_in_a_narrow_window_keeps_its_width_when_widened(cx: &mut TestAppContex
 fn a_saved_width_under_the_minimum_is_raised_for_both(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    for (zoom, old, panel, region) in [(1., 186., 186., 226.), (2., 344., 344., 424.)] {
+    for (zoom, old, panel, region) in [(1., 186., 186., 270.), (2., 344., 344., 512.)] {
         s.ws.update(cx, |w, cx| {
             w.session()
                 .update(cx, |p, cx| p.update(cx, |st| st.sidebar_width = Some(old)))
@@ -242,7 +245,7 @@ fn the_console_starts_right_of_the_strip(cx: &mut TestAppContext) {
     frame(cx, s.win);
     let dock = bounds_of(cx, s.win, "console-dock");
     let strip = bounds_of(cx, s.win, "icon-strip");
-    assert!(near(dock.left(), 40.), "{dock:?}");
+    assert!(near(dock.left(), 84.), "{dock:?}");
     assert!(
         strip.bottom() >= dock.bottom() - px(1.),
         "{strip:?} {dock:?}"
@@ -250,7 +253,7 @@ fn the_console_starts_right_of_the_strip(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_buttons_are_square_and_inside_the_strip(cx: &mut TestAppContext) {
+fn the_buttons_are_one_size_and_inside_the_strip(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     room(cx, &s, 1280., 800., 1.);
@@ -259,7 +262,7 @@ fn the_buttons_are_square_and_inside_the_strip(cx: &mut TestAppContext) {
     for id in STRIP.iter().copied() {
         let b = bounds_of(cx, s.win, id);
         assert!(
-            near(b.size.width, 32.) && near(b.size.height, 32.),
+            near(b.size.width, 76.) && near(b.size.height, 44.),
             "{id} {b:?}"
         );
         assert!(
@@ -345,8 +348,8 @@ fn search_and_history_are_locked_until_a_collection_opens(cx: &mut TestAppContex
     assert_eq!(label(cx, &s, "strip-history"), "History…");
     let b = bounds_of(cx, s.win, "strip-search");
     assert!(
-        near(b.size.width, 32.),
-        "a locked button stays square: {b:?}"
+        near(b.size.width, 76.) && near(b.size.height, 44.),
+        "a locked button keeps its size: {b:?}"
     );
     let col = two_requests();
     let root = col.path().to_path_buf();
@@ -460,7 +463,7 @@ fn a_choice_made_in_preferences_shows_in_the_strip(cx: &mut TestAppContext) {
     assert_eq!(name.as_deref(), Some("Theme: Light"));
 }
 
-// A settings write redraws the strip only when the theme choice moved.
+// A settings write redraws the strip only when it changes something drawn there.
 #[gpui_kit::test]
 fn an_unrelated_setting_never_redraws_the_strip(cx: &mut TestAppContext) {
     let col = two_requests();

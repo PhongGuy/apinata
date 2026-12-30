@@ -56,6 +56,10 @@ pub struct Settings {
     pub wrap_editors: bool,
     /// Show line numbers in the code editors and the response body.
     pub line_numbers: bool,
+    /// Show the icon strip along the window's left edge.
+    pub show_icon_strip: bool,
+    /// Show each button's name under its icon in the icon strip.
+    pub show_strip_names: bool,
     /// The key map of the body, script and docs editors.
     pub editor_keymap: EditorKeymap,
     /// The global proxy; its password lives in the secret store, never here.
@@ -115,6 +119,19 @@ pub fn wrap_editors(cx: &App) -> bool {
 pub fn line_numbers(cx: &App) -> bool {
     cx.try_global::<AppState>()
         .is_none_or(|state| state.settings.read(cx).get().line_numbers)
+}
+
+/// Whether the icon strip shows in a wide enough window; on when the app state is absent
+/// (tests).
+pub fn icon_strip(cx: &App) -> bool {
+    cx.try_global::<AppState>()
+        .is_none_or(|state| state.settings.read(cx).get().show_icon_strip)
+}
+
+/// Whether the icon strip's buttons show their names; on when the app state is absent (tests).
+pub fn strip_names(cx: &App) -> bool {
+    cx.try_global::<AppState>()
+        .is_none_or(|state| state.settings.read(cx).get().show_strip_names)
 }
 
 /// The Preferences key map of the code editors; the default when the app state is absent
@@ -181,6 +198,8 @@ impl Default for Settings {
             preview_tabs: true,
             wrap_editors: true,
             line_numbers: true,
+            show_icon_strip: true,
+            show_strip_names: true,
             editor_keymap: EditorKeymap::default(),
             proxy: ProxyPrefs::default(),
             ca_file: None,
