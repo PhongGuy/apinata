@@ -611,3 +611,26 @@ fn a_publish_whose_upstream_cannot_be_set_says_so(cx: &mut TestAppContext) {
         "{said:?}"
     );
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_pull_names_a_file_it_could_not_remove(cx: &mut TestAppContext) {
+    let r = rig(cx, Sandbox::new(), |sb| {
+        advance(sb, "ro/gone.txt", "g\n");
+    });
+    let seed = r.seed();
+    r.sb.git(&seed, &["switch", "-q", "main"]);
+    r.sb.git(&seed, &["rm", "-q", "ro/gone.txt"]);
+    let tip = advance(&r.sb, "c.txt", "c\n");
+    let guard = ModeGuard::set(r.root().join("ro"), 0o555);
+    pull(cx, &r);
+    guard.restore();
+    assert_eq!(r.head(), tip);
+    let said = synced(&r);
+    assert!(
+        matches!(said.as_slice(), [m] if m.starts_with("Fast-forwarded main to origin/main")
+            && m.contains(". ro/gone.txt was deleted or renamed by your team")
+            && m.ends_with(" Everything else is up to date.")),
+        "{said:?}"
+    );
+}

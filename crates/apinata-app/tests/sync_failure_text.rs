@@ -13,3 +13,16 @@ fn a_missing_identity_says_where_to_set_it() {
         );
     }
 }
+
+#[test]
+fn a_file_that_could_not_be_removed_keeps_the_case_of_its_name() {
+    let error = SyncError::NotRemoved {
+        path: "get user.yml".into(),
+        why: "Permission denied (os error 13)".into(),
+    };
+    let text = failure(&error, Direction::Pull);
+    assert!(
+        text.starts_with("get user.yml was deleted or renamed by your team"),
+        "{text}"
+    );
+}

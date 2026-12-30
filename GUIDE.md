@@ -3244,6 +3244,15 @@ manager opens the collection's folder. Move your file out of the collection
 folder and sync goes on by itself; choose Retry if it doesn't. Renaming isn't
 enough: automatic sync may send the renamed file to your team.
 
+When a teammate deletes or renames a file that another program holds open here,
+or whose folder is read-only, the pull goes through but the old file stays.
+Apinata then commits, pulls and switches nothing in that repository until the
+file is gone, so it doesn't come back for everyone. The Team sync dialog, or the
+message after a pull, names it. Close the program that uses it and choose Retry,
+or delete the file yourself. If you want to keep it, rename it or change
+something in it: then it counts as yours, and automatic sync sends it to your
+team as a new file.
+
 From then on the shared `.env` belongs to the team. What you change in it is
 sent to everyone, also a secret that the app saves there. If you can only read
 the workspace, a change pauses sync and Discard brings the team's version back.

@@ -278,6 +278,7 @@ impl Render for SyncView {
                     | Block::Hook { .. }
                     | Block::Held { .. }
                     | Block::InTheWay { .. }
+                    | Block::NotRemoved { .. }
                     | Block::Failed { .. }
             ))
         )
@@ -287,16 +288,21 @@ impl Render for SyncView {
                 .label("Retry")
                 .on_click(cx.listener(|this, _, _, cx| this.with_sync(cx, TeamSync::retry)))
         });
-        // The file must leave the collection's folder, so the dialog leads there.
-        let show_files =
-            matches!(state, Some(TeamState::Blocked(Block::InTheWay { .. }))).then(|| {
-                Button::new("team-show-files")
-                    .solid_ring(cx)
-                    .label(crate::commands::label("request.show_in_file_manager"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        crate::open_external::show_in_file_manager(&this.root, window, cx)
-                    }))
-            });
+        // The file must be moved or deleted by hand, so the dialog leads to the collection's folder.
+        let show_files = matches!(
+            state,
+            Some(TeamState::Blocked(
+                Block::InTheWay { .. } | Block::NotRemoved { .. }
+            ))
+        )
+        .then(|| {
+            Button::new("team-show-files")
+                .solid_ring(cx)
+                .label(crate::commands::label("request.show_in_file_manager"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    crate::open_external::show_in_file_manager(&this.root, window, cx)
+                }))
+        });
         let discard = matches!(state, Some(TeamState::ReadOnly { paused: true })).then(|| {
             Button::new("team-discard")
                 .solid_ring(cx)

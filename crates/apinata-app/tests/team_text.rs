@@ -151,7 +151,19 @@ fn no_text_uses_a_double_dash_an_emoji_or_another_client_name() {
     .map(|message| Block::InTheWay {
         message: message.into(),
     });
-    for block in held.into_iter().chain(in_the_way) {
+    // What is wrong and how to get out, then what holds right after a pull and what holds later.
+    let ends = [
+        "Everything else is up to date.",
+        "Commits, pulls and switches wait until it is gone.",
+    ];
+    let stuck = ends.map(|end| Block::NotRemoved {
+        message: format!(
+            "a.yml was deleted or renamed by your team but could not be removed here: \
+             Permission denied (os error 13). Close programs that use it or delete it \
+             yourself, then try again. {end}"
+        ),
+    });
+    for block in held.into_iter().chain(in_the_way).chain(stuck) {
         texts.push(problem_toast("api", &block));
         let status = TeamStatus::new(TeamState::Blocked(block), 1, vec![]);
         texts.extend(problem_lines(&status, 0, 0));
@@ -692,4 +704,27 @@ fn flags_are_drawn_whole_and_other_hyphens_are_left_alone() {
     for plain in ["a read-only folder", "one - two", "a -", ""] {
         assert_eq!(flags_whole(plain), plain);
     }
+}
+
+#[test]
+fn a_file_that_could_not_be_removed_shows_its_own_text() {
+    let block = Block::NotRemoved {
+        message: "a.yml was deleted or renamed by your team.".into(),
+    };
+    assert_eq!(
+        problem_toast("api", &block),
+        "Sync of api stopped: a file your team deleted could not be removed here."
+    );
+    let status = TeamStatus::new(TeamState::Blocked(block), 0, vec![]);
+    assert_eq!(
+        problem_lines(&status, 0, 0),
+        ["a.yml was deleted or renamed by your team."]
+    );
+    assert_eq!(
+        sync_status(&status, false, 0, 0),
+        (
+            SyncKind::Problem,
+            "problem: a file could not be removed".to_owned()
+        )
+    );
 }
