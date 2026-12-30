@@ -1,12 +1,15 @@
 //! What two histories come to: each test makes its commits from scratch, so that merges, several
 //! merge bases and none at all are as easy to write as a line of commits.
 
+#[cfg(unix)]
+use super::case_pairs::signs_with;
 use super::case_pairs::{pulled, squashed, told};
 use super::file_against_folder::{commit_mine, nothing_kept, put_submodule, rename_mine, sent};
 use super::half_done::{snapshot, text};
 use super::own_files::on_main;
 use super::*;
 use crate::git_sync::unborn;
+use crate::rewritten_history::{SECRET, send, sent as on_server};
 
 use apinata_core::{commit_all, push};
 
@@ -679,4 +682,262 @@ fn a_hidden_submodule_that_both_moved_stops_no_other_change() {
     assert_eq!(rev(&sb, &col, "HEAD:a"), "2".repeat(40));
     assert_eq!(text(&col, "m.txt"), "mine\n");
     assert!(clean(&sb, &col));
+}
+
+/// What the team takes out of its history.
+const TOKEN: &str = "token: sk-live-7f3a\n";
+
+/// The message of a commit that the fallback makes.
+const KEPT_AFTER: &str = "Keep local changes after a sync conflict\n";
+
+type Go = fn(&Sandbox, &Path) -> Result<RebasePulled, SyncError>;
+
+/// Like [`clone_of`], but the team was at the second of `commits` when it was last fetched. It went
+/// over to the last one since, which the clone doesn't know yet.
+fn replaced(sb: &Sandbox, commits: &[Made<'_>]) -> PathBuf {
+    let (col, tip) = clone_of(sb, commits);
+    let old = format!("HEAD~{}:refs/heads/main", commits.len() - 3);
+    sb.git(&col, &["push", "-q", "-f", "origin", &old]);
+    let origin = sb.path().join("origin.git");
+    sb.git(&origin, &["update-ref", "refs/heads/main", &tip]);
+    col
+}
+
+/// `go` follows the new history with exactly these `clashes`, `made` as the messages of what I
+/// would push, the newest first, and `files`. The push then sends no secret.
+fn follows(
+    go: Go,
+    sb: &Sandbox,
+    col: &Path,
+    clashes: &[(&str, ConflictKind)],
+    made: &str,
+    files: Files<'_>,
+) {
+    let got = go(sb, col).unwrap();
+    let RebasePulled::Rewritten { to, conflicts, .. } = &got else {
+        panic!("expected Rewritten, got {got:?}");
+    };
+    assert_eq!(*to, rev(sb, col, "HEAD"));
+    assert_eq!(kinds(conflicts), clashes);
+    holds(sb, col, files);
+    let messages = subjects(sb, col);
+    send(sb, col).unwrap();
+    let all = on_server(sb);
+    assert!(!all.contains(SECRET), "{all}");
+    assert_eq!(messages, made);
+}
+
+/// The team and I add the same file, and I rename mine.
+const RENAMED: [Made<'static>; 5] = [
+    (&[("k", "k\n")], &[]),
+    (&[("k", "k\n"), ("s.yml", TOKEN)], &[0]),
+    (&[("k", "k\n"), ("new", "n\n"), ("s.yml", TOKEN)], &[1]),
+    (&[("k", "k\n"), ("s.yml", TOKEN), ("users", "n\n")], &[2]),
+    (&[("k", "k\n"), ("new", "n\n")], &[0]),
+];
+
+const RENAMED_ENDS: Files<'static> = &[("k", "k\n"), ("new", "n\n"), ("users", "n\n")];
+
+#[test]
+fn after_a_replaced_history_their_file_stays_beside_my_renamed_one() {
+    let sb = Sandbox::new();
+    let col = replaced(&sb, &RENAMED);
+    follows(pulled, &sb, &col, &[], KEPT_AFTER, RENAMED_ENDS);
+}
+
+#[test]
+fn after_a_replaced_history_an_undone_change_stays_theirs() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 5] = [
+        (&[("f", "a\n")], &[]),
+        (&[("f", "a\n"), ("s.yml", TOKEN)], &[0]),
+        (&[("f", "same\n"), ("s.yml", TOKEN)], &[1]),
+        (&[("f", "a\n"), ("m", "m\n"), ("s.yml", TOKEN)], &[2]),
+        (&[("f", "same\n")], &[0]),
+    ];
+    let col = replaced(&sb, &commits);
+    let want = [("f", "same\n"), ("m", "m\n")];
+    follows(pulled, &sb, &col, &[], KEPT_AFTER, &want);
+}
+
+#[test]
+fn a_purged_file_i_deleted_and_put_back_stays_gone() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 5] = [
+        (&[("k", "k\n")], &[]),
+        (&[("k", "k\n"), ("s.yml", TOKEN)], &[0]),
+        (&[("k", "k\n")], &[1]),
+        (&[("k", "k\n"), ("m", "m\n"), ("s.yml", TOKEN)], &[2]),
+        (&[("k", "k\n")], &[0]),
+    ];
+    let col = replaced(&sb, &commits);
+    let want = [("k", "k\n"), ("m", "m\n")];
+    follows(pulled, &sb, &col, &[], KEPT_AFTER, &want);
+}
+
+#[test]
+fn a_purged_file_between_my_commits_is_not_sent() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 6] = [
+        (&[("k", "k\n")], &[]),
+        (&[("k", "k\n"), ("s.yml", TOKEN)], &[0]),
+        (&[("k", "k\n")], &[1]),
+        (&[("k", "k\n"), ("s.yml", TOKEN)], &[2]),
+        (&[("k", "k\n"), ("m", "m\n")], &[3]),
+        (&[("k", "k\n")], &[0]),
+    ];
+    let col = replaced(&sb, &commits);
+    follows(pulled, &sb, &col, &[], ONE, &[("k", "k\n"), ("m", "m\n")]);
+}
+
+#[test]
+fn after_a_replaced_history_a_file_i_made_a_folder_is_refused() {
+    // What both sides add, what I make of it, and my file once `a` is `b`.
+    for (both, then, moved) in [("a", "a/x", "b/x"), ("a/x", "a", "b")] {
+        let sb = Sandbox::new();
+        let commits: [Made<'_>; 5] = [
+            (&[("k", "k\n")], &[]),
+            (&[("k", "k\n"), ("s.yml", TOKEN)], &[0]),
+            (&[(both, "same\n"), ("k", "k\n"), ("s.yml", TOKEN)], &[1]),
+            (&[(then, "mine\n"), ("k", "k\n"), ("s.yml", TOKEN)], &[2]),
+            (&[(both, "same\n"), ("k", "k\n")], &[0]),
+        ];
+        let col = replaced(&sb, &commits);
+        let before = state(&sb, &col);
+        assert_eq!(told(pulled(&sb, &col)), rename_mine("a"));
+        assert_eq!(state(&sb, &col), before);
+
+        fs::rename(col.join("a"), col.join("b")).unwrap();
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+        let want = [(both, "same\n"), (moved, "mine\n"), ("k", "k\n")];
+        follows(pulled, &sb, &col, &[], KEPT_AFTER, &want);
+    }
+}
+
+// The replay takes the purged line out of my renamed file, but it also undoes their `k`. The
+// fallback that puts `k` right must not bring the line back.
+#[test]
+fn a_purged_line_stays_out_of_my_renamed_file_beside_a_clash() {
+    let sb = Sandbox::new();
+    let old = format!("{LONG}{TOKEN}");
+    let commits: [Made<'_>; 6] = [
+        (&[("f", LONG), ("k", "k\n")], &[]),
+        (&[("f", &old), ("k", "k\n")], &[0]),
+        (&[("f", &old), ("k", "same\n")], &[1]),
+        (&[("f", &old), ("k", "mine\n")], &[2]),
+        (&[("k", "mine\n"), ("r", &old)], &[3]),
+        (&[("f", LONG), ("k", "same\n")], &[0]),
+    ];
+    let col = replaced(&sb, &commits);
+    let shown = [
+        ("f", ConflictKind::DeletedLocally),
+        ("k", ConflictKind::BothChanged),
+        ("r", ConflictKind::DeletedRemotely),
+    ];
+    let want = [("f", LONG), ("k", "same\n")];
+    follows(pulled, &sb, &col, &shown, "", &want);
+    assert_eq!(text(&sb.path().join("copies"), "r"), old);
+}
+
+/// Two commits of mine that nothing of the team's touches.
+const APART_FROM_THEIRS: [Made<'static>; 5] = [
+    (&[("k", "k\n")], &[]),
+    (&[("k", "k\n"), ("s.yml", TOKEN)], &[0]),
+    (&[("k", "k\n"), ("m", "m\n"), ("s.yml", TOKEN)], &[1]),
+    (
+        &[("k", "k\n"), ("m", "m\n"), ("n", "n\n"), ("s.yml", TOKEN)],
+        &[2],
+    ),
+    (&[("k", "k\n"), ("t", "t\n")], &[0]),
+];
+
+const ALL_OF_THEM: Files<'static> = &[("k", "k\n"), ("m", "m\n"), ("n", "n\n"), ("t", "t\n")];
+
+#[test]
+fn a_squash_after_a_replaced_history_keeps_its_message() {
+    let sb = Sandbox::new();
+    let col = replaced(&sb, &APART_FROM_THEIRS);
+    follows(squashed, &sb, &col, &[], "m\n", ALL_OF_THEM);
+}
+
+/// The shared commit, the old one, one of mine and the team's.
+const SINGLE: [Made<'static>; 4] = [
+    APART_FROM_THEIRS[0],
+    APART_FROM_THEIRS[1],
+    APART_FROM_THEIRS[2],
+    APART_FROM_THEIRS[4],
+];
+
+const SINGLE_ENDS: Files<'static> = &[("k", "k\n"), ("m", "m\n"), ("t", "t\n")];
+
+#[test]
+fn after_a_replaced_history_one_commit_of_mine_stays_as_it_is() {
+    let sb = Sandbox::new();
+    let col = replaced(&sb, &SINGLE);
+    follows(pulled, &sb, &col, &[], "c2\n", SINGLE_ENDS);
+}
+
+#[cfg(unix)]
+const SIGNED: &str = "printf '\\n[GNUPG:] SIG_CREATED x\\n' >&2\n\
+     printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' x '-----END PGP SIGNATURE-----'\n";
+
+// Git signs the two commits it replays, and then the one is signed. The check asks for nothing.
+#[cfg(unix)]
+#[test]
+fn after_a_replaced_history_several_commits_become_one_signed_one() {
+    let sb = Sandbox::new();
+    let col = replaced(&sb, &APART_FROM_THEIRS);
+    let asked = sb.path().join("asked");
+    let lines = format!("echo x >> '{}'\n{SIGNED}", asked.display());
+    signs_with(&sb, &col, &lines);
+    follows(pulled, &sb, &col, &[], ONE, ALL_OF_THEM);
+    let made = sb.git(&col, &["cat-file", "commit", "HEAD"]);
+    assert!(made.contains("\ngpgsig "), "{made}");
+    assert_eq!(fs::read_to_string(asked).unwrap(), "x\nx\nx\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_that_fails_takes_the_fallback() {
+    let sb = Sandbox::new();
+    let col = replaced(&sb, &SINGLE);
+    let fail = "echo broken >&2; exit 128";
+    let opts = crate::git_sync::wrapped(&sb, "failing", "merge", fail, "").0;
+    let copies = sb.path().join("copies");
+    let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts).unwrap();
+    assert!(
+        matches!(&got, RebasePulled::Rewritten { conflicts, .. } if conflicts.is_empty()),
+        "{got:?}"
+    );
+    assert_eq!(subjects(&sb, &col), KEPT_AFTER);
+    holds(&sb, &col, SINGLE_ENDS);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_whose_folder_is_cleared_changes_nothing() {
+    let sb = Sandbox::new();
+    let col = replaced(&sb, &SINGLE);
+    let before = state(&sb, &col);
+    let clear = "rm -f .git; exit 1";
+    let opts = crate::git_sync::wrapped(&sb, "clearing", "merge", clear, "").0;
+    let copies = sb.path().join("copies");
+    told(rebase_pull(&col, &copies, &CancelFlag::new(), &opts));
+    assert_eq!(state(&sb, &col), before);
+    follows(pulled, &sb, &col, &[], "c2\n", SINGLE_ENDS);
+}
+
+// What I added and removed again leaves nothing to send.
+#[test]
+fn after_a_replaced_history_commits_that_come_to_nothing_push_nothing() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 5] = [
+        (&[("k", "k\n")], &[]),
+        (&[("k", "k\n"), ("s.yml", TOKEN)], &[0]),
+        (&[("k", "k\n"), ("m", "m\n"), ("s.yml", TOKEN)], &[1]),
+        (&[("k", "k\n"), ("s.yml", TOKEN)], &[2]),
+        (&[("k", "k\n"), ("t", "t\n")], &[0]),
+    ];
+    let col = replaced(&sb, &commits);
+    follows(pulled, &sb, &col, &[], "", &[("k", "k\n"), ("t", "t\n")]);
 }

@@ -3242,8 +3242,9 @@ same: the newest changes are gone. Apinata notices, and does not send the remove
 commits back.
 
 A team collection goes over to the new history by itself. What you had not sent
-yet is kept, and a file that both sides changed is settled as usual. The app says
-how many files changed or went away, and the Team sync dialog repeats it.
+yet is kept, but several commits become one, and a file that both sides changed is
+settled as usual. The app says how many files changed or went away, and the Team
+sync dialog repeats it.
 
 In any other collection, pull and push stop, change nothing and name a command. If
 nobody fetched here since, a push only asks you to pull first; the pull then names
@@ -3294,8 +3295,6 @@ Know these limits:
   you had edited the file and choose Use mine, or when you copy the file back.
   With `merge=union` in `.gitattributes`, git keeps both sides without asking, so a
   removed line right beside one that you had edited can be sent again.
-- If you committed the very same change as a teammate and then took it back or renamed
-  the file, before the new history arrived, sync can take the teammate's change out.
 - Apinata knows only what was fetched. If nobody fetched here since a branch was
   replaced, or the branch was deleted or renamed after that, its removed commits
   can still go along with another branch.
