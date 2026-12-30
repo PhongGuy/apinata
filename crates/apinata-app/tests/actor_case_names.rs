@@ -36,7 +36,7 @@ fn tree() -> TempDir {
 
 /// Whether a name leads to the same entry in any case in `dir`. Tests about such names have
 /// nothing to do elsewhere, but on Windows they must run.
-fn ignores_case(dir: &TempDir) -> bool {
+pub(crate) fn ignores_case(dir: &TempDir) -> bool {
     let found = dir.path().join("OPENCOLLECTION.YML").exists();
     assert!(found || !cfg!(windows), "names ignore case on Windows");
     found

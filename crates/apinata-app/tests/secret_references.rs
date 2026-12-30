@@ -168,3 +168,28 @@ fn an_unclosed_brace_pair_elsewhere_does_not_hide_a_reference(cx: &mut TestAppCo
         "other text in .env"
     );
 }
+
+// The reference comes from outside, so the request is unchanged and goes with its file.
+#[gpui_kit::test]
+fn a_waiting_secret_whose_file_goes_is_told_once(cx: &mut TestAppContext) {
+    let (dir, model) = opened(cx, "X=1\n");
+    run(cx, &model, auth(TYPED, ""));
+    run(cx, &model, auth("", ""));
+    run(cx, &model, Command::Save(target()));
+    let file = dir.path().join("r.yml");
+    let url = format!("http://127.0.0.1:9/{}", reference(NAME));
+    std::fs::write(&file, request("Get post", &url)).expect("writes");
+    run(cx, &model, Command::ReloadAll);
+    assert!(snap(cx, &model).secrets_unsaved.contains(&target()));
+    notices(cx, &model);
+    std::fs::remove_file(&file).expect("rm");
+    run(cx, &model, Command::ReloadAll);
+    assert!(!snap(cx, &model).secrets_unsaved.contains(&target()));
+    let text = format!(
+        "The secret for {NAME} was not stored in .env, and the file of \"Get post\" is gone. Enter \
+         {NAME} in .env to keep it."
+    );
+    assert_eq!(notices(cx, &model), [NoticeKind::Warnings(vec![text])]);
+    run(cx, &model, Command::ReloadAll);
+    assert_eq!(notices(cx, &model), []);
+}
