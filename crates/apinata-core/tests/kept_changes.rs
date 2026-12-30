@@ -258,7 +258,8 @@ fn a_restore_that_fails_after_the_item_is_back_keeps_it_as_a_change() {
 fn a_restored_item_is_a_kept_change() {
     let (dir, mut c) = tree();
     let trashed = c.trash(&ip("a.yml"), &Bin(true)).expect("trashes");
-    c.restore_trashed(&trashed, &Bin(true)).expect("restores");
+    let back = c.restore_trashed(&trashed, &Bin(true)).expect("restores");
+    assert_eq!(back.renumber_failure(), None);
     takes(&dir, &mut c, &one("a.yml", Added, Request));
 }
 

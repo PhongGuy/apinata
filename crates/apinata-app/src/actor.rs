@@ -1862,14 +1862,32 @@ impl Actor {
         };
         let item = trashed.item().clone();
         let target = self.item_target(&item);
-        let Err(e) = self.collection.restore_trashed(&trashed, &*self.trash) else {
-            return Ok(Some(NoticeKind::Restored(item)));
+        let e = match self.collection.restore_trashed(&trashed, &*self.trash) {
+            Ok(restored) => {
+                let warning = restored
+                    .renumber_failure()
+                    .map(|why| format!("Restored, but could not renumber the siblings: {why}"));
+                self.warn(id, warning.into_iter().collect());
+                return Ok(Some(NoticeKind::Restored(item)));
+            }
+            Err(e) => e,
         };
         let refusal = self.restore_failed(&target, &item, ticket, e);
         if matches!(refusal, NoticeKind::NotRestored { .. }) {
             self.trashed.insert(ticket, trashed);
         }
         Err(refusal)
+    }
+
+    // Pushes `warnings`, if any, for command `id`, ahead of its answer.
+    fn warn(&mut self, id: u64, warnings: Vec<String>) {
+        if warnings.is_empty() {
+            return;
+        }
+        let root = self.collection.root();
+        let warnings = warnings.iter().map(|w| relative_to_root(w, root));
+        let kind = NoticeKind::Warnings(warnings.collect());
+        self.notices.push(Notice { command: id, kind });
     }
 
     /// The notice for a failed restore: `NotRestored` when it can work once the way is clear.
@@ -1908,14 +1926,11 @@ impl Actor {
     ) -> Result<Option<NoticeKind>, NoticeKind> {
         let item = pruned.item();
         let target = self.item_target(item);
-        let warning = pruned
+        let warnings = pruned
             .restore(&mut self.collection, &*self.trash)
             .map_err(|e| self.restore_failed(&target, item, ticket, e))?;
         self.cache.touch(&Target::Collection);
-        if let Some(text) = warning {
-            let kind = NoticeKind::Warnings(vec![text]);
-            self.notices.push(Notice { command: id, kind });
-        }
+        self.warn(id, warnings);
         Ok(Some(NoticeKind::Restored(pruned.item().clone())))
     }
 

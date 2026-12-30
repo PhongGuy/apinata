@@ -197,26 +197,32 @@ impl PrunedRequest {
 
     /// Put the request back as [`Collection::restore_trashed`] does, failing the same way, then
     /// record it as generated again so later updates refresh it. The record is left alone when
-    /// the operation is recorded again already or the scope lost its baseline; when it cannot be
-    /// saved, or the root file holds unsaved edits it would save too, the returned warning says
-    /// so and the request stays restored.
+    /// the operation is recorded again already or the scope lost its baseline. What goes wrong
+    /// once the request is back is a returned warning: a sibling that could not be renumbered,
+    /// or a record that cannot be saved, also because the root file holds unsaved edits.
     pub fn restore(
         &self,
         c: &mut Collection,
         bin: &dyn Trash,
-    ) -> Result<Option<String>, crate::error::TreeError> {
-        c.restore_trashed(&self.trashed, bin)?;
-        let Some(mut baseline) = scope_baseline(c, &self.scope) else {
-            return Ok(None);
-        };
+    ) -> Result<Vec<String>, crate::error::TreeError> {
+        let restored = c.restore_trashed(&self.trashed, bin)?;
+        let renumber = restored
+            .renumber_failure()
+            .map(|why| format!("Restored, but could not renumber the siblings: {why}"));
+        Ok(renumber.into_iter().chain(self.record_again(c)).collect())
+    }
+
+    /// Record the restored request as generated again; why that could not be done, if so.
+    fn record_again(&self, c: &mut Collection) -> Option<String> {
+        let mut baseline = scope_baseline(c, &self.scope)?;
         if baseline.get(&self.key).is_some() {
-            return Ok(None);
+            return None;
         }
-        let lost = "restored, but later updates will leave it alone: its spec record";
+        let lost = "Restored, but later updates will leave it alone: its spec record";
         if c.file().is_dirty() {
-            return Ok(Some(format!(
+            return Some(format!(
                 "{lost} was not put back, since the collection settings have unsaved edits"
-            )));
+            ));
         }
         let before = baseline.clone();
         baseline.insert(self.key.clone(), self.hashes.clone());
@@ -227,9 +233,9 @@ impl PrunedRequest {
         if let Err(e) = c.file_mut().save() {
             // Back to the saved record, so the root file is not left with an unsaved edit.
             c.file_mut().set_spec_baseline_in(&self.scope, &before);
-            return Ok(Some(format!("{lost} could not be saved: {e}")));
+            return Some(format!("{lost} could not be saved: {e}"));
         }
-        Ok(None)
+        None
     }
 }
 

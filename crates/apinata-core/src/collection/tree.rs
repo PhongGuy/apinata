@@ -10,7 +10,7 @@ use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
 use crate::error::{DiskAction, KeptName, TreeError};
 use crate::in_place::{
-    Kind, Refusal, Spot, check_folders, check_target, is_listed, restore_blocker,
+    BlockedBy, Kind, Refusal, Spot, check_folders, check_target, is_listed, restore_blocker,
 };
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
@@ -162,6 +162,21 @@ impl Trashed {
             ahead,
             renumber_failure: None,
         }
+    }
+}
+
+/// What [`Collection::restore_trashed`] did besides putting the item back.
+#[derive(Debug, Clone)]
+#[must_use = "a sibling may have kept its number"]
+#[non_exhaustive]
+pub struct RestoredItem {
+    renumber_failure: Option<String>,
+}
+
+impl RestoredItem {
+    /// Why a sibling could not be renumbered once the item was back, if one could not.
+    pub fn renumber_failure(&self) -> Option<&str> {
+        self.renumber_failure.as_deref()
     }
 }
 
@@ -1020,15 +1035,23 @@ impl Collection {
     }
 
     /// Put an item back where [`Collection::trash`] took it from. The seqs of its folder end up
-    /// 1..n, with the item placed by its tail.
+    /// 1..n, with the item placed by its tail. A sibling that could not be renumbered is reported
+    /// by [`RestoredItem::renumber_failure`]: the item is back all the same.
     ///
     /// Fails with `RestoreClash` when something is at the original path now, leaving the item
     /// in the bin: a restore never overwrites. Fails with `ChangedOnDisk`, which leaves it there
     /// too, when a folder above that path is missing, no longer a real one or can't be looked
     /// into. Fails with `Trash` when the bin cannot restore.
-    pub fn restore_trashed(&mut self, trashed: &Trashed, bin: &dyn Trash) -> Result<(), TreeError> {
+    pub fn restore_trashed(
+        &mut self,
+        trashed: &Trashed,
+        bin: &dyn Trash,
+    ) -> Result<RestoredItem, TreeError> {
         self.restore_file(trashed, bin)?;
-        self.number_restored(trashed)
+        let renumber = self.number_restored(trashed);
+        Ok(RestoredItem {
+            renumber_failure: renumber.err().map(|e| e.to_string()),
+        })
     }
 
     /// The renumbering half of [`Collection::restore_trashed`], for an item that is back on disk
@@ -1063,12 +1086,19 @@ impl Collection {
         )?;
         // A missing folder is refused too: some bins would make it again, without its settings.
         match restore_blocker(&self.root, item) {
-            Some(blocker) if blocker == *item => {
-                let path = item.to_path(&self.root);
-                return Err(TreeError::RestoreClash { path });
-            }
-            Some(_) => return Err(self.refused(Refusal::Changed, item, DiskAction::Restored)),
             None => {}
+            Some(blocker) => {
+                return Err(match blocker.why {
+                    BlockedBy::Taken => TreeError::RestoreClash {
+                        path: item.to_path(&self.root),
+                    },
+                    // Nothing can be read again there, so the tree stays as it is.
+                    BlockedBy::Unreadable => Refusal::Changed.for_item(item, DiskAction::Restored),
+                    BlockedBy::NotAFolder => {
+                        self.refused(Refusal::Changed, item, DiskAction::Restored)
+                    }
+                });
+            }
         }
         let restored = bin.restore(&trashed.handle);
         // Also after a failure, which may come once the item is back.

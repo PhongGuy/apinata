@@ -189,8 +189,8 @@ pub use codegen::{Target, UnknownTarget, generate, generate_masked};
 pub use collection::{
     AdoptError, Change, ChangeKind, Collection, CopyReceipt, DotenvBackup, DraftSnapshot,
     DropTarget, Environment, EnvironmentChoice, FileTexts, Folder, IgnorePolicy, ItemKind,
-    OpenOptions, PasteSource, SeqRecord, Sibling, SnapshotError, Trashed, collection_name,
-    dotenv_quotable,
+    OpenOptions, PasteSource, RestoredItem, SeqRecord, Sibling, SnapshotError, Trashed,
+    collection_name, dotenv_quotable,
 };
 pub use compare::{
     BodyComparison, BodyState, COMPARE_BODY_LIMIT, Comparison, HeaderChange, HeaderChangeKind,
@@ -302,7 +302,7 @@ pub use hidden_char::{
 };
 pub use hidden_place::{HiddenFinding, HiddenPlace};
 pub use http_version::{HttpVersion, HttpVersionPolicy};
-pub use in_place::restore_blocker;
+pub use in_place::{BlockedBy, RestoreBlocker, restore_blocker};
 pub use interpolate::{placeholders, unclosed_placeholder};
 pub use item_ops::{
     FolderPatch, FolderSections, FolderUpdate, ItemError, MovedItem, NewRequest, Restored,

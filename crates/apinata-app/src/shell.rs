@@ -1819,11 +1819,13 @@ impl Shell {
             }
             WorkspaceEvent::Notices { root, notices, .. } => {
                 for notice in notices {
-                    // A batched command is reported by the sidebar's one summary.
-                    if self
-                        .workspace
-                        .update(cx, |w, _| w.take_batched(root, notice.command))
-                    {
+                    // A batched command is reported by the sidebar's one summary, its warnings
+                    // included. A warning leaves it tracked for the answer that follows.
+                    let batched = self.workspace.update(cx, |w, _| match notice.kind {
+                        NoticeKind::Warnings(_) => w.is_batched(root, notice.command),
+                        _ => w.take_batched(root, notice.command),
+                    });
+                    if batched {
                         continue;
                     }
                     let Some(text) = notice_message(&notice.kind) else {

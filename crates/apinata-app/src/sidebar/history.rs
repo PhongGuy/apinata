@@ -96,7 +96,7 @@ impl TreeStep {
     fn blockers(&self) -> Option<Vec<ItemPath>> {
         match self {
             TreeStep::Delete(d) if d.state == UndoState::Refused => (d.trashed.iter())
-                .map(|(_, item)| restore_blocker(&d.root, item))
+                .map(|(_, item)| restore_blocker(&d.root, item).map(|b| b.at))
                 .collect(),
             _ => None,
         }

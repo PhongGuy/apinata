@@ -2,8 +2,8 @@
 
 use crate::import_update_support::{bundle, ip, spec};
 use apinata_core::import::{
-    CollectionOptions, ImportError, NoteKind, UpdateOptions, apply_update, ensure_folder,
-    parse_collections, place_items,
+    CollectionOptions, ImportBundle, ImportError, NoteKind, Placed, UpdateOptions, apply_update,
+    ensure_folder, parse_collections, place_bundles, place_items,
 };
 use apinata_core::{Collection, EnvironmentChoice, MemoryStore};
 use tempfile::TempDir;
@@ -173,4 +173,103 @@ fn a_placed_import_leaves_the_target_default_environment_alone() {
         c.choose_environment(None),
         EnvironmentChoice::Preset("prod".into())
     );
+}
+
+/// A folder and a request whose names start with a dot, beside a plain folder, from each format.
+fn dotted() -> [ImportBundle; 2] {
+    let request = |name: &str| serde_json::json!({"name": name, "request": {"method": "GET", "url": "http://127.0.0.1:1/x"}});
+    let postman = serde_json::json!({
+        "info": {
+            "name": "Dots",
+            "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+        },
+        "item": [
+            {"name": ".hidden", "item": [request("in")]},
+            {"name": "plain", "item": [request("p")]},
+            request(".dotreq")
+        ]
+    });
+    let get = |tags: &[&str], id: &str| {
+        serde_json::json!({"get": {"tags": tags, "operationId": id,
+            "responses": {"200": {"description": "ok"}}}})
+    };
+    let openapi = serde_json::json!({
+        "openapi": "3.0.3",
+        "info": {"title": "Dots", "version": "1"},
+        "paths": {
+            "/in": get(&[".hidden"], "in"),
+            "/p": get(&["plain"], "p"),
+            "/dot": get(&[], ".dotreq")
+        }
+    });
+    [postman, openapi].map(|doc| {
+        parse_collections(
+            None,
+            doc.to_string().as_bytes(),
+            &CollectionOptions::default(),
+        )
+        .expect("parses")
+        .remove(0)
+    })
+}
+
+/// Every listed item is on the disk and in the tree, the dotted ones included.
+#[track_caller]
+fn all_there(c: &Collection, placed: &Placed) {
+    let mut listed: Vec<&str> = placed.report.items.iter().map(|i| i.as_str()).collect();
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        [
+            ".dotreq.yml",
+            ".hidden",
+            ".hidden/in.yml",
+            "plain",
+            "plain/p.yml"
+        ]
+    );
+    let missing: Vec<&str> = (listed.into_iter())
+        .filter(|item| {
+            let item = ip(&format!("{}/{item}", placed.folder));
+            let known = c.request(&item).is_some() || c.folder(&item).is_some();
+            !(c.root().join(item.as_str()).exists() && known)
+        })
+        .collect();
+    assert_eq!(missing, [""; 0]);
+}
+
+#[test]
+fn an_item_whose_name_starts_with_a_dot_is_put_into_the_folder() {
+    for b in dotted() {
+        let (_dir, mut c) = fresh();
+        let folder = ensure_folder(&mut c, &names(&["sub"])).unwrap();
+        let placed = place_items(&mut c, &folder, &b, &MemoryStore::new()).unwrap();
+        all_there(&c, &placed);
+        let mut inside: Vec<_> = std::fs::read_dir(c.root().join("sub"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        inside.sort();
+        let own = [".dotreq.yml", ".hidden", "folder.yml", "plain"];
+        assert_eq!(inside, own, "and nothing the import did not list");
+
+        let placed = place_bundles(&mut c, &names(&["sub"]), &[b], &MemoryStore::new()).unwrap();
+        all_there(&c, &placed[0]);
+    }
+}
+
+#[test]
+fn a_dotted_name_already_in_the_folder_is_refused_and_kept() {
+    for b in dotted() {
+        let (_dir, mut c) = fresh();
+        let folder = ensure_folder(&mut c, &names(&["sub"])).unwrap();
+        let mine = c.root().join("sub/.hidden");
+        std::fs::write(&mine, "mine").unwrap();
+        let err = place_items(&mut c, &folder, &b, &MemoryStore::new()).unwrap_err();
+        assert!(matches!(err, ImportError::Exists { .. }), "{err}");
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+        for gone in ["plain", ".dotreq.yml"] {
+            assert!(!c.root().join("sub").join(gone).exists(), "{gone}");
+        }
+    }
 }

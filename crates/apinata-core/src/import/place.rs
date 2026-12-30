@@ -5,6 +5,7 @@
 //! folder and its environments are added beside the target's own, so the target's root file
 //! is never touched. This is the one routine the CLI and the MCP server share.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -183,7 +184,7 @@ pub fn place_items(
             .map(|bytes| (settings_file, bytes)),
         environments: Vec::new(),
     };
-    if let Err(source) = copy_items(staged.root(), &dest, &mut undo.copied) {
+    if let Err(source) = copy_items(staged.root(), &report.items, &dest, &mut undo.copied) {
         undo.run(collection, secrets);
         return Err(match source.kind() {
             io::ErrorKind::AlreadyExists => ImportError::Exists { path: dest },
@@ -365,29 +366,26 @@ fn write_root(
     Ok(format!("{}/{FOLDER_FILE}", folder.as_str()))
 }
 
-/// Copy a staged collection's items into `dest`: not its root file, its environments, its
-/// hidden files or a root `folder.yml`, which `dest` already has. Each top-level path made is
-/// pushed on `copied` so a failure can undo it.
-fn copy_items(staged: &Path, dest: &Path, copied: &mut Vec<PathBuf>) -> io::Result<()> {
-    for entry in fs::read_dir(staged)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let lossy = name.to_string_lossy();
-        let own = matches!(
-            &*lossy,
-            "opencollection.yml" | "environments" | "folder.yml"
-        );
-        if own || lossy.starts_with('.') {
-            continue;
-        }
+/// Copy the listed `items` of a staged collection into `dest`, whatever their names start with.
+/// What the staging made for itself, such as its root file, is no item and stays behind. Each
+/// top-level path made is pushed on `copied` so a failure can undo it.
+fn copy_items(
+    staged: &Path,
+    items: &[ItemPath],
+    dest: &Path,
+    copied: &mut Vec<PathBuf>,
+) -> io::Result<()> {
+    // A folder is copied whole, so the first part of each path is enough.
+    let names: BTreeSet<&str> = items.iter().filter_map(|i| i.segments().next()).collect();
+    for name in names {
         // A top-level name that exists is refused, so nothing already there is overwritten
         // and the undo list holds only paths this call made.
-        let to = dest.join(&name);
+        let to = dest.join(name);
         if fs::symlink_metadata(&to).is_ok() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
         copied.push(to.clone());
-        copy_tree(&entry.path(), &to)?;
+        copy_tree(&staged.join(name), &to)?;
     }
     Ok(())
 }
