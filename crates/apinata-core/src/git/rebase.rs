@@ -1035,7 +1035,8 @@ fn move_under(
     if let Mover::Reset = mover {
         refuse_pair(root, local, target, opts)?;
     }
-    settle::prove(root, guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
+    let gone = settle::prove(root, guard, local, target, opts);
+    let gone = gone.map_err(|e| failed(redact_url(&e)))?;
     stands(root, branch, local, opts)?;
     // After the slow checks and before the move is recorded, so a refusal has nothing to undo.
     refuse_own(root, local, target, opts)?;
@@ -1061,6 +1062,12 @@ fn move_under(
     let error = match git_stream(&args, root, opts, &CancelFlag::new(), look) {
         // A ref that stays is dropped by the next settling call: HEAD is no longer `local`.
         Ok(done) if done.success => {
+            // What held a file while git ran may have let go of it. The move is done either way.
+            if settle::any_left(&gone)
+                && let Ok(top) = settle::top_folder(root, opts)
+            {
+                let _ = settle::clear_left(&top, guard, local, target, opts);
+            }
             let _ = settle::drop_ref(root, &id, opts);
             return Ok(());
         }
@@ -2377,6 +2384,33 @@ mod move_tests {
             ("fatal: Commit 1a2b3c4 is not allowed here", false),
         ] {
             assert_eq!(refused(line), refusal, "{line}");
+        }
+    }
+
+    // The program that held the file is done by the time git is.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_held_only_while_git_moves_is_removed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for merge in [false, true] {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("a\n")), ("ro/gone", Some("theirs\n"))]);
+            let target = bed.commit(&[("a.txt", Some("new\n")), ("ro/gone", None)]);
+            bed.git(&["reset", "-q", "--hard", &local]);
+            let locked = fs::Permissions::from_mode(0o555);
+            fs::set_permissions(bed.root.join("ro"), locked).unwrap();
+            let opts = bed.with_git(
+                "case \"$*\" in *' --keep '*|*' --ff-only '*)\n\
+                 \"$real\" \"$@\"; code=$?; chmod 755 ro; exit $code ;; esac",
+            );
+            if merge {
+                merged(&bed, &local, &target, &opts).unwrap();
+            } else {
+                move_to(&bed.root, "main", &local, &target, &opts).unwrap();
+            }
+            assert!(!bed.root.join("ro").exists(), "merge: {merge}");
+            assert_eq!((bed.head(), bed.status()), (target, String::new()));
+            nothing_left(&bed);
         }
     }
 }

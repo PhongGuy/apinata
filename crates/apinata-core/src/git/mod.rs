@@ -293,9 +293,27 @@ pub enum GitError {
     /// are one file here; the text says what to do.
     #[error("{0}")]
     Unfinished(String),
+    /// A pull is done, but a file that the team deleted or renamed could not be removed here.
+    #[error("{}", not_removed_text(path, why))]
+    NotRemoved {
+        /// The file, relative to the repository's top folder.
+        path: String,
+        /// What the system or git said about it.
+        why: String,
+    },
     /// Git could not be started or read.
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+/// The text of every error about a file that a finished pull could not remove.
+pub(crate) fn not_removed_text(path: &str, why: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    format!(
+        "{path} was deleted or renamed by your team but could not be removed here: {why}. Close \
+         programs that use it or delete it yourself, then try again. Commits, pulls and switches \
+         wait until it is gone."
+    )
 }
 
 /// The text of every busy error on this platform.
