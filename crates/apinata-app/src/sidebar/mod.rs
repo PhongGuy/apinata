@@ -39,7 +39,7 @@ use gpui_kit::{
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, Modifiers,
     MouseButton, ParentElement, Pixels, Render, RenderOnce, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TestSupportExt, WeakEntity, Window, actions,
-    anchored, canvas, deferred, div, px,
+    anchored, deferred, div, px,
 };
 
 use crate::app::AppState;
@@ -363,8 +363,6 @@ pub struct Sidebar {
     tag_paints: ui::TagPaints,
     // The density the rows were last drawn at; see `follow_density`.
     density: Density,
-    // Whether the filter field was last laid out too narrow for its key hint.
-    filter_cramped: Rc<std::cell::Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -463,7 +461,6 @@ impl Sidebar {
         }
         let mut sidebar = Sidebar {
             renders: 0,
-            filter_cramped: Rc::default(),
             workspace,
             tree,
             tree_focus,
@@ -3294,6 +3291,53 @@ impl Sidebar {
     }
 }
 
+impl Sidebar {
+    // The buttons above the filter. The row stands outside the filter's key context, so a key
+    // on one of them never acts on the filter.
+    fn actions_row(&self, idle: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        // Mouse shortcuts: the palette commands are the keyboard path, so Tab passes over them.
+        let fold = |id: &'static str, icon, command, action: &dyn gpui_kit::Action| {
+            Button::new(id)
+                .lock(idle, cx)
+                .tab_stop(false)
+                .ghost()
+                .compact()
+                .icon(icon)
+                .tooltip_with_action(label(command), action, Some(SHELL_CONTEXT))
+                .accessibility_label(label(command))
+        };
+        let collapse = fold(
+            "sidebar-collapse-all",
+            IconName::FoldVertical,
+            "collection.collapse_all",
+            &CollapseAll,
+        );
+        let expand = fold(
+            "sidebar-expand-all",
+            IconName::UnfoldVertical,
+            "collection.expand_all",
+            &ExpandAll,
+        );
+        h_flex()
+            .id("sidebar-actions")
+            .test_support()
+            .w_full()
+            .px(style::SPACE_1)
+            .pt(style::SPACE_1)
+            .gap(style::SPACE_1)
+            .child(
+                h_flex()
+                    .ml_auto()
+                    .child(collapse.on_click(cx.listener(|this, _, window, cx| {
+                        this.set_folders_open(None, false, window, cx)
+                    })))
+                    .child(expand.on_click(cx.listener(|this, _, window, cx| {
+                        this.set_folders_open(None, true, window, cx)
+                    }))),
+            )
+    }
+}
+
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
@@ -3323,12 +3367,7 @@ impl Render for Sidebar {
             .map(|c| c.busy())
             .collect();
         // The hint names the key bound in this view's own context, wherever focus is.
-        // It steps aside when the field is too narrow for it; the field's width does not
-        // depend on the hint, so a crossing settles in one extra frame.
-        let cramped = Rc::clone(&self.filter_cramped);
-        let was_cramped = cramped.get();
-        let filter_hint = Kbd::binding_for_action(&FocusFilter, Some(KEY_CONTEXT), window)
-            .filter(|_| !was_cramped);
+        let filter_hint = Kbd::binding_for_action(&FocusFilter, Some(KEY_CONTEXT), window);
         let no_match = !self.filter_text.trim().is_empty() && self.nodes.is_empty();
         let idle = self.idle();
         // Member row ids, built once per frame; empty unless the set is active.
@@ -3478,6 +3517,7 @@ impl Render for Sidebar {
                     this.cancel_rename(window, cx);
                 }
             }))
+            .child(self.actions_row(idle, cx))
             .child(
                 div()
                     .id("sidebar-filter")
@@ -3485,92 +3525,31 @@ impl Render for Sidebar {
                     .key_context(FILTER_CONTEXT)
                     .p(style::SPACE_1)
                     .child(
-                        h_flex()
-                            .gap(style::SPACE_1)
-                            .child(
-                                // The tooltip sits on the field alone, so the buttons beside it
-                                // keep their own.
-                                div()
-                                    .id("sidebar-filter-input")
-                                    .test_support()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new(FILTER_TOOLTIP).build(window, cx)
-                                    })
-                                    .child(
-                                        canvas(
-                                            move |bounds, window, _| {
-                                                let now = bounds.size.width
-                                                    < style::filter_hint_min_field(window);
-                                                cramped.set(now);
-                                                if now != was_cramped {
-                                                    window.request_animation_frame();
-                                                }
-                                            },
-                                            |_, _, _, _| {},
+                        div()
+                            .id("sidebar-filter-input")
+                            .test_support()
+                            .w_full()
+                            .tooltip(|window, cx| Tooltip::new(FILTER_TOOLTIP).build(window, cx))
+                            .child(ui::padded_input(
+                                Input::new(&self.filter)
+                                    .disabled(idle)
+                                    .prefix(
+                                        div()
+                                            .id("sidebar-filter-icon")
+                                            .test_support()
+                                            .child(Icon::new(IconName::Funnel)),
+                                    )
+                                    .bg(ui::field_fill(false, cx))
+                                    .when_some(filter_hint, |input, kbd| {
+                                        input.suffix(
+                                            div()
+                                                .id("sidebar-filter-kbd")
+                                                .test_support()
+                                                .child(kbd),
                                         )
-                                        .absolute()
-                                        .size_full(),
-                                    )
-                                    .child(ui::padded_input(
-                                        Input::new(&self.filter)
-                                            .disabled(idle)
-                                            .prefix(
-                                                div()
-                                                    .id("sidebar-filter-icon")
-                                                    .test_support()
-                                                    .child(Icon::new(IconName::Search)),
-                                            )
-                                            .bg(ui::field_fill(false, cx))
-                                            .when_some(filter_hint, |input, kbd| {
-                                                input.suffix(
-                                                    div()
-                                                        .id("sidebar-filter-kbd")
-                                                        .test_support()
-                                                        .child(kbd),
-                                                )
-                                            }),
-                                        &self.filter,
-                                    )),
-                            )
-                            .child(
-                                // Mouse shortcuts: the palette commands are the keyboard path, so
-                                // Tab goes from the filter straight to the tree.
-                                Button::new("sidebar-collapse-all")
-                                    .lock(idle, cx)
-                                    .tab_stop(false)
-                                    .ghost()
-                                    .compact()
-                                    .icon(IconName::FoldVertical)
-                                    .tooltip_with_action(
-                                        label("collection.collapse_all"),
-                                        &CollapseAll,
-                                        Some(SHELL_CONTEXT),
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.set_folders_open(None, false, window, cx)
-                                    }))
-                                    .accessibility_label(label("collection.collapse_all")),
-                            )
-                            .child(
-                                Button::new("sidebar-expand-all")
-                                    .lock(idle, cx)
-                                    .tab_stop(false)
-                                    .ghost()
-                                    .compact()
-                                    .icon(IconName::UnfoldVertical)
-                                    .tooltip_with_action(
-                                        label("collection.expand_all"),
-                                        &ExpandAll,
-                                        Some(SHELL_CONTEXT),
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.set_folders_open(None, true, window, cx)
-                                    }))
-                                    .accessibility_label(label("collection.expand_all")),
-                            ),
+                                    }),
+                                &self.filter,
+                            )),
                     ),
             )
             .child(

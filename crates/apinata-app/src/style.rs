@@ -561,17 +561,6 @@ pub fn side_room(
     }
 }
 
-/// The part of the narrowest filter field that shows its key hint which follows the zoom:
-/// icon (11.5), placeholder (41) and hint (42), measured at 100%.
-pub const FILTER_HINT_MIN_CONTENT: Rems = ui(95.);
-/// What the kit input adds around them at every zoom: two side paddings of 11 px and a 6 px
-/// gap on either side of the text.
-pub const FILTER_HINT_FIXED: Pixels = px(34.);
-
-/// The narrowest filter field that shows its key hint, at `window`'s zoom.
-pub fn filter_hint_min_field(window: &Window) -> Pixels {
-    resolve(FILTER_HINT_MIN_CONTENT, window) + FILTER_HINT_FIXED
-}
 /// The console dock's height each time it opens; neither it nor a dragged height is kept.
 pub const DOCK_HEIGHT: Rems = ui(240.);
 /// The least height of a settings or runner view; a shorter tab area scrolls it.

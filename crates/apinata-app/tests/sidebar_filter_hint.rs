@@ -1,6 +1,6 @@
-//! The filter's placeholder fits beside the key hint at the default sidebar width, the hint
-//! steps aside before it meets the row's buttons, and a tooltip keeps the `tag:` and
-//! `method:` terms discoverable.
+//! The filter has a row of its own under the sidebar's buttons, as wide as the sidebar, so its
+//! placeholder and its key hint fit at every width; a tooltip keeps the `tag:` and `method:`
+//! terms discoverable.
 
 use crate::support;
 
@@ -45,7 +45,7 @@ fn the_placeholder_fits_beside_the_key_hint_at_the_default_width(cx: &mut TestAp
             .text_system()
             .shape_line(FILTER_PLACEHOLDER.into(), size, &[run], None)
             .width;
-        // Room left of the hint, less the search icon and the padding before the text.
+        // Room left of the hint, less the filter icon and the padding before the text.
         let room = kbd.left() - field.left() - gpui_kit::rems(2.).to_pixels(w.rem_size());
         assert!(text <= room, "placeholder {text:?} in {room:?} ({field:?})");
     })
@@ -61,6 +61,7 @@ struct Row {
     icon: B,
     kbd: Option<B>,
     collapse: B,
+    expand: B,
     text: gpui_kit::Pixels,
     room: Option<gpui_kit::Pixels>,
     // The box the typed text shows in.
@@ -99,8 +100,9 @@ fn measure(cx: &mut TestAppContext, h: &SidebarHarness, width: gpui_kit::Pixels)
         let icon = w.find("sidebar-filter-icon").bounds();
         let kbd = w.try_find("sidebar-filter-kbd").map(|e| e.bounds());
         let collapse = w.find("sidebar-collapse-all").bounds();
+        let expand = w.find("sidebar-expand-all").bounds();
         // The kit input's medium text is `text_sm`, 0.875 rem; it starts a quarter rem past
-        // the search icon.
+        // the filter icon.
         let rem = w.rem_size();
         let run = w.text_style().to_run(FILTER_PLACEHOLDER.len());
         let text = w
@@ -118,6 +120,7 @@ fn measure(cx: &mut TestAppContext, h: &SidebarHarness, width: gpui_kit::Pixels)
             icon,
             kbd,
             collapse,
+            expand,
             text,
             room,
             area,
@@ -132,20 +135,20 @@ fn filter_row(cx: &mut TestAppContext, zoom: f32, width: gpui_kit::Pixels) -> Ro
     measure(cx, &h, width)
 }
 
-// The panel's default width at `zoom`: the default region less the icon strip, raised to the
-// panel's minimum.
+// The panel's default width at `zoom`: the default region less the strip's fixed allowance,
+// raised to the panel's minimum.
 fn default_panel(zoom: f32) -> gpui_kit::Pixels {
-    use apinata_app::style::{SIDEBAR_WIDTH, STRIP_WIDTH, at_zoom, sidebar_min_at};
-    (at_zoom(SIDEBAR_WIDTH, zoom) - at_zoom(STRIP_WIDTH, zoom)).max(sidebar_min_at(zoom))
+    use apinata_app::style::{SIDEBAR_WIDTH, STRIP_ALLOWANCE, at_zoom, sidebar_min_at};
+    (at_zoom(SIDEBAR_WIDTH, zoom) - at_zoom(STRIP_ALLOWANCE, zoom)).max(sidebar_min_at(zoom))
 }
 
 const ZOOMS: [f32; 3] = [apinata_app::zoom::ZOOM_MIN, 1.0, 2.0];
 
-// Neither the field nor its key hint reaches under the row's buttons, at the narrowest and
-// the default sidebar width, at the smallest zoom, 100% and 200%.
+// The field spans the sidebar under the buttons with its icon and key hint inside, at the
+// narrowest and the default sidebar width, at the smallest zoom, 100% and 200%.
 #[gpui_kit::test]
-fn the_filter_field_stays_left_of_the_buttons(cx: &mut TestAppContext) {
-    use apinata_app::style::sidebar_min_at;
+fn the_filter_field_stays_below_the_buttons_at_full_width(cx: &mut TestAppContext) {
+    use apinata_app::style::{SPACE_1, at_zoom, sidebar_min_at};
     // Every case is measured before any assertion, so one failure reports them all.
     let mut bad = Vec::new();
     for zoom in ZOOMS {
@@ -158,15 +161,17 @@ fn the_filter_field_stays_left_of_the_buttons(cx: &mut TestAppContext) {
                 icon,
                 kbd,
                 collapse,
+                expand,
                 ..
             } = filter_row(cx, zoom, width);
-            let fits = field.right() <= collapse.left()
+            let inset = at_zoom(SPACE_1, zoom) + gpui_kit::px(1.);
+            let fits = field.top() >= collapse.bottom()
+                && field.top() >= expand.bottom()
+                && field.left() <= inset
+                && field.right() >= width - inset
+                && expand.right() <= width
                 && icon.right() <= field.right()
-                && kbd.is_none_or(|k| {
-                    k.right() <= collapse.left()
-                        && k.left() >= field.left()
-                        && k.right() <= field.right()
-                });
+                && kbd.is_some_and(|k| k.left() >= icon.right() && k.right() <= field.right());
             if !fits {
                 bad.push(format!(
                     "z={zoom} {name}: field {field:?} icon {icon:?} kbd {kbd:?} collapse {collapse:?}"
@@ -177,65 +182,47 @@ fn the_filter_field_stays_left_of_the_buttons(cx: &mut TestAppContext) {
     assert!(bad.is_empty(), "overlaps:\n{}", bad.join("\n"));
 }
 
-// Wherever the hint shows, the placeholder fits in the room left of it and in the box typed
-// text shows in. At the smallest zoom the hint first shows past the default panel, so the
-// widths go on to the whole side region's.
+// The hint always shows, and the placeholder fits in the room left of it and in the box typed
+// text shows in, from the narrowest sidebar to the whole side region's width.
 #[gpui_kit::test]
-fn the_placeholder_fits_wherever_the_hint_shows(cx: &mut TestAppContext) {
+fn the_placeholder_fits_beside_the_hint_at_every_width(cx: &mut TestAppContext) {
     use apinata_app::style::{SIDEBAR_WIDTH, at_zoom, sidebar_min_at};
     let mut bad = Vec::new();
     for zoom in ZOOMS {
         let h = zoomed(cx, zoom);
         let (lo, hi) = (sidebar_min_at(zoom), at_zoom(SIDEBAR_WIDTH, zoom));
-        let (mut width, mut shown) = (lo, 0);
+        let mut width = lo;
         while width <= hi {
             let row = measure(cx, &h, width);
-            shown += usize::from(row.kbd.is_some());
-            if let Some(room) = row.room
-                && (row.text > room || row.text > row.area.size.width)
-            {
+            let fits = |room| row.text <= room && row.text <= row.area.size.width;
+            if !row.room.is_some_and(fits) {
                 bad.push(format!(
-                    "z={zoom} w={width:?}: text {:?} room {room:?} area {:?} field {:?}",
-                    row.text, row.area.size.width, row.field
+                    "z={zoom} w={width:?}: text {:?} room {:?} area {:?} field {:?}",
+                    row.text, row.room, row.area.size.width, row.field
                 ));
             }
             width += gpui_kit::px(1.);
         }
-        if shown == 0 {
-            bad.push(format!("z={zoom}: no hint from {lo:?} to {hi:?}"));
-        }
     }
+    assert!(bad.is_empty(), "squeezed or not shown:\n{}", bad.join("\n"));
+}
+
+// The narrowest a window of the least size makes the sidebar still has room for the hint.
+#[gpui_kit::test]
+fn the_hint_shows_in_the_smallest_window_at_the_largest_zoom(cx: &mut TestAppContext) {
+    use apinata_app::session::WINDOW_MIN_WIDTH;
+    use apinata_app::style::SIDEBAR_MAX_SHARE;
+    let cap = gpui_kit::px(WINDOW_MIN_WIDTH * SIDEBAR_MAX_SHARE);
+    let row = filter_row(cx, apinata_app::zoom::ZOOM_MAX, cap);
     assert!(
-        bad.is_empty(),
-        "squeezed or never shown:\n{}",
-        bad.join("\n")
+        row.room.is_some_and(|room| row.text <= room),
+        "{:?}",
+        row.room
     );
+    assert!(row.expand.right() <= cap, "{:?}", row.expand);
 }
 
-// The hint still shows at the default width at 100%.
-#[gpui_kit::test]
-fn the_hint_shows_at_the_default_width(cx: &mut TestAppContext) {
-    let row = filter_row(cx, 1.0, default_panel(1.0));
-    assert!(row.kbd.is_some());
-}
-
-// The hint steps aside on a narrowing and comes back on a widening of the same sidebar.
-#[gpui_kit::test]
-fn the_hint_comes_back_when_the_sidebar_widens(cx: &mut TestAppContext) {
-    use apinata_app::style::sidebar_min_at;
-    use gpui_kit::{px, size};
-    let h = open_sidebar(cx);
-    let at = |cx: &mut TestAppContext, width| {
-        gpui_kit::VisualTestContext::from_window(h.win, cx).simulate_resize(size(width, px(700.)));
-        frame(cx, h.win);
-        frame(cx, h.win);
-        present(cx, h.win, "sidebar-filter-kbd")
-    };
-    assert!(!at(cx, sidebar_min_at(1.0)));
-    assert!(at(cx, default_panel(1.0)));
-}
-
-// At the narrowest sidebar, the text area beside the search icon holds the six-letter
+// At the narrowest sidebar, the text area beside the filter icon holds the six-letter
 // placeholder whole, so typed text shows too, at the smallest zoom, 100% and 200%.
 #[gpui_kit::test]
 fn the_text_area_holds_the_placeholder_at_the_narrowest_width(cx: &mut TestAppContext) {
