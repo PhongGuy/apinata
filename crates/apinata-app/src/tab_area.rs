@@ -829,7 +829,8 @@ impl TabArea {
             roots.dedup();
             let scratch = roots.iter().any(|r| ws.is_scratch(r));
             let collections = roots.iter().filter(|r| !ws.is_scratch(r)).count();
-            closing::close_detail(&names, collections, scratch)
+            let held = dirty.iter().any(|e| holds_edits(ws, e, cx));
+            closing::with_held_note(closing::close_detail(&names, collections, scratch), held)
         };
         closing::hold(window, cx);
         let answer = confirm::ask(
@@ -3322,6 +3323,12 @@ fn dirty_targets(ws: &Workspace, entry: &TabEntry, cx: &App) -> Vec<Target> {
     };
     targets.retain(|t| snapshot.is_unsaved(t));
     targets
+}
+
+// Whether `entry` has edits held back from a changed file, which only its banner can answer.
+fn holds_edits(ws: &Workspace, entry: &TabEntry, cx: &App) -> bool {
+    let targets = dirty_targets(ws, entry, cx);
+    (ws.snapshot(&entry.root, cx)).is_some_and(|s| targets.iter().any(|t| s.stale.contains_key(t)))
 }
 
 impl Focusable for TabArea {

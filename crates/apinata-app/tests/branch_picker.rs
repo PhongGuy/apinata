@@ -881,3 +881,27 @@ fn a_changed_document_refuses_the_switch_as_before_though_edits_are_held(cx: &mu
     let notice = r.picker.read_with(cx, |p, _| p.notice().cloned());
     assert_eq!(notice, Some(Notice::Unsaved));
 }
+
+// Nothing asks about these before a switch, so the toast about the closed collection names them.
+#[gpui_kit::test]
+fn closing_for_a_branch_names_the_edits_it_drops(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |sb| push_branch(sb, "nocol", true));
+    let root = r.dir.path().to_path_buf();
+    write(&root, "late.yml", &request("late", "http://x/0"));
+    crate::unsaved_state::apply(cx, &r.ws, &root, Command::ReloadAll);
+    crate::unsaved_state::hold_back(cx, &r.ws, &root, "late.yml");
+    std::fs::remove_file(root.join("late.yml")).expect("removes");
+    crate::unsaved_state::apply(cx, &r.ws, &root, Command::ReloadAll);
+    let nocol = find(cx, &r, "nocol");
+    r.picker.update(cx, |p, cx| p.switch(nocol, cx));
+    idle(cx, &r);
+    let events = r.events.borrow();
+    let [PickerEvent::CollectionClosed { message, .. }] = events.as_slice() else {
+        panic!("{events:?}")
+    };
+    let dropped = "Edits held back for late.yml were dropped, because the file is gone or no \
+                   longer loads.";
+    assert!(message.ends_with(dropped), "{message}");
+}

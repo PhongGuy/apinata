@@ -2165,7 +2165,22 @@ impl Workspace {
                     root: c.root.clone(),
                     targets,
                     pending,
+                    gone: Vec::new(),
                 })
+            })
+            .collect()
+    }
+
+    /// The targets with held edits whose file is gone or no longer loads, for every open
+    /// collection that has any, or only for the one at `only`. [`Self::unsaved`] leaves them
+    /// out, since nobody can apply or save them; only a close loses them.
+    pub fn held_for_gone(&self, only: Option<&Path>, cx: &App) -> Vec<(PathBuf, Vec<Target>)> {
+        let only = only.map(absolute);
+        (self.collections.iter())
+            .filter(|c| only.as_ref().is_none_or(|o| *o == c.root))
+            .filter_map(|c| {
+                let gone = c.model.read(cx).snapshot()?.held_for_gone();
+                (!gone.is_empty()).then(|| (c.root.clone(), gone))
             })
             .collect()
     }

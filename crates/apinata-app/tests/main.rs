@@ -196,6 +196,7 @@ mod clone_form;
 mod clone_job;
 mod closing;
 mod closing_drafts;
+mod closing_held;
 mod closing_load;
 mod closing_run;
 mod closing_sessions;

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::blocking::{off_thread, off_thread_events};
+use crate::closing::dropped_note;
 use crate::command::{Command, Target};
 use crate::sync_text::{self, Direction};
 use apinata_core::{
@@ -769,8 +770,14 @@ impl BranchPicker {
         }
     }
 
-    fn close_collection(&mut self, branch: String, message: String, cx: &mut Context<Self>) {
+    // Held edits of a file that is gone refuse no switch, so the message names what the close
+    // drops.
+    fn close_collection(&mut self, branch: String, mut message: String, cx: &mut Context<Self>) {
         let root = self.root.clone();
+        let gone = (self.workspace.read(cx).held_for_gone(Some(&root), cx)).pop();
+        if let Some(note) = gone.and_then(|(_, gone)| dropped_note(&gone)) {
+            message = format!("{message} {note}");
+        }
         self.workspace.update(cx, |w, cx| w.close(&root, cx));
         self.release(true, cx);
         cx.emit(PickerEvent::CollectionClosed { branch, message });

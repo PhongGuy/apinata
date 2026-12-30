@@ -16,7 +16,7 @@ use crate::runner_model::RunnerModel;
 use crate::shell::Shell;
 use crate::snapshot::{CollectionSnapshot, Content};
 use crate::tab_area::TabArea;
-use crate::tabs::TabEntry;
+use crate::tabs::{TabEntry, TabKind};
 use crate::workspace::{Workspace, WorkspaceEvent, label_or_dir};
 use crate::{confirm, dialog_guard, draft_store, save_draft, ui};
 
@@ -30,6 +30,9 @@ pub struct Unsaved {
     pub targets: Vec<Target>,
     /// Commands sent to it and not yet applied.
     pub pending: u64,
+    /// Its targets with held edits whose file is gone or no longer loads. Only the close flow
+    /// fills it: no save can write them and no banner shows them.
+    pub gone: Vec<Target>,
 }
 
 impl Unsaved {
@@ -39,9 +42,14 @@ impl Unsaved {
             root,
             targets,
             pending,
+            gone: Vec::new(),
         }
     }
 }
+
+/// What a close says about held edits, which no save writes.
+pub const HELD_NOTE: &str =
+    "Edits held back from a changed file stay open for you to apply or discard.";
 
 /// What a close removes.
 #[derive(Debug, Clone, PartialEq)]
@@ -673,7 +681,8 @@ fn stop_for_unstored(scope: &CloseScope, window: &Window, cx: &mut App) -> bool 
 }
 
 // The unsaved work in scope, counting text a tab's box holds back, not yet sent, as its tab's
-// target, so the prompt asks about it while the typing stays out of the store.
+// target, so the prompt asks about it while the typing stays out of the store. Whether a close
+// asks and whether Save all is done both read this, or a close could ask again and again.
 fn unsaved_in(
     workspace: &Entity<Workspace>,
     scope: &CloseScope,
@@ -689,6 +698,15 @@ fn unsaved_in(
             Some(u) if u.targets.contains(&target) => {}
             Some(u) => u.targets.push(target),
             None => unsaved.push(Unsaved::new(root, vec![target], 0)),
+        }
+    }
+    for (root, gone) in workspace.read(cx).held_for_gone(only(scope), cx) {
+        match unsaved.iter_mut().find(|u| u.root == root) {
+            Some(u) => u.gone = gone,
+            None => unsaved.push(Unsaved {
+                gone,
+                ..Unsaved::new(root, Vec::new(), 0)
+            }),
         }
     }
     unsaved
@@ -733,7 +751,7 @@ fn ask_to_stop_runs(
 
 /// The close prompt's detail line for `unsaved` when closing `scope`: the changed documents by
 /// name, then where they are, naming the scratch pad as itself and one closing collection as
-/// this one.
+/// this one. Ends with `HELD_NOTE` when one of them has held edits.
 pub fn unsaved_detail(
     workspace: &Workspace,
     unsaved: &[Unsaved],
@@ -743,20 +761,64 @@ pub fn unsaved_detail(
     let names: Vec<String> = (unsaved.iter())
         .flat_map(|u| {
             let snapshot = workspace.snapshot(&u.root, cx);
-            (u.targets.iter()).map(move |t| target_name(&u.root, snapshot.as_deref(), t))
+            (u.targets.iter())
+                .map(move |t| target_name(&u.root, snapshot.as_deref(), t))
+                .chain(u.gone.iter().map(gone_name))
         })
         .collect();
+    let held = unsaved.iter().any(|u| {
+        !u.gone.is_empty()
+            || (workspace.snapshot(&u.root, cx))
+                .is_some_and(|s| u.targets.iter().any(|t| s.stale.contains_key(t)))
+    });
     if let CloseScope::Collection(root) = scope
         && !workspace.is_scratch(root)
     {
-        return detail_in(&names, Some("this collection"));
+        return with_held_note(detail_in(&names, Some("this collection")), held);
     }
     let scratch = unsaved.iter().any(|u| workspace.is_scratch(&u.root));
     let collections = unsaved
         .iter()
         .filter(|u| !workspace.is_scratch(&u.root))
         .count();
-    close_detail(&names, collections, scratch)
+    with_held_note(close_detail(&names, collections, scratch), held)
+}
+
+/// `detail`, followed by `HELD_NOTE` when `held`.
+pub(crate) fn with_held_note(detail: String, held: bool) -> String {
+    match held {
+        true => format!("{detail} {HELD_NOTE}"),
+        false => detail,
+    }
+}
+
+// The file of a target the app has no item for any more: a request or folder by its path in
+// the collection, an environment by its file's name.
+fn gone_name(target: &Target) -> String {
+    match target {
+        Target::Request(item) => item.as_str().to_owned(),
+        Target::Folder(item) => format!("{}/folder.yml", item.as_str()),
+        Target::Collection => "opencollection.yml".to_owned(),
+        Target::Environment(name) => format!("{name}.yml"),
+    }
+}
+
+/// The sentence for a collection that closed without asking: the held edits of `gone`, whose
+/// files are gone or broken, went with it. `None` without any.
+pub(crate) fn dropped_note(gone: &[Target]) -> Option<String> {
+    let names: Vec<String> = gone.iter().map(gone_name).collect();
+    let (files, one) = (joined(&names)?, names.len() == 1);
+    let why = gone_reason(one);
+    Some(format!(
+        "Edits held back for {files} were dropped, because {why}."
+    ))
+}
+
+fn gone_reason(one: bool) -> &'static str {
+    match one {
+        true => "the file is gone or no longer loads",
+        false => "the files are gone or no longer load",
+    }
 }
 
 // The name a close prompt shows for `target`: its own name, else its file or folder name.
@@ -823,13 +885,19 @@ fn detail_in(names: &[String], places: Option<&str>) -> String {
     }
 }
 
-// `names` quoted for a sentence: one or two in full, past that the first and a count.
+// `names` quoted for a sentence, as `joined` lists them.
 fn name_list(names: &[String]) -> Option<String> {
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    joined(&quoted)
+}
+
+// `names` for a sentence: one or two in full, past that the first and a count.
+fn joined(names: &[String]) -> Option<String> {
     match names {
         [] => None,
-        [one] => Some(format!("\"{one}\"")),
-        [a, b] => Some(format!("\"{a}\" and \"{b}\"")),
-        [first, rest @ ..] => Some(format!("\"{first}\" and {} others", rest.len())),
+        [one] => Some(one.clone()),
+        [a, b] => Some(format!("{a} and {b}")),
+        [first, rest @ ..] => Some(format!("{first} and {} others", rest.len())),
     }
 }
 
@@ -876,8 +944,8 @@ async fn check_before_save(scope: &CloseScope, cx: &mut AsyncWindowContext) -> b
 // Saves every dirty file in scope, then names each dirty draft in its Save dialog over its own
 // tab, one at a time; a cancelled dialog keeps everything open. Then closes once nothing in
 // scope is unsaved. It gives up, leaving everything open, on a Failed notice for one of its
-// saves, or when nothing is pending any more and something is still dirty, as after a save
-// conflict.
+// saves, or when nothing is pending any more and something is still unsaved, as after a save
+// conflict or with held edits; that item then comes to the front.
 async fn save_all(
     workspace: Entity<Workspace>,
     scope: CloseScope,
@@ -963,12 +1031,16 @@ async fn save_all(
             return;
         }
         let verdict = cx.update(|window, cx| {
-            let unsaved = workspace.read(cx).unsaved(only(&scope), cx);
+            let unsaved = unsaved_in(&workspace, &scope, window, cx);
             if unsaved.iter().any(|u| u.pending > 0) {
                 return false;
             }
-            if !stop_for_unstored(&scope, window, cx) && unsaved.is_empty() {
-                proceed(&workspace, &scope, window, cx, &kept);
+            if stop_for_unstored(&scope, window, cx) {
+                return true;
+            }
+            match unsaved.is_empty() {
+                true => proceed(&workspace, &scope, window, cx, &kept),
+                false => show_unsaved(&workspace, &unsaved, window, cx),
             }
             true
         });
@@ -976,4 +1048,41 @@ async fn save_all(
             return;
         }
     }
+}
+
+// Brings the first item Save all left unsaved to the front, where its banner or its mark tells
+// what to do. Edits of a file that is gone have no tab, so a notice says how to go on.
+fn show_unsaved(
+    workspace: &Entity<Workspace>,
+    unsaved: &[Unsaved],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let first = (unsaved.iter()).find_map(|u| Some((&u.root, u.targets.first()?)));
+    if let Some((root, target)) = first {
+        workspace.update(cx, |w, cx| match target.clone() {
+            Target::Request(item) => w.open_item(root, item, false, cx),
+            Target::Folder(item) => w.open_settings(root, TabKind::Folder(item), cx),
+            Target::Collection => w.open_settings(root, TabKind::Collection, cx),
+            Target::Environment(_) => w.open_settings(root, TabKind::Environments, cx),
+        });
+        return;
+    }
+    let names: Vec<String> = (unsaved.iter())
+        .flat_map(|u| u.gone.iter().map(gone_name))
+        .collect();
+    let Some(files) = name_list(&names) else {
+        return;
+    };
+    let one = names.len() == 1;
+    let why = gone_reason(one);
+    let back = match one {
+        true => "Bring it back to keep them",
+        false => "Bring them back to keep the edits",
+    };
+    let text = format!(
+        "Edits to {files} can't be saved, because {why}. {back}, or close again and choose \
+         Don't save."
+    );
+    window.push_toast(ui::warning_toast(text), cx);
 }

@@ -1,0 +1,339 @@
+//! Closing asks about held back edits and secrets that are not stored, and never drops them on
+//! Save all.
+
+use crate::env_orphans::Listing;
+use crate::sidebar_delete_for_good::{logged, prompt};
+use crate::support;
+use crate::unsaved_state::{NEW, a, apply, hold_back, replace_secret, typed_secret};
+
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use apinata_app::command::{Command, Edit, MOVE_SLOT, Target};
+use apinata_app::shell::CloseCollection;
+use apinata_app::tab_area::CloseTab;
+use apinata_app::tabs::TabKind;
+use apinata_core::{AuthSpec, Collection, ItemPath, SecretStore};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+use support::*;
+use tempfile::TempDir;
+
+const HELD: &str = "Edits held back from a changed file stay open for you to apply or discard.";
+
+// Whether the window goes, at once or by the app after the platform was refused.
+fn close_window(cx: &mut TestAppContext, s: &Started) -> bool {
+    let at_once = VisualTestContext::from_window(s.win, cx).simulate_close();
+    cx.run_until_parked();
+    at_once || windows(cx) == 0
+}
+
+fn windows(cx: &mut TestAppContext) -> usize {
+    cx.update(|cx| cx.windows().len())
+}
+
+fn active(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    s.ws.read_with(cx, |w, _| {
+        Some(w.tabs().active()?.item()?.as_str().to_owned())
+    })
+}
+
+fn detail(cx: &mut TestAppContext) -> String {
+    assert!(confirm_open(cx), "a question comes first");
+    prompt(cx).1
+}
+
+#[gpui_kit::test]
+fn save_all_saves_the_rest_and_shows_the_tab_with_held_back_edits(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "b.yml");
+    hold_back(cx, &s.ws, &s.root, "a.yml");
+    apply(cx, &s.ws, &s.root, edit_url("b.yml", "http://x/saved"));
+    assert!(!close_window(cx, &s));
+    assert_eq!(
+        detail(cx),
+        format!("\"a\" and \"b\" have unsaved changes. {HELD}")
+    );
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 1);
+    let b = fs::read_to_string(s.root.join("b.yml")).expect("reads");
+    assert!(b.contains("http://x/saved"));
+    assert_eq!(active(cx, &s).as_deref(), Some("a.yml"));
+    assert!(present(cx, s.win, "banner-held"));
+    let a = fs::read_to_string(s.root.join("a.yml")).expect("reads");
+    assert!(a.contains("http://x/disk"), "the outside change stays");
+}
+
+#[gpui_kit::test]
+fn dont_save_drops_held_back_edits_and_closes(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    hold_back(cx, &s.ws, &s.root, "a.yml");
+    assert!(!close_window(cx, &s));
+    assert_eq!(detail(cx), format!("\"a\" has unsaved changes. {HELD}"));
+    answer_confirm(cx, "confirm-discard");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 0);
+}
+
+#[gpui_kit::test]
+fn a_replaced_secret_is_asked_about_and_save_all_stores_it(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    replace_secret(cx, &s.ws, &s.root, &a());
+    assert!(!close_window(cx, &s));
+    assert_eq!(detail(cx), "\"a\" has unsaved changes.");
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 0);
+    let env = fs::read_to_string(col.path().join(".env")).expect("reads");
+    assert!(env.contains(NEW));
+}
+
+#[gpui_kit::test]
+fn closing_a_collection_with_held_back_edits_keeps_it_on_save_all(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    hold_back(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("url", cx))
+        .expect("focuses");
+    cx.dispatch_action(s.win, CloseCollection);
+    cx.run_until_parked();
+    assert_eq!(
+        detail(cx),
+        format!("\"a\" has unsaved changes in this collection. {HELD}")
+    );
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(s.ws.read_with(cx, |w, _| w.collections().len()), 1);
+    assert!(present(cx, s.win, "banner-held"));
+}
+
+// Closes the active tab, `a.yml` with an edit held back.
+fn close_tab(cx: &mut TestAppContext) -> (TempDir, Started) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    open_tab(cx, &s.ws, &s.root, "a.yml");
+    hold_back(cx, &s.ws, &s.root, "a.yml");
+    frame(cx, s.win);
+    cx.update_window(s.win, |_, w, cx| w.click("url", cx))
+        .expect("focuses");
+    cx.dispatch_action(s.win, CloseTab);
+    cx.run_until_parked();
+    assert_eq!(detail(cx), format!("\"a\" has unsaved changes. {HELD}"));
+    (col, s)
+}
+
+#[gpui_kit::test]
+fn a_tab_closed_with_save_stays_while_edits_are_held_back(cx: &mut TestAppContext) {
+    let (_col, s) = close_tab(cx);
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(tab_names(cx, &s.ws), ["a.yml"]);
+    assert!(present(cx, s.win, "banner-held"));
+}
+
+#[gpui_kit::test]
+fn a_tab_closed_without_saving_drops_its_held_back_edits(cx: &mut TestAppContext) {
+    let (_col, s) = close_tab(cx);
+    answer_confirm(cx, "confirm-discard");
+    cx.run_until_parked();
+    assert!(tab_names(cx, &s.ws).is_empty());
+    assert!(ws_snap(cx, &s.ws, &s.root).stale.is_empty());
+}
+
+// Nothing can show these edits any more, so the question names the file, and the notice after
+// Save all says which answer lets the window go.
+#[gpui_kit::test]
+fn edits_held_for_a_deleted_file_are_named_by_file(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    hold_back(cx, &s.ws, &s.root, "a.yml");
+    fs::remove_file(s.root.join("a.yml")).expect("removes");
+    apply(cx, &s.ws, &s.root, Command::ReloadAll);
+    assert!(!close_window(cx, &s));
+    assert_eq!(detail(cx), format!("\"a.yml\" has unsaved changes. {HELD}"));
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 1);
+    let told = cx
+        .update_window(s.win, |_, w, cx| w.notifications(cx).len())
+        .expect("the window is open");
+    assert!(told > 0, "says why it stayed open");
+    let why = "Edits to \"a.yml\" can't be saved, because the file is gone or no longer loads. Bring \
+               it back to keep them, or close again and choose Don't save.";
+    assert!(logged(cx, why));
+    assert!(!close_window(cx, &s));
+    answer_confirm(cx, "confirm-discard");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 0);
+}
+
+#[gpui_kit::test]
+fn a_kept_draft_with_a_typed_secret_is_asked_about(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let (draft, _key) = new_draft_at(cx, &s, ItemPath::root());
+    let target = Target::Request(ip(&draft));
+    apply(cx, &s.ws, &s.root, typed_secret(target, NEW));
+    wait_save(cx);
+    assert!(!close_window(cx, &s));
+    let detail = detail(cx);
+    assert!(detail.ends_with("has unsaved changes."), "{detail}");
+    answer_confirm(cx, "confirm-cancel");
+    assert_eq!(windows(cx), 1);
+}
+
+fn stored(col: &TempDir, store: &Listing, name: &str) -> Option<String> {
+    let c = Collection::open(col.path()).expect("opens");
+    store.get(&c.secret_key("dev", name)).expect("reads")
+}
+
+// `a.yml` with its token moved to a secret of `dev`, not saved yet.
+fn moved_secret(cx: &mut TestAppContext) -> (TempDir, Arc<Listing>, Started) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("environments/dev.yml", "name: dev\n"),
+    ]);
+    let store = Arc::new(Listing::default());
+    let s = started_with_store(cx, &col, store.clone());
+    let select = Command::SelectEnvironment(Some("dev".into()));
+    apply(cx, &s.ws, &s.root, select);
+    let bearer = |token: &str| AuthSpec::Bearer {
+        token: token.into(),
+    };
+    let moved = Edit::MoveToSecret {
+        slotted: Box::new(bearer(MOVE_SLOT)),
+        pinned: None,
+    };
+    for edit in [Edit::Auth(bearer(NEW)), moved] {
+        apply(cx, &s.ws, &s.root, Command::Edit { target: a(), edit });
+    }
+    (col, store, s)
+}
+
+// The keychain refuses the request's secret, so Save all has saved the file but not everything.
+#[gpui_kit::test]
+fn save_all_stays_open_when_the_keychain_refuses_a_request_secret(cx: &mut TestAppContext) {
+    let (col, store, s) = moved_secret(cx);
+    store.fail_set.store(true, Ordering::SeqCst);
+    assert!(!close_window(cx, &s));
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 1);
+    assert_eq!(active(cx, &s).as_deref(), Some("a.yml"));
+    store.fail_set.store(false, Ordering::SeqCst);
+    assert!(!close_window(cx, &s));
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 0);
+    assert!(
+        stored(&col, &store, "a_token").as_deref() == Some(NEW),
+        "the token is stored"
+    );
+}
+
+// One warning told of this secret when the file went, and nothing could store it now.
+#[gpui_kit::test]
+fn a_refused_secret_whose_file_is_gone_does_not_stop_a_close(cx: &mut TestAppContext) {
+    let (_col, store, s) = moved_secret(cx);
+    store.fail_set.store(true, Ordering::SeqCst);
+    apply(cx, &s.ws, &s.root, Command::Save(a()));
+    assert!(
+        ws_snap(cx, &s.ws, &s.root).secrets_unsaved.contains(&a()),
+        "refused"
+    );
+    fs::remove_file(s.root.join("a.yml")).expect("removes");
+    apply(cx, &s.ws, &s.root, Command::ReloadAll);
+    assert!(close_window(cx, &s), "closes without a question");
+}
+
+// Sends an edit of `target` that is held back, since its file `rel` changed on disk first.
+fn hold(cx: &mut TestAppContext, s: &Started, target: Target, rel: &str, edit: Edit) {
+    let file = s.root.join(rel);
+    let mut text = fs::read_to_string(&file).expect("reads");
+    text.push_str("docs: outside\n");
+    fs::write(&file, text).expect("writes");
+    s.ws.update(cx, |w, cx| {
+        w.send(&s.root, Command::Reload(vec![file]), cx);
+        let target = target.clone();
+        w.send(&s.root, Command::Edit { target, edit }, cx);
+    });
+    cx.run_until_parked();
+    let snap = ws_snap(cx, &s.ws, &s.root);
+    assert!(snap.stale.contains_key(&target), "{rel} is held");
+}
+
+fn with_settings(cx: &mut TestAppContext) -> (TempDir, Started) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("f/folder.yml", &folder("F")),
+        ("environments/dev.yml", "name: dev\n"),
+    ]);
+    let s = started(cx, &col);
+    (col, s)
+}
+
+fn red() -> Edit {
+    Edit::Color(Some("#ff0000".into()))
+}
+
+#[gpui_kit::test]
+fn save_all_shows_the_settings_tab_with_held_back_edits(cx: &mut TestAppContext) {
+    let docs = || Edit::Docs("mine".into());
+    let folder = Target::Folder(ip("f"));
+    let dev = Target::Environment("dev".into());
+    for (target, rel, edit, kind) in [
+        (folder, "f/folder.yml", docs(), TabKind::Folder(ip("f"))),
+        (
+            Target::Collection,
+            "opencollection.yml",
+            docs(),
+            TabKind::Collection,
+        ),
+        (dev, "environments/dev.yml", red(), TabKind::Environments),
+    ] {
+        let (_col, s) = with_settings(cx);
+        hold(cx, &s, target, rel, edit);
+        assert!(!close_window(cx, &s));
+        answer_confirm(cx, "confirm-save");
+        cx.run_until_parked();
+        let shown =
+            s.ws.read_with(cx, |w, _| w.tabs().active().map(|e| e.kind.clone()));
+        assert_eq!(shown, Some(kind));
+        assert!(present(cx, s.win, "banner-held"), "{rel}");
+        cx.update_window(s.win, |_, w, _| w.remove_window())
+            .expect("closes");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn a_folder_and_an_environment_that_are_gone_are_named_by_file(cx: &mut TestAppContext) {
+    let (_col, s) = with_settings(cx);
+    let docs = Edit::Docs("mine".into());
+    hold(cx, &s, Target::Folder(ip("f")), "f/folder.yml", docs);
+    let dev = Target::Environment("dev".into());
+    hold(cx, &s, dev, "environments/dev.yml", red());
+    fs::remove_dir_all(s.root.join("f")).expect("removes");
+    fs::remove_file(s.root.join("environments/dev.yml")).expect("removes");
+    apply(cx, &s.ws, &s.root, Command::ReloadAll);
+    assert!(!close_window(cx, &s));
+    assert_eq!(
+        detail(cx),
+        format!("\"dev.yml\" and \"f/folder.yml\" have unsaved changes. {HELD}")
+    );
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    let told = "Edits to \"dev.yml\" and \"f/folder.yml\" can't be saved, because the files are \
+                gone or no longer load. Bring them back to keep the edits, or close again and \
+                choose Don't save.";
+    assert!(logged(cx, told));
+}
