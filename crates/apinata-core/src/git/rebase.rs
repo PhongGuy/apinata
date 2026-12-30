@@ -272,13 +272,11 @@ pub(super) fn follow(
         if !has_identity(root, opts).map_err(from_git)? {
             return Err(SyncError::NoIdentity);
         }
-        {
-            let old = Old {
-                base,
-                replayed: None,
-            };
-            fall_back(root, branch, local, tip, copies, Some(old), opts)?
-        }
+        let old = Old {
+            base,
+            replayed: None,
+        };
+        fall_back(root, branch, local, tip, copies, Some(old), opts)?
     } else {
         replay_onto(root, branch, local, tip, copies, Fold::After(base), opts)?
     };
@@ -1324,9 +1322,15 @@ impl Drop for Kept {
     }
 }
 
+/// Whether there is no file at a path. The mark of a deleted `a` can be where `a/x` needs a folder.
+fn is_missing(err: &io::Error) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    matches!(err.kind(), NotFound | NotADirectory)
+}
+
 fn held(at: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(at) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if is_missing(&e) => Ok(None),
         read => read.map(Some),
     }
 }
@@ -1335,7 +1339,7 @@ fn held(at: &Path) -> io::Result<Option<Vec<u8>>> {
 fn set(at: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
     let Some(bytes) = bytes else {
         return match fs::remove_file(at) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) if is_missing(&e) => Ok(()),
             done => done,
         };
     };

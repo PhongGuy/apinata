@@ -1444,3 +1444,41 @@ fn lines_of_both_sides_are_joined_where_the_team_asks_for_it() {
     let want = [(".gitattributes", union), ("f", "a\nt\nm1\nm2\n")];
     goes_through(&sb, &col, &tip, 2, &want);
 }
+
+// The mark of my deleted `a` is a file where the mark of `a/x` would have its folder.
+#[test]
+fn a_file_i_made_a_folder_is_shown_with_two_bases() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 5] = [
+        (&[("k", "k\n")], &[]),
+        (&[("a", "a\n"), ("k", "k\n")], &[0]),
+        (&[("a/x", "x\n"), ("k", "k\n")], &[0]),
+        (&[("a/x", "x\n"), ("k", "k\n"), ("m", "m\n")], &[1, 2]),
+        (&[("a", "edit\n"), ("k", "k\n")], &[1, 2]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let shown = [("a", I_DELETED), ("a/x", TEAM_DELETED)];
+    let want = [("a", "edit\n"), ("k", "k\n"), ("m", "m\n")];
+    clashes(&sb, &col, &tip, &shown, &want);
+    assert_eq!(text(&sb.path().join("copies"), "a/x"), "x\n");
+    assert!(sb.path().join("copies.deleted/a").is_file());
+}
+
+#[test]
+fn after_a_replaced_history_a_file_i_made_a_folder_is_shown() {
+    let sb = Sandbox::new();
+    let secret = format!("{LONG}{TOKEN}");
+    let commits: [Made<'_>; 6] = [
+        (&[("f", LONG), ("k", "k\n")], &[]),
+        (&[("f", &secret), ("k", "k\n")], &[0]),
+        (&[("f", &secret), ("k", "same\n")], &[1]),
+        (&[("f", &secret), ("k", "mine\n")], &[2]),
+        (&[("f/x", &secret), ("k", "mine\n")], &[3]),
+        (&[("f", LONG), ("k", "same\n")], &[0]),
+    ];
+    let col = replaced(&sb, &commits);
+    let shown = [("f", I_DELETED), ("f/x", TEAM_DELETED), ("k", BOTH)];
+    let want = [("f", LONG), ("k", "same\n")];
+    follows(pulled, &sb, &col, &shown, "", &want);
+    assert_eq!(text(&sb.path().join("copies"), "f/x"), secret);
+}
