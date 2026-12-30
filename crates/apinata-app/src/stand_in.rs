@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, FocusHandle, WeakFocusHandle, Window};
 
-/// The holder before the last key or press, outside dialogs and the open app menu.
+/// The holder before the last key or press, outside dialogs and an open app, New or Import menu.
 #[derive(Default)]
 pub struct StandIn {
     held: RefCell<Option<WeakFocusHandle>>,
@@ -14,8 +14,8 @@ pub struct StandIn {
 }
 
 impl StandIn {
-    /// Records what holds focus now, unless that is `shell` itself, a dialog is open or the
-    /// app menu is open (its popup and items are no place to return to).
+    /// Records what holds focus now, unless that is `shell` itself, a dialog is open or a
+    /// menu that froze the record is (its popup and items are no place to return to).
     pub fn hold(&self, shell: &FocusHandle, window: &mut Window, cx: &mut App) {
         if self.frozen.get() || window.has_active_dialog(cx) {
             return;
@@ -25,7 +25,7 @@ impl StandIn {
         }
     }
 
-    /// Stops recording while the app menu is open, so what held focus before it is kept.
+    /// Stops recording while such a menu is open, so what held focus before it is kept.
     pub fn freeze(&self, frozen: bool) {
         self.frozen.set(frozen);
     }

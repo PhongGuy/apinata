@@ -1,27 +1,28 @@
-//! The icon strip along the window's left edge: one click to views that cover the whole
-//! window. Its buttons run registry commands; the strip owns no behaviour of its own.
+//! The icon strip along the window's left edge: one click to the views of the whole
+//! app. Its buttons run registry commands; the strip owns no behaviour of its own.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Placement, Sizable as _, Size, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Placement, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, App, Context, Entity, FocusHandle, KeyDownEvent, Orientation, Role, ScrollHandle,
-    Subscription, TestSupportExt as _, Window, div,
+    SharedString, Subscription, TestSupportExt as _, Window, div,
 };
 
 use crate::app::AppState;
 use crate::history_palette::OpenHistory;
-use crate::keymap::ToggleTheme;
+use crate::keymap::{OpenEnvironments, ToggleSidebar, ToggleTheme};
 use crate::preferences::{self, OpenPreferences};
 use crate::scroll_follow::{FocusFollow, Followed};
 use crate::search_dialog::OpenCollectionSearch;
 use crate::settings::ThemeChoice;
-use crate::shell::OpenCookies;
-use crate::sidebar::Sidebar;
-use crate::ui::LockButton as _;
+use crate::shell::{NO_COLLECTION_ENV_TIP, OpenCookies};
+use crate::sidebar::{Sidebar, selection_edge_color};
+use crate::tabs::TabKind;
+use crate::ui::{ChooseButton as _, LockButton as _};
 use crate::workspace::Workspace;
-use crate::{commands, style, ui};
+use crate::{commands, settings, style, ui};
 
 /// The tooltip of the locked Search button.
 pub const SEARCH_LOCKED_TIP: &str = "Open a collection to search it";
@@ -37,24 +38,80 @@ pub fn theme_icon(choice: ThemeChoice) -> IconName {
     }
 }
 
-// Which buttons have nothing to act on.
+/// Id of the accent edge on the Requests button while the sidebar shows.
+pub const REQUESTS_EDGE_ID: &str = "strip-requests-edge";
+/// Id of the accent edge on the Environments button while an environments tab is active.
+pub const ENVIRONMENTS_EDGE_ID: &str = "strip-environments-edge";
+
+// The Requests button's name, on screen and announced.
+const REQUESTS: &str = "Requests";
+
+// The strip's buttons, from the top.
 #[derive(Clone, Copy, PartialEq)]
-struct Locks {
-    search: bool,
-    history: bool,
+enum Entry {
+    Requests,
+    Search,
+    Environments,
+    History,
+    Cookies,
+    Preferences,
+    Theme,
 }
 
-// How many buttons the strip has, and the places of the two that can lock, from the top.
-const BUTTONS: usize = 5;
-const SEARCH: usize = 0;
-const HISTORY: usize = 1;
+// New entries go right after Cookies, so none that is there already moves.
+const ENTRIES: [Entry; 7] = [
+    Entry::Requests,
+    Entry::Search,
+    Entry::Environments,
+    Entry::History,
+    Entry::Cookies,
+    Entry::Preferences,
+    Entry::Theme,
+];
 
-impl Locks {
-    fn open(self, ix: usize) -> bool {
-        match ix {
-            SEARCH => !self.search,
-            HISTORY => !self.history,
-            _ => true,
+const BUTTONS: usize = ENTRIES.len();
+
+// The first of the entries that stand at the strip's bottom.
+const BOTTOM: Entry = Entry::Preferences;
+
+// Everything the strip draws from; a redraw follows only a change in it.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    collection: bool,
+    history: bool,
+    sidebar: bool,
+    environments: bool,
+    theme: ThemeChoice,
+    names: bool,
+}
+
+impl Shown {
+    // Search and Environments need a collection; History opens for the scratch pad alone too.
+    fn read(
+        workspace: &Entity<Workspace>,
+        sidebar: &Entity<Sidebar>,
+        sidebar_shown: bool,
+        cx: &App,
+    ) -> Shown {
+        let ws = workspace.read(cx);
+        let settings = cx.try_global::<AppState>().map(|s| &s.settings);
+        Shown {
+            collection: ws.current_root().is_some(),
+            history: !sidebar.read(cx).idle(),
+            sidebar: sidebar_shown,
+            environments: (ws.tabs().active()).is_some_and(|t| t.kind == TabKind::Environments),
+            theme: settings.map_or(ThemeChoice::System, |s| s.read(cx).get().theme),
+            names: settings::strip_names(cx),
+        }
+    }
+
+    // Why `entry` has nothing to act on, if it has not.
+    fn locked(self, entry: Entry) -> Option<&'static str> {
+        match entry {
+            Entry::Search if !self.collection => Some(SEARCH_LOCKED_TIP),
+            Entry::Environments if !self.collection => Some(NO_COLLECTION_ENV_TIP),
+            Entry::History if !self.history => Some(HISTORY_LOCKED_TIP),
+            _ => None,
         }
     }
 
@@ -62,7 +119,90 @@ impl Locks {
     fn next_open(self, from: usize, step: usize) -> Option<usize> {
         (0..BUTTONS)
             .map(|n| (from + n * step) % BUTTONS)
-            .find(|ix| self.open(*ix))
+            .find(|ix| self.locked(ENTRIES[*ix]).is_none())
+    }
+}
+
+impl Entry {
+    // The button's id and that of the wrapper that follows its focus.
+    fn ids(self) -> (&'static str, &'static str) {
+        match self {
+            Entry::Requests => ("strip-requests", "strip-requests-follow"),
+            Entry::Search => ("strip-search", "strip-search-follow"),
+            Entry::Environments => ("strip-environments", "strip-environments-follow"),
+            Entry::History => ("strip-history", "strip-history-follow"),
+            Entry::Cookies => ("strip-cookies", "strip-cookies-follow"),
+            Entry::Preferences => ("strip-preferences", "strip-preferences-follow"),
+            Entry::Theme => ("strip-theme", "strip-theme-follow"),
+        }
+    }
+
+    // The word under the icon and the id it is drawn with. The button's announced name contains
+    // it, so voice control finds the button by what is on screen.
+    fn name(self) -> (&'static str, &'static str) {
+        match self {
+            Entry::Requests => ("strip-requests-name", REQUESTS),
+            Entry::Search => ("strip-search-name", "Search"),
+            Entry::Environments => ("strip-environments-name", "Environments"),
+            Entry::History => ("strip-history-name", "History"),
+            Entry::Cookies => ("strip-cookies-name", "Cookies"),
+            Entry::Preferences => ("strip-preferences-name", "Preferences"),
+            Entry::Theme => ("strip-theme-name", "Theme"),
+        }
+    }
+
+    fn icon(self, theme: ThemeChoice) -> IconName {
+        match self {
+            Entry::Requests => IconName::ListTree,
+            Entry::Search => IconName::Search,
+            Entry::Environments => IconName::Layers,
+            Entry::History => IconName::RotateCcwClock,
+            Entry::Cookies => IconName::Cookie,
+            Entry::Preferences => IconName::Settings,
+            Entry::Theme => theme_icon(theme),
+        }
+    }
+
+    // The tooltip's words, which also name the button to a screen reader, Requests aside.
+    fn tip(self, theme: ThemeChoice) -> SharedString {
+        let id = match self {
+            Entry::Requests => "view.toggle_sidebar",
+            Entry::Search => "view.search_collection",
+            Entry::Environments => "environment.open",
+            Entry::History => "view.history",
+            Entry::Cookies => "environment.cookies",
+            Entry::Preferences => "view.preferences",
+            Entry::Theme => {
+                let choice = preferences::THEMES
+                    .iter()
+                    .find(|(choice, _)| *choice == theme)
+                    .map_or("", |(_, name)| *name);
+                return format!("Theme: {choice}").into();
+            }
+        };
+        commands::label(id).into()
+    }
+
+    fn action(self) -> Box<dyn Action> {
+        match self {
+            Entry::Requests => Box::new(ToggleSidebar),
+            Entry::Search => Box::new(OpenCollectionSearch),
+            Entry::Environments => Box::new(OpenEnvironments),
+            Entry::History => Box::new(OpenHistory),
+            Entry::Cookies => Box::new(OpenCookies),
+            Entry::Preferences => Box::new(OpenPreferences),
+            Entry::Theme => Box::new(ToggleTheme),
+        }
+    }
+
+    // For an entry whose view stays on screen: whether it shows now, and its edge's id. The
+    // others open a dialog over the window, so they have no such state.
+    fn view(self, shown: Shown) -> Option<(bool, &'static str)> {
+        match self {
+            Entry::Requests => Some((shown.sidebar, REQUESTS_EDGE_ID)),
+            Entry::Environments => Some((shown.environments, ENVIRONMENTS_EDGE_ID)),
+            _ => None,
+        }
     }
 }
 
@@ -70,20 +210,20 @@ impl Locks {
 pub struct IconStrip {
     workspace: Entity<Workspace>,
     sidebar: Entity<Sidebar>,
-    locks: Locks,
-    theme: ThemeChoice,
+    shown: Shown,
     buttons: [FocusHandle; BUTTONS],
     // The button the arrow keys last reached, where Tab comes back to.
     last: usize,
     scroll: ScrollHandle,
-    follow: FocusFollow,
+    scroll_follow: FocusFollow,
     renders: usize,
     _subscriptions: Vec<Subscription>,
 }
 
 impl IconStrip {
-    /// A strip whose Search follows `workspace`'s current collection and whose History follows
-    /// the rows `sidebar` lists. The theme button follows the app's settings, when it has any.
+    /// A strip whose Search, Environments and lit buttons follow `workspace`, and whose History
+    /// follows the rows `sidebar` lists. The theme button follows the app's settings, when it
+    /// has any.
     pub fn new(
         workspace: Entity<Workspace>,
         sidebar: Entity<Sidebar>,
@@ -91,36 +231,37 @@ impl IconStrip {
     ) -> Self {
         // The sidebar rebuilds its rows after the workspace's notice, so its own is needed too.
         let mut subscriptions = vec![
-            cx.observe(&workspace, |this, _, cx| this.follow_locks(cx)),
-            cx.observe(&sidebar, |this, _, cx| this.follow_locks(cx)),
+            cx.observe(&workspace, |this, _, cx| this.follow(cx)),
+            cx.observe(&sidebar, |this, _, cx| this.follow(cx)),
         ];
-        let locks = Self::locks(&workspace, &sidebar, cx);
         let settings = cx.try_global::<AppState>().map(|s| s.settings.clone());
-        let theme = settings
-            .as_ref()
-            .map_or(ThemeChoice::System, |s| s.read(cx).get().theme);
-        // Every setting notifies here, so only a changed theme choice redraws the strip.
-        subscriptions.extend(settings.map(|settings| {
-            cx.observe(&settings, |this, settings, cx| {
-                let now = settings.read(cx).get().theme;
-                if now != this.theme {
-                    this.theme = now;
-                    cx.notify();
-                }
-            })
-        }));
+        subscriptions
+            .extend(settings.map(|settings| cx.observe(&settings, |this, _, cx| this.follow(cx))));
+        let shown = Shown::read(&workspace, &sidebar, true, cx);
         Self {
             workspace,
             sidebar,
-            locks,
-            theme,
+            shown,
             buttons: std::array::from_fn(|_| cx.focus_handle()),
             last: 0,
             scroll: ScrollHandle::new(),
-            follow: FocusFollow::default(),
+            scroll_follow: FocusFollow::default(),
             renders: 0,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Lights the Requests button while the sidebar is `shown`.
+    pub fn set_sidebar_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown.sidebar != shown {
+            self.shown.sidebar = shown;
+            cx.notify();
+        }
+    }
+
+    /// Whether the Requests button holds the focus.
+    pub fn on_requests(&self, window: &Window) -> bool {
+        self.buttons[0].is_focused(window)
     }
 
     /// How many times this view has rendered; tests read it to check what a change redraws.
@@ -129,19 +270,11 @@ impl IconStrip {
         self.renders
     }
 
-    // Search needs a collection; History opens for the scratch pad alone too.
-    fn locks(workspace: &Entity<Workspace>, sidebar: &Entity<Sidebar>, cx: &App) -> Locks {
-        Locks {
-            search: workspace.read(cx).current_root().is_none(),
-            history: sidebar.read(cx).idle(),
-        }
-    }
-
-    // Both views notify on every edit, so only a changed lock redraws the strip.
-    fn follow_locks(&mut self, cx: &mut Context<Self>) {
-        let now = Self::locks(&self.workspace, &self.sidebar, cx);
-        if now != self.locks {
-            self.locks = now;
+    // The views and the settings notify on every edit, so only what the strip shows counts.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let now = Shown::read(&self.workspace, &self.sidebar, self.shown.sidebar, cx);
+        if now != self.shown {
+            self.shown = now;
             cx.notify();
         }
     }
@@ -157,10 +290,10 @@ impl IconStrip {
         };
         let back = BUTTONS - 1;
         let to = match event.keystroke.key.as_str() {
-            "down" => self.locks.next_open(at + 1, 1),
-            "up" => self.locks.next_open(at + back, back),
-            "home" => self.locks.next_open(0, 1),
-            "end" => self.locks.next_open(back, back),
+            "down" => self.shown.next_open(at + 1, 1),
+            "up" => self.shown.next_open(at + back, back),
+            "home" => self.shown.next_open(0, 1),
+            "end" => self.shown.next_open(back, back),
             _ => return,
         };
         cx.stop_propagation();
@@ -173,92 +306,39 @@ impl IconStrip {
 }
 
 impl Render for IconStrip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        let Locks { search, history } = self.locks;
-        let search = strip_button(
-            "strip-search",
-            IconName::Search,
-            commands::label("view.search_collection"),
-            &OpenCollectionSearch,
-            search.then_some(SEARCH_LOCKED_TIP),
-            window,
-            cx,
-        );
-        let history = strip_button(
-            "strip-history",
-            IconName::RotateCcwClock,
-            commands::label("view.history"),
-            &OpenHistory,
-            history.then_some(HISTORY_LOCKED_TIP),
-            window,
-            cx,
-        );
-        let cookies = strip_button(
-            "strip-cookies",
-            IconName::Cookie,
-            commands::label("environment.cookies"),
-            &OpenCookies,
-            None,
-            window,
-            cx,
-        );
-        let preferences = strip_button(
-            "strip-preferences",
-            IconName::Settings,
-            commands::label("view.preferences"),
-            &OpenPreferences,
-            None,
-            window,
-            cx,
-        );
-        let choice = preferences::THEMES
-            .iter()
-            .find(|(choice, _)| *choice == self.theme)
-            .map_or("", |(_, name)| *name);
-        let theme = strip_button(
-            "strip-theme",
-            theme_icon(self.theme),
-            &format!("Theme: {choice}"),
-            &ToggleTheme,
-            None,
-            window,
-            cx,
-        );
         // A lock moves the one Tab stop on to the next button that works.
-        let stop = self.locks.next_open(self.last, 1);
-        let mut ix = 0;
-        let mut place = |id: &'static str, button: Button| {
-            let button = button
-                .track_focus(&self.buttons[ix])
-                .tab_stop(stop == Some(ix));
-            ix += 1;
-            // The wrapper would take the focus of a click on a locked button.
-            let held = div()
-                .on_any_mouse_down(|_, window, _| window.prevent_default())
-                .child(button);
-            Followed::new(id, &self.follow, held)
-        };
-        let column = v_flex()
+        let stop = self.shown.next_open(self.last, 1);
+        let mut column = v_flex()
             .w_full()
             .flex_none()
             .min_h_full()
             .items_center()
             .py(style::SPACE_1)
-            .gap(style::SPACE_1)
-            .child(place("strip-search-follow", search))
-            .child(place("strip-history-follow", history))
-            .child(place("strip-cookies-follow", cookies))
-            // Takes the spare height, so the buttons below it sit at the bottom.
-            .child(
-                div()
-                    .id("strip-gap")
-                    .test_support()
-                    .flex_1()
-                    .min_h(style::SPACE_2),
-            )
-            .child(place("strip-preferences-follow", preferences))
-            .child(place("strip-theme-follow", theme));
+            .gap(style::SPACE_1);
+        for (ix, entry) in ENTRIES.into_iter().enumerate() {
+            if entry == BOTTOM {
+                // Takes the spare height, so the buttons below it sit at the bottom.
+                column = column.child(
+                    div()
+                        .id("strip-gap")
+                        .test_support()
+                        .flex_1()
+                        .min_h(style::SPACE_2),
+                );
+            }
+            let button = strip_button(entry, self.shown, cx)
+                .track_focus(&self.buttons[ix])
+                .tab_stop(stop == Some(ix));
+            // The wrapper would take the focus of a click on a locked button.
+            let held = div()
+                .relative()
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .child(button)
+                .children(lit_edge(entry, self.shown, cx));
+            column = column.child(Followed::new(entry.ids().1, &self.scroll_follow, held));
+        }
         v_flex()
             .id("icon-strip")
             .role(Role::Toolbar)
@@ -275,34 +355,76 @@ impl Render for IconStrip {
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .on_key_down(cx.listener(Self::walk))
             .child(column)
-            .child(self.follow.watch(&self.scroll))
+            .child(self.scroll_follow.watch(&self.scroll))
     }
 }
 
-// A square button named `label` that runs `action`, or is `locked` for the reason its tooltip
-// gives. The tooltip opens beside the strip instead of over the next button. The box is
-// explicit, since a locked icon button is not square by itself.
-fn strip_button(
-    id: &'static str,
-    icon: IconName,
-    label: &str,
-    action: &dyn Action,
-    locked: Option<&'static str>,
-    window: &Window,
-    cx: &App,
-) -> Button {
-    let button = match locked {
-        Some(reason) => ui::icon_button(id, icon, label, None, cx)
+// The accent edge of an entry whose view shows, a bar on the button's left side between its
+// rounded corners. A border would read as the focus ring.
+fn lit_edge(entry: Entry, shown: Shown, cx: &App) -> Option<impl IntoElement> {
+    let (_, id) = entry.view(shown).filter(|(on, _)| *on)?;
+    Some(
+        div()
+            .id(id)
+            .test_support()
+            .absolute()
+            .left_0()
+            .top(cx.theme().radius)
+            .bottom(cx.theme().radius)
+            .w(style::STRIP_EDGE)
+            .bg(selection_edge_color(true, cx)),
+    )
+}
+
+// The button of `entry`, with its name when names show, locked for the reason its tooltip then
+// gives. The tooltip opens beside the strip instead of over the next button.
+fn strip_button(entry: Entry, shown: Shown, cx: &App) -> Button {
+    let (id, tip) = (entry.ids().0, entry.tip(shown.theme));
+    let button = match shown.locked(entry) {
+        Some(reason) => ui::face_button(id, &tip, None, cx)
             .tooltip(reason)
             .lock(true, cx),
-        None => ui::icon_button(id, icon, label, Some(action), cx),
+        None => ui::face_button(id, &tip, Some(entry.action().as_ref()), cx),
     };
-    // The kit draws a button's icon at three quarters of its custom size.
-    let size = style::resolve(style::STRIP_ICON, window) / 0.75;
+    let (width, height) = match shown.names {
+        true => (style::STRIP_NAMED_BUTTON, style::STRIP_NAMED_HEIGHT),
+        false => (style::STRIP_BUTTON, style::STRIP_BUTTON),
+    };
     button
-        .with_size(Size::Size(size))
-        .w(style::STRIP_BUTTON)
-        .h(style::STRIP_BUTTON)
+        .when(entry == Entry::Requests, |b| {
+            b.accessibility_label(REQUESTS)
+        })
+        .when_some(entry.view(shown), |b, (on, _)| b.view_shown(on, cx))
+        .w(width)
+        .h(height)
         .p_0()
         .tooltip_placement(Placement::Right)
+        .child(face(entry, shown))
+}
+
+// What a button shows: its icon, and under it its name, cut with an ellipsis only by an
+// interface font wider than the theme's.
+fn face(entry: Entry, shown: Shown) -> impl IntoElement {
+    let (id, name) = entry.name();
+    v_flex()
+        .size_full()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .gap(style::SPACE_0)
+        .child(Icon::new(entry.icon(shown.theme)).size(style::STRIP_ICON))
+        .when(shown.names, |face| {
+            face.child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .w_full()
+                    .text_size(style::STRIP_NAME_TEXT)
+                    .text_center()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(name),
+            )
+        })
 }

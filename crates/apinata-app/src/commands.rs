@@ -24,8 +24,9 @@ use crate::keymap::{
     DIALOG_CONTEXT, DiscardChanges, FocusResponse, FocusUrl, NewGraphqlRequest, NewGrpcRequest,
     NewMcpRequest, NewRequest, NewSocketIoRequest, NewWebsocketRequest, NextSection,
     OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments, PreviousSection, RedoActive,
-    ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole,
-    ToggleLineNumbers, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
+    ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive, ToggleConsole, ToggleIconStrip,
+    ToggleLineNumbers, ToggleOrientation, ToggleSidebar, ToggleStripNames, ToggleTheme, UndoActive,
+    ZoomIn, ZoomOut,
 };
 use crate::notices_dialog::OpenNotices;
 use crate::palette::{
@@ -1161,6 +1162,23 @@ pub fn registry() -> Vec<Command> {
                 "Toggle line numbers",
                 View,
                 shell(ToggleLineNumbers),
+                &[],
+            ),
+        ),
+        command(
+            "view.toggle_icon_strip",
+            "Toggle icon strip",
+            View,
+            shell(ToggleIconStrip),
+            &[],
+        ),
+        found_by(
+            &["labels"],
+            command(
+                "view.toggle_strip_names",
+                "Toggle icon strip names",
+                View,
+                shell(ToggleStripNames),
                 &[],
             ),
         ),

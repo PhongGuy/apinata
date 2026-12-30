@@ -357,10 +357,8 @@ fn the_extends_box_keeps_to_its_row_at_every_zoom(cx: &mut TestAppContext) {
         ),
     ]);
     let s = started(cx, &col);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     for z in [0.5, 0.6, 1.0, 2.0] {
         for density in DENSITIES {

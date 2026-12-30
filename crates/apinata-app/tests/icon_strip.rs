@@ -14,18 +14,23 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Bounds, Focusable as _, Modifiers, Pixels, Point, TestAppContext,
-    VisualTestContext, point, px, rems, size,
+    AppContext as _, Bounds, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point,
+    px, rems, size,
 };
 use support::*;
 
 const STRIP: &[&str] = &[
+    "strip-requests",
     "strip-search",
+    "strip-environments",
     "strip-history",
     "strip-cookies",
     "strip-preferences",
     "strip-theme",
 ];
+
+// The buttons with nothing to act on until a collection opens.
+const LOCKED: [&str; 3] = ["strip-search", "strip-environments", "strip-history"];
 
 fn room(cx: &mut TestAppContext, s: &Started, w: f32, h: f32, zoom: f32) {
     VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(w), px(h)));
@@ -58,21 +63,24 @@ fn click(cx: &mut TestAppContext, s: &Started, id: &'static str) {
 
 #[test]
 fn the_side_region_is_divided_between_the_strip_and_the_panel() {
-    let at = |preferred: f32, shown: bool, cap: f32| {
-        side_room(px(preferred), px(40.), shown, px(186.), px(cap))
+    // A 40 px allowance in every preferred width, and the strip as wide as it is drawn.
+    let at = |preferred: f32, strip: f32, cap: f32| {
+        side_room(px(preferred), px(40.), px(strip), px(186.), px(cap))
     };
     let want = |panel: f32, from: f32, to: f32| SideRoom {
         panel: px(panel),
         range: px(from)..px(to),
     };
-    // The default, a width over the cap, and one under the minimum.
-    assert_eq!(at(240., true, 512.), want(200., 186., 472.));
-    assert_eq!(at(700., true, 400.), want(360., 186., 360.));
-    assert_eq!(at(100., true, 512.), want(186., 186., 472.));
-    // Without the strip the panel is the same, and the whole cap is its own.
-    assert_eq!(at(240., false, 280.), want(200., 186., 280.));
+    // The default width with names, without names and without a strip: the panel is the same.
+    assert_eq!(at(240., 84., 512.), want(200., 186., 428.));
+    assert_eq!(at(240., 40., 512.), want(200., 186., 472.));
+    assert_eq!(at(240., 0., 280.), want(200., 186., 280.));
+    // A width over the cap, which the drawn strip counts toward, and one under the minimum.
+    assert_eq!(at(700., 84., 400.), want(316., 186., 316.));
+    assert_eq!(at(700., 40., 400.), want(360., 186., 360.));
+    assert_eq!(at(100., 84., 512.), want(186., 186., 428.));
     // A cap under the minimum wins, as in a very narrow window.
-    assert_eq!(at(240., false, 128.), want(128., 128., 128.));
+    assert_eq!(at(240., 0., 128.), want(128., 128., 128.));
 }
 
 #[gpui_kit::test]
@@ -86,14 +94,14 @@ fn the_strip_stands_left_of_the_sidebar_between_the_bars(cx: &mut TestAppContext
     let title = bounds_of(cx, s.win, "title-bar");
     let status = bounds_of(cx, s.win, "status-bar");
     assert!(
-        near(strip.left(), 0.) && near(strip.size.width, 40.),
+        near(strip.left(), 0.) && near(strip.size.width, 84.),
         "{strip:?}"
     );
     assert!(
-        near(panel.left(), 40.) && near(panel.size.width, 200.),
+        near(panel.left(), 84.) && near(panel.size.width, 200.),
         "{panel:?}"
     );
-    assert!((f32::from(tabs.left()) - 240.).abs() < 4., "{tabs:?}");
+    assert!((f32::from(tabs.left()) - 284.).abs() < 4., "{tabs:?}");
     assert!(
         strip.top() >= title.bottom() - px(0.5),
         "{strip:?} {title:?}"
@@ -102,7 +110,7 @@ fn the_strip_stands_left_of_the_sidebar_between_the_bars(cx: &mut TestAppContext
         strip.bottom() <= status.top() + px(0.5),
         "{strip:?} {status:?}"
     );
-    assert!(near(tab_room(cx), 1040.), "the tabs keep today's width");
+    assert!(near(tab_room(cx), 996.), "the tabs take the rest");
 }
 
 #[gpui_kit::test]
@@ -114,9 +122,9 @@ fn the_strip_stays_when_the_sidebar_is_hidden(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert!(!s.shell.read_with(cx, |sh, _| sh.sidebar_visible()));
     assert!(present(cx, s.win, "icon-strip"));
-    assert!(near(tab_room(cx), 1240.));
+    assert!(near(tab_room(cx), 1196.));
     let tabs = bounds_of(cx, s.win, "tab-area");
-    assert!((f32::from(tabs.left()) - 40.).abs() < 4., "{tabs:?}");
+    assert!((f32::from(tabs.left()) - 84.).abs() < 4., "{tabs:?}");
 }
 
 #[gpui_kit::test]
@@ -151,11 +159,11 @@ fn the_strip_follows_the_zoom(cx: &mut TestAppContext) {
     room(cx, &s, 1500., 800., 2.);
     let strip = bounds_of(cx, s.win, "icon-strip");
     let panel = bounds_of(cx, s.win, "sidebar");
-    assert!(near(strip.size.width, 80.), "{strip:?}");
+    assert!(near(strip.size.width, 168.), "{strip:?}");
     assert!(near(panel.size.width, 400.), "{panel:?}");
 }
 
-// Strip and panel add up to the width a drag chose, through a narrow window and back.
+// The saved width counts a fixed 40 px beside the panel, through a narrow window and back.
 #[gpui_kit::test]
 fn a_dragged_width_survives_the_strip_going_and_coming(cx: &mut TestAppContext) {
     let col = two_requests();
@@ -185,8 +193,8 @@ fn saved(cx: &mut TestAppContext, s: &Started) -> f32 {
         .expect("a saved width")
 }
 
-// The width saved in a narrow window counts the strip that is not there, so neither the drag
-// itself nor the widening after it moves the panel's edge.
+// The width saved in a narrow window counts the same 40 px for a strip that is not there, so
+// neither the drag itself nor the widening after it moves the panel's edge.
 #[gpui_kit::test]
 fn a_drag_in_a_narrow_window_keeps_its_width_when_widened(cx: &mut TestAppContext) {
     let col = two_requests();
@@ -211,7 +219,7 @@ fn a_drag_in_a_narrow_window_keeps_its_width_when_widened(cx: &mut TestAppContex
 fn a_saved_width_under_the_minimum_is_raised_for_both(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    for (zoom, old, panel, region) in [(1., 186., 186., 226.), (2., 344., 344., 424.)] {
+    for (zoom, old, panel, region) in [(1., 186., 186., 270.), (2., 344., 344., 512.)] {
         s.ws.update(cx, |w, cx| {
             w.session()
                 .update(cx, |p, cx| p.update(cx, |st| st.sidebar_width = Some(old)))
@@ -237,7 +245,7 @@ fn the_console_starts_right_of_the_strip(cx: &mut TestAppContext) {
     frame(cx, s.win);
     let dock = bounds_of(cx, s.win, "console-dock");
     let strip = bounds_of(cx, s.win, "icon-strip");
-    assert!(near(dock.left(), 40.), "{dock:?}");
+    assert!(near(dock.left(), 84.), "{dock:?}");
     assert!(
         strip.bottom() >= dock.bottom() - px(1.),
         "{strip:?} {dock:?}"
@@ -245,7 +253,7 @@ fn the_console_starts_right_of_the_strip(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_buttons_are_square_and_inside_the_strip(cx: &mut TestAppContext) {
+fn the_buttons_are_one_size_and_inside_the_strip(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     room(cx, &s, 1280., 800., 1.);
@@ -254,7 +262,7 @@ fn the_buttons_are_square_and_inside_the_strip(cx: &mut TestAppContext) {
     for id in STRIP.iter().copied() {
         let b = bounds_of(cx, s.win, id);
         assert!(
-            near(b.size.width, 32.) && near(b.size.height, 32.),
+            near(b.size.width, 76.) && near(b.size.height, 44.),
             "{id} {b:?}"
         );
         assert!(
@@ -335,13 +343,13 @@ fn search_and_history_are_locked_until_a_collection_opens(cx: &mut TestAppContex
         })
         .unwrap()
     };
-    assert_eq!(locked(cx), ["strip-search", "strip-history"]);
+    assert_eq!(locked(cx), LOCKED);
     assert_eq!(label(cx, &s, "strip-search"), "Search collection…");
     assert_eq!(label(cx, &s, "strip-history"), "History…");
     let b = bounds_of(cx, s.win, "strip-search");
     assert!(
-        near(b.size.width, 32.),
-        "a locked button stays square: {b:?}"
+        near(b.size.width, 76.) && near(b.size.height, 44.),
+        "a locked button keeps its size: {b:?}"
     );
     let col = two_requests();
     let root = col.path().to_path_buf();
@@ -352,7 +360,7 @@ fn search_and_history_are_locked_until_a_collection_opens(cx: &mut TestAppContex
     s.ws.update(cx, |w, cx| w.close(&root, cx));
     cx.run_until_parked();
     next_frame(cx, s.win);
-    assert_eq!(locked(cx), ["strip-search", "strip-history"]);
+    assert_eq!(locked(cx), LOCKED);
 }
 
 // The scratch pad listed for a draft without a tab: there is no collection to search, but its
@@ -455,7 +463,7 @@ fn a_choice_made_in_preferences_shows_in_the_strip(cx: &mut TestAppContext) {
     assert_eq!(name.as_deref(), Some("Theme: Light"));
 }
 
-// A settings write redraws the strip only when the theme choice moved.
+// A settings write redraws the strip only when it changes something drawn there.
 #[gpui_kit::test]
 fn an_unrelated_setting_never_redraws_the_strip(cx: &mut TestAppContext) {
     let col = two_requests();
@@ -499,20 +507,22 @@ fn ready(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
 #[gpui_kit::test]
 fn the_arrows_walk_the_strip_and_wrap(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
-    tab_to(cx, s.win, "strip-search");
+    tab_to(cx, s.win, "strip-requests");
     for want in [
+        "strip-search",
+        "strip-environments",
         "strip-history",
         "strip-cookies",
         "strip-preferences",
         "strip-theme",
-        "strip-search",
+        "strip-requests",
     ] {
         press(cx, &s, "down");
         assert_eq!(at(cx, &s), Some(want));
     }
     for (k, want) in [
         ("up", "strip-theme"),
-        ("home", "strip-search"),
+        ("home", "strip-requests"),
         ("end", "strip-theme"),
         ("ctrl-up", "strip-theme"),
         ("escape", "strip-theme"),
@@ -523,30 +533,21 @@ fn the_arrows_walk_the_strip_and_wrap(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_strip_is_one_tab_stop_before_the_filter(cx: &mut TestAppContext) {
+fn the_strip_is_one_tab_stop_before_the_sidebar(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
-    let filter = s
-        .shell
-        .read_with(cx, |sh, _| sh.sidebar().clone())
-        .read_with(cx, |v, _| v.filter().clone());
-    let on_filter = |cx: &mut TestAppContext| {
-        cx.update_window(s.win, |_, w, cx| {
-            filter.read(cx).focus_handle(cx).is_focused(w)
-        })
-        .unwrap()
-    };
-    tab_to(cx, s.win, "strip-search");
+    let on_new = |cx: &mut TestAppContext| holds_focus(cx, s.win, "sidebar-new");
+    tab_to(cx, s.win, "strip-requests");
     press(cx, &s, "tab");
-    assert!(on_filter(cx), "Tab leaves the strip for the filter");
+    assert!(on_new(cx), "Tab leaves the strip for the sidebar");
     press(cx, &s, "shift-tab");
-    assert_eq!(at(cx, &s), Some("strip-search"));
+    assert_eq!(at(cx, &s), Some("strip-requests"));
     press(cx, &s, "shift-tab");
     assert_eq!(at(cx, &s), None, "the title bar comes before the strip");
     // The strip remembers the button the arrows reached.
     press(cx, &s, "tab");
     press(cx, &s, "end");
     press(cx, &s, "tab");
-    assert!(on_filter(cx));
+    assert!(on_new(cx));
     press(cx, &s, "shift-tab");
     assert_eq!(at(cx, &s), Some("strip-theme"));
 }
@@ -557,15 +558,17 @@ fn the_arrows_skip_locked_buttons(cx: &mut TestAppContext) {
     cx.update_window(s.win, |_, w, _| w.activate_window())
         .unwrap();
     room(cx, &s, 1280., 800., 1.);
-    tab_to(cx, s.win, "strip-cookies");
-    press(cx, &s, "up");
+    tab_to(cx, s.win, "strip-requests");
+    press(cx, &s, "down");
     assert_eq!(
         at(cx, &s),
-        Some("strip-theme"),
-        "up wraps past the locked two"
+        Some("strip-cookies"),
+        "down passes the locked three"
     );
-    press(cx, &s, "home");
-    assert_eq!(at(cx, &s), Some("strip-cookies"));
+    press(cx, &s, "up");
+    assert_eq!(at(cx, &s), Some("strip-requests"), "and so does up");
+    press(cx, &s, "up");
+    assert_eq!(at(cx, &s), Some("strip-theme"), "up wraps");
 }
 
 #[gpui_kit::test]
@@ -594,10 +597,10 @@ fn a_click_leaves_the_focus_in_the_editor(cx: &mut TestAppContext) {
 fn a_dialog_opened_by_enter_returns_to_its_button(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
-    tab_to(cx, s.win, "strip-search");
-    press(cx, &s, "down");
-    press(cx, &s, "down");
-    press(cx, &s, "down");
+    tab_to(cx, s.win, "strip-requests");
+    for _ in 0..5 {
+        press(cx, &s, "down");
+    }
     assert_eq!(at(cx, &s), Some("strip-preferences"));
     press(cx, &s, "enter");
     assert!(present(cx, s.win, "preferences"));
@@ -714,7 +717,8 @@ fn drawn(cx: &mut TestAppContext, s: &Started) -> bool {
 fn hiding_the_sidebar_from_the_strip_keeps_the_keyboard(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
     let shows = |cx: &mut TestAppContext| s.shell.read_with(cx, |sh, _| sh.sidebar_visible());
-    tab_to(cx, s.win, "strip-search");
+    tab_to(cx, s.win, "strip-requests");
+    press(cx, &s, "down");
     press(cx, &s, &key("b"));
     assert!(!shows(cx));
     assert!(drawn(cx, &s));
@@ -728,12 +732,13 @@ fn hiding_the_sidebar_from_the_strip_keeps_the_keyboard(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn the_keyboard_is_never_stranded_by_the_strip(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
-    tab_to(cx, s.win, "strip-search");
+    tab_to(cx, s.win, "strip-requests");
     room(cx, &s, 700., 800., 1.);
     assert!(!present(cx, s.win, "icon-strip"));
     assert!(drawn(cx, &s), "narrowed");
     room(cx, &s, 1280., 800., 1.);
-    tab_to(cx, s.win, "strip-search");
+    tab_to(cx, s.win, "strip-requests");
+    press(cx, &s, "down");
     s.ws.update(cx, |w, cx| w.close(&s.root, cx));
     for _ in 0..3 {
         frame(cx, s.win);
@@ -742,7 +747,7 @@ fn the_keyboard_is_never_stranded_by_the_strip(cx: &mut TestAppContext) {
     tab_to(cx, s.win, "strip-cookies");
 }
 
-// Between the bars of a 480 px high window at 200% there is less room than five buttons need.
+// Between the bars of a 480 px high window at 200% there is less room than the buttons need.
 #[gpui_kit::test]
 fn a_short_window_scrolls_the_focused_button_into_view(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
@@ -753,11 +758,11 @@ fn a_short_window_scrolls_the_focused_button_into_view(cx: &mut TestAppContext) 
         b.top() >= strip.top() - px(0.5) && b.bottom() <= strip.bottom() + px(0.5)
     };
     assert!(!inside(cx, "strip-theme"), "the case needs an overflow");
-    tab_to(cx, s.win, "strip-search");
+    tab_to(cx, s.win, "strip-requests");
     press(cx, &s, "end");
     assert!(inside(cx, "strip-theme"), "End shows the last button");
     press(cx, &s, "home");
-    assert!(inside(cx, "strip-search"), "Home shows the first button");
+    assert!(inside(cx, "strip-requests"), "Home shows the first button");
 }
 
 // Whether the focused button's ring is painted with none of it cut off.
@@ -784,7 +789,7 @@ fn the_ring_is_whole_on_every_button_in_a_short_window(cx: &mut TestAppContext) 
     let (_col, s) = ready(cx);
     cx.update(|cx| apinata_app::focus_mode::set(apinata_app::focus_mode::Modality::Keyboard, cx));
     room(cx, &s, 1440., 480., 2.);
-    tab_to(cx, s.win, "strip-search");
+    tab_to(cx, s.win, "strip-requests");
     for k in ["down", "up"] {
         for _ in STRIP {
             press(cx, &s, k);
@@ -809,8 +814,10 @@ fn a_remembered_button_that_gets_locked_is_no_tab_stop(cx: &mut TestAppContext) 
         }
         seen.into_iter().collect::<Vec<_>>()
     };
-    tab_to(cx, s.win, "strip-search");
-    press(cx, &s, "down");
+    tab_to(cx, s.win, "strip-requests");
+    for _ in 0..3 {
+        press(cx, &s, "down");
+    }
     assert_eq!(at(cx, &s), Some("strip-history"));
     press(cx, &s, "tab");
     s.ws.update(cx, |w, cx| w.close(&s.root, cx));
@@ -915,4 +922,129 @@ fn a_locked_button_says_why_in_its_tooltip(cx: &mut TestAppContext) {
         wide.push(want);
     }
     assert!((wide[0] - wide[1]).abs() > px(8.), "told apart: {wide:?}");
+}
+
+#[gpui_kit::test]
+fn requests_and_environments_are_in_the_strip(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    assert_eq!(label(cx, &s, "strip-requests"), "Requests");
+    assert_eq!(label(cx, &s, "strip-environments"), "Manage environments");
+    let about = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, _| {
+            w.find("strip-requests").description().map(str::to_owned)
+        })
+        .unwrap()
+    };
+    assert_eq!(about(cx).as_deref(), Some("Toggle sidebar"));
+    click(cx, &s, "strip-environments");
+    assert!(
+        present(cx, s.win, "env-editor"),
+        "the environments tab opened"
+    );
+}
+
+fn lit(cx: &mut TestAppContext, s: &Started) -> Vec<&'static str> {
+    next_frame(cx, s.win);
+    [
+        ("strip-requests", "strip-requests-edge"),
+        ("strip-environments", "strip-environments-edge"),
+    ]
+    .into_iter()
+    .filter(|(_, edge)| {
+        cx.update_window(s.win, |_, w, _| w.try_find(*edge).is_some())
+            .unwrap()
+    })
+    .map(|(id, _)| id)
+    .collect()
+}
+
+#[gpui_kit::test]
+fn requests_is_lit_while_the_sidebar_shows(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let on = ["strip-requests"];
+    let off: [&str; 0] = [];
+    assert_eq!(lit(cx, &s), on);
+    platform_click(cx, s.win, "strip-requests");
+    assert_eq!(lit(cx, &s), off, "a click hides the sidebar");
+    platform_click(cx, s.win, "strip-requests");
+    assert_eq!(lit(cx, &s), on, "and brings it back");
+    press_in_shell(cx, &s, &key("b"));
+    assert_eq!(lit(cx, &s), off, "the key");
+    cx.update_window(s.win, |_, w, cx| {
+        s.shell
+            .update(cx, |sh, cx| sh.reveal_collection(&s.root, w, cx))
+    })
+    .unwrap();
+    assert_eq!(lit(cx, &s), on, "revealing the collection");
+    room(cx, &s, 700., 800., 1.);
+    assert!(!present(cx, s.win, "icon-strip"));
+    room(cx, &s, 1280., 800., 1.);
+    assert_eq!(lit(cx, &s), on, "a narrow window and back");
+    press_in_shell(cx, &s, &key("b"));
+    room(cx, &s, 700., 800., 1.);
+    room(cx, &s, 1280., 800., 1.);
+    assert_eq!(lit(cx, &s), off, "hidden by hand stays hidden");
+}
+
+#[gpui_kit::test]
+fn environments_is_lit_while_its_tab_is_active(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let on = ["strip-requests", "strip-environments"];
+    assert_eq!(lit(cx, &s), on[..1]);
+    platform_click(cx, s.win, "strip-environments");
+    assert_eq!(lit(cx, &s), on);
+    let tabs = |cx: &mut TestAppContext| s.ws.read_with(cx, |w, _| w.tabs().entries().len());
+    let before = tabs(cx);
+    platform_click(cx, s.win, "strip-environments");
+    assert_eq!(lit(cx, &s), on, "another click changes nothing");
+    assert_eq!(tabs(cx), before, "and never closes the tab");
+    open_tab(cx, &s.ws, &s.root, "b.yml");
+    assert_eq!(lit(cx, &s), on[..1], "another tab is active");
+}
+
+#[gpui_kit::test]
+fn a_screen_reader_hears_which_views_are_on(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    VisualTestContext::from_window(s.win, cx).simulate_accessibility_activation();
+    let toggled = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let json = cx
+            .update_window(s.win, |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+                w.debug_a11y_tree_json()
+            })
+            .unwrap()
+            .expect("a tree was sent");
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        ["Requests", "Manage environments", "Cookies…"].map(|name| {
+            nodes
+                .values()
+                .find(|n| {
+                    n["aria"]["label"] == name && n["element_id"].to_string().contains("strip-")
+                })
+                .unwrap_or_else(|| panic!("no {name}"))["aria"]["toggled"]
+                .as_str()
+                .map(str::to_owned)
+        })
+    };
+    let some = |s: &str| Some(s.to_owned());
+    assert_eq!(toggled(cx), [some("True"), some("False"), None]);
+    platform_click(cx, s.win, "strip-requests");
+    platform_click(cx, s.win, "strip-environments");
+    assert_eq!(toggled(cx), [some("False"), some("True"), None]);
+}
+
+// The button that hides the sidebar is still there, so the focus on it stays.
+#[gpui_kit::test]
+fn enter_on_requests_hides_and_shows_with_the_focus_unmoved(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let shows = |cx: &mut TestAppContext| s.shell.read_with(cx, |sh, _| sh.sidebar_visible());
+    tab_to(cx, s.win, "strip-requests");
+    for want in [false, true, false] {
+        press(cx, &s, "enter");
+        assert_eq!(shows(cx), want);
+        assert_eq!(at(cx, &s), Some("strip-requests"), "sidebar {want}");
+    }
 }

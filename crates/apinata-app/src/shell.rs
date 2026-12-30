@@ -64,8 +64,8 @@ use crate::icon_strip::IconStrip;
 use crate::keymap::{
     NewRequest, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments,
     OpenScriptSettings, RedoActive, ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive,
-    ToggleConsole, ToggleLineNumbers, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive,
-    ZoomIn, ZoomOut,
+    ToggleConsole, ToggleIconStrip, ToggleLineNumbers, ToggleOrientation, ToggleSidebar,
+    ToggleStripNames, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
 use crate::mock_server::{MOCK_TIP, MockState};
 use crate::notice_log::NoticeAction;
@@ -174,6 +174,12 @@ pub const ENV_EDITOR_ICON: IconName = IconName::SlidersHorizontal;
 /// Why the collection's environment select and the editor button are locked with nothing open.
 pub const NO_COLLECTION_ENV_TIP: &str = "Open a collection to use its environments";
 
+/// What Toggle icon strip names says while the strip is turned off.
+pub const STRIP_HIDDEN: &str = "Show the icon strip first, then its names can be switched";
+
+/// What Toggle icon strip names says while the window is too narrow for the strip.
+pub const STRIP_NEEDS_ROOM: &str = "The icon strip needs a wider window";
+
 /// The icon of the title bar's global environments button.
 pub const GLOBAL_ENV_ICON: IconName = IconName::Globe;
 
@@ -199,12 +205,14 @@ pub(crate) static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
 pub struct Shell {
     workspace: Entity<Workspace>,
     split: Entity<ResizableState>,
-    // The shown panel width, viewport width, and whether strip and sidebar show, as the split
-    // was last laid out with.
-    sidebar_applied: (Pixels, Pixels, bool, bool),
+    // The shown panel width, viewport width, the strip's drawn width and whether the sidebar
+    // shows, as the split was last laid out with.
+    sidebar_applied: (Pixels, Pixels, Pixels, bool),
     icon_strip: Entity<IconStrip>,
-    // The strip's width at the current zoom; a saved sidebar width counts it, shown or not.
-    strip_width: Pixels,
+    // Whether the strip was drawn last frame.
+    strip_shown: bool,
+    // What a saved sidebar width counts beside the panel at the current zoom.
+    strip_allowance: Pixels,
     sidebar: Entity<Sidebar>,
     tab_area: Entity<TabArea>,
     autosave: Entity<Autosave>,
@@ -431,10 +439,10 @@ impl Shell {
                 if !this.sidebar_visible {
                     return;
                 }
-                // Strip and panel together, also where the strip is hidden, so the panel keeps
-                // the dragged width when the strip comes or goes.
+                // The panel and a fixed allowance, so the panel keeps the dragged width when the
+                // strip or its names come or go.
                 let width = (split.read(cx).sizes().first())
-                    .map(|panel| f32::from(*panel + this.strip_width));
+                    .map(|panel| f32::from(*panel + this.strip_allowance));
                 this.save_session(cx, move |s| s.sidebar_width = width);
             }),
         ];
@@ -608,12 +616,17 @@ impl Shell {
                 }
             }
         }));
+        // The sidebar's own menus act and return the focus as the app menu does.
+        sidebar.update(cx, |s, _| {
+            s.set_menu_host(focus.clone(), Rc::clone(&stand_in))
+        });
         let mut shell = Shell {
             workspace,
             split,
-            sidebar_applied: (px(0.), px(0.), true, true),
+            sidebar_applied: (px(0.), px(0.), px(0.), true),
             icon_strip,
-            strip_width: px(0.),
+            strip_shown: true,
+            strip_allowance: px(0.),
             sidebar,
             tab_area,
             autosave,
@@ -919,13 +932,15 @@ impl Shell {
     }
 
     // Hiding it by hand also moves focus from elsewhere in the window to the active tab, else to
-    // the shell, unless a menu or popover holds the keys.
+    // the shell, unless a menu or popover holds the keys or the strip's own button does, which
+    // shows the sidebar again.
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_auto_hidden = false;
         self.set_sidebar(!self.sidebar_visible, cx);
         if !self.sidebar_visible
             && !self.tab_area.focus_handle(cx).contains_focused(window, cx)
             && !popup_focused(window)
+            && !self.icon_strip.read(cx).on_requests(window)
         {
             self.hand_back_focus(window, cx);
         }
@@ -1016,6 +1031,8 @@ impl Shell {
 
     fn set_sidebar(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.sidebar_visible = visible;
+        self.icon_strip
+            .update(cx, |s, cx| s.set_sidebar_shown(visible, cx));
         cx.notify();
     }
 
@@ -1068,6 +1085,38 @@ impl Shell {
         };
         settings.update(cx, |p, cx| {
             p.update(cx, |s| s.line_numbers = !s.line_numbers)
+        });
+    }
+
+    fn toggle_icon_strip(&mut self, _: &ToggleIconStrip, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = cx.try_global::<AppState>().map(|s| s.settings.clone()) else {
+            return;
+        };
+        settings.update(cx, |p, cx| {
+            p.update(cx, |s| s.show_icon_strip = !s.show_icon_strip)
+        });
+    }
+
+    // With no strip on screen the change would go unseen, so a toast says what it waits for.
+    fn toggle_strip_names(
+        &mut self,
+        _: &ToggleStripNames,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = cx.try_global::<AppState>().map(|s| s.settings.clone()) else {
+            return;
+        };
+        if !self.strip_shown {
+            let text = match settings.read(cx).get().show_icon_strip {
+                true => STRIP_NEEDS_ROOM,
+                false => STRIP_HIDDEN,
+            };
+            window.push_toast(ui::info_toast(text), cx);
+            return;
+        }
+        settings.update(cx, |p, cx| {
+            p.update(cx, |s| s.show_strip_names = !s.show_strip_names)
         });
     }
 
@@ -3143,6 +3192,7 @@ impl Shell {
                 viewport < style::resolve(style::VARIABLES_BUTTON_FROM, window),
                 viewport < style::resolve(style::TITLE_GLOBAL_BUTTON_BELOW, window),
             ),
+            strip_shown: self.strip_shown,
             scratch_only: workspace.user_collections().is_empty(),
             current: self.current_name(cx),
             open: (self.open_roots(cx).into_iter())
@@ -3641,9 +3691,12 @@ impl Shell {
                                     cx,
                                 )))
                             }))
-                            .child(no_window_move(
-                                div().flex_none().child(self.environments_button(cx)),
-                            ))
+                            // The icon strip has its own; the bar's stands in while it is away.
+                            .when(!self.strip_shown, |row| {
+                                row.child(no_window_move(
+                                    div().flex_none().child(self.environments_button(cx)),
+                                ))
+                            })
                             .child(Self::app_menu_slot(
                                 crate::app_menu::app_menu(
                                     self.focus.clone(),
@@ -3692,6 +3745,8 @@ struct TitleInputs {
     // Whether the bar is cramped, too narrow for the variables button, and too narrow for the
     // global select.
     widths: (bool, bool, bool),
+    // Whether the icon strip shows, which has the environments button then.
+    strip_shown: bool,
     scratch_only: bool,
     current: Option<SharedString>,
     open: Vec<(SharedString, PathBuf)>,
@@ -3752,15 +3807,29 @@ impl Render for Shell {
             // nothing else catches that.
             cx.defer_in(window, Self::take_stranded_focus);
         }
-        // The strip leaves with the sidebar's own auto-hide. A saved width counts it either
-        // way, and one saved under an older, smaller minimum shows at today's.
-        let strip = style::resolve(style::STRIP_WIDTH, window);
-        let strip_shown = !self.narrow;
-        self.strip_width = strip;
+        // The strip leaves with the sidebar's own auto-hide, or by the user's choice, and takes
+        // the focus on its buttons with it. A width saved under an older, smaller minimum shows
+        // at today's.
+        let strip_shown = !self.narrow && crate::settings::icon_strip(cx);
+        if strip_shown != self.strip_shown {
+            self.strip_shown = strip_shown;
+            cx.defer_in(window, Self::take_stranded_focus);
+        }
+        let strip_width = if crate::settings::strip_names(cx) {
+            style::STRIP_NAMED_WIDTH
+        } else {
+            style::STRIP_WIDTH
+        };
+        let strip = if strip_shown {
+            style::resolve(strip_width, window)
+        } else {
+            px(0.)
+        };
+        self.strip_allowance = style::resolve(style::STRIP_ALLOWANCE, window);
         let side = style::side_room(
             preferred,
+            self.strip_allowance,
             strip,
-            strip_shown,
             style::sidebar_min(window),
             cap,
         );
@@ -3773,7 +3842,7 @@ impl Render for Shell {
         }
         // A tab area measured beside a hidden sidebar would keep that width on reveal, so
         // visibility counts too, read after this frame's auto-hide crossing.
-        let beside = if strip_shown { strip } else { px(0.) }
+        let beside = strip
             + if self.sidebar_visible {
                 side.panel
             } else {
@@ -3782,8 +3851,11 @@ impl Render for Shell {
         let drawn = self.sidebar_visible;
         self.sidebar
             .update(cx, |s, cx| s.set_drawn(drawn, window, cx));
+        // An auto-hide or a return crosses with the strip itself, which is then drawn afresh.
+        self.icon_strip
+            .update(cx, |s, cx| s.set_sidebar_shown(drawn, cx));
         cx.set_global(crate::request_editor::TabAreaRoom(viewport - beside));
-        let applied = (side.panel, viewport, strip_shown, self.sidebar_visible);
+        let applied = (side.panel, viewport, strip, self.sidebar_visible);
         if applied != self.sidebar_applied {
             if self.sidebar_applied.3 && !self.sidebar_visible {
                 cx.defer_in(window, Self::leave_hidden_sidebar);
@@ -3889,6 +3961,8 @@ impl Render for Shell {
             .on_action(cx.listener(Self::toggle_orientation))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::toggle_line_numbers))
+            .on_action(cx.listener(Self::toggle_icon_strip))
+            .on_action(cx.listener(Self::toggle_strip_names))
             .on_action(cx.listener(|this, _: &ZoomIn, w, cx| this.zoom(ZoomStep::In, w, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, w, cx| this.zoom(ZoomStep::Out, w, cx)))
             .on_action(cx.listener(|this, _: &ResetZoom, w, cx| this.zoom(ZoomStep::Reset, w, cx)))
@@ -4294,7 +4368,7 @@ impl Render for Shell {
                         row.child(
                             div()
                                 .flex_none()
-                                .w(style::STRIP_WIDTH)
+                                .w(strip_width)
                                 .h_full()
                                 .child(ui::cached(&self.icon_strip, window)),
                         )
