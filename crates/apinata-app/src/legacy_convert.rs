@@ -242,9 +242,11 @@ pub fn conversion_failure(plan: &ConversionPlan, error: &ConvertError) -> String
     text
 }
 
-// `text`, then the plan's notes about files that get another name.
+// `text`, then the plan's notes about files that get another name, whose names core fences in
+// backticks.
 fn with_notes(mut text: String, notes: &[String]) -> String {
-    push_listed(&mut text, notes);
+    let notes: Vec<String> = notes.iter().map(|n| crate::ui::plain_quotes(n)).collect();
+    push_listed(&mut text, &notes);
     text
 }
 

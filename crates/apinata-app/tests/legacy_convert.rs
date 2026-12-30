@@ -361,7 +361,7 @@ fn a_new_folder_with_another_file_name_opens_and_says_so(cx: &mut TestAppContext
     assert!(alert(cx, win), "the alert that names the file");
 }
 
-const RENAMED: &str = "`workspace.bru` becomes `workspace 1.yml`, because the file name `workspace.yml` is kept for settings; the display name is kept";
+const RENAMED: &str = r#""workspace.bru" becomes "workspace 1.yml", because the file name "workspace.yml" is kept for settings; the display name is kept"#;
 
 #[test]
 fn the_dialogs_name_the_files_that_get_another_name() {
