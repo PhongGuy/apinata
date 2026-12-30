@@ -25,7 +25,7 @@ use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Sub
 use crate::actor::Faults;
 use crate::applog::{self, Area};
 use crate::busy::{BusyState, BusyTracker};
-use crate::closing::{Unsaved, dirty_targets};
+use crate::closing::{Unsaved, dirty_targets, target_name};
 use crate::command::{Command, Field, Notice, NoticeKind, Target, TreeOp};
 use crate::draft_store;
 use crate::git_status::{
@@ -42,6 +42,7 @@ use crate::session::{
 };
 use crate::snapshot::{
     CollectionSnapshot, ConfigView, Content, DiskState, LoadErrorKind, RequestView, RowKind,
+    Waiting,
 };
 use crate::tabs::{TabEntry, TabId, TabKind, Tabs};
 use crate::team_renames::RenameRows;
@@ -2167,6 +2168,31 @@ impl Workspace {
                 })
             })
             .collect()
+    }
+
+    /// What keeps the collection at `root` from being switched or pulled, with the item and its
+    /// name. A changed document or a command not applied yet comes before the other two, but a
+    /// draft with a held secret counts as `Secret`. A command alone names the collection.
+    pub fn waiting(&self, root: &Path, cx: &App) -> Option<(Waiting, Target, String)> {
+        let unsaved = self.unsaved(Some(root), cx).pop()?;
+        let snapshot = self.snapshot(root, cx);
+        // A draft always reads as changed, so its secret has to be looked for first.
+        let why = |target: &Target| {
+            let s = snapshot.as_deref()?;
+            let draft = matches!(target, Target::Request(item) if item.is_draft());
+            if draft && s.secrets_unsaved.contains(target) {
+                Some(Waiting::Secret)
+            } else {
+                s.waiting(target)
+            }
+        };
+        let (why, target) = (unsaved.targets.into_iter())
+            .filter_map(|t| Some((why(&t)?, t)))
+            .min_by_key(|(why, _)| *why != Waiting::Edits)
+            .filter(|(why, _)| *why == Waiting::Edits || unsaved.pending == 0)
+            .unwrap_or((Waiting::Edits, Target::Collection));
+        let name = target_name(&unsaved.root, snapshot.as_deref(), &target);
+        Some((why, target, name))
     }
 
     /// Whether a document of the collection at `root` has unsaved edits, kept drafts aside, or

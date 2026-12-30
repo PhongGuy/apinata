@@ -5,15 +5,16 @@
 use std::path::{Path, PathBuf};
 
 use crate::blocking::{off_thread, off_thread_events};
-use crate::command::Command;
+use crate::command::{Command, Target};
 use crate::sync_text::{self, Direction};
 use apinata_core::{
     Branch, CancelFlag, DeleteError, Deleted, FetchError, GitOptions, Pulled, Pushed,
     REPO_LOCK_WAIT, RepoBusy, SwitchError, Switched, SyncError, Upstream,
 };
-use gpui_kit::{Context, Entity, EventEmitter, Subscription};
+use gpui_kit::{App, Context, Entity, EventEmitter, Subscription};
 
 use crate::git_head;
+use crate::snapshot::Waiting;
 use crate::workspace::Workspace;
 
 /// How long a finished switch waits for the collection to reload before it lets go.
@@ -45,6 +46,8 @@ pub enum Notice {
     Dirty,
     /// A tab of the collection has edits not yet saved to disk.
     Unsaved,
+    /// Held edits or a secret not stored yet stop it, which no tab shows as an edit; the full text.
+    Waiting(String),
     /// Another process, such as an MCP server, holds the repository lock.
     Busy,
     /// The switch landed but unsaved work appeared meanwhile, so the collection stays open.
@@ -79,7 +82,7 @@ impl Notice {
             Notice::KeptOpen => {
                 "The branch switched, but the open tabs were not reloaded because of unsaved edits"
             }
-            Notice::Failed(text) | Notice::OtherUpstream(text) => text,
+            Notice::Waiting(text) | Notice::Failed(text) | Notice::OtherUpstream(text) => text,
             Notice::Deleted { text, .. } => text,
             Notice::Publish { .. } => "This branch is not on the remote yet",
         }
@@ -324,6 +327,28 @@ impl BranchPicker {
         matches!(self.activity, Activity::Idle | Activity::Listing)
     }
 
+    // Why unsaved work in the app refuses a switch or a pull. Held edits and secrets show no
+    // unsaved edit in a tab, so their text names the item and the way out.
+    fn refusal(&self, cx: &App) -> Option<Notice> {
+        let (why, target, name) = self.workspace.read(cx).waiting(&self.root, cx)?;
+        let draft = matches!(&target, Target::Request(item) if item.is_draft());
+        Some(match why {
+            Waiting::Edits => Notice::Unsaved,
+            Waiting::Held => Notice::Waiting(format!(
+                "\"{name}\" has edits held back because its file changed on disk; open it and \
+                 choose Apply mine or Discard first"
+            )),
+            Waiting::Secret if draft => Notice::Waiting(format!(
+                "\"{name}\" is a draft with a secret that is not stored yet; save it, or close \
+                 its tab and choose Don't save, first"
+            )),
+            Waiting::Secret => Notice::Waiting(format!(
+                "\"{name}\" has a secret that is not stored yet; save it or discard its changes \
+                 first"
+            )),
+        })
+    }
+
     /// Fetches the upstream of the current branch and fast-forwards to it, holding the
     /// collection read-only meanwhile. Unsaved in-app edits refuse it up front, as for a switch.
     pub fn pull(&mut self, cx: &mut Context<Self>) {
@@ -332,8 +357,8 @@ impl BranchPicker {
         }
         self.notice = None;
         let root = self.root.clone();
-        if !self.workspace.read(cx).unsaved(Some(&root), cx).is_empty() {
-            self.notice = Some(Notice::Unsaved);
+        if let Some(why) = self.refusal(cx) {
+            self.notice = Some(why);
             cx.notify();
             return;
         }
@@ -480,8 +505,8 @@ impl BranchPicker {
         // The switch closes the collection when the branch lacks it, which would drop unsaved
         // in-app edits, so any such edit refuses the switch up front.
         let root = self.root.clone();
-        if !self.workspace.read(cx).unsaved(Some(&root), cx).is_empty() {
-            self.notice = Some(Notice::Unsaved);
+        if let Some(why) = self.refusal(cx) {
+            self.notice = Some(why);
             cx.notify();
             return;
         }

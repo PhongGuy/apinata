@@ -280,3 +280,45 @@ fn a_tab_edited_while_the_question_is_open_is_refused(cx: &mut TestAppContext) {
         "{notice:?}"
     );
 }
+
+fn refusal(cx: &mut TestAppContext, s: &Started, rel: &str) -> String {
+    ask_discard(cx, s, rel);
+    assert!(!confirm_open(cx), "it refuses rather than asks");
+    match view(cx).read_with(cx, |v, _| v.notice().cloned()) {
+        Some(apinata_app::changes_dialog::Notice::Failed(text)) => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn a_file_with_a_secret_not_stored_yet_is_refused_and_says_so(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    let s = git_started(cx, &sb, &col);
+    let bin = with_trash(cx, &s, FakeTrash::new());
+    let a = apinata_app::command::Target::Request(ip("a.yml"));
+    crate::unsaved_state::replace_secret(cx, &s.ws, &s.root, &a);
+    open_on(cx, &s, col.path());
+    assert_eq!(
+        refusal(cx, &s, "a.yml"),
+        "a.yml has a secret that is not stored yet; save it or discard its changes in its tab \
+         first"
+    );
+    assert_eq!(bin.len(), 0);
+}
+
+#[gpui_kit::test]
+fn a_file_with_held_back_edits_is_refused_and_says_so(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    let s = git_started(cx, &sb, &col);
+    let bin = with_trash(cx, &s, FakeTrash::new());
+    crate::unsaved_state::hold_back(cx, &s.ws, &s.root, "a.yml");
+    open_on(cx, &s, col.path());
+    assert_eq!(
+        refusal(cx, &s, "a.yml"),
+        "a.yml has edits held back because it changed on disk; open it and choose Apply mine or \
+         Discard first"
+    );
+    assert_eq!(bin.len(), 0);
+}

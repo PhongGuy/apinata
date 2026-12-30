@@ -763,3 +763,102 @@ fn a_late_listing_from_a_switch_never_ends_a_running_fetch(cx: &mut TestAppConte
     idle(cx, &r);
     assert!(names(cx, &r).iter().any(|n| n == "feature"));
 }
+
+fn collection_name(cx: &mut TestAppContext, r: &Rig) -> String {
+    let s = ws_snap(cx, &r.ws, r.dir.path());
+    s.content
+        .collection
+        .name
+        .clone()
+        .expect("a named collection")
+}
+
+// Neither shows as an unsaved edit, so the refusal says what waits and how to answer it.
+fn refused_with(cx: &mut TestAppContext, r: &Rig, text: &str) {
+    let head = r.sb.git(r.dir.path(), &["rev-parse", "HEAD"]);
+    let feature = find(cx, r, "feature");
+    for pull in [false, true] {
+        r.picker.update(cx, |p, cx| match pull {
+            true => p.pull(cx),
+            false => p.switch(feature.clone(), cx),
+        });
+        idle(cx, r);
+        let notice = r.picker.read_with(cx, |p, _| p.notice().cloned());
+        assert_eq!(
+            notice,
+            Some(Notice::Waiting(text.to_owned())),
+            "pull: {pull}"
+        );
+        assert_eq!(notice.expect("a notice").text(), text);
+    }
+    assert_eq!(r.sb.git(r.dir.path(), &["rev-parse", "HEAD"]), head);
+}
+
+#[gpui_kit::test]
+fn a_secret_not_stored_yet_refuses_the_switch_and_names_its_place(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let root = r.dir.path().to_path_buf();
+    crate::unsaved_state::replace_secret(cx, &r.ws, &root, &Target::Collection);
+    let name = collection_name(cx, &r);
+    let text = format!(
+        "\"{name}\" has a secret that is not stored yet; save it or discard its changes first"
+    );
+    refused_with(cx, &r, &text);
+}
+
+#[gpui_kit::test]
+fn held_back_edits_refuse_the_switch_and_name_their_place(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let root = r.dir.path().to_path_buf();
+    let file = root.join("opencollection.yml");
+    let text = std::fs::read_to_string(&file).expect("reads");
+    std::fs::write(&file, format!("{text}docs: outside\n")).expect("writes");
+    r.ws.update(cx, |w, cx| {
+        w.send(&root, Command::Reload(vec![file]), cx);
+        let edit = Edit::Docs("mine".into());
+        let target = Target::Collection;
+        w.send(&root, Command::Edit { target, edit }, cx);
+    });
+    cx.run_until_parked();
+    let held = ws_snap(cx, &r.ws, &root)
+        .stale
+        .contains_key(&Target::Collection);
+    assert!(held);
+    let name = collection_name(cx, &r);
+    let text = format!(
+        "\"{name}\" has edits held back because its file changed on disk; open it and choose \
+         Apply mine or Discard first"
+    );
+    refused_with(cx, &r, &text);
+}
+
+#[gpui_kit::test]
+fn a_draft_with_a_secret_refuses_the_switch_and_says_how_to_answer(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let root = r.dir.path().to_path_buf();
+    let top = apinata_core::ItemPath::root();
+    r.ws.update(cx, |w, cx| w.new_draft(&root, top, cx))
+        .expect("opens");
+    cx.run_until_parked();
+    let draft = r.ws.read_with(cx, |w, _| {
+        let tab = w.tabs().active().expect("the draft tab");
+        tab.item().expect("a request").clone()
+    });
+    let target = Target::Request(draft.clone());
+    let typed = crate::unsaved_state::typed_secret(target, "typed-s3cret");
+    crate::unsaved_state::apply(cx, &r.ws, &root, typed);
+    let name = ws_snap(cx, &r.ws, &root).content.requests[&draft]
+        .name
+        .clone();
+    let text = format!(
+        "\"{name}\" is a draft with a secret that is not stored yet; save it, or close its tab \
+         and choose Don't save, first"
+    );
+    refused_with(cx, &r, &text);
+}

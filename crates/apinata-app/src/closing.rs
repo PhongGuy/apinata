@@ -760,7 +760,11 @@ pub fn unsaved_detail(
 }
 
 // The name a close prompt shows for `target`: its own name, else its file or folder name.
-fn target_name(root: &Path, snapshot: Option<&CollectionSnapshot>, target: &Target) -> String {
+pub(crate) fn target_name(
+    root: &Path,
+    snapshot: Option<&CollectionSnapshot>,
+    target: &Target,
+) -> String {
     let content = snapshot.map(|s| &s.content);
     let last = |item: &ItemPath| {
         item.as_str()
