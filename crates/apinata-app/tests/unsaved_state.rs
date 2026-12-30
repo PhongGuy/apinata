@@ -6,8 +6,9 @@ use crate::support;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use apinata_app::actor::Faults;
 use apinata_app::autosave::{AUTOSAVE_DELAY, Autosave};
 use apinata_app::command::{Command, Edit, MOVE_SLOT, Target};
 use apinata_app::snapshot::Waiting;
@@ -251,6 +252,41 @@ fn autosave_asks_a_locked_keychain_once(cx: &mut TestAppContext) {
         assert_eq!(unsaved(cx, &ws, &root), [a()], "it still waits");
         apply(cx, &ws, &root, edit_url("b.yml", url));
     }
+}
+
+// The keychain can take seconds to answer, and a second save would ask it once more.
+#[gpui_kit::test]
+fn autosave_does_not_repeat_a_save_that_has_no_answer_yet(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let (_state, ws, root) = open_dir(cx, &col);
+    let stall = Arc::new(AtomicBool::new(false));
+    let faults = Faults {
+        stall: Some(stall.clone()),
+        ..Default::default()
+    };
+    ws.update(cx, |w, cx| {
+        w.close(&root, cx);
+        w.set_open_faults(faults);
+        w.open(root.clone(), cx);
+    });
+    cx.run_until_parked();
+    let shared = ws.clone();
+    let saver = cx.new(|cx| Autosave::new(shared, None, cx));
+    saver.update(cx, |s, cx| s.set_enabled(true, cx));
+    apply(cx, &ws, &root, edit_url("a.yml", "http://x/typed"));
+    // From here on the actor answers nothing, as while the keychain asks.
+    stall.store(true, Ordering::SeqCst);
+    let sent = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(AUTOSAVE_DELAY * 2);
+        cx.run_until_parked();
+        let found = ws.read_with(cx, |w, cx| w.unsaved(Some(&root), cx));
+        found.iter().map(|u| u.pending).sum::<u64>()
+    };
+    assert_eq!(sent(cx), 1, "the save");
+    apply(cx, &ws, &root, edit_url("b.yml", "http://x/other"));
+    assert_eq!(sent(cx), 2, "the edit of b.yml and no second save");
+    apply(cx, &ws, &root, edit_url("a.yml", "http://x/newer"));
+    assert_eq!(sent(cx), 4, "the edit of a.yml and a save for it");
 }
 
 fn waiting(ws: &Workspace, root: &Path, cx: &gpui_kit::App) -> Option<(Waiting, Target)> {

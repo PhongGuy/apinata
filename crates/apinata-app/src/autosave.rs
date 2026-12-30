@@ -26,8 +26,9 @@ pub struct Autosave {
     enabled: bool,
     // The edit generation last seen, so only a new edit restarts the countdown.
     seen: u64,
-    // When each unsaved target was last edited as of its last autosave, by root.
-    sent: HashMap<(PathBuf, Target), u64>,
+    // The last autosave of each unsaved target, by root: when the target was last edited then,
+    // and the id of the save.
+    sent: HashMap<(PathBuf, Target), (u64, u64)>,
     pending: Option<Task<()>>,
     _observe: Subscription,
 }
@@ -92,7 +93,8 @@ impl Autosave {
 
     // Saves every unsaved target that still matches its file, as a manual save would; a draft
     // has no file, and a target whose disk differs or that has edits held back waits for the user.
-    // A refused secret is not sent again unedited: a locked keychain would prompt every time.
+    // Nothing is sent again unedited while its last save has no answer or its secret was refused:
+    // a locked keychain would prompt every time.
     fn pass(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
         let mut saves = Vec::new();
@@ -110,8 +112,11 @@ impl Autosave {
                 let held = snapshot.stale.contains_key(&target);
                 let present = disk_of(&snapshot.content, &target) == Some(DiskState::Present);
                 let key = (u.root.clone(), target);
-                let tried = snapshot.waiting(&key.1) == Some(Waiting::Secret)
-                    && self.sent.get(&key) == Some(&workspace.edited_at(&key.0, &key.1));
+                let tried = self.sent.get(&key).is_some_and(|&(edited, id)| {
+                    edited == workspace.edited_at(&key.0, &key.1)
+                        && (snapshot.acked < id
+                            || snapshot.waiting(&key.1) == Some(Waiting::Secret))
+                });
                 if !draft && !held && present && !tried {
                     saves.push(key);
                 }
@@ -127,10 +132,10 @@ impl Autosave {
                 let edited = w.edited_at(&root, &target);
                 let id = w.send(&root, Command::Save(target.clone()), cx);
                 w.approve_when_saved(&root, id, Some(target.clone()), texts);
-                id.map(|_| edited)
+                id.map(|id| (edited, id))
             });
-            if let Some(edited) = sent {
-                self.sent.insert((root, target), edited);
+            if let Some(sent) = sent {
+                self.sent.insert((root, target), sent);
             }
         }
     }
