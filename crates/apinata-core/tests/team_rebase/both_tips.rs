@@ -1196,3 +1196,54 @@ fn bases_that_share_no_commit_take_the_fallback() {
     let want = [("k", "k\n"), ("m", "m\n"), ("t", "t\n"), ("x", "x\n")];
     clashes(&sb, &col, &tip, &[], &want);
 }
+
+#[test]
+fn the_old_file_stays_when_the_new_name_i_gave_it_clashes() {
+    let base: Files<'_> = &[("g", LONG), ("k", "k\n"), ("x", "x\n")];
+    let team: Files<'_> = &[("d/z", OTHER), ("g", LONG), ("k", "k\n"), ("x", "x\n")];
+    let shown = [("d/z", BOTH), ("g", I_DELETED)];
+    for text in [LONG, EDIT] {
+        let mine: Files<'_> = &[("d/z", text), ("k", "k\n"), ("x", "x\n")];
+        both_ways(base, &[mine], team, &shown, team);
+    }
+    // A file that I only deleted goes all the same.
+    let mine: Files<'_> = &[("d/z", LONG), ("k", "k\n")];
+    let want: Files<'_> = &[("d/z", OTHER), ("g", LONG), ("k", "k\n")];
+    both_ways(base, &[mine], team, &shown, want);
+}
+
+#[test]
+fn of_a_folder_i_moved_only_the_file_whose_new_name_clashes_stays() {
+    let short = "q\nw\ne\n";
+    both_ways(
+        &[("a/1", LONG), ("a/2", short), ("k", "k\n")],
+        &[&[("b/1", LONG), ("b/2", short), ("k", "k\n")]],
+        &[("a/1", LONG), ("a/2", short), ("b/1", OTHER), ("k", "k\n")],
+        &[("a/1", I_DELETED), ("b/1", BOTH)],
+        &[("a/1", LONG), ("b/1", OTHER), ("b/2", short), ("k", "k\n")],
+    );
+}
+
+#[test]
+fn the_old_file_stays_with_two_bases() {
+    let sb = Sandbox::new();
+    let mine: Files<'_> = &[("x", "x\n"), ("y", "y\n"), ("z", "k\n")];
+    let team: Files<'_> = &[("k", "k\n"), ("x", "x\n"), ("y", "y\n"), ("z", OTHER)];
+    let (col, tip) = clone_of(&sb, &both_merged(mine, team));
+    clashes(&sb, &col, &tip, &[("k", I_DELETED), ("z", BOTH)], team);
+}
+
+// The old file can't stay beside a folder of its name.
+#[test]
+fn a_moved_file_whose_old_name_i_made_a_folder_is_refused_when_it_clashes() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 3] = [
+        (&[("g", LONG), ("k", "k\n")], &[]),
+        (&[("d/z", LONG), ("g/x", "x\n"), ("k", "k\n")], &[0]),
+        (&[("d/z", OTHER), ("g", LONG), ("k", "k\n")], &[0]),
+    ];
+    let (col, _) = clone_of(&sb, &commits);
+    let before = state(&sb, &col);
+    assert_eq!(told(pulled(&sb, &col)), rename_mine("g"));
+    assert_eq!(state(&sb, &col), before);
+}

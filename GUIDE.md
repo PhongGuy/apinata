@@ -3123,14 +3123,15 @@ it opens the Team sync dialog, which says what holds the sync up and how to
 clear it. When two people changed the same request, Compare shows both sides,
 and Keep theirs or Use mine settles it. When you deleted a file that a teammate
 changed, Delete again moves it to the trash; without a trash it asks before
-deleting it for good. If the name of the file or of a folder above it is spelled
-differently on disk by then, even only in capitals, Delete again and Use mine
-change nothing and say so. Use mine does the same when a file now has the name of
-the folder your side was in: rename that file first, then choose Use mine again.
-Offline, changes are committed and pushed once the server is back. If a teammate's
-changes meet several commits of yours that aren't pushed yet, sync may combine
-yours into one, and messages that you wrote yourself are then gone from the branch.
-Syncing needs git 2.31 or newer.
+deleting it for good. If you renamed a file and your new name clashes, the old
+file stays until you delete it again. If the name of the file or of a folder above
+it is spelled differently on disk by then, even only in capitals, Delete again and
+Use mine change nothing and say so. Use mine does the same when a file now has the
+name of the folder your side was in: rename that file first, then choose Use mine
+again. Offline, changes are committed and pushed once the server is back. If a
+teammate's changes meet several commits of yours that aren't pushed yet, sync may
+combine yours into one, and messages that you wrote yourself are then gone from the
+branch. Syncing needs git 2.31 or newer.
 
 Automatic sync never sends a new `.env`, since it may hold secrets; to share one
 on purpose, commit it by hand with `git add -f`.

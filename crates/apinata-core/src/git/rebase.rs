@@ -92,7 +92,8 @@ pub enum ConflictKind {
     BothChanged,
     /// The remote deleted a file the local side changed; the local bytes are kept as a copy.
     DeletedRemotely,
-    /// The local side deleted a file the remote changed; the remote file stays.
+    /// The local side deleted a file the remote changed, or renamed one and the new name clashes;
+    /// the remote file stays.
     DeletedLocally,
 }
 
@@ -1162,7 +1163,23 @@ fn fall_back(
         // The same text on both sides and a mode that only I set.
         Some(r) => base.is_none() && l.id == r.id && l.mode != r.mode && !r.new_mode,
     };
-    let alone: Vec<_> = mine.iter().filter(alone).collect();
+    let mut alone: Vec<_> = mine.iter().filter(alone).collect();
+    // A file whose new name clashes would be gone under both names, so it stays at the old one.
+    let sent: BTreeSet<_> = alone.iter().map(|(path, _)| *path).collect();
+    let clashing = |path: &Vec<u8>| {
+        !sent.contains(path)
+            && mine.get(path).is_some_and(|l| {
+                l.added && l.mode != GONE && theirs.get(path).is_none_or(|r| r.id != l.id)
+            })
+    };
+    let mut held = BTreeSet::new();
+    if mine.keys().any(clashing) {
+        for base in &bases {
+            let moved = renamed(root, base, local, opts)?.into_iter();
+            held.extend(moved.filter(|(new, _)| clashing(new)).map(|(_, old)| old));
+        }
+    }
+    alone.retain(|(path, _)| !held.contains(*path));
     let target = match alone.is_empty() {
         true => remote.to_owned(),
         false => commit_on(&guard, root, remote, &alone, opts)?,
@@ -1176,7 +1193,7 @@ fn fall_back(
         let gone = match theirs.get(path) {
             Some(r) if l.id == r.id => continue,
             Some(r) => r.mode == GONE,
-            None if kept(path, l) => continue,
+            None if kept(path, l) && !held.contains(path) => continue,
             None => l.added,
         };
         let kind = match (l.mode == GONE, gone) {
@@ -1546,6 +1563,27 @@ fn listed(
         changed.insert(path.to_vec(), entry);
     }
     Ok(changed)
+}
+
+/// The files that `to` has under another name than `from`, the new name first.
+fn renamed(
+    root: &Path,
+    from: &str,
+    to: &str,
+    opts: &GitOptions,
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, SyncError> {
+    let args = ["diff-tree", "-r", "-z", "-M", "--diff-filter=R", from, to];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    if !out.status.success() {
+        return Err(from_git(out.failed(&args)));
+    }
+    // Each is a line about both, the old name and the new one.
+    let mut fields = out.stdout.split(|&b| b == 0).map(<[u8]>::to_vec);
+    let mut all = BTreeMap::new();
+    while let (Some(_), Some(old), Some(new)) = (fields.next(), fields.next(), fields.next()) {
+        all.insert(new, old);
+    }
+    Ok(all)
 }
 
 /// The bytes of blob `id`.
