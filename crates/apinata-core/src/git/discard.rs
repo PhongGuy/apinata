@@ -98,7 +98,7 @@ pub enum DiscardError {
 /// Refused before any change: a path leaving the collection or under a symlink (`Malformed`),
 /// one git lists no change for, a conflicted one, and, without a usable trash, any file not in
 /// `HEAD`. Without a trash a file in `HEAD` is overwritten and the result is not undoable. A
-/// team pull that was cut off is undone before the files are looked at.
+/// pull that was cut off is undone before the files are looked at.
 pub fn discard(
     root: &Path,
     paths: &[impl AsRef<Path>],

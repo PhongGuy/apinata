@@ -122,7 +122,7 @@ pub(crate) fn commit_paths(
     if args.message.trim().is_empty() {
         return Err("the commit message is empty".to_owned());
     }
-    // The status decides what may be staged, so a cut-off team pull is undone before it. Any
+    // The status decides what may be staged, so a cut-off pull is undone before it. Any
     // other failure of git gets its own text from the status.
     if let Err(e @ GitError::Unfinished(_)) = settle_move(root, options) {
         return Err(e.to_string());

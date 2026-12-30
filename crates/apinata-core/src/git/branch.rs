@@ -643,7 +643,7 @@ pub(super) enum Untracked {
     Refuse,
 }
 
-/// The checks every switch, pull, rebase and squash makes first, after undoing a team pull that
+/// The checks every switch, pull, rebase and squash makes first, after undoing a pull that
 /// was cut off: `root` is in a repository and nothing in it changed, untracked files aside when
 /// `untracked` allows them. Porcelain v1 reports the whole repository, so a change outside `root`
 /// also counts. An `add -N` path gone from disk and missing from `HEAD` is no change: git switches

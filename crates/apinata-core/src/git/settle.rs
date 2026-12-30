@@ -1,4 +1,4 @@
-//! Undoing a team pull that was cut off while git wrote files. A ref names both ends of every
+//! Undoing a pull that was cut off while git wrote files. A ref names both ends of every
 //! such move, so what git left half written is told apart from what the user saved since.
 
 use std::collections::{HashMap, HashSet};
@@ -27,7 +27,7 @@ const LOCK: &str = "apinata-move.lock";
 /// How the names of the folders in the git dir start that an end is written to.
 pub(super) const FOLDER: &str = "apinata-move-";
 const BUSY: &str =
-    "Another Apinata window or command is finishing a team pull here. Try again in a moment.";
+    "Another Apinata window or command is finishing a pull here. Try again in a moment.";
 
 /// The lock a move and its undo hold; `dir` is the absolute git dir it lies in.
 pub(super) struct MoveLock {
@@ -137,12 +137,12 @@ fn hold(polled: Polled, file: File) -> Result<Option<FileLock>, String> {
     }
 }
 
-/// Undo a team pull that was cut off in the repository holding `root`, so that no mix of two
+/// Undo a pull that was cut off in the repository holding `root`, so that no mix of two
 /// versions is committed. `Ok` means nothing is half done. Once a cut-off pull is known, every
 /// error is `Unfinished`, nothing is lost and the next call tries again; before that git's own
 /// failures count as nothing to undo, and only `Io` and `Timeout` are returned.
 pub fn settle_move(root: &Path, options: &GitOptions) -> Result<(), GitError> {
-    // Until a ref is known the user may never have used a team, so errors keep their kind.
+    // Until a ref is known the user may never have pulled here, so errors keep their kind.
     if read_ref(root, options)?.is_none() {
         return Ok(());
     }
@@ -378,7 +378,7 @@ fn name_foreign(top: &Path, changes: &[Change]) {
         {
             tracing::warn!(
                 path = %shown(&rel),
-                "left alone while a team pull was undone: it lies in another repository"
+                "left alone while a pull was undone: it lies in another repository"
             );
         }
     }
@@ -1210,7 +1210,7 @@ pub(super) fn make_ref(
         "-p",
         target,
         "-m",
-        "A team pull moves the files between these two commits",
+        "A pull moves the files between these two commits",
         &tree,
     ];
     // An identity of its own: the user's may be missing, and nobody ever sees this commit.
@@ -1257,7 +1257,7 @@ pub(super) fn shown(rel: &Path) -> String {
 fn unfinished(what: &str, advice: &str) -> GitError {
     let what = what.trim().trim_end_matches('.');
     GitError::Unfinished(format!(
-        "A team pull was interrupted, and {what}. Nothing is lost. {advice}, then try again."
+        "A pull was interrupted, and {what}. Nothing is lost. {advice}, then try again."
     ))
 }
 
@@ -1412,7 +1412,7 @@ mod tests {
         bed.write(".git/index.lock", "");
         let text = unfinished(settle_move(&bed.root, &bed.opts));
         assert!(
-            text.starts_with("A team pull was interrupted, and git's lock "),
+            text.starts_with("A pull was interrupted, and git's lock "),
             "{text}"
         );
         let end = "index.lock is still there. Nothing is lost. \

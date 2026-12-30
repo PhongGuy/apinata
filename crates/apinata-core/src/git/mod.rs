@@ -288,7 +288,7 @@ pub enum GitError {
     /// Git's output could not be understood.
     #[error("{0}")]
     Malformed(String),
-    /// A team pull was cut off and could not be undone yet, a new `.env` could not be kept out of
+    /// A pull was cut off and could not be undone yet, a new `.env` could not be kept out of
     /// an automatic commit, a Discard stopped because it could lose one, or two names in the index
     /// are one file here; the text says what to do.
     #[error("{0}")]

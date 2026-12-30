@@ -427,7 +427,7 @@ async fn git_commit_says_when_a_team_pull_cannot_be_undone() {
     let args = json!({"message": "m", "paths": ["other.yml"]});
     let err = server.err("git_commit", args).await;
     assert!(
-        err.contains("A team pull was interrupted, and git's lock "),
+        err.contains("A pull was interrupted, and git's lock "),
         "{err}"
     );
     assert_eq!(head_subject(&sb, server.root()), "base");
