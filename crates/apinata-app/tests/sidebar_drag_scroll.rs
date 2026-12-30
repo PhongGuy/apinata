@@ -574,3 +574,30 @@ fn a_release_outside_the_list_moves_nothing_and_stops(cx: &mut TestAppContext) {
     ticks(cx, h.win, 30);
     assert_eq!(handle.offset().y, stopped);
 }
+
+// A key press makes gpui treat nothing as hovered until the pointer moves again.
+#[gpui_kit::test]
+fn a_release_after_a_key_press_lands_on_the_mark(cx: &mut TestAppContext) {
+    for onto in ["users", "space"] {
+        let h = open_sidebar(cx);
+        let at = match onto {
+            "space" => bounds(cx, h.win, "sidebar-drop-space").center(),
+            _ => bounds(cx, h.win, row("users")).center(),
+        };
+        hold_drag(cx, h.win, row("health.yml"), at);
+        let marks =
+            |cx: &mut TestAppContext| h.view.read_with(cx, |s, _| (s.hover(), s.drop_space()));
+        let shown = marks(cx);
+        assert_ne!(shown, (None, None));
+        cx.simulate_keystrokes(h.win, "a");
+        assert!(dragging(cx));
+        assert_eq!(marks(cx), shown);
+        release_held(cx, h.win, at);
+        frame(cx, h.win);
+        let order = crate::sidebar_drop::top_level(cx, &h);
+        match onto {
+            "space" => assert_eq!(order.last().unwrap(), "health.yml"),
+            _ => assert!(h.root.join("users/health.yml").exists()),
+        }
+    }
+}

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use apinata_core::{DropTarget, ItemPath};
 use gpui_kit::{
-    Bounds, Context, DragMoveEvent, MouseButton, Pixels, ScrollHandle, SharedString, Subscription,
-    Task, Window, point, size,
+    Bounds, Context, DragMoveEvent, InputEvent as _, MouseButton, MouseMoveEvent, Pixels,
+    ScrollHandle, SharedString, Subscription, Task, Window, point, size,
 };
 
 use super::Sidebar;
@@ -153,7 +153,20 @@ impl Sidebar {
                 }
                 if e.keystroke.key == "escape" && cx.stop_active_drag(window) {
                     cx.stop_propagation();
+                    return;
                 }
+                // After a key press nothing counts as under the pointer until it moves, so a
+                // release would drop nothing where the mark still shows. A move in place mends it.
+                window.defer(cx, |window, cx| {
+                    if cx.has_active_drag() {
+                        let still = MouseMoveEvent {
+                            position: window.mouse_position(),
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers: window.modifiers(),
+                        };
+                        window.dispatch_event(still.to_platform_input(), cx);
+                    }
+                });
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if this.held.is_some() && !window.is_window_active() {
