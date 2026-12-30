@@ -1,8 +1,8 @@
 //! Opt-in autosave: saves the workspace's dirty files a fixed delay after the last edit.
 //!
 //! A pass only sends `Command::Save`, so core's hash guard turns any change on disk into a
-//! conflict and the changed-on-disk banner; a file already marked changed, removed or broken
-//! is skipped, and nothing is retried until the next edit.
+//! conflict and the changed-on-disk banner; a file already marked changed, removed or broken,
+//! or with edits held back, is skipped, and nothing is retried until the next edit or discard.
 
 use std::time::Duration;
 
@@ -85,7 +85,7 @@ impl Autosave {
     }
 
     // Saves every dirty target that still matches its file, as a manual save would; a draft
-    // has no file, and a target whose disk differs waits for the user to resolve it.
+    // has no file, and a target whose disk differs or that has edits held back waits for the user.
     fn pass(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
         let mut saves = Vec::new();
@@ -96,7 +96,9 @@ impl Autosave {
             };
             for target in u.targets {
                 let draft = matches!(&target, Target::Request(item) if item.is_draft());
-                if !draft && disk_of(&snapshot.content, &target) == Some(DiskState::Present) {
+                let held = snapshot.stale.contains_key(&target);
+                let present = disk_of(&snapshot.content, &target) == Some(DiskState::Present);
+                if !draft && !held && present {
                     saves.push((u.root.clone(), target));
                 }
             }

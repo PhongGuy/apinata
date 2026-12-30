@@ -400,6 +400,7 @@ mod har_export;
 mod harness;
 mod header_complete;
 mod header_hints;
+mod held_edits_save;
 mod hidden_chars_display;
 mod hidden_chars_editors;
 mod hidden_chars_inputs;

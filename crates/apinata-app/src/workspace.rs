@@ -1563,9 +1563,13 @@ impl Workspace {
         }
         let model = self.entry(root)?.model.clone();
         let changes_env = matches!(command, Command::SelectEnvironment(_) | Command::Env(_));
+        // Discarding held edits counts, so autosave looks again at the target it had skipped.
         let edits = matches!(
             command,
-            Command::Edit { .. } | Command::Env(_) | Command::ApplyImport { .. }
+            Command::Edit { .. }
+                | Command::Env(_)
+                | Command::ApplyImport { .. }
+                | Command::DiscardStale(_)
         );
         let writes = matches!(
             command,
@@ -1729,8 +1733,8 @@ impl Workspace {
         }
     }
 
-    /// Rises by one for each `Command::Edit`, `Command::Env` or `Command::ApplyImport` sent;
-    /// nothing else moves it.
+    /// Rises by one for each `Command::Edit`, `Command::Env`, `Command::ApplyImport` or
+    /// `Command::DiscardStale` sent; nothing else moves it.
     pub fn edit_generation(&self) -> u64 {
         self.edit_generation
     }

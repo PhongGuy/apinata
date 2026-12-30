@@ -485,18 +485,9 @@ impl Actor {
                 let _ = reply.try_send(self.import_capture(&har, &into));
                 Ok(())
             }
-            Command::Save(target) => {
-                self.discard_stale(&target);
-                self.save(id, &target)
-            }
-            Command::Revert(target) => {
-                self.discard_stale(&target);
-                self.revert(&target)
-            }
-            Command::Overwrite(target) => {
-                self.discard_stale(&target);
-                self.overwrite(id, &target)
-            }
+            Command::Save(target) => self.save(id, &target),
+            Command::Revert(target) => self.revert(&target),
+            Command::Overwrite(target) => self.overwrite(id, &target),
             Command::DiscardStale(target) => {
                 self.discard_stale(&target);
                 Ok(())
@@ -2115,16 +2106,20 @@ impl Actor {
     // Whether a save of `target` may keep its held environment secret `name`. An unsaved draft
     // always counts; a clean one is its file, and a file that can't be read counts too.
     fn may_keep(&self, target: &Target, name: &str) -> bool {
+        self.is_dirty(target) || (self.saved_text(target)).is_none_or(|text| refers_to(&text, name))
+    }
+
+    // Whether the draft of `target` differs from its file as last read or written.
+    fn is_dirty(&self, target: &Target) -> bool {
         let c = &self.collection;
-        let dirty = match target {
+        match target {
             Target::Request(path) => c.request(path).is_some_and(|r| r.is_dirty()),
             Target::Folder(path) => {
                 (c.folder(path).and_then(|f| f.file())).is_some_and(|f| f.is_dirty())
             }
             Target::Collection => c.file().is_dirty(),
-            Target::Environment(_) => false,
-        };
-        dirty || (self.saved_text(target)).is_none_or(|text| refers_to(&text, name))
+            Target::Environment(name) => c.environment(name).is_some_and(|e| e.is_dirty()),
+        }
     }
 
     fn saved_text(&self, target: &Target) -> Option<String> {
@@ -2574,6 +2569,15 @@ impl Actor {
         .unwrap_or_default()
     }
 
+    /// The name a notice shows for `target`; a collection without one goes by its folder.
+    fn shown_name(&self, target: &Target) -> String {
+        match target {
+            Target::Collection => self.collection.name().to_owned(),
+            Target::Environment(name) => name.clone(),
+            Target::Request(_) | Target::Folder(_) => self.target_name(target),
+        }
+    }
+
     fn edit(&mut self, target: &Target, edit: Edit) -> Result<(), NoticeKind> {
         let unsupported = NoticeKind::Unsupported {
             target: target.clone(),
@@ -2727,7 +2731,10 @@ impl Actor {
             (c.check_environment_extends(name, env.extends().as_deref()))
                 .map_err(|e| failed(target, e))?;
         }
+        let name = self.shown_name(target);
+        let dirty = self.is_dirty(target);
         let written = self.write_held(target)?;
+        let wrote = dirty || written.is_some();
         let c = &mut self.collection;
         let result = match target {
             Target::Request(path) => c.request_mut(path).ok_or_else(not_found)?.save(),
@@ -2745,6 +2752,7 @@ impl Actor {
             self.acknowledge_network_save(own_network);
             self.keep_held_env(id, target);
             self.settle_kept(kept);
+            self.note_still_held(id, target, &name, wrote);
         }
         match result {
             Err(SaveError::Conflict { .. }) => {
@@ -2843,9 +2851,11 @@ impl Actor {
         let path = self.file_path(target)?;
         let result = self.collection.revert(&path);
         self.settled(target, result.is_ok());
-        // A discarded edit takes its unsaved secrets with it; a failed revert keeps both.
+        // A discarded edit takes its unsaved secrets and held edits with it; a failed revert
+        // keeps them all.
         if result.is_ok() {
             self.release(|t| t == target);
+            self.discard_stale(target);
         }
         result.map_err(|e| failed(target, e))
     }
@@ -2855,6 +2865,7 @@ impl Actor {
         let path = self.file_path(target)?;
         let before = self.saved_secrets(target);
         let kept = self.is_kept(target);
+        let name = self.shown_name(target);
         let written = self.write_held(target)?;
         let result = self.collection.save_overwrite(&path);
         self.settled(target, result.is_ok());
@@ -2864,8 +2875,30 @@ impl Actor {
             self.drop_orphaned_secrets(id, target, &before);
             self.keep_held_env(id, target);
             self.settle_kept(kept);
+            self.note_still_held(id, target, &name, true);
         }
         result.map_err(|e| self.save_failed(target, &e))
+    }
+
+    // After a save that worked: says that edits held back for `target` still need an answer.
+    // `name` is read before the save, since a reload after it can drop the item's old row.
+    fn note_still_held(&mut self, id: u64, target: &Target, name: &str, wrote: bool) {
+        if !self.stale.contains_key(target) {
+            return;
+        }
+        let text = if wrote {
+            format!(
+                "\"{name}\" was saved, but edits held back when its file changed on disk are \
+                 still waiting. Choose Apply mine or Discard."
+            )
+        } else {
+            format!(
+                "Edits to \"{name}\" held back when its file changed on disk are still waiting. \
+                 Choose Apply mine or Discard."
+            )
+        };
+        let kind = NoticeKind::Warnings(vec![text]);
+        self.notices.push(Notice { command: id, kind });
     }
 
     // Whether only the edits of `target` are left, as no file has its name any more.
