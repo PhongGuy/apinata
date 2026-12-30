@@ -577,6 +577,21 @@ impl TabArea {
         }
     }
 
+    /// Shows one of the environments `unsaved` in environments tab `tab`, building its editor
+    /// now when the tab has not been shown yet; does nothing for any other tab.
+    pub fn show_unsaved_environment(
+        &mut self,
+        tab: TabId,
+        unsaved: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_view(tab, window, cx);
+        if let Some(editor) = self.env_editor(tab).cloned() {
+            editor.update(cx, |e, cx| e.show_unsaved(unsaved, window, cx));
+        }
+    }
+
     /// Shows settings tab `tab`'s script section for `phase` with `range` selected, building
     /// the editor now when the tab has not been shown yet; nothing for a non-settings tab.
     pub fn show_config_script(

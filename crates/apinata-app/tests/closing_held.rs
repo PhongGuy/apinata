@@ -11,13 +11,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use apinata_app::command::{Command, Edit, MOVE_SLOT, Target};
+use apinata_app::env_editor::EnvEditor;
 use apinata_app::shell::CloseCollection;
 use apinata_app::tab_area::CloseTab;
 use apinata_app::tabs::TabKind;
 use apinata_core::{AuthSpec, Collection, ItemPath, SecretStore};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use support::*;
 use tempfile::TempDir;
 
@@ -158,7 +159,8 @@ fn edits_held_for_a_deleted_file_are_named_by_file(cx: &mut TestAppContext) {
     fs::remove_file(s.root.join("a.yml")).expect("removes");
     apply(cx, &s.ws, &s.root, Command::ReloadAll);
     assert!(!close_window(cx, &s));
-    assert_eq!(detail(cx), format!("\"a.yml\" has unsaved changes. {HELD}"));
+    let asked = "\"a.yml\" has unsaved changes.";
+    assert_eq!(detail(cx), asked, "nothing stays open to answer");
     answer_confirm(cx, "confirm-save");
     cx.run_until_parked();
     assert_eq!(windows(cx), 1);
@@ -328,7 +330,7 @@ fn a_folder_and_an_environment_that_are_gone_are_named_by_file(cx: &mut TestAppC
     assert!(!close_window(cx, &s));
     assert_eq!(
         detail(cx),
-        format!("\"dev.yml\" and \"f/folder.yml\" have unsaved changes. {HELD}")
+        "\"dev.yml\" and \"f/folder.yml\" have unsaved changes."
     );
     answer_confirm(cx, "confirm-save");
     cx.run_until_parked();
@@ -401,4 +403,77 @@ fn a_refused_value_does_not_close_the_tab_over_held_back_edits(cx: &mut TestAppC
         assert!(!confirm_open(cx), "asks once; close {close}");
         assert!(present(cx, s.win, "banner-held"), "close {close}");
     }
+}
+
+// The environments tab on `dev`, whose secret `token` is shown, with an edit of `prod` that
+// can't be saved, since its file changed on disk.
+fn with_a_conflict_in_prod(cx: &mut TestAppContext) -> (TempDir, Arc<Listing>, Started) {
+    const DEV: &str = "name: dev\nvariables:\n  - secret: true\n    name: token\n";
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("environments/dev.yml", DEV),
+        ("environments/prod.yml", "name: prod\n"),
+    ]);
+    let store = Arc::new(Listing::default());
+    let s = started_with_store(cx, &col, store.clone());
+    s.ws.update(cx, |w, cx| {
+        w.open_settings(&s.root, TabKind::Environments, cx)
+    })
+    .expect("opens");
+    frame(cx, s.win);
+    assert_eq!(chosen(cx, &s).as_deref(), Some("dev"));
+    let target = Target::Environment("prod".into());
+    let edit = red();
+    apply(cx, &s.ws, &s.root, Command::Edit { target, edit });
+    let outside = "name: prod\ndocs: outside\n";
+    fs::write(s.root.join("environments/prod.yml"), outside).expect("writes");
+    (col, store, s)
+}
+
+fn env_tab(cx: &mut TestAppContext, s: &Started) -> Entity<EnvEditor> {
+    let id = (s.ws).read_with(cx, |w, _| w.tabs().active().expect("a tab").id);
+    s.shell.read_with(cx, |v, cx| {
+        let area = v.tab_area().read(cx);
+        area.env_editor(id).cloned().expect("the environments tab")
+    })
+}
+
+// The environment the tab in front shows.
+fn chosen(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    env_tab(cx, s).read_with(cx, |e, _| e.selected().map(str::to_owned))
+}
+
+#[gpui_kit::test]
+fn save_all_shows_the_environment_that_is_still_unsaved(cx: &mut TestAppContext) {
+    let (_col, _store, s) = with_a_conflict_in_prod(cx);
+    assert!(!close_window(cx, &s));
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 1);
+    assert_eq!(chosen(cx, &s).as_deref(), Some("prod"));
+    assert!(present(cx, s.win, "banner-changed"));
+}
+
+// Leaving `dev` would drop the text the keychain refused, which exists nowhere else.
+#[gpui_kit::test]
+fn save_all_leaves_a_refused_value_in_its_box(cx: &mut TestAppContext) {
+    let (_col, store, s) = with_a_conflict_in_prod(cx);
+    store.fail_set.store(true, Ordering::SeqCst);
+    type_at_end(cx, s.win, None, ("env-value", 0usize), NEW);
+    cx.update_window(s.win, |_, w, cx| w.press("enter", cx))
+        .expect("sends the value");
+    cx.run_until_parked();
+    assert!(!close_window(cx, &s));
+    assert!(!confirm_open(cx), "stops for the value");
+    assert!(!close_window(cx, &s));
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 1);
+    assert_eq!(chosen(cx, &s).as_deref(), Some("dev"));
+    let kept = env_tab(cx, &s).read_with(cx, |e, cx| {
+        let table = e.table().read(cx);
+        table.value_input(0).expect("a row").read(cx).value() == NEW
+    });
+    assert!(kept, "the typed value is still there");
+    assert!(present(cx, s.win, "env-error"), "says why");
 }

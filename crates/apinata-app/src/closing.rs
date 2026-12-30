@@ -751,7 +751,8 @@ fn ask_to_stop_runs(
 
 /// The close prompt's detail line for `unsaved` when closing `scope`: the changed documents by
 /// name, then where they are, naming the scratch pad as itself and one closing collection as
-/// this one. Ends with `HELD_NOTE` when one of them has held edits.
+/// this one. Ends with `HELD_NOTE` when one of them has held edits a banner still shows, which
+/// those of a file that is gone have not.
 pub fn unsaved_detail(
     workspace: &Workspace,
     unsaved: &[Unsaved],
@@ -767,9 +768,8 @@ pub fn unsaved_detail(
         })
         .collect();
     let held = unsaved.iter().any(|u| {
-        !u.gone.is_empty()
-            || (workspace.snapshot(&u.root, cx))
-                .is_some_and(|s| u.targets.iter().any(|t| s.stale.contains_key(t)))
+        (workspace.snapshot(&u.root, cx))
+            .is_some_and(|s| u.targets.iter().any(|t| s.stale.contains_key(t)))
     });
     if let CloseScope::Collection(root) = scope
         && !workspace.is_scratch(root)
@@ -1058,14 +1058,27 @@ fn show_unsaved(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let first = (unsaved.iter()).find_map(|u| Some((&u.root, u.targets.first()?)));
-    if let Some((root, target)) = first {
-        workspace.update(cx, |w, cx| match target.clone() {
+    let first = (unsaved.iter()).find_map(|u| Some((u, u.targets.first()?)));
+    if let Some((Unsaved { root, targets, .. }, target)) = first {
+        let tab = workspace.update(cx, |w, cx| match target.clone() {
             Target::Request(item) => w.open_item(root, item, false, cx),
             Target::Folder(item) => w.open_settings(root, TabKind::Folder(item), cx),
             Target::Collection => w.open_settings(root, TabKind::Collection, cx),
             Target::Environment(_) => w.open_settings(root, TabKind::Environments, cx),
         });
+        // One tab holds every environment and marks none of them, so it also has to select one.
+        if let (Target::Environment(_), Some(tab), Some(area)) = (target, tab, tab_area(window, cx))
+        {
+            let names: Vec<String> = (targets.iter())
+                .filter_map(|t| match t {
+                    Target::Environment(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            area.update(cx, |a, cx| {
+                a.show_unsaved_environment(tab, &names, window, cx)
+            });
+        }
         return;
     }
     let names: Vec<String> = (unsaved.iter())

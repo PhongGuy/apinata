@@ -451,6 +451,24 @@ impl EnvEditor {
         });
     }
 
+    /// Selects the first of the environments `unsaved`, asking as [`Self::choose`] does. The
+    /// selection stays when it is one of them, or when a value typed in it is not stored.
+    pub fn show_unsaved(
+        &mut self,
+        unsaved: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.selected.as_ref();
+        // The table is the only place a refused value is left, and a switch empties it.
+        let stays = selected.is_some_and(|s| {
+            unsaved.contains(s) || self.unstored.iter().any(|lost| lost.env == *s)
+        });
+        if let (false, Some(name)) = (stays, unsaved.first()) {
+            self.choose(name, window, cx);
+        }
+    }
+
     fn select_chosen(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         self.select(name, window, cx);
