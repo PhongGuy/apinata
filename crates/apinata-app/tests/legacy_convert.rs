@@ -4,7 +4,7 @@ use crate::support;
 use crate::support::Opened as _;
 
 use apinata_app::legacy_convert::{
-    conversion_failure, failure_text, in_place_detail, offer_detail,
+    conversion_failure, failure_text, in_place_detail, in_place_text, offer_detail,
 };
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -335,4 +335,38 @@ fn a_failed_delete_says_the_yaml_is_complete_and_names_the_leftovers() {
         failure_text(&io("a.yml")),
         "a failed write rolls back"
     );
+}
+
+/// [`legacy`] with a request whose own file name is kept for settings.
+fn legacy_with_workspace() -> tempfile::TempDir {
+    let src = legacy();
+    let text = REQUEST.replace("name: a", "name: workspace");
+    fs::write(src.path().join("workspace.bru"), text).unwrap();
+    src
+}
+
+#[gpui_kit::test]
+fn a_new_folder_with_another_file_name_opens_and_says_so(cx: &mut TestAppContext) {
+    let (_files, win, view) = shell(cx);
+    let src = legacy_with_workspace();
+    let parent = tempfile::tempdir().unwrap();
+    open_root(cx, &view, src.path().to_path_buf());
+    answer_confirm(cx, "legacy-new-folder");
+    let chosen = parent.path().to_path_buf();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    cx.run_until_parked();
+    let new_root = parent.path().join("Legacy");
+    assert_eq!(opened(cx, &view), std::slice::from_ref(&new_root));
+    assert!(new_root.join("workspace 1.yml").is_file());
+    assert!(alert(cx, win), "the alert that names the file");
+}
+
+const RENAMED: &str = "`workspace.bru` becomes `workspace 1.yml`, because the file name `workspace.yml` is kept for settings; the display name is kept";
+
+#[test]
+fn the_second_confirmation_names_the_files_that_get_another_name() {
+    let src = legacy_with_workspace();
+    let text = in_place_text(&plan_conversion(src.path()).unwrap());
+    let counted = in_place_detail(3, 2);
+    assert_eq!(text, format!("{counted}\n{RENAMED}"));
 }

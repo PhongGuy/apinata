@@ -271,3 +271,27 @@ fn a_read_only_out_folder_is_named_in_plain_words() {
     );
     assert_eq!(out.status.code(), Some(3));
 }
+
+#[test]
+fn a_request_named_like_settings_gets_a_number_and_a_note() {
+    let src = legacy();
+    let text = REQUEST.replace("name: a", "name: workspace");
+    fs::write(src.path().join("workspace.bru"), text).unwrap();
+    let note = "note: `workspace.bru` becomes `workspace 1.yml`, because the file name \
+                `workspace.yml` is kept for settings; the display name is kept\n";
+    let parent = tempfile::tempdir().unwrap();
+    let target = parent.path().join("new");
+    let convert = |args: &[&str]| {
+        let mut run = apinata();
+        run.arg("convert").arg(src.path()).args(args);
+        run
+    };
+    (convert(&["--in-place", "--dry-run"]).assert().success())
+        .stdout(contains("create workspace 1.yml\n"))
+        .stderr(note);
+    (convert(&["--out"]).arg(&target).assert().success()).stderr(note);
+    (convert(&["--in-place", "--yes"]).assert().success()).stderr(note);
+    for root in [&target, src.path()] {
+        (apinata().arg("ls").arg(root).assert().success()).stdout(contains("workspace 1.yml"));
+    }
+}

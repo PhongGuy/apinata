@@ -78,13 +78,20 @@ fn show(workspace: Entity<Workspace>, root: PathBuf, window: &mut Window, cx: &m
     let answer = confirm::ask(ask, window, cx);
     cx.spawn_in(window, async move |shell, cx| {
         let result = match answer.recv().await {
-            Ok(1) => in_place(root, cx).await,
+            // The second confirmation has told its notes already.
+            Ok(1) => (in_place(root, cx).await).map(|done| done.map(|root| (root, Vec::new()))),
             Ok(2) => new_folder(root, cx).await,
             _ => None,
         };
         match result {
-            Some(Ok(new_root)) => workspace.update(cx, |w, cx| w.open_revealed(new_root, cx)),
-            Some(Err(text)) => alert(text, cx).await,
+            Some(Ok((new_root, notes))) => {
+                workspace.update(cx, |w, cx| w.open_revealed(new_root, cx));
+                if !notes.is_empty() {
+                    let text = with_notes("The collection was converted.".to_owned(), &notes);
+                    alert("Some files got another name", text, cx).await;
+                }
+            }
+            Some(Err(text)) => alert("Could not convert collection", text, cx).await,
             None => {}
         }
         let _ = shell.update_in(cx, |shell, window, cx| {
@@ -95,14 +102,14 @@ fn show(workspace: Entity<Workspace>, root: PathBuf, window: &mut Window, cx: &m
     .detach();
 }
 
-// Shows the failure and waits until the alert is closed, by any button or by being dropped.
-async fn alert(text: String, cx: &mut AsyncWindowContext) {
+// Shows `text` and waits until the alert is closed, by any button or by being dropped.
+async fn alert(title: &'static str, text: String, cx: &mut AsyncWindowContext) {
     let (closed, wait) = async_channel::bounded::<()>(1);
     let shown = cx.update(|window, cx| {
         let on_close = move |_: &mut Window, _: &mut App| {
             let _ = closed.try_send(());
         };
-        crate::ui::alert_then("Could not convert collection", text, on_close, window, cx);
+        crate::ui::alert_then(title, text, on_close, window, cx);
     });
     if shown.is_ok() {
         let _ = wait.recv().await;
@@ -110,8 +117,12 @@ async fn alert(text: String, cx: &mut AsyncWindowContext) {
 }
 
 // Asks for the parent directory, then plans and converts off the main thread; the original is
-// left untouched. `None` when the prompt was cancelled or failed.
-async fn new_folder(root: PathBuf, cx: &mut AsyncWindowContext) -> Option<Result<PathBuf, String>> {
+// left untouched. Returns the new root with the plan's notes, or `None` when the prompt was
+// cancelled or failed.
+async fn new_folder(
+    root: PathBuf,
+    cx: &mut AsyncWindowContext,
+) -> Option<Result<(PathBuf, Vec<String>), String>> {
     let reply = cx
         .update(|_, cx| {
             cx.prompt_for_paths(PathPromptOptions {
@@ -125,7 +136,7 @@ async fn new_folder(root: PathBuf, cx: &mut AsyncWindowContext) -> Option<Result
     let parent = crate::file_dialog::picked_one(reply, "convert the collection", cx).await?;
     let job = cx.background_spawn(async move {
         let plan = plan_conversion(&root)?;
-        convert(&plan, ConvertTarget::NewFolderIn(parent))
+        convert(&plan, ConvertTarget::NewFolderIn(parent)).map(|root| (root, plan.notes()))
     });
     Some(job.await.map_err(|e| failure_text(&e)))
 }
@@ -142,9 +153,7 @@ async fn in_place(root: PathBuf, cx: &mut AsyncWindowContext) -> Option<Result<P
     };
     let ask = Ask {
         title: "Convert in place?".into(),
-        detail: Some(
-            in_place_detail(plan.created().len(), plan.removed_in_place().len() - 1).into(),
-        ),
+        detail: Some(in_place_text(&plan).into()),
         choices: vec![
             choice("legacy-cancel", "Cancel", false),
             choice("legacy-convert", "Convert", true),
@@ -189,6 +198,13 @@ pub fn in_place_detail(created: usize, removed_bru: usize) -> String {
     )
 }
 
+/// What the second confirmation says of `plan`: [`in_place_detail`], then the requests that get
+/// another file name.
+pub fn in_place_text(plan: &ConversionPlan) -> String {
+    let counted = in_place_detail(plan.created().len(), plan.removed_in_place().len() - 1);
+    with_notes(counted, &plan.notes())
+}
+
 /// `error`'s Display, then one line per BruError or existing path (the first ten), then "and N more".
 pub fn failure_text(error: &ConvertError) -> String {
     let mut text = error.to_string();
@@ -219,6 +235,12 @@ pub fn conversion_failure(plan: &ConversionPlan, error: &ConvertError) -> String
             &left.iter().map(|p| p.display()).collect::<Vec<_>>(),
         );
     }
+    text
+}
+
+// `text`, then the plan's notes about files that get another name.
+fn with_notes(mut text: String, notes: &[String]) -> String {
+    push_listed(&mut text, notes);
     text
 }
 

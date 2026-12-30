@@ -280,7 +280,7 @@ fn a_root_opencollection_bru_is_refused_rather_than_merged_into_the_root() {
     let plan = plan_conversion(&root).unwrap();
     assert!(
         plan.created()
-            .contains(&PathBuf::from("sub/opencollection.yml")),
+            .contains(&PathBuf::from("sub/opencollection 1.yml")),
         "{:?}",
         plan.created()
     );
