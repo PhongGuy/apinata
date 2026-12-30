@@ -2,6 +2,8 @@
 //! the read role, a secret refusal, offline, a refusing hook and flush.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
+#[cfg(unix)]
+use crate::common;
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
 use crate::git_sync::{local_commit, logged, rev, wrapped};
@@ -1209,4 +1211,121 @@ fn a_save_after_a_stopped_squash_is_kept() {
             kept.ends_with("/mine") && !sb.git(&a, &args).is_empty()
         })
     });
+}
+
+/// Whether sync waits for `ro/gone.yml` to go, with a text that ends in `end`.
+#[cfg(unix)]
+fn stuck(sync: &TeamSync, end: &str) -> bool {
+    match sync.status().state {
+        TeamState::Blocked(Block::NotRemoved { message }) => {
+            message.starts_with("ro/gone.yml was deleted or renamed by your team")
+                && message.ends_with(end)
+        }
+        _ => false,
+    }
+}
+
+/// The end of the text right after the pull that left the file, and of every later one.
+#[cfg(unix)]
+const DONE: &str = " Everything else is up to date.";
+#[cfg(unix)]
+const WAITS: &str = " Commits, pulls and switches wait until it is gone.";
+
+/// A clone whose teammate deletes `ro/gone.yml`, which the closed folder `ro` keeps here, and
+/// changes `b.txt`.
+#[cfg(unix)]
+fn keeps_a_file(sb: &Sandbox) -> (PathBuf, common::ModeGuard) {
+    let col = base_with(
+        sb,
+        &[("ro/gone.yml", Some("gone\n")), ("b.txt", Some("b\n"))],
+    );
+    let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+    (col, guard)
+}
+
+#[cfg(unix)]
+const THEIRS: [(&str, Option<&str>); 2] = [("ro/gone.yml", None), ("b.txt", Some("theirs\n"))];
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_file_is_never_sent_and_sync_goes_on_once_it_is_gone() {
+    let sb = Sandbox::new();
+    let (col, guard) = keeps_a_file(&sb);
+    let before = rev(&sb, &col, "HEAD");
+    let sync = start(config(&sb, &col, Role::Write));
+    wait("the start pull", || settled(&sync));
+    let tip = teammate(&sb, &THEIRS);
+    write(&col, "b.txt", "mine\n");
+    write(&col, "c.txt", "c\n");
+    sync.changed();
+    wait("the wait", || stuck(&sync, DONE));
+    // The pull itself is done, so what it found is told now and not after the wait.
+    let conflicts = sync.status().conflicts;
+    let named: Vec<_> = conflicts.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(named, ["b.txt"]);
+    let range = sync.pending_renames().expect("a range");
+    assert_ne!(range.from, before);
+    assert_eq!(range.to, rev(&sb, &col, "HEAD"));
+    assert_eq!(text(&col, "b.txt"), "theirs\n");
+    assert_eq!(rev(&sb, &sb.path().join("origin.git"), "main"), tip);
+    write(&col, "late.txt", "late\n");
+    sync.changed();
+    wait("the next wait", || stuck(&sync, WAITS));
+    guard.restore();
+    sync.retry();
+    wait("my files", || {
+        origin_has(&sb, "c.txt", "c") && origin_has(&sb, "late.txt", "late")
+    });
+    wait("rest", || settled(&sync));
+    assert!(!col.join("ro").exists());
+    assert!(!origin_has(&sb, "ro/gone.yml", ""));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_waits_for_a_stuck_file_too_and_both_find_it_at_the_next_start() {
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let (col, guard) = keeps_a_file(&sb);
+        teammate(&sb, &THEIRS);
+        // The second start meets the file before it commits (a writer) or pulls (a reader).
+        for end in [DONE, WAITS] {
+            let sync = start(config(&sb, &col, role));
+            wait("the wait", || stuck(&sync, end));
+            assert_eq!(text(&col, "b.txt"), "theirs\n", "{role:?} {end}");
+        }
+        guard.restore();
+        let sync = start(config(&sb, &col, role));
+        wait("rest", || at_rest(&sync));
+        assert!(!col.join("ro").exists(), "{role:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_file_does_not_wake_the_sync() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let (col, guard) = keeps_a_file(&sb);
+        let tip = teammate(&sb, &THEIRS);
+        let pulls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&pulls);
+        let seen = move |status: &apinata_core::team::TeamStatus| {
+            if status.state == TeamState::Pulling {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let sync = TeamSync::start(config(&sb, &col, role), Box::new(seen));
+        wait("the wait", || stuck(&sync, DONE));
+        let before = pulls.load(Ordering::SeqCst);
+        sync.remote_moved(Some(tip));
+        sync.poll();
+        // Longer than several debounces, so a loop would show.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}");
+        assert!(stuck(&sync, DONE), "{role:?}");
+        guard.restore();
+    }
 }

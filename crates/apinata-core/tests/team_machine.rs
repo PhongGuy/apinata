@@ -693,3 +693,85 @@ fn a_refused_squash_goes_on_with_a_pull() {
     );
     assert_eq!(m.handle(E::Retry), [A::Pull]);
 }
+
+fn not_removed() -> E {
+    E::NotRemoved {
+        message: "a.yml could not be removed".into(),
+    }
+}
+
+fn waits_for_removal() -> S {
+    S::Blocked(Block::NotRemoved {
+        message: "a.yml could not be removed".into(),
+    })
+}
+
+#[test]
+fn a_file_that_could_not_be_removed_is_told_from_every_state() {
+    for (name, mut events) in every_state() {
+        events.push(not_removed());
+        let (m, last) = run(Role::Write, events);
+        assert_eq!((m.state(), last), (&waits_for_removal(), vec![]), "{name}");
+    }
+    let (m, last) = run(Role::Read, vec![E::RemoteMoved, not_removed()]);
+    assert_eq!((m.state(), last), (&waits_for_removal(), vec![]));
+}
+
+#[test]
+fn a_file_that_could_not_be_removed_is_tried_again() {
+    for (role, other) in [(Role::Write, Role::Read), (Role::Read, Role::Write)] {
+        let blocked = || run(role, vec![E::RemoteMoved, not_removed()]).0;
+        for event in [E::RemoteMoved, E::Retry, E::RoleChanged(other)] {
+            let mut m = blocked();
+            assert_eq!(m.handle(event.clone()), [A::Pull], "{role:?} {event:?}");
+            assert_eq!(m.state(), &S::Pulling);
+        }
+        let mut m = blocked();
+        assert_eq!(m.handle(E::Changed), [A::StartDebounce], "{role:?}");
+        assert_eq!(m.state(), &waits_for_removal());
+        assert_eq!(m.handle(E::DebounceElapsed), [A::Pull], "{role:?}");
+        // What could not be sent meanwhile is sent now.
+        let sends = if role == Role::Write {
+            vec![A::Push]
+        } else {
+            vec![]
+        };
+        assert_eq!(m.handle(pulled(1)), sends, "{role:?}");
+    }
+}
+
+#[test]
+fn nothing_else_wakes_a_sync_that_waits_for_a_removal() {
+    for role in [Role::Write, Role::Read] {
+        for event in [
+            E::Committed,
+            E::NothingCommitted,
+            E::Dirty(true),
+            E::Discard,
+            E::SignedIn,
+            E::Reachable,
+            E::RoleChanged(role),
+        ] {
+            let (mut m, _) = run(role, vec![E::RemoteMoved, not_removed()]);
+            assert_eq!(m.handle(event.clone()), [], "{role:?} {event:?}");
+            assert_eq!(m.state(), &waits_for_removal(), "{role:?} {event:?}");
+        }
+    }
+}
+
+#[test]
+fn a_flush_while_a_removal_waits_tries_once() {
+    let (mut m, _) = run(Role::Write, vec![E::RemoteMoved, not_removed()]);
+    assert_eq!(m.handle(E::Flush), [A::Commit]);
+    assert_eq!(m.handle(not_removed()), []);
+    assert_eq!(m.state(), &waits_for_removal());
+}
+
+#[test]
+fn a_change_during_the_pull_that_left_a_file_is_not_lost() {
+    for role in [Role::Write, Role::Read] {
+        let (mut m, last) = run(role, vec![E::RemoteMoved, E::Changed, not_removed()]);
+        assert_eq!(last, [A::StartDebounce], "{role:?}");
+        assert_eq!(m.handle(E::DebounceElapsed), [A::Pull], "{role:?}");
+    }
+}

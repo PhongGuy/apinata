@@ -9,11 +9,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::git::{keep_unsent, pre_sync_tip};
+use crate::git::{keep_unsent, left_text, pre_sync_tip};
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
     SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, rebase_pull,
-    redact_url, remote_tip, squash_unpushed, tracking_tip, unpushed,
+    redact_url, remote_tip, settle_move, squash_unpushed, tracking_tip, unpushed,
 };
 
 use super::{
@@ -620,7 +620,8 @@ impl Driver {
 
     /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused,
     /// `CommitFailed` when a cut-off pull or a new `.env` is in the way or HEAD holds two names
-    /// that are one file here, or `CommitHeld` while git waits for the person.
+    /// that are one file here, `NotRemoved` while a file the team removed is stuck here, or
+    /// `CommitHeld` while git waits for the person.
     fn commit(&self) -> Result<bool, TeamEvent> {
         match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok(made) => {
@@ -639,6 +640,9 @@ impl Driver {
             Err(CommitError::Git(GitError::Unfinished(message))) => {
                 Err(TeamEvent::CommitFailed { message })
             }
+            Err(CommitError::Git(e @ GitError::NotRemoved { .. })) => Err(TeamEvent::NotRemoved {
+                message: e.to_string(),
+            }),
             Err(e @ CommitError::Twins { .. }) => Err(TeamEvent::CommitFailed {
                 message: e.to_string(),
             }),
@@ -678,16 +682,21 @@ impl Driver {
     }
 
     /// The event a pull or squash result stands for; it also records the pull's conflicts and a
-    /// replaced history, and widens the pending rename range when HEAD moved.
+    /// replaced history, and widens the pending rename range when HEAD moved. A file that the pull
+    /// had to leave here is `NotRemoved`, told only once all of that is recorded.
     fn pulled(&mut self, result: Result<RebasePulled, SyncError>) -> TeamEvent {
         self.note(&result);
-        if let Ok(
-            RebasePulled::FastForwarded { to }
-            | RebasePulled::Rebased { to, .. }
-            | RebasePulled::Conflicted { to, .. }
-            | RebasePulled::Rewritten { to, .. },
-        ) = &result
-        {
+        let moved_to = match &result {
+            Ok(
+                RebasePulled::FastForwarded { to }
+                | RebasePulled::Rebased { to, .. }
+                | RebasePulled::Conflicted { to, .. }
+                | RebasePulled::Rewritten { to, .. },
+            ) => Some(to),
+            _ => None,
+        };
+        let moved = moved_to.is_some();
+        if let Some(to) = moved_to {
             // Git runs before the range lock is taken, never under it.
             let pre = pre_sync_tip(&self.config.root, &self.opts).ok().flatten();
             self.ranges.record(pre, to);
@@ -709,6 +718,12 @@ impl Driver {
             }
             Ok(_) => (Vec::new(), false),
             Err(SyncError::Dirty) => return TeamEvent::Dirty(true),
+            // A reader never commits, so its pull is what meets a file that an earlier one left.
+            Err(e @ SyncError::NotRemoved { .. }) => {
+                return TeamEvent::NotRemoved {
+                    message: e.to_string(),
+                };
+            }
             // A reader's own rename is never sent, so only a teammate can part the names.
             Err(SyncError::Twins { name, other, .. }) if self.machine.role() == Role::Read => {
                 let here = false;
@@ -733,6 +748,15 @@ impl Driver {
             if replaced.is_some() {
                 guard.status.replaced = replaced;
             }
+        }
+        // Any other error is left to the next commit or pull, which meets it again and reports it.
+        if moved
+            && let Err(GitError::NotRemoved { path, why }) =
+                settle_move(&self.config.root, &self.opts)
+        {
+            return TeamEvent::NotRemoved {
+                message: left_text(&path, &why),
+            };
         }
         TeamEvent::Pulled {
             unpushed: unpushed(&self.config.root, &self.opts).unwrap_or(0),
