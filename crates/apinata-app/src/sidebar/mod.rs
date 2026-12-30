@@ -4133,6 +4133,8 @@ impl Render for Sidebar {
                                 }
                             }
                         })
+                        // A bounce would shift the rows from under the pointer.
+                        .when(self.held.is_some(), |t| t.scroll_bounce(false))
                         .context_menu(move |_, entry, menu, window, cx| {
                             // The kit's dismissal can leave focus on the closed menu; put
                             // it back where it was, or on the tree if that is gone. A rename

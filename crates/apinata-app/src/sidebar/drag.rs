@@ -1,4 +1,7 @@
-//! A sidebar drag while it lasts: the row under the pointer and the mark it shows.
+//! A sidebar drag while it lasts: the row under the pointer, the mark it shows and the scrolling
+//! near the list's edges.
+
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     Bounds, Context, DragMoveEvent, MouseButton, Pixels, ScrollHandle, Subscription, Window, point,
@@ -8,6 +11,32 @@ use gpui_kit::{
 use super::Sidebar;
 use super::drop::{DraggedRow, drop_zone};
 use crate::style;
+
+// A drag that starts on the last row in view must not scroll at once.
+const EDGE_WAIT: Duration = Duration::from_millis(250);
+// The slowest and fastest edge scroll in rows per second, so it follows the zoom and density.
+const SPEED: (f32, f32) = (3., 30.);
+// A frame that took long must not make the list jump.
+const MAX_STEP: Duration = Duration::from_millis(50);
+
+/// The height of the zone at each end of `view` that scrolls it: a row, or a quarter of a list
+/// so short that two rows would leave no middle.
+fn edge_zone(view: Bounds<Pixels>, row: Pixels) -> Pixels {
+    row.min(view.size.height / 4.)
+}
+
+/// How fast a pointer at height `y` scrolls `view`, in rows per second: negative toward the top,
+/// zero between the zones and further than one zone outside.
+pub fn edge_speed(y: Pixels, view: Bounds<Pixels>, row: Pixels) -> f32 {
+    let zone = edge_zone(view, row);
+    let (up, down) = (view.top() + zone - y, y - (view.bottom() - zone));
+    let (deep, sign) = if up > down { (up, -1.) } else { (down, 1.) };
+    if deep <= Pixels::ZERO || deep > zone * 2. {
+        return 0.;
+    }
+    let near = (deep / zone).min(1.);
+    sign * (SPEED.0 + (SPEED.1 - SPEED.0) * near * near)
+}
 
 /// What a height in the list holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,11 +72,37 @@ struct List {
     handle: ScrollHandle,
 }
 
+impl List {
+    /// The scroll offset at the list's end.
+    fn end(&self) -> Pixels {
+        (self.view.size.height - self.row * self.count as f32).min(Pixels::ZERO)
+    }
+
+    fn spans(&self, x: Pixels) -> bool {
+        x >= self.view.left() && x < self.view.right()
+    }
+
+    fn scroll_to(&self, y: Pixels) {
+        self.handle.set_offset(point(self.handle.offset().x, y));
+    }
+}
+
+/// The scrolling a pointer near the list's edge does.
+struct Edge {
+    up: bool,
+    since: Instant,
+    /// The last frame that scrolled; None while it waits.
+    stepped: Option<Instant>,
+    /// The part of a device pixel the last step left over.
+    rest: Pixels,
+}
+
 /// The drag that the list follows, from its first move until it ends.
 pub(super) struct HeldDrag {
     dragged: DraggedRow,
     /// The list's place and scroll offset the marks were last set for.
     aimed: Option<(Bounds<Pixels>, Pixels)>,
+    edge: Option<Edge>,
 }
 
 impl HeldDrag {
@@ -55,6 +110,7 @@ impl HeldDrag {
         HeldDrag {
             dragged,
             aimed: None,
+            edge: None,
         }
     }
 }
@@ -119,6 +175,9 @@ impl Sidebar {
         if !cx.has_active_drag() {
             self.held = None;
         }
+        if self.scroll_at_edge(window, cx) {
+            window.request_animation_frame();
+        }
         self.aim(window, cx);
         let Some(held) = &mut self.held else {
             return;
@@ -142,6 +201,58 @@ impl Sidebar {
         });
     }
 
+    /// Scrolls the list a frame further while the pointer is near its edge, and returns whether
+    /// that goes on; at the list's end it does not.
+    fn scroll_at_edge(&mut self, window: &Window, cx: &Context<Self>) -> bool {
+        let list = self.list(window, cx);
+        let Some(held) = &mut self.held else {
+            return false;
+        };
+        // Rows that went can leave the list scrolled past its end until it is laid out.
+        let (from, end) = (list.handle.offset().y, list.end());
+        let offset = from.clamp(end, Pixels::ZERO);
+        if offset != from {
+            list.scroll_to(offset);
+        }
+        let at = window.mouse_position();
+        let speed = match list.spans(at.x) {
+            true => edge_speed(at.y, list.view, list.row),
+            false => 0.,
+        };
+        let up = speed < 0.;
+        if speed == 0. || offset == if up { Pixels::ZERO } else { end } {
+            held.edge = None;
+            return false;
+        }
+        let now = cx.background_executor().now();
+        let edge = match held.edge.take() {
+            Some(edge) if edge.up == up => held.edge.insert(edge),
+            _ => held.edge.insert(Edge {
+                up,
+                since: now,
+                stepped: None,
+                rest: Pixels::ZERO,
+            }),
+        };
+        if now - edge.since < EDGE_WAIT {
+            return true;
+        }
+        let Some(last) = edge.stepped.replace(now) else {
+            return true;
+        };
+        let passed = (now - last).min(MAX_STEP).as_secs_f32();
+        let want = offset - list.row * (speed * passed) + edge.rest;
+        // Rows on whole device pixels are painted where `row_at` puts them.
+        let next = window.pixel_snap(want).clamp(end, Pixels::ZERO);
+        edge.rest = want - next;
+        list.scroll_to(next);
+        if next == if up { Pixels::ZERO } else { end } {
+            held.edge = None;
+            return false;
+        }
+        true
+    }
+
     /// Marks where a release at the pointer lands, and returns whether the mark changed. Nothing
     /// else sets the marks, so both always come from the same rows and the same scroll offset.
     fn aim(&mut self, window: &Window, cx: &Context<Self>) -> bool {
@@ -150,10 +261,9 @@ impl Sidebar {
             Some(held) => {
                 let at = window.mouse_position();
                 let list = self.list(window, cx);
-                let beside = at.x < list.view.left() || at.x >= list.view.right();
                 let offset = list.handle.offset().y;
                 match row_at(at.y, list.view, offset, list.row, list.count) {
-                    _ if beside => (None, None),
+                    _ if !list.spans(at.x) => (None, None),
                     RowAt::Row(ix, bounds) => {
                         let entry = self.tree.read(cx).entry(ix);
                         let node = (entry.map(|e| &e.item().id))

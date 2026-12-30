@@ -5,12 +5,13 @@ use crate::support;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use apinata_app::app::AppState;
 use apinata_app::command::Command;
 use apinata_app::settings::Density;
 use apinata_app::sidebar::Sidebar;
-use apinata_app::sidebar::drag::{RowAt, row_at};
+use apinata_app::sidebar::drag::{RowAt, edge_speed, row_at};
 use apinata_app::sidebar::drop::DropZone;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -365,4 +366,211 @@ fn hiding_the_sidebar_forgets_the_drag(cx: &mut TestAppContext) {
     file_drag_after_a_hidden_release(cx, s.win, at);
     frame(cx, s.win);
     assert_eq!(mark(cx), None, "a file from outside is no row");
+}
+
+const FRAME: Duration = Duration::from_millis(16);
+
+/// Lets one frame of 16 ms pass, and returns how many frames had been asked for. Only what the
+/// view asked to draw is drawn.
+pub(crate) fn tick(cx: &mut TestAppContext, win: AnyWindowHandle) -> usize {
+    cx.executor().advance_clock(FRAME);
+    let asked = cx
+        .update_window(win, |_, w, cx| w.simulate_next_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    asked
+}
+
+pub(crate) fn ticks(cx: &mut TestAppContext, win: AnyWindowHandle, n: usize) {
+    for _ in 0..n {
+        tick(cx, win);
+    }
+}
+
+fn row_ids(n: usize) -> Vec<SharedString> {
+    (0..n).map(|i| row(&format!("r{i:03}.yml"))).collect()
+}
+
+fn offset(cx: &mut TestAppContext, h: &SidebarHarness) -> f32 {
+    scroll_handle(cx, &h.view).offset().y.as_f32()
+}
+
+// A place `inside` px above the list's lower edge.
+fn low_edge(cx: &mut TestAppContext, h: &SidebarHarness, inside: f32) -> Point<Pixels> {
+    let list = scroll_handle(cx, &h.view).bounds();
+    point(list.center().x, list.bottom() - px(inside))
+}
+
+#[test]
+fn edge_speed_grows_toward_the_edge_and_is_zero_between() {
+    let view = Bounds::new(point(px(0.), px(100.)), gpui_kit::size(px(200.), px(400.)));
+    let speed = |y: f32| edge_speed(px(y), view, px(20.));
+    for y in [120., 300., 480.] {
+        assert_eq!(speed(y), 0., "between the zones, at {y}");
+    }
+    assert!(
+        (speed(480.1) - 3.).abs() < 0.1,
+        "slow where the zone starts"
+    );
+    assert!(
+        (speed(119.9) + 3.).abs() < 0.1,
+        "the top scrolls the other way"
+    );
+    let down: Vec<f32> = [481., 485., 490., 495., 500.].map(speed).to_vec();
+    assert!(down.is_sorted_by(|a, b| a < b), "{down:?}");
+    assert_eq!((speed(500.), speed(100.)), (30., -30.));
+    assert_eq!(
+        (speed(519.), speed(81.)),
+        (30., -30.),
+        "one zone past the edge"
+    );
+    assert_eq!((speed(521.), speed(79.)), (0., 0.), "further out");
+    // A list two rows high still has a middle where nothing scrolls.
+    let short = Bounds::new(point(px(0.), px(0.)), gpui_kit::size(px(200.), px(40.)));
+    let speed = |y: f32| edge_speed(px(y), short, px(20.));
+    assert_eq!((speed(11.), speed(20.), speed(29.)), (0., 0., 0.));
+    assert!(speed(9.) < 0. && speed(31.) > 0.);
+}
+
+#[gpui_kit::test]
+fn a_still_pointer_at_the_edge_scrolls_after_the_wait(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(cx, requests(120));
+    let at = low_edge(cx, &h, 2.);
+    hold_drag(cx, h.win, row("r000.yml"), at);
+    ticks(cx, h.win, 14);
+    assert_eq!(offset(cx, &h), 0., "still waiting");
+    ticks(cx, h.win, 40);
+    let near = offset(cx, &h);
+    assert!(near < -100., "{near}");
+    // Away from the edge it stops at once, and no further frame is asked for.
+    let list = scroll_handle(cx, &h.view).bounds();
+    move_held(cx, h.win, list.center());
+    let stopped = offset(cx, &h);
+    ticks(cx, h.win, 30);
+    assert_eq!(offset(cx, &h), stopped);
+    assert_eq!(tick(cx, h.win), 0);
+    let high = point(list.center().x, list.top() + px(2.));
+    move_held(cx, h.win, high);
+    ticks(cx, h.win, 40);
+    assert!(offset(cx, &h) > stopped, "the top edge scrolls back");
+}
+
+#[gpui_kit::test]
+fn a_drag_begun_on_the_last_row_does_not_scroll_at_once(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(cx, requests(120));
+    let at = low_edge(cx, &h, 3.);
+    let ids = row_ids(120);
+    frame(cx, h.win);
+    let (last, b) = painted_at(cx, h.win, &ids, at).unwrap();
+    // A press takes the row's middle, and the pointer passes the zone on its way up.
+    let from = point(b.center().x, b.center().y.min(at.y));
+    hold_drag(cx, h.win, last, from + point(px(9.), px(0.)));
+    ticks(cx, h.win, 8);
+    let up = scroll_handle(cx, &h.view).bounds().center();
+    move_held(cx, h.win, up);
+    ticks(cx, h.win, 40);
+    assert_eq!(offset(cx, &h), 0.);
+}
+
+#[gpui_kit::test]
+fn the_mark_is_on_the_row_under_the_pointer_in_every_frame(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(cx, requests(120));
+    let ids = row_ids(120);
+    let at = low_edge(cx, &h, 9.);
+    hold_drag(cx, h.win, row("r000.yml"), at);
+    let mut marks = std::collections::HashSet::new();
+    for _ in 0..120 {
+        tick(cx, h.win);
+        mark_is_on_the_row_at(cx, &h, &ids, at);
+        marks.insert(mark(cx, &h).unwrap().0);
+    }
+    assert!(marks.len() > 5, "it scrolled: {marks:?}");
+}
+
+// The top-level requests in the order their files' own numbers give.
+fn order_on_disk(root: &Path) -> Vec<String> {
+    let mut found: Vec<(u32, String)> = (files_of(root).into_iter())
+        .filter(|(p, _)| p.file_name().unwrap() != "opencollection.yml")
+        .map(|(p, text)| {
+            let text = String::from_utf8(text).unwrap();
+            let line = text.lines().find(|l| l.starts_with("  seq: ")).unwrap();
+            let seq = line["  seq: ".len()..].parse().unwrap();
+            (seq, p.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+#[gpui_kit::test]
+fn a_release_while_scrolling_lands_where_the_mark_was(cx: &mut TestAppContext) {
+    let mut files = requests(90);
+    for (i, (_, text)) in files.iter_mut().enumerate().skip(1) {
+        *text = text.replace("seq: 1\n", &format!("seq: {i}\n"));
+    }
+    let h = open_sidebar_with(cx, files);
+    for (moved, after) in [("r000.yml", 31), ("r001.yml", 40), ("r002.yml", 47)] {
+        scroll_handle(cx, &h.view).set_offset(point(px(0.), px(0.)));
+        frame(cx, h.win);
+        let at = low_edge(cx, &h, 6.);
+        hold_drag(cx, h.win, row(moved), at);
+        ticks(cx, h.win, after);
+        let before = offset(cx, &h);
+        assert!(before < 0., "it is scrolling");
+        let (onto, zone) = mark(cx, &h).unwrap();
+        release_held(cx, h.win, at);
+        frame(cx, h.win);
+        let order = order_on_disk(&h.root);
+        let place = |name: &str| order.iter().position(|n| n == name).unwrap();
+        let onto = onto.strip_prefix("0:").unwrap();
+        let want = match zone {
+            DropZone::Before => place(moved) + 1 == place(onto),
+            _ => place(onto) + 1 == place(moved),
+        };
+        assert!(want, "{moved} {zone:?} {onto}: {order:?}");
+        assert_eq!(order.len(), 90);
+    }
+}
+
+#[gpui_kit::test]
+fn scrolling_asks_for_no_frame_at_either_end(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(cx, requests(80));
+    let list = scroll_handle(cx, &h.view).bounds();
+    let high = point(list.center().x, list.top() + px(2.));
+    hold_drag(cx, h.win, row("r009.yml"), high);
+    ticks(cx, h.win, 3);
+    assert_eq!(tick(cx, h.win), 0, "already at the top");
+    let low = low_edge(cx, &h, 1.);
+    move_held(cx, h.win, low);
+    let mut count = 0;
+    while tick(cx, h.win) > 0 {
+        count += 1;
+        assert!(count < 1000, "it never stops");
+    }
+    let handle = scroll_handle(cx, &h.view);
+    assert!(handle.max_offset().y > px(0.));
+    assert_eq!(handle.offset().y, -handle.max_offset().y);
+}
+
+#[gpui_kit::test]
+fn a_release_outside_the_list_moves_nothing_and_stops(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(cx, requests(120));
+    let handle = scroll_handle(cx, &h.view);
+    handle.set_offset(point(px(0.), px(-1500.)));
+    frame(cx, h.win);
+    let list = handle.bounds();
+    let from = row_ids(120);
+    let (from, _) = painted_at(cx, h.win, &from, list.center()).unwrap();
+    let above = point(list.center().x, list.top() - px(5.));
+    hold_drag(cx, h.win, from, above);
+    ticks(cx, h.win, 30);
+    assert!(
+        handle.offset().y > px(-1500.),
+        "it scrolls from just outside"
+    );
+    assert_eq!(mark(cx, &h), None, "but marks nothing there");
+    release_moves_nothing(cx, &h, above);
+    let stopped = handle.offset().y;
+    ticks(cx, h.win, 30);
+    assert_eq!(handle.offset().y, stopped);
 }
