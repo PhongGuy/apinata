@@ -5,8 +5,8 @@
 use crate::git_support::{Sandbox, packs, path_with, real_git, write};
 use crate::git_sync::{local_commit, rev, unborn, wrapped};
 use crate::rewritten_history::{
-    KINDS, SECRET, disagree, hand, kept, merge_zed, mirror, publish, purge_zed, refused, rewrite,
-    run_named, send, sent, shared, squash, team,
+    KINDS, SECRET, disagree, hand, kept, merge_zed, mirror, my_reused, publish, purge_zed, refused,
+    rewrite, run_named, send, sent, shared, squash, team,
 };
 use crate::team_rebase::{edit, teammate};
 
@@ -176,7 +176,7 @@ fn a_git_that_fails_is_no_missing_upstream() {
 fn failing(sb: &Sandbox, at: usize, how: &str) -> (GitOptions, PathBuf) {
     let body = format!(
         "#!/bin/sh\ndir=${{0%/*}}\nn=$(cat \"$dir/n\" 2>/dev/null || echo 0)\nn=$((n+1))\n\
-         echo $n > \"$dir/n\"\nif [ $n = {at} ]; then echo \"$*\" > \"$dir/hit\"; {how}; fi\n\
+         echo $n > \"$dir/n\"\necho \"$*\" >> \"$dir/log\"\nif [ $n = {at} ]; then echo \"$*\" > \"$dir/hit\"; {how}; fi\n\
          exec '{}' \"$@\"\n",
         real_git().display()
     );
@@ -216,6 +216,82 @@ fn nothing_is_sent_when_one_git_call_fails() {
 #[test]
 fn nothing_is_sent_when_one_git_is_killed() {
     nothing_is_sent_when_one_call_fails("kill -9 $$");
+}
+
+/// Calls that a push can do without: a setting for ssh, and keeping the old tips.
+const SPARED: [&str; 4] = [
+    " config --global --get core.sshCommand",
+    " rev-list --branches ",
+    " for-each-ref --format=%(refname) %(objectname) refs/apinata/dropped/",
+    " update-ref --stdin",
+];
+
+/// `main` holds what my branch dropped, so without a failure the push goes through.
+fn nothing_goes_unasked_when_one_call_fails(how: &str) {
+    for at in 1.. {
+        let sb = Sandbox::new();
+        let col = my_reused(&sb, "old base", false);
+        let refs = sb.git(&bare(&sb), &["for-each-ref"]);
+        let (opts, dir) = failing(&sb, at, how);
+        let got = push(&col, None, &CancelFlag::new(), &opts);
+        let hit = fs::read_to_string(dir.join("hit")).unwrap_or_default();
+        let log = fs::read_to_string(dir.join("log")).unwrap();
+        let place = |what: &str| log.lines().position(|call| call.contains(what));
+        let pushed = place(" push ");
+        if let Some(pushed) = pushed {
+            assert!(place(" ls-remote ").is_some_and(|asked| asked < pushed));
+        }
+        if hit.is_empty() {
+            got.unwrap();
+            assert!(at > 10, "only {at} calls");
+            break;
+        }
+        // Later calls fail when it is sent already.
+        if pushed.is_some_and(|pushed| pushed + 1 < at) {
+            continue;
+        }
+        let spared = SPARED.iter().any(|call| hit.contains(call));
+        assert_eq!(got.is_ok(), spared, "call {at}, {hit}: {got:?}");
+        if !spared {
+            assert_eq!(sb.git(&bare(&sb), &["for-each-ref"]), refs, "{at}, {hit}");
+        }
+    }
+}
+
+#[test]
+fn nothing_goes_unasked_when_one_git_call_fails() {
+    nothing_goes_unasked_when_one_call_fails("exit 128");
+}
+
+#[test]
+fn nothing_goes_unasked_when_one_git_is_killed() {
+    nothing_goes_unasked_when_one_call_fails("kill -9 $$");
+}
+
+#[test]
+fn a_cancel_while_the_server_is_asked_sends_nothing() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    let refs = sb.git(&bare(&sb), &["for-each-ref"]);
+    let waits = "touch \"$dir/asked\"; sleep 30";
+    let (opts, log) = wrapped(&sb, "slow", "ls-remote", waits, "");
+    let asked = log.with_file_name("asked");
+    let cancel = CancelFlag::new();
+    let got = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..1000 {
+                if asked.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            cancel.cancel();
+        });
+        push(&col, None, &cancel, &opts)
+    });
+    assert!(matches!(got, Err(SyncError::Cancelled)), "{got:?}");
+    assert!(asked.exists());
+    assert_eq!(sb.git(&bare(&sb), &["for-each-ref"]), refs);
 }
 
 /// Other systems refuse a file name that is not UTF-8.

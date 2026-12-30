@@ -214,6 +214,32 @@ fn sync_targets_are_the_upstream_remote_urls_with_push_urls_and_rewrites_applied
     assert_eq!(urls(SyncDirection::Pull), [bare.to_str().unwrap()]);
 }
 
+/// A push may ask the server that is fetched from about its main branch, but only when it is the one
+/// that is pushed to.
+#[test]
+fn a_push_also_names_the_address_it_asks() {
+    let sb = Sandbox::new();
+    let root = cloned(&sb);
+    let proxy = "http://env.invalid:1";
+    let options = sb.options().env("https_proxy", proxy);
+    let fetch = "https://team.invalid/core/api.git";
+    sb.git(&root, &["remote", "set-url", "origin", fetch]);
+    let targets = || sync_targets(&root, SyncDirection::Push, &options).unwrap();
+    assert_eq!(targets().urls, [fetch]);
+    let to = |push: &str| {
+        sb.git(&root, &["remote", "set-url", "--push", "origin", push]);
+        targets()
+    };
+    let same = "git@team.invalid:core/api.git";
+    let got = to(same);
+    assert_eq!(got.urls, [same, fetch]);
+    assert_eq!(got.proxies, [proxy]);
+    let other = "git@other.invalid:core/api.git";
+    let got = to(other);
+    assert_eq!(got.urls, [other]);
+    assert!(got.proxies.is_empty(), "{:?}", got.proxies);
+}
+
 #[test]
 fn sync_targets_refuse_as_the_sync_would_without_an_upstream() {
     let sb = Sandbox::new();

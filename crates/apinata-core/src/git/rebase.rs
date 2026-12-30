@@ -158,8 +158,8 @@ fn pull_once(
     };
     let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
     // Before the counts: a server that went back gives nothing to pull there.
-    let found = team_tips::look(root, &remote, &local, Some(&team), Excuses::Count, opts)?;
-    if let Some(found) = found {
+    let looked = team_tips::look(root, &remote, &local, Some(&team), Excuses::Count, opts)?;
+    if let Some(found) = looked.found {
         // With new ids, what another branch dropped could never be told from my own commits again.
         let ([(dropped_by, base)], false) = (&found.bases[..], found.other) else {
             return Err(team_tips::refusal(
@@ -191,10 +191,12 @@ fn pull_once(
         }
         _ => {
             let all = Excuses::Ignore;
-            if let Some(found) = team_tips::look(root, &remote, &local, Some(&team), all, opts)? {
+            let looked = team_tips::look(root, &remote, &local, Some(&team), all, opts)?;
+            if let Some(found) = looked.found {
                 return Err(name_a_merge(
                     root,
                     &found.team.name,
+                    found.other,
                     &branch,
                     &local,
                     &tip,
@@ -208,11 +210,13 @@ fn pull_once(
     Ok(done)
 }
 
-/// The error of a pull that would copy commits that `dropped_by` lost and another remote's default
-/// branch still holds. The merge it names keeps their ids, so they are found once that one drops them.
-fn name_a_merge(
+/// The error of a pull that meets commits that `dropped_by` lost and a default branch still holds, of
+/// another remote with `elsewhere`. A rebase would copy them. The merge it names keeps their ids, so they
+/// are found once that branch drops them.
+pub(super) fn name_a_merge(
     root: &Path,
     dropped_by: &str,
+    elsewhere: bool,
     branch: &str,
     local: &str,
     tip: &str,
@@ -224,9 +228,13 @@ fn name_a_merge(
     if let Err(e) = safe {
         return e;
     }
+    let main = match elsewhere {
+        true => "The main branch of another remote",
+        false => "The main branch",
+    };
     failed(format!(
         "The history of {dropped_by} was replaced, and {branch} has unsent commits that were removed \
-         from it. The main branch of another remote still has them. A pull would copy them, and \
+         from it. {main} still has them. A rebase would copy them, and \
          Apinata could no longer recognize them. Nothing was changed.\n\
          To take in what is new and keep your commits as they are, run this in the collection's \
          folder: git merge --no-ff {tip:.12}\n\
