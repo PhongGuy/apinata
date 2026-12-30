@@ -8,7 +8,7 @@ use super::*;
 use crate::rewritten_history::{rewrite, shared};
 
 use apinata_core::commit_all;
-use apinata_core::team::Role;
+use apinata_core::team::{ClashError, Role};
 
 type Files<'a> = &'a [(&'a str, Option<&'a str>)];
 
@@ -472,4 +472,26 @@ fn a_replaced_history_is_refused_too_until_i_rename_mine() {
     // What the team removed stays gone.
     assert_eq!(sent(&sb, &col), "A\tb/x\n");
     assert!(clean(&sb, &col) && nothing_kept(&sb));
+}
+
+#[test]
+fn my_edit_in_a_folder_they_made_a_file_is_kept_and_can_come_back() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("a/x", Some("base\n"))]);
+    commit_mine(&sb, &col, &[("a/x", Some("mine\n"))]);
+    let tip = theirs(&sb, &[("a/x", None), ("a", Some("theirs\n"))]);
+    let RebasePulled::Conflicted { to, paths } = pulled(&sb, &col).unwrap() else {
+        panic!("expected a conflict");
+    };
+    assert_eq!(to, tip);
+    assert_eq!(kinds(&paths), [("a/x", ConflictKind::DeletedRemotely)]);
+    assert_eq!(text(&col, "a"), "theirs\n");
+
+    let copies = ConflictCopies::new(sb.path().join("copies"));
+    let refused = copies.use_mine(&col, "a/x");
+    assert!(matches!(refused, Err(ClashError::NotAFile)), "{refused:?}");
+    fs::rename(col.join("a"), col.join("other")).unwrap();
+    copies.use_mine(&col, "a/x").unwrap();
+    assert_eq!(text(&col, "a/x"), "mine\n");
+    assert_eq!(text(&col, "other"), "theirs\n");
 }
