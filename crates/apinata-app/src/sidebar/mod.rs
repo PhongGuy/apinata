@@ -453,6 +453,7 @@ impl Sidebar {
             cx.subscribe_in(&workspace, window, Self::workspace_event),
         ];
         subscriptions.extend(ui::redraw_on_settings(cx));
+        subscriptions.extend(Self::drag_endings(window, cx));
         if let Some(state) = cx.try_global::<AppState>() {
             let settings = state.settings.clone();
             subscriptions.push(cx.observe(&settings, |this, _, cx| this.follow_density(cx)));
@@ -2639,9 +2640,15 @@ impl Sidebar {
         self.nodes.is_empty() && self.filter_text.trim().is_empty()
     }
 
-    /// Tells the sidebar whether the shell draws it now.
+    /// Tells the sidebar whether the shell draws it now. Hidden, it hears nothing of a drag, so it
+    /// forgets one until the next move over it.
     pub fn set_drawn(&mut self, drawn: bool) {
         self.drawn = drawn;
+        if !drawn {
+            self.held = None;
+            self.hover = None;
+            self.space = None;
+        }
     }
 
     // Deletes only on the first answer, "Delete". With a trash and nothing unsaved a request or

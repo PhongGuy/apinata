@@ -16,7 +16,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, InputEvent as _, MouseButton,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, ScrollHandle,
-    SharedString, TestAppContext, point, px,
+    SharedString, TestAppContext, VisualTestContext, point, px,
 };
 use support::*;
 
@@ -267,4 +267,102 @@ fn a_scroll_the_list_makes_itself_moves_the_mark(cx: &mut TestAppContext) {
     });
     assert_ne!(mark(cx, &h), before);
     mark_is_on_the_row_at(cx, &h, &ids, at);
+}
+
+fn dragging(cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| cx.has_active_drag())
+}
+
+// Releases at `at` and checks that no file changed and no step was made.
+fn release_moves_nothing(cx: &mut TestAppContext, h: &SidebarHarness, at: Point<Pixels>) {
+    let before = files_of(&h.root);
+    release_held(cx, h.win, at);
+    frame(cx, h.win);
+    assert_eq!(files_of(&h.root), before);
+    assert!(!h.view.read_with(cx, |s, cx| s.can_undo_in_tree(cx)));
+}
+
+#[gpui_kit::test]
+fn escape_ends_the_drag_and_keeps_the_filter(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    let filter = h.view.read_with(cx, |s, _| s.filter().clone());
+    cx.update_window(h.win, |_, w, cx| {
+        filter.update(cx, |i, cx| i.focus(w, cx));
+        w.input("st", cx);
+    })
+    .unwrap();
+    frame(cx, h.win);
+    let at = bounds(cx, h.win, row("status.yml")).center();
+    hold_drag(cx, h.win, row("users/list.yml"), at);
+    assert!(mark(cx, &h).is_some());
+    cx.simulate_keystrokes(h.win, "escape");
+    frame(cx, h.win);
+    assert!(!dragging(cx));
+    assert_eq!(mark(cx, &h), None);
+    let text = |cx: &mut TestAppContext| filter.read_with(cx, |f, _| f.value().to_string());
+    assert_eq!(text(cx), "st", "Escape ended the drag only");
+    release_moves_nothing(cx, &h, at);
+    cx.simulate_keystrokes(h.win, "escape");
+    assert_eq!(text(cx), "", "with no drag it clears the filter as before");
+}
+
+// The button can come up where nothing reports it; the next move then has no button.
+#[gpui_kit::test]
+fn a_move_without_the_button_ends_the_drag(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    let at = bounds(cx, h.win, row("status.yml")).center();
+    hold_drag(cx, h.win, row("health.yml"), at);
+    cx.update_window(h.win, |_, w, cx| {
+        w.dispatch_event(event_move(at, None), cx);
+    })
+    .unwrap();
+    frame(cx, h.win);
+    assert!(!dragging(cx));
+    assert_eq!(mark(cx, &h), None);
+    release_moves_nothing(cx, &h, at);
+}
+
+#[gpui_kit::test]
+fn losing_the_window_ends_the_drag(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    cx.update_window(h.win, |_, w, _| w.activate_window())
+        .unwrap();
+    frame(cx, h.win);
+    let at = bounds(cx, h.win, row("status.yml")).center();
+    hold_drag(cx, h.win, row("health.yml"), at);
+    assert!(dragging(cx));
+    VisualTestContext::from_window(h.win, cx).deactivate_window();
+    frame(cx, h.win);
+    assert!(!dragging(cx));
+    assert_eq!(mark(cx, &h), None);
+    release_moves_nothing(cx, &h, at);
+}
+
+#[gpui_kit::test]
+fn hiding_the_sidebar_forgets_the_drag(cx: &mut TestAppContext) {
+    let refs = sidebar_files();
+    let refs: Vec<(&str, &str)> = refs.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let col = write_tree(&refs);
+    let s = started(cx, &col);
+    let view = s.shell.read_with(cx, |sh, _| sh.sidebar().clone());
+    let mark = |cx: &mut TestAppContext| view.read_with(cx, |s, _| s.hover());
+    let at = bounds(cx, s.win, row("status.yml")).center();
+    let toggle = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| {
+            w.dispatch_action(Box::new(apinata_app::keymap::ToggleSidebar), cx)
+        })
+        .unwrap();
+        frame(cx, s.win);
+    };
+    hold_drag(cx, s.win, row("health.yml"), at);
+    assert!(mark(cx).is_some());
+    toggle(cx);
+    assert_eq!(mark(cx), None);
+    toggle(cx);
+    assert_eq!(mark(cx), None, "a sidebar shown again waits for a move");
+    move_held(cx, s.win, at);
+    assert!(mark(cx).is_some(), "the drag itself went on");
+    file_drag_after_a_hidden_release(cx, s.win, at);
+    frame(cx, s.win);
+    assert_eq!(mark(cx), None, "a file from outside is no row");
 }

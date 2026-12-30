@@ -1,6 +1,9 @@
 //! A sidebar drag while it lasts: the row under the pointer and the mark it shows.
 
-use gpui_kit::{Bounds, Context, DragMoveEvent, Pixels, ScrollHandle, Window, point, size};
+use gpui_kit::{
+    Bounds, Context, DragMoveEvent, MouseButton, Pixels, ScrollHandle, Subscription, Window, point,
+    size,
+};
 
 use super::Sidebar;
 use super::drop::{DraggedRow, drop_zone};
@@ -57,6 +60,28 @@ impl HeldDrag {
 }
 
 impl Sidebar {
+    /// What cancels a dragged row besides its release: Escape, before anything else hears of the
+    /// key, and the window losing the focus, after which no release may be reported.
+    pub(super) fn drag_endings(window: &mut Window, cx: &mut Context<Self>) -> [Subscription; 2] {
+        let (view, me) = (cx.weak_entity(), window.window_handle());
+        [
+            cx.intercept_keystrokes(move |e, window, cx| {
+                let held = view.read_with(cx, |s, _| s.held.is_some());
+                if window.window_handle() != me || !held.unwrap_or(false) {
+                    return;
+                }
+                if e.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                    cx.stop_propagation();
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if this.held.is_some() && !window.is_window_active() {
+                    cx.stop_active_drag(window);
+                }
+            }),
+        ]
+    }
+
     fn list(&self, window: &Window, cx: &Context<Self>) -> List {
         let tree = self.tree.read(cx);
         let handle = tree.scroll_handle().0.borrow().base_handle.clone();
@@ -76,6 +101,11 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Without the button the release was never reported, and the next click would drop.
+        if e.event.pressed_button != Some(MouseButton::Left) {
+            cx.stop_active_drag(window);
+            return;
+        }
         if self.held.is_none() {
             self.held = Some(HeldDrag::new(e.drag(cx).clone()));
         }
