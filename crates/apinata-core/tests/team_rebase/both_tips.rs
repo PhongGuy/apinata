@@ -20,6 +20,19 @@ type Made<'a> = (Files<'a>, &'a [usize]);
 
 const LONG: &str = "1\n2\n3\n4\n5\n6\n7\n8\n";
 
+/// Git's mode, id and name of a file. A name can start with another mode, as in `100755:run`, and
+/// the text of a submodule is the digit that its commit is made of.
+fn stored<'a>(sb: &Sandbox, col: &Path, file: &(&'a str, &str)) -> (&'a str, String, &'a str) {
+    let (mode, name) = file.0.split_once(':').unwrap_or(("100644", file.0));
+    if mode == "160000" {
+        return (mode, file.1.repeat(40), name);
+    }
+    write(sb.path(), "blob", file.1);
+    let blob = sb.path().join("blob");
+    let id = sb.git(col, &["hash-object", "-w", blob.to_str().unwrap()]);
+    (mode, id.trim().to_owned(), name)
+}
+
 /// A clone at the last commit but one of `commits`, whose team is at the last one, and that tip.
 fn clone_of(sb: &Sandbox, commits: &[Made<'_>]) -> (PathBuf, String) {
     let col = base_with(sb, &[]);
@@ -27,11 +40,9 @@ fn clone_of(sb: &Sandbox, commits: &[Made<'_>]) -> (PathBuf, String) {
     let mut ids: Vec<String> = Vec::new();
     for (at, (files, parents)) in commits.iter().enumerate() {
         sb.git(&col, &["read-tree", "--empty"]);
-        for (name, text) in *files {
-            write(sb.path(), "blob", text);
-            let blob = sb.path().join("blob");
-            let id = sb.git(&col, &["hash-object", "-w", blob.to_str().unwrap()]);
-            let entry = format!("100644,{},{name}", id.trim());
+        for file in *files {
+            let (mode, id, name) = stored(sb, &col, file);
+            let entry = format!("{mode},{id},{name}");
             sb.git(&col, &["update-index", "--add", "--cacheinfo", &entry]);
         }
         let tree = sb.git(&col, &["write-tree"]);
@@ -994,4 +1005,194 @@ fn a_squash_with_two_bases_pushes_no_older_text() {
     let log = sb.git(&col, &["log", "-p", "--format=%h", "origin/main..HEAD"]);
     assert!(log.contains("fixed") && !log.contains("s3cr3t"), "{log}");
     assert!(clean(&sb, &col));
+}
+
+/// From `base` I made the commits `mine` and the team `team`. A pull shows exactly the clashes
+/// `shown`, each with a copy of my file, and ends with `files`. So does one after the team took a
+/// secret out of its history.
+fn both_ways(
+    base: Files<'_>,
+    mine: &[Files<'_>],
+    team: Files<'_>,
+    shown: &[(&str, ConflictKind)],
+    files: Files<'_>,
+) {
+    for replaces in [false, true] {
+        let secret: Files<'_> = if replaces { &[("s.yml", TOKEN)] } else { &[] };
+        let mut all = vec![base.to_vec()];
+        if replaces {
+            all.push([base, secret].concat());
+        }
+        all.extend(mine.iter().map(|files| [*files, secret].concat()));
+        let parents: Vec<_> = (0..all.len()).collect();
+        let mut commits: Vec<Made<'_>> = vec![(&all[0], &[])];
+        for (files, parent) in all[1..].iter().zip(&parents) {
+            commits.push((files, std::slice::from_ref(parent)));
+        }
+        commits.push((team, &[0]));
+
+        let sb = Sandbox::new();
+        let col = match replaces {
+            true => replaced(&sb, &commits),
+            false => clone_of(&sb, &commits).0,
+        };
+        let got = pulled(&sb, &col).unwrap();
+        let paths: &[_] = match &got {
+            RebasePulled::Rebased { .. } if !replaces => &[],
+            RebasePulled::Conflicted { paths, .. } if !replaces => paths,
+            RebasePulled::Rewritten { conflicts, .. } if replaces => conflicts,
+            _ => panic!("unexpected {got:?}"),
+        };
+        assert_eq!(kinds(paths), shown, "replaced: {replaces}");
+        let want: String = (files.iter())
+            .map(|file| stored(&sb, &col, file))
+            .map(|(mode, id, name)| format!("{mode} {id} 0\t{name}\n"))
+            .collect();
+        assert_eq!(sb.git(&col, &["ls-files", "-s"]), want);
+        assert!(clean(&sb, &col));
+        let last = mine[mine.len() - 1];
+        for (name, kind) in shown {
+            let copy = sb.path().join("copies").join(name);
+            if *kind == ConflictKind::DeletedLocally {
+                assert!(!copy.exists());
+                continue;
+            }
+            let my = last.iter().find(|file| file.0 == *name).unwrap();
+            assert_eq!(fs::read_to_string(copy).unwrap(), my.1);
+        }
+        send(&sb, &col).unwrap();
+        assert!(!on_server(&sb).contains(SECRET));
+    }
+}
+
+const BOTH: ConflictKind = ConflictKind::BothChanged;
+const TEAM_DELETED: ConflictKind = ConflictKind::DeletedRemotely;
+const I_DELETED: ConflictKind = ConflictKind::DeletedLocally;
+
+/// [`LONG`] with my edit, with the team's and with both.
+const EDIT: &str = "1\n2\n3\nmine\n5\n6\n7\n8\n";
+const THEIRS: &str = "1\n2\n3\n4\n5\n6\n7\ntheirs\n";
+const JOINT: &str = "1\n2\n3\nmine\n5\n6\n7\ntheirs\n";
+const OTHER: &str = "new\nother\n";
+
+// Git takes my new file for an edit of the file that both moved, and writes it over theirs.
+#[test]
+fn a_file_both_moved_stays_when_i_reuse_its_old_name() {
+    let base: Files<'_> = &[("g", LONG), ("k", "k\n")];
+    let moved: Files<'_> = &[("d/z", LONG), ("k", "k\n")];
+    let reused: Files<'_> = &[("d/z", LONG), ("g", OTHER), ("k", "k\n")];
+    for mine in [&[reused][..], &[moved, reused]] {
+        both_ways(base, mine, moved, &[("g", TEAM_DELETED)], moved);
+    }
+    // The same when I copied the file and edited the first one.
+    let copied: Files<'_> = &[("d/z", LONG), ("g", EDIT), ("k", "k\n")];
+    both_ways(base, &[copied], moved, &[("g", TEAM_DELETED)], moved);
+}
+
+#[test]
+fn a_new_file_of_theirs_stays_at_the_old_name_of_a_file_both_moved() {
+    let base: Files<'_> = &[("g", LONG), ("k", "k\n")];
+    let moved: Files<'_> = &[("d/z", LONG), ("k", "k\n")];
+    let rows: [Files<'_>; 3] = [
+        &[("d/z", LONG), ("g", OTHER), ("k", "k\n")],
+        // An edit of the old file beside a copy of it at my new name.
+        &[("d/z", LONG), ("g", THEIRS), ("k", "k\n")],
+        &[("d/z", LONG), ("100755:g", LONG), ("k", "k\n")],
+    ];
+    for team in rows {
+        both_ways(base, &[moved], team, &[("g", I_DELETED)], team);
+    }
+}
+
+#[test]
+fn a_folder_both_moved_stays_when_one_old_name_is_reused() {
+    let base: Files<'_> = &[("a/1", LONG), ("a/2", "q\nw\ne\n"), ("k", "k\n")];
+    let moved: Files<'_> = &[("b/1", LONG), ("b/2", "q\nw\ne\n"), ("k", "k\n")];
+    let reused: Files<'_> = &[
+        ("a/1", OTHER),
+        ("b/1", LONG),
+        ("b/2", "q\nw\ne\n"),
+        ("k", "k\n"),
+    ];
+    both_ways(base, &[reused], moved, &[("a/1", TEAM_DELETED)], moved);
+    both_ways(base, &[moved], reused, &[("a/1", I_DELETED)], reused);
+}
+
+#[test]
+fn a_rename_on_one_side_still_takes_the_other_sides_change() {
+    let base: Files<'_> = &[("g", LONG), ("k", "k\n")];
+    let moved: Files<'_> = &[("d/z", LONG), ("k", "k\n")];
+    let my_edit: Files<'_> = &[("d/z", EDIT), ("k", "k\n")];
+    let edited: Files<'_> = &[("g", THEIRS), ("k", "k\n")];
+    let runs: Files<'_> = &[("100755:g", LONG), ("k", "k\n")];
+    let after: Files<'_> = &[("d/z", THEIRS), ("k", "k\n")];
+    let runs_after: Files<'_> = &[("100755:d/z", LONG), ("k", "k\n")];
+    let joint: Files<'_> = &[("d/z", JOINT), ("k", "k\n")];
+    for (mine, team, want) in [
+        (moved, edited, after),
+        (edited, moved, after),
+        // I made their edit in the renamed file too.
+        (after, edited, after),
+        (moved, runs, runs_after),
+        (runs, moved, runs_after),
+        (my_edit, after, joint),
+        (my_edit, edited, joint),
+    ] {
+        both_ways(base, &[mine], team, &[], want);
+    }
+    both_ways(
+        &[("160000:a", "1"), ("k", "k\n")],
+        &[&[("160000:b", "1"), ("k", "k\n")]],
+        &[("160000:a", "2"), ("k", "k\n")],
+        &[],
+        &[("160000:b", "2"), ("k", "k\n")],
+    );
+}
+
+#[test]
+fn my_edit_goes_along_with_a_folder_the_team_moved() {
+    let short = "q\nw\ne\n";
+    both_ways(
+        &[("a/1", LONG), ("a/2", short), ("k", "k\n")],
+        &[&[("a/1", EDIT), ("a/2", short), ("k", "k\n")]],
+        &[("b/1", LONG), ("b/2", short), ("k", "k\n")],
+        &[],
+        &[("b/1", EDIT), ("b/2", short), ("k", "k\n")],
+    );
+}
+
+// The two merge bases have two of their own, and git's merge of those takes the edit for the text
+// that both sides started from.
+#[test]
+fn bases_with_two_bases_of_their_own_are_no_clean_merge() {
+    let sb = Sandbox::new();
+    let old: Files<'_> = &[("f", "old\n"), ("k", "k\n")];
+    let edit: Files<'_> = &[("f", "edit\n"), ("k", "k\n")];
+    let commits: [Made<'_>; 7] = [
+        (old, &[]),
+        (&[("k", "k\n")], &[0]),
+        (edit, &[0]),
+        (old, &[1, 2]),
+        (edit, &[1, 2]),
+        (&[("f", "old\n"), ("k", "k\n"), ("m", "m\n")], &[3, 4]),
+        (&[("f", "edit\n"), ("k", "k\n"), ("t", "t\n")], &[4, 3]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [("f", "edit\n"), ("k", "k\n"), ("m", "m\n"), ("t", "t\n")];
+    clashes(&sb, &col, &tip, &[("f", BOTH)], &want);
+    assert_eq!(text(&sb.path().join("copies"), "f"), "old\n");
+}
+
+#[test]
+fn bases_that_share_no_commit_take_the_fallback() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 4] = [
+        (&[("k", "k\n")], &[]),
+        (&[("k", "k\n"), ("x", "x\n")], &[]),
+        (&[("k", "k\n"), ("m", "m\n"), ("x", "x\n")], &[0, 1]),
+        (&[("k", "k\n"), ("t", "t\n"), ("x", "x\n")], &[1, 0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [("k", "k\n"), ("m", "m\n"), ("t", "t\n"), ("x", "x\n")];
+    clashes(&sb, &col, &tip, &[], &want);
 }

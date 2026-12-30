@@ -4,7 +4,7 @@
 //! of every conflicted path are kept outside the repository, and the same step goes to the remote
 //! tip, with the local changes that did not conflict in one commit on top.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -631,11 +631,15 @@ fn checked(
     let bases = [old.base.to_owned()];
     let merged = merge_tips(root, local, &theirs, &bases, opts)?;
     let replayed = tree_of(root, tip, opts)?;
-    Ok(merged.filter(|tree| *tree == replayed))
+    match merged.filter(|tree| *tree == replayed) {
+        Some(tree) if explained(root, old.base, local, remote, &tree, opts)? => Ok(Some(tree)),
+        _ => Ok(None),
+    }
 }
 
-/// The tree that joins `local` and `remote`, or `None` when they clash. Git merges two merge bases
-/// that clash into one without a word, so their own merge has to be clean as well.
+/// The tree that joins `local` and `remote`, or `None` when they clash or git's merge can't be
+/// explained. Git merges two merge bases that clash into one without a word, so their own merge
+/// has to be clean as well, and to start from one commit.
 fn joined(
     root: &Path,
     local: &str,
@@ -646,12 +650,100 @@ fn joined(
     let Some(tree) = merge_tips(root, local, remote, bases, opts)? else {
         return Ok(None);
     };
-    let agree = match bases {
-        [_] => true,
-        [first, second] => merge_tips(root, first, second, &[], opts)?.is_some(),
-        _ => false,
+    let base = match bases {
+        [base] => base.clone(),
+        [first, second] => {
+            match self::bases(root, first, second, opts) {
+                Ok(shared) if shared.len() == 1 => {}
+                Ok(_) | Err(SyncError::NoSharedCommit) => return Ok(None),
+                Err(err) => return Err(err),
+            }
+            match merge_tips(root, first, second, &[], opts)? {
+                Some(base) => base,
+                None => return Ok(None),
+            }
+        }
+        _ => return Ok(None),
     };
-    Ok(agree.then_some(tree))
+    let explained = explained(root, &base, local, remote, &tree, opts)?;
+    Ok(explained.then_some(tree))
+}
+
+/// Whether `tree`, git's merge of `local` and `remote` from `base`, keeps what each side did. Git
+/// can take two files for a rename that nobody made, and then drops one of them without a word. So
+/// a path must be as the side that changed it left it. The exception is a change that git took
+/// along to a file's new name: one is missing at the old name for each new name that differs.
+fn explained(
+    root: &Path,
+    base: &str,
+    local: &str,
+    remote: &str,
+    tree: &str,
+    opts: &GitOptions,
+) -> Result<bool, SyncError> {
+    let sides = [
+        changed(root, base, local, opts)?,
+        changed(root, base, remote, opts)?,
+    ];
+    let merged = changed(root, base, tree, opts)?;
+    let paths: BTreeSet<_> = (sides.iter().chain([&merged]))
+        .flat_map(BTreeMap::keys)
+        .collect();
+    // For each side: the other's changes to files it moved away, which the merge lacks there, and
+    // how many of its new files the merge has with something else in them.
+    let mut lost = [Vec::new(), Vec::new()];
+    let mut taken = [0, 0];
+    for path in paths {
+        let now = merged.get(path);
+        let [mine, theirs] = [&sides[0], &sides[1]].map(|side| side.get(path));
+        let (side, one) = match (mine, theirs) {
+            (Some(l), Some(r)) if !l.same(r) => {
+                // Text that both changed is git's to merge, but it has to be there.
+                if now.map_or(!l.added, |now| now.mode != GONE) {
+                    continue;
+                }
+                match (l.mode == GONE, r.mode == GONE) {
+                    (true, _) => lost[0].push(r),
+                    (_, true) => lost[1].push(l),
+                    _ => return Ok(false),
+                }
+                continue;
+            }
+            (Some(l), None) => (0, l),
+            (_, Some(r)) => (1, r),
+            (None, None) => return Ok(false),
+        };
+        if now.is_some_and(|now| now.same(one)) {
+            continue;
+        }
+        let alone = mine.is_none() || theirs.is_none();
+        if !(alone && one.added && now.is_some()) {
+            return Ok(false);
+        }
+        taken[side] += 1;
+    }
+    for (side, lost) in lost.iter().enumerate() {
+        let other = &sides[1 - side];
+        // A side can have made the other's change itself, in the file under its new name.
+        let mut moved: Vec<_> = (sides[side].iter())
+            .filter(|(path, new)| new.added && !other.contains_key(*path))
+            .filter(|(path, new)| merged.get(*path).is_some_and(|now| now.same(new)))
+            .map(|(_, new)| new)
+            .collect();
+        let mut open = 0;
+        for change in lost {
+            match moved.iter().position(|new| new.same(change)) {
+                Some(at) => {
+                    moved.swap_remove(at);
+                }
+                None => open += 1,
+            }
+        }
+        if open != taken[side] {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The tree of git's merge of `local` into `remote`, or `None` when git stopped or failed. A file
@@ -1062,7 +1154,7 @@ fn fall_back(
         None => None,
     };
     let kept = |path: &Vec<u8>, l: &Entry| match &replayed {
-        Some(all) => (all.get(path)).is_some_and(|r| (&r.mode, &r.id) == (&l.mode, &l.id)),
+        Some(all) => (all.get(path)).is_some_and(|r| r.same(l)),
         None => true,
     };
     let alone = |(path, l): &(&Vec<u8>, &Entry)| match theirs.get(*path) {
@@ -1364,6 +1456,13 @@ struct Entry {
     new_mode: bool,
     /// Whether a commit it was compared with lacks the path.
     added: bool,
+}
+
+impl Entry {
+    /// Whether both are the same file, or both none.
+    fn same(&self, other: &Self) -> bool {
+        (&self.mode, &self.id) == (&other.mode, &other.id)
+    }
 }
 
 const GONE: &str = "000000";
