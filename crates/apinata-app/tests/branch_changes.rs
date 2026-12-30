@@ -303,6 +303,8 @@ fn a_320_px_bar_truncates_the_branch_and_keeps_its_controls_in_the_window(cx: &m
     use gpui_kit::{px, size};
     let sb = Sandbox::new();
     let (_col, s) = one_changed(cx, &sb);
+    // Its environments button stands in the bar only without the icon strip.
+    set_prefs(cx, |p| p.show_icon_strip = false);
     let measure = |cx: &mut TestAppContext, w: f32| {
         VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(w), px(700.)));
         frame(cx, s.win);

@@ -3,6 +3,7 @@
 
 use crate::support;
 
+use apinata_app::keymap::{ToggleIconStrip, ToggleStripNames};
 use apinata_app::settings::Settings;
 use apinata_app::style::{STRIP_NAME_TEXT, at_zoom};
 use gpui_kit::test::TestWindowExt as _;
@@ -329,4 +330,70 @@ fn preferences_switch_both_and_lock_the_names_without_a_strip(cx: &mut TestAppCo
     assert!(present(cx, s.win, "prefs-strip-names-note"), "it says why");
     platform_click(cx, s.win, "strip-names");
     assert_eq!(chosen(cx), (false, true), "a locked box changes nothing");
+}
+
+fn toasts(cx: &mut TestAppContext, s: &Started) -> usize {
+    use gpui_kit::component::WindowExt as _;
+    cx.update_window(s.win, |_, w, cx| w.notifications(cx).len())
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_commands_switch_the_strip_and_its_names(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    room(cx, &s, 1280., 800., 1.);
+    let vcx = |cx: &mut TestAppContext| VisualTestContext::from_window(s.win, cx);
+    vcx(cx).dispatch_action(ToggleStripNames);
+    assert_eq!(chosen(cx), (true, false));
+    vcx(cx).dispatch_action(ToggleStripNames);
+    assert_eq!(chosen(cx), (true, true));
+    vcx(cx).dispatch_action(ToggleIconStrip);
+    assert_eq!(chosen(cx), (false, true));
+    assert_eq!(toasts(cx, &s), 0);
+    // Without a strip on screen the names would change unseen, so the command says so instead.
+    vcx(cx).dispatch_action(ToggleStripNames);
+    assert_eq!(chosen(cx), (false, true));
+    assert_eq!(toasts(cx, &s), 1, "hidden by choice");
+    vcx(cx).dispatch_action(ToggleIconStrip);
+    assert_eq!(chosen(cx), (true, true));
+    room(cx, &s, 700., 800., 1.);
+    vcx(cx).dispatch_action(ToggleStripNames);
+    assert_eq!(chosen(cx), (true, true), "too narrow for the strip");
+}
+
+// The way to the environments is in the strip or, without one, in the title bar; never in both.
+#[gpui_kit::test]
+fn exactly_one_environments_button_shows(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let where_at = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, _| {
+            (
+                w.try_find("strip-environments").is_some(),
+                w.within("title-bar").try_find("environments").is_some(),
+            )
+        })
+        .unwrap()
+    };
+    let (in_strip, in_title) = ((true, false), (false, true));
+    for (width, zoom, want) in [
+        (720., 1., in_strip),
+        (719., 1., in_title),
+        (1440., 2., in_strip),
+        (1439., 2., in_title),
+        (1280., 1., in_strip),
+    ] {
+        room(cx, &s, width, 800., zoom);
+        assert_eq!(where_at(cx), want, "{width} at {zoom}");
+    }
+    set_prefs(cx, |p| p.show_icon_strip = false);
+    next_frame(cx, s.win);
+    assert_eq!(where_at(cx), in_title, "swapped in the same frame");
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
+    assert!(present(cx, s.win, "env-editor"));
+    set_prefs(cx, |p| p.show_icon_strip = true);
+    next_frame(cx, s.win);
+    assert_eq!(where_at(cx), in_strip);
 }

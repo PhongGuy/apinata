@@ -115,10 +115,8 @@ fn open_envs(cx: &mut TestAppContext, n: usize) -> (tempfile::TempDir, Started) 
         ("environments/dev.yml", &variables(n)),
     ]);
     let s = started(cx, &col);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     (col, s)
 }

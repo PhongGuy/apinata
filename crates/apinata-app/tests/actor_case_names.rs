@@ -650,7 +650,7 @@ mod closes {
     fn open_environments(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle) {
         cx.update_window(win, |_, w, cx| {
             w.activate_window();
-            w.within("title-bar").click("environments", cx)
+            crate::support::click_environments(w, cx)
         })
         .expect("clicks");
         frame(cx, win);

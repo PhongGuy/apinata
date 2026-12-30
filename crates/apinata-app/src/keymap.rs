@@ -68,6 +68,10 @@ actions!(
         ToggleTheme,
         /// Shows or hides line numbers in the code editors and the response body.
         ToggleLineNumbers,
+        /// Shows or hides the icon strip along the window's left edge.
+        ToggleIconStrip,
+        /// Shows or hides the names under the icon strip's icons.
+        ToggleStripNames,
         /// Opens the environments tab of the current collection.
         OpenEnvironments,
         /// Opens the settings tab of the current collection.

@@ -96,10 +96,8 @@ fn the_title_bar_and_its_menu_open_the_environments_tab_and_the_cookie_jar(
     let col = envs();
     let (_state, win, ws) = shell_with(cx, &col);
     assert!(present(cx, win, "env-select"));
-    cx.update_window(win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, win);
     assert_eq!(
         ws.read_with(cx, |w, _| w.tabs().active().map(|t| t.kind.clone())),

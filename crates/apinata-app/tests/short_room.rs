@@ -175,10 +175,8 @@ fn the_variable_table_is_reachable_in_a_short_window(cx: &mut TestAppContext) {
     ]);
     let s = started(cx, &col);
     room(cx, &s, 1280., 360., 2.0, Orientation::Vertical);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     reveal(cx, &s, "env-editor", ("env-name", 0usize));
     let editor = bounds(cx, &s, "env-editor");
@@ -202,10 +200,8 @@ fn the_variable_columns_keep_their_minimum_at_200_percent(cx: &mut TestAppContex
     ]);
     let s = started(cx, &col);
     room(cx, &s, 1000., 700., 1.0, Orientation::Vertical);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     assert_eq!(
         bounds(cx, &s, "env-list").size.width,
@@ -251,10 +247,8 @@ fn the_header_swatches_and_extends_fit_the_pane_at_200_percent(cx: &mut TestAppC
     ]);
     let s = started(cx, &col);
     room(cx, &s, 1000., 700., 2.0, Orientation::Vertical);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     let pane = bounds(cx, &s, "env-pane");
     for id in [
@@ -286,10 +280,8 @@ fn env_tab_for(cx: &mut TestAppContext, name: &str) -> (tempfile::TempDir, Start
     let text = format!("name: {name}\nvariables:\n  - name: host\n    value: x\n");
     let col = write_tree(&[("opencollection.yml", ROOT), (&file, &text)]);
     let s = started(cx, &col);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     (col, s)
 }

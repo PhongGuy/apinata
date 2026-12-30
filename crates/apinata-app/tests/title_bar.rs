@@ -60,7 +60,10 @@ fn window_options_suit_a_client_drawn_title_bar() {
 #[gpui_kit::test]
 fn one_title_bar_scope_holds_the_controls(cx: &mut TestAppContext) {
     let col = collection();
-    let (_state, win) = shell_with(cx, &col);
+    let win = started(cx, &col).win;
+    // Its environments button stands in the bar only without the icon strip.
+    set_prefs(cx, |p| p.show_icon_strip = false);
+    frame(cx, win);
     cx.update_window(win, |_, w, _| {
         // `within` panics unless exactly one `title-bar` scope exists.
         let bar = w.within("title-bar");
@@ -142,7 +145,10 @@ fn cookie_jar_left_the_title_bar(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_right_group_is_environment_then_menu(cx: &mut TestAppContext) {
     let col = collection();
-    let (_state, win) = shell_with(cx, &col);
+    let win = started(cx, &col).win;
+    // Its environments button stands in the bar only without the icon strip.
+    set_prefs(cx, |p| p.show_icon_strip = false);
+    frame(cx, win);
     cx.update_window(win, |_, w, _| {
         let bar = w.within("title-bar");
         let env = bar.find("env-control").bounds();
@@ -222,7 +228,10 @@ fn the_environment_picker_is_one_tab_stop(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn icon_only_title_bar_buttons_are_named_like_their_tooltips(cx: &mut TestAppContext) {
     let col = collection();
-    let (_state, win) = shell_with(cx, &col);
+    let win = started(cx, &col).win;
+    // Its environments button stands in the bar only without the icon strip.
+    set_prefs(cx, |p| p.show_icon_strip = false);
+    frame(cx, win);
     cx.update_window(win, |_, w, _| {
         let bar = w.within("title-bar");
         assert_eq!(
@@ -388,6 +397,8 @@ fn a_drag_started_on_a_title_bar_control_does_not_panic(cx: &mut TestAppContext)
     use gpui_kit::{Role, point, px};
     let sb = crate::git_support::Sandbox::new();
     let (_col, s) = crate::bar_rings::one_changed(cx, &sb);
+    // Its environments button stands in the bar only without the icon strip.
+    set_prefs(cx, |p| p.show_icon_strip = false);
     let win = s.win;
     let controls: Vec<(String, gpui_kit::Point<gpui_kit::Pixels>)> = cx
         .update_window(win, |_, w, cx| {

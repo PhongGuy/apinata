@@ -132,6 +132,8 @@ const IDS: &[&str] = &[
     "view.toggle_console",
     "view.toggle_theme",
     "view.toggle_line_numbers",
+    "view.toggle_icon_strip",
+    "view.toggle_strip_names",
     "view.zoom_in",
     "view.zoom_out",
     "view.reset_zoom",

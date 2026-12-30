@@ -64,8 +64,8 @@ use crate::icon_strip::IconStrip;
 use crate::keymap::{
     NewRequest, OpenCollectionSettings, OpenEnvironmentSelector, OpenEnvironments,
     OpenScriptSettings, RedoActive, ResetZoom, RunCollection, RunFolder, SHELL_CONTEXT, SaveActive,
-    ToggleConsole, ToggleLineNumbers, ToggleOrientation, ToggleSidebar, ToggleTheme, UndoActive,
-    ZoomIn, ZoomOut,
+    ToggleConsole, ToggleIconStrip, ToggleLineNumbers, ToggleOrientation, ToggleSidebar,
+    ToggleStripNames, ToggleTheme, UndoActive, ZoomIn, ZoomOut,
 };
 use crate::mock_server::{MOCK_TIP, MockState};
 use crate::notice_log::NoticeAction;
@@ -173,6 +173,12 @@ pub const ENV_EDITOR_ICON: IconName = IconName::SlidersHorizontal;
 
 /// Why the collection's environment select and the editor button are locked with nothing open.
 pub const NO_COLLECTION_ENV_TIP: &str = "Open a collection to use its environments";
+
+/// What Toggle icon strip names says while the strip is turned off.
+pub const STRIP_HIDDEN: &str = "Show the icon strip first, then its names can be switched";
+
+/// What Toggle icon strip names says while the window is too narrow for the strip.
+pub const STRIP_NEEDS_ROOM: &str = "The icon strip needs a wider window";
 
 /// The icon of the title bar's global environments button.
 pub const GLOBAL_ENV_ICON: IconName = IconName::Globe;
@@ -1075,6 +1081,38 @@ impl Shell {
         };
         settings.update(cx, |p, cx| {
             p.update(cx, |s| s.line_numbers = !s.line_numbers)
+        });
+    }
+
+    fn toggle_icon_strip(&mut self, _: &ToggleIconStrip, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = cx.try_global::<AppState>().map(|s| s.settings.clone()) else {
+            return;
+        };
+        settings.update(cx, |p, cx| {
+            p.update(cx, |s| s.show_icon_strip = !s.show_icon_strip)
+        });
+    }
+
+    // With no strip on screen the change would go unseen, so a toast says what it waits for.
+    fn toggle_strip_names(
+        &mut self,
+        _: &ToggleStripNames,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = cx.try_global::<AppState>().map(|s| s.settings.clone()) else {
+            return;
+        };
+        if !self.strip_shown {
+            let text = match settings.read(cx).get().show_icon_strip {
+                true => STRIP_NEEDS_ROOM,
+                false => STRIP_HIDDEN,
+            };
+            window.push_toast(ui::info_toast(text), cx);
+            return;
+        }
+        settings.update(cx, |p, cx| {
+            p.update(cx, |s| s.show_strip_names = !s.show_strip_names)
         });
     }
 
@@ -3150,6 +3188,7 @@ impl Shell {
                 viewport < style::resolve(style::VARIABLES_BUTTON_FROM, window),
                 viewport < style::resolve(style::TITLE_GLOBAL_BUTTON_BELOW, window),
             ),
+            strip_shown: self.strip_shown,
             scratch_only: workspace.user_collections().is_empty(),
             current: self.current_name(cx),
             open: (self.open_roots(cx).into_iter())
@@ -3648,9 +3687,12 @@ impl Shell {
                                     cx,
                                 )))
                             }))
-                            .child(no_window_move(
-                                div().flex_none().child(self.environments_button(cx)),
-                            ))
+                            // The icon strip has its own; the bar's stands in while it is away.
+                            .when(!self.strip_shown, |row| {
+                                row.child(no_window_move(
+                                    div().flex_none().child(self.environments_button(cx)),
+                                ))
+                            })
                             .child(Self::app_menu_slot(
                                 crate::app_menu::app_menu(
                                     self.focus.clone(),
@@ -3699,6 +3741,8 @@ struct TitleInputs {
     // Whether the bar is cramped, too narrow for the variables button, and too narrow for the
     // global select.
     widths: (bool, bool, bool),
+    // Whether the icon strip shows, which has the environments button then.
+    strip_shown: bool,
     scratch_only: bool,
     current: Option<SharedString>,
     open: Vec<(SharedString, PathBuf)>,
@@ -3913,6 +3957,8 @@ impl Render for Shell {
             .on_action(cx.listener(Self::toggle_orientation))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::toggle_line_numbers))
+            .on_action(cx.listener(Self::toggle_icon_strip))
+            .on_action(cx.listener(Self::toggle_strip_names))
             .on_action(cx.listener(|this, _: &ZoomIn, w, cx| this.zoom(ZoomStep::In, w, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, w, cx| this.zoom(ZoomStep::Out, w, cx)))
             .on_action(cx.listener(|this, _: &ResetZoom, w, cx| this.zoom(ZoomStep::Reset, w, cx)))

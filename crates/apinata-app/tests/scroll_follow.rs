@@ -110,10 +110,8 @@ fn tabbing_through_the_variables_keeps_each_in_view(cx: &mut TestAppContext) {
         ("environments/dev.yml", &vars),
     ]);
     let s = started(cx, &col);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     room(cx, &s, 1280., 300., 1.0);
     let editor = find(cx, &s, "env-editor");
@@ -372,10 +370,8 @@ fn tabbing_through_a_narrow_environment_editor_moves_sideways(cx: &mut TestAppCo
     let vars = "name: dev\nvariables:\n  - name: host\n    value: x\n";
     let col = write_tree(&[("opencollection.yml", ROOT), ("environments/dev.yml", vars)]);
     let s = started(cx, &col);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     room(cx, &s, 320., 700., 1.0);
     let editor = find(cx, &s, "env-editor");

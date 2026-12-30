@@ -1990,6 +1990,17 @@ pub fn prefs_reveal(cx: &mut gpui_kit::TestAppContext, s: &Started, id: &str) {
     }
 }
 
+/// Clicks the button that opens the environments tab: the icon strip's, or the title bar's in a
+/// window without the strip.
+pub fn click_environments(w: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    use gpui_kit::test::TestWindowExt as _;
+    if w.try_find("strip-environments").is_some() {
+        w.click("strip-environments", cx)
+    } else {
+        w.within("title-bar").click("environments", cx)
+    }
+}
+
 /// Steps keyboard focus through the window's Tab order until element `id` reports focus.
 pub fn tab_to(
     cx: &mut gpui_kit::TestAppContext,
