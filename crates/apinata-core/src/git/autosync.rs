@@ -19,7 +19,7 @@ use super::sync::{
     UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
     upstream_of, verify,
 };
-use super::team_tips::{self, has_merges};
+use super::team_tips::{self, Excuses, has_merges};
 use super::twins::{self, Pair};
 use super::{
     CommitError, CommitOutcome, GitError, GitOptions, RebasePulled, SyncError, check_root, commit,
@@ -173,7 +173,7 @@ pub fn squash_unpushed(
     write_step(&["update-ref", PRE_SYNC, &local], root, opts)?;
     let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
     // Before the counts: a server that went back gives nothing to pull there.
-    let found = team_tips::look(root, &remote, &local, Some(&team), opts)?;
+    let found = team_tips::look(root, &remote, &local, Some(&team), Excuses::Ignore, opts)?;
     let done = match found {
         None => squash_onto(
             root, &branch, &upstream, &local, &tip, copies, message, opts,

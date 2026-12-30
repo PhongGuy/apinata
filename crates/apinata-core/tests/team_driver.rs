@@ -6,8 +6,8 @@ use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
 use crate::git_sync::{rev, wrapped};
 use crate::rewritten_history::{
-    KINDS, SECRET as PURGED, disagree, kept, push_to_topic, rewrite, run_named, sent, shared,
-    took_in_main,
+    KINDS, SECRET as PURGED, disagree, kept, push_to_topic, reused, rewrite, run_named, sent,
+    shared, took_in_main,
 };
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
@@ -195,12 +195,14 @@ fn under_the_read_role_a_pull_never_pushes() {
     );
 }
 
+const REFUSES_SECRETS: &str = "#!/bin/sh\nwhile read old new ref; do\n  if git log -p \"$new\" --not --all | grep -q s3cr3t; then\n    echo \"potluck-reject secret_value $ref environments/dev.yml secret_value\" >&2\n    exit 1\n  fi\ndone\n";
+
 #[cfg(unix)]
 #[test]
 fn a_secret_refusal_blocks_until_retry_squashes_it_away() {
     let sb = Sandbox::new();
     let a = cloned(&sb);
-    sb.fake_tool("origin.git/hooks", "pre-receive", "#!/bin/sh\nwhile read old new ref; do\n  if git log -p \"$new\" --not --all | grep -q s3cr3t; then\n    echo \"potluck-reject secret_value $ref environments/dev.yml secret_value\" >&2\n    exit 1\n  fi\ndone\n");
+    sb.fake_tool("origin.git/hooks", "pre-receive", REFUSES_SECRETS);
     let sync = start(config(&sb, &a, Role::Write));
     write(&a, "environments/dev.yml", "value: s3cr3t\n");
     sync.changed();
@@ -1108,4 +1110,37 @@ fn what_i_save_while_sync_is_stopped_is_kept_too() {
         }
         assert!(!sent(&sb).contains(PURGED));
     }
+}
+
+/// The reset that a stopped squash names would take the save out too.
+#[cfg(unix)]
+#[test]
+fn a_save_after_a_stopped_squash_is_kept() {
+    let sb = Sandbox::new();
+    let a = reused(&sb, "old base", false, true);
+    sb.fake_tool("fork.git/hooks", "pre-receive", REFUSES_SECRETS);
+    write(&a, "environments/dev.yml", "value: s3cr3t\n");
+    let sync = start(config(&sb, &a, Role::Write));
+    sync.changed();
+    let blocked = |what: fn(&Block) -> bool| match sync.status().state {
+        TeamState::Blocked(block) => what(&block),
+        _ => false,
+    };
+    wait("the server's refusal", || {
+        blocked(|block| matches!(block, Block::Refused { .. }))
+    });
+    sync.retry();
+    wait("the stopped squash", || {
+        blocked(
+            |block| matches!(block, Block::Failed { message } if message.contains("git reset --keep ")),
+        )
+    });
+    write(&a, "later.txt", "l\n");
+    sync.changed();
+    wait("my file among the kept commits", || {
+        kept(&sb, &a).iter().any(|kept| {
+            let args = ["ls-tree", "--name-only", kept, "later.txt"];
+            kept.ends_with("/mine") && !sb.git(&a, &args).is_empty()
+        })
+    });
 }

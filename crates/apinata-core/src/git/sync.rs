@@ -10,7 +10,7 @@ use super::branch::{self, SwitchError, Untracked, lines};
 use super::own_files::{path_list, refuse_own};
 use super::rebase::write_step;
 use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
-use super::team_tips::{self, Team, WayOut};
+use super::team_tips::{self, Excuses, Team, WayOut};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
 
 /// What a pull did to the current branch.
@@ -291,7 +291,7 @@ pub fn pull_reporting(
     };
     // Before the counts: a server that went back gives nothing to pull there.
     let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
-    if let Some(found) = team_tips::look(root, &remote, &head, Some(&team), opts)?
+    if let Some(found) = team_tips::look(root, &remote, &head, Some(&team), Excuses::Count, opts)?
         // What another branch dropped may stay for now: nothing here gets a new id, and a push looks.
         && !found.other
     {
@@ -679,7 +679,7 @@ fn checked(
         None if publishes => None,
         None => return Err(failed(format!("{tracking} does not name a commit"))),
     };
-    if let Some(found) = team_tips::look(root, remote, local, own.as_ref(), opts)? {
+    if let Some(found) = team_tips::look(root, remote, local, own.as_ref(), Excuses::Count, opts)? {
         return Err(team_tips::refusal(
             root,
             remote,

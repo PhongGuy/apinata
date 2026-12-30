@@ -300,16 +300,26 @@ pub(super) struct Found {
     pub(super) bases: Vec<(Vec<u8>, String)>,
 }
 
+/// Whether a drop may be excused because the default branch of another remote holds the commits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Excuses {
+    Count,
+    /// For a step that gives commits new ids, or that may take them out: an excuse can end, and only
+    /// the old ids tell then.
+    Ignore,
+}
+
 /// Look for commits in `local` that were dropped: by `own`, the branch mine is tied to, by the
 /// branches of `remote` together, or by those of another remote. No branch of either remote holds
-/// these now. `remote` is the one that is pushed to. When `own` dropped nothing, what a branch dropped
-/// doesn't count while the default branch of another remote holds it, unless its own remote's default
-/// branch dropped it too.
+/// these now. `remote` is the one that is pushed to. When `own` dropped nothing and `excuses` count,
+/// what a branch dropped doesn't matter while the default branch of another remote holds it, unless
+/// its own remote's default branch dropped it too.
 pub(super) fn look(
     root: &Path,
     remote: &str,
     local: &str,
     own: Option<&Team>,
+    excuses: Excuses,
     opts: &GitOptions,
 ) -> Result<Option<Found>, SyncError> {
     // My own upstream is asked by itself: together, a branch that still holds the commits hides them.
@@ -344,7 +354,7 @@ pub(super) fn look(
         }
     }
     if any {
-        bases = not_excused(root, local, &remotes, opts)?;
+        bases = not_excused(root, local, &remotes, excuses, opts)?;
     }
     let last = bases.iter().map(|(_, base)| base.clone()).collect();
     let last = independent(root, last, opts)?;
@@ -378,10 +388,11 @@ fn not_excused(
     root: &Path,
     local: &str,
     remotes: &[Fetched],
+    excuses: Excuses,
     opts: &GitOptions,
 ) -> Result<Vec<(Vec<u8>, String)>, SyncError> {
     let default = |remote: &Fetched| -> Option<Team> {
-        let main = remote.main.as_ref()?;
+        let main = remote.main.as_ref().filter(|_| excuses == Excuses::Count)?;
         let mut branches = remote.branches.iter();
         branches.find(|team| team.tracking == *main).cloned()
     };
@@ -1143,7 +1154,7 @@ pub(crate) fn keep_unsent(root: &Path, opts: &GitOptions) -> Result<(), SyncErro
         return Ok(());
     };
     let own = team(root, &up.remote, up.tracking, tip, opts)?;
-    if let Some(found) = look(root, &up.remote, &local, Some(&own), opts)? {
+    if let Some(found) = look(root, &up.remote, &local, Some(&own), Excuses::Ignore, opts)? {
         for (tracking, base) in &found.bases {
             keep(root, tracking, base, &local, opts)?;
         }

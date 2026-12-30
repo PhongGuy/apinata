@@ -1246,7 +1246,7 @@ fn to_the_fork(sb: &Sandbox, col: &Path) -> Result<Pushed, SyncError> {
 
 /// Bob's `dev` was merged into the first remote's `main`, and then he pushed it anew. I am on `work`,
 /// which goes to my fork, with that `main` in it and a commit of mine.
-fn reused(sb: &Sandbox, how: &str, forward: bool, published: bool) -> PathBuf {
+pub fn reused(sb: &Sandbox, how: &str, forward: bool, published: bool) -> PathBuf {
     let col = shared(sb);
     copied_to(sb, &col, "fork");
     let bob = copied_to(sb, &col, "bob");
@@ -1435,4 +1435,120 @@ fn without_a_known_main_branch_nothing_is_excused() {
         sb.git(&col, &["remote", "set-head", name, "--delete"]);
         refused_for("bob/dev", send(&sb, &col));
     }
+}
+
+/// A teammate's commit on my branch in the fork, with `name` in it.
+fn pushed_to_work(sb: &Sandbox, name: &str) {
+    let seed = sb.path().join("seed");
+    let fork = sb.path().join("fork.git");
+    let fork = fork.to_str().unwrap();
+    sb.git(&seed, &["fetch", "-q", fork, "work"]);
+    sb.git(&seed, &["switch", "-q", "--detach", "FETCH_HEAD"]);
+    local_commit(sb, &seed, name);
+    sb.git(&seed, &["push", "-q", fork, "HEAD:work"]);
+}
+
+/// The merge that a pull names instead of copying the commits, once it is run.
+fn merged_as_named(sb: &Sandbox, col: &Path) {
+    let head = rev(sb, col, "HEAD");
+    let text = team(sb, col).unwrap_err().to_string();
+    let start = "The history of bob/dev was replaced, and work has unsent commits that were removed \
+                 from it. The main branch of another remote still has them.";
+    assert!(text.starts_with(start), "{text}");
+    assert!(rev(sb, col, "HEAD") == head && clean(sb, col));
+    let (_, command) = text.split_once("folder: git ").unwrap();
+    let args: Vec<&str> = command.lines().next().unwrap().split(' ').collect();
+    assert_eq!(args[0], "merge");
+    sb.git(col, &args);
+}
+
+#[test]
+fn a_team_pull_does_not_copy_an_excused_drop() {
+    let sb = Sandbox::new();
+    let col = reused(&sb, "old base", false, true);
+    pushed_to_work(&sb, "theirs.txt");
+    merged_as_named(&sb, &col);
+    assert_eq!(team(&sb, &col).unwrap(), RebasePulled::UpToDate);
+    send(&sb, &col).unwrap();
+    for name in ["theirs.txt", "mine.txt", "one.txt"] {
+        sb.git(&col, &["show", &format!("fork/work:{name}")]);
+    }
+}
+
+#[test]
+fn an_excused_drop_is_found_after_the_named_merge() {
+    let sb = Sandbox::new();
+    let col = reused(&sb, "old base", false, true);
+    pushed_to_work(&sb, "theirs.txt");
+    merged_as_named(&sb, &col);
+    let args = ["push", "-q", "--force", "origin", "main~1:main"];
+    sb.git(&sb.path().join("seed"), &args);
+    sb.git(&col, &["fetch", "-q", "origin"]);
+    let got = send(&sb, &col);
+    assert!(
+        matches!(&got, Err(SyncError::Rewritten { other: true, .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_squash_does_not_fold_an_excused_drop() {
+    let sb = Sandbox::new();
+    let col = reused(&sb, "old base", false, true);
+    let head = rev(&sb, &col, "HEAD");
+    let (_, way) = refused_for("bob/dev", squash(&sb, &col));
+    assert_eq!(rev(&sb, &col, "HEAD"), head);
+    assert!(matches!(way, WayOut::Reset { .. }), "{way}");
+    run_named(&sb, &col, &way);
+    sb.git(&col, &["merge", "-q", "--ff-only", "origin/main"]);
+    send(&sb, &col).unwrap();
+    assert!(
+        kept(&sb, &col)
+            .iter()
+            .any(|name| rev(&sb, &col, name) == head)
+    );
+}
+
+#[test]
+fn the_named_merge_replaces_no_file_of_mine() {
+    let sb = Sandbox::new();
+    let col = reused(&sb, "old base", false, true);
+    pushed_to_work(&sb, "own.txt");
+    write(&col, ".git/info/exclude", "own.txt\n");
+    write(&col, "own.txt", "mine\n");
+    let got = team(&sb, &col);
+    let Err(SyncError::InTheWay { paths }) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(paths, ["own.txt"]);
+}
+
+/// A fetch doesn't move the remote's HEAD here, so the former main branch still counts as that one.
+#[test]
+fn an_outdated_main_branch_is_a_known_limit() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    copied_to(&sb, &col, "fork");
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "-c", "trunk", "main"]);
+    local_commit(&sb, &seed, "purged.txt");
+    sb.git(&seed, &["push", "-q", "origin", "trunk"]);
+    let bob = copied_to(&sb, &col, "bob");
+    sb.git(&seed, &["push", "-q", &bob, "trunk:main"]);
+    let origin = sb.path().join("origin.git");
+    let args = ["symbolic-ref", "HEAD", "refs/heads/trunk"];
+    sb.git(&origin, &args);
+    for name in ["origin", "bob"] {
+        sb.git(&col, &["fetch", "-q", name]);
+    }
+    let args = ["switch", "-q", "-c", "work", "--no-track", "origin/trunk"];
+    sb.git(&col, &args);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main:trunk"]);
+    sb.git(&col, &["fetch", "-q", "origin"]);
+    let checked = |main: &str| {
+        sb.git(&col, &["remote", "set-head", "origin", main]);
+        to_the_fork(&sb, &col)
+    };
+    refused_for("origin/trunk", checked("trunk"));
+    checked("main").unwrap();
 }

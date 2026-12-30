@@ -3238,13 +3238,16 @@ pull or push once more: Apinata looks again and names a new command if one is ne
 
 A push also stops when your branch still holds commits that were removed from
 another branch, even if you replaced that history yourself. This happens when you
-merged the other branch into yours, or made yours from it, before it was replaced
-or amended. The other branch can also be one of another remote, such as the project
-you made a fork of; the message then names it as `upstream/main`. A team collection
+merged the other branch into yours, or made yours from it, before it was replaced or
+amended. The other branch can also be one of another remote, such as the project you
+made a fork of; the message then names it as `upstream/main`. A team collection
 stops in the same way, with the command in the Team sync dialog; press Retry after
-you ran it. A pull by hand still works. Pushes go on stopping until the removed
-commits are out of your branch, however long ago they were removed. Git itself
-doesn't check this, so `git push` in a terminal sends the branch as it is.
+you ran it. If a teammate pushed while you have such work unsent that another
+remote's main branch still has, team sync stops and names a `git merge` instead. It
+keeps all your commits; press Retry after it. A pull by hand still works. Pushes go
+on stopping until the removed commits are out of your branch, however long ago they
+were removed. Git itself doesn't check this, so `git push` in a terminal sends the
+branch as it is.
 
 Know these limits:
 
@@ -3261,10 +3264,11 @@ Know these limits:
   it, once Apinata knows which branch that is; `git remote set-head <remote> --auto`
   tells it.
 - For the same reason, a removed commit can still be sent while another remote's main
-  branch has it. This happens when a commit was removed from a teammate's branch and
-  from the main project, but only the teammate's remote was fetched here since. It also
-  happens when it was removed from a side branch of the main project that a fork had
-  merged into its main branch.
+  branch has it. For example, the main project removed it too, but that wasn't fetched
+  here; or it was removed from a side branch that a fork had merged into its main
+  branch. The same happens when a project made another branch its main one and Apinata
+  still knows the old one. Fetching doesn't update that; run
+  `git remote set-head <remote> --auto` for each remote.
 - If a team collection has merged a branch and that one is replaced before your
   changes have reached the server, its removed commits can go along too.
 - If you push to another address than you fetch from, Apinata only notices a
