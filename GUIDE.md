@@ -2400,16 +2400,33 @@ found". The values of secret variables are kept in the system keychain, never in
 YAML files; a collection's proxy password or certificate passphrase goes to its
 git-ignored `.env`. Check for updates looks for a newer release.
 
-The icon strip along the left edge opens Search collection, History, Cookies and
-Preferences, and its last button switches the theme between System, Light and
-Dark; its tooltip says which is on. Search waits until a collection or a scratch
-request is open; History works with only the scratch pad listed too. Tab reaches
-the strip once, and Up, Down, Home and End move inside it. The strip stays when
-you hide the sidebar and goes when the window is narrow. The command palette has
-its entries at any width, Search collection only once a collection or scratch work
-is open. Where the strip shows, it takes its room from the sidebar, so at 100%
-zoom the tabs stay where they are at the default width and wider saved widths. In
-a narrow window a sidebar you open by hand is 200 px wide by default.
+The icon strip along the left edge has Requests, Search, Environments, History,
+Cookies, Preferences and Theme, each with its name under its icon. Requests hides
+and shows the request list, and Environments opens the current collection's
+environments; each is lit while what it opens is on screen. Theme switches between
+System, Light and Dark, and its tooltip says which is on. Search and Environments
+wait until a collection or a scratch request is open; History works with only the
+scratch pad listed too. Tab reaches the strip once, and Up, Down, Home and End move
+inside it. The strip stays when you hide the sidebar and goes when the window is
+narrow; the title bar then has a Manage environments button in its place. The
+command palette has the strip's entries at any width, Search collection and Manage
+environments only once a collection or scratch work is open.
+
+Show names in the icon strip, on the Appearance page of Preferences, turns the names
+off for a slimmer strip, and Show the icon strip hides all of it. Toggle icon strip
+names and Toggle icon strip in the command palette do the same. The request list
+keeps its width whichever you choose, unless it is wider than the window allows: the
+strip and the list together take at most two fifths of the window. In a narrow
+window a sidebar you open by hand is 200 px wide by default at 100% zoom.
+
+New, above the request list, makes an HTTP, GraphQL, WebSocket, Socket.IO, gRPC or
+MCP request, a folder or a collection. A new request or folder goes into the selected
+folder, or the folder of the selected request, and otherwise to the top level of the
+collection. Import beside it takes a collection, a curl command or an environment;
+a curl command always lands at the top level of the current collection. With nothing open,
+new requests and curl commands go to the scratch pad, and Folder and Environment wait
+until a collection is open. In a slim sidebar the two buttons show only their icons.
+The filter has the row below to itself, right above the list it filters.
 
 Ctrl+Enter sends the open request from anywhere in its tab, and cancels it while
 it runs. Enter in the URL field sends it too, but leaves a running request alone;

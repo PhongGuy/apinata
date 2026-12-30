@@ -265,12 +265,13 @@ fn the_close_button_is_the_last_tab_stop(cx: &mut TestAppContext) {
     assert_app_x(cx, s.win);
 }
 
-/// The Tab stops in the rows of each page: 54 in all, plus the close button.
+/// The Tab stops in the rows of each page: 56 in all, plus the close button.
 const PAGE_STOPS: [(&str, usize); 9] = [
     // Two boxes.
     ("prefs-general", 2),
-    // Theme 3, light and dark 2, interface font 2, layout 2, title bar 2, zoom 2, density 3.
-    ("prefs-appearance", 16),
+    // Theme 3, light and dark 2, interface font 2, layout 2, title bar 2, zoom 2, density 3,
+    // the icon strip and its names 2.
+    ("prefs-appearance", 18),
     // Font 2, two sizes with resets 4, two boxes, key map 4.
     ("prefs-editor", 12),
     // Verify, size, timeout, version 3, proxy 4, CA file 2, three boxes.
@@ -309,7 +310,7 @@ fn every_page_keeps_its_tab_stops(cx: &mut TestAppContext) {
         assert_eq!(stops, BEFORE_ROWS + rows + 1, "{page}");
     }
     let all: usize = PAGE_STOPS.iter().map(|(_, rows)| rows).sum();
-    assert_eq!(all, 54);
+    assert_eq!(all, 56);
 }
 
 // A dialog whose cancel refuses to close keeps refusing when Enter lands on its x.

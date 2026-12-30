@@ -47,7 +47,8 @@ pub const NEW_REQUEST_COMMANDS: [&str; 6] = [
 /// The label of the submenu that holds the imports.
 pub const IMPORT_MENU: &str = "Import";
 
-const IMPORT_COMMANDS: [&str; 3] = [
+/// Command ids of the imports the Import submenu holds, in order.
+pub const IMPORT_COMMANDS: [&str; 3] = [
     "collection.import",
     "collection.import_curl",
     "environment.import",
@@ -100,6 +101,27 @@ const MENU: [&[Shape]; 4] = [
     ],
 ];
 
+/// Why a row that acts on a collection is greyed out with none open.
+pub const NO_COLLECTION_TIP: &str = "Open a collection to use this";
+
+/// Appends a row for each command of `ids` to `menu`, labelled as in a submenu. A command in
+/// `off` is greyed out and says it needs a collection.
+pub fn command_rows(menu: PopupMenu, ids: &[&'static str], off: &[&str]) -> PopupMenu {
+    let mut commands = registry();
+    ids.iter().fold(menu, |menu, id| {
+        let label = submenu_row_label(id);
+        if off.contains(id) {
+            return menu.item(greyed_entry(label, NO_COLLECTION_TIP, Placement::Right));
+        }
+        let found = commands.iter().position(|c| c.id == *id);
+        let target = found.and_then(|ix| commands.swap_remove(ix).targets.into_iter().next());
+        match target {
+            Some(target) => menu.menu(label, target.action),
+            None => menu,
+        }
+    })
+}
+
 /// The label of command `id`'s row inside a submenu: short where the submenu's own label says
 /// the rest, the command's name otherwise.
 pub fn submenu_row_label(id: &str) -> &'static str {
@@ -110,7 +132,8 @@ pub fn submenu_row_label(id: &str) -> &'static str {
         "collection.new_socketio_request" => "Socket.IO",
         "collection.new_grpc_request" => "gRPC",
         "collection.new_mcp_request" => "MCP",
-        "collection.import" => "Collection…",
+        "collection.new_folder" => "Folder",
+        "collection.new" | "collection.import" => "Collection…",
         "collection.import_curl" => "curl command…",
         "environment.import" => "Environment…",
         _ => crate::commands::label(id),
@@ -407,7 +430,7 @@ fn disabled_commands(scratch_only: bool, updates: bool) -> Vec<(&'static str, &'
         .flat_map(Row::entries)
         .filter_map(|e| {
             let reason = if scratch_only && COLLECTION_ONLY.contains(&e.id) {
-                "Open a collection to use this"
+                NO_COLLECTION_TIP
             } else if !updates && e.id == "view.check_for_updates" {
                 crate::updates::NOT_CONFIGURED
             } else {

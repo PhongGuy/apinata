@@ -25,7 +25,7 @@ use crate::preferences::{
 };
 use crate::shortcuts::{Overrides, effective};
 use crate::sidebar::{
-    ClearFilter, ClearSelection, EnterTree, ExtendDown, ExtendUp, FILTER_CONTEXT,
+    ACTIONS_CONTEXT, ClearFilter, ClearSelection, EnterTree, ExtendDown, ExtendUp, FILTER_CONTEXT,
     KEY_CONTEXT as SIDEBAR, LeaveTree, OpenRowMenu, OpenSelected, PreviewSelected, RunSelected,
 };
 use crate::ui::{
@@ -68,6 +68,10 @@ actions!(
         ToggleTheme,
         /// Shows or hides line numbers in the code editors and the response body.
         ToggleLineNumbers,
+        /// Shows or hides the icon strip along the window's left edge.
+        ToggleIconStrip,
+        /// Shows or hides the names under the icon strip's icons.
+        ToggleStripNames,
         /// Opens the environments tab of the current collection.
         OpenEnvironments,
         /// Opens the settings tab of the current collection.
@@ -190,6 +194,8 @@ pub fn fixed_bindings() -> Vec<KeyBinding> {
         // Anywhere else in the sidebar, Escape clears the filter too, after the tree's own
         // Escape has passed; with the filter empty it returns to the tree.
         KeyBinding::new("escape", ClearFilter, Some(SIDEBAR)),
+        // Not from the buttons above the filter, where Escape has only a menu to close.
+        KeyBinding::new("escape", NoAction, Some(ACTIONS_CONTEXT)),
         // Nor from the rename input inside the tree, while the tree itself still sends.
         KeyBinding::new(
             secondary!("enter"),

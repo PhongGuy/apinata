@@ -94,12 +94,26 @@ const CONTROLS: [(&str, &str); 11] = [
     ("title-bar", "env-select"),
     ("title-bar", "environments"),
     ("title-bar", "app-menu"),
-    ("icon-strip", "strip-search"),
+    ("icon-strip", "strip-requests"),
     ("status-bar", "toggle-sidebar"),
     ("status-bar", "app-version"),
     ("status-bar", "toggle-console"),
     ("status-bar", "toggle-layout"),
 ];
+
+// Turns the icon strip on or off and gives the controls to check then: the title bar's while it
+// is off, since the bar has its environments button only then, and the others while it is on.
+fn with_strip(
+    cx: &mut TestAppContext,
+    s: &Started,
+    on: bool,
+) -> impl Iterator<Item = (&'static str, &'static str)> + use<> {
+    set_prefs(cx, |p| p.show_icon_strip = on);
+    frame(cx, s.win);
+    CONTROLS
+        .into_iter()
+        .filter(move |(scope, _)| (*scope == "title-bar") != on)
+}
 
 // Keyboard focus on each control draws the theme's ring colour whole (opaque), solid, and at
 // 3:1 against the bar behind it, as a tab's ring does.
@@ -109,7 +123,11 @@ fn bar_controls_draw_a_solid_ring_at_three_to_one(cx: &mut TestAppContext) {
     use gpui_kit::component::{ActiveTheme as _, ThemeMode};
     let sb = Sandbox::new();
     let (_col, s) = one_changed(cx, &sb);
-    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+    for (mode, on) in [ThemeMode::Light, ThemeMode::Dark]
+        .into_iter()
+        .flat_map(|mode| [(mode, true), (mode, false)])
+    {
+        let controls = with_strip(cx, &s, on);
         cx.update(|cx| {
             set_mode(mode, None, cx);
             set(Modality::Keyboard, cx);
@@ -118,7 +136,7 @@ fn bar_controls_draw_a_solid_ring_at_three_to_one(cx: &mut TestAppContext) {
             let t = cx.theme();
             (t.ring, t.title_bar, t.sidebar, t.status_bar)
         });
-        for (scope, id) in CONTROLS {
+        for (scope, id) in controls {
             tab_to(cx, s.win, id);
             let rings = rings_around(cx, &s, scope, id);
             assert!(!rings.is_empty(), "{mode:?} {id}: no ring is drawn");
@@ -142,7 +160,11 @@ fn bar_controls_draw_a_solid_ring_at_three_to_one(cx: &mut TestAppContext) {
 fn a_mouse_press_leaves_no_ring_on_bar_controls(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let (_col, s) = one_changed(cx, &sb);
-    for (scope, id) in CONTROLS {
+    let on = with_strip(cx, &s, true).map(|c| (true, c));
+    let off = with_strip(cx, &s, false).map(|c| (false, c));
+    for (strip, (scope, id)) in on.chain(off) {
+        set_prefs(cx, |p| p.show_icon_strip = strip);
+        frame(cx, s.win);
         tab_to(cx, s.win, id);
         cx.update(|cx| set(Modality::Pointer, cx));
         let rings = rings_around(cx, &s, scope, id);
@@ -168,18 +190,20 @@ fn bar_controls_keep_their_place_when_the_ring_appears(cx: &mut TestAppContext) 
             CONTROLS
                 .iter()
                 .filter(|(scope, _)| *scope == "title-bar")
-                .map(|(_, id)| bar.find(*id).bounds())
+                .filter_map(|(_, id)| Some(bar.try_find(*id)?.bounds()))
                 .collect::<Vec<_>>()
         })
         .unwrap()
     };
-    for (scope, id) in CONTROLS {
-        let before = places(cx);
-        tab_to(cx, s.win, id);
-        assert_eq!(
-            places(cx),
-            before,
-            "{scope} {id}: the bar moved under the ring"
-        );
+    for strip in [true, false] {
+        for (scope, id) in with_strip(cx, &s, strip) {
+            let before = places(cx);
+            tab_to(cx, s.win, id);
+            assert_eq!(
+                places(cx),
+                before,
+                "{scope} {id}: the bar moved under the ring"
+            );
+        }
     }
 }

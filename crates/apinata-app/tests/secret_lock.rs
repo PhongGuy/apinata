@@ -1663,10 +1663,8 @@ mod held {
             store.delete(&key).unwrap();
         }
         let s = started_with_store(cx, &col, store.clone());
-        cx.update_window(s.win, |_, w, cx| {
-            w.within("title-bar").click("environments", cx)
-        })
-        .unwrap();
+        cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+            .unwrap();
         frame(cx, s.win);
         type_at_end(cx, s.win, None, ("env-name", 1usize), "old");
         cx.run_until_parked();
@@ -1897,10 +1895,8 @@ mod tabs {
         let col = write_tree(&[("opencollection.yml", ROOT), ("environments/dev.yml", &dev)]);
         let (store, key) = seeded(&col);
         let s = started_with_store(cx, &col, store.clone());
-        cx.update_window(s.win, |_, w, cx| {
-            w.within("title-bar").click("environments", cx)
-        })
-        .unwrap();
+        cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+            .unwrap();
         frame(cx, s.win);
         type_at_end(cx, s.win, None, ("env-name", 1usize), "old");
         cx.run_until_parked();
@@ -1960,10 +1956,8 @@ mod tabs {
         let root = s.root.clone();
         s.ws.update(cx, |w, cx| w.send(&root, edit_url("a.yml", "http://y"), cx));
         cx.run_until_parked();
-        cx.update_window(s.win, |_, w, cx| {
-            w.within("title-bar").click("environments", cx)
-        })
-        .unwrap();
+        cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+            .unwrap();
         frame(cx, s.win);
         type_at_end(cx, s.win, None, ("env-name", 1usize), "old");
         cx.run_until_parked();
@@ -2141,10 +2135,8 @@ mod tabs {
             store.clone(),
         );
         let _lock = held.into_inner().expect("the drafts lock is free");
-        cx.update_window(s.win, |_, w, cx| {
-            w.within("title-bar").click("environments", cx)
-        })
-        .unwrap();
+        cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+            .unwrap();
         frame(cx, s.win);
         type_at_end(cx, s.win, None, ("env-name", 1usize), "old");
         cx.run_until_parked();

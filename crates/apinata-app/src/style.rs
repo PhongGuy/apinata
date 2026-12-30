@@ -489,16 +489,30 @@ pub const EDITOR_HEIGHT: Rems = ui(300.);
 pub const JWT_BLOCK_MAX_HEIGHT: Rems = ui(240.);
 /// Size of the app icon in the no-collection state.
 pub const APP_ICON_SIZE: Rems = ui(64.);
-/// The width of the icon strip and the sidebar together when the session has none; it follows
-/// the zoom, while a dragged width is saved and restored as px.
+/// The width of the sidebar and [`STRIP_ALLOWANCE`] together when the session has none; it
+/// follows the zoom, while a dragged width is saved and restored as px.
 pub const SIDEBAR_WIDTH: Rems = ui(240.);
 /// The most of the window's width the icon strip and the sidebar take together; a wider
 /// preferred width is kept but not shown.
 pub const SIDEBAR_MAX_SHARE: f32 = 0.4;
-/// Width of the icon strip along the window's left edge, its end border included.
+/// Width of the icon strip along the window's left edge without names, its end border included.
 pub const STRIP_WIDTH: Rems = ui(40.);
+/// Width of the icon strip with a name under each icon: "Environments", the longest, beside
+/// the button's padding and focus ring.
+pub const STRIP_NAMED_WIDTH: Rems = ui(84.);
+/// What a saved sidebar width counts beside the panel, whatever the strip's real width, so
+/// showing or hiding the strip or its names never moves the panel's edge.
+pub const STRIP_ALLOWANCE: Rems = STRIP_WIDTH;
 /// Side of a square icon strip button.
 pub const STRIP_BUTTON: Rems = ui(32.);
+/// Width of an icon strip button with a name.
+pub const STRIP_NAMED_BUTTON: Rems = ui(76.);
+/// Height of an icon strip button with a name.
+pub const STRIP_NAMED_HEIGHT: Rems = ui(44.);
+/// Size of a name in the icon strip.
+pub const STRIP_NAME_TEXT: Rems = ui(11.);
+/// Width of the accent edge on an icon strip button whose view shows.
+pub const STRIP_EDGE: Pixels = px(2.);
 /// Side of the icon in an icon strip button.
 pub const STRIP_ICON: Rems = ui(18.);
 /// The part of the narrowest sidebar that follows the zoom, unless the cap is narrower
@@ -508,6 +522,12 @@ pub const SIDEBAR_MIN: Rems = ui(158.);
 /// The filter input's side paddings (11 each) and icon gap (6), fixed px at every zoom,
 /// which the narrowest sidebar adds to [`SIDEBAR_MIN`].
 pub const SIDEBAR_MIN_FIXED: Pixels = px(28.);
+
+/// What a button with an icon and a name is wide beside the name's own width: the kit's paddings,
+/// icon and gap.
+pub const NAMED_BUTTON_FACE: Rems = rems(2.5);
+/// Side of the square icon buttons at the sidebar's top.
+pub const SIDEBAR_ACTION: Rems = rems(2.);
 
 /// The narrowest a drag takes the sidebar at `window`'s zoom.
 pub fn sidebar_min(window: &Window) -> Pixels {
@@ -528,35 +548,25 @@ pub struct SideRoom {
     pub range: std::ops::Range<Pixels>,
 }
 
-/// Divides the side region. `preferred` is the wanted width of strip and panel together,
-/// also where the strip is not `shown`; `panel_min` is the narrowest panel. What shows never
-/// passes `cap`, which wins over the minimum.
+/// Divides the side region. `preferred` is the wanted width of the panel and the fixed
+/// `allowance` beside it; `strip` is the width the strip really takes, zero while hidden;
+/// `panel_min` is the narrowest panel. What shows never passes `cap`, which wins over the
+/// minimum.
 pub fn side_room(
     preferred: Pixels,
+    allowance: Pixels,
     strip: Pixels,
-    shown: bool,
     panel_min: Pixels,
     cap: Pixels,
 ) -> SideRoom {
-    let most = if shown { cap - strip } else { cap };
+    let most = cap - strip;
     let least = panel_min.min(most);
     SideRoom {
-        panel: (preferred - strip).max(least).min(most),
+        panel: (preferred - allowance).max(least).min(most),
         range: least..most,
     }
 }
 
-/// The part of the narrowest filter field that shows its key hint which follows the zoom:
-/// icon (11.5), placeholder (41) and hint (42), measured at 100%.
-pub const FILTER_HINT_MIN_CONTENT: Rems = ui(95.);
-/// What the kit input adds around them at every zoom: two side paddings of 11 px and a 6 px
-/// gap on either side of the text.
-pub const FILTER_HINT_FIXED: Pixels = px(34.);
-
-/// The narrowest filter field that shows its key hint, at `window`'s zoom.
-pub fn filter_hint_min_field(window: &Window) -> Pixels {
-    resolve(FILTER_HINT_MIN_CONTENT, window) + FILTER_HINT_FIXED
-}
 /// The console dock's height each time it opens; neither it nor a dragged height is kept.
 pub const DOCK_HEIGHT: Rems = ui(240.);
 /// The least height of a settings or runner view; a shorter tab area scrolls it.

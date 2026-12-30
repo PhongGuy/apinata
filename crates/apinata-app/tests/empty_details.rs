@@ -224,6 +224,9 @@ fn a_request_dragged_onto_the_empty_row_moves_into_the_folder(cx: &mut TestAppCo
 fn with_nothing_open_the_environment_controls_are_locked(cx: &mut TestAppContext) {
     use apinata_app::shell::NO_COLLECTION_ENV_TIP;
     let s = started_blank(cx, blank_data_dir());
+    // Its environments button stands in the bar only without the icon strip.
+    set_prefs(cx, |p| p.show_icon_strip = false);
+    frame(cx, s.win);
     cx.update_window(s.win, |_, w, _| {
         assert_ne!(w.find("env-select").disabled(), Some(true), "picker");
         let manage = w.find("environments");
@@ -253,6 +256,9 @@ fn with_nothing_open_the_environment_controls_are_locked(cx: &mut TestAppContext
 fn with_a_collection_open_the_environment_controls_work(cx: &mut TestAppContext) {
     let col = collection();
     let s = started(cx, &col);
+    // Its environments button stands in the bar only without the icon strip.
+    set_prefs(cx, |p| p.show_icon_strip = false);
+    frame(cx, s.win);
     cx.update_window(s.win, |_, w, _| {
         assert_ne!(w.find("env-select").disabled(), Some(true), "select");
         let manage = w.find("environments");

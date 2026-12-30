@@ -143,10 +143,8 @@ fn the_environment_cells_read_at_1000x700_and_200_percent(cx: &mut TestAppContex
         let p = cx.global::<AppState>().settings.clone();
         p.update(cx, |p, cx| p.update(cx, |s: &mut Settings| s.zoom = 2.0));
     });
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     frame(cx, s.win);
     for id in ["env-name", "env-value"] {

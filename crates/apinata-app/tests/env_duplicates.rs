@@ -379,10 +379,8 @@ fn a_tab_close_asks_before_dropping_a_twins_typing(cx: &mut TestAppContext) {
     ]);
     let store = Arc::new(MemoryStore::new());
     let s = started_with_store(cx, &col, store.clone());
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     type_at_end(cx, s.win, None, ("env-value", 1usize), "typed");
     cx.run_until_parked();

@@ -319,6 +319,10 @@ pub trait ChooseButton: Sized {
     /// [`theme::toggle_edge`] with no fill while off, and filled with the
     /// [`SelectedStyle::Toggle`] look inside the accent edge while on.
     fn toggle(self, on: bool, cx: &App) -> Self;
+
+    /// `self` as the way to a view that stays on screen, announced as pressed and drawn in the
+    /// [`SelectedStyle::Ghost`] look while the view is `shown`.
+    fn view_shown(self, shown: bool, cx: &App) -> Self;
 }
 
 impl ChooseButton for Button {
@@ -337,6 +341,10 @@ impl ChooseButton for Button {
             .border_color(edge)
             .when(!on, |b| b.bg(cx.theme().transparent))
             .choose(on, SelectedStyle::Toggle, cx)
+    }
+
+    fn view_shown(self, shown: bool, cx: &App) -> Self {
+        self.toggled(shown).choose(shown, SelectedStyle::Ghost, cx)
     }
 }
 
@@ -1909,7 +1917,28 @@ pub fn icon_button(
     action: Option<&dyn Action>,
     cx: &App,
 ) -> Button {
-    let button = icon_base(id, icon, tooltip, cx);
+    tipped(icon_base(id, icon, tooltip, cx), tooltip, action)
+}
+
+/// An [`icon_button`] without its icon: the caller adds everything it shows as a child and sets
+/// its size.
+pub fn face_button(
+    id: impl Into<ElementId>,
+    tooltip: &str,
+    action: Option<&dyn Action>,
+    cx: &App,
+) -> Button {
+    debug_assert!(!tooltip.trim().is_empty(), "the button needs a name");
+    let button = Button::new(id)
+        .solid_ring(cx)
+        .ghost()
+        .compact()
+        .accessibility_label(tooltip.to_string());
+    tipped(button, tooltip, action)
+}
+
+// `button` with `tooltip`; with an action, the tooltip shows its key and a click runs it.
+fn tipped(button: Button, tooltip: &str, action: Option<&dyn Action>) -> Button {
     match action {
         Some(action) => {
             let owned = action.boxed_clone();

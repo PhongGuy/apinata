@@ -197,10 +197,8 @@ fn open_env(cx: &mut TestAppContext, n: usize) -> (tempfile::TempDir, Started) {
 fn open_env_file(cx: &mut TestAppContext, env: &str) -> (tempfile::TempDir, Started) {
     let col = write_tree(&[("opencollection.yml", ROOT), ("environments/dev.yml", env)]);
     let s = started(cx, &col);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     (col, s)
 }

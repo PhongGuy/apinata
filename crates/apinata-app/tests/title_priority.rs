@@ -60,6 +60,8 @@ fn long_named_changed(cx: &mut TestAppContext, sb: &Sandbox) -> (tempfile::TempD
     sb.commit_all(col.path(), "init");
     write(col.path(), "a.yml", &request("a", "http://x/changed"));
     let s = started(cx, &col);
+    // Its environments button stands in the bar only without the icon strip.
+    set_prefs(cx, |p| p.show_icon_strip = false);
     let options = sb.options();
     s.ws.update(cx, |w, cx| w.set_git(Some(options), cx));
     frame(cx, s.win);

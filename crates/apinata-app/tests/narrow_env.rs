@@ -85,10 +85,8 @@ fn collection(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
     let col = write_tree(&[("opencollection.yml", ROOT), ("environments/dev.yml", FILE)]);
     let (store, _key) = seeded(&col);
     let s = started_with_store(cx, &col, store);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     frame(cx, s.win);
     (col, s)
 }
@@ -167,10 +165,8 @@ fn a_wide_collection_editor_has_no_sideways_scrolling(cx: &mut TestAppContext) {
 fn the_empty_state_still_centres(cx: &mut TestAppContext) {
     let col = write_tree(&[("opencollection.yml", ROOT)]);
     let s = started(cx, &col);
-    cx.update_window(s.win, |_, w, cx| {
-        w.within("title-bar").click("environments", cx)
-    })
-    .unwrap();
+    cx.update_window(s.win, |_, w, cx| click_environments(w, cx))
+        .unwrap();
     resize(cx, s.win, 1000., 700.);
     assert!(!present(cx, s.win, X_BAR));
     let (pane, group) = (

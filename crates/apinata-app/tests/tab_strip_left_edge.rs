@@ -18,10 +18,10 @@ fn settle_motion(cx: &mut TestAppContext, win: AnyWindowHandle) {
 }
 
 // Opens `count` request tabs and, for each window width, activates each tab in turn and checks
-// no tab is cut by the strip's left edge. Scrolled to its end the strip may have no room to
-// hide a cut tab nor show it without cutting the chosen one; such a sliver then shows no
-// glyph in its slot until a readable run of its name shows. Returns how many checks found the
-// strip scrolled.
+// no tab is cut by the strip's left edge. Scrolled to its end, or too narrow for two tabs and a
+// fade, the strip may have no room to hide a cut tab nor show it without cutting the chosen
+// one; such a sliver then shows no glyph in its slot until a readable run of its name shows.
+// Returns how many checks found the strip scrolled.
 fn never_cut(cx: &mut TestAppContext, count: usize, widths: impl Iterator<Item = u32>) -> usize {
     let files: Vec<(String, String)> = (0..count)
         .map(|i| {
@@ -51,8 +51,11 @@ fn never_cut(cx: &mut TestAppContext, count: usize, widths: impl Iterator<Item =
                     let view = w.find("tab-strip-viewport").bounds();
                     let at_end = w.try_find("tab-strip-fade-right").is_none();
                     let fade = w.try_find("tab-strip-fade-left").map(|f| f.bounds());
-                    // Only at the strip's end may a tab stay cut, and then its slot is empty
-                    // unless a readable run of its name shows.
+                    let chosen = w.within("tab-strip").find(pick).bounds();
+                    let fade_w =
+                        apinata_app::style::resolve(apinata_app::style::STRIP_FADE_WIDTH, w);
+                    // Only with no room may a tab stay cut, and then its slot is empty unless a
+                    // readable run of its name shows.
                     let readable =
                         apinata_app::style::resolve(apinata_app::style::TAB_READABLE_WIDTH, w);
                     let cut: Vec<String> = (0..count)
@@ -63,7 +66,11 @@ fn never_cut(cx: &mut TestAppContext, count: usize, widths: impl Iterator<Item =
                             let glyph = w.try_find(("tab-close", ix)).is_some()
                                 || w.try_find(("dirty", ix)).is_some()
                                 || w.try_find(("tab-pin", ix)).is_some();
-                            let quiet = at_end && !glyph;
+                            // Shown whole it would push the chosen tab under the right fade,
+                            // and hidden it would pull that tab under the left one.
+                            let no_room = chosen.right() - b.left() + fade_w > view.size.width
+                                && chosen.left() - b.right() < fade_w;
+                            let quiet = (at_end || no_room) && !glyph;
                             let name = w.find(("tab-name", ix)).bounds();
                             let shows = name.right() - view.left() >= readable - px(1.);
                             (cut && !quiet && !shows).then(|| format!("tab {ix} {b:?}"))
