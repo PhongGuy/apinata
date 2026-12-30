@@ -470,13 +470,22 @@ fn name_foreign(top: &Path, changes: &[Change]) {
     }
 }
 
-/// Both refs, each with its id and the parents of its commit, from one git call. A ref whose commit
-/// git cannot read is `Unfinished`. A git that lists neither has no repository or refuses this one,
+/// Both refs, each with its id and the parents of its commit, from one git call. A ref whose file or
+/// commit git cannot read is `Unfinished`. A git that lists neither has no repository or refuses this one,
 /// which the caller's own git call reports.
 fn records(root: &Path, options: &GitOptions) -> Result<Records, GitError> {
     // Not `rev-parse`, which would also take a tag or branch of this name that a fetch brought.
     let list = |format: &str, names: &[&str]| -> Result<Option<String>, GitError> {
         let out = run::git(&[&["for-each-ref", format], names].concat(), root, options)?;
+        // A file that holds no id is no failure to git, which only warns of it.
+        let told = String::from_utf8_lossy(&out.stderr);
+        let broken = |name: &&&str| {
+            let warning = format!("warning: ignoring broken ref {name}");
+            told.lines().any(|line| line == warning)
+        };
+        if let Some(name) = names.iter().find(broken) {
+            return Err(broken_file(root, name, options));
+        }
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         Ok(out.status.success().then_some(text))
     };
@@ -1715,8 +1724,22 @@ fn not_closed(e: GitError) -> GitError {
     ))
 }
 
-/// Git cannot read the commit of the ref `name`, so nobody knows which files its pull was about.
+/// Git cannot read the commit of the ref `name`.
 fn unreadable(name: &str) -> GitError {
+    no_record(name, &format!("run git update-ref -d {name}"))
+}
+
+/// The file behind the ref `name` holds no id. Git also refuses to delete such a ref.
+fn broken_file(root: &Path, name: &str, options: &GitOptions) -> GitError {
+    let file = match git_dir(root, options) {
+        Some(dir) => dir.join(name).display().to_string(),
+        None => format!("{name} in git's folder"),
+    };
+    no_record(name, &format!("delete the file {file}"))
+}
+
+/// Nobody knows which files the pull behind the ref `name` was about; `way_out` gets rid of it.
+fn no_record(name: &str, way_out: &str) -> GitError {
     let (what, look) = match name {
         LEFT_REF => (
             "A pull is done, but git cannot read its record, so a file your team deleted may still \
@@ -1729,7 +1752,7 @@ fn unreadable(name: &str) -> GitError {
         ),
     };
     GitError::Unfinished(format!(
-        "{what}. Apinata changed nothing. {look}, then run git update-ref -d {name} and try again."
+        "{what}. Apinata changed nothing. {look}, then {way_out} and try again."
     ))
 }
 
@@ -3343,6 +3366,79 @@ mod tests {
             assert_eq!(bed.read("a.txt"), "old\n");
             assert_eq!(bed.read("gone.yml"), "theirs\n");
             assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    /// Put `bytes` in the file behind the ref `name` in the git folder `dir`.
+    fn break_ref(dir: &Path, name: &str, bytes: &[u8]) {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// Delete the file that `text` tells to delete.
+    fn follow_advice(text: &str) {
+        let (_, rest) = text.split_once("delete the file ").expect(text);
+        let (path, _) = rest.split_once(" and try again.").expect(text);
+        fs::remove_file(path).expect(path);
+    }
+
+    /// What a power loss or a failing disk leaves of a ref file.
+    const BROKEN: [&[u8]; 3] = [b"", b"no id\n", &[0; 41]];
+
+    #[test]
+    fn a_broken_move_ref_is_named_until_its_file_goes() {
+        for bytes in BROKEN {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+            bed.write("a.txt", "new te");
+            break_ref(&bed.root.join(".git"), MOVE_REF, bytes);
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.contains("may be half done"), "{text}");
+            assert!(!text.contains("update-ref"), "{text}");
+            assert!(crate::commit_all(&bed.root, "m", &bed.opts).is_err());
+            assert_eq!((bed.head(), bed.read("a.txt")), (local, "new te".into()));
+            follow_advice(&text);
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("a.txt"), "new te");
+        }
+    }
+
+    #[test]
+    fn a_broken_record_does_not_hide_a_move() {
+        for bytes in BROKEN {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))]);
+            let target = bed.commit(&[("a.txt", Some("new\n")), ("gone.yml", None)]);
+            started(&bed, &local, &target);
+            bed.write("a.txt", "new\n");
+            break_ref(&bed.root.join(".git"), LEFT_REF, bytes);
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.starts_with("A pull is done, but "), "{text}");
+            assert!(!text.contains("update-ref"), "{text}");
+            assert_eq!(bed.status(), " M a.txt\n");
+            assert!(marked(&bed));
+            follow_advice(&text);
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(
+                (bed.read("a.txt"), bed.status()),
+                ("old\n".into(), String::new())
+            );
+            assert!(!marked(&bed));
+        }
+    }
+
+    #[test]
+    fn a_broken_ref_in_a_linked_worktree_is_named_by_its_own_file() {
+        let bed = Bed::new();
+        bed.commit(&[("a.txt", Some("old\n"))]);
+        let side = bed.dir().join("side");
+        bed.git(&["worktree", "add", "-q", side.to_str().unwrap()]);
+        for name in [MOVE_REF, LEFT_REF] {
+            break_ref(&git_dir(&side, &bed.opts).unwrap(), name, b"");
+            settle_move(&bed.root, &bed.opts).unwrap();
+            follow_advice(&unfinished(settle_move(&side, &bed.opts)));
+            settle_move(&side, &bed.opts).unwrap();
         }
     }
 }
