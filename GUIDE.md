@@ -3116,22 +3116,25 @@ and Team workspaces in the command palette brings it back. It lists each
 server's workspaces: Open clones one and opens it as a collection, a server
 admin can create a new one, and Sign out leaves that server.
 
-A team collection syncs by itself: saved changes are committed and pushed, and
-your teammates' changes are pulled in, so its Switch branch dialog has no Pull
-or Push. The status bar shows each team collection's sync state, and clicking
-it opens the Team sync dialog, which says what holds the sync up and how to
-clear it. When two people changed the same request, Compare shows both sides,
-and Keep theirs or Use mine settles it. When you deleted a file that a teammate
-changed, Delete again moves it to the trash; without a trash it asks before
-deleting it for good. If you renamed a file and your new name clashes, the old
-file stays until you delete it again. If the name of the file or of a folder above
-it is spelled differently on disk by then, even only in capitals, Delete again and
-Use mine change nothing and say so. Use mine does the same when a file now has the
-name of the folder your side was in: rename that file first, then choose Use mine
-again. Offline, changes are committed and pushed once the server is back. If a
-teammate's changes meet several commits of yours that aren't pushed yet, sync may
-combine yours into one, and messages that you wrote yourself are then gone from the
-branch. Syncing needs git 2.31 or newer.
+A team collection syncs by itself: saved changes are committed and pushed, and your
+teammates' changes are pulled in, so its Switch branch dialog has no Pull or Push.
+The status bar shows each team collection's sync state, and clicking it opens the
+Team sync dialog, which says what holds the sync up and how to clear it. When two
+people changed the same request, Compare shows both sides, and Keep theirs or Use
+mine settles it. When you deleted a file that a teammate changed, Delete again moves
+it to the trash; without a trash it asks before deleting it for good. If you renamed
+a file and your new name clashes, the old file stays until you delete it again. When
+one of you deletes a file that the other renamed, the renamed file stays and nobody
+is told. Delete it as well if you don't need it. If a teammate changed the text of a
+file that you renamed, and another file clashes, both files stay: theirs under the
+old name, listed as a clash, and yours with the older text. If the name of the file
+or of a folder above it is spelled differently on disk by then, even only in
+capitals, Delete again and Use mine change nothing and say so. Use mine does the
+same when a file now has the name of the folder your side was in: rename that file
+first, then choose Use mine again. Offline, changes are committed and pushed once
+the server is back. When a teammate's changes meet commits of yours that aren't
+pushed yet, sync may put yours into one new commit, and messages that you wrote
+yourself are then gone from the branch. Syncing needs git 2.31 or newer.
 
 Automatic sync never sends a new `.env`, since it may hold secrets; to share one
 on purpose, commit it by hand with `git add -f`.

@@ -1247,3 +1247,200 @@ fn a_moved_file_whose_old_name_i_made_a_folder_is_refused_when_it_clashes() {
     assert_eq!(told(pulled(&sb, &col)), rename_mine("g"));
     assert_eq!(state(&sb, &col), before);
 }
+
+/// Two commits of mine that the replay keeps, beside one of theirs.
+const KEPT: [Made<'static>; 4] = [
+    (&[("k", "k\n")], &[]),
+    (&[("k", "k\n"), ("m", "m\n")], &[0]),
+    (&[("k", "k\n"), ("m", "m\n"), ("n", "n\n")], &[1]),
+    (&[("k", "k\n"), ("t", "t\n")], &[0]),
+];
+
+/// Two commits of mine that become one: the second takes back what the team has too.
+const JOINED: [Made<'static>; 4] = [
+    (&[("k", "k\n")], &[]),
+    (&[("k", "k\n"), ("new", "n\n")], &[0]),
+    (&[("k", "k\n"), ("users", "n\n")], &[1]),
+    (&[("k", "k\n"), ("new", "n\n")], &[0]),
+];
+
+const JOINED_ENDS: Files<'static> = &[("k", "k\n"), ("new", "n\n"), ("users", "n\n")];
+
+/// Both sides changed `k`.
+const CLASH: [Made<'static>; 3] = [
+    (&[("k", "k\n")], &[]),
+    (&[("k", "mine\n")], &[0]),
+    (&[("k", "theirs\n")], &[0]),
+];
+
+/// No worktree, folder, open merge or rebase, or ref of a pull is left.
+fn nothing_left(sb: &Sandbox, col: &Path) {
+    let names = fs::read_dir(col.join(".git")).unwrap();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let ours: Vec<_> = names
+        .filter(|name| name.starts_with("apinata-replay-") || name.starts_with("apinata-move-"))
+        .collect();
+    assert!(ours.is_empty(), "{ours:?}");
+    let list = sb.git(col, &["worktree", "list", "--porcelain"]);
+    let trees = list.lines().filter(|line| line.starts_with("worktree "));
+    assert_eq!(trees.count(), 1, "{list}");
+    // Every pull notes the team's last tip below `team/`.
+    let refs = ["for-each-ref", "--format=%(refname)", "refs/apinata"];
+    let refs = sb.git(col, &refs);
+    let ours = refs
+        .lines()
+        .filter(|name| !name.starts_with("refs/apinata/team/"));
+    assert_eq!(ours.collect::<Vec<_>>(), ["refs/apinata/pre-sync"]);
+    assert!(no_rebase_left(col) && !col.join(".git/MERGE_HEAD").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_merge_asks_for_no_signature() {
+    let sb = Sandbox::new();
+    let (col, tip) = clone_of(&sb, &KEPT);
+    let asked = sb.path().join("asked");
+    let lines = format!("echo x >> '{}'\n{SIGNED}", asked.display());
+    signs_with(&sb, &col, &lines);
+    let want = [("k", "k\n"), ("m", "m\n"), ("n", "n\n"), ("t", "t\n")];
+    goes_through(&sb, &col, &tip, 2, &want);
+    assert_eq!(fs::read_to_string(asked).unwrap(), "x\nx\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_one_commit_is_signed_when_i_sign() {
+    let sb = Sandbox::new();
+    let (col, tip) = clone_of(&sb, &JOINED);
+    signs_with(&sb, &col, SIGNED);
+    goes_through(&sb, &col, &tip, 1, JOINED_ENDS);
+    let made = sb.git(&col, &["cat-file", "commit", "HEAD"]);
+    assert!(made.contains("\ngpgsig "), "{made}");
+    assert_eq!(subjects(&sb, &col), ONE);
+}
+
+// The replay of my commits signs once, so only the one commit fails.
+#[cfg(unix)]
+#[test]
+fn the_one_commit_that_cannot_be_signed_changes_nothing() {
+    let sb = Sandbox::new();
+    let (col, _) = clone_of(&sb, &JOINED);
+    let once = sb.path().join("signed-once");
+    let lines = format!(
+        "if [ -e '{0}' ]; then echo 'no such key' >&2; exit 2; fi\n: > '{0}'\n{SIGNED}",
+        once.display()
+    );
+    signs_with(&sb, &col, &lines);
+    let before = state(&sb, &col);
+    let said = told(pulled(&sb, &col));
+    assert!(said.contains("no such key"), "{said}");
+    assert!(once.exists());
+    assert_eq!(state(&sb, &col), before);
+    nothing_left(&sb, &col);
+}
+
+#[test]
+fn a_pull_leaves_nothing_however_the_merge_ends() {
+    for commits in [&KEPT[..], &JOINED, &CLASH] {
+        let sb = Sandbox::new();
+        let (col, _) = clone_of(&sb, commits);
+        pulled(&sb, &col).unwrap();
+        nothing_left(&sb, &col);
+    }
+}
+
+// As when git leaves no open merge behind: the fallback needs none.
+#[cfg(unix)]
+#[test]
+fn a_merge_that_fails_takes_the_fallback() {
+    for (commits, shown, want) in [
+        (&JOINED[..], &[][..], JOINED_ENDS),
+        (
+            &CLASH,
+            &[("k", ConflictKind::BothChanged)],
+            &[("k", "theirs\n")],
+        ),
+    ] {
+        let sb = Sandbox::new();
+        let (col, _) = clone_of(&sb, commits);
+        let fail = "echo broken >&2; exit 128";
+        let opts = crate::git_sync::wrapped(&sb, "failing", "merge", fail, "").0;
+        let copies = sb.path().join("copies");
+        let got = rebase_pull(&col, &copies, &CancelFlag::new(), &opts).unwrap();
+        let RebasePulled::Conflicted { paths, .. } = &got else {
+            panic!("expected the fallback, got {got:?}");
+        };
+        assert_eq!(kinds(paths), shown);
+        holds(&sb, &col, want);
+        nothing_left(&sb, &col);
+    }
+}
+
+// Another window clears the folder: that is no clash, and the next pull goes through.
+#[cfg(unix)]
+#[test]
+fn a_merge_whose_folder_is_cleared_changes_nothing() {
+    let sb = Sandbox::new();
+    let (col, tip) = clone_of(&sb, &JOINED);
+    let before = state(&sb, &col);
+    let clear = "rm -f .git; exit 1";
+    let opts = crate::git_sync::wrapped(&sb, "clearing", "merge", clear, "").0;
+    let copies = sb.path().join("copies");
+    told(rebase_pull(&col, &copies, &CancelFlag::new(), &opts));
+    assert_eq!(state(&sb, &col), before);
+    nothing_left(&sb, &col);
+    goes_through(&sb, &col, &tip, 1, JOINED_ENDS);
+}
+
+// What an app that was closed during a merge leaves: the folder, git's record, a locked index.
+#[test]
+fn the_next_pull_clears_a_merge_that_was_cut_off() {
+    let sb = Sandbox::new();
+    let (col, tip) = clone_of(&sb, &JOINED);
+    let cut = ".git/apinata-replay-cut";
+    let add = ["worktree", "add", "-q", "--no-checkout", "--detach", cut];
+    sb.git(&col, &add);
+    let record = col.join(".git/worktrees/apinata-replay-cut");
+    write(&record, "MERGE_HEAD", &format!("{tip}\n"));
+    write(&record, "index.lock", "");
+    goes_through(&sb, &col, &tip, 1, JOINED_ENDS);
+    nothing_left(&sb, &col);
+    assert!(!record.exists());
+}
+
+/// Has a merge driver settle `f`.
+const RULE: &str = "f merge=keep\n";
+
+#[test]
+fn a_merge_driver_decides_as_it_does_in_a_rebase() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 3] = [
+        (&[(".gitattributes", RULE), ("f", "a\n")], &[]),
+        (
+            &[(".gitattributes", RULE), ("f", "mine\n"), ("n", "n\n")],
+            &[0],
+        ),
+        (&[(".gitattributes", RULE), ("f", "theirs\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    // A driver that changes nothing keeps the side git calls ours, which is the team's.
+    sb.git(&col, &["config", "merge.keep.driver", "true"]);
+    let want = [(".gitattributes", RULE), ("f", "theirs\n"), ("n", "n\n")];
+    goes_through(&sb, &col, &tip, 1, &want);
+    assert_eq!(subjects(&sb, &col), "c1\n");
+}
+
+#[test]
+fn lines_of_both_sides_are_joined_where_the_team_asks_for_it() {
+    let sb = Sandbox::new();
+    let union = "f merge=union\n";
+    let commits: [Made<'_>; 4] = [
+        (&[(".gitattributes", union), ("f", "a\n")], &[]),
+        (&[(".gitattributes", union), ("f", "a\nm1\n")], &[0]),
+        (&[(".gitattributes", union), ("f", "a\nm1\nm2\n")], &[1]),
+        (&[(".gitattributes", union), ("f", "a\nt\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [(".gitattributes", union), ("f", "a\nt\nm1\nm2\n")];
+    goes_through(&sb, &col, &tip, 2, &want);
+}
