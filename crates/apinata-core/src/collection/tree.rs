@@ -165,6 +165,21 @@ impl Trashed {
     }
 }
 
+/// What [`Collection::restore_trashed`] did besides putting the item back.
+#[derive(Debug, Clone)]
+#[must_use = "a sibling may have kept its number"]
+#[non_exhaustive]
+pub struct RestoredItem {
+    renumber_failure: Option<String>,
+}
+
+impl RestoredItem {
+    /// Why a sibling could not be renumbered once the item was back, if one could not.
+    pub fn renumber_failure(&self) -> Option<&str> {
+        self.renumber_failure.as_deref()
+    }
+}
+
 /// A tree node taken out of its folder, to be re-attached after a rename on disk.
 enum Node {
     Folder(Folder),
@@ -1020,15 +1035,24 @@ impl Collection {
     }
 
     /// Put an item back where [`Collection::trash`] took it from. The seqs of its folder end up
-    /// 1..n, with the item placed by its tail.
+    /// 1..n, with the item placed by its tail. A sibling that could not be
+    /// renumbered is reported by [`RestoredItem::renumber_failure`]: the item is back all the
+    /// same.
     ///
     /// Fails with `RestoreClash` when something is at the original path now, leaving the item
     /// in the bin: a restore never overwrites. Fails with `ChangedOnDisk`, which leaves it there
     /// too, when a folder above that path is missing, no longer a real one or can't be looked
     /// into. Fails with `Trash` when the bin cannot restore.
-    pub fn restore_trashed(&mut self, trashed: &Trashed, bin: &dyn Trash) -> Result<(), TreeError> {
+    pub fn restore_trashed(
+        &mut self,
+        trashed: &Trashed,
+        bin: &dyn Trash,
+    ) -> Result<RestoredItem, TreeError> {
         self.restore_file(trashed, bin)?;
-        self.number_restored(trashed)
+        let renumber = self.number_restored(trashed);
+        Ok(RestoredItem {
+            renumber_failure: renumber.err().map(|e| e.to_string()),
+        })
     }
 
     /// The renumbering half of [`Collection::restore_trashed`], for an item that is back on disk

@@ -160,7 +160,8 @@ fn trashing_and_restoring_a_broken_item_leaves_the_siblings_numbers_alone() {
     let trashed = c.trash(&ip("bad.yml"), &bin).expect("trashes");
     assert!(!exists(&dir, "bad.yml"));
     assert_eq!(disk_seq(&dir, "c.yml"), Some(3));
-    c.restore_trashed(&trashed, &bin).expect("restores");
+    let back = c.restore_trashed(&trashed, &bin).expect("restores");
+    assert_eq!(back.renumber_failure(), None);
     assert_eq!(read(&dir, "bad.yml"), BROKEN);
     assert_eq!(error_paths(&dir, &c), ["bad.yml"]);
     assert_eq!(disk_seq(&dir, "c.yml"), Some(3));

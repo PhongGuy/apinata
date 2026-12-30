@@ -463,3 +463,31 @@ fn a_failed_save_after_a_prune_still_returns_the_trashed_items_with_a_note() {
     );
     assert_eq!(fs::read_to_string(&root_file).unwrap(), text);
 }
+
+#[cfg(unix)]
+#[test]
+fn an_undone_removal_is_recorded_again_though_its_siblings_kept_their_numbers() {
+    let dir = TempDir::new().unwrap();
+    let mut c = imported(dir.path(), "update-v1.json");
+    c.create_folder(&ip("legacy"), "sub").unwrap();
+    let bin = FakeBin::new(true);
+    let s = apply_update(&mut c, &v2(), &prune(), Some(&bin as &dyn Trash)).unwrap();
+    let locked = c.root().join("legacy/sub");
+    let _g = crate::common::ModeGuard::set(&locked, 0o555);
+    if fs::write(locked.join("probe"), "").is_ok() {
+        // Running as root: the failure cannot be staged.
+        fs::remove_file(locked.join("probe")).unwrap();
+        return;
+    }
+    let warnings = s.trashed[0].restore(&mut c, &bin).expect("it is back");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let start = "Restored, but could not renumber the siblings: ";
+    assert!(warnings[0].starts_with(start), "{warnings:?}");
+    assert!(c.root().join("legacy/removeLegacy.yml").is_file());
+    let recorded = |c: &Collection| {
+        let baseline = c.file().spec_baseline().unwrap();
+        baseline.get("GET /legacy").is_some()
+    };
+    assert!(recorded(&c));
+    assert!(recorded(&reopen(&c)), "and saved");
+}

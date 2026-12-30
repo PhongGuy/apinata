@@ -5,6 +5,7 @@ use crate::import_update::rig;
 use crate::import_update_undo::{THREE, files, harness, prune_two};
 use crate::sidebar_trash::{
     click_undo, ctrl_z, expire_toasts, has, press, select_and_delete, shell_with_trash,
+    shell_with_trash_files,
 };
 use crate::support::*;
 
@@ -291,4 +292,51 @@ fn a_batch_tells_which_tickets_are_used_up() {
     let (_, text) = batch.summary().expect("a failure");
     let whys = "b.yml (taken), c.yml (full disk), a.yml (in the way)";
     assert_eq!(text, format!("Restored 1 of 4. Could not restore: {whys}"));
+}
+
+// `a` comes back first, and the number of `f` can't be put back through the link.
+#[gpui_kit::test]
+fn an_item_that_is_back_is_told_as_restored_though_its_siblings_kept_their_numbers(
+    cx: &mut TestAppContext,
+) {
+    let files = vec![
+        ("opencollection.yml", ROOT.to_string()),
+        ("a.yml", request("A", "http://x/a")),
+        ("f/folder.yml", folder("F").replace("seq: 1", "seq: 2")),
+        ("f/x.yml", request("X", "http://x/x")),
+    ];
+    let (h, bin) = shell_with_trash_files(cx, files);
+    open_tab(cx, &h.ws, &h.root, "f/x.yml");
+    open_tab(cx, &h.ws, &h.root, "a.yml");
+    click_row(cx, &h, "a.yml");
+    secondary_click(cx, h.win, row("f/x.yml"));
+    focus_tree(cx, &h);
+    press(cx, &h, "delete");
+    frame(cx, h.win);
+    assert_eq!(bin.len(), 2);
+    assert!(open_kinds(cx, &h).is_empty());
+    let swapped = swap(h.root.join("f"));
+    undo(cx, &h);
+    assert!(h.root.join("a.yml").exists());
+    assert_eq!(bin.len(), 1);
+    let text = said(cx);
+    let start = F_IS_GONE.replace("0 of 1", "1 of 2")
+        + ". Restored, but could not renumber the siblings: f";
+    assert!(text.starts_with(&start), "{text}");
+    assert_eq!(open_kinds(cx, &h), [r#"Request(ItemPath("a.yml"))"#]);
+    // `x` still waits for its folder, and a redo takes `a` alone.
+    swapped.put_right(cx, &h);
+    undo(cx, &h);
+    assert_eq!(said(cx), "Restored \"x\"");
+    assert_eq!(open_kinds(cx, &h).len(), 2);
+    let redo = |cx: &mut TestAppContext| {
+        focus_tree(cx, &h);
+        press(cx, &h, &secondary("shift-z"));
+        frame(cx, h.win);
+    };
+    redo(cx);
+    assert!(!h.root.join("f/x.yml").exists());
+    redo(cx);
+    assert!(!h.root.join("a.yml").exists(), "it is in the redo list too");
+    assert_eq!(bin.len(), 2);
 }

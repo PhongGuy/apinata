@@ -174,7 +174,8 @@ fn a_restore_into_a_swapped_folder_is_refused_and_can_be_repeated() {
             .expect("rm the link");
         fs::rename(dir.path().join("kept"), dir.path().join("f")).expect("back");
         c.reload();
-        c.restore_trashed(&trashed, &bin).expect("restores");
+        let back = c.restore_trashed(&trashed, &bin).expect("restores");
+        assert_eq!(back.renumber_failure(), None);
         assert!(exists(&dir, item));
     }
 }
@@ -445,7 +446,8 @@ fn a_restore_does_not_make_a_missing_folder_again() {
     assert_eq!(bin.0.len(), 1, "it is still in the trash");
     fs::rename(dir.path().join("kept"), dir.path().join("f")).expect("back");
     // Not reloaded: the fix may be a moment old.
-    c.restore_trashed(&trashed, &bin).expect("restores");
+    let back = c.restore_trashed(&trashed, &bin).expect("restores");
+    assert_eq!(back.renumber_failure(), None);
     assert!(exists(&dir, "f/g/y.yml"));
     assert!(c.request(&ip("f/g/y.yml")).is_some(), "and loaded");
 }
@@ -463,7 +465,8 @@ fn a_restore_below_a_folder_that_cannot_be_looked_into_is_refused_as_changed() {
     assert!(matches!(err, TreeError::ChangedOnDisk { .. }), "{err:?}");
     assert_eq!(bin.len(), 1, "it is still in the trash");
     guard.restore();
-    c.restore_trashed(&trashed, &bin).expect("restores");
+    let back = c.restore_trashed(&trashed, &bin).expect("restores");
+    assert_eq!(back.renumber_failure(), None);
     assert!(exists(&dir, "f/g/y.yml"));
     assert!(c.request(&ip("f/g/y.yml")).is_some(), "and loaded");
 }
@@ -485,7 +488,8 @@ fn a_restore_reads_the_folder_that_is_back_and_leaves_other_changes_to_a_reload(
         assert_eq!(c.request(&x).is_some(), unsaved);
         fs::rename(&aside, dir.path().join("f")).expect("back");
         fs::write(dir.path().join("a.yml"), request("other", 1)).expect("write");
-        c.restore_trashed(&trashed, &bin).expect("restores");
+        let back = c.restore_trashed(&trashed, &bin).expect("restores");
+        assert_eq!(back.renumber_failure(), None);
         assert!(c.request(&y).is_some(), "loaded");
         let x = c.request(&x).expect("its neighbour too");
         assert_eq!(
@@ -555,7 +559,8 @@ fn a_restore_never_loads_a_renamed_folder_under_its_old_name() {
             c.reload();
             assert!(c.folder(&ip("F")).is_some());
         }
-        c.restore_trashed(&trashed, &bin).expect("restores");
+        let back = c.restore_trashed(&trashed, &bin).expect("restores");
+        assert_eq!(back.renumber_failure(), None);
         assert!(exists(&dir, "F/g/y.yml"));
         assert!(c.folder(&ip("f/g")).is_none(), "unsaved: {unsaved}");
         if unsaved {
@@ -594,7 +599,10 @@ fn a_restore_is_refused_for_its_place_exactly_when_something_blocks_it() {
         change(&dir, out.path());
         let blocked = restore_blocker(dir.path(), &item).is_some();
         let refused = match c.restore_trashed(&trashed, &bin) {
-            Ok(()) => false,
+            Ok(back) => {
+                assert_eq!(back.renumber_failure(), None, "{what}");
+                false
+            }
             Err(TreeError::ChangedOnDisk { .. } | TreeError::RestoreClash { .. }) => true,
             Err(e) => panic!("{what}: {e:?}"),
         };
@@ -1734,4 +1742,21 @@ fn a_conflict_copy_in_a_folder_that_cannot_be_listed_is_refused() {
         "{result:?}"
     );
     assert_eq!(loaded(&c), before);
+}
+
+#[test]
+fn a_restore_whose_siblings_cannot_be_numbered_is_still_a_restore() {
+    let ((dir, mut c), out, bin) = (tree(), outside(), Bin::new());
+    let trashed = c.trash(&ip("a.yml"), &bin).expect("trashes");
+    swap(&dir, "f", out.path());
+    let before = listing(out.path());
+    let back = c.restore_trashed(&trashed, &bin).expect("it is back");
+    let why = back.renumber_failure().expect("`f` kept its number");
+    assert!(
+        why.ends_with("changed on disk since it was loaded"),
+        "{why}"
+    );
+    assert!(exists(&dir, "a.yml"));
+    assert_eq!(bin.len(), 0);
+    assert_eq!(listing(out.path()), before);
 }

@@ -172,7 +172,7 @@ fn an_undo_with_a_warning_reopens_the_tabs_and_says_each_thing_once(cx: &mut Tes
         said,
         [
             "Restored 2 items",
-            "restored, but later updates will leave it alone: its spec record was not put back, \
+            "Restored, but later updates will leave it alone: its spec record was not put back, \
              since the collection settings have unsaved edits",
         ]
     );
