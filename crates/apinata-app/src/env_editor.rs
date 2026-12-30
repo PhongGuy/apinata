@@ -1101,9 +1101,10 @@ impl EnvEditor {
         (names.iter()).any(|n| !self.unstored.iter().any(|l| l.env == *env && l.var == *n))
     }
 
-    /// Whether a typed value is not in the store, also one that stopped a close already.
-    pub fn lacks_stored_value(&self) -> bool {
-        !self.unstored.is_empty()
+    /// Whether an answer to a close can still store or drop a typed value: one no close stopped
+    /// for yet, one still in its box, or one the store has not answered for.
+    pub fn lacks_stored_value(&self, cx: &App) -> bool {
+        self.has_unstored() || self.has_pending_secrets(cx) || self.awaits_store()
     }
 
     /// Whether a value sent to the store has no answer yet.

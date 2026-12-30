@@ -2340,7 +2340,7 @@ impl TabArea {
 
     /// The same for a typed value the store does not have; see [`EnvEditor::lacks_stored_value`].
     pub fn lacks_stored_value_in(&self, root: Option<&Path>, cx: &App) -> bool {
-        self.any_env_editor(root, cx, EnvEditor::lacks_stored_value)
+        self.any_env_editor(root, cx, |e| e.lacks_stored_value(cx))
     }
 
     /// The same for typing never sent to the store; see [`EnvEditor::has_newer_typing`].

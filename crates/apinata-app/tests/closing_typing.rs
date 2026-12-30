@@ -7,10 +7,13 @@ use crate::support;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use apinata_app::command::{Command, EnvOp};
+use apinata_app::env_editor::EnvEditor;
+use apinata_app::env_table::EnvTableEvent;
 use apinata_app::shell::CloseCollection;
 use apinata_core::{Collection, SecretStore};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use support::*;
 use tempfile::TempDir;
 
@@ -195,4 +198,69 @@ fn typing_while_save_all_waits_for_the_store_is_stored_too(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(all_is_stored(&col, &store), "the whole value is stored");
     assert_eq!(windows(cx), 0);
+}
+
+/// The editor of the environments tab in front.
+fn editor(cx: &mut TestAppContext, s: &Started) -> Entity<EnvEditor> {
+    let id = (s.ws).read_with(cx, |w, _| w.tabs().active().expect("a tab").id);
+    let area = s.shell.read_with(cx, |v, _| v.tab_area().clone());
+    area.read_with(cx, |a, _| a.env_editor(id).cloned())
+        .expect("an environments tab")
+}
+
+// What the question of a close says once a request has an edit too.
+fn asked(cx: &mut TestAppContext, s: &Started) -> String {
+    edit_request(cx, s);
+    assert!(!close_window(cx, s));
+    assert!(confirm_open(cx));
+    prompt(cx).1
+}
+
+#[gpui_kit::test]
+fn a_question_is_silent_about_a_value_stored_under_a_new_name(cx: &mut TestAppContext) {
+    let (col, store, s) = typing(cx);
+    store.fail_set.store(true, Ordering::SeqCst);
+    assert!(!close_window(cx, &s));
+    assert!(!confirm_open(cx), "stops for the value");
+    store.fail_set.store(false, Ordering::SeqCst);
+    // The name of a saved secret is locked, so the rename arrives as a change of the table. The
+    // renamed row starts without a value.
+    let ed = editor(cx, &s);
+    let table = ed.read_with(cx, |e, _| e.table().clone());
+    table.update(cx, |t, cx| {
+        let mut rows = t.rows(cx);
+        rows[0].name = "token2".into();
+        cx.emit(EnvTableEvent::Changed(rows));
+    });
+    cx.run_until_parked();
+    frame(cx, s.win);
+    type_at_end(cx, s.win, None, ("env-value", 0usize), TYPED);
+    cx.update_window(s.win, |_, w, cx| {
+        ed.update(cx, |e, cx| e.save_asking(w, cx))
+    })
+    .expect("saves");
+    cx.run_until_parked();
+    assert!(is_stored(&col, &store, "token2"), "the value is stored");
+    assert_eq!(asked(cx, &s), "\"a\" has unsaved changes.");
+}
+
+// Once its box shows another environment, no answer can store or drop the value.
+#[gpui_kit::test]
+fn a_question_is_silent_about_a_refused_value_whose_text_is_gone(cx: &mut TestAppContext) {
+    let (_col, store, s) = typing(cx);
+    let name = "other".into();
+    s.ws.update(cx, |w, cx| {
+        w.send(&s.root, Command::Env(EnvOp::Create { name }), cx)
+    });
+    cx.run_until_parked();
+    store.fail_set.store(true, Ordering::SeqCst);
+    assert!(!close_window(cx, &s));
+    assert!(!confirm_open(cx), "stops for the value");
+    let ed = editor(cx, &s);
+    cx.update_window(s.win, |_, w, cx| {
+        ed.update(cx, |e, cx| e.select("other", w, cx))
+    })
+    .expect("selects");
+    cx.run_until_parked();
+    assert_eq!(asked(cx, &s), "\"a\" has unsaved changes.");
 }
