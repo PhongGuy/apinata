@@ -285,10 +285,6 @@ fn every_other_state_has_its_own_line() {
         ]
     );
     assert_eq!(
-        line(TeamState::Blocked(Block::Gone)),
-        ["This workspace is no longer on the server."]
-    );
-    assert_eq!(
         line(TeamState::Blocked(Block::Failed {
             message: " boom\n".into()
         })),
@@ -368,6 +364,10 @@ fn toasts_name_the_collection_and_the_reason() {
     assert_eq!(
         problem_toast("api", &secret),
         "Sync of api stopped: the server found secrets."
+    );
+    assert_eq!(
+        problem_toast("api", &Block::Gone),
+        "Sync of api stopped: the workspace is gone, or you no longer have access to it."
     );
     assert_eq!(
         read_only_toast("api"),
@@ -656,5 +656,28 @@ fn use_mine_names_the_way_out_only_for_a_file_in_the_way() {
     ] {
         let want = format!("{error}, so nothing was changed.");
         assert_eq!(clash_text(answer, &error), want);
+    }
+}
+
+#[test]
+fn a_gone_workspace_says_what_to_do_and_counts_what_was_never_sent() {
+    let lines = |unpushed| {
+        let status = TeamStatus::new(TeamState::Blocked(Block::Gone), unpushed, vec![]);
+        problem_lines(&status, 0, 0)
+    };
+    let first = [
+        "This workspace is no longer on the server, or you no longer have access to it.",
+        "Ask your team whether it was replaced. If it was, open the new one from Team workspaces.",
+        "The files in this folder stay as they are, but nothing is sent or fetched anymore.",
+    ];
+    let last = "Keep this folder until you have what you need from it. Don't copy whole files into \
+                the new workspace: they can bring back what your team removed, such as a leaked \
+                secret. Make your changes there again.";
+    assert_eq!(lines(0), [&first[..], &[last]].concat());
+    for (unpushed, counted) in [
+        (1, "1 local commit was never sent."),
+        (3, "3 local commits were never sent."),
+    ] {
+        assert_eq!(lines(unpushed), [&first[..], &[counted, last]].concat());
     }
 }

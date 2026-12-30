@@ -268,7 +268,8 @@ impl Render for SyncView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = (self.workspace.read(cx).team_status(&self.root)).map(|s| s.state);
         // Retry is the fix for a refusal the user can correct here; Discard unblocks pulls in a
-        // read-only folder held back by outside edits; a lapsed session needs a new sign-in.
+        // read-only folder held back by outside edits; a lapsed session needs a new sign-in; a
+        // workspace that is gone may have a new one in the list.
         let retry = matches!(
             state,
             Some(TeamState::Blocked(
@@ -307,6 +308,15 @@ impl Render for SyncView {
                 .label("Sign in again")
                 .on_click(cx.listener(|this, _, window, cx| this.sign_in_again(window, cx)))
         });
+        let workspaces = matches!(state, Some(TeamState::Blocked(Block::Gone))).then(|| {
+            Button::new("team-open-workspaces")
+                .solid_ring(cx)
+                .label("Team workspaces")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.close_dialog(cx);
+                    crate::team_workspaces::open(&this.workspace, window, cx);
+                }))
+        });
         // A hook's output or git's message follows its heading line in a mono font.
         let output_at = matches!(
             state,
@@ -344,7 +354,7 @@ impl Render for SyncView {
             .label("Close")
             .on_click(|_, window, cx| window.close_dialog(cx));
         // The fix is the primary button when there is one, then Move all; otherwise Close is.
-        let footer = match (retry.or(discard).or(sign_in), move_all) {
+        let footer = match (retry.or(discard).or(sign_in).or(workspaces), move_all) {
             (Some(fix), move_all) => {
                 let others = show_files.into_iter().chain(move_all);
                 dialog_footer(Some(close), others, fix.primary())

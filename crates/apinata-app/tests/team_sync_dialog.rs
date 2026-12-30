@@ -863,3 +863,53 @@ fn a_file_in_the_way_is_named_and_sync_goes_on_once_it_is_away(cx: &mut TestAppC
     wait_for(cx, "in sync", |cx| lines(cx, &view) == ["In sync."]);
     assert!(!shown(cx, s.win, "team-show-files"));
 }
+
+/// The app over a team folder whose workspace the server just reported gone, with its dialog.
+/// Call `http_ready` before this.
+fn gone(
+    cx: &mut TestAppContext,
+    sb: &Sandbox,
+    col: &tempfile::TempDir,
+    prepare: impl FnOnce(&apinata_app::persist::Paths, &apinata_core::MemoryStore),
+) -> Started {
+    shared_origin(sb, col.path());
+    let s = team_started(cx, sb, col, prepare).0;
+    start_team_as(cx, sb, &s, Role::Write, FAST);
+    s.ws.read_with(cx, |w, _| w.team_sync(&s.root))
+        .unwrap()
+        .gone();
+    wait_for(cx, "gone", |cx| {
+        state(cx, &s) == Some(TeamState::Blocked(Block::Gone))
+    });
+    settle(cx);
+    open(cx, &s);
+    s
+}
+
+#[gpui_kit::test]
+fn a_gone_workspace_leads_to_the_team_workspaces(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), collection());
+    let server = potluck_server(cx);
+    let s = gone(cx, &sb, &col, |paths, secrets| {
+        signed_in(paths, secrets, &server, false);
+    });
+    for ix in 0..4usize {
+        assert!(shown(cx, s.win, ("team-line", ix)), "line {ix} is its own");
+    }
+    assert!(shown(cx, s.win, "team-sync-close"));
+    click(cx, &s, "team-open-workspaces");
+    assert!(!shown(cx, s.win, "team-sync-dialog"));
+    assert!(shown(cx, s.win, "team-workspaces-dialog"));
+}
+
+#[gpui_kit::test]
+fn a_gone_workspace_without_an_account_leads_to_signing_in(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), collection());
+    let s = gone(cx, &sb, &col, |_, _| {});
+    click(cx, &s, "team-open-workspaces");
+    assert!(!shown(cx, s.win, "team-sync-dialog"));
+    let join = cx.update(|cx| apinata_app::team_join::current(cx));
+    assert!(join.is_some(), "the sign-in form is open");
+}
