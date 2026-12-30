@@ -319,6 +319,10 @@ pub trait ChooseButton: Sized {
     /// [`theme::toggle_edge`] with no fill while off, and filled with the
     /// [`SelectedStyle::Toggle`] look inside the accent edge while on.
     fn toggle(self, on: bool, cx: &App) -> Self;
+
+    /// `self` as the way to a view that stays on screen, announced as pressed and drawn in the
+    /// [`SelectedStyle::Ghost`] look while the view is `shown`.
+    fn view_shown(self, shown: bool, cx: &App) -> Self;
 }
 
 impl ChooseButton for Button {
@@ -337,6 +341,10 @@ impl ChooseButton for Button {
             .border_color(edge)
             .when(!on, |b| b.bg(cx.theme().transparent))
             .choose(on, SelectedStyle::Toggle, cx)
+    }
+
+    fn view_shown(self, shown: bool, cx: &App) -> Self {
+        self.toggled(shown).choose(shown, SelectedStyle::Ghost, cx)
     }
 }
 

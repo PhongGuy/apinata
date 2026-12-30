@@ -499,6 +499,8 @@ pub const SIDEBAR_MAX_SHARE: f32 = 0.4;
 pub const STRIP_WIDTH: Rems = ui(40.);
 /// Side of a square icon strip button.
 pub const STRIP_BUTTON: Rems = ui(32.);
+/// Width of the accent edge on an icon strip button whose view shows.
+pub const STRIP_EDGE: Pixels = px(2.);
 /// Side of the icon in an icon strip button.
 pub const STRIP_ICON: Rems = ui(18.);
 /// The part of the narrowest sidebar that follows the zoom, unless the cap is narrower

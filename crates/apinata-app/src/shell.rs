@@ -919,13 +919,15 @@ impl Shell {
     }
 
     // Hiding it by hand also moves focus from elsewhere in the window to the active tab, else to
-    // the shell, unless a menu or popover holds the keys.
+    // the shell, unless a menu or popover holds the keys or the strip's own button does, which
+    // shows the sidebar again.
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_auto_hidden = false;
         self.set_sidebar(!self.sidebar_visible, cx);
         if !self.sidebar_visible
             && !self.tab_area.focus_handle(cx).contains_focused(window, cx)
             && !popup_focused(window)
+            && !self.icon_strip.read(cx).on_requests(window)
         {
             self.hand_back_focus(window, cx);
         }
@@ -1016,6 +1018,8 @@ impl Shell {
 
     fn set_sidebar(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.sidebar_visible = visible;
+        self.icon_strip
+            .update(cx, |s, cx| s.set_sidebar_shown(visible, cx));
         cx.notify();
     }
 
@@ -3782,6 +3786,9 @@ impl Render for Shell {
         let drawn = self.sidebar_visible;
         self.sidebar
             .update(cx, |s, cx| s.set_drawn(drawn, window, cx));
+        // An auto-hide or a return crosses with the strip itself, which is then drawn afresh.
+        self.icon_strip
+            .update(cx, |s, cx| s.set_sidebar_shown(drawn, cx));
         cx.set_global(crate::request_editor::TabAreaRoom(viewport - beside));
         let applied = (side.panel, viewport, strip_shown, self.sidebar_visible);
         if applied != self.sidebar_applied {

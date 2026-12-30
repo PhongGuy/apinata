@@ -94,7 +94,7 @@ const CONTROLS: [(&str, &str); 11] = [
     ("title-bar", "env-select"),
     ("title-bar", "environments"),
     ("title-bar", "app-menu"),
-    ("icon-strip", "strip-search"),
+    ("icon-strip", "strip-requests"),
     ("status-bar", "toggle-sidebar"),
     ("status-bar", "app-version"),
     ("status-bar", "toggle-console"),
