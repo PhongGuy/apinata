@@ -811,6 +811,7 @@ fn predicted_path(
                 c.item_path(d.path())
                     .ok_or_else(|| crate::error::TreeError::InvalidName {
                         name: folder.clone(),
+                        kept: None,
                     })?
             }
             None => {

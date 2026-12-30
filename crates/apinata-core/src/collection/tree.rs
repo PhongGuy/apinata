@@ -8,7 +8,7 @@ use super::{
 };
 use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
-use crate::error::{DiskAction, TreeError};
+use crate::error::{DiskAction, KeptName, TreeError};
 use crate::in_place::{
     Kind, Refusal, Spot, check_folders, check_target, is_listed, restore_blocker,
 };
@@ -434,6 +434,7 @@ pub(super) fn create_error(name: &str, path: &Path, source: std::io::Error) -> T
     if source.kind() == ErrorKind::InvalidFilename {
         TreeError::InvalidName {
             name: name.to_owned(),
+            kept: None,
         }
     } else {
         io_error(path, source)
@@ -445,6 +446,7 @@ pub(super) fn create_error(name: &str, path: &Path, source: std::io::Error) -> T
 fn checked_stem(name: &str) -> Result<String, TreeError> {
     let invalid = || TreeError::InvalidName {
         name: name.to_owned(),
+        kept: None,
     };
     if js_trim(name).is_empty() {
         return Err(invalid());
@@ -463,6 +465,7 @@ fn request_stem(name: &str) -> Result<String, TreeError> {
     if stem == "collection" || stem == "folder" {
         return Err(TreeError::InvalidName {
             name: name.to_owned(),
+            kept: Some(KeptName::Settings),
         });
     }
     Ok(stem)
@@ -474,6 +477,7 @@ pub(super) fn folder_stem(parent: &ItemPath, name: &str) -> Result<String, TreeE
     if parent.is_root() && stem.to_lowercase().contains(ENVIRONMENTS_DIR) {
         return Err(TreeError::InvalidName {
             name: name.to_owned(),
+            kept: Some(KeptName::Environments),
         });
     }
     Ok(stem)
@@ -501,6 +505,7 @@ impl Collection {
         self.refuse_hidden(&dir.join(first), name)?;
         let invalid = || TreeError::InvalidName {
             name: name.to_owned(),
+            kept: None,
         };
         let found = next_unique(NewPlace::new(&dir, parent), &stem, ext, claimed)
             .ok_or_else(|| create_error(name, &dir, ErrorKind::AlreadyExists.into()))?;
@@ -739,6 +744,7 @@ impl Collection {
         if trimmed.is_empty() {
             return Err(TreeError::InvalidName {
                 name: name.to_owned(),
+                kept: None,
             });
         }
         Ok(self.file.write_name(trimmed)?)
@@ -772,6 +778,7 @@ impl Collection {
         if js_trim(name).is_empty() {
             return Err(TreeError::InvalidName {
                 name: name.to_owned(),
+                kept: None,
             });
         }
         // Every name check runs before the first write.
@@ -1502,6 +1509,7 @@ impl Collection {
         if self.is_ignored(path) {
             return Err(TreeError::InvalidName {
                 name: name.to_owned(),
+                kept: None,
             });
         }
         Ok(())

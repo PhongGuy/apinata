@@ -77,7 +77,7 @@ fn a_blank_or_whitespace_name_is_refused_and_writes_nothing() {
     for name in ["", "   ", "\t\n"] {
         let err = c.rename_collection(name).expect_err("refused");
         assert!(
-            matches!(&err, TreeError::InvalidName { name: n } if n == name),
+            matches!(&err, TreeError::InvalidName { name: n, .. } if n == name),
             "{err:?}"
         );
     }

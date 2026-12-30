@@ -409,3 +409,35 @@ fn such_a_name_inside_a_copied_folder_gets_a_number_free_of_its_siblings() {
         }
     }
 }
+
+#[test]
+fn a_refused_name_says_what_it_is_kept_for() {
+    let (_dir, mut c) = open(&[
+        ("opencollection.yml", ROOT),
+        ("a/folder.yml", &folder("a", 1)),
+    ]);
+    let root = ItemPath::root();
+    for name in ["folder", "collection"] {
+        let refused = c.create_request(&root, name).expect_err("refused");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "a request cannot be called `{name}`, because that file name is kept for settings. \
+                 Choose another name, such as `{name} 1`"
+            )
+        );
+        c.create_folder(&root, name).expect("a folder may be");
+    }
+    let refused = c
+        .create_folder(&root, "My Environments")
+        .expect_err("refused");
+    assert_eq!(
+        refused.to_string(),
+        "a folder here cannot have `environments` in its name, because that is kept for the \
+         collection's environments. Choose another name, or create it inside another folder"
+    );
+    c.create_folder(&ip("a"), "environments")
+        .expect("inside another folder");
+    let refused = c.create_request(&root, "nul").expect_err("refused");
+    assert_eq!(refused.to_string(), "`nul` is not a valid name");
+}

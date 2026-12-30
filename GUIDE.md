@@ -382,7 +382,8 @@ a refusal lists; if any of them clashes with what is there now, nothing is resto
 `scrub-userinfo` lists the saved examples whose recorded URL holds a username or password
 and, with `--write`, removes them from those URLs; the requests' own URLs stay as they are.
 A name already taken in the folder
-gets a number, as `Find 1.yml`. Each prints the item's new path; `--format json` prints
+gets a number, as `Find 1.yml`, and so does a file name kept for settings, such as
+`workspace.yml` in the root. Each prints the item's new path; `--format json` prints
 it as data, with `changed` for a move. A request file that fails to load can still be renamed and removed:
 `rename` renames only its file, since the name inside a file that does not parse
 cannot be rewritten, and neither changes the `seq` of the requests beside it.
