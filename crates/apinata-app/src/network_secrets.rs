@@ -183,9 +183,9 @@ pub(crate) fn referenced_names(
     c: &Collection,
     target: &crate::command::Target,
 ) -> BTreeSet<String> {
-    if let Some(texts) = draft_path(c, target).and_then(|path| c.file_texts(&path)) {
+    if let Some(text) = draft_path(c, target).and_then(|path| c.draft_text(&path)) {
         // Line by line, so a stray `{{` in one value cannot hide the references in the next.
-        return names_in(texts.draft.lines());
+        return names_in(text.lines());
     }
     let mut values = Vec::new();
     if let Some(auth) = crate::auth_secrets::current(c, target) {

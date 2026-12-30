@@ -2149,8 +2149,8 @@ impl Actor {
     // one that no reload has read yet. A text that can't be read counts too.
     fn may_keep(&self, target: &Target, name: &str) -> bool {
         let loaded = || {
-            let texts = self.collection.file_texts(&self.file_path(target).ok()?);
-            (texts.map(|t| t.draft)).or_else(|| self.saved_text(target))
+            let text = self.collection.draft_text(&self.file_path(target).ok()?);
+            text.or_else(|| self.saved_text(target))
         };
         self.is_dirty(target) || loaded().is_none_or(|text| refers_to(&text, name))
     }
