@@ -1582,6 +1582,7 @@ impl Workspace {
         );
         let edited = match &command {
             Command::Edit { target, .. } => Some(target.clone()),
+            Command::ApplyImport { item, .. } => Some(Target::Request(item.clone())),
             _ => None,
         };
         let reverts = match &command {
@@ -1752,8 +1753,8 @@ impl Workspace {
         self.edit_generation
     }
 
-    /// The edit generation of the last `Command::Edit` sent for `target` of the collection at
-    /// `root`, 0 for none since it was opened.
+    /// The edit generation of the last `Command::Edit` or `Command::ApplyImport` sent for
+    /// `target` of the collection at `root`, 0 for none since it was opened.
     pub fn edited_at(&self, root: &Path, target: &Target) -> u64 {
         let key = (absolute(root), target.clone());
         self.edited.get(&key).copied().unwrap_or(0)

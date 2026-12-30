@@ -13,6 +13,7 @@ use apinata_app::autosave::{AUTOSAVE_DELAY, Autosave};
 use apinata_app::command::{Command, Edit, MOVE_SLOT, Target};
 use apinata_app::snapshot::Waiting;
 use apinata_app::workspace::Workspace;
+use apinata_core::import::{RequestFormat, parse_request};
 use apinata_core::{
     AuthSpec, ItemPath, OAuth2Flow, OAuth2Spec, SecretError, SecretKey, SecretStore,
 };
@@ -287,6 +288,34 @@ fn autosave_does_not_repeat_a_save_that_has_no_answer_yet(cx: &mut TestAppContex
     assert_eq!(sent(cx), 2, "the edit of b.yml and no second save");
     apply(cx, &ws, &root, edit_url("a.yml", "http://x/newer"));
     assert_eq!(sent(cx), 4, "the edit of a.yml and a save for it");
+}
+
+// The second paste changes nothing in the file, but its token is held again.
+#[gpui_kit::test]
+fn autosave_stores_the_secret_of_a_command_pasted_twice(cx: &mut TestAppContext) {
+    let col = two_requests();
+    fs::create_dir_all(col.path().join("environments")).expect("creates");
+    fs::write(col.path().join("environments/dev.yml"), "name: dev\n").expect("writes");
+    let (_state, ws, root) = open_dir(cx, &col);
+    let shared = ws.clone();
+    let saver = cx.new(|cx| Autosave::new(shared, None, cx));
+    saver.update(cx, |s, cx| s.set_enabled(true, cx));
+    let select = Command::SelectEnvironment(Some("dev".into()));
+    apply(cx, &ws, &root, select);
+    let curl = format!("curl https://x.test/u -H 'Authorization: Bearer {NEW}'");
+    for paste in 1..=2 {
+        let request = parse_request(Some(RequestFormat::Curl), &curl)
+            .expect("parses")
+            .request;
+        let item = ip("a.yml");
+        apply(cx, &ws, &root, Command::ApplyImport { item, request });
+        let (item, reply) = (ip("a.yml"), async_channel::bounded(1).0);
+        apply(cx, &ws, &root, Command::HoldImportSecrets { item, reply });
+        assert_eq!(unsaved(cx, &ws, &root), [a()], "paste {paste}");
+        cx.executor().advance_clock(AUTOSAVE_DELAY * 2);
+        cx.run_until_parked();
+        assert_eq!(unsaved(cx, &ws, &root), [], "paste {paste}");
+    }
 }
 
 fn waiting(ws: &Workspace, root: &Path, cx: &gpui_kit::App) -> Option<(Waiting, Target)> {
