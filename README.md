@@ -63,10 +63,10 @@ source under MIT or Apache-2.0.
   search there finds any setting or shortcut.
 
 - **Everything within reach.** A strip on the left opens the search,
-  environments, history, cookies and Preferences, each with its name under its
-  icon; you can hide the names or the whole strip. New and Import sit above the
-  request list, with a filter below them. Drag requests and folders to put them
-  in order. The status bar shows the version and any update.
+  environments, history, cookies and Preferences; point at an icon to see its
+  name, or show the names in Preferences. New and Import sit above the request
+  list, with a filter below them. Drag requests and folders to put them in
+  order. The status bar shows the version and any update.
 
 - **Traffic capture.** `apinata capture` and the app's Capture traffic run a
   recording proxy on your machine, as a forward proxy or in front of one API,

@@ -427,7 +427,7 @@ fn clicking_a_cut_active_tab_holds_the_strip_until_the_pointer_leaves(cx: &mut T
     assert!(clicks > 1, "only {clicks} wheel stops cut the active tab");
 }
 
-// Fourteen tabs at 1324 px whose seventh and eighth share the name "Get user", so each shows
+// Fourteen tabs at 1280 px whose seventh and eighth share the name "Get user", so each shows
 // its method tag and a folder suffix: "Administrators" for the seventh, the one checked.
 fn twins(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
     let mut files: Vec<(String, String)> = NAMES[..12]
@@ -454,7 +454,7 @@ fn twins(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
     for rel in &order {
         open_tab(cx, &s.ws, &s.root, rel);
     }
-    VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(1324.), px(800.)));
+    VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(1280.), px(800.)));
     frames(cx, s.win, 6);
     (col, s)
 }

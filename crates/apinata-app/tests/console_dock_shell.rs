@@ -258,7 +258,7 @@ fn ntlm_tab_at_500(cx: &mut TestAppContext) -> (Started, tempfile::TempDir, wire
     );
     let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &a)]);
     let s = started(cx, &col);
-    VisualTestContext::from_window(s.win, cx).simulate_resize(gpui_kit::size(px(1044.), px(500.)));
+    VisualTestContext::from_window(s.win, cx).simulate_resize(gpui_kit::size(px(1000.), px(500.)));
     frame(cx, s.win);
     VisualTestContext::from_window(s.win, cx).dispatch_action(ToggleConsole);
     open_tab(cx, &s.ws, &s.root, "a.yml");

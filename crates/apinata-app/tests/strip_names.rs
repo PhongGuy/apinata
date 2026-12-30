@@ -31,6 +31,12 @@ fn room(cx: &mut TestAppContext, s: &Started, w: f32, h: f32, zoom: f32) {
     settle_frames(cx, s);
 }
 
+// The same with the names on, which is not the default.
+fn named_room(cx: &mut TestAppContext, s: &Started, w: f32, h: f32, zoom: f32) {
+    set_prefs(cx, |p| p.show_strip_names = true);
+    room(cx, s, w, h, zoom);
+}
+
 fn settle_frames(cx: &mut TestAppContext, s: &Started) {
     for _ in 0..3 {
         frame(cx, s.win);
@@ -86,7 +92,7 @@ fn every_button_shows_its_name_whole_at_every_zoom(cx: &mut TestAppContext) {
     let s = started(cx, &col);
     let mut cut = Vec::new();
     for (zoom, width) in [(0.5, 1280.), (1., 1280.), (2., 1600.)] {
-        room(cx, &s, width, 1000., zoom);
+        named_room(cx, &s, width, 1000., zoom);
         for (button, id, name) in NAMES {
             assert!(present(cx, s.win, id), "{id} at {zoom}");
             let (b, at) = (bounds_of(cx, s.win, button), bounds_of(cx, s.win, id));
@@ -108,12 +114,10 @@ fn every_button_shows_its_name_whole_at_every_zoom(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn without_names_the_buttons_are_square_in_a_slim_strip(cx: &mut TestAppContext) {
+fn by_default_the_buttons_are_square_icons_in_a_slim_strip(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
     room(cx, &s, 1280., 800., 1.);
-    set_prefs(cx, |p| p.show_strip_names = false);
-    settle_frames(cx, &s);
     let strip = bounds_of(cx, s.win, "icon-strip");
     assert!(near(strip.size.width, 40.), "{strip:?}");
     for (button, name, _) in NAMES {
@@ -126,7 +130,7 @@ fn without_names_the_buttons_are_square_in_a_slim_strip(cx: &mut TestAppContext)
     }
     set_prefs(cx, |p| p.show_strip_names = true);
     settle_frames(cx, &s);
-    assert!(present(cx, s.win, "strip-search-name"), "names come back");
+    assert!(present(cx, s.win, "strip-search-name"), "names on request");
 }
 
 fn panel(cx: &mut TestAppContext, s: &Started) -> f32 {
@@ -209,7 +213,7 @@ fn a_saved_width_restores_the_same_list_beside_any_strip(cx: &mut TestAppContext
     let s = started_with(cx, &col, |paths| {
         std::fs::write(
             &paths.settings,
-            r#"{"show_icon_strip": true, "show_strip_names": false}"#,
+            r#"{"show_icon_strip": true, "show_strip_names": true}"#,
         )
         .unwrap();
     });
@@ -219,28 +223,28 @@ fn a_saved_width_restores_the_same_list_beside_any_strip(cx: &mut TestAppContext
     });
     room(cx, &s, 1280., 800., 1.);
     let strip = bounds_of(cx, s.win, "icon-strip");
-    assert!(near(strip.size.width, 40.), "the file's choice: {strip:?}");
+    assert!(near(strip.size.width, 84.), "the file's choice: {strip:?}");
     assert!((panel(cx, &s) - 300.).abs() < 1.);
 }
 
 #[test]
-fn an_old_settings_file_shows_the_strip_with_names() {
+fn an_old_settings_file_shows_the_strip_without_names() {
     let old: Settings = serde_json::from_str("{}").unwrap();
-    assert!(old.show_icon_strip && old.show_strip_names);
-    let off = Settings {
+    assert!(old.show_icon_strip && !old.show_strip_names);
+    let changed = Settings {
         show_icon_strip: false,
-        show_strip_names: false,
+        show_strip_names: true,
         ..Settings::default()
     };
-    let read: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
-    assert_eq!(read, off);
+    let read: Settings = serde_json::from_str(&serde_json::to_string(&changed).unwrap()).unwrap();
+    assert_eq!(read, changed);
 }
 
 #[gpui_kit::test]
 fn all_seven_named_buttons_fit_the_shortest_window(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    room(cx, &s, 1280., 480., 1.);
+    named_room(cx, &s, 1280., 480., 1.);
     let strip = bounds_of(cx, s.win, "icon-strip");
     for (button, ..) in NAMES {
         let b = bounds_of(cx, s.win, button);
@@ -257,7 +261,7 @@ fn all_seven_named_buttons_fit_the_shortest_window(cx: &mut TestAppContext) {
 fn a_name_is_announced_once(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    room(cx, &s, 1280., 800., 1.);
+    named_room(cx, &s, 1280., 800., 1.);
     VisualTestContext::from_window(s.win, cx).simulate_accessibility_activation();
     cx.run_until_parked();
     let json = cx
@@ -317,11 +321,11 @@ fn preferences_switch_both_and_lock_the_names_without_a_strip(cx: &mut TestAppCo
     open_prefs(cx, &s);
     prefs_reveal(cx, &s, "strip-names");
     platform_click(cx, s.win, "strip-names");
-    assert_eq!(chosen(cx), (true, false));
+    assert_eq!(chosen(cx), (true, true));
     platform_click(cx, s.win, "strip-names");
     assert!(!present(cx, s.win, "prefs-strip-names-note"));
     platform_click(cx, s.win, "show-icon-strip");
-    assert_eq!(chosen(cx), (false, true));
+    assert_eq!(chosen(cx), (false, false));
     settle_frames(cx, &s);
     let disabled = cx
         .update_window(s.win, |_, w, _| w.find("strip-names").disabled())
@@ -329,7 +333,7 @@ fn preferences_switch_both_and_lock_the_names_without_a_strip(cx: &mut TestAppCo
     assert_eq!(disabled, Some(true));
     assert!(present(cx, s.win, "prefs-strip-names-note"), "it says why");
     platform_click(cx, s.win, "strip-names");
-    assert_eq!(chosen(cx), (false, true), "a locked box changes nothing");
+    assert_eq!(chosen(cx), (false, false), "a locked box changes nothing");
 }
 
 fn toasts(cx: &mut TestAppContext, s: &Started) -> usize {
@@ -345,21 +349,21 @@ fn the_commands_switch_the_strip_and_its_names(cx: &mut TestAppContext) {
     room(cx, &s, 1280., 800., 1.);
     let vcx = |cx: &mut TestAppContext| VisualTestContext::from_window(s.win, cx);
     vcx(cx).dispatch_action(ToggleStripNames);
-    assert_eq!(chosen(cx), (true, false));
-    vcx(cx).dispatch_action(ToggleStripNames);
     assert_eq!(chosen(cx), (true, true));
+    vcx(cx).dispatch_action(ToggleStripNames);
+    assert_eq!(chosen(cx), (true, false));
     vcx(cx).dispatch_action(ToggleIconStrip);
-    assert_eq!(chosen(cx), (false, true));
+    assert_eq!(chosen(cx), (false, false));
     assert_eq!(toasts(cx, &s), 0);
     // Without a strip on screen the names would change unseen, so the command says so instead.
     vcx(cx).dispatch_action(ToggleStripNames);
-    assert_eq!(chosen(cx), (false, true));
+    assert_eq!(chosen(cx), (false, false));
     assert_eq!(toasts(cx, &s), 1, "hidden by choice");
     vcx(cx).dispatch_action(ToggleIconStrip);
-    assert_eq!(chosen(cx), (true, true));
+    assert_eq!(chosen(cx), (true, false));
     room(cx, &s, 700., 800., 1.);
     vcx(cx).dispatch_action(ToggleStripNames);
-    assert_eq!(chosen(cx), (true, true), "too narrow for the strip");
+    assert_eq!(chosen(cx), (true, false), "too narrow for the strip");
 }
 
 // The way to the environments is in the strip or, without one, in the title bar; never in both.

@@ -163,10 +163,11 @@ impl Entry {
         }
     }
 
-    // The tooltip's words, which also name the button to a screen reader, Requests aside.
+    // The tooltip's words, which also name the button to a screen reader, Requests aside. They
+    // hold the entry's name, since no other text on screen gives it while names are off.
     fn tip(self, theme: ThemeChoice) -> SharedString {
         let id = match self {
-            Entry::Requests => "view.toggle_sidebar",
+            Entry::Requests => return "Toggle requests".into(),
             Entry::Search => "view.search_collection",
             Entry::Environments => "environment.open",
             Entry::History => "view.history",

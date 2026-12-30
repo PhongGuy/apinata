@@ -128,10 +128,10 @@ pub fn icon_strip(cx: &App) -> bool {
         .is_none_or(|state| state.settings.read(cx).get().show_icon_strip)
 }
 
-/// Whether the icon strip's buttons show their names; on when the app state is absent (tests).
+/// Whether the icon strip's buttons show their names; off when the app state is absent (tests).
 pub fn strip_names(cx: &App) -> bool {
     cx.try_global::<AppState>()
-        .is_none_or(|state| state.settings.read(cx).get().show_strip_names)
+        .is_some_and(|state| state.settings.read(cx).get().show_strip_names)
 }
 
 /// The Preferences key map of the code editors; the default when the app state is absent
@@ -199,7 +199,7 @@ impl Default for Settings {
             wrap_editors: true,
             line_numbers: true,
             show_icon_strip: true,
-            show_strip_names: true,
+            show_strip_names: false,
             editor_keymap: EditorKeymap::default(),
             proxy: ProxyPrefs::default(),
             ca_file: None,
