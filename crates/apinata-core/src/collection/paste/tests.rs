@@ -276,3 +276,27 @@ fn a_written_file_that_does_not_load_is_an_error_of_the_collection() {
     assert_eq!(made, ip("bad.yml"));
     assert!(c.is_broken_item(&made));
 }
+
+/// A disk on which another program takes a new file away as soon as its folder is synced.
+struct Thief(PathBuf);
+
+impl Disk for Thief {
+    fn sync_file(&self, _: &File) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn sync_dir(&self, _: &Path) -> io::Result<()> {
+        fs::remove_file(&self.0)
+    }
+}
+
+#[test]
+fn a_paste_for_a_cut_fails_when_its_copy_does_not_load() {
+    let (_from, c) = collection(&["x.yml"]);
+    let (to, mut target) = collection(&[]);
+    let (source, _) = c.paste_source(&ip("x.yml")).expect("source").for_cut();
+    let disk = Thief(to.path().join("x.yml"));
+    let pasted = target.paste_onto(&disk, &ItemPath::root(), &source);
+    // The original is deleted once a paste succeeds, so a lost copy must not count as one.
+    assert!(matches!(pasted, Err(TreeError::Io { .. })), "{pasted:?}");
+}

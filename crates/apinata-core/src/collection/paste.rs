@@ -409,7 +409,14 @@ impl Collection {
                     return Err(e);
                 }
                 source.wrote(own, kept.as_ref(), &[]);
-                self.insert_file(target, &path)
+                let made = self.insert_file(target, &path)?;
+                // The original of a cut is deleted next, so its copy has to be readable.
+                if source.cut && self.request(&made).is_none() && self.opaque_item(&made).is_none()
+                {
+                    let unread = std::io::Error::other("the copy could not be read back");
+                    return Err(io_error(&path, unread));
+                }
+                Ok(made)
             }
             Entry::Dir {
                 dir_name,
