@@ -10,7 +10,7 @@ use crate::collection::{Collection, DropTarget, Trashed};
 use crate::config_file::{CollectionFile, FolderFile};
 use crate::edit::{AuthSpec, KeyValue, Variable};
 use crate::error::{DiskAction, EditError, FileError, SaveError, TreeError};
-use crate::in_place::{Refusal, check_folders};
+use crate::in_place::{BlockedBy, Refusal, RestoreBlocker, check_folders, restore_blocker};
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::method::{InvalidMethod, normalize_method};
@@ -107,6 +107,17 @@ pub enum ItemError {
         /// The collection-relative path.
         item: String,
         /// The missing folder.
+        folder: String,
+    },
+    /// A folder above the item can't be looked into; nothing changed and the record is kept.
+    #[error(
+        "cannot restore {item}: its folder {folder} can't be opened, so nothing was changed; \
+         allow access to it, then restore again"
+    )]
+    RestoreClosedFolder {
+        /// The collection-relative path.
+        item: String,
+        /// The folder to allow access to; the collection's own by its path on disk.
         folder: String,
     },
     /// The item left the trash some other way, so its record was dropped.
@@ -649,11 +660,22 @@ pub fn restore_last_trashed(
         drop_newest(entries);
         return Err(ItemError::InvalidTrashRecord { item });
     };
-    if !parent.to_path(&root).is_dir() {
-        return Err(ItemError::RestoreNoFolder {
-            item,
-            folder: parent.to_string(),
-        });
+    match restore_blocker(&root, trashed.item()) {
+        Some(blocker) if blocker.why == BlockedBy::Unreadable => {
+            let folder = shown_folder(&root, &blocker.at);
+            return Err(ItemError::RestoreClosedFolder { item, folder });
+        }
+        // Something else in a folder's place is refused below, as a change on disk.
+        Some(blocker)
+            if blocker.why == BlockedBy::NotAFolder
+                && fs::symlink_metadata(blocker.at.to_path(&root)).is_err() =>
+        {
+            return Err(ItemError::RestoreNoFolder {
+                item,
+                folder: parent.to_string(),
+            });
+        }
+        _ => {}
     }
     // Number what is on disk, not what a long-lived collection last saw.
     c.refresh_folder(&parent);
@@ -684,6 +706,15 @@ pub fn restore_last_trashed(
         item: trashed.item().clone(),
         warnings,
     })
+}
+
+/// How a message names `folder`; the root's item path is empty, so it goes by its path on disk.
+fn shown_folder(root: &Path, folder: &ItemPath) -> String {
+    if folder.is_root() {
+        root.display().to_string()
+    } else {
+        folder.to_string()
+    }
 }
 
 fn read_entries(record: &Locked<'_>) -> Result<Vec<Entry>, ItemError> {
@@ -768,6 +799,15 @@ struct BatchItem {
     index: usize,
     trashed: Trashed,
     parent: ItemPath,
+    blocker: Option<RestoreBlocker>,
+}
+
+impl BatchItem {
+    /// The folder above the item that can't be looked into, when that is in its way.
+    fn closed(&self) -> Option<&ItemPath> {
+        let blocker = self.blocker.as_ref()?;
+        (blocker.why == BlockedBy::Unreadable).then_some(&blocker.at)
+    }
 }
 
 /// What [`check_batch`] found: the valid items newest first, each item in the way with why, and
@@ -780,7 +820,8 @@ struct BatchCheck {
 
 /// Parse the entries of `batch`, refresh their folders from disk and collect everything that
 /// stands in the way of restoring them, changing nothing on disk. A folder that is no longer a real
-/// one is never read through; the collection is read again instead.
+/// one is never read through; the collection is read again instead. One that can't be looked into
+/// stays as it was loaded.
 fn check_batch(c: &mut Collection, entries: &[Entry], batch: &str) -> BatchCheck {
     let root = c.root().to_path_buf();
     let mut items: Vec<BatchItem> = Vec::new();
@@ -797,31 +838,39 @@ fn check_batch(c: &mut Collection, entries: &[Entry], batch: &str) -> BatchCheck
         };
         items.push(BatchItem {
             index,
+            blocker: restore_blocker(&root, trashed.item()),
             trashed,
             parent,
         });
     }
+    let closed: BTreeSet<&ItemPath> = (items.iter())
+        .filter(|i| i.closed().is_some())
+        .map(|i| &i.parent)
+        .collect();
     let parents: BTreeSet<&ItemPath> = items.iter().map(|i| &i.parent).collect();
     let mut refused: BTreeMap<&ItemPath, String> = BTreeMap::new();
-    let mut stale = false;
-    for &parent in &parents {
-        let Err(refusal) = check_folders(&root, parent) else {
-            continue;
-        };
-        stale |= !matches!(refusal, Refusal::Io { .. });
-        let reason = match refusal {
-            Refusal::Changed => format!(
+    for &parent in parents.difference(&closed) {
+        let reason = match check_folders(&root, parent) {
+            Ok(()) => continue,
+            Err(Refusal::UnsafeName) => in_collection(
+                c,
+                &Refusal::UnsafeName.for_item(parent, DiskAction::Restored),
+            ),
+            // Also when a folder behind a link can't be looked into.
+            Err(_) => format!(
                 "its folder {parent}, or one above it, is no longer a real folder; put the folder \
                  back, then restore again"
             ),
-            refusal => in_collection(c, &refusal.for_item(parent, DiskAction::Restored)),
         };
         refused.insert(parent, reason);
     }
-    if stale {
+    if !refused.is_empty() {
         c.catch_up();
     }
-    for parent in parents.iter().filter(|p| !refused.contains_key(*p)) {
+    for parent in parents
+        .difference(&closed)
+        .filter(|p| !refused.contains_key(*p))
+    {
         c.refresh_folder(parent);
     }
     for (n, item) in items.iter().enumerate() {
@@ -833,15 +882,23 @@ fn check_batch(c: &mut Collection, entries: &[Entry], batch: &str) -> BatchCheck
             "two entries of this prune name this path".to_owned()
         } else if let Some(reason) = refused.get(&item.parent) {
             reason.clone()
-        } else if !item.parent.to_path(&root).is_dir() {
+        } else if let Some(folder) = item.closed() {
             format!(
-                "its folder {} no longer exists; create the folder, then restore again",
-                item.parent
+                "its folder {} can't be opened; allow access to it, then restore again",
+                shown_folder(&root, folder)
             )
-        } else if fs::symlink_metadata(path.to_path(&root)).is_ok() {
-            "something is at that path now; move or rename it, then restore again".to_owned()
         } else {
-            continue;
+            match item.blocker.as_ref().map(|b| b.why) {
+                None => continue,
+                Some(BlockedBy::Taken) => {
+                    "something is at that path now; move or rename it, then restore again"
+                        .to_owned()
+                }
+                Some(_) => format!(
+                    "its folder {} no longer exists; create the folder, then restore again",
+                    item.parent
+                ),
+            }
         };
         problems.push((path.to_string(), reason));
     }

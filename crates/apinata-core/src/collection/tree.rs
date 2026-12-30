@@ -10,7 +10,7 @@ use crate::config_file::FolderFile;
 use crate::document::{DiskState, Document, set_value};
 use crate::error::{DiskAction, KeptName, TreeError};
 use crate::in_place::{
-    Kind, Refusal, Spot, check_folders, check_target, is_listed, restore_blocker,
+    BlockedBy, Kind, Refusal, Spot, check_folders, check_target, is_listed, restore_blocker,
 };
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
@@ -1087,12 +1087,19 @@ impl Collection {
         )?;
         // A missing folder is refused too: some bins would make it again, without its settings.
         match restore_blocker(&self.root, item) {
-            Some(blocker) if blocker == *item => {
-                let path = item.to_path(&self.root);
-                return Err(TreeError::RestoreClash { path });
-            }
-            Some(_) => return Err(self.refused(Refusal::Changed, item, DiskAction::Restored)),
             None => {}
+            Some(blocker) => {
+                return Err(match blocker.why {
+                    BlockedBy::Taken => TreeError::RestoreClash {
+                        path: item.to_path(&self.root),
+                    },
+                    // Nothing can be read again there, so the tree stays as it is.
+                    BlockedBy::Unreadable => Refusal::Changed.for_item(item, DiskAction::Restored),
+                    BlockedBy::NotAFolder => {
+                        self.refused(Refusal::Changed, item, DiskAction::Restored)
+                    }
+                });
+            }
         }
         let restored = bin.restore(&trashed.handle);
         // Also after a failure, which may come once the item is back.

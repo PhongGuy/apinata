@@ -339,28 +339,62 @@ pub(crate) fn walk_folders(full: &Path, dir: &Path) -> io::Result<Walk> {
     Ok(Walk::Real)
 }
 
+/// What keeps a trashed item from going back, as [`restore_blocker`] finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RestoreBlocker {
+    /// What is in the way: a folder above the item, or the item's own path when that is taken.
+    pub at: ItemPath,
+    /// What is wrong there.
+    pub why: BlockedBy,
+}
+
+/// Why a [`RestoreBlocker`] is in the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BlockedBy {
+    /// Something has the item's name.
+    Taken,
+    /// The folder is missing or not a real one.
+    NotAFolder,
+    /// What is in the folder can't be looked up, for lack of permission as a rule.
+    Unreadable,
+}
+
 /// What keeps a trashed `item` from going back into the collection at `root`: the outermost
-/// folder above it that is missing or not a real one, else the item itself when its name is
-/// taken. What can't be read counts as in the way. `None` says it can go back.
-pub fn restore_blocker(root: &Path, item: &ItemPath) -> Option<ItemPath> {
+/// folder above it that is missing, not a real one or can't be looked into, else the item itself
+/// when its name is taken. `None` says it can go back.
+pub fn restore_blocker(root: &Path, item: &ItemPath) -> Option<RestoreBlocker> {
+    let blocked = |at: ItemPath, why| Some(RestoreBlocker { at, why });
     // Only the root may be a link, as a collection can be opened through one.
-    if !fs::metadata(root).is_ok_and(|meta| meta.is_dir()) {
-        return Some(ItemPath::root());
+    match fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return blocked(ItemPath::root(), BlockedBy::Unreadable);
+        }
+        _ => return blocked(ItemPath::root(), BlockedBy::NotAFolder),
     }
-    let mut above: Vec<ItemPath> = iter::successors(item.parent(), ItemPath::parent)
-        .filter(|dir| !dir.is_root())
+    let mut parts: Vec<ItemPath> = iter::successors(Some(item.clone()), ItemPath::parent)
+        .filter(|part| !part.is_root())
         .collect();
     // Outer folders first, as an inner one is looked up through them.
-    above.reverse();
-    let is_real =
-        |dir: &ItemPath| fs::symlink_metadata(dir.to_path(root)).is_ok_and(|meta| meta.is_dir());
-    if let Some(dir) = above.into_iter().find(|dir| !is_real(dir)) {
-        return Some(dir);
+    parts.reverse();
+    for part in parts {
+        let found = fs::symlink_metadata(part.to_path(root));
+        let why = match found {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                // The folder a name is in is what keeps it from being looked up.
+                let dir = part.parent().unwrap_or_else(ItemPath::root);
+                return blocked(dir, BlockedBy::Unreadable);
+            }
+            Ok(_) if part == *item => BlockedBy::Taken,
+            Err(_) if part == *item => return None,
+            Ok(meta) if meta.is_dir() => continue,
+            _ => BlockedBy::NotAFolder,
+        };
+        return blocked(part, why);
     }
-    match fs::symlink_metadata(item.to_path(root)) {
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        _ => Some(item.clone()),
-    }
+    None
 }
 
 /// Whether `to` is free for `from`: nothing is there, or it is the same entry under a spelling

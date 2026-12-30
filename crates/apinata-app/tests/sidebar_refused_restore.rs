@@ -340,3 +340,41 @@ fn an_item_that_is_back_is_told_as_restored_though_its_siblings_kept_their_numbe
     assert!(!h.root.join("a.yml").exists(), "it is in the redo list too");
     assert_eq!(bin.len(), 2);
 }
+
+#[gpui_kit::test]
+fn a_folder_that_cannot_be_opened_is_named_not_the_one_inside_it(cx: &mut TestAppContext) {
+    for item in ["o/b/x.yml", "o/x.yml"] {
+        let files = vec![
+            ("opencollection.yml", ROOT.to_string()),
+            ("o/folder.yml", folder("O")),
+            ("o/b/folder.yml", folder("B")),
+            (item, request("X", "http://x/x")),
+        ];
+        let (h, bin) = shell_with_trash_files(cx, files);
+        click_row(cx, &h, "o");
+        if item == "o/b/x.yml" {
+            click_row(cx, &h, "o/b");
+        }
+        select_and_delete(cx, &h, item);
+        assert_eq!(bin.len(), 1);
+        let closed = ModeGuard::set(h.root.join("o"), 0o000);
+        if fs::read_dir(h.root.join("o")).is_ok() {
+            return; // running as root: permissions do not block reads
+        }
+        // The first press asks the actor, the next one the disk.
+        for _ in 0..2 {
+            undo(cx, &h);
+            assert_eq!(
+                said(cx),
+                "Restored 0 of 1. Could not restore: x.yml (\"o\" can't be opened. Allow access \
+                 to it, then undo again)"
+            );
+            assert_eq!(bin.len(), 1);
+            expire_toasts(cx, &h);
+        }
+        closed.restore();
+        undo(cx, &h);
+        assert_eq!(said(cx), "Restored \"x\"");
+        assert!(h.root.join(item).exists());
+    }
+}
