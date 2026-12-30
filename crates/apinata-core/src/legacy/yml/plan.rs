@@ -1,11 +1,16 @@
 //! The migration walk: every YAML file a legacy collection converts to, computed in memory.
 
 use super::{map_collection, map_environment, map_folder, map_request};
+use crate::collection::settings_name::is_reserved;
 use crate::document::read_regular_text;
+use crate::item_path::ItemPath;
 use crate::legacy::bru::{
     BruError, parse_bruno_json, parse_collection, parse_environment, parse_request,
 };
+use crate::naming::numbered_apart;
 use serde_json::Value;
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use yaml_serde::Mapping;
@@ -48,7 +53,7 @@ pub(crate) fn plan_files(root: &Path) -> Result<Vec<(PathBuf, Mapping)>, Vec<Fil
                 .map_err(|e| vec![FileError::new(bruno_json_path, e.line, e.message)])
         })?;
     let files = walk_files(root, &ignored_names(&bruno_json)).map_err(|e| vec![e])?;
-    plan_walked(root, &bruno_json, &files)
+    plan_walked(root, &bruno_json, &files).map(|planned| planned.files)
 }
 
 /// The names the walk skips at every depth: `bruno.json`'s `ignore` list plus the fixed ones.
@@ -63,15 +68,24 @@ pub(crate) fn ignored_names(bruno_json: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// What a legacy collection converts to.
+pub(crate) struct Planned {
+    /// Each document and its target, sorted by target.
+    pub(crate) files: Vec<(PathBuf, Mapping)>,
+    /// Each request whose own file name is kept for settings, with the target it got instead.
+    pub(crate) renamed: Vec<(PathBuf, PathBuf)>,
+}
+
 /// [`plan_files`] over an already parsed `bruno.json` and the output of [`walk_files`]; only
 /// the `.bru` files among `files` are read.
 pub(crate) fn plan_walked(
     root: &Path,
     bruno_json: &Value,
     files: &[PathBuf],
-) -> Result<Vec<(PathBuf, Mapping)>, Vec<FileError>> {
+) -> Result<Planned, Vec<FileError>> {
     // Convert each file independently so that one bad file never hides another.
     let mut planned = Vec::new();
+    let mut kept = Vec::new();
     let mut errors = Vec::new();
     // The reference reads the root `collection.bru` before and apart from the walk, following
     // a symlink and ignoring the ignore list, so it merges even when the walk never lists it.
@@ -92,7 +106,12 @@ pub(crate) fn plan_walked(
                 convert(rel, &text).map_err(|e| FileError::new(rel, e.line, e.message))
             });
         match parsed {
-            Ok((target, doc)) => planned.push((target, doc)),
+            Ok((target, doc)) => {
+                if is_request(rel) && is_kept(&target) {
+                    kept.push((rel, planned.len()));
+                }
+                planned.push((target, doc));
+            }
             Err(error) => errors.push(error),
         }
     }
@@ -105,8 +124,49 @@ pub(crate) fn plan_walked(
         errors.sort_by(|a, b| a.path.cmp(&b.path));
         return Err(errors);
     }
+    // Numbered once every other target is known, so that none of them is taken.
+    let mut renamed = Vec::new();
+    for (rel, at) in kept {
+        let target = numbered_target(root, rel, &planned);
+        renamed.push((rel.clone(), target.clone()));
+        planned[at].0 = target;
+    }
     planned.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(planned)
+    Ok(Planned {
+        files: planned,
+        renamed,
+    })
+}
+
+/// Whether the walked `rel` is a request, and no environment or folder settings.
+fn is_request(rel: &Path) -> bool {
+    let environment = rel.parent() == Some(Path::new("environments"));
+    !environment && rel.file_name() != Some(OsStr::new("folder.bru"))
+}
+
+/// Whether a request at `target` would be read as settings.
+fn is_kept(target: &Path) -> bool {
+    let names: Option<Vec<&str>> = target.iter().map(OsStr::to_str).collect();
+    let item = names.and_then(|names| ItemPath::new(&names.join("/")));
+    item.is_some_and(|item| {
+        let parent = item.parent().unwrap_or_else(ItemPath::root);
+        is_reserved(&parent, item.file_name())
+    })
+}
+
+/// A numbered target for the request `rel`, apart in any case from what its folder holds and
+/// from the targets `planned` there.
+fn numbered_target(root: &Path, rel: &Path, planned: &[(PathBuf, Mapping)]) -> PathBuf {
+    let dir = rel.parent().unwrap_or(Path::new(""));
+    let lower = |name: &OsStr| name.to_string_lossy().to_lowercase();
+    let there = fs::read_dir(root.join(dir)).into_iter().flatten().flatten();
+    let mut taken: HashSet<String> = there.map(|entry| lower(&entry.file_name())).collect();
+    let beside = planned
+        .iter()
+        .filter(|(target, _)| target.parent() == Some(dir));
+    taken.extend(beside.filter_map(|(target, _)| target.file_name().map(lower)));
+    let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
+    dir.join(numbered_apart(&stem, Some("yml"), &mut taken))
 }
 
 /// Whether `rel` is a legacy `.bru` file by its extension.

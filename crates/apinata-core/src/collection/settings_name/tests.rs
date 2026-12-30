@@ -51,3 +51,39 @@ fn the_kind_of_an_entry_decides_whether_it_can_be_settings() {
     assert!(has_kind(ENVIRONMENTS_DIR, &folder));
     assert!(!has_kind(ENVIRONMENTS_DIR, &file));
 }
+
+#[test]
+fn a_name_that_is_read_as_settings_is_reserved_in_any_case() {
+    let (root, sub) = (ItemPath::root(), item("f"));
+    for name in [
+        "folder.yml",
+        "Folder.yml",
+        "opencollection.yml",
+        "OpenCollection.YML",
+    ] {
+        assert!(
+            is_reserved(&root, name) && is_reserved(&sub, name),
+            "{name}"
+        );
+    }
+    for name in [
+        "workspace.yml",
+        "Workspace.yml",
+        "environments",
+        "Environments",
+        ".env",
+        ".ENV",
+    ] {
+        assert!(is_reserved(&root, name), "{name}");
+        assert!(!is_reserved(&sub, name), "{name} in a folder");
+    }
+    for name in [
+        "folder",
+        "folder 1.yml",
+        "environments.yml",
+        "environment",
+        "a.yml",
+    ] {
+        assert!(!is_reserved(&root, name), "{name}");
+    }
+}

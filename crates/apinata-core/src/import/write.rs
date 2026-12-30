@@ -11,6 +11,7 @@ use super::{
     ImportError, ImportNote, ImportReport, ImportedCollection, ImportedEnvironment, ImportedItem,
     ImportedScripts, NoteKind,
 };
+use crate::collection::settings_name::{is_reserved, is_reserved_anywhere};
 use crate::collection::{Collection, ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE};
 use crate::error::{OpenError, TreeError};
 use crate::item_path::ItemPath;
@@ -326,7 +327,8 @@ fn write_items(
         } else {
             (&mut request_stems, format!("Request {seq}"))
         };
-        let path = place(name, &fallback, taken, |candidate| match kind {
+        let kept = |candidate: &str| is_kept(parent, candidate, is_folder);
+        let path = place(name, &fallback, taken, &kept, |candidate| match kind {
             None => collection.create_folder(parent, candidate),
             Some(kind) => collection.create_request_of_kind(parent, candidate, kind),
         })?;
@@ -338,7 +340,11 @@ fn write_items(
             .to_owned();
         let wanted = sanitize_name(name);
         let renamed = stem != wanted;
-        let reason = rename_reason(name, &wanted, taken.get(&wanted.to_lowercase()));
+        let reason = if kept(name) {
+            kept_reason(name, is_folder)
+        } else {
+            rename_reason(name, &wanted, taken.get(&wanted.to_lowercase()))
+        };
         taken.insert(stem.to_lowercase(), name.to_owned());
         report.items.push(path.clone());
         report.requests += usize::from(!is_folder);
@@ -388,14 +394,26 @@ fn write_items(
     Ok(())
 }
 
+/// Whether the file name an item called `name` would get in `parent` is read as settings there.
+pub(super) fn is_kept(parent: &ItemPath, name: &str, folder: bool) -> bool {
+    is_reserved(parent, &file_name(name, folder))
+}
+
+/// The file name of an item called `name` where nothing else has it.
+fn file_name(name: &str, folder: bool) -> String {
+    let stem = sanitize_name(name);
+    if folder { stem } else { format!("{stem}.yml") }
+}
+
 /// Create an item under the first usable name: `name`, `name 1`, `name 2`..., skipping stems in
-/// `taken`; a name the tree refuses falls back to `fallback` and its suffixes. `name` itself
-/// being refused still tries `name 1` (which rescues reserved names such as `CON`), but a
-/// refused suffixed name abandons `name`.
+/// `taken` and names `kept` for settings; a name the tree refuses falls back to `fallback` and
+/// its suffixes. `name` itself being refused still tries `name 1` (which rescues reserved names
+/// such as `CON`), but a refused suffixed name abandons `name`.
 fn place(
     name: &str,
     fallback: &str,
     taken: &HashMap<String, String>,
+    kept: &dyn Fn(&str) -> bool,
     mut create: impl FnMut(&str) -> Result<ItemPath, TreeError>,
 ) -> Result<ItemPath, ImportError> {
     for (base_index, base) in [name, fallback].into_iter().enumerate() {
@@ -405,7 +423,7 @@ fn place(
             } else {
                 format!("{base} {n}")
             };
-            if taken.contains_key(&sanitize_name(&candidate).to_lowercase()) {
+            if kept(&candidate) || taken.contains_key(&sanitize_name(&candidate).to_lowercase()) {
                 continue;
             }
             match create(&candidate) {
@@ -419,6 +437,18 @@ fn place(
     unreachable!("the fallback either succeeds or returns its error")
 }
 
+/// Why [`is_kept`] holds for `name`. It names the root where only that keeps the name, since the
+/// items of an import into a folder are named as in a root first.
+pub(super) fn kept_reason(name: &str, folder: bool) -> String {
+    let anywhere = is_reserved_anywhere(&file_name(name, folder));
+    let place = if anywhere {
+        ""
+    } else {
+        " in the collection's root"
+    };
+    format!("the name `{name}` is kept for settings{place}")
+}
+
 /// Why `name`, whose file stem would be `wanted`, cannot have it: the earlier sibling `holder`
 /// already written at that stem (in any case), or else the file system refusing the name.
 fn rename_reason(name: &str, wanted: &str, holder: Option<&String>) -> String {
@@ -428,6 +458,10 @@ fn rename_reason(name: &str, wanted: &str, holder: Option<&String>) -> String {
         }
         Some(earlier) if sanitize_name(earlier) == wanted => {
             format!("the name `{name}` makes the same file name as `{earlier}`")
+        }
+        // The earlier item has a number in its file name, which is what `name` ends with.
+        Some(earlier) if sanitize_name(earlier).to_lowercase() != wanted.to_lowercase() => {
+            format!("the file name for `{name}` is already taken by `{earlier}`")
         }
         Some(earlier) => format!(
             "the name `{name}` differs from `{earlier}` only in case, which some file systems \

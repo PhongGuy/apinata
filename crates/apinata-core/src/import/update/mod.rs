@@ -11,6 +11,7 @@ pub use reference::{RecordedSpec, SpecLocation, can_update, recorded_spec};
 pub(crate) use reference::{record_source, spec_location, unrecorded_note};
 
 use super::protect::{held_names, keep_taken, protect_bundle};
+use super::write::{is_kept, kept_reason};
 use super::{
     ImportBundle, ImportError, ImportNote, ImportedItem, ImportedRequest, NoteKind, add_request,
 };
@@ -306,6 +307,14 @@ pub fn apply_update(
                 let hashes = spec_field_hashes(&request)?;
                 match add_one(c, &scope, &folders, &name, &request) {
                     Ok(real) => {
+                        // The plan can only guess the number, so its note gets the real file.
+                        let at = predicted.as_ref();
+                        let planned = |n: &&mut ImportNote| is_planned(n, &request, at);
+                        if let Some(note) = summary.notes.iter_mut().find(planned)
+                            && let Some(written) = kept_note(&name, &request, &real)
+                        {
+                            *note = written;
+                        }
                         baseline.insert(key.clone(), hashes);
                         baseline.set_operation_id(key.clone(), operation_id);
                         baseline.set_file(key, real.as_str().to_owned());
@@ -313,6 +322,8 @@ pub fn apply_update(
                     }
                     Err(e) => {
                         let at = predicted.as_ref();
+                        // Nothing has that name now, so what the plan said of it goes.
+                        summary.notes.retain(|n| !is_planned(n, &request, at));
                         let source = label_of(&request.method, &request.url);
                         summary
                             .notes
@@ -804,6 +815,7 @@ fn predicted_path(
                 c.item_path(d.path())
                     .ok_or_else(|| crate::error::TreeError::InvalidName {
                         name: folder.clone(),
+                        kept: None,
                     })?
             }
             None => {
@@ -834,6 +846,28 @@ impl Pending {
         self.claimed.insert(c.root().join(made.as_str()));
         Ok(made)
     }
+}
+
+/// The note that the new request `name` is in the file `path`, because its own file name is
+/// kept for settings there; `None` for any other name.
+fn kept_note(name: &str, request: &ImportedRequest, path: &ItemPath) -> Option<ImportNote> {
+    let folder = path.parent().unwrap_or_else(ItemPath::root);
+    if !is_kept(&folder, name, false) {
+        return None;
+    }
+    let reason = kept_reason(name, false);
+    let detail = format!("{reason}, so its file is `{path}`; the display name is kept");
+    let source = label_of(&request.method, &request.url);
+    let mut note = ImportNote::new(&source, NoteKind::Renamed, detail);
+    note.file = Some(path.as_str().to_owned());
+    Some(note)
+}
+
+/// Whether `note` is the [`kept_note`] the plan made for `request` at `path`.
+fn is_planned(note: &ImportNote, request: &ImportedRequest, path: Option<&ItemPath>) -> bool {
+    note.kind == NoteKind::Renamed
+        && note.source == label_of(&request.method, &request.url)
+        && note.file.as_deref() == path.map(ItemPath::as_str)
 }
 
 /// A request's method and path as notes name it: `GET /pets/:id`, without the base URL
@@ -1021,6 +1055,7 @@ pub(crate) fn plan(
             // write would.
             match predicted_path(c, &scope, &folders, &item.name, &mut pending) {
                 Ok(path) => {
+                    summary.notes.extend(kept_note(&item.name, request, &path));
                     summary.added.push(path);
                     actions.push(Action::Add {
                         folders,

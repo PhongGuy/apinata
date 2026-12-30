@@ -66,8 +66,10 @@ pub fn run(args: &ConvertArgs) -> ExitCode {
     {
         return report(&plan_error_lines(&error));
     }
-    if args.dry_run || args.in_place {
+    let listed = args.dry_run || args.in_place;
+    if listed {
         list(&plan, args.in_place);
+        print_notes(&plan);
     }
     if args.dry_run {
         return ExitCode::SUCCESS;
@@ -78,6 +80,9 @@ pub fn run(args: &ConvertArgs) -> ExitCode {
     }
     match convert(&plan, target) {
         Ok(root) => {
+            if !listed {
+                print_notes(&plan);
+            }
             outln!("{}", std::fs::canonicalize(&root).unwrap_or(root).display());
             ExitCode::SUCCESS
         }
@@ -104,6 +109,13 @@ fn list(plan: &ConversionPlan, in_place: bool) {
     };
     for rel in rest {
         outln!("{verb} {}", rel.display());
+    }
+}
+
+/// Say which requests get another file name, on stderr as an import does.
+fn print_notes(plan: &ConversionPlan) {
+    for note in plan.notes() {
+        eprintln!("note: {note}");
     }
 }
 

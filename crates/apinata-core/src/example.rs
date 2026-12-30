@@ -799,6 +799,7 @@ fn checked_name(name: &str) -> Result<&str, TreeError> {
     if trimmed.is_empty() {
         return Err(TreeError::InvalidName {
             name: name.to_owned(),
+            kept: None,
         });
     }
     Ok(trimmed)

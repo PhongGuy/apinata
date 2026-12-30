@@ -1586,15 +1586,21 @@ fn stale_settings(item: &str) -> (TempDir, Collection) {
         ("Workspace.yml", &request("Workspace", 2)),
         ("into/x.yml", &request("x", 1)),
     ]);
+    // Only an undo gives an item such a name.
+    let put = |c: &mut Collection, made: &ItemPath, to: &str| {
+        let record = c.seq_record(&[]);
+        c.place(made, &ip(to), &record).expect("goes there");
+    };
     match item {
         "g/Folder.yml" => {
             let made = c.create_request(&ip("g"), "Folder").expect("creates");
-            assert_eq!(made, ip(item));
+            put(&mut c, &made, item);
         }
         "Workspace.yml" => fs::write(dir.path().join(item), WORKSPACE).expect("write"),
         _ => {
             let to = DropTarget::Inside(ItemPath::root());
-            c.move_item(&ip("h/Environments"), to).expect("moves");
+            let moved = c.move_item(&ip("h/Environments"), to).expect("moves");
+            put(&mut c, &moved, "Environments");
         }
     }
     assert!(rows(&c).iter().any(|row| row == item), "{item}");

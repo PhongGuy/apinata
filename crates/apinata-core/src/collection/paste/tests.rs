@@ -1,6 +1,7 @@
 //! When a paste waits for the disk, and what a disk that refuses costs.
 
 use super::*;
+use crate::request::RequestKind;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::sync::Mutex;
@@ -208,4 +209,94 @@ fn a_numbered_directory_numbers_the_name_in_a_kept_text() {
         .replace("seq: 1", "seq: 2");
     assert_eq!(written, expected);
     assert_eq!(kept.expect("kept").text(), expected);
+}
+
+/// The kind after `kind`, so that a new one can't be left out here.
+fn next_kind(kind: RequestKind) -> Option<RequestKind> {
+    match kind {
+        RequestKind::Http => Some(RequestKind::Graphql),
+        RequestKind::Graphql => Some(RequestKind::Websocket),
+        RequestKind::Websocket => Some(RequestKind::SocketIo),
+        RequestKind::SocketIo => Some(RequestKind::Mcp),
+        RequestKind::Mcp => Some(RequestKind::Grpc),
+        RequestKind::Grpc => None,
+    }
+}
+
+/// What the item at `path` is loaded as: a request's kind or another item's type.
+fn loaded_as(c: &Collection, path: &ItemPath) -> String {
+    match (c.request(path), c.opaque_item(path)) {
+        (Some(request), None) => request.kind().label().to_owned(),
+        (None, Some(other)) => format!("other {}", other.kind()),
+        _ => "nothing".to_owned(),
+    }
+}
+
+#[test]
+fn a_copy_of_any_kind_is_loaded_as_opening_loads_it() {
+    let (dir, mut c) = collection(&[]);
+    let soap = "info:\n  name: soap\n  type: soap\n  seq: 1\nsoap:\n  url: https://x.test\n";
+    fs::write(dir.path().join("soap.yml"), soap).expect("write");
+    c.reload_path(&dir.path().join("soap.yml"));
+    let mut items = vec![(ip("soap.yml"), "other soap".to_owned())];
+    for kind in std::iter::successors(Some(RequestKind::Http), |kind| next_kind(*kind)) {
+        let made = c.create_request_of_kind(&ItemPath::root(), kind.label(), kind);
+        items.push((made.expect("creates"), kind.label().to_owned()));
+    }
+    let mut copies = Vec::new();
+    for (item, kind) in &items {
+        let source = c.paste_source(item).expect("source");
+        let pasted = c.paste(&ItemPath::root(), &source).expect("pastes");
+        let cloned = if c.opaque_item(item).is_some() {
+            c.clone_opaque(item, "clone")
+        } else {
+            c.clone_request(item, "clone")
+        };
+        for copy in [pasted, cloned.expect("duplicates")] {
+            assert_eq!(loaded_as(&c, &copy), *kind, "{copy}");
+            copies.push((copy, kind));
+        }
+    }
+    let opened = Collection::open(dir.path()).expect("opens");
+    for (copy, kind) in copies {
+        assert_eq!(loaded_as(&opened, &copy), *kind, "{copy} reopened");
+    }
+    let errors = |c: &Collection| -> Vec<PathBuf> {
+        (c.load_errors().iter().map(|e| e.path().to_path_buf())).collect()
+    };
+    assert_eq!(errors(&c), errors(&opened));
+}
+
+#[test]
+fn a_written_file_that_does_not_load_is_an_error_of_the_collection() {
+    let (dir, mut c) = collection(&[]);
+    let path = dir.path().join("bad.yml");
+    fs::write(&path, "info: [").expect("write");
+    let made = c.insert_file(&ItemPath::root(), &path).expect("there");
+    assert_eq!(made, ip("bad.yml"));
+    assert!(c.is_broken_item(&made));
+}
+
+/// A disk on which another program takes a new file away as soon as its folder is synced.
+struct Thief(PathBuf);
+
+impl Disk for Thief {
+    fn sync_file(&self, _: &File) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn sync_dir(&self, _: &Path) -> io::Result<()> {
+        fs::remove_file(&self.0)
+    }
+}
+
+#[test]
+fn a_paste_for_a_cut_fails_when_its_copy_does_not_load() {
+    let (_from, c) = collection(&["x.yml"]);
+    let (to, mut target) = collection(&[]);
+    let (source, _) = c.paste_source(&ip("x.yml")).expect("source").for_cut();
+    let disk = Thief(to.path().join("x.yml"));
+    let pasted = target.paste_onto(&disk, &ItemPath::root(), &source);
+    // The original is deleted once a paste succeeds, so a lost copy must not count as one.
+    assert!(matches!(pasted, Err(TreeError::Io { .. })), "{pasted:?}");
 }
