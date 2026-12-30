@@ -11,7 +11,10 @@ use super::own_files::path_list;
 use super::rebase::{merge_to, name_a_merge, write_step};
 use super::stream::{CancelFlag, StreamError, git_stream_capture};
 use super::team_tips::{self, Excuses, Team, WayOut};
-use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
+use super::{
+    FetchError, GitError, GitOptions, busy_message, check_root, left_text, not_removed_text,
+    redact_url, run, settle_move,
+};
 
 /// What a pull did to the current branch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -27,6 +30,9 @@ pub struct Pulled {
     pub to: String,
     /// How many local commits the upstream does not have.
     pub ahead: usize,
+    /// What the pull could not remove here and what to do; everything else is up to date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
 }
 
 /// What a push sent.
@@ -91,6 +97,15 @@ pub enum SyncError {
     Busy {
         /// The lock file, such as `.git/index.lock`.
         lock: PathBuf,
+    },
+    /// A pull before this one is done, but a file that the team deleted or renamed could not be
+    /// removed here; nothing was changed.
+    #[error("{}", not_removed_text(path, why))]
+    NotRemoved {
+        /// The file, relative to the repository's top folder.
+        path: String,
+        /// What the system or git said about it.
+        why: String,
     },
     /// The fast-forward failed after it had already changed files.
     #[error("the fast-forward to {upstream} stopped after it changed the files: {stderr}")]
@@ -279,7 +294,8 @@ fn rewritten_text(
 /// is refused after it, with nothing touched, and so is one that would replace a file git does not
 /// track here, or that holds commits the upstream dropped, which is `Rewritten`. When the remote's
 /// default branch holds those, only a diverged branch is refused, with a merge that keeps their ids.
-/// Only `cancel` stops the fetch early.
+/// A file of the team's that a pull before could not remove refuses this one, which is `NotRemoved`;
+/// one that this pull could not remove is told in `left`. Only `cancel` stops the fetch early.
 pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulled, SyncError> {
     pull_reporting(root, cancel, opts, &mut || {})
 }
@@ -342,6 +358,7 @@ pub fn pull_reporting(
         from: head.clone(),
         to,
         ahead,
+        left: None,
     };
     match (ahead, behind) {
         (_, 0) => {
@@ -363,8 +380,16 @@ pub fn pull_reporting(
         }
     }
     merge_to(root, &branch, &upstream, &head, &oid, opts)?;
+    // The pull is done, so nothing that goes wrong from here on is its error; the next call names it.
+    let left = match settle_move(root, opts) {
+        Err(GitError::NotRemoved { path, why }) => Some(left_text(&path, &why)),
+        _ => None,
+    };
     team_tips::pulled(root, &team, opts);
-    Ok(pulled(oid))
+    Ok(Pulled {
+        left,
+        ..pulled(oid)
+    })
 }
 
 /// Which way a sync goes, for [`sync_targets`].
@@ -1010,6 +1035,7 @@ pub(super) fn from_git(e: GitError) -> SyncError {
     match e {
         GitError::Io(e) => SyncError::Io(e),
         GitError::Busy { lock } => SyncError::Busy { lock },
+        GitError::NotRemoved { path, why } => SyncError::NotRemoved { path, why },
         other => failed(redact_url(&other.to_string())),
     }
 }
@@ -1018,6 +1044,7 @@ pub(super) fn from_switch(e: SwitchError) -> SyncError {
     match e {
         SwitchError::Dirty => SyncError::Dirty,
         SwitchError::Busy { lock } => SyncError::Busy { lock },
+        SwitchError::NotRemoved { path, why } => SyncError::NotRemoved { path, why },
         SwitchError::Failed { stderr } => SyncError::Failed { stderr },
         e @ SwitchError::WouldOverwrite { .. } => SyncError::Failed {
             stderr: e.to_string(),

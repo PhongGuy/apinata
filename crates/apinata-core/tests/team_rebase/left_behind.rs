@@ -15,9 +15,11 @@ use crate::git_support::real_git;
 #[cfg(unix)]
 use crate::git_sync::wrapped;
 
-#[cfg(unix)]
-use apinata_core::squash_unpushed;
 use apinata_core::{CommitError, GitError, commit_all};
+#[cfg(unix)]
+use apinata_core::{
+    GitOptions, branches, commit, discard, ignore_dotenv, squash_unpushed, stage, switch_branch,
+};
 
 /// A pull by team sync or, with `by_hand`, the one behind the Pull button and `git pull`.
 fn go(sb: &Sandbox, col: &Path, by_hand: bool) {
@@ -257,4 +259,140 @@ fn a_squash_stops_when_another_window_pulled_meanwhile() {
     assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
     assert!(!col.join("ro").exists());
     assert!(clean(&sb, &col) && !marked(&sb, &col));
+}
+
+/// What every gate says while `ro/gone.yml` is stuck, up to the system's reason.
+#[cfg(unix)]
+const STUCK: &str =
+    "ro/gone.yml was deleted or renamed by your team but could not be removed here: ";
+#[cfg(unix)]
+const WAITS: &str =
+    " delete it yourself, then try again. Commits, pulls and switches wait until it is gone.";
+#[cfg(unix)]
+const DONE: &str = " delete it yourself, then try again. Everything else is up to date.";
+
+#[cfg(unix)]
+#[test]
+fn every_gate_names_the_stuck_file() {
+    type Call = fn(&Path, &GitOptions, &Path) -> Result<(), String>;
+    fn told<T, E: std::fmt::Display>(got: Result<T, E>) -> Result<(), String> {
+        got.map(drop).map_err(|e| e.to_string())
+    }
+    let calls: [(&str, Call); 9] = [
+        ("commit_all", |c, o, _| told(commit_all(c, "m", o))),
+        ("commit", |c, o, _| told(commit(c, "m", o))),
+        ("stage", |c, o, _| told(stage(c, &["own.yml"], o))),
+        ("discard", |c, o, _| {
+            told(discard(c, &["own.yml"], &common::NoBinHere, o))
+        }),
+        ("ignore_dotenv", |c, o, _| told(ignore_dotenv(c, o))),
+        ("pull", |c, o, _| {
+            told(apinata_core::pull(c, &CancelFlag::new(), o))
+        }),
+        ("rebase_pull", |c, o, copies| {
+            told(rebase_pull(c, copies, &CancelFlag::new(), o))
+        }),
+        ("squash_unpushed", |c, o, copies| {
+            told(squash_unpushed(c, "m", copies, &CancelFlag::new(), o))
+        }),
+        ("switch_branch", |c, o, _| {
+            let rows = branches(c, o).unwrap();
+            let row = rows.iter().find(|b| b.local.as_deref() == Some("other"));
+            told(switch_branch(c, row.unwrap(), o))
+        }),
+    ];
+    let sb = Sandbox::new();
+    let (col, guard) = Way::Forward.closed(&sb);
+    sb.git(&col, &["branch", "other"]);
+    Way::Forward.go(&sb, &col);
+    write(&col, "own.yml", "mine\n");
+    let before = (rev(&sb, &col, "HEAD"), sb.git(&col, &["status", "-s"]));
+    for (name, call) in calls {
+        let told = call(&col, &sb.options(), &sb.path().join("copies")).unwrap_err();
+        assert!(told.starts_with(STUCK), "{name}: {told}");
+        assert!(told.ends_with(WAITS), "{name}: {told}");
+        let now = (rev(&sb, &col, "HEAD"), sb.git(&col, &["status", "-s"]));
+        assert_eq!(now, before, "{name}");
+        assert!(marked(&sb, &col), "{name}");
+    }
+    guard.restore();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pull_keeps_the_kind_of_the_error() {
+    let sb = Sandbox::new();
+    let (col, guard) = Way::Forward.closed(&sb);
+    Way::Forward.go(&sb, &col);
+    let by_hand = apinata_core::pull(&col, &CancelFlag::new(), &sb.options()).map(drop);
+    let by_team = pull(&sb, &col, &sb.path().join("copies")).map(drop);
+    let squash = squashed(&sb, &col).map(drop);
+    for got in [by_hand, by_team, squash] {
+        assert!(
+            matches!(&got, Err(SyncError::NotRemoved { path, .. }) if path == "ro/gone.yml"),
+            "{got:?}"
+        );
+    }
+    guard.restore();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pull_by_hand_says_what_it_left() {
+    let sb = Sandbox::new();
+    let (col, guard) = Way::ByHand.closed(&sb);
+    let by_hand = || apinata_core::pull(&col, &CancelFlag::new(), &sb.options());
+    let done = by_hand().unwrap();
+    assert_eq!(done.to, rev(&sb, &col, "origin/main"));
+    let left = done.left.unwrap();
+    assert!(left.starts_with(STUCK), "{left}");
+    assert!(left.ends_with(DONE), "{left}");
+    let again = by_hand().unwrap_err().to_string();
+    assert!(
+        again.starts_with(STUCK) && again.ends_with(WAITS),
+        "{again}"
+    );
+    guard.restore();
+    let done = by_hand().unwrap();
+    assert_eq!((done.left, done.from), (None, done.to));
+    assert!(clean(&sb, &col));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_pull_waits_for_the_first_file() {
+    for by_hand in [false, true] {
+        let sb = Sandbox::new();
+        let (col, guard) = Way::Forward.closed(&sb);
+        go(&sb, &col, by_hand);
+        let first = rev(&sb, &col, "HEAD");
+        let records = || {
+            let format = "--format=%(refname) %(objectname)";
+            sb.git(&col, &["for-each-ref", format, "refs/worktree"])
+        };
+        let one = records();
+        assert!(
+            one.starts_with("refs/worktree/apinata-left ") && one.lines().count() == 1,
+            "{one}"
+        );
+        let tip = teammate(&sb, &[("later.yml", Some("later\n"))]);
+        for _ in 0..2 {
+            let got = if by_hand {
+                apinata_core::pull(&col, &CancelFlag::new(), &sb.options()).map(drop)
+            } else {
+                pull(&sb, &col, &sb.path().join("copies")).map(drop)
+            };
+            assert!(matches!(got, Err(SyncError::NotRemoved { .. })), "{got:?}");
+            assert_eq!(
+                (rev(&sb, &col, "HEAD"), records()),
+                (first.clone(), one.clone())
+            );
+        }
+        guard.restore();
+        go(&sb, &col, by_hand);
+        assert_eq!(rev(&sb, &col, "HEAD"), tip, "by hand: {by_hand}");
+        assert_eq!(text(&col, "later.yml"), "later\n");
+        assert!(!col.join("ro").exists());
+        assert!(clean(&sb, &col) && !marked(&sb, &col));
+    }
 }

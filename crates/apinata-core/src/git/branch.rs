@@ -11,7 +11,9 @@ use super::own_files::{named, path_list, refuse_switch};
 use super::redact_url;
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::team_tips;
-use super::{GitError, GitOptions, busy_message, check_root, head_paths, run, settle_move};
+use super::{
+    GitError, GitOptions, busy_message, check_root, head_paths, not_removed_text, run, settle_move,
+};
 
 /// A branch on a remote and the local branch that tracks it, if any.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -709,6 +711,15 @@ pub enum SwitchError {
         /// The lock file, such as `.git/HEAD.lock`.
         lock: PathBuf,
     },
+    /// A pull is done, but a file that the team deleted or renamed could not be
+    /// removed here; nothing was changed.
+    #[error("{}", not_removed_text(path, why))]
+    NotRemoved {
+        /// The file, relative to the repository's top folder.
+        path: String,
+        /// What the system or git said about it.
+        why: String,
+    },
     /// Git refused or failed; this is its text.
     #[error("{stderr}")]
     Failed {
@@ -1042,6 +1053,7 @@ pub(super) fn from_git(e: GitError) -> SwitchError {
     match e {
         GitError::Io(e) => SwitchError::Io(e),
         GitError::Busy { lock } => SwitchError::Busy { lock },
+        GitError::NotRemoved { path, why } => SwitchError::NotRemoved { path, why },
         other => SwitchError::Failed {
             stderr: redact_url(&other.to_string()),
         },

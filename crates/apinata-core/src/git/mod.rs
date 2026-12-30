@@ -308,11 +308,21 @@ pub enum GitError {
 
 /// The text of every error about a file that a finished pull could not remove.
 pub(crate) fn not_removed_text(path: &str, why: &str) -> String {
+    let stuck = stuck_text(path, why);
+    format!("{stuck} Commits, pulls and switches wait until it is gone.")
+}
+
+/// The text of a pull that just finished and could not remove a file.
+pub(crate) fn left_text(path: &str, why: &str) -> String {
+    let stuck = stuck_text(path, why);
+    format!("{stuck} Everything else is up to date.")
+}
+
+fn stuck_text(path: &str, why: &str) -> String {
     let why = why.trim().trim_end_matches('.');
     format!(
         "{path} was deleted or renamed by your team but could not be removed here: {why}. Close \
-         programs that use it or delete it yourself, then try again. Commits, pulls and switches \
-         wait until it is gone."
+         programs that use it or delete it yourself, then try again."
     )
 }
 
