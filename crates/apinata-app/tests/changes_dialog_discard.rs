@@ -323,6 +323,43 @@ fn a_file_with_held_back_edits_is_refused_and_says_so(cx: &mut TestAppContext) {
     assert_eq!(bin.len(), 0);
 }
 
+// `a.yml` is on disk again after its rename was staged, so its tab still has a file.
+#[gpui_kit::test]
+fn a_renamed_file_is_refused_for_what_waits_under_its_old_name(cx: &mut TestAppContext) {
+    use crate::unsaved_state::{hold_back, replace_secret};
+    let a = apinata_app::command::Target::Request(ip("a.yml"));
+    for (secret, text) in [
+        (
+            true,
+            "moved.yml has a secret that is not stored yet; save it or discard its changes in its \
+             tab first",
+        ),
+        (
+            false,
+            "moved.yml has edits held back because it changed on disk; open it and choose Apply \
+             mine or Discard first",
+        ),
+    ] {
+        let sb = Sandbox::new();
+        let one = request("a", "http://x/a");
+        let col = committed(&sb, &[("opencollection.yml", ROOT), ("a.yml", &one)]);
+        sb.git(col.path(), &["mv", "a.yml", "moved.yml"]);
+        write(col.path(), "a.yml", &one);
+        let s = git_started(cx, &sb, &col);
+        let bin = with_trash(cx, &s, FakeTrash::new());
+        match secret {
+            true => replace_secret(cx, &s.ws, &s.root, &a),
+            false => hold_back(cx, &s.ws, &s.root, "a.yml"),
+        }
+        open_on(cx, &s, col.path());
+        let ix = row_of(cx, "moved.yml");
+        let change = view(cx).read_with(cx, |v, _| format!("{:?}", v.files()[ix].1));
+        assert!(change.starts_with("Renamed"), "{change}");
+        assert_eq!(refusal(cx, &s, "moved.yml"), text);
+        assert_eq!(bin.len(), 0);
+    }
+}
+
 #[gpui_kit::test]
 fn a_refusal_marks_hidden_characters_in_the_file_name(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
