@@ -119,6 +119,15 @@ pub enum SyncError {
         /// Whether the branch has `name` and not `other`, so renaming it here lets the pull through.
         here: bool,
     },
+    /// Mine and the team's unpulled changes use one name, once for a file and once for a folder;
+    /// nothing was changed.
+    #[error("{}", file_against_folder_text(name, *here))]
+    FileAgainstFolder {
+        /// The name both sides use, relative to the repository's top folder.
+        name: String,
+        /// Whether renaming it here lets the pull through.
+        here: bool,
+    },
     /// The pull would replace these files, which git does not track here; nothing was changed.
     #[error("{}", in_the_way_text(paths))]
     InTheWay {
@@ -168,6 +177,18 @@ fn twins_text(name: &str, other: &str, here: bool) -> String {
     format!(
         "{name} and {other} are the same file on this computer's disk. Nothing was changed. \
          {way_out}, then try again."
+    )
+}
+
+/// What to do about `name`: rename mine when that helps `here`, else ask a teammate.
+fn file_against_folder_text(name: &str, here: bool) -> String {
+    let way_out = match here {
+        true => "Rename yours",
+        false => "Ask a teammate to rename theirs",
+    };
+    format!(
+        "You and your team both have {name}, but only one of them is a folder. Nothing was \
+         changed. {way_out}, then try again."
     )
 }
 

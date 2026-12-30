@@ -4,6 +4,7 @@
 
 mod case_pairs;
 mod env_guard;
+mod file_against_folder;
 pub mod half_done;
 mod held;
 mod own_files;

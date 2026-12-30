@@ -129,7 +129,7 @@ fn the_text_names_up_to_five_files() {
 type Files<'a> = &'a [(&'a str, Option<&'a str>)];
 
 /// A teammate's commit of what `stage` put into the seed's index; returns the new tip.
-fn on_main(sb: &Sandbox, stage: impl Fn(&Path)) -> String {
+pub(super) fn on_main(sb: &Sandbox, stage: impl Fn(&Path)) -> String {
     let seed = sb.path().join("seed");
     sb.git(&seed, &["switch", "-q", "main"]);
     sb.git(&seed, &["pull", "-q", "--ff-only", "origin", "main"]);
