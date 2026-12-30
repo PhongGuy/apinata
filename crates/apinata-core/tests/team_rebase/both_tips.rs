@@ -2,7 +2,7 @@
 //! merge bases and none at all are as easy to write as a line of commits.
 
 use super::case_pairs::{pulled, squashed, told};
-use super::file_against_folder::{commit_mine, nothing_kept};
+use super::file_against_folder::{commit_mine, nothing_kept, put_submodule, rename_mine, sent};
 use super::half_done::{snapshot, text};
 use super::own_files::on_main;
 use super::*;
@@ -300,4 +300,383 @@ fn a_file_i_renamed_stays_beside_a_clash() {
     let shown = [("k", ConflictKind::BothChanged)];
     let want = [("g", LONG), ("k", "theirs\n")];
     clashes(&sb, &col, &tip, &shown, &want);
+}
+
+#[test]
+fn a_file_that_the_team_added_and_removed_is_still_mine_to_add() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 5] = [
+        (&[("k", "k\n")], &[]),
+        (&[("k", "k\n"), ("z", "z\n")], &[0]),
+        (&[("k", "k\n")], &[1]),
+        (&[("k", "k\n"), ("z", "z\n")], &[0]),
+        (&[("k", "k\n"), ("q", "q\n")], &[2]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [("k", "k\n"), ("q", "q\n"), ("z", "z\n")];
+    goes_through(&sb, &col, &tip, 1, &want);
+    assert_eq!(subjects(&sb, &col), ONE);
+}
+
+#[test]
+fn a_file_that_two_of_my_commits_add_stays_when_the_team_removed_it() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 5] = [
+        (&[("k", "k\n")], &[]),
+        (&[("k", "k\n"), ("w", "w\n"), ("z", "z\n")], &[0]),
+        (&[("k", "k\n"), ("z", "z\n")], &[0]),
+        (&[("k", "k\n"), ("z", "z\n")], &[1]),
+        (&[("k", "k\n")], &[2]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    goes_through(&sb, &col, &tip, 2, &[("k", "k\n"), ("z", "z\n")]);
+    assert_eq!(subjects(&sb, &col), "c3\nc1\n");
+}
+
+#[test]
+fn what_the_team_took_back_stays_away_with_two_bases() {
+    let mine: Files<'_> = &[("k", "k\n"), ("m", "m\n"), ("x", "x\n"), ("y", "y\n")];
+    let rows: [(Files<'_>, Files<'_>); 2] = [
+        (
+            &[("k", "k\n"), ("x", "x\n")],
+            &[("k", "k\n"), ("m", "m\n"), ("x", "x\n")],
+        ),
+        (
+            &[("k", "k\n"), ("y", "y\n")],
+            &[("k", "k\n"), ("m", "m\n"), ("y", "y\n")],
+        ),
+    ];
+    for (team, want) in rows {
+        let sb = Sandbox::new();
+        let (col, tip) = clone_of(&sb, &both_merged(mine, team));
+        goes_through(&sb, &col, &tip, 1, want);
+    }
+}
+
+/// `first`, eight lines that nobody touches, and `last`.
+fn lines(first: &str, last: &str) -> String {
+    format!("{first}\n{LONG}{last}\n")
+}
+
+#[test]
+fn an_undone_line_beside_my_edit_in_one_file_stays_theirs() {
+    let sb = Sandbox::new();
+    let [base, same, mine] = [("a", "b"), ("same", "b"), ("a", "mine")].map(|(f, l)| lines(f, l));
+    let commits: [Made<'_>; 4] = [
+        (&[("f", &base)], &[]),
+        (&[("f", &same)], &[0]),
+        (&[("f", &mine)], &[1]),
+        (&[("f", &same)], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    goes_through(&sb, &col, &tip, 1, &[("f", &lines("same", "mine"))]);
+    assert_eq!(subjects(&sb, &col), ONE);
+}
+
+#[test]
+fn an_undone_line_next_to_my_edit_is_a_clash() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 4] = [
+        (&[("f", "a\nb\n")], &[]),
+        (&[("f", "same\nb\n")], &[0]),
+        (&[("f", "a\nmine\n")], &[1]),
+        (&[("f", "same\nb\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let shown = [("f", ConflictKind::BothChanged)];
+    clashes(&sb, &col, &tip, &shown, &[("f", "same\nb\n")]);
+    assert_eq!(text(&sb.path().join("copies"), "f"), "a\nmine\n");
+}
+
+#[test]
+fn an_undone_change_stays_theirs_when_another_file_clashes() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 4] = [
+        (&[("f", "a\n"), ("g", "a\nb\n")], &[]),
+        (&[("f", "same\n"), ("g", "same\nb\n")], &[0]),
+        (&[("f", "a\n"), ("g", "same\nmine\n")], &[1]),
+        (&[("f", "same\n"), ("g", "same\nb\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let shown = [("g", ConflictKind::BothChanged)];
+    let want = [("f", "same\n"), ("g", "same\nb\n")];
+    clashes(&sb, &col, &tip, &shown, &want);
+}
+
+#[test]
+fn my_edit_on_top_of_an_identical_one_is_a_clash_with_a_copy() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 4] = [
+        (&[("f", "a\n")], &[]),
+        (&[("f", "same\n")], &[0]),
+        (&[("f", "mine\n")], &[1]),
+        (&[("f", "same\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let shown = [("f", ConflictKind::BothChanged)];
+    clashes(&sb, &col, &tip, &shown, &[("f", "same\n")]);
+    assert_eq!(text(&sb.path().join("copies"), "f"), "mine\n");
+}
+
+#[test]
+fn a_file_i_renamed_after_the_team_added_the_same_stays_theirs() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 4] = [
+        (&[("k", "k\n")], &[]),
+        (&[("k", "k\n"), ("new", "n\n")], &[0]),
+        (&[("k", "k\n"), ("users", "n\n")], &[1]),
+        (&[("k", "k\n"), ("new", "n\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [("k", "k\n"), ("new", "n\n"), ("users", "n\n")];
+    goes_through(&sb, &col, &tip, 1, &want);
+}
+
+#[test]
+fn my_commits_that_come_to_nothing_push_nothing() {
+    // They cancel out, or the team has all that is left of them.
+    let rows: [[Made<'_>; 4]; 2] = [
+        [
+            (&[("k", "k\n")], &[]),
+            (&[("k", "k\n"), ("new", "n\n")], &[0]),
+            (&[("k", "k\n")], &[1]),
+            (&[("k", "k\n"), ("new", "n\n")], &[0]),
+        ],
+        [
+            (&[("f", "a\n"), ("g", "a\n")], &[]),
+            (&[("f", "same\n"), ("g", "same\n")], &[0]),
+            (&[("f", "same\n"), ("g", "a\n")], &[1]),
+            (&[("f", "same\n"), ("g", "same\n")], &[0]),
+        ],
+    ];
+    for commits in rows {
+        let sb = Sandbox::new();
+        let (col, tip) = clone_of(&sb, &commits);
+        goes_through(&sb, &col, &tip, 0, commits[3].0);
+    }
+}
+
+#[test]
+fn a_change_made_in_a_merge_commit_is_kept() {
+    // The merge is my only unpushed commit, since the team has what I merged.
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 4] = [
+        (&[("a", "a\n")], &[]),
+        (&[("a", "a\n"), ("s", "s\n")], &[0]),
+        (
+            &[("a", "in the merge\n"), ("e", "e\n"), ("s", "s\n")],
+            &[0, 1],
+        ),
+        (&[("a", "a\n"), ("s", "s\n"), ("t", "t\n")], &[1]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [
+        ("a", "in the merge\n"),
+        ("e", "e\n"),
+        ("s", "s\n"),
+        ("t", "t\n"),
+    ];
+    goes_through(&sb, &col, &tip, 1, &want);
+
+    // Beside ordinary commits of mine.
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 5] = [
+        (&[("a", "a\n")], &[]),
+        (&[("a", "a\n"), ("c", "c\n")], &[0]),
+        (&[("a", "a\n"), ("s", "s\n")], &[0]),
+        (
+            &[("a", "in the merge\n"), ("c", "c\n"), ("s", "s\n")],
+            &[1, 2],
+        ),
+        (&[("a", "a\n"), ("t", "t\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [
+        ("a", "in the merge\n"),
+        ("c", "c\n"),
+        ("s", "s\n"),
+        ("t", "t\n"),
+    ];
+    goes_through(&sb, &col, &tip, 1, &want);
+}
+
+// The team's commit that deleted `f` and mine that edited it are both bases, and I put the old
+// text back. Git's merge takes the edit without a word.
+#[test]
+fn bases_that_clash_with_each_other_are_no_clean_merge() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 7] = [
+        (&[("f", "old\n"), ("k", "k\n")], &[]),
+        (&[("k", "k\n")], &[0]),
+        (&[("f", "edit\n"), ("k", "k\n")], &[0]),
+        (&[("f", "old\n"), ("k", "k\n")], &[1, 2]),
+        (&[("f", "edit\n"), ("k", "k\n")], &[1, 2]),
+        (&[("f", "old\n"), ("k", "k\n"), ("m", "m\n")], &[3]),
+        (&[("f", "edit\n"), ("k", "k\n"), ("t", "t\n")], &[4]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let shown = [("f", ConflictKind::BothChanged)];
+    let want = [("f", "edit\n"), ("k", "k\n"), ("m", "m\n"), ("t", "t\n")];
+    clashes(&sb, &col, &tip, &shown, &want);
+    assert_eq!(text(&sb.path().join("copies"), "f"), "old\n");
+}
+
+#[test]
+fn more_than_two_bases_take_the_fallback() {
+    let sb = Sandbox::new();
+    let all: Files<'_> = &[("x", "x\n"), ("y", "y\n"), ("z", "z\n")];
+    let commits: [Made<'_>; 8] = [
+        (&[], &[]),
+        (&[("x", "x\n")], &[0]),
+        (&[("y", "y\n")], &[0]),
+        (&[("z", "z\n")], &[0]),
+        (all, &[1, 2, 3]),
+        (all, &[3, 2, 1]),
+        (
+            &[("m", "m\n"), ("x", "x\n"), ("y", "y\n"), ("z", "z\n")],
+            &[4],
+        ),
+        (
+            &[("t", "t\n"), ("x", "x\n"), ("y", "y\n"), ("z", "z\n")],
+            &[5],
+        ),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [
+        ("m", "m\n"),
+        ("t", "t\n"),
+        ("x", "x\n"),
+        ("y", "y\n"),
+        ("z", "z\n"),
+    ];
+    clashes(&sb, &col, &tip, &[], &want);
+}
+
+#[test]
+fn a_file_i_made_a_folder_after_the_same_commit_is_refused() {
+    // What both sides add, what I make of it, and my file once `a` is `b`.
+    let rows: [(&str, Files<'_>, &str); 2] = [
+        ("a", &[("a/x", "mine\n"), ("k", "k\n")], "b/x"),
+        ("a/x", &[("a", "mine\n"), ("k", "k\n")], "b"),
+    ];
+    for (both, then, moved) in rows {
+        let sb = Sandbox::new();
+        let same = [(both, "same\n"), ("k", "k\n")];
+        let commits: [Made<'_>; 4] = [
+            (&[("k", "k\n")], &[]),
+            (&same, &[0]),
+            (then, &[1]),
+            (&same, &[0]),
+        ];
+        let (col, tip) = clone_of(&sb, &commits);
+        let before = (rev(&sb, &col, "HEAD"), snapshot(&col));
+        assert_eq!(told(pulled(&sb, &col)), rename_mine("a"));
+        assert_eq!((rev(&sb, &col, "HEAD"), snapshot(&col)), before);
+        assert!(nothing_kept(&sb));
+
+        fs::rename(col.join("a"), col.join("b")).unwrap();
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+        let want = [(both, "same\n"), (moved, "mine\n"), ("k", "k\n")];
+        goes_through(&sb, &col, &tip, 1, &want);
+    }
+}
+
+// Git's other way to rebase drops their mode, and the merge puts it right.
+#[cfg(unix)]
+#[test]
+fn my_rename_keeps_their_mode() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("run.sh", Some(LONG))]);
+    sb.git(&col, &["config", "rebase.backend", "apply"]);
+    commit_mine(&sb, &col, &[("run.sh", None), ("go.sh", Some(LONG))]);
+    on_main(&sb, |seed| {
+        sb.git(seed, &["update-index", "--chmod=+x", "run.sh"]);
+    });
+    let got = pulled(&sb, &col).unwrap();
+    assert!(
+        matches!(got, RebasePulled::Rebased { unpushed: 1, .. }),
+        "{got:?}"
+    );
+    assert_eq!(sent(&sb, &col), "A\tgo.sh\nD\trun.sh\n");
+    assert!(runs(&sb, &col, "go.sh") && clean(&sb, &col));
+}
+
+// Git takes `b.yml` for the renamed `a.yml`, since most of their lines are the same.
+#[test]
+fn my_new_file_beside_a_deleted_one_stays() {
+    let sb = Sandbox::new();
+    let new = format!("{LONG}mine\n");
+    let commits: [Made<'_>; 4] = [
+        (&[("a.yml", LONG), ("k", "k\n")], &[]),
+        (&[("a.yml", LONG), ("b.yml", &new), ("k", "k\n")], &[0]),
+        (&[("b.yml", &new), ("k", "k\n")], &[1]),
+        (&[("k", "k\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    goes_through(&sb, &col, &tip, 1, &[("b.yml", &new), ("k", "k\n")]);
+    assert_eq!(subjects(&sb, &col), "c1\n");
+}
+
+// The driver runs for the merge only: each of my commits applies without one.
+#[test]
+fn a_merge_driver_that_dies_ends_in_a_clash() {
+    let sb = Sandbox::new();
+    let rule = "f merge=dies\n";
+    let commits: [Made<'_>; 4] = [
+        (&[(".gitattributes", rule), ("f", "a\n")], &[]),
+        (&[(".gitattributes", rule), ("f", "same\n")], &[0]),
+        (&[(".gitattributes", rule), ("f", "same\nmore\n")], &[1]),
+        (&[(".gitattributes", rule), ("f", "same\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    sb.git(&col, &["config", "merge.dies.driver", "exit 129"]);
+    let shown = [("f", ConflictKind::BothChanged)];
+    let want = [(".gitattributes", rule), ("f", "same\n")];
+    clashes(&sb, &col, &tip, &shown, &want);
+    assert_eq!(text(&sb.path().join("copies"), "f"), "same\nmore\n");
+}
+
+#[test]
+fn commits_that_replay_to_the_same_result_stay_as_they_are() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 4] = [
+        (&[("f", LONG), ("k", "k\n")], &[]),
+        (&[("g", LONG), ("k", "k\n")], &[0]),
+        (&[("g", LONG), ("k", "mine\n")], &[1]),
+        (&[("f", LONG), ("k", "k\n"), ("t", "t\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let want = [("g", LONG), ("k", "mine\n"), ("t", "t\n")];
+    goes_through(&sb, &col, &tip, 2, &want);
+    assert_eq!(subjects(&sb, &col), "c2\nc1\n");
+}
+
+// Git's merge stops on a submodule that both sides moved, also when the lists hide it. Theirs
+// stays, and what else I did still goes through.
+#[test]
+fn a_hidden_submodule_that_both_moved_stops_no_other_change() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    let rules = "[submodule \"a\"]\n\tpath = a\n\turl = ./a\n\tignore = all\n";
+    on_main(&sb, |seed| {
+        write(seed, ".gitmodules", rules);
+        sb.git(seed, &["add", ".gitmodules"]);
+        put_submodule(&sb, seed, "1");
+    });
+    sb.git(&col, &["pull", "-q", "--ff-only"]);
+    // Alone in its commit, a rebase drops my move and goes on.
+    put_submodule(&sb, &col, "3");
+    sb.git(&col, &["commit", "-q", "-m", "moved"]);
+    write(&col, "m.txt", "mine\n");
+    sb.git(&col, &["add", "m.txt"]);
+    sb.git(&col, &["commit", "-q", "-m", "mine"]);
+    let tip = on_main(&sb, |seed| put_submodule(&sb, seed, "2"));
+    let got = pulled(&sb, &col).unwrap();
+    let to = rev(&sb, &col, "HEAD");
+    let paths = Vec::new();
+    assert_eq!(got, RebasePulled::Conflicted { to, paths });
+    assert_eq!(rev(&sb, &col, "HEAD^"), tip);
+    assert_eq!(rev(&sb, &col, "HEAD:a"), "2".repeat(40));
+    assert_eq!(text(&col, "m.txt"), "mine\n");
+    assert!(clean(&sb, &col));
 }

@@ -3199,9 +3199,7 @@ A name can't be a file on one side and a folder on the other either. When you ad
 a folder `a` and a teammate adds a file `a`, or the other way round, sync stops,
 changes nothing and names it. Rename yours and choose Retry; both are kept. A file
 that the sidebar doesn't show can be renamed in your file manager. With read-only
-access, ask a teammate to rename theirs. Sync can miss this when you first
-committed the very same file as your teammate and then made it a folder: it then
-takes theirs out.
+access, ask a teammate to rename theirs.
 
 Sync also stops when your copy and the team's have no commit in common. This can
 happen when the team replaced its whole history and Apinata never saw the old one.
@@ -3296,6 +3294,8 @@ Know these limits:
   you had edited the file and choose Use mine, or when you copy the file back.
   With `merge=union` in `.gitattributes`, git keeps both sides without asking, so a
   removed line right beside one that you had edited can be sent again.
+- If you committed the very same change as a teammate and then took it back or renamed
+  the file, before the new history arrived, sync can take the teammate's change out.
 - Apinata knows only what was fetched. If nobody fetched here since a branch was
   replaced, or the branch was deleted or renamed after that, its removed commits
   can still go along with another branch.

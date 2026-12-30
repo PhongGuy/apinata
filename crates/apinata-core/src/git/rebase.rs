@@ -1,7 +1,8 @@
-//! Pull by replaying unpushed commits on the upstream beside the user's files, then moving branch
-//! and files there in one step. A replay that stops takes a fallback: the local bytes of every
-//! conflicted path are kept outside the repository, and the same step goes to the remote tip, with
-//! the local changes that did not conflict in one commit on top.
+//! Pull by merging both tips beside the user's files, then moving branch and files to the result in
+//! one step. The merge decides what the files become; a replay of the unpushed commits only keeps
+//! them apart, when it ends in the same files. A merge that stops takes a fallback: the local bytes
+//! of every conflicted path are kept outside the repository, and the same step goes to the remote
+//! tip, with the local changes that did not conflict in one commit on top.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -53,8 +54,8 @@ pub enum RebasePulled {
         /// How many commits sit on top of the upstream tip.
         unpushed: usize,
     },
-    /// The rebase stopped; local bytes went to the copies folder, HEAD is the remote tip
-    /// plus at most one fallback commit, and `to` is that HEAD.
+    /// The merge of both sides stopped; local bytes went to the copies folder, HEAD is the remote
+    /// tip plus at most one fallback commit, and `to` is that HEAD.
     Conflicted {
         /// The full id of the new tip.
         to: String,
@@ -96,9 +97,9 @@ pub enum ConflictKind {
 }
 
 /// Fetch the upstream of the branch HEAD is on and bring the branch onto it: a fast-forward when
-/// nothing is unpushed, otherwise a rebase of the unpushed commits. Where the rebase stops and a
-/// merge of both sides doesn't, they become one commit. Where the merge stops too, the pull falls
-/// back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
+/// nothing is unpushed, otherwise the files that git's merge of both sides gives. The unpushed commits
+/// stay apart where a rebase of them ends in the same files, else they become one. A merge that stops
+/// falls back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
 /// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
 /// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
 /// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
@@ -316,9 +317,11 @@ fn verifies_signatures(root: &Path, opts: &GitOptions) -> Result<bool, SyncError
     Ok(config_value(root, &args, opts)?.as_deref() == Some("true"))
 }
 
-/// Replay the commits of `local` onto `remote` and move `branch` and the files there; commits
-/// that conflict take the fallback that keeps the local bytes under `copies`. With a `base`, only the
-/// commits after it are replayed. HEAD must be on `branch` at `local`, else it is `Dirty`.
+/// Bring `local`'s changes onto `remote` as git merges the two, and move `branch` and the files
+/// there: as the commits they were when their replay ends in the same files, else as one. A merge
+/// that conflicts takes the fallback that keeps the local bytes under `copies`. With a `base`, only
+/// the commits after it are replayed, and the replay decides. HEAD must be on `branch` at `local`,
+/// else it is `Dirty`.
 pub(super) fn replay_onto(
     root: &Path,
     branch: &str,
@@ -337,20 +340,19 @@ pub(super) fn replay_onto(
         None => bases(root, local, remote, opts)?,
         Some(base) => vec![base.to_owned()],
     };
-    let tip = match replay(root, local, remote, base, opts)? {
-        Replayed::Clean(tip) => tip,
-        Replayed::Stopped => {
-            // A merge with the new history would bring back what the team removed from it.
-            let tree = match base {
-                None => joined(root, local, remote, &bases, opts)?,
-                Some(_) => None,
-            };
-            match tree {
-                None => return fall_back(root, branch, local, remote, copies, base, opts),
-                Some(tree) if tree == tree_of(root, remote, opts)? => remote.to_owned(),
-                Some(tree) => commit_tree(root, remote, &tree, ONE_MESSAGE, opts)?,
-            }
-        }
+    // The replay comes first and its errors count: only it has the person's hooks and signing.
+    let replayed = replay(root, local, remote, base, opts)?;
+    let tip = match (base, replayed) {
+        // A merge with the new history would bring back what the team removed from it.
+        (Some(_), Replayed::Clean(tip)) => Some(tip),
+        (Some(_), Replayed::Stopped) => None,
+        (None, replayed) => match joined(root, local, remote, &bases, opts)? {
+            Some(tree) => Some(tip_with(root, remote, &tree, replayed, opts)?),
+            None => None,
+        },
+    };
+    let Some(tip) = tip else {
+        return fall_back(root, branch, local, remote, copies, base, opts);
     };
     // Counted before the move, so nothing can fail once the files are at the new tip.
     let range = format!("{remote}..{tip}");
@@ -525,6 +527,26 @@ fn replay_in(
         Some(lock) => SyncError::Busy { lock },
         None => failed(redact_url(&done.text())),
     })
+}
+
+/// The commit that brings `tree` onto `remote`: `remote` itself when it holds just that, else the
+/// `replayed` commits when they end in it, else one new commit.
+fn tip_with(
+    root: &Path,
+    remote: &str,
+    tree: &str,
+    replayed: Replayed,
+    opts: &GitOptions,
+) -> Result<String, SyncError> {
+    if tree_of(root, remote, opts)? == tree {
+        return Ok(remote.to_owned());
+    }
+    if let Replayed::Clean(tip) = replayed
+        && tree_of(root, &tip, opts)? == tree
+    {
+        return Ok(tip);
+    }
+    commit_tree(root, remote, tree, ONE_MESSAGE, opts)
 }
 
 /// The tree that joins `local` and `remote`, or `None` when they clash. Git merges two merge bases
@@ -910,8 +932,8 @@ fn refused(stderr: &str) -> bool {
     stderr.lines().any(refusal)
 }
 
-/// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
-/// are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
+/// After a merge or a replay that stopped: copy out each conflicted path's local bytes, and only once
+/// they are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
 /// when that holds two names that are one file here, `FileAgainstFolder` when one of mine takes the
 /// place of something on `remote`, `InTheWay` when it would replace a file that git does not track.
 /// An error leaves the copies as they were. What is local and what is the remote's counts from
