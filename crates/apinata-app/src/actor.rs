@@ -2370,7 +2370,7 @@ impl Actor {
                 format!(
                     "The secret for {name} was not stored, because nothing in \"{shown}\" refers \
                      to it. The app holds it until you refer to it as {{{{process.env.{name}}}}} \
-                     and save, or close the collection."
+                     and save, discard the changes there, or close the collection."
                 )
             })
             .collect();

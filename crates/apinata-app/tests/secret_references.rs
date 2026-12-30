@@ -101,7 +101,8 @@ fn a_secret_nothing_refers_to_is_told_once_and_kept(cx: &mut TestAppContext) {
     run(cx, &model, Command::Save(target()));
     let text = format!(
         "The secret for {NAME} was not stored, because nothing in \"Get post\" refers to it. The \
-         app holds it until you refer to it as {} and save, or close the collection.",
+         app holds it until you refer to it as {} and save, discard the changes there, or close \
+         the collection.",
         reference(NAME)
     );
     assert_eq!(notices(cx, &model), [NoticeKind::Warnings(vec![text])]);
