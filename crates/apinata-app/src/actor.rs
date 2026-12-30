@@ -331,6 +331,11 @@ impl Actor {
         );
         let source = self.collection.file().contract().source;
         let unstored = self.unstored_before(&command, seen);
+        // Core can find a file gone while it carries the command out. An edit reads no disk.
+        let waiting = match command {
+            Command::Edit { .. } => Vec::new(),
+            _ => self.waiting_named(),
+        };
         let outcome = match command {
             // Either would take the typed text out of its field, which holds the only copy.
             Command::Save(target) | Command::Overwrite(target) if unstored.is_some() => {
@@ -772,7 +777,7 @@ impl Actor {
         // have settled the paths, so it holds the edits queued behind this command.
         let found = self.collection.take_changes();
         if !found.is_empty() {
-            self.absorb(&found);
+            self.take_in(id, &found, waiting);
         }
         // A source any other command left in the setting (a reload, a discarded edit) came
         // from a file, whoever wrote it.
@@ -3046,13 +3051,23 @@ impl Actor {
     // Reads the disk again with `read` for command `id`. What is held for a row that comes back
     // under another spelling goes to the new row; secrets whose file went are told once.
     fn reload(&mut self, id: u64, read: impl FnOnce(&mut Collection) -> Vec<Change>) {
-        let waiting: Vec<_> = (self.waiting().into_iter())
-            .map(|(target, secret)| (self.shown_name(&target), target, secret))
-            .collect();
+        let waiting = self.waiting_named();
         let changes = read(&mut self.collection);
-        self.absorb(&changes);
+        self.take_in(id, &changes, waiting);
+    }
+
+    // Records what was read from the disk. `waiting` is `waiting_named` from before the read.
+    fn take_in(&mut self, id: u64, changes: &[Change], waiting: Vec<(String, Target, SecretRef)>) {
+        self.absorb(changes);
         self.follow_respelled();
         self.tell_lost(id, waiting);
+    }
+
+    // `waiting` with the shown name of each item, which goes with its row.
+    fn waiting_named(&self) -> Vec<(String, Target, SecretRef)> {
+        (self.waiting().into_iter())
+            .map(|(target, secret)| (self.shown_name(&target), target, secret))
+            .collect()
     }
 
     fn follow_respelled(&mut self) {

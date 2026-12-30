@@ -471,3 +471,28 @@ fn a_save_whose_file_cannot_be_read_back_keeps_the_secret(cx: &mut TestAppContex
     run(cx, &model, Command::Save(target()));
     assert!(holds_typed(stored(&dir, &store)), "the store has the token");
 }
+
+// Placing a capture reads the disk again, so no reload is left to find the file gone.
+#[gpui_kit::test]
+fn a_file_another_command_finds_gone_is_told_too(cx: &mut TestAppContext) {
+    let (dir, _store, model) = refused(cx);
+    notices(cx, &model);
+    fs::remove_file(dir.path().join("x.yml")).expect("rm");
+    assert!(crate::capture_import::import(cx, &model, &[]).is_ok());
+    assert!(!unsaved(cx, &model));
+    assert_eq!(notices(cx, &model), lost("x", "is gone"));
+    run(cx, &model, Command::ReloadAll);
+    assert_eq!(notices(cx, &model), [], "told once");
+}
+
+#[gpui_kit::test]
+fn a_new_spelling_another_command_finds_takes_the_secret_along(cx: &mut TestAppContext) {
+    let (dir, _store, model) = moved_in_f(cx);
+    run(cx, &model, Command::Save(Target::Request(ip("f/x.yml"))));
+    notices(cx, &model);
+    respell_f(&dir);
+    assert!(crate::capture_import::import(cx, &model, &[]).is_ok());
+    let held = snap(cx, &model).secrets_unsaved.clone();
+    assert!(held.contains(&Target::Request(ip("F/x.yml"))) && held.len() == 1);
+    assert_eq!(notices(cx, &model), []);
+}

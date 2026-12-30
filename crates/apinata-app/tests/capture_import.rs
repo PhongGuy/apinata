@@ -35,7 +35,7 @@ fn files_under(dir: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
-fn import(
+pub(crate) fn import(
     cx: &mut TestAppContext,
     model: &Entity<CollectionModel>,
     into: &[&str],
