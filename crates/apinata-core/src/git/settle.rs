@@ -56,6 +56,8 @@ enum Side {
 struct Change {
     path: Vec<u8>,
     old: Side,
+    /// Git's id of what `old` holds; empty when `kept`.
+    old_id: String,
     new: Side,
     /// Both ends hold the same here, but a path only the target has may take its place on disk.
     kept: bool,
@@ -479,15 +481,17 @@ fn changes(
         let modes = meta
             .strip_prefix(b":")
             .map(|rest| rest.splitn(3, |&b| b == b' ').collect::<Vec<_>>());
-        let (Some([old, new, _]), Some(path)) = (modes.as_deref(), fields.next()) else {
+        let (Some([old, new, ids]), Some(path)) = (modes.as_deref(), fields.next()) else {
             return Err("git listed the changed files in an unknown way".to_owned());
         };
+        let old_id = ids.split(|&b| b == b' ').next().unwrap_or_default();
         let (old, new) = (side_of(old)?, side_of(new)?);
         let pointer_only = old == Side::Submodule && new == Side::Submodule;
         if !pointer_only && !sparse.contains(path) {
             changes.push(Change {
                 path: path.to_vec(),
                 old,
+                old_id: String::from_utf8_lossy(old_id).into_owned(),
                 new,
                 kept: false,
             });
@@ -586,6 +590,7 @@ fn work(
             kept.push(Change {
                 path: path.to_vec(),
                 old: side,
+                old_id: String::new(),
                 new: side,
                 kept: true,
             });
@@ -1234,8 +1239,8 @@ fn still_there(path: &Path) -> bool {
 }
 
 /// Remove the files of `local` that a finished move to `target` could not. A path is left over when
-/// the disk holds exactly `local`'s text there and neither HEAD nor the index has it, wherever HEAD
-/// is; all others stay. `Ok` when none is left over any more, `NotRemoved` for the first that would
+/// the disk holds exactly `local`'s text there, as git writes or as it stores it, and neither HEAD
+/// nor the index has it, wherever HEAD is; all others stay. `Ok` when none is left over any more, `NotRemoved` for the first that would
 /// not go or that git cannot compare. `Unfinished` once git holds a lock: from then on nothing is
 /// removed.
 pub(super) fn clear_left(
@@ -1246,8 +1251,8 @@ pub(super) fn clear_left(
     options: &GitOptions,
 ) -> Result<(), GitError> {
     let changes = changes(top, local, target, options).map_err(|e| unlisted(&e))?;
-    let mut there: Vec<(PathBuf, &[u8])> = deleted(&changes)
-        .filter_map(|c| Some((rel_path(&c.path).ok()?, c.path.as_slice())))
+    let mut there: Vec<(PathBuf, &Change)> = deleted(&changes)
+        .filter_map(|c| Some((rel_path(&c.path).ok()?, c)))
         .filter(|(rel, _)| still_there(&top.join(rel)))
         .collect();
     if there.is_empty() {
@@ -1269,12 +1274,24 @@ pub(super) fn clear_left(
     };
     let modes = config_bool(top, "core.fileMode", true, options)
         .map_err(|e| not_removed(first, &not_compared(&e.to_string())))?;
+    let stored = stored(top, &there, options).map_err(|e| not_removed(first, &not_compared(&e)))?;
     let mut old = Vec::new();
     let mut unknown = BTreeMap::new();
-    for ((rel, _), text) in there.iter().zip(texts(top, lock, local, &there, options)) {
-        match text {
-            Ok(text) => old.push((rel.as_path(), text)),
-            Err(why) => drop(unknown.insert(rel.as_path(), not_compared(&why))),
+    let written = written(top, lock, local, &there, options);
+    for (((rel, _), written), stored) in there.iter().zip(written).zip(stored) {
+        match (written, stored) {
+            // Git also takes a file for unchanged whose line ends it would write in another way.
+            (Ok(Found::File { bytes, exec }), Ok(stored)) => {
+                let stored = Found::File {
+                    bytes: stored,
+                    exec,
+                };
+                old.push((rel.as_path(), vec![Found::File { bytes, exec }, stored]));
+            }
+            (Ok(link), Ok(_)) => old.push((rel.as_path(), vec![link])),
+            (Err(why), _) | (_, Err(why)) => {
+                unknown.insert(rel.as_path(), not_compared(&why));
+            }
         }
     }
     // A scanner or an editor often holds a file only for a moment.
@@ -1292,24 +1309,56 @@ pub(super) fn clear_left(
 }
 
 /// What git writes for each of `paths` of `local`, or why it can't.
-fn texts(
+fn written(
     top: &Path,
     lock: &MoveLock,
     local: &str,
-    paths: &[(PathBuf, &[u8])],
+    paths: &[(PathBuf, &Change)],
     options: &GitOptions,
 ) -> Vec<Result<Found, String>> {
-    let all: Vec<&[u8]> = paths.iter().map(|(_, path)| *path).collect();
+    let all: Vec<&[u8]> = paths.iter().map(|(_, c)| c.path.as_slice()).collect();
     // Git ends at the first file it can't write, so then each gets a call of its own.
     let together = write_end(top, lock, local, &all, options).ok();
-    let text = |(rel, path): &(PathBuf, &[u8])| match &together {
-        Some(end) => end.written(path, rel),
-        None => write_end(top, lock, local, &[*path], options)?.written(path, rel),
+    let text = |(rel, change): &(PathBuf, &Change)| match &together {
+        Some(end) => end.written(&change.path, rel),
+        None => write_end(top, lock, local, &[&change.path], options)?.written(&change.path, rel),
     };
     paths.iter().map(text).collect()
 }
 
-/// One try at every path of `old`, each with `local`'s text. Returns those that would not go and
+/// The bytes git has stored for the start of each of `paths`, or why it has none.
+fn stored(
+    top: &Path,
+    paths: &[(PathBuf, &Change)],
+    options: &GitOptions,
+) -> Result<Vec<Result<Vec<u8>, String>>, String> {
+    let ids: Vec<&str> = paths.iter().map(|(_, c)| c.old_id.as_str()).collect();
+    let input = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+    let args = ["cat-file", "--batch"];
+    let out = run::git_input(&args, input.into_bytes(), top, options).map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(out.failed(&args).to_string());
+    }
+    let mut rest = out.stdout.as_slice();
+    let blob = |id| next_blob(id, &mut rest).ok_or_else(|| format!("git has no object {id}"));
+    Ok(ids.into_iter().map(blob).collect())
+}
+
+/// Take the answer for the blob `id` off the front of what `cat-file --batch` printed: a line
+/// `<id> blob <size>`, the bytes and a line end. For an object it does not have, git prints another
+/// line only.
+fn next_blob(id: &str, rest: &mut &[u8]) -> Option<Vec<u8>> {
+    let end = rest.iter().position(|&b| b == b'\n')?;
+    let line = &rest[..end];
+    *rest = &rest[end + 1..];
+    let size = std::str::from_utf8(line).ok()?;
+    let size: usize = size.strip_prefix(&format!("{id} blob "))?.parse().ok()?;
+    let (bytes, after) = rest.split_at_checked(size)?;
+    *rest = after.strip_prefix(b"\n")?;
+    Some(bytes.to_vec())
+}
+
+/// One try at every path of `old`, each with the forms `local`'s text can have. Returns those that would not go and
 /// why, for another try; an error that no other try would change is `Err`.
 ///
 /// The order guards against a git in a terminal. A switch that starts after the first look refuses,
@@ -1317,19 +1366,20 @@ fn texts(
 /// index by then.
 fn clear_once<'a>(
     top: &Path,
-    old: &[(&'a Path, Found)],
+    old: &[(&'a Path, Vec<Found>)],
     modes: bool,
     options: &GitOptions,
 ) -> Result<BTreeMap<&'a Path, String>, GitError> {
     // Never `judge`, which also takes an empty or a cut file for the move's.
-    let left_over = |rel: &Path, text: &Found| -> io::Result<bool> {
-        Ok(same(&look_outside(top, rel)?, text, modes))
+    let left_over = |rel: &Path, texts: &[Found]| -> io::Result<bool> {
+        let now = look_outside(top, rel)?;
+        Ok(texts.iter().any(|text| same(&now, text, modes)))
     };
     let mut stuck = BTreeMap::new();
     let mut left = Vec::new();
-    for (rel, text) in old {
-        match left_over(rel, text) {
-            Ok(true) => left.push((*rel, text)),
+    for (rel, texts) in old {
+        match left_over(rel, texts) {
+            Ok(true) => left.push((*rel, texts)),
             Ok(false) => {}
             Err(e) => drop(stuck.insert(*rel, e.to_string())),
         }
@@ -1345,9 +1395,9 @@ fn clear_once<'a>(
         if let Some(why) = &taken.unseen {
             return Err(not_removed(first, why));
         }
-        for (rel, text) in left {
+        for (rel, texts) in left {
             let removed = taken.has(top, rel).and_then(|has| {
-                if !has && left_over(rel, text)? {
+                if !has && left_over(rel, texts)? {
                     remove_there(top, rel)?;
                     remove_empty_parents(top, rel, &taken.submodules);
                 }
@@ -2431,17 +2481,36 @@ mod tests {
         assert_eq!(bed.left(FOLDER), Vec::<String>::new());
     }
 
+    // Git calls both clean, and this app saves with plain line ends whatever git writes.
     #[test]
-    fn a_left_file_is_compared_with_what_git_writes() {
+    fn a_left_file_is_compared_with_what_git_writes_and_stores() {
+        for text in ["one\r\ntwo\r\n", "one\ntwo\n"] {
+            let bed = Bed::new();
+            bed.git(&["config", "core.autocrlf", "true"]);
+            let local = bed.commit(&[("d/gone.yml", Some("one\ntwo\n"))]);
+            let target = bed.commit(&[("d/gone.yml", None)]);
+            for other in ["one\ntwO\n", "one\r\ntwo\n", "one\ntwo\r\n", "one\ntwo", ""] {
+                bed.write("d/gone.yml", other);
+                clear(&bed, &local, &target).unwrap();
+                assert_eq!(bed.read("d/gone.yml"), other);
+            }
+            bed.write("d/gone.yml", text);
+            clear(&bed, &local, &target).unwrap();
+            assert!(!bed.root.join("d").exists(), "{text:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_left_file_as_git_stores_it_stays_with_a_new_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
         let bed = Bed::new();
         bed.git(&["config", "core.autocrlf", "true"]);
         let (local, target) = left(&bed);
-        // Not what git writes here, so somebody changed it.
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(bed.root.join("d/gone.yml"), mode).unwrap();
         clear(&bed, &local, &target).unwrap();
         assert_eq!(bed.read("d/gone.yml"), "theirs\n");
-        bed.write("d/gone.yml", "theirs\r\n");
-        clear(&bed, &local, &target).unwrap();
-        assert!(!bed.root.join("d").exists());
     }
 
     #[test]
@@ -2726,5 +2795,22 @@ mod tests {
             assert_eq!(not_removed(clear(&bed, &local, &target)).0, "d/gone.yml");
             assert_eq!(bed.read("d/gone.yml"), "theirs\n");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_old_text_git_lost_is_named_and_the_others_go() {
+        let bed = Bed::new();
+        let names = ["a.yml", "m.yml", "z.yml"];
+        let local = bed.commit(&names.map(|name| (name, Some(name))));
+        let id = bed.git(&["rev-parse", "HEAD:m.yml"]);
+        let target = bed.commit(&names.map(|name| (name, None)));
+        for name in names {
+            bed.write(name, name);
+        }
+        let (folder, file) = id.trim().split_at(2);
+        fs::remove_file(bed.root.join(".git/objects").join(folder).join(file)).unwrap();
+        assert_eq!(not_removed(clear(&bed, &local, &target)).0, "m.yml");
+        assert_eq!(bed.status(), "?? m.yml\n");
     }
 }
