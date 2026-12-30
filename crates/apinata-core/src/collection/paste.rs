@@ -4,17 +4,20 @@
 mod kept;
 
 use super::durable::{Disk, SystemDisk, synced};
+use super::settings_name::is_reserved;
 use super::tree::{
-    Class, INFO_ORDER, create_error, folder_stem, io_error, mapping, new_seq, numbered,
+    Class, INFO_ORDER, child, create_error, folder_stem, io_error, mapping, new_seq, numbered,
 };
 use super::{Collection, CopyReceipt, FOLDER_FILE, Folder, LoadedItem, sort_lists, walk};
 use crate::document::{Document, create_text, set_value};
 use crate::error::TreeError;
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
-use crate::naming::{create_unique, create_unique_numbered, suffixed};
+use crate::naming::{NewPlace, create_unique, create_unique_numbered, numbered_apart, suffixed};
 use kept::Kept;
 pub(super) use kept::has_comments;
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -355,6 +358,7 @@ impl Collection {
             });
         }
         let dir_path = dir.path.clone();
+        let place = NewPlace::new(&dir_path, target);
         let siblings = numbered(target, dir);
         let seq = new_seq(target, dir);
         match &*source.entry {
@@ -370,7 +374,7 @@ impl Collection {
                 let n = (0..)
                     .find(|&n| {
                         let file = format!("{}.yml", copy_name(stem, n));
-                        !dir_path.join(file).exists()
+                        place.is_open(&file)
                             && !names.contains(&copy_name(&source.name, n).as_str())
                     })
                     .expect("an unbounded range has a free name");
@@ -395,10 +399,9 @@ impl Collection {
                 };
                 let stem = copy_name(stem, n);
                 self.refuse_hidden(&dir_path.join(format!("{stem}.yml")), &name)?;
-                let (path, _) = create_unique(&dir_path, &stem, Some("yml"), |p| {
-                    create_synced(p, body, disk)
-                })
-                .map_err(|e| create_error(&name, &dir_path, e))?;
+                let (path, _) =
+                    create_unique(place, &stem, Some("yml"), |p| create_synced(p, body, disk))
+                        .map_err(|e| create_error(&name, &dir_path, e))?;
                 if let Some(disk) = disk
                     && let Err(e) = sync_dir(disk, &dir_path)
                 {
@@ -422,7 +425,7 @@ impl Collection {
                 #[allow(clippy::expect_used)]
                 let n = (0..)
                     .find(|&n| {
-                        !dir_path.join(copy_name(dir_name, n)).exists()
+                        place.is_open(&copy_name(dir_name, n))
                             && !names.contains(&copy_name(&source.name, n).as_str())
                     })
                     .expect("an unbounded range has a free name");
@@ -444,7 +447,8 @@ impl Collection {
     }
 
     /// Copy the folder at `item` with everything in it beside itself as `name` (trimmed), unsaved
-    /// edits included and drafts left out. Children keep their file names, names and `seq`s;
+    /// edits included and drafts left out. Children keep their names, `seq`s and file names,
+    /// but for a file name that is read as settings, which gets a numeric suffix;
     /// the copy takes the next `seq` among its siblings, and its directory is named as
     /// [`Collection::create_folder`] names one; a numeric suffix on it goes on the display name
     /// too. Each file without unsaved edits keeps its own text as in [`Collection::paste`]. The
@@ -502,10 +506,10 @@ impl Collection {
         let dir = self.folder(parent).ok_or_else(|| TreeError::NotFound {
             item: parent.clone(),
         })?;
-        let (path, n) = create_unique_numbered(&dir.path, copy.stem, None, |p, n| {
-            fs::create_dir(p).map(|()| n)
-        })
-        .map_err(|e| create_error(copy.name, &dir.path, e))?;
+        let place = NewPlace::new(&dir.path, parent);
+        let (path, n) =
+            create_unique_numbered(place, copy.stem, None, |p, n| fs::create_dir(p).map(|()| n))
+                .map_err(|e| create_error(copy.name, &dir.path, e))?;
         // A numbered directory numbers the copy's display name the same way.
         let name = suffixed(copy.name, None, n);
         let root = top_folder_root(copy.folder_file, &name, copy.seq);
@@ -516,7 +520,9 @@ impl Collection {
             root: &root,
             kept: kept.as_ref(),
         };
-        if let Err(e) = write_dir(&path, body, copy.children, disk) {
+        let written = child(parent, &path)
+            .and_then(|item| write_dir((&path, &item), body, copy.children, disk));
+        if let Err(e) = written {
             let _ = fs::remove_dir_all(&path);
             return Err(e);
         }
@@ -530,7 +536,7 @@ impl Collection {
         parent: &ItemPath,
         path: &Path,
     ) -> Result<ItemPath, TreeError> {
-        let item = super::tree::child(parent, path)?;
+        let item = child(parent, path)?;
         let folder = self.folder_mut(parent).ok_or_else(|| TreeError::NotFound {
             item: parent.clone(),
         })?;
@@ -570,17 +576,17 @@ impl Collection {
     }
 }
 
-/// Write `folder.yml` and every child into the existing directory `dir`. With a `disk`, all of it
-/// is synced, and so is the name of `dir` in its parent.
+/// Write `folder.yml` and every child into the existing directory `dir`, which is `item` in the
+/// collection. With a `disk`, all of it is synced, and so is the name of `dir` in its parent.
 fn write_dir(
-    dir: &Path,
+    (dir, item): (&Path, &ItemPath),
     folder_file: Body,
     children: &[Entry],
     disk: Option<&dyn Disk>,
 ) -> Result<(), TreeError> {
     let mut dirs = vec![dir.to_path_buf()];
     let mut files = vec![(dir.join(FOLDER_FILE), folder_file)];
-    create_dirs(dir, children, &mut dirs, &mut files)?;
+    create_dirs((dir, item), children, &mut dirs, &mut files)?;
     let Some(disk) = disk else {
         return files
             .iter()
@@ -593,17 +599,34 @@ fn write_dir(
         .try_for_each(|dir| sync_dir(disk, dir))
 }
 
-/// Create the directories of `children` in `dir`, adding each to `dirs` and every file still to
-/// be written to `files`.
+/// The file names `children` get in the new folder `item`: their own, but a numbered one where
+/// theirs would be read as settings there.
+fn child_names<'a>(item: &ItemPath, children: &'a [Entry]) -> Vec<Cow<'a, str>> {
+    let mut taken: HashSet<String> = children.iter().map(|c| c.name().to_lowercase()).collect();
+    let mut named = |child: &'a Entry| {
+        let name = child.name();
+        if !is_reserved(item, name) {
+            return Cow::Borrowed(name);
+        }
+        Cow::Owned(match (child, name.strip_suffix(".yml")) {
+            (Entry::File { .. }, Some(stem)) => numbered_apart(stem, Some("yml"), &mut taken),
+            _ => numbered_apart(name, None, &mut taken),
+        })
+    };
+    children.iter().map(&mut named).collect()
+}
+
+/// Create the directories of `children` in `dir`, which is `item` in the collection, adding each
+/// to `dirs` and every file still to be written to `files`.
 fn create_dirs<'a>(
-    dir: &Path,
+    (dir, item): (&Path, &ItemPath),
     children: &'a [Entry],
     dirs: &mut Vec<PathBuf>,
     files: &mut Vec<(PathBuf, Body<'a>)>,
 ) -> Result<(), TreeError> {
-    for child in children {
-        let path = dir.join(child.name());
-        match child {
+    for (entry, name) in children.iter().zip(child_names(item, children)) {
+        let path = dir.join(&*name);
+        match entry {
             Entry::File { copied, .. } => files.push((path, copied.into())),
             Entry::Dir {
                 folder_file,
@@ -615,7 +638,7 @@ fn create_dirs<'a>(
                 if let Some(copied) = folder_file {
                     files.push((path.join(FOLDER_FILE), copied.into()));
                 }
-                create_dirs(&path, children, dirs, files)?;
+                create_dirs((&path, &child(item, &path)?), children, dirs, files)?;
             }
         }
     }

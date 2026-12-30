@@ -1,5 +1,7 @@
 //! A name is taken by whatever has it, a link included, unless that is the item itself.
 
+mod reserved;
+
 use crate::tree_support;
 
 use apinata_core::{Collection, DropTarget, TreeError};

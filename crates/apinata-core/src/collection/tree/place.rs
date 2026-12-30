@@ -6,6 +6,7 @@ use crate::collection::{Collection, sort_lists};
 use crate::error::{DiskAction, TreeError};
 use crate::in_place::{Kind, is_free};
 use crate::item_path::ItemPath;
+use crate::naming::Destination;
 use yaml_serde::Value;
 
 /// Each numbered item of some folders, with the seq it stores (if any) and its display name,
@@ -98,7 +99,7 @@ impl Collection {
         self.check_targets(&checked)?;
         // The rename goes first, so a refused one leaves every file as it was.
         if to != item {
-            self.rename_on_disk(item, to, kind, DiskAction::Moved)?;
+            self.rename_on_disk(item, &Destination::put_back(to), kind, DiskAction::Moved)?;
         }
         let placed = to.clone();
         let named = name.map_or(Ok(()), |name| self.write_name(&placed, &name));

@@ -16,8 +16,8 @@ use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::move_order::{Listed, Numbers, Slot, close_up, neighbour, place, place_past};
 use crate::naming::{
-    create_unique, create_unique_numbered, next_unique, sanitize_name, suffixed,
-    unique_rename_target, validate_name,
+    Destination, NewPlace, create_unique, create_unique_numbered, next_unique, sanitize_name,
+    suffixed, unique_rename_target, validate_name,
 };
 use crate::opaque::OpaqueItem;
 use crate::order;
@@ -502,7 +502,7 @@ impl Collection {
         let invalid = || TreeError::InvalidName {
             name: name.to_owned(),
         };
-        let found = next_unique(&dir, &stem, ext, claimed)
+        let found = next_unique(NewPlace::new(&dir, parent), &stem, ext, claimed)
             .ok_or_else(|| create_error(name, &dir, ErrorKind::AlreadyExists.into()))?;
         let file = found.file_name().ok_or_else(invalid)?;
         parent.join(&file.to_string_lossy()).ok_or_else(invalid)
@@ -510,7 +510,7 @@ impl Collection {
 
     /// Create a request named `name` in the folder `parent`, as a GET with an empty URL and the
     /// next `seq` among its siblings. The file is `<sanitised name>.yml`, with Bruno's numeric
-    /// suffix when that is taken. Returns the new item's path.
+    /// suffix when that is taken or is read as settings there, such as `Folder.yml`. Returns the new item's path.
     ///
     /// Fails with `NotFound` for an unknown folder, `InvalidName` for a name that cannot be a
     /// file name (or is `collection` or `folder`, or names a path the ignore rule hides), and
@@ -596,7 +596,8 @@ impl Collection {
             })?
             .path
             .clone();
-        let (path, _) = create_unique(&dir_path, stem, Some("yml"), |p| {
+        let place = NewPlace::new(&dir_path, parent);
+        let (path, _) = create_unique(place, stem, Some("yml"), |p| {
             Document::create(p, root.clone())
         })
         .map_err(|e| create_error(name, &dir_path, e))?;
@@ -633,7 +634,8 @@ impl Collection {
                 Value::Mapping(mapping(vec![("auth", "inherit".into())])),
             ),
         ]);
-        let (path, ()) = create_unique(&dir_path, &stem, None, |p| fs::create_dir(p))
+        let place = NewPlace::new(&dir_path, parent);
+        let (path, ()) = create_unique(place, &stem, None, |p| fs::create_dir(p))
             .map_err(|e| create_error(name, &dir_path, e))?;
         let folder_file = path.join(FOLDER_FILE);
         if let Err(e) = Document::create(&folder_file, root) {
@@ -712,7 +714,8 @@ impl Collection {
         );
         // A taken file name gets a numeric suffix, and the display name the same one, so two
         // copies under one name stay apart in the tree.
-        let (path, _) = create_unique_numbered(&dir_path, &stem, Some("yml"), |p, n| {
+        let place = NewPlace::new(&dir_path, &parent);
+        let (path, _) = create_unique_numbered(place, &stem, Some("yml"), |p, n| {
             let mut root = root.clone();
             let shown = suffixed(name, None, n);
             let kept = copied.kept.as_ref().and_then(|k| k.with_info(&shown, seq));
@@ -797,13 +800,13 @@ impl Collection {
         let Some(target_name) = target_name else {
             return Ok(item.clone());
         };
-        let target = unique_rename_target(&old, &old.with_file_name(target_name))
+        let dir = parent.to_path(&self.root);
+        let target = unique_rename_target(&old, NewPlace::new(&dir, &parent), &target_name)
             .map_err(|e| io_error(&old, e))?;
-        let renamed = child(&parent, &target)?;
-        if renamed != *item {
-            self.rename_on_disk(item, &renamed, kind, DiskAction::Renamed)?;
+        if target.path() != item {
+            self.rename_on_disk(item, &target, kind, DiskAction::Renamed)?;
         }
-        Ok(renamed)
+        Ok(target.path().clone())
     }
 
     /// Whether `item` is a request file in a known folder that failed to load: a load error
@@ -855,13 +858,13 @@ impl Collection {
             let checked = self.spot(item, kind).check();
             checked.map_err(|refusal| self.refused(refusal, item, DiskAction::Renamed))?;
         }
-        let target = unique_rename_target(&old, &old.with_file_name(target_name))
+        let dir = parent.to_path(&self.root);
+        let target = unique_rename_target(&old, NewPlace::new(&dir, &parent), &target_name)
             .map_err(|e| io_error(&old, e))?;
-        let renamed = child(&parent, &target)?;
-        if renamed != *item {
-            self.rename_on_disk(item, &renamed, kind, DiskAction::Renamed)?;
+        if target.path() != item {
+            self.rename_on_disk(item, &target, kind, DiskAction::Renamed)?;
         }
-        Ok(renamed)
+        Ok(target.path().clone())
     }
 
     /// Delete the request, opaque item or folder (with everything in it) at `item`, then
@@ -1195,15 +1198,16 @@ impl Collection {
         refusal.for_item(item, action)
     }
 
-    /// Rename `from` to `to`, a name the caller found free, and let the tree, the load errors and
+    /// Rename `from` to `to`, which the caller found free, and let the tree, the load errors and
     /// the drafts follow. A file that failed to load has no node, only its load error.
     fn rename_on_disk(
         &mut self,
         from: &ItemPath,
-        to: &ItemPath,
+        to: &Destination,
         kind: Kind,
         action: DiskAction,
     ) -> Result<(), TreeError> {
+        let to = to.path();
         let renamed = self.spot(from, kind).rename(&self.spot(to, kind));
         renamed.map_err(|refusal| self.refused(refusal, from, action))?;
         let (old, new) = (from.to_path(&self.root), to.to_path(&self.root));
@@ -1298,8 +1302,8 @@ impl Collection {
     }
 
     /// Move the item at `item` to where `to` says, from the order its folder shows, and renumber
-    /// what that takes in the folder it goes to and the one it leaves. A taken file name in the
-    /// target gets a numeric suffix. Returns the item's new path. A drop that leaves the folder's
+    /// what that takes in the folder it goes to and the one it leaves. A file name in the
+    /// target that is taken, or read as settings there, gets a numeric suffix. Returns the item's new path. A drop that leaves the folder's
     /// order as it is, or one `Inside` the item's own parent, writes nothing.
     ///
     /// Fails with `NotFound` for an unknown item or target, `InvalidMove` for the root, a drop
@@ -1414,15 +1418,19 @@ impl Collection {
 
         let old = item.to_path(&self.root);
         let free_path = || {
-            let wanted = dir.to_path(&self.root).join(item.file_name());
-            let new = unique_rename_target(&old, &wanted).map_err(|e| io_error(&old, e))?;
-            child(&dir, &new)
+            let at = dir.to_path(&self.root);
+            unique_rename_target(&old, NewPlace::new(&at, &dir), item.file_name())
+                .map_err(|e| io_error(&old, e))
         };
         // The numbers put the item in order with the rows that have one. Another row may still
         // part it from its target, and then the item would not be where it was put.
         if let Some((line, mut row)) = line {
             row.seq = numbers.item.or(row.seq);
-            let path = if stays { item.clone() } else { free_path()? };
+            let path = if stays {
+                item.clone()
+            } else {
+                free_path()?.path().clone()
+            };
             let after = self.rows_after(&dir, item, (path.clone(), row), &changes);
             if let Some(between) = line.in_the_way(&after, &path) {
                 return Err(unorderable(&between));
@@ -1447,8 +1455,9 @@ impl Collection {
             return Ok(item.clone());
         }
         // Asked again right before the rename, which would replace a file there.
-        let moved = free_path()?;
-        self.rename_on_disk(item, &moved, kind, DiskAction::Moved)?;
+        let target = free_path()?;
+        self.rename_on_disk(item, &target, kind, DiskAction::Moved)?;
+        let moved = target.path().clone();
         changes.extend(own(&moved));
         // The rename is done, so a renumber failure must still tell the caller where the item is.
         self.write_seqs(changes)

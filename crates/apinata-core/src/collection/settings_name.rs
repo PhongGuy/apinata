@@ -13,6 +13,15 @@ use std::path::Path;
 #[cfg(test)]
 mod tests;
 
+/// Whether an item named `name` in the folder `parent` would be read as settings, or be left out
+/// for having such a name. Files and folders alike, and in any case, so that a collection made on
+/// one system opens the same on another.
+pub(crate) fn is_reserved(parent: &ItemPath, name: &str) -> bool {
+    let is = |fixed: &&str| name.eq_ignore_ascii_case(fixed);
+    [FOLDER_FILE, ROOT_FILE].iter().any(is)
+        || (parent.is_root() && [WORKSPACE_FILE, ENVIRONMENTS_DIR, ".env"].iter().any(is))
+}
+
 /// A part of an item path that is a fixed name in another case.
 struct Respelled {
     /// The path up to that name, itself included.
