@@ -4,7 +4,7 @@ use apinata_core::{HttpVersionPolicy, RequestSettings, Timeout, TlsVerify};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -732,7 +732,7 @@ impl Render for SettingsSection {
             .child(
                 div()
                     .w(FORM_INPUT_WIDTH)
-                    .child(Select::new(&self.timeout_select).id("set-timeout-mode")),
+                    .child(ui::select_field(&self.timeout_select).id("set-timeout-mode")),
             )
             .when(custom, |r| {
                 r.child(ui::with_unit(
@@ -815,14 +815,14 @@ impl Render for SettingsSection {
                 "Certificate check",
                 div()
                     .w(FORM_INPUT_WIDTH)
-                    .child(Select::new(&self.tls_select).id("set-verify-tls")),
+                    .child(ui::select_field(&self.tls_select).id("set-verify-tls")),
             )))
             .child(followed(ui::form_row(
                 "set-row-http-version",
                 "HTTP version",
                 div()
                     .w(FORM_INPUT_WIDTH)
-                    .child(Select::new(&self.version_select).id("set-http-version")),
+                    .child(ui::select_field(&self.version_select).id("set-http-version")),
             )))
             .child(followed(ui::form_row(
                 "set-row-tags",

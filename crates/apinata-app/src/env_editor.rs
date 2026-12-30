@@ -16,7 +16,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
@@ -2783,7 +2783,7 @@ impl Render for EnvEditor {
                             .child(Followed::new(
                                 "env-extends-follow",
                                 &self.follow,
-                                Select::new(&self.extends).id("env-extends"),
+                                ui::select_field(&self.extends).id("env-extends"),
                             )),
                     ))
                     .child(self.table.clone())

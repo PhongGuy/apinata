@@ -5,7 +5,7 @@ use apinata_core::WsMessage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
@@ -523,7 +523,7 @@ impl Render for WsMessagesSection {
                     .child(
                         div()
                             .w(FORM_INPUT_WIDTH)
-                            .child(Select::new(&self.type_select).id("ws-message-type")),
+                            .child(ui::select_field(&self.type_select).id("ws-message-type")),
                     )
                     .children(beautify)
                     .children(crate::editor_keys::mode_label(

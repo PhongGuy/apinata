@@ -3,8 +3,9 @@
 use crate::support;
 
 use apinata_app::app::AppState;
+use apinata_app::style::{SPACE_1, SPACE_2, at_zoom};
 use apinata_app::updates::{
-    CheckForUpdates, CheckResult, Checker, NotesLine, Offer, Report, Updates,
+    CheckForUpdates, CheckResult, Checker, NotesLine, Offer, Report, Stager, Updates,
 };
 use apinata_core::update::{
     GroupKind, NotesGroup, NotesIssue, NotesItem, NotesRelease, UpdateNotes,
@@ -498,4 +499,201 @@ fn the_notes_of_another_version_start_at_the_top(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click(cx, &s, "update-notes");
     assert_eq!(bounds_of(cx, s.win, first).top(), top);
+}
+
+const BUTTONS: [&str; 5] = [
+    "update-notes",
+    "update-download",
+    "update-later",
+    "update-skip",
+    "update-install",
+];
+
+// The sizes the notice has to fit in: the last is the smallest window at the largest zoom.
+const SIZES: [(f32, f32, f32); 4] = [
+    (1000., 700., 1.),
+    (730., 700., 1.),
+    (640., 700., 1.),
+    (640., 480., 2.),
+];
+
+fn fit(cx: &mut TestAppContext, s: &Started, (width, height, zoom): (f32, f32, f32)) {
+    set_prefs(cx, |p| p.zoom = zoom);
+    VisualTestContext::from_window(s.win, cx).simulate_resize(size(px(width), px(height)));
+    // The scrolled boxes learn their size in one frame and show it in the next.
+    for _ in 0..3 {
+        frame(cx, s.win);
+    }
+}
+
+// An offer whose download has just failed with `message`.
+fn failed(
+    cx: &mut TestAppContext,
+    message: &str,
+    release_notes: Option<UpdateNotes>,
+) -> (tempfile::TempDir, Started) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let offer = offer_notes(release_notes, None);
+    use_fake(cx, Ok(CheckResult::Available(offer)));
+    let message = message.to_owned();
+    let stager: Stager = Arc::new(move |_, _| Task::ready(Err(message.clone())));
+    updates(cx).update(cx, |u, cx| {
+        u.set_stager(Some(stager), cx);
+        u.check_now(cx);
+    });
+    cx.run_until_parked();
+    click(cx, &s, "update-install");
+    (col, s)
+}
+
+const REFUSED: &str = "the download server answered HTTP 503 and asked to try again later";
+
+#[gpui_kit::test]
+fn every_button_and_the_reason_fit_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (_col, s) = failed(cx, REFUSED, None);
+    for at in SIZES {
+        fit(cx, &s, at);
+        for id in BUTTONS.into_iter().chain(["update-install-error"]) {
+            let b = bounds_of(cx, s.win, id);
+            assert!(
+                b.left() >= px(0.) && b.right() <= px(at.0) && b.bottom() <= px(at.1),
+                "{at:?}: {id} {b:?}"
+            );
+        }
+        let error = bounds_of(cx, s.win, "update-install-error");
+        for id in BUTTONS {
+            let b = bounds_of(cx, s.win, id);
+            assert!(b.bottom() <= error.top(), "{at:?}: {id} {b:?} {error:?}");
+        }
+        let notice = bounds_of(cx, s.win, "update-notice");
+        assert!(error.bottom() <= notice.bottom(), "{at:?}: {error:?}");
+        let tabs = bounds_of(cx, s.win, "tab-area");
+        assert!(notice.bottom() <= tabs.top() + px(0.5), "{at:?}: {tabs:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_notice_has_room_around_it_and_one_middle_line(cx: &mut TestAppContext) {
+    let (_col, s) = failed(cx, REFUSED, None);
+    for at in SIZES {
+        fit(cx, &s, at);
+        let notice = bounds_of(cx, s.win, "update-notice");
+        let text = bounds_of(cx, s.win, "update-notice-text");
+        let inset = text.left() - notice.left();
+        assert!(inset >= at_zoom(SPACE_2, at.2), "{at:?}: {inset:?}");
+        for id in BUTTONS {
+            let b = bounds_of(cx, s.win, id);
+            let room = b.top() - notice.top();
+            assert!(room >= at_zoom(SPACE_1, at.2), "{at:?}: {id} {room:?}");
+        }
+        // In the widest window the text and all the buttons share one row.
+        if at.0 == 1000. {
+            for id in BUTTONS {
+                let off = bounds_of(cx, s.win, id).center().y - text.center().y;
+                assert!(off.abs() <= px(1.), "{at:?}: {id} is {off:?} off");
+            }
+        }
+    }
+}
+
+// The names of the nodes a screen reader is given for the reason, with their roles.
+fn spoken_reasons(cx: &mut TestAppContext, s: &Started) -> Vec<(String, String)> {
+    VisualTestContext::from_window(s.win, cx).simulate_accessibility_activation();
+    frame(cx, s.win);
+    let tree = crate::toast_announce::tree(cx, s.win);
+    let nodes = tree["nodes"].as_object().expect("nodes by key").values();
+    nodes
+        .filter_map(|n| {
+            let aria = &n["aria"];
+            let label = aria["label"].as_str()?;
+            let role = aria["role"].as_str().unwrap_or_default();
+            (label.starts_with("Update failed")).then(|| (role.to_lowercase(), label.to_owned()))
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_screen_reader_hears_the_whole_reason_once(cx: &mut TestAppContext) {
+    let (_col, s) = failed(cx, REFUSED, None);
+    let whole = format!("Update failed: {REFUSED}");
+    assert_eq!(spoken_reasons(cx, &s), [("status".to_owned(), whole)]);
+}
+
+#[gpui_kit::test]
+fn a_hidden_character_in_the_reason_is_marked(cx: &mut TestAppContext) {
+    let (_col, s) = failed(cx, "no\u{202e}pe", None);
+    let spoken = spoken_reasons(cx, &s);
+    assert_eq!(spoken.len(), 1, "{spoken:?}");
+    assert!(!spoken[0].1.contains('\u{202e}'), "{spoken:?}");
+}
+
+#[gpui_kit::test]
+fn a_long_reason_scrolls_to_its_end_by_keyboard(cx: &mut TestAppContext) {
+    let (_col, s) = failed(cx, &"no answer from it ".repeat(34), None);
+    fit(cx, &s, (640., 480., 2.));
+    let reached = (0..60).any(|_| {
+        press_key(cx, s.win, "tab");
+        holds_focus(cx, s.win, "update-install-error")
+    });
+    assert!(reached, "Tab stops at a reason that doesn't fit");
+    let viewport = bounds_of(cx, s.win, "update-install-error");
+    assert!(viewport.size.height <= px(480. / 6. + 1.), "{viewport:?}");
+    let text = bounds_of(cx, s.win, "update-install-error-text");
+    assert!(text.bottom() > viewport.bottom(), "{text:?} {viewport:?}");
+    press_key(cx, s.win, "end");
+    let text = bounds_of(cx, s.win, "update-install-error-text");
+    assert!(
+        text.bottom() <= viewport.bottom() + px(1.),
+        "{text:?} {viewport:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_short_reason_is_no_tab_stop(cx: &mut TestAppContext) {
+    let (_col, s) = failed(cx, REFUSED, None);
+    fit(cx, &s, SIZES[0]);
+    let reached = (0..60).any(|_| {
+        press_key(cx, s.win, "tab");
+        holds_focus(cx, s.win, "update-install-error")
+    });
+    assert!(!reached);
+}
+
+// The longest reason in the smallest window at the largest zoom still leaves the app usable.
+#[gpui_kit::test]
+fn the_notice_leaves_room_for_the_app(cx: &mut TestAppContext) {
+    let (_col, s) = failed(cx, &"no answer from it ".repeat(34), None);
+    fit(cx, &s, (640., 480., 2.));
+    // The tab area has a least height of its own, so it can reach below what the window shows.
+    let tabs = bounds_of(cx, s.win, "tab-area");
+    let status = bounds_of(cx, s.win, "status-bar");
+    let shown = tabs.bottom().min(status.top()).min(px(480.)) - tabs.top();
+    assert!(shown >= px(100.), "{tabs:?} above {status:?}");
+}
+
+#[gpui_kit::test]
+fn long_notes_share_the_notice_with_a_reason(cx: &mut TestAppContext) {
+    let notes = fixes_release(vec![two_fixes(); 100], true);
+    let (_col, s) = failed(cx, REFUSED, Some(notes));
+    click(cx, &s, "update-notes");
+    for at in SIZES {
+        fit(cx, &s, at);
+        let notice = bounds_of(cx, s.win, "update-notice");
+        let text = bounds_of(cx, s.win, "update-notes-text");
+        let line = bounds_of(cx, s.win, ("update-notes-line", 1usize));
+        assert!(
+            text.size.height >= line.size.height * 2. - px(1.),
+            "{at:?}: {text:?}"
+        );
+        let error = bounds_of(cx, s.win, "update-install-error");
+        assert!(error.bottom() <= text.top(), "{at:?}: {error:?} {text:?}");
+        let older = bounds_of(cx, s.win, "update-older-notes");
+        assert!(
+            older.top() >= text.bottom() && older.bottom() <= notice.bottom(),
+            "{at:?}: {older:?} {notice:?}"
+        );
+        let tabs = bounds_of(cx, s.win, "tab-area");
+        assert!(notice.bottom() <= tabs.top() + px(0.5), "{at:?}: {tabs:?}");
+    }
 }

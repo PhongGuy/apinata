@@ -9,7 +9,7 @@ use apinata_core::{
     VariableSet,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::SelectState;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
@@ -400,7 +400,7 @@ impl OAuth1Editor {
             SharedString::from(format!("{id}-row")),
             label,
             div().w(style::MODE_SELECT_WIDTH).max_w_full().child(
-                Select::new(state)
+                ui::select_field(state)
                     .id(id)
                     .when_some(unknown, |s, p| s.placeholder(p)),
             ),

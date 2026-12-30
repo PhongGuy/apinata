@@ -435,6 +435,64 @@ fn redo_keys_in_the_rename_field_leave_the_tree_alone(cx: &mut TestAppContext) {
     );
 }
 
+// A move made right after the start, with no request open and no row clicked: the drag leaves the
+// keyboard with the shell, not with the tree.
+fn moved_folder(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
+    let (col, s) = start(cx);
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    drag_into(cx, &s, "users", "todos");
+    assert!(exists(&s, "todos/users/get.yml"), "moved");
+    let tree = sidebar(cx, &s).read_with(cx, |v, _| v.tree().clone());
+    let in_tree = cx
+        .update_window(s.win, |_, w, cx| {
+            gpui_kit::Focusable::focus_handle(tree.read(cx), cx).contains_focused(w, cx)
+        })
+        .unwrap();
+    assert!(!in_tree, "the tree doesn't have the keyboard");
+    (col, s)
+}
+
+fn each_redo_key_brings_the_move_back(cx: &mut TestAppContext, s: &Started) {
+    let mut keys = vec![secondary("shift-z")];
+    if !cfg!(target_os = "macos") {
+        keys.push("ctrl-y".into());
+    }
+    for key in keys {
+        press(cx, s, &secondary("z"));
+        assert!(exists(s, "users/get.yml"), "the move was undone");
+        press(cx, s, &key);
+        assert!(exists(s, "todos/users/get.yml"), "{key} moved it again");
+    }
+}
+
+#[gpui_kit::test]
+fn with_no_tab_open_redo_reaches_the_tree_before_any_row_is_clicked(cx: &mut TestAppContext) {
+    let (_col, s) = moved_folder(cx);
+    each_redo_key_brings_the_move_back(cx, &s);
+}
+
+#[gpui_kit::test]
+fn with_no_tab_open_redo_reaches_the_tree_of_a_hidden_sidebar(cx: &mut TestAppContext) {
+    let (_col, s) = moved_folder(cx);
+    press(cx, &s, &secondary("b"));
+    assert!(!shown_now(cx, &s, "sidebar-filter-input"), "hidden");
+    each_redo_key_brings_the_move_back(cx, &s);
+}
+
+// With a tab open, Redo outside the tree is the tab's, as Undo is.
+#[gpui_kit::test]
+fn with_a_tab_open_redo_outside_the_tree_leaves_the_tree_alone(cx: &mut TestAppContext) {
+    let (_col, s) = moved_folder(cx);
+    press(cx, &s, &secondary("z"));
+    assert!(exists(&s, "users/get.yml"), "the move was undone");
+    open_tab(cx, &s.ws, &s.root, "todos/List todos.yml");
+    frame(cx, s.win);
+    cx.dispatch_action(s.win, apinata_app::keymap::RedoActive);
+    frame(cx, s.win);
+    assert!(exists(&s, "users/get.yml"), "the tab's redo");
+}
+
 fn palette_lists(cx: &mut TestAppContext, s: &Started, label: &str) -> bool {
     cx.simulate_keystrokes(s.win, &secondary("shift-p"));
     frame(cx, s.win);
