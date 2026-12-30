@@ -893,8 +893,10 @@ impl TabArea {
         cx: &mut Context<Self>,
     ) {
         for entry in dirty {
-            // The store may answer too late for a tab to close on it.
-            let waits = (self.env_editor(entry.id)).is_some_and(|e| e.read(cx).awaits_store());
+            // The store may answer too late for a tab to close on it. No save clears held edits,
+            // so a tab that has any stays whatever the store says.
+            let waits = (self.env_editor(entry.id)).is_some_and(|e| e.read(cx).awaits_store())
+                && !holds_edits(self.workspace.read(cx), &entry, cx);
             match self.send_owed(&entry, Command::Save, owed.contains(&entry.id), cx) {
                 Some(_) if waits => clean.push(entry.id),
                 Some(command) => self.pending.push(PendingSave {

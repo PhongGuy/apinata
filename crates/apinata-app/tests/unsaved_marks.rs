@@ -1,5 +1,6 @@
 //! A tab, a sidebar row and the Save button show every kind of unsaved work.
 
+use crate::env_editor::save_filled;
 use crate::env_secret_retry::files_with;
 use crate::support;
 use crate::unsaved_state::{a, apply, hold_back, replace_secret, typed_secret};
@@ -10,6 +11,7 @@ use apinata_app::command::{Command, Edit, Target};
 use apinata_app::keymap::DiscardChanges;
 use apinata_app::sidebar::marker_id;
 use apinata_app::tabs::TabKind;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Focusable as _, TestAppContext};
 use support::*;
@@ -145,8 +147,16 @@ fn sidebar_rows_show_held_back_edits_and_replaced_secrets(cx: &mut TestAppContex
     hold_back(cx, &h.ws, &h.root, "a.yml");
     replace_secret(cx, &h.ws, &h.root, &Target::Request(ip("f/z.yml")));
     assert_eq!(label(cx, h.win, dot("a.yml")).as_deref(), Some(LABEL));
-    assert!(shown(cx, h.win, rolled), "the closed folder tells of z.yml");
+    assert!(
+        shown(cx, h.win, rolled.clone()),
+        "the closed folder tells of z.yml"
+    );
     assert!(!shown(cx, h.win, dot("b.yml")));
+    apply(cx, &h.ws, &h.root, Command::DiscardStale(a()));
+    let z = Target::Request(ip("f/z.yml"));
+    apply(cx, &h.ws, &h.root, Command::Save(z));
+    assert!(!shown(cx, h.win, dot("a.yml")), "discarded");
+    assert!(!shown(cx, h.win, rolled), "stored");
 }
 
 #[gpui_kit::test]
@@ -225,7 +235,7 @@ fn the_collection_settings_offer_save_and_discard_for_a_replaced_secret(cx: &mut
 }
 
 #[gpui_kit::test]
-fn an_environment_with_held_back_edits_can_be_discarded(cx: &mut TestAppContext) {
+fn an_environment_with_held_back_edits_offers_save_and_discard(cx: &mut TestAppContext) {
     const DEV: &str = "name: dev\n";
     let area = open_area_of(
         cx,
@@ -237,12 +247,16 @@ fn an_environment_with_held_back_edits_can_be_discarded(cx: &mut TestAppContext)
         })
         .expect("opens");
     cx.run_until_parked();
-    let disabled = |cx: &mut TestAppContext| {
+    // Save is always pressable, so its fill says whether it has something to save.
+    let offered = |cx: &mut TestAppContext| {
         frame(cx, area.win);
-        cx.update_window(area.win, |_, w, _| w.find("env-discard").disabled())
-            .expect("the window is open")
+        let primary = cx.update(|cx| cx.theme().primary);
+        let discard = cx
+            .update_window(area.win, |_, w, _| w.find("env-discard").disabled())
+            .expect("the window is open");
+        (save_filled(cx, area.win, primary), discard != Some(true))
     };
-    assert_eq!(disabled(cx), Some(true));
+    assert_eq!(offered(cx), (false, false));
     let target = Target::Environment("dev".into());
     let file = area.root.join("environments/dev.yml");
     fs::write(&file, format!("{DEV}color: \"#00ff00\"\n")).expect("writes");
@@ -258,8 +272,8 @@ fn an_environment_with_held_back_edits_can_be_discarded(cx: &mut TestAppContext)
         snap.stale.contains_key(&target)
     };
     assert!(held(cx), "held back");
-    assert_ne!(disabled(cx), Some(true));
+    assert_eq!(offered(cx), (true, true));
     discard_with(cx, area.win, "env-discard");
     assert!(!held(cx));
-    assert_eq!(disabled(cx), Some(true));
+    assert_eq!(offered(cx), (false, false));
 }

@@ -337,3 +337,68 @@ fn a_folder_and_an_environment_that_are_gone_are_named_by_file(cx: &mut TestAppC
                 choose Don't save.";
     assert!(logged(cx, told));
 }
+
+// The environments tab with edits of `dev` held back and `NEW` typed in a new secret row.
+fn held_with_a_secret_row(cx: &mut TestAppContext) -> (TempDir, Arc<Listing>, Started) {
+    const DEV: &str = "name: dev\nvariables:\n  - name: base\n    value: x\n";
+    let col = write_tree(&[("opencollection.yml", ROOT), ("environments/dev.yml", DEV)]);
+    let store = Arc::new(Listing::default());
+    let s = started_with_store(cx, &col, store.clone());
+    s.ws.update(cx, |w, cx| {
+        w.open_settings(&s.root, TabKind::Environments, cx)
+    })
+    .expect("opens");
+    frame(cx, s.win);
+    let dev = Target::Environment("dev".into());
+    hold(cx, &s, dev, "environments/dev.yml", red());
+    type_at_end(cx, s.win, None, ("env-name", 1usize), "api_key");
+    cx.run_until_parked();
+    cx.update_window(s.win, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(("env-secret", 1usize), cx);
+    })
+    .expect("ticks");
+    cx.run_until_parked();
+    type_at_end(cx, s.win, None, ("env-value", 1usize), NEW);
+    cx.run_until_parked();
+    (col, store, s)
+}
+
+fn close_and_save(cx: &mut TestAppContext, s: &Started) {
+    cx.dispatch_action(s.win, CloseTab);
+    cx.run_until_parked();
+    assert!(detail(cx).ends_with(HELD));
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+}
+
+// The value goes to the keychain at Save, and waiting for that answer must neither close the
+// tab nor ask the same question again.
+#[gpui_kit::test]
+fn an_environments_tab_closed_with_save_stays_while_edits_are_held_back(cx: &mut TestAppContext) {
+    let (col, store, s) = held_with_a_secret_row(cx);
+    close_and_save(cx, &s);
+    assert!(
+        stored(&col, &store, "api_key").as_deref() == Some(NEW),
+        "the value is stored"
+    );
+    assert!(!confirm_open(cx), "asks once");
+    assert!(present(cx, s.win, "banner-held"), "the tab stays");
+}
+
+// A refused value stops one close without a question. The closes after it do ask, and Save may
+// not take the held edits along either.
+#[gpui_kit::test]
+fn a_refused_value_does_not_close_the_tab_over_held_back_edits(cx: &mut TestAppContext) {
+    let (_col, store, s) = held_with_a_secret_row(cx);
+    store.fail_set.store(true, Ordering::SeqCst);
+    close_and_save(cx, &s);
+    cx.dispatch_action(s.win, CloseTab);
+    cx.run_until_parked();
+    assert!(!confirm_open(cx), "stops for the value");
+    for close in 1..=2 {
+        close_and_save(cx, &s);
+        assert!(!confirm_open(cx), "asks once; close {close}");
+        assert!(present(cx, s.win, "banner-held"), "close {close}");
+    }
+}

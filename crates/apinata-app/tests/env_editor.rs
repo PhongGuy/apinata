@@ -1087,7 +1087,11 @@ fn the_header_is_the_name_then_the_menu_and_save(cx: &mut TestAppContext) {
 }
 
 // Whether a quad of `primary` is painted under Save's centre in the next frame.
-fn save_filled(cx: &mut TestAppContext, win: AnyWindowHandle, primary: gpui_kit::Hsla) -> bool {
+pub(crate) fn save_filled(
+    cx: &mut TestAppContext,
+    win: AnyWindowHandle,
+    primary: gpui_kit::Hsla,
+) -> bool {
     cx.update_window(win, |_, w, cx| {
         w.render_frame(cx);
         let save = w.find("env-save").bounds();
