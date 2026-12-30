@@ -526,3 +526,25 @@ fn a_stuck_file_that_the_team_ignores_now_stops_nothing() {
         guard.restore();
     }
 }
+
+// The stuck rule still hides the file, and once it is gone nothing would.
+#[cfg(unix)]
+#[test]
+fn a_file_hidden_by_a_rule_that_is_stuck_too_goes_with_it() {
+    for by_hand in [false, true] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("ro/x.yml", Some("theirs\n"))]);
+        teammate(&sb, &[("ro/.gitignore", Some("*.yml\n"))]);
+        go(&sb, &col, by_hand);
+        let tip = teammate(&sb, &[("ro/x.yml", None), ("ro/.gitignore", None)]);
+        let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+        go(&sb, &col, by_hand);
+        assert!(marked(&sb, &col), "by hand: {by_hand}");
+        guard.restore();
+        go(&sb, &col, by_hand);
+        assert!(!col.join("ro").exists(), "by hand: {by_hand}");
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+        assert_eq!(rev(&sb, &col, "HEAD"), tip);
+        assert!(clean(&sb, &col) && !marked(&sb, &col));
+    }
+}

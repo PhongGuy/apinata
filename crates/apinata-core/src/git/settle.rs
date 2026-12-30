@@ -349,11 +349,13 @@ fn rules_change(
         target,
     ];
     let names = printed(&args, top, options).map_err(|e| cannot(&e))?;
-    let rules = |path: &[u8]| {
-        let name = path.rsplit(|&b| b == b'/').next();
-        name.is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
-    };
-    Ok(names.split(|&b| b == 0).any(rules))
+    Ok(names.split(|&b| b == 0).any(holds_rules))
+}
+
+/// Whether the file at git's `path` is a `.gitignore`.
+fn holds_rules(path: &[u8]) -> bool {
+    let name = path.rsplit(|&b| b == b'/').next();
+    name.is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
 }
 
 /// Whether HEAD is still at `local`. An error when another git holds a lock that a write here
@@ -1371,12 +1373,36 @@ fn clear_left(
     options: &GitOptions,
 ) -> Result<(), GitError> {
     let changes = changes(top, local, target, options).map_err(|e| unlisted(&e))?;
-    let mut there: Vec<(PathBuf, &Change)> = deleted(&changes)
+    // A `.gitignore` that goes can show git a file that was let be, so only a pass that finds
+    // nothing left ends this. Each one the team deleted may cost a pass, and so may a person's.
+    let rules = deleted(&changes).filter(|c| holds_rules(&c.path)).count();
+    for _ in 0..rules + 3 {
+        if clear_pass(top, lock, local, &changes, options)? {
+            return Ok(());
+        }
+    }
+    Err(GitError::Unfinished(
+        "Files your team deleted may still be here, since git's ignore rules changed while they \
+         were removed. Nothing is lost. Try again."
+            .to_owned(),
+    ))
+}
+
+/// One pass of [`clear_left`] over all of `changes`, with git's rules as they are now. `true` when
+/// it found nothing left over, `false` when there was something, which is gone or let be by now.
+fn clear_pass(
+    top: &Path,
+    lock: &MoveLock,
+    local: &str,
+    changes: &[Change],
+    options: &GitOptions,
+) -> Result<bool, GitError> {
+    let mut there: Vec<(PathBuf, &Change)> = deleted(changes)
         .filter_map(|c| Some((rel_path(&c.path).ok()?, c)))
         .filter(|(rel, _)| still_there(&top.join(rel)))
         .collect();
     if there.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     // What somebody kept must not wait for git to write its old text, which may never work again.
     // This only takes paths out, so when it can't be told here, `clear_once` still finds out.
@@ -1390,11 +1416,14 @@ fn clear_left(
         may_be_left && !taken.as_ref().is_some_and(has)
     });
     let rels: Vec<&Path> = there.iter().map(|(rel, _)| rel.as_path()).collect();
-    let kept_out = taken.and_then(|taken| taken.ignored(top, &rels, options).ok());
-    let kept_out = kept_out.unwrap_or_default();
+    let ignored = |rels: &[&Path]| {
+        let taken = taken.as_ref()?;
+        taken.ignored(top, rels, options).ok()
+    };
+    let kept_out = ignored(&rels).unwrap_or_default();
     there.retain(|(rel, _)| !kept_out.contains(rel));
     let Some((first, _)) = there.first() else {
-        return Ok(());
+        return Ok(true);
     };
     let uncompared = |e: &str| not_removed(first, &not_compared(e), there.len() - 1);
     let modes =
@@ -1420,17 +1449,23 @@ fn clear_left(
         }
     }
     // A scanner or an editor often holds a file only for a moment.
-    let mut stuck = clear_once(top, &old, modes, unknown.len(), options)?;
+    let (mut found, mut stuck) = clear_once(top, &old, modes, unknown.len(), options)?;
     for _ in 0..2 {
         if stuck.is_empty() {
             break;
         }
         thread::sleep(Duration::from_millis(50));
-        stuck = clear_once(top, &old, modes, unknown.len(), options)?;
+        let again = clear_once(top, &old, modes, unknown.len(), options)?;
+        (found, stuck) = (found || again.0, again.1);
     }
     stuck.extend(unknown);
     match stuck.first_key_value() {
-        None => Ok(()),
+        // Git took its time to write the old texts, so the rules count as they are now.
+        None => {
+            let let_be: Vec<&Path> = kept_out.iter().map(PathBuf::as_path).collect();
+            let still = || ignored(&let_be).is_some_and(|still| still == kept_out);
+            Ok(!found && (kept_out.is_empty() || still()))
+        }
         Some((rel, why)) => Err(not_removed(rel, why, stuck.len() - 1)),
     }
 }
@@ -1485,9 +1520,9 @@ fn next_blob(id: &str, rest: &mut &[u8]) -> Option<Vec<u8>> {
     Some(bytes.to_vec())
 }
 
-/// One try at every path of `old`, each with the forms `local`'s text can have. Returns those that
-/// would not go and why, for another try; an error that no other try would change is `Err`, which
-/// counts `others`, the stuck files that are not in `old`, too.
+/// One try at every path of `old`, each with the forms `local`'s text can have. Returns whether any
+/// was left over, and those that would not go and why, for another try; an error that no other try
+/// would change is `Err`, which counts `others`, the stuck files that are not in `old`, too.
 ///
 /// The order guards against a git in a terminal. A switch that starts after the first look refuses,
 /// since the file is there untracked; one that ran already holds its lock or has the path in the
@@ -1498,7 +1533,7 @@ fn clear_once<'a>(
     modes: bool,
     others: usize,
     options: &GitOptions,
-) -> Result<BTreeMap<&'a Path, String>, GitError> {
+) -> Result<(bool, BTreeMap<&'a Path, String>), GitError> {
     // Never `judge`, which also takes an empty or a cut file for the move's.
     let left_over = |rel: &Path, texts: &[Found]| -> io::Result<bool> {
         let now = look_outside(top, rel)?;
@@ -1513,6 +1548,7 @@ fn clear_once<'a>(
             Err(e) => drop(stuck.insert(*rel, e.to_string())),
         }
     }
+    let found = !left.is_empty();
     if let Some(&(first, _)) = left.first() {
         // Nothing is removed before these checks, so every file is still here.
         let none_go = |why: &str| not_removed(first, why, left.len() - 1 + stuck.len() + others);
@@ -1544,7 +1580,7 @@ fn clear_once<'a>(
             }
         }
     }
-    Ok(stuck)
+    Ok((found, stuck))
 }
 
 /// What HEAD and the index hold: none of it is left over from a move.
@@ -1617,28 +1653,15 @@ impl Taken {
                 .iter()
                 .any(|sub| rel.starts_with(sub))
         };
-        // This call takes no `--literal-pathspecs`; after `./` no name can be a pattern to it.
-        let ask = |rel: &&Path| [b"./", in_git(rel).as_slice(), b"\0"].concat();
-        let input: Vec<u8> = (paths.iter().filter(|rel| !below(rel)))
-            .flat_map(ask)
-            .collect();
-        if input.is_empty() {
-            return Ok(HashSet::new());
-        }
-        let args = ["check-ignore", "-z", "--stdin"];
-        let out = run::git_input(&args, input, top, options).map_err(|e| e.to_string())?;
-        // Exit 1 says that none is ignored; anything else is git failing.
-        if !matches!(out.status.code(), Some(0 | 1)) {
-            return Err(out.failed(&args).to_string());
-        }
-        let named = out
-            .stdout
-            .split(|&b| b == 0)
-            .filter(|path| !path.is_empty());
-        let rel = |path: &[u8]| rel_path(path.strip_prefix(b"./").unwrap_or(path));
-        named
-            .map(|path| rel(path).map_err(|e| e.to_string()))
-            .collect()
+        let mut open: Vec<&Path> = paths.iter().copied().filter(|rel| !below(rel)).collect();
+        let mut ignored = check_ignore(top, &["check-ignore", "-z", "--stdin"], &open, options)?;
+        // Git also reads a name as a pattern, and calls it not ignored when a tracked file fits it.
+        // Without the index it does not, but may miss rules that a sparse checkout left out.
+        let pattern = |rel: &Path| in_git(rel).iter().any(|b| b"*?[\\".contains(b));
+        open.retain(|rel| pattern(rel) && !ignored.contains(*rel));
+        let args = ["check-ignore", "--no-index", "-z", "--stdin"];
+        ignored.extend(check_ignore(top, &args, &open, options)?);
+        Ok(ignored)
     }
 
     /// Whether `rel` is one of these paths, or the same file on this disk as one.
@@ -1649,6 +1672,30 @@ impl Taken {
         let here = twins::entry(&top.join(rel))?;
         Ok(here.is_some_and(|here| self.entries.contains(&here)))
     }
+}
+
+/// Those of `paths` that the `check-ignore` call `args` names.
+fn check_ignore(
+    top: &Path,
+    args: &[&str],
+    paths: &[&Path],
+    options: &GitOptions,
+) -> Result<HashSet<PathBuf>, String> {
+    if paths.is_empty() {
+        return Ok(HashSet::new());
+    }
+    // The call takes no `--literal-pathspecs`; `./` keeps a leading `:` from being magic.
+    let ask = |rel: &&Path| [b"./", in_git(rel).as_slice(), b"\0"].concat();
+    let input = paths.iter().flat_map(ask).collect();
+    let out = run::git_input(args, input, top, options).map_err(|e| e.to_string())?;
+    // Exit 1 says that none is ignored; anything else is git failing.
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(out.failed(args).to_string());
+    }
+    let named = (out.stdout.split(|&b| b == 0)).filter(|path| !path.is_empty());
+    let rel = |path: &[u8]| rel_path(path.strip_prefix(b"./").unwrap_or(path));
+    let rels = named.map(|path| rel(path).map_err(|e| e.to_string()));
+    rels.collect()
 }
 
 /// Whether HEAD names a branch that has no commit yet. `false` when that is not certain, as for a
@@ -3576,5 +3623,95 @@ mod tests {
         bed.git(&["config", "filter.need.smudge", "exit 1"]);
         clear(&bed, &local, &target).unwrap();
         assert_eq!(bed.read("x.bad"), "theirs\n");
+    }
+
+    /// `edits` deleted by a finished move whose record is there, and all of them back on disk.
+    fn all_left(bed: &Bed, texts: &[(&str, &str)]) {
+        for (name, text) in texts {
+            bed.write(name, text);
+        }
+        bed.git(&["add", "-A", "-f"]);
+        bed.git(&["commit", "-q", "-m", "all"]);
+        let local = bed.head();
+        let gone: Vec<_> = texts.iter().map(|(name, _)| (*name, None)).collect();
+        let target = bed.commit(&gone);
+        started(bed, &local, &target);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        record(bed);
+        for (name, text) in texts {
+            bed.write(name, text);
+        }
+    }
+
+    // Each rule file hides the next one, so only one of them can go at a time.
+    #[test]
+    fn a_file_does_not_outlive_the_left_rules_that_hid_it() {
+        let bed = Bed::new();
+        bed.commit(&[("other.txt", Some("other\n"))]);
+        let texts = [
+            (".gitignore", "a/.gitignore\n"),
+            ("a/.gitignore", "*.yml\n"),
+            ("a/x.yml", "theirs\n"),
+        ];
+        all_left(&bed, &texts);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(!bed.root.join("a").exists() && !bed.root.join(".gitignore").exists());
+        assert_eq!(bed.status(), "");
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    // The person's own rule goes right after git was first asked. The other file is left over too,
+    // or it is the person's by now.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_that_goes_meanwhile_does_not_count() {
+        for other in ["theirs\n", "mine\n"] {
+            let bed = Bed::new();
+            bed.commit(&[("other.txt", Some("other\n"))]);
+            all_left(&bed, &[("x.yml", "theirs\n"), ("z.txt", "theirs\n")]);
+            bed.write("z.txt", other);
+            bed.write(".gitignore", "*.yml\n");
+            let goes = "case \"$*\" in *check-ignore*) \"$real\" \"$@\"; code=$?; \
+                        rm -f .gitignore; exit $code ;; esac";
+            settle_move(&bed.root, &bed.with_git(goes)).unwrap();
+            assert!(!bed.root.join(".gitignore").exists());
+            assert!(!bed.root.join("x.yml").exists(), "{other}");
+            assert_eq!(bed.root.join("z.txt").exists(), other == "mine\n");
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    // Read as a pattern, each name also stands for a file that git tracks.
+    #[test]
+    fn an_ignored_name_that_is_also_a_pattern_stays() {
+        let mut names = vec!["[id].yml"];
+        if cfg!(unix) {
+            names.extend(["a*.yml", "b?.yml", "c\\d.yml"]);
+        }
+        let bed = Bed::new();
+        let tracked = ["i.yml", "ab.yml", "bc.yml", "cd.yml"];
+        bed.commit(&tracked.map(|name| (name, Some("mine\n"))));
+        let texts: Vec<_> = names.iter().map(|&name| (name, "theirs\n")).collect();
+        all_left(&bed, &texts);
+        bed.write(".git/info/exclude", "*.yml\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        for name in names {
+            assert!(bed.root.join(name).exists(), "{name}");
+        }
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_removed_when_git_cannot_tell_about_a_pattern() {
+        let bed = Bed::new();
+        bed.commit(&[("i.yml", Some("mine\n"))]);
+        all_left(&bed, &[("[id].yml", "theirs\n"), ("z.txt", "theirs\n")]);
+        let fails = "case \"$*\" in *--no-index*) echo broken >&2; exit 128 ;; esac";
+        let (path, why) = not_removed(settle_move(&bed.root, &bed.with_git(fails)));
+        assert_eq!(path, "[id].yml");
+        assert!(why.contains("broken"), "{why}");
+        assert!(bed.root.join("[id].yml").exists() && bed.root.join("z.txt").exists());
+        assert_eq!(refs(&bed), (false, true));
     }
 }
