@@ -20,7 +20,7 @@ use crate::app::AppState;
 use crate::sidebar::batch::single_delete_ask;
 use crate::style::{SPACE_2, TEXT_SMALL};
 use crate::team_renames::row_text;
-use crate::team_text::problem_lines;
+use crate::team_text::{flags_whole, problem_lines};
 use crate::ui::dialog_footer;
 use crate::workspace::{Clash, ClashAnswer, ClashKind, Workspace};
 
@@ -334,7 +334,7 @@ impl Render for SyncView {
                 .when(output_at == Some(ix), |el| {
                     el.font_family(mono.clone()).text_size(TEXT_SMALL)
                 })
-                .child(line)
+                .child(flags_whole(&line))
         });
         let (clashes, read_only) = {
             let w = self.workspace.read(cx);

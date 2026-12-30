@@ -157,6 +157,20 @@ pub fn finding_line(f: &Finding) -> String {
     format!("{place}: {rule}{note} on {git_ref}")
 }
 
+/// `line` as it is drawn: a word joiner follows each hyphen of a command flag such as
+/// `--no-ff`, so a wrapped line never breaks inside one. Spoken text keeps the plain line.
+pub fn flags_whole(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for word in line.split_inclusive(char::is_whitespace) {
+        let flag = word.starts_with('-') && word.trim_end() != "-";
+        match flag {
+            true => out.push_str(&word.replace('-', "-\u{2060}")),
+            false => out.push_str(word),
+        }
+    }
+    out
+}
+
 /// What the person is told after the team replaced its history.
 pub fn replaced_text(files: usize) -> String {
     let files = match files {

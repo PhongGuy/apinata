@@ -681,3 +681,15 @@ fn a_gone_workspace_says_what_to_do_and_counts_what_was_never_sent() {
         assert_eq!(lines(unpushed), [&first[..], &[counted, last]].concat());
     }
 }
+
+#[test]
+fn flags_are_drawn_whole_and_other_hyphens_are_left_alone() {
+    use apinata_app::team_text::flags_whole;
+    assert_eq!(
+        flags_whole("git merge --no-ff 12ab\n-x"),
+        "git merge -\u{2060}-\u{2060}no-\u{2060}ff 12ab\n-\u{2060}x"
+    );
+    for plain in ["a read-only folder", "one - two", "a -", ""] {
+        assert_eq!(flags_whole(plain), plain);
+    }
+}

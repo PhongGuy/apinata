@@ -913,3 +913,24 @@ fn a_gone_workspace_without_an_account_leads_to_signing_in(cx: &mut TestAppConte
     let join = cx.update(|cx| apinata_app::team_join::current(cx));
     assert!(join.is_some(), "the sign-in form is open");
 }
+
+// However narrow the dialog, a command's flag stays on one row, so it can be typed as shown.
+#[gpui_kit::test]
+fn no_width_splits_a_flag(cx: &mut TestAppContext) {
+    use apinata_app::team_text::flags_whole;
+    let col = collection();
+    let s = started(cx, &col);
+    let line = "To keep both sides, run this in the folder: git merge --no-ff 0123456789ab\n\
+                If git reports a conflict, git merge --abort takes you back. Then try again.";
+    cx.update_window(s.win, |_, w, _| {
+        for width in 160..900 {
+            let rows = wrapped_rows(w, &flags_whole(line), px(13.), px(width as f32));
+            let whole = |flag: &str| {
+                let flag = flags_whole(flag);
+                rows.iter().any(|row| row.contains(&flag))
+            };
+            assert!(whole("--no-ff") && whole("--abort"), "{width}: {rows:?}");
+        }
+    })
+    .unwrap();
+}
