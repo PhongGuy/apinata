@@ -515,3 +515,27 @@ fn a_new_file_that_status_was_told_to_hide_is_kept() {
     assert_eq!(rev(&sb, &col, "HEAD"), local);
     assert_eq!(text(&col, "n.txt"), "saved\n");
 }
+
+// Only Linux keeps such a name on every disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_below_a_name_that_is_not_utf8_pulls() {
+    use std::os::unix::ffi::OsStrExt as _;
+    for by_hand in [false, true] {
+        for below in ["", "f"] {
+            let sb = Sandbox::new();
+            let made = base_with(&sb, &[("f/r.yml", Some(OLD))]);
+            let col = sb.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+            fs::rename(made, &col).unwrap();
+            let tip = teammate(&sb, &[("f/r.yml", Some(NEW))]);
+            let root = col.join(below);
+            if by_hand {
+                apinata_core::pull(&root, &CancelFlag::new(), &sb.options()).unwrap();
+            } else {
+                pull(&sb, &root, &copies(&sb)).unwrap();
+            }
+            assert_eq!(rev(&sb, &col, "HEAD"), tip, "by hand: {by_hand}, {below:?}");
+            assert_eq!(text(&col, "f/r.yml"), NEW);
+        }
+    }
+}

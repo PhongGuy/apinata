@@ -430,17 +430,8 @@ pub(super) fn top_folder(root: &Path, options: &GitOptions) -> Result<PathBuf, G
     if !out.status.success() {
         return Err(out.failed(&args));
     }
-    let mut path = out.stdout;
-    // One line ending and no more: a folder's name may end in one too.
-    if path.ends_with(b"\n") {
-        path.pop();
-    }
-    #[cfg(unix)]
-    let top = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path);
-    #[cfg(not(unix))]
-    let top = String::from_utf8(path)
-        .map_err(|_| GitError::Malformed("the repository's path is not UTF-8".to_owned()))?;
-    Ok(PathBuf::from(top))
+    run::line_path(&out.stdout)
+        .ok_or_else(|| GitError::Malformed("the repository's path is not UTF-8".to_owned()))
 }
 
 /// Git's setting `name`, or `default` when nobody has set it.
