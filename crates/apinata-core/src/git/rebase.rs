@@ -980,12 +980,12 @@ fn move_to(
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
     let guard = &lock_moves(root, opts)?;
-    move_under(guard, root, branch, local, target, Mover::Reset, opts)
+    move_under(guard, root, branch, local, target, Mover::Reset, opts).map(drop)
 }
 
 /// `move_to` with git's fast-forward; `upstream` is its name for the error. It does not look for
 /// two names that are one file here, and is `Partial` when git stopped halfway and that could not
-/// be undone.
+/// be undone. Returns the top folder, since the move may have taken `root` with it.
 pub(super) fn merge_to(
     root: &Path,
     branch: &str,
@@ -993,7 +993,7 @@ pub(super) fn merge_to(
     local: &str,
     target: &str,
     opts: &GitOptions,
-) -> Result<(), SyncError> {
+) -> Result<PathBuf, SyncError> {
     let guard = &lock_moves(root, opts)?;
     let mover = Mover::Merge { upstream };
     move_under(guard, root, branch, local, target, mover, opts)
@@ -1017,7 +1017,7 @@ enum Mover<'a> {
     },
 }
 
-/// `move_to` or `merge_to` for a caller that holds the lock.
+/// `move_to` or `merge_to` for a caller that holds the lock. Returns the top folder.
 fn move_under(
     guard: &MoveLock,
     root: &Path,
@@ -1026,7 +1026,7 @@ fn move_under(
     target: &str,
     mover: Mover<'_>,
     opts: &GitOptions,
-) -> Result<(), SyncError> {
+) -> Result<PathBuf, SyncError> {
     let opts = &opts.clone().timeout(write_timeout(opts.timeout));
     if let Some(lock) = known_lock(root, Some(branch), opts).map_err(failed)? {
         return Err(SyncError::Busy { lock });
@@ -1041,7 +1041,7 @@ fn move_under(
     if let Mover::Reset = mover {
         refuse_pair(root, local, target, opts)?;
     }
-    // Asked before the move, which may take the folder `root` with it.
+    // Asked before the move, which may take the folder `root` with it, also when it fails.
     let top = settle::top_folder(root, opts).map_err(from_git)?;
     let gone = settle::prove(root, guard, local, target, opts);
     let gone = gone.map_err(|e| failed(redact_url(&e)))?;
@@ -1072,7 +1072,7 @@ fn move_under(
         // not be closed or removed is still on record, and the next settling call names it.
         Ok(done) if done.success => {
             let _ = settle::moved(&top, guard, &id, (local, target), &gone, opts);
-            return Ok(());
+            return Ok(top);
         }
         Ok(done) if refusal => {
             let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
@@ -1085,8 +1085,8 @@ fn move_under(
         Ok(done) => match (mover, run::refused_lock(&done.stderr, root)) {
             // `merge_failed` looks at the index, so the undo has to come first.
             (Mover::Merge { upstream }, _) => {
-                let _ = settle::finish(root, guard, &id, local, target, opts);
-                return Err(merge_failed(root, upstream, &done.text(), opts));
+                let _ = settle::finish(&top, guard, &id, local, target, opts);
+                return Err(merge_failed(&top, upstream, &done.text(), opts));
             }
             (Mover::Reset, Some(lock)) => SyncError::Busy { lock },
             (Mover::Reset, None) => failed(redact_url(&done.text())),
@@ -1095,7 +1095,7 @@ fn move_under(
         Err(StreamError::Cancelled { .. }) => failed("git was cancelled".to_owned()),
     };
     // An undo that fails keeps the ref, and the next call repeats it; the first error says why.
-    let _ = settle::finish(root, guard, &id, local, target, opts);
+    let _ = settle::finish(&top, guard, &id, local, target, opts);
     Err(error)
 }
 
@@ -1318,7 +1318,7 @@ fn fall_back(
         kept.files.clear();
         kept.folders.clear();
     }
-    moved.map(|()| RebasePulled::Conflicted { to: target, paths })
+    moved.map(|_| RebasePulled::Conflicted { to: target, paths })
 }
 
 /// The commits that `local` and `remote` are compared with: all of their merge bases, never none.
@@ -2231,7 +2231,7 @@ mod move_tests {
     }
 
     fn merged(bed: &Bed, local: &str, target: &str, opts: &GitOptions) -> Result<(), SyncError> {
-        merge_to(&bed.root, "main", "origin/main", local, target, opts)
+        merge_to(&bed.root, "main", "origin/main", local, target, opts).map(drop)
     }
 
     #[test]

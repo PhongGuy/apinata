@@ -2,7 +2,7 @@
 
 #[cfg(unix)]
 use super::case_pairs::there_and_back;
-use super::half_done::{MOVE, NEW, OLD, half, marked, plain, text};
+use super::half_done::{MOVE, NEW, OLD, half, marked, plain, snapshot, text};
 use super::*;
 use crate::common;
 use crate::git_support::{SCRUBBED, path_with, real_git};
@@ -639,4 +639,36 @@ fn a_squash_that_is_not_undone_yet_leaves_the_branch_where_the_move_began() {
 fn untouched_after_settling(sb: &Sandbox, col: &Path, local: &str) {
     assert!(commit_all(col, "m", &sb.options()).unwrap().is_none());
     untouched(sb, col, local);
+}
+
+// Git before 2.35 removes the folder it was started in, and here the merge fails after that.
+#[cfg(unix)]
+#[test]
+fn a_pull_by_hand_that_fails_after_the_collections_folder_went_is_undone() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("api/r.yml", Some(OLD)), ("b.txt", Some(OLD))]);
+    let local = rev(&sb, &col, "HEAD");
+    let edits = [
+        ("api/r.yml", None),
+        ("apis/r.yml", Some(OLD)),
+        ("b.txt", Some(NEW)),
+    ];
+    let tip = teammate(&sb, &edits);
+    let (api, top) = (col.join("api"), col.display());
+    let before = snapshot(&col);
+    let breaks = format!(
+        "rm -r '{top}/api'; mkdir '{top}/apis'; printf 'old te' > '{top}/apis/r.yml'; \
+         echo 'error: unable to write file b.txt' >&2; exit 1"
+    );
+    let (opts, _) = wrapped(&sb, "breaks", "merge", &breaks, "");
+    let got = apinata_core::pull(&api, &CancelFlag::new(), &opts);
+    assert!(
+        matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("b.txt")),
+        "{got:?}"
+    );
+    assert!(!marked(&sb, &col));
+    assert_eq!(snapshot(&col), before);
+    untouched(&sb, &col, &local);
+    let done = apinata_core::pull(&api, &CancelFlag::new(), &sb.options()).unwrap();
+    assert_eq!(done.to, tip);
 }

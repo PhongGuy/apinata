@@ -425,3 +425,38 @@ fn a_second_pull_waits_for_the_first_file() {
         assert!(clean(&sb, &col) && !marked(&sb, &col));
     }
 }
+
+// Git before 2.35 removes the folder it was started in, here the collection's own.
+#[cfg(unix)]
+#[test]
+fn a_pull_that_takes_the_collections_folder_along_still_names_the_stuck_file() {
+    let sb = Sandbox::new();
+    let files = [
+        ("api/r.yml", Some("r\n")),
+        ("ro/gone.yml", Some("theirs\n")),
+    ];
+    let col = base_with(&sb, &files);
+    let edits = [
+        ("api/r.yml", None),
+        ("apis/r.yml", Some("r\n")),
+        ("ro/gone.yml", None),
+    ];
+    let tip = teammate(&sb, &edits);
+    let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+    let api = col.join("api");
+    let takes = format!("rm -rf '{}'", api.display());
+    let (opts, _) = wrapped(&sb, "takes", "merge", ":", &takes);
+    let done = apinata_core::pull(&api, &CancelFlag::new(), &opts).unwrap();
+    assert!(!api.exists());
+    assert_eq!((&done.to, &rev(&sb, &col, "HEAD")), (&tip, &tip));
+    let told = done.left.expect("the stuck file is named");
+    assert!(told.starts_with(STUCK) && told.ends_with(DONE), "{told}");
+    // A later pull finds a replaced history by this note.
+    let note = [
+        "for-each-ref",
+        "--format=%(objectname)",
+        "refs/apinata/team/",
+    ];
+    assert_eq!(sb.git(&col, &note).trim(), tip);
+    guard.restore();
+}

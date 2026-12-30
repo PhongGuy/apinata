@@ -253,14 +253,13 @@ fn clear_record(
 
 /// Undo the move `id` records, or close it as [`moved`] does when HEAD left `local`.
 pub(super) fn finish(
-    root: &Path,
+    top: &Path,
     lock: &MoveLock,
     id: &str,
     local: &str,
     target: &str,
     options: &GitOptions,
 ) -> Result<(), GitError> {
-    let top = &top_folder(root, options)?;
     // HEAD elsewhere: the move finished, or the user went on. Either way nothing is ours to undo.
     if !stands(top, local, options)? {
         let changes = changes(top, local, target, options).map_err(|e| unlisted(&e))?;

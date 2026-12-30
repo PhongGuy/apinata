@@ -410,13 +410,13 @@ fn forward(
             });
         }
     }
-    merge_to(root, branch, upstream, &head, &oid, opts)?;
+    let top = &merge_to(root, branch, upstream, &head, &oid, opts)?;
     // The pull is done, so nothing that goes wrong from here on is its error; the next call names it.
-    let left = match settle_move(root, opts) {
+    let left = match settle_move(top, opts) {
         Err(GitError::NotRemoved { path, why }) => Some(left_text(&path, &why)),
         _ => None,
     };
-    team_tips::pulled(root, &team, opts);
+    team_tips::pulled(top, &team, opts);
     Ok(Pulled {
         left,
         ..pulled(oid)
