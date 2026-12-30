@@ -339,33 +339,100 @@ fn losing_the_window_ends_the_drag(cx: &mut TestAppContext) {
     release_moves_nothing(cx, &h, at);
 }
 
-#[gpui_kit::test]
-fn hiding_the_sidebar_forgets_the_drag(cx: &mut TestAppContext) {
-    let refs = sidebar_files();
-    let refs: Vec<(&str, &str)> = refs.iter().map(|(p, t)| (*p, t.as_str())).collect();
-    let col = write_tree(&refs);
+fn toggle_sidebar(cx: &mut TestAppContext, win: AnyWindowHandle) {
+    cx.update_window(win, |_, w, cx| {
+        w.dispatch_action(Box::new(apinata_app::keymap::ToggleSidebar), cx)
+    })
+    .unwrap();
+    frame(cx, win);
+}
+
+// The app with health.yml held over status.yml, and that place.
+fn held_in_the_app(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Started, Entity<Sidebar>, Point<Pixels>) {
+    let files = sidebar_files();
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let col = write_tree(&files);
     let s = started(cx, &col);
-    let view = s.shell.read_with(cx, |sh, _| sh.sidebar().clone());
-    let mark = |cx: &mut TestAppContext| view.read_with(cx, |s, _| s.hover());
-    let at = bounds(cx, s.win, row("status.yml")).center();
-    let toggle = |cx: &mut TestAppContext| {
-        cx.update_window(s.win, |_, w, cx| {
-            w.dispatch_action(Box::new(apinata_app::keymap::ToggleSidebar), cx)
-        })
+    cx.update_window(s.win, |_, w, _| w.activate_window())
         .unwrap();
-        frame(cx, s.win);
-    };
-    hold_drag(cx, s.win, row("health.yml"), at);
-    assert!(mark(cx).is_some());
-    toggle(cx);
-    assert_eq!(mark(cx), None);
-    toggle(cx);
-    assert_eq!(mark(cx), None, "a sidebar shown again waits for a move");
-    move_held(cx, s.win, at);
-    assert!(mark(cx).is_some(), "the drag itself went on");
-    file_drag_after_a_hidden_release(cx, s.win, at);
     frame(cx, s.win);
-    assert_eq!(mark(cx), None, "a file from outside is no row");
+    let view = s.shell.read_with(cx, |sh, _| sh.sidebar().clone());
+    let at = bounds(cx, s.win, row("status.yml")).center();
+    hold_drag(cx, s.win, row("health.yml"), at);
+    assert!(view.read_with(cx, |s, _| s.hover()).is_some());
+    (col, s, view, at)
+}
+
+// Every order of hiding, showing and what comes after, up to a release where the mark was.
+#[gpui_kit::test]
+fn hiding_the_sidebar_ends_the_drag(cx: &mut TestAppContext) {
+    let mut wrong = Vec::new();
+    for steps in [
+        &["show", "escape"][..],
+        &["show", "leave"],
+        &["show"],
+        &["escape", "show"],
+        &["leave", "show"],
+        &["move", "show"],
+        &["release", "show"],
+    ] {
+        let (_col, s, view, at) = held_in_the_app(cx);
+        let before = files_of(&s.root);
+        toggle_sidebar(cx, s.win);
+        assert!(!present(cx, s.win, "sidebar-view"));
+        for step in steps {
+            match *step {
+                "show" => toggle_sidebar(cx, s.win),
+                "escape" => cx.simulate_keystrokes(s.win, "escape"),
+                "leave" => VisualTestContext::from_window(s.win, cx).deactivate_window(),
+                "move" => move_held(cx, s.win, at),
+                _ => release_held(cx, s.win, at),
+            }
+        }
+        assert!(present(cx, s.win, "sidebar-view"));
+        move_held(cx, s.win, at);
+        let mark = view.read_with(cx, |s, _| s.hover());
+        release_held(cx, s.win, at);
+        frame(cx, s.win);
+        let moved = files_of(&s.root) != before;
+        if moved || mark.is_some() {
+            wrong.push((steps, moved, mark));
+        }
+    }
+    assert_eq!(wrong, [], "orders that moved a file or left a mark");
+}
+
+#[gpui_kit::test]
+fn hiding_the_sidebar_takes_the_label_away_at_once(cx: &mut TestAppContext) {
+    let (_col, s, _, _) = held_in_the_app(cx);
+    toggle_sidebar(cx, s.win);
+    assert!(!dragging(cx));
+}
+
+// The row's release and the file's arrival fall between two frames, so the sidebar has not yet
+// drawn the end of its own drag when it is hidden.
+#[gpui_kit::test]
+fn hiding_the_sidebar_leaves_a_file_drag_alone(cx: &mut TestAppContext) {
+    let (_col, s, view, at) = held_in_the_app(cx);
+    cx.update_window(s.win, |_, w, cx| {
+        let away = point(at.x + px(600.), at.y);
+        w.dispatch_event(event_move(away, Some(MouseButton::Left)), cx);
+        w.dispatch_event(event_up(away), cx);
+        let entered = gpui_kit::FileDropEvent::Entered {
+            position: at,
+            paths: gpui_kit::ExternalPaths([std::env::temp_dir()].into_iter().collect()),
+        };
+        w.dispatch_event(entered.to_platform_input(), cx);
+        w.dispatch_action(Box::new(apinata_app::keymap::ToggleSidebar), cx);
+    })
+    .unwrap();
+    frame(cx, s.win);
+    assert!(!present(cx, s.win, "sidebar-view"));
+    assert!(dragging(cx), "the file is still dragged");
+    toggle_sidebar(cx, s.win);
+    assert_eq!(view.read_with(cx, |s, _| s.hover()), None, "it is no row");
 }
 
 const FRAME: Duration = Duration::from_millis(16);

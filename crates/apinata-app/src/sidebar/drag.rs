@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use apinata_core::{DropTarget, ItemPath};
 use gpui_kit::{
     Bounds, Context, DragMoveEvent, InputEvent as _, MouseButton, MouseMoveEvent, Pixels,
-    ScrollHandle, SharedString, Subscription, Task, Window, point, size,
+    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, point, size,
 };
 
 use super::Sidebar;
-use super::drop::{DraggedRow, drop_zone};
+use super::drop::{DragPreview, DraggedRow, drop_zone};
 use super::model::{Expanded, Node, NodeKind};
 use crate::stale::is_within;
 use crate::style;
@@ -117,6 +117,9 @@ struct Edge {
 /// The drag that the list follows, from its start until it ends.
 pub(super) struct HeldDrag {
     dragged: DraggedRow,
+    /// The drag's label. It lives as long as gpui's drag does, so it tells this drag's end from
+    /// that of a tab or a file dragged since.
+    label: WeakEntity<DragPreview>,
     /// The list's place and scroll offset the marks were last set for.
     aimed: Option<(Bounds<Pixels>, Pixels)>,
     edge: Option<Edge>,
@@ -128,9 +131,10 @@ pub(super) struct HeldDrag {
 }
 
 impl HeldDrag {
-    fn new(dragged: DraggedRow) -> HeldDrag {
+    fn new(dragged: DraggedRow, label: WeakEntity<DragPreview>) -> HeldDrag {
         HeldDrag {
             dragged,
+            label,
             aimed: None,
             edge: None,
             hold: None,
@@ -157,7 +161,7 @@ impl Sidebar {
         let (view, me) = (cx.weak_entity(), window.window_handle());
         [
             cx.intercept_keystrokes(move |e, window, cx| {
-                let held = view.read_with(cx, |s, _| s.held.is_some());
+                let held = view.read_with(cx, |s, _| s.drags_row());
                 if window.window_handle() != me || !held.unwrap_or(false) {
                     return;
                 }
@@ -179,7 +183,7 @@ impl Sidebar {
                 });
             }),
             cx.observe_window_activation(window, |this, window, cx| {
-                if this.held.is_some() && !window.is_window_active() {
+                if this.drags_row() && !window.is_window_active() {
                     cx.stop_active_drag(window);
                 }
             }),
@@ -203,11 +207,28 @@ impl Sidebar {
     pub(super) fn drag_started(
         &mut self,
         dragged: DraggedRow,
+        label: WeakEntity<DragPreview>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.drop_held(window, cx);
-        self.held = Some(HeldDrag::new(dragged));
+        self.held = Some(HeldDrag::new(dragged, label));
+    }
+
+    /// Whether a row of this sidebar is being dragged right now.
+    fn drags_row(&self) -> bool {
+        (self.held.as_ref()).is_some_and(|h| h.label.upgrade().is_some())
+    }
+
+    /// Ends the drag of a row, if there is one. A sidebar that is hidden calls it while the window
+    /// draws; gpui reads the drag after that, so the same frame has neither row nor label.
+    pub(super) fn cancel_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drags_row() {
+            cx.stop_active_drag(window);
+        }
+        self.drop_held(window, cx);
+        self.hover = None;
+        self.space = None;
     }
 
     /// Follows a pointer move of a dragged row, wherever in the window it is.
@@ -221,10 +242,6 @@ impl Sidebar {
         if e.event.pressed_button != Some(MouseButton::Left) {
             cx.stop_active_drag(window);
             return;
-        }
-        // A sidebar that was hidden during the drag has forgotten it.
-        if self.held.is_none() {
-            self.held = Some(HeldDrag::new(e.drag(cx).clone()));
         }
         if self.aim(window, cx) {
             cx.notify();
@@ -313,7 +330,7 @@ impl Sidebar {
 
     // The wait is over: opens the folder if the drag still rests on it.
     fn open_held(&mut self, id: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        if !cx.has_active_drag() {
+        if !self.drags_row() {
             return;
         }
         self.aim(window, cx);
@@ -358,7 +375,7 @@ impl Sidebar {
 
     /// Brings the drag up to date with the list this frame draws, or forgets a drag that ended.
     pub(super) fn follow_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !cx.has_active_drag() {
+        if !self.drags_row() {
             self.drop_held(window, cx);
         }
         if self.scroll_at_edge(window, cx) {

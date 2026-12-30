@@ -2661,14 +2661,12 @@ impl Sidebar {
         self.nodes.is_empty() && self.filter_text.trim().is_empty()
     }
 
-    /// Tells the sidebar whether the shell draws it now. Hidden, it hears nothing of a drag, so it
-    /// forgets one until the next move over it.
+    /// Tells the sidebar whether the shell draws it now. Hidden, it hears nothing of a drag, so
+    /// hiding it cancels one of its rows.
     pub fn set_drawn(&mut self, drawn: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.drawn = drawn;
         if !drawn {
-            self.drop_held(window, cx);
-            self.hover = None;
-            self.space = None;
+            self.cancel_drag(window, cx);
         }
     }
 
@@ -4563,17 +4561,18 @@ fn drag_and_drop(
         let ends_set = set.is_some() && member.is_none();
         let owner = view.clone();
         item.on_drag(dragged, move |d: &DraggedRow, grab, window, cx| {
+            let label = cx.new(|_| DragPreview {
+                name: ui::display_safe_shared(d.name.clone()),
+                grab,
+            });
             let started = |s: &mut Sidebar, cx: &mut Context<Sidebar>| {
                 if ends_set {
                     s.clear_multi(cx);
                 }
-                s.drag_started(d.clone(), window, cx);
+                s.drag_started(d.clone(), label.downgrade(), window, cx);
             };
             owner.update(cx, started).ok();
-            cx.new(|_| DragPreview {
-                name: ui::display_safe_shared(d.name.clone()),
-                grab,
-            })
+            label
         })
     } else {
         item
