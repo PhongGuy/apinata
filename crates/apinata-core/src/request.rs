@@ -29,6 +29,31 @@ pub enum RequestKind {
 }
 
 impl RequestKind {
+    /// The kind an `info.type` names; `None` for a type that is not modelled as a request.
+    pub(crate) fn from_type(name: &str) -> Option<RequestKind> {
+        match name {
+            "http" => Some(RequestKind::Http),
+            "graphql" => Some(RequestKind::Graphql),
+            "websocket" => Some(RequestKind::Websocket),
+            "socketio" => Some(RequestKind::SocketIo),
+            "mcp" => Some(RequestKind::Mcp),
+            "grpc" => Some(RequestKind::Grpc),
+            _ => None,
+        }
+    }
+
+    /// The kind's `info.type`, which is also the top-level key that holds the request.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            RequestKind::Http => "http",
+            RequestKind::Graphql => "graphql",
+            RequestKind::Websocket => "websocket",
+            RequestKind::SocketIo => "socketio",
+            RequestKind::Mcp => "mcp",
+            RequestKind::Grpc => "grpc",
+        }
+    }
+
     /// The kind's display name: `HTTP`, `GraphQL`, `WebSocket`, `Socket.IO`, `MCP` or `gRPC`.
     pub fn label(self) -> &'static str {
         match self {
@@ -233,27 +258,16 @@ impl RequestFile {
     /// The request's protocol, read from `info.type` on each call so a rebuilt document cannot
     /// disagree with it.
     pub fn kind(&self) -> RequestKind {
-        match self.doc.get(&["info", "type"]).and_then(Value::as_str) {
-            Some("graphql") => RequestKind::Graphql,
-            Some("websocket") => RequestKind::Websocket,
-            Some("socketio") => RequestKind::SocketIo,
-            Some("mcp") => RequestKind::Mcp,
-            Some("grpc") => RequestKind::Grpc,
-            _ => RequestKind::Http,
-        }
+        let named = self.doc.get(&["info", "type"]).and_then(Value::as_str);
+        named
+            .and_then(RequestKind::from_type)
+            .unwrap_or(RequestKind::Http)
     }
 
     /// The top-level key holding the request: `http`, `graphql`, `websocket`, `socketio`,
     /// `mcp` or `grpc`, following `kind()`.
     pub(crate) fn root_key(&self) -> &'static str {
-        match self.kind() {
-            RequestKind::Graphql => "graphql",
-            RequestKind::Websocket => "websocket",
-            RequestKind::SocketIo => "socketio",
-            RequestKind::Mcp => "mcp",
-            RequestKind::Grpc => "grpc",
-            RequestKind::Http => "http",
-        }
+        self.kind().key()
     }
 
     /// The key under the root that holds the request's headers: a gRPC call keeps them as

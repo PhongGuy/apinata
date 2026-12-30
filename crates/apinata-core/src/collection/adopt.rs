@@ -9,9 +9,10 @@ use crate::collection::{Change, ChangeKind, ItemKind};
 use crate::document::Document;
 use crate::in_place::Listings;
 use crate::item_path::ItemPath;
-use crate::request::RequestFile;
+use crate::request::{RequestFile, RequestKind};
 use std::fs;
 use std::path::Path;
+use yaml_serde::Value;
 
 /// Why a conflict copy could not open as a request's edits.
 #[derive(Debug, thiserror::Error)]
@@ -73,13 +74,8 @@ impl Collection {
             message: e.message().to_owned(),
         };
         let doc = Document::parse(&full, bytes.to_vec()).map_err(unreadable)?;
-        let typed = doc.get(&["info", "type"]).map(|t| t.as_str());
-        if !matches!(
-            typed,
-            None | Some(Some(
-                "http" | "graphql" | "websocket" | "socketio" | "mcp" | "grpc"
-            ))
-        ) {
+        let named = |t: &Value| t.as_str().and_then(RequestKind::from_type);
+        if (doc.get(&["info", "type"])).is_some_and(|t| named(t).is_none()) {
             return Err(AdoptError::NotARequest);
         }
         let mut copy = RequestFile::checked(doc)

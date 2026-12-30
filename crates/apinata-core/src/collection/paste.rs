@@ -7,13 +7,12 @@ use super::durable::{Disk, SystemDisk, synced};
 use super::tree::{
     Class, INFO_ORDER, create_error, folder_stem, io_error, mapping, new_seq, numbered,
 };
-use super::{Collection, CopyReceipt, FOLDER_FILE, Folder, sort_lists, walk};
+use super::{Collection, CopyReceipt, FOLDER_FILE, Folder, LoadedItem, sort_lists, walk};
 use crate::document::{Document, create_text, set_value};
 use crate::error::TreeError;
 use crate::item_path::ItemPath;
 use crate::js::js_trim;
 use crate::naming::{create_unique, create_unique_numbered, suffixed};
-use crate::opaque::OpaqueItem;
 use kept::Kept;
 pub(super) use kept::has_comments;
 use std::fs;
@@ -524,21 +523,31 @@ impl Collection {
         Ok((path, kept))
     }
 
-    /// Load the file just written at `path` into the folder `parent`.
+    /// Load the file just written at `path` into the folder `parent`, as opening would: one that
+    /// does not load is there all the same, as a load error.
     pub(super) fn insert_file(
         &mut self,
         parent: &ItemPath,
         path: &Path,
     ) -> Result<ItemPath, TreeError> {
-        if let Some(opaque) = OpaqueItem::load(path) {
-            let folder = self.folder_mut(parent).ok_or_else(|| TreeError::NotFound {
-                item: parent.clone(),
-            })?;
-            folder.opaque.push(opaque);
-            sort_lists(folder);
-            return super::tree::child(parent, path);
-        }
-        self.insert_request(parent, path)
+        let item = super::tree::child(parent, path)?;
+        let folder = self.folder_mut(parent).ok_or_else(|| TreeError::NotFound {
+            item: parent.clone(),
+        })?;
+        let error = match LoadedItem::load(path) {
+            LoadedItem::Request(request) => {
+                folder.requests.push(request);
+                None
+            }
+            LoadedItem::Opaque(opaque, error) => {
+                folder.opaque.push(opaque);
+                Some(error)
+            }
+            LoadedItem::Broken(error) => Some(error),
+        };
+        sort_lists(folder);
+        self.add_load_errors(error);
+        Ok(item)
     }
 
     /// Load the directory just written at `path` into the folder `parent`.
