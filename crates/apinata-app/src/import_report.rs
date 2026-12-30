@@ -14,7 +14,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, InteractiveElement, ParentElement, ScrollHandle, StatefulInteractiveElement as _, Styled,
-    TestSupportExt, Window, div, px, relative,
+    TestSupportExt, Window, div, px,
 };
 use std::path::Path;
 
@@ -114,6 +114,15 @@ pub fn kind_lines<'a>(notes: impl IntoIterator<Item = KindNote<'a>>) -> Vec<Stri
 
 // What joins a place to its file in a report line.
 const FILE_JOIN: &str = ", in ";
+
+/// `place`, a report line's place with its file, as it is drawn: a no-break space holds the
+/// ", in " before the file together, so no line ends on "in". Spoken text keeps the plain one.
+pub fn place_text(place: &str) -> String {
+    match place.rsplit_once(FILE_JOIN) {
+        Some((at, file)) => format!("{at}, in\u{a0}{file}"),
+        None => place.to_owned(),
+    }
+}
 
 // `detail` split at its first ": " outside backticks, where core quotes user-written names.
 fn split_place(detail: &str) -> Option<(&str, &str)> {
@@ -230,32 +239,15 @@ pub fn open_report(
                 let mut rows = l.split('\n');
                 let kind = rows.next().unwrap_or_default().to_owned();
                 let indent = !kind.is_empty();
-                // A place's file is shown in full: it sits beside a short place and wraps under
-                // a long one, so the file always follows the words that lead into it.
+                // One text per place, so every line of a long one starts at the same indent.
                 let places = rows.enumerate().map(move |(p, place)| {
-                    let (at, file) = match place.rsplit_once(FILE_JOIN) {
-                        Some((at, file)) => (format!("{at}{FILE_JOIN}"), Some(file.to_owned())),
-                        None => (place.to_owned(), None),
-                    };
                     div()
                         .id(("report-place", p))
                         .test_support()
                         .aria_label(place.to_owned())
                         .when(indent, |d| d.ml(SPACE_3))
-                        .flex()
-                        .flex_wrap()
-                        .items_start()
                         .min_w_0()
-                        .child(div().min_w_0().max_w_full().child(at))
-                        .children(file.map(|file| {
-                            div()
-                                .id(("report-file", p))
-                                .test_support()
-                                .aria_label(file.clone())
-                                .flex_1()
-                                .min_w(relative(0.25))
-                                .child(file)
-                        }))
+                        .child(place_text(place))
                 });
                 div()
                     .id((ids.note, start + i))
