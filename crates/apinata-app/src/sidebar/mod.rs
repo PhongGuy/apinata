@@ -350,7 +350,7 @@ pub struct Sidebar {
     live_keys: HashSet<SelKey>,
     // Creates and clones this view sent, until their notice answers.
     pending: HashMap<Tracked, PendingRow>,
-    // The dragged row the list follows, from the drag's first move to its end; see `drag`.
+    // The dragged row the list follows, from the drag's start to its end; see `drag`.
     held: Option<HeldDrag>,
     // The row a drag is over, for the drop indicator and the drop itself.
     hover: Option<Hover>,
@@ -4562,10 +4562,14 @@ fn drag_and_drop(
         };
         let ends_set = set.is_some() && member.is_none();
         let owner = view.clone();
-        item.on_drag(dragged, move |d: &DraggedRow, grab, _, cx| {
-            if ends_set {
-                owner.update(cx, |s, cx| s.clear_multi(cx)).ok();
-            }
+        item.on_drag(dragged, move |d: &DraggedRow, grab, window, cx| {
+            let started = |s: &mut Sidebar, cx: &mut Context<Sidebar>| {
+                if ends_set {
+                    s.clear_multi(cx);
+                }
+                s.drag_started(d.clone(), window, cx);
+            };
+            owner.update(cx, started).ok();
             cx.new(|_| DragPreview {
                 name: ui::display_safe_shared(d.name.clone()),
                 grab,

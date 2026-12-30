@@ -601,3 +601,80 @@ fn a_release_after_a_key_press_lands_on_the_mark(cx: &mut TestAppContext) {
         }
     }
 }
+
+// At a fractional display scale the list's exact end and the rounded one it is laid out at differ
+// for some heights.
+#[gpui_kit::test]
+fn scrolling_stops_at_the_end_at_a_fractional_scale(cx: &mut TestAppContext) {
+    for scale in [1.5, 1.75] {
+        for height in 700..706 {
+            let h = open_sidebar_with(cx, requests(80));
+            cx.simulate_window_scale_factor_change(h.win, scale);
+            cx.simulate_window_resize(h.win, gpui_kit::size(px(800.), px(height as f32)));
+            frame(cx, h.win);
+            let handle = scroll_handle(cx, &h.view);
+            handle.set_offset(point(px(0.), -handle.max_offset().y + px(60.)));
+            frame(cx, h.win);
+            let low = low_edge(cx, &h, 1.);
+            let from = painted_at(cx, h.win, &row_ids(80), handle.bounds().center());
+            hold_drag(cx, h.win, from.unwrap().0, low);
+            ticks(cx, h.win, 60);
+            let short = handle.offset().y + handle.max_offset().y;
+            assert!(
+                short.abs() < px(0.02),
+                "it stopped {short:?} before the end"
+            );
+            for _ in 0..30 {
+                assert_eq!(tick(cx, h.win), 0, "at {scale}, {height} px high");
+            }
+            release_held(cx, h.win, low);
+        }
+    }
+}
+
+// Presses on `id` and makes the one move that starts its drag, with no frame drawn after it.
+fn begin_drag(w: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: SharedString) {
+    let at = w.find(id).bounds().center();
+    w.dispatch_event(event_move(at, None), cx);
+    let down = gpui_kit::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Default::default(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    w.dispatch_event(down.to_platform_input(), cx);
+    let moved = point(at.x + px(5.), at.y);
+    w.dispatch_event(event_move(moved, Some(MouseButton::Left)), cx);
+}
+
+#[gpui_kit::test]
+fn escape_right_after_a_drag_starts_ends_it(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    cx.update_window(h.win, |_, w, cx| {
+        w.render_frame(cx);
+        begin_drag(w, cx, row("health.yml"));
+    })
+    .unwrap();
+    assert!(dragging(cx));
+    cx.simulate_keystrokes(h.win, "escape");
+    assert!(!dragging(cx));
+}
+
+// Without a frame between two drags, the second must not be taken for the first.
+#[gpui_kit::test]
+fn a_second_drag_before_a_frame_has_its_own_marks(cx: &mut TestAppContext) {
+    let h = open_sidebar(cx);
+    let users = bounds(cx, h.win, row("users")).center();
+    let into = point(users.x + px(20.), users.y);
+    hold_drag(cx, h.win, row("users"), into);
+    assert!(dragging(cx));
+    assert_eq!(mark(cx, &h), None, "a folder can't go into itself");
+    cx.update_window(h.win, |_, w, cx| {
+        w.dispatch_event(event_up(into), cx);
+        begin_drag(w, cx, row("health.yml"));
+        w.dispatch_event(event_move(into, Some(MouseButton::Left)), cx);
+    })
+    .unwrap();
+    assert_eq!(mark(cx, &h), Some((row("users"), DropZone::Inside)));
+}

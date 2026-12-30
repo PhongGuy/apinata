@@ -76,10 +76,20 @@ struct List {
     view: Bounds<Pixels>,
     row: Pixels,
     count: usize,
+    /// Half a device pixel. The end the list is laid out at is rounded, so an offset this close
+    /// to it is there.
+    near: Pixels,
     handle: ScrollHandle,
 }
 
 impl List {
+    fn at_end(&self, offset: Pixels, up: bool) -> bool {
+        match up {
+            true => offset >= Pixels::ZERO,
+            false => offset <= self.end() + self.near,
+        }
+    }
+
     /// The scroll offset at the list's end.
     fn end(&self) -> Pixels {
         (self.view.size.height - self.row * self.count as f32).min(Pixels::ZERO)
@@ -104,7 +114,7 @@ struct Edge {
     rest: Pixels,
 }
 
-/// The drag that the list follows, from its first move until it ends.
+/// The drag that the list follows, from its start until it ends.
 pub(super) struct HeldDrag {
     dragged: DraggedRow,
     /// The list's place and scroll offset the marks were last set for.
@@ -183,9 +193,21 @@ impl Sidebar {
             view: handle.bounds(),
             // The list rounds each row to a device pixel before it stacks them.
             row: window.pixel_snap(style::resolve(style::sidebar_row(cx), window)),
+            near: Pixels::from(0.5 / window.scale_factor()),
             count: (0..).take_while(|ix| tree.entry(*ix).is_some()).count(),
             handle,
         }
+    }
+
+    /// Begins to follow a drag. An earlier one that ended with no frame drawn since is forgotten.
+    pub(super) fn drag_started(
+        &mut self,
+        dragged: DraggedRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_held(window, cx);
+        self.held = Some(HeldDrag::new(dragged));
     }
 
     /// Follows a pointer move of a dragged row, wherever in the window it is.
@@ -200,6 +222,7 @@ impl Sidebar {
             cx.stop_active_drag(window);
             return;
         }
+        // A sidebar that was hidden during the drag has forgotten it.
         if self.held.is_none() {
             self.held = Some(HeldDrag::new(e.drag(cx).clone()));
         }
@@ -385,7 +408,7 @@ impl Sidebar {
             false => 0.,
         };
         let up = speed < 0.;
-        if speed == 0. || offset == if up { Pixels::ZERO } else { end } {
+        if speed == 0. || list.at_end(offset, up) {
             held.edge = None;
             return false;
         }
@@ -411,7 +434,7 @@ impl Sidebar {
         let next = window.pixel_snap(want).clamp(end, Pixels::ZERO);
         edge.rest = want - next;
         list.scroll_to(next);
-        if next == if up { Pixels::ZERO } else { end } {
+        if list.at_end(next, up) {
             held.edge = None;
             return false;
         }

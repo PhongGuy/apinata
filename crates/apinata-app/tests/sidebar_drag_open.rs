@@ -336,6 +336,12 @@ fn a_row_that_cannot_land_opens_nothing(cx: &mut TestAppContext) {
 // The rows a hold adds can make the list scroll under a pointer that rests near its lower edge.
 #[gpui_kit::test]
 fn a_folder_opened_on_the_last_row_does_not_scroll_away_at_once(cx: &mut TestAppContext) {
+    for (scale, height) in [(2., 1046.), (1.5, 700.), (1.5, 701.), (1.5, 702.)] {
+        last_row_opens(cx, scale, height);
+    }
+}
+
+fn last_row_opens(cx: &mut TestAppContext, scale: f32, height: f32) {
     let mut files = vec![("opencollection.yml", ROOT.to_string())];
     let inside = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
     for i in 0..80 {
@@ -345,6 +351,10 @@ fn a_folder_opened_on_the_last_row_does_not_scroll_away_at_once(cx: &mut TestApp
     files.push(("g/folder.yml", folder("G")));
     files.push(("g/q.yml", request("Q", "http://x/q")));
     let h = open_sidebar_with(cx, files);
+    cx.simulate_window_scale_factor_change(h.win, scale);
+    let room = gpui_kit::size(gpui_kit::px(800.), gpui_kit::px(height));
+    cx.simulate_window_resize(h.win, room);
+    frame(cx, h.win);
     select(cx, &h, row("f"));
     let handle = crate::sidebar_drag_scroll::scroll_handle(cx, &h.view);
     handle.set_offset(point(gpui_kit::px(0.), -handle.max_offset().y));
@@ -375,4 +385,5 @@ fn a_folder_opened_on_the_last_row_does_not_scroll_away_at_once(cx: &mut TestApp
     assert_eq!(handle.offset().y, end, "it stays put for the usual wait");
     ticks(cx, h.win, 40);
     assert!(handle.offset().y < end, "and then scrolls to what it holds");
+    crate::support::release_held(cx, h.win, g);
 }
