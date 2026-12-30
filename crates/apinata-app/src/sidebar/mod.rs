@@ -382,6 +382,8 @@ pub struct Sidebar {
     actions_cramped: Rc<Cell<bool>>,
     // Where the New and Import menus send their commands, and what gives the focus back after.
     menu_host: Option<(FocusHandle, Rc<StandIn>)>,
+    // Whether one of the two is open, to end its hold on that record if it goes with the sidebar.
+    top_menu_open: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -525,6 +527,7 @@ impl Sidebar {
             density: settings::density(cx),
             actions_cramped: Rc::default(),
             menu_host: None,
+            top_menu_open: Rc::default(),
             _subscriptions: subscriptions,
         };
         sidebar.rebuild(window, cx);
@@ -2687,6 +2690,12 @@ impl Sidebar {
     pub fn set_drawn(&mut self, drawn: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.drawn = drawn;
         if !drawn {
+            // A menu removed while open never announces its close.
+            if self.top_menu_open.take()
+                && let Some((_, stand_in)) = &self.menu_host
+            {
+                stand_in.freeze(false);
+            }
             self.cancel_drag(window, cx);
         }
     }
@@ -3329,6 +3338,7 @@ impl Sidebar {
     ) -> impl IntoElement {
         let host = self.menu_host.clone();
         let stand_in = host.as_ref().map(|(_, stand_in)| Rc::clone(stand_in));
+        let shows = Rc::clone(&self.top_menu_open);
         let named = !self.actions_cramped.get();
         Button::new(id)
             .solid_ring(cx)
@@ -3349,6 +3359,7 @@ impl Sidebar {
                 })
             })
             .on_open_change(move |open, _, _| {
+                shows.set(*open);
                 if let Some(stand_in) = &stand_in {
                     stand_in.freeze(*open);
                 }

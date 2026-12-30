@@ -265,11 +265,12 @@ fn the_close_button_is_the_last_tab_stop(cx: &mut TestAppContext) {
     assert_app_x(cx, s.win);
 }
 
-/// The Tab stops in the rows of each page: 54 in all, plus the close button.
+/// The Tab stops in the rows of each page: 56 in all, plus the close button.
 const PAGE_STOPS: [(&str, usize); 9] = [
     // Two boxes.
     ("prefs-general", 2),
-    // Theme 3, light and dark 2, interface font 2, layout 2, title bar 2, zoom 2, density 3.
+    // Theme 3, light and dark 2, interface font 2, layout 2, title bar 2, zoom 2, density 3,
+    // the icon strip and its names 2.
     ("prefs-appearance", 18),
     // Font 2, two sizes with resets 4, two boxes, key map 4.
     ("prefs-editor", 12),

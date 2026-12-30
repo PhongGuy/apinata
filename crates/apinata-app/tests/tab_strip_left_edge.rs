@@ -20,8 +20,8 @@ fn settle_motion(cx: &mut TestAppContext, win: AnyWindowHandle) {
 // Opens `count` request tabs and, for each window width, activates each tab in turn and checks
 // no tab is cut by the strip's left edge. Scrolled to its end, or too narrow for two tabs and a
 // fade, the strip may have no room to hide a cut tab nor show it without cutting the chosen
-// one; such a sliver then shows no glyph in its slot until a readable run of its name shows. Returns how many checks found the
-// strip scrolled.
+// one; such a sliver then shows no glyph in its slot until a readable run of its name shows.
+// Returns how many checks found the strip scrolled.
 fn never_cut(cx: &mut TestAppContext, count: usize, widths: impl Iterator<Item = u32>) -> usize {
     let files: Vec<(String, String)> = (0..count)
         .map(|i| {

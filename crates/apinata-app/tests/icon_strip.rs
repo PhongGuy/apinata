@@ -193,8 +193,8 @@ fn saved(cx: &mut TestAppContext, s: &Started) -> f32 {
         .expect("a saved width")
 }
 
-// The width saved in a narrow window counts the same 40 px for a strip that is not there, so neither the drag
-// itself nor the widening after it moves the panel's edge.
+// The width saved in a narrow window counts the same 40 px for a strip that is not there, so
+// neither the drag itself nor the widening after it moves the panel's edge.
 #[gpui_kit::test]
 fn a_drag_in_a_narrow_window_keeps_its_width_when_widened(cx: &mut TestAppContext) {
     let col = two_requests();

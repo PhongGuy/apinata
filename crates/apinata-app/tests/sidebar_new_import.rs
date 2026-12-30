@@ -397,3 +397,27 @@ fn a_key_on_a_button_leaves_the_filter_alone(cx: &mut TestAppContext) {
         assert!(holds_focus(cx, s.win, "sidebar-new"), "{k}");
     }
 }
+
+// Hiding the sidebar takes an open menu with it, unannounced. The record of what held the focus
+// goes on from there, so the app menu later returns it to where it was, not to the old place.
+#[gpui_kit::test]
+fn a_menu_hidden_with_the_sidebar_leaves_no_old_focus_behind(cx: &mut TestAppContext) {
+    for id in ["sidebar-new", "sidebar-import"] {
+        let (_col, s) = ready(cx);
+        platform_click(cx, s.win, "url");
+        open_menu(cx, &s, id);
+        platform_press(cx, s.win, &key("b"));
+        frame(cx, s.win);
+        assert!(!s.shell.read_with(cx, |v, _| v.sidebar_visible()));
+        assert!(!present(cx, s.win, "popup-menu"));
+        tab_to(cx, s.win, "toggle-console");
+        platform_click(cx, s.win, "app-menu");
+        frame(cx, s.win);
+        assert!(present(cx, s.win, "popup-menu"));
+        platform_press(cx, s.win, "escape");
+        for _ in 0..3 {
+            frame(cx, s.win);
+        }
+        assert!(holds_focus(cx, s.win, "toggle-console"), "{id}");
+    }
+}

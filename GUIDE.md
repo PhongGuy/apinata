@@ -2419,9 +2419,9 @@ window a sidebar you open by hand is 200 px wide by default at 100% zoom.
 
 New, above the request list, makes an HTTP, GraphQL, WebSocket, Socket.IO, gRPC or
 MCP request, a folder or a collection. A new request or folder goes into the selected
-folder, or the folder of the selected request, and otherwise to the top of the
+folder, or the folder of the selected request, and otherwise to the top level of the
 collection. Import beside it takes a collection, a curl command or an environment;
-a curl command always lands at the top of the current collection. With nothing open,
+a curl command always lands at the top level of the current collection. With nothing open,
 new requests and curl commands go to the scratch pad, and Folder and Environment wait
 until a collection is open. In a slim sidebar the two buttons show only their icons.
 The filter has the row below to itself, right above the list it filters.
