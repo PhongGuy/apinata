@@ -14,7 +14,7 @@ use super::branch::{self, lines};
 use super::own_files::lost_to_a_command;
 use super::rebase::write_step;
 use super::renames::is_ancestor;
-use super::sync::{failed, from_git, verify};
+use super::sync::{current_branch, failed, from_git, upstream_of, verify};
 use super::url::{RemoteHost, remote_host};
 use super::{GitOptions, SyncError, run};
 
@@ -113,30 +113,42 @@ struct Fetched {
     /// Refs that the remote's fetch setting takes from elsewhere, such as pull requests. They outlive
     /// a purge, so they say nothing about what a branch holds.
     others: Vec<Team>,
+    /// The tracking ref of its default branch, `None` when that isn't known here.
+    main: Option<Vec<u8>>,
 }
 
 fn fetched_from(root: &Path, remote: &str, opts: &GitOptions) -> Result<Fetched, SyncError> {
     let below = format!("refs/remotes/{remote}/");
     let format = "--format=%(objectname)%00%(refname)%00%(symref)";
     let text = answer(root, &["for-each-ref", format, &below], Vec::new(), opts)?;
+    let mut fetched = Fetched {
+        branches: Vec::new(),
+        others: Vec::new(),
+        main: None,
+    };
+    // A remote that was never fetched may lack an address too, and has nothing to say.
+    if text.is_empty() {
+        return Ok(fetched);
+    }
     let two_servers = two_servers(root, remote, opts)?;
     let setting = FetchSetting::read(root, remote, opts)?;
-    let (mut branches, mut others) = (Vec::new(), Vec::new());
     for line in rows(&text) {
         let [tip, name, symref] = line.split(|&b| b == 0).collect::<Vec<_>>()[..] else {
             return Err(unexpected("for-each-ref", line));
         };
         let tip = String::from_utf8_lossy(tip).into_owned();
-        // `origin/HEAD` only points at another branch.
+        // `origin/HEAD` only points at another branch, the default one.
         if symref.is_empty() {
             let team = named_team(remote, name.to_vec(), tip, two_servers);
             match setting.takes_a_branch(name) {
-                true => branches.push(team),
-                false => others.push(team),
+                true => fetched.branches.push(team),
+                false => fetched.others.push(team),
             }
+        } else if name == format!("{below}HEAD").as_bytes() {
+            fetched.main = Some(symref.to_vec());
         }
     }
-    Ok(Fetched { branches, others })
+    Ok(fetched)
 }
 
 /// The `fetch` values of a remote.
@@ -278,7 +290,8 @@ fn hash(tracking: &[u8]) -> String {
 
 /// What a look found.
 pub(super) struct Found {
-    /// The branch to name: my own upstream if it dropped something, else the first other one by name.
+    /// The branch to name: my own upstream if it dropped something, else the first other one by name,
+    /// those of the remote that is pushed to before the rest.
     pub(super) team: Team,
     /// Whether my own upstream dropped nothing.
     pub(super) other: bool,
@@ -287,13 +300,26 @@ pub(super) struct Found {
     pub(super) bases: Vec<(Vec<u8>, String)>,
 }
 
-/// Look for commits in `local` that were dropped: by `own`, the branch mine is tied to, or by the
-/// branches of `remote` together, so that none of them holds these now.
+/// Whether a drop may be excused because the default branch of another remote holds the commits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Excuses {
+    Count,
+    /// For a step that gives commits new ids, or that may take them out: an excuse can end, and only
+    /// the old ids tell then.
+    Ignore,
+}
+
+/// Look for commits in `local` that were dropped: by `own`, the branch mine is tied to, by the
+/// branches of `remote` together, or by those of another remote. No branch of either remote holds
+/// these now. `remote` is the one that is pushed to. When `own` dropped nothing and `excuses` count,
+/// what a branch dropped doesn't matter while the default branch of another remote holds it, unless
+/// its own remote's default branch dropped it too.
 pub(super) fn look(
     root: &Path,
     remote: &str,
     local: &str,
     own: Option<&Team>,
+    excuses: Excuses,
     opts: &GitOptions,
 ) -> Result<Option<Found>, SyncError> {
     // My own upstream is asked by itself: together, a branch that still holds the commits hides them.
@@ -305,34 +331,127 @@ pub(super) fn look(
         }
     }
     let other = bases.is_empty();
-    let teams = with_own(fetched_from(root, remote, opts)?.branches, own);
-    let mut open = dropped(root, local, &teams, &teams, opts)?;
+    let mut here = fetched_from(root, remote, opts)?;
+    here.branches = with_own(here.branches, own);
+    let mut remotes = vec![here];
+    for name in other_remotes(root, remote, opts)? {
+        let mut there = fetched_from(root, &name, opts)?;
+        for team in &mut there.branches {
+            team.name = format!("{name}/{}", team.name);
+        }
+        remotes.push(there);
+    }
+    // First without excuses and for every remote: this also keeps the old tips, for when an excuse is
+    // gone. Which branch dropped what takes a call for each branch, so only the rest is asked for it.
+    let mut any = false;
+    for (at, asked) in remotes.iter().enumerate() {
+        let present = present(&remotes, at);
+        match other {
+            true => any |= !dropped(root, local, &asked.branches, &present, opts)?.is_empty(),
+            false => {
+                dropped_together(root, local, &asked.branches, &present, &mut bases, opts)?;
+            }
+        }
+    }
+    if any {
+        bases = not_excused(root, local, &remotes, excuses, opts)?;
+    }
+    let last = bases.iter().map(|(_, base)| base.clone()).collect();
+    let last = independent(root, last, opts)?;
+    // A later one from elsewhere can have commits below it that my own upstream never had, which are
+    // not to be left out unasked. So what my own upstream dropped stays beside it.
+    let mine = own.map(|own| own.tracking.as_slice());
+    bases.retain(|(of, base)| last.contains(base) || Some(of.as_slice()) == mine);
+    let team = match own {
+        Some(own) if !other => Some(own),
+        _ => remotes
+            .iter()
+            .flat_map(|remote| &remote.branches)
+            .find(|team| bases.iter().any(|(tracking, _)| *tracking == team.tracking)),
+    };
+    Ok(team.cloned().map(|team| Found { team, other, bases }))
+}
+
+/// The branches that say what the one of `remotes` at `at` still holds: its own, and those of the first
+/// one, which is pushed to and already has what they hold.
+fn present(remotes: &[Fetched], at: usize) -> Vec<Team> {
+    let mut present = remotes[at].branches.clone();
+    if at > 0 {
+        present.extend_from_slice(&remotes[0].branches);
+    }
+    present
+}
+
+/// What the branches of `remotes` dropped, without what a branch lost after it was merged elsewhere:
+/// the default branch of another remote holds that.
+fn not_excused(
+    root: &Path,
+    local: &str,
+    remotes: &[Fetched],
+    excuses: Excuses,
+    opts: &GitOptions,
+) -> Result<Vec<(Vec<u8>, String)>, SyncError> {
+    let default = |remote: &Fetched| -> Option<Team> {
+        let main = remote.main.as_ref().filter(|_| excuses == Excuses::Count)?;
+        let mut branches = remote.branches.iter();
+        branches.find(|team| team.tracking == *main).cloned()
+    };
+    let defaults: Vec<Option<Team>> = remotes.iter().map(default).collect();
+    let mut bases = Vec::new();
+    for (at, asked) in remotes.iter().enumerate() {
+        let mut present = present(remotes, at);
+        // Without a known default branch, any of them could be the one that a purge was made in.
+        let Some(main) = &defaults[at] else {
+            dropped_together(root, local, &asked.branches, &present, &mut bases, opts)?;
+            continue;
+        };
+        // By itself: asked together, a later drop that is excused would hide an earlier one that isn't.
+        let alone = std::slice::from_ref(main);
+        dropped_together(root, local, alone, &present, &mut bases, opts)?;
+        let mut rest = asked.branches.clone();
+        rest.retain(|team| team.tracking != main.tracking);
+        let others = defaults.iter().enumerate().filter(|(n, _)| *n != at);
+        present.extend(others.filter_map(|(_, main)| main.clone()));
+        dropped_together(root, local, &rest, &present, &mut bases, opts)?;
+    }
+    Ok(bases)
+}
+
+/// Add to `bases` what the branches `of` dropped and no tip in `present` holds, each with the branch
+/// that dropped it.
+fn dropped_together(
+    root: &Path,
+    local: &str,
+    of: &[Team],
+    present: &[Team],
+    bases: &mut Vec<(Vec<u8>, String)>,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let mut open = dropped(root, local, of, present, opts)?;
     open.retain(|id| !bases.iter().any(|(_, base)| base == id));
-    for team in &teams {
+    for team in of {
         if open.is_empty() {
             break;
         }
-        for base in dropped(root, local, std::slice::from_ref(team), &teams, opts)? {
+        for base in dropped(root, local, std::slice::from_ref(team), present, opts)? {
             if let Some(at) = open.iter().position(|id| *id == base) {
                 bases.push((team.tracking.clone(), open.swap_remove(at)));
             }
         }
     }
-    if !open.is_empty() {
-        return Err(failed(
+    match open.is_empty() {
+        true => Ok(()),
+        false => Err(failed(
             "The team's branches changed during the check. Try again.".to_owned(),
-        ));
+        )),
     }
-    let last = bases.iter().map(|(_, base)| base.clone()).collect();
-    let last = independent(root, last, opts)?;
-    bases.retain(|(_, base)| last.contains(base));
-    let team = match own {
-        Some(own) if !other => Some(own),
-        _ => teams
-            .iter()
-            .find(|team| bases.iter().any(|(tracking, _)| *tracking == team.tracking)),
-    };
-    Ok(team.cloned().map(|team| Found { team, other, bases }))
+}
+
+/// The names of all remotes but `remote`.
+fn other_remotes(root: &Path, remote: &str, opts: &GitOptions) -> Result<Vec<String>, SyncError> {
+    let mut names = branch::remotes(root, opts).map_err(from_git)?;
+    names.retain(|name| name != remote);
+    Ok(names)
 }
 
 /// `teams` with `own` among them, which a remote may keep outside its usual place.
@@ -966,7 +1085,7 @@ fn still_held(root: &Path, hash: &str, tip: &str, opts: &GitOptions) -> Result<b
 }
 
 /// Whether nothing in `<base>..<local>` was ever on the server: no known and no present tip of
-/// `own` or of anything fetched from `remote` holds a commit of it.
+/// `own` or of anything fetched from `remote` or another remote holds a commit of it.
 fn only_mine(
     root: &Path,
     remote: &str,
@@ -975,8 +1094,13 @@ fn only_mine(
     local: &str,
     opts: &GitOptions,
 ) -> Result<bool, SyncError> {
-    let Fetched { branches, others } = fetched_from(root, remote, opts)?;
-    let teams = with_own([branches, others].concat(), own);
+    let mut teams = Vec::new();
+    for name in std::iter::once(remote.to_owned()).chain(other_remotes(root, remote, opts)?) {
+        let fetched = fetched_from(root, &name, opts)?;
+        teams.extend(fetched.branches);
+        teams.extend(fetched.others);
+    }
+    let teams = with_own(teams, own);
     let mut tips = ids(&known_tips(root, &teams, opts)?);
     tips.extend(teams.into_iter().map(|team| team.tip));
     // Not by counting commits, which goes wrong when clocks disagree.
@@ -1018,6 +1142,24 @@ pub(super) fn refusal(
         },
         Err(e) => e,
     }
+}
+
+/// Keep the checked-out branch as it is now when it still holds dropped commits, as a refusal does.
+/// Asks no server, so it goes by what was fetched last.
+pub(crate) fn keep_unsent(root: &Path, opts: &GitOptions) -> Result<(), SyncError> {
+    let branch = current_branch(root, opts)?;
+    let up = upstream_of(root, &branch, opts)?;
+    let tip = verify(root, &format!("{}^{{commit}}", up.tracking), opts)?;
+    let (Some(local), Some(tip)) = (verify(root, "HEAD", opts)?, tip) else {
+        return Ok(());
+    };
+    let own = team(root, &up.remote, up.tracking, tip, opts)?;
+    if let Some(found) = look(root, &up.remote, &local, Some(&own), Excuses::Ignore, opts)? {
+        for (tracking, base) in &found.bases {
+            keep(root, tracking, base, &local, opts)?;
+        }
+    }
+    Ok(())
 }
 
 /// Keep what `found` names, and the command that is safe for `local`.

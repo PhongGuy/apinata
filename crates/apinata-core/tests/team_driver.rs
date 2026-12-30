@@ -5,7 +5,10 @@
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
 use crate::git_sync::{rev, wrapped};
-use crate::rewritten_history::{KINDS, SECRET as PURGED, disagree, rewrite, sent, shared};
+use crate::rewritten_history::{
+    KINDS, SECRET as PURGED, disagree, kept, push_to_topic, reused, rewrite, run_named, sent,
+    shared, took_in_main,
+};
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
@@ -17,7 +20,9 @@ use std::time::{Duration, Instant};
 
 use apinata_core::team::ConflictCopies;
 use apinata_core::team::{Block, Identity, Role, TeamAuth, TeamConfig, TeamState, TeamSync};
-use apinata_core::{Collection, ConflictKind, MemoryStore, PullRange, SecretStore};
+use apinata_core::{
+    CancelFlag, Collection, ConflictKind, MemoryStore, PullRange, SecretStore, SyncError, push,
+};
 
 fn config(sb: &Sandbox, col: &Path, role: Role) -> TeamConfig {
     let copies = sb.path().join("copies").join(col.file_name().unwrap());
@@ -190,12 +195,14 @@ fn under_the_read_role_a_pull_never_pushes() {
     );
 }
 
+const REFUSES_SECRETS: &str = "#!/bin/sh\nwhile read old new ref; do\n  if git log -p \"$new\" --not --all | grep -q s3cr3t; then\n    echo \"potluck-reject secret_value $ref environments/dev.yml secret_value\" >&2\n    exit 1\n  fi\ndone\n";
+
 #[cfg(unix)]
 #[test]
 fn a_secret_refusal_blocks_until_retry_squashes_it_away() {
     let sb = Sandbox::new();
     let a = cloned(&sb);
-    sb.fake_tool("origin.git/hooks", "pre-receive", "#!/bin/sh\nwhile read old new ref; do\n  if git log -p \"$new\" --not --all | grep -q s3cr3t; then\n    echo \"potluck-reject secret_value $ref environments/dev.yml secret_value\" >&2\n    exit 1\n  fi\ndone\n");
+    sb.fake_tool("origin.git/hooks", "pre-receive", REFUSES_SECRETS);
     let sync = start(config(&sb, &a, Role::Write));
     write(&a, "environments/dev.yml", "value: s3cr3t\n");
     sync.changed();
@@ -1020,4 +1027,120 @@ fn a_rewrite_without_a_changed_file_tells_nothing() {
     });
     assert_eq!(sync.status().replaced, None);
     assert!(!sb.path().join("copies/col.replaced").exists());
+}
+
+#[test]
+fn team_sync_stops_when_another_branch_was_replaced() {
+    let sb = Sandbox::new();
+    let a = took_in_main(&sb, "purged", false);
+    push_to_topic(&sb);
+    let head = rev(&sb, &a, "HEAD");
+    let sync = start(config(&sb, &a, Role::Write));
+    let stopped = || match sync.status().state {
+        TeamState::Blocked(Block::Failed { message }) => {
+            message.starts_with("The history of main was replaced, and topic still holds")
+        }
+        _ => false,
+    };
+    wait("the refusal", stopped);
+    // Retry before the command was run changes nothing.
+    for _ in 0..3 {
+        sync.retry();
+        assert!(sync.flush(Duration::from_secs(20)));
+        assert!(stopped() && rev(&sb, &a, "HEAD") == head);
+    }
+    let Err(SyncError::Rewritten { way, .. }) = push(&a, None, &CancelFlag::new(), &sb.options())
+    else {
+        panic!("the push went through");
+    };
+    run_named(&sb, &a, &way);
+    let mine = kept(&sb, &a)[0].clone();
+    assert!(mine.ends_with("/mine") && rev(&sb, &a, &mine) == head);
+    sync.retry();
+    wait("idle", || settled(&sync));
+    assert!(a.join("theirs.txt").is_file());
+    assert!(!sent(&sb).contains(PURGED));
+}
+
+/// Sync commits what I save by itself, so the commits that are kept for me have to follow, also while
+/// the server can't be reached.
+#[test]
+fn what_i_save_while_sync_is_stopped_is_kept_too() {
+    for offline in [false, true] {
+        let sb = Sandbox::new();
+        let a = took_in_main(&sb, "purged", false);
+        let url = sb.git(&a, &["remote", "get-url", "origin"]);
+        let sync = start(config(&sb, &a, Role::Write));
+        let command = || match sync.status().state {
+            TeamState::Blocked(Block::Failed { message }) => {
+                let (_, rest) = message.split_once("git reset --keep ")?;
+                Some(rest.lines().next().unwrap().to_owned())
+            }
+            _ => None,
+        };
+        wait("the refusal", || command().is_some());
+        let command = command().unwrap();
+        if offline {
+            let nowhere = "http://127.0.0.1:1/x.git";
+            sb.git(&a, &["remote", "set-url", "origin", nowhere]);
+            sync.retry();
+            wait("offline", || sync.status().state == TeamState::Offline);
+        }
+        for name in ["one.txt", "two.txt"] {
+            write(&a, name, "l\n");
+            sync.changed();
+            wait("my file among the kept commits", || {
+                kept(&sb, &a).iter().any(|kept| {
+                    let args = ["ls-tree", "--name-only", kept, name];
+                    kept.ends_with("/mine") && !sb.git(&a, &args).is_empty()
+                })
+            });
+        }
+        let head = rev(&sb, &a, "HEAD");
+        sb.git(&a, &["reset", "-q", "--keep", &command]);
+        sb.git(&a, &["remote", "set-url", "origin", url.trim()]);
+        sync.reachable();
+        sync.retry();
+        wait("idle", || settled(&sync));
+        assert!(!a.join("one.txt").exists());
+        let mine = kept(&sb, &a);
+        let mine = mine.iter().find(|name| rev(&sb, &a, name) == head);
+        for name in ["before.txt", "mine.txt", "one.txt", "two.txt"] {
+            sb.git(&a, &["show", &format!("{}:{name}", mine.unwrap())]);
+        }
+        assert!(!sent(&sb).contains(PURGED));
+    }
+}
+
+/// The reset that a stopped squash names would take the save out too.
+#[cfg(unix)]
+#[test]
+fn a_save_after_a_stopped_squash_is_kept() {
+    let sb = Sandbox::new();
+    let a = reused(&sb, "old base", false, true);
+    sb.fake_tool("fork.git/hooks", "pre-receive", REFUSES_SECRETS);
+    write(&a, "environments/dev.yml", "value: s3cr3t\n");
+    let sync = start(config(&sb, &a, Role::Write));
+    sync.changed();
+    let blocked = |what: fn(&Block) -> bool| match sync.status().state {
+        TeamState::Blocked(block) => what(&block),
+        _ => false,
+    };
+    wait("the server's refusal", || {
+        blocked(|block| matches!(block, Block::Refused { .. }))
+    });
+    sync.retry();
+    wait("the stopped squash", || {
+        blocked(
+            |block| matches!(block, Block::Failed { message } if message.contains("git reset --keep ")),
+        )
+    });
+    write(&a, "later.txt", "l\n");
+    sync.changed();
+    wait("my file among the kept commits", || {
+        kept(&sb, &a).iter().any(|kept| {
+            let args = ["ls-tree", "--name-only", kept, "later.txt"];
+            kept.ends_with("/mine") && !sb.git(&a, &args).is_empty()
+        })
+    });
 }

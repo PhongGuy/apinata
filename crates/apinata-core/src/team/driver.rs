@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::git::pre_sync_tip;
+use crate::git::{keep_unsent, pre_sync_tip};
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
     SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, rebase_pull,
@@ -341,6 +341,7 @@ impl TeamSync {
             deadline: None,
             ranges,
             replaced,
+            settled: false,
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -474,6 +475,9 @@ struct Driver {
     deadline: Option<Instant>,
     ranges: RangeFile,
     replaced: ReplacedFile,
+    /// Whether a push or a pull worked since the start and since the last refusal for a replaced
+    /// history. Until then the person may still run a command that Apinata named.
+    settled: bool,
 }
 
 impl Driver {
@@ -585,10 +589,14 @@ impl Driver {
                 }
                 Ok(_) => TeamEvent::Committed,
             }),
-            TeamAction::Push => Some(match push(&root, None, &self.cancel, &self.opts) {
-                Ok(_) => TeamEvent::PushAccepted,
-                Err(e) => TeamEvent::PushFailed(classify(&e)),
-            }),
+            TeamAction::Push => {
+                let sent = push(&root, None, &self.cancel, &self.opts);
+                self.note(&sent);
+                Some(match sent {
+                    Ok(_) => TeamEvent::PushAccepted,
+                    Err(e) => TeamEvent::PushFailed(classify(&e)),
+                })
+            }
             TeamAction::Pull | TeamAction::Squash => Some(self.pull(action == TeamAction::Pull)),
             TeamAction::CheckDirty => Some(TeamEvent::Dirty(
                 is_dirty(&root, &self.opts).unwrap_or(false),
@@ -601,12 +609,30 @@ impl Driver {
         }
     }
 
+    /// Another failure, such as an unreachable server, says nothing about the history.
+    fn note<T>(&mut self, done: &Result<T, SyncError>) {
+        match done {
+            Ok(_) => self.settled = true,
+            Err(SyncError::Rewritten { .. }) => self.settled = false,
+            Err(_) => {}
+        }
+    }
+
     /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused,
     /// `CommitFailed` when a cut-off pull or a new `.env` is in the way or HEAD holds two names
     /// that are one file here, or `CommitHeld` while git waits for the person.
     fn commit(&self) -> Result<bool, TeamEvent> {
         match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
-            Ok(made) => Ok(made.is_some()),
+            Ok(made) => {
+                // The named command would take this commit out with nothing pointing at it.
+                if made.is_some()
+                    && !self.settled
+                    && let Err(e) = keep_unsent(&self.config.root, &self.opts)
+                {
+                    tracing::warn!("could not keep what was saved while sync waits: {e}");
+                }
+                Ok(made.is_some())
+            }
             Err(CommitError::Failed { output }) => Err(TeamEvent::CommitRefused { output }),
             // No hook refused: a cut-off pull could not be undone, or a new `.env` could not be
             // kept out, and the text says why.
@@ -654,6 +680,7 @@ impl Driver {
     /// The event a pull or squash result stands for; it also records the pull's conflicts and a
     /// replaced history, and widens the pending rename range when HEAD moved.
     fn pulled(&mut self, result: Result<RebasePulled, SyncError>) -> TeamEvent {
+        self.note(&result);
         if let Ok(
             RebasePulled::FastForwarded { to }
             | RebasePulled::Rebased { to, .. }

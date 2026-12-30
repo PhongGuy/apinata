@@ -3236,10 +3236,20 @@ pull or push once more: Apinata looks again and names a new command if one is ne
   stops with this command too when several histories were replaced; press Retry
   after you ran it.
 
-Publishing a new branch stops too when it still holds commits that were removed
-from another branch of that server, even if you replaced that history yourself.
-This also happens when your branch was made from one that you amended since. Git
-itself doesn't check this, so `git push` in a terminal sends the branch as it is.
+A push also stops when your branch still holds commits that were removed from
+another branch, even if you replaced that history yourself. This happens when you
+merged the other branch into yours, or made yours from it, before it was replaced or
+amended. The other branch can also be one of another remote, such as the project you
+made a fork of; the message then names it as `upstream/main`. A team collection
+stops in the same way, with the command in the Team sync dialog; press Retry after
+you ran it. If a teammate pushed while you have such work unsent that another
+remote's main branch still has, team sync stops and names a `git merge` instead. It
+keeps all your commits; press Retry after it. With the Read role this can come back
+after the next push of a teammate. If the server refused a secret and Retry would
+fold such work into one commit, team sync stops too and names the reset. A pull by
+hand still works. Pushes go on stopping until the removed commits are out of your
+branch, however long ago they were removed. Git itself doesn't check this, so
+`git push` in a terminal sends the branch as it is.
 
 Know these limits:
 
@@ -3248,13 +3258,19 @@ Know these limits:
   you had edited the file and choose Use mine, or when you copy the file back.
   With `merge=union` in `.gitattributes`, git keeps both sides without asking, so a
   removed line right beside one that you had edited can be sent again.
-- For a branch that is already on the server, Apinata checks only that branch's
-  own history. If you merged another branch into it and that one was replaced
-  since, take the removed commits out yourself before you push. The same goes for a
-  branch of another remote.
 - Apinata knows only what was fetched. If nobody fetched here since a branch was
   replaced, or the branch was deleted or renamed after that, its removed commits
   can still go along with another branch.
+- With more than one remote, a push also stops when a teammate sets the main branch
+  of their fork back. Work that was merged into another remote's main branch doesn't
+  stop it, once Apinata knows the main branch of both remotes;
+  `git remote set-head <remote> --auto` for each of them tells it.
+- For the same reason, a removed commit can still be sent while another remote's main
+  branch has it. For example, the main project removed it too, but that wasn't fetched
+  here; or it was removed from a side branch that a fork had merged into its main
+  branch. The same happens when a project made another branch its main one and Apinata
+  still knows the old one. Fetching doesn't update that; run
+  `git remote set-head <remote> --auto` for each remote.
 - If a team collection has merged a branch and that one is replaced before your
   changes have reached the server, its removed commits can go along too.
 - If you push to another address than you fetch from, Apinata only notices a
@@ -3284,7 +3300,9 @@ time and an id of your old state; names that share that id belong together. Name
 under `refs/apinata/dropped` are the last commits of the team's old state.
 
 This lists the files that you had changed and not sent, except changes made only
-inside a merge commit. With several `/team` names, give them all:
+inside a merge commit. It also leaves out a commit of yours that had been on another
+branch or remote and was removed there; `git log` with the `/mine` name shows
+everything. With several `/team` names, give them all:
 
 ```sh
 git log --no-merges --name-only --format= refs/apinata/rewritten/.../mine --not refs/apinata/rewritten/.../team --remotes
