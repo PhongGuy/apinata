@@ -1225,7 +1225,8 @@ fn stuck(sync: &TeamSync, end: &str) -> bool {
     }
 }
 
-/// The end of the text right after the pull that left the file, and of every later one.
+/// The end of the text right after the pull that left the file, when nothing is unsent, and of every
+/// other one.
 #[cfg(unix)]
 const DONE: &str = " Everything else is up to date.";
 #[cfg(unix)]
@@ -1258,7 +1259,8 @@ fn a_stuck_file_is_never_sent_and_sync_goes_on_once_it_is_gone() {
     write(&col, "b.txt", "mine\n");
     write(&col, "c.txt", "c\n");
     sync.changed();
-    wait("the wait", || stuck(&sync, DONE));
+    // My commit is still to be sent, so not everything is up to date.
+    wait("the wait", || stuck(&sync, WAITS));
     // The pull itself is done, so what it found is told now and not after the wait.
     let conflicts = sync.status().conflicts;
     let named: Vec<_> = conflicts.iter().map(|c| c.path.as_str()).collect();
@@ -1328,4 +1330,108 @@ fn a_stuck_file_does_not_wake_the_sync() {
         assert!(stuck(&sync, DONE), "{role:?}");
         guard.restore();
     }
+}
+
+/// A reader at rest with this quiet period, and whether it was ever told of outside edits.
+#[cfg(unix)]
+fn reader(config: TeamConfig, quiet: u64) -> (TeamSync, std::sync::Arc<std::sync::Mutex<bool>>) {
+    let paused = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let seen = std::sync::Arc::clone(&paused);
+    let told = move |status: &apinata_core::team::TeamStatus| {
+        if status.state == (TeamState::ReadOnly { paused: true }) {
+            *seen.lock().unwrap() = true;
+        }
+    };
+    let config = config.debounce_unclamped(Duration::from_millis(quiet));
+    let sync = TeamSync::start(config, Box::new(told));
+    wait("rest", || at_rest(&sync));
+    (sync, paused)
+}
+
+/// A pull by hand in another window, which leaves `ro/gone.yml` here.
+#[cfg(unix)]
+fn pull_elsewhere(sb: &Sandbox, col: &Path) {
+    teammate(sb, &THEIRS);
+    let done = apinata_core::pull(col, &CancelFlag::new(), &sb.options()).unwrap();
+    assert!(done.left.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_another_windows_pull_left_is_no_outside_edit() {
+    let sb = Sandbox::new();
+    let (col, guard) = keeps_a_file(&sb);
+    let (sync, paused) = reader(config(&sb, &col, Role::Read), 50);
+    pull_elsewhere(&sb, &col);
+    sync.changed();
+    wait("the wait", || stuck(&sync, WAITS));
+    guard.restore();
+    sync.retry();
+    wait("rest", || at_rest(&sync));
+    assert!(!col.join("ro").exists());
+    assert!(!*paused.lock().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_asks_again_once_a_git_lock_is_gone() {
+    let sb = Sandbox::new();
+    let (col, guard) = keeps_a_file(&sb);
+    let (sync, paused) = reader(config(&sb, &col, Role::Read), 1000);
+    pull_elsewhere(&sb, &col);
+    let lock = col.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    sync.changed();
+    assert!(sync.flush(Duration::from_secs(20)));
+    assert!(at_rest(&sync), "{:?}", sync.status().state);
+    std::fs::remove_file(&lock).unwrap();
+    wait("the wait", || stuck(&sync, WAITS));
+    assert!(!*paused.lock().unwrap());
+    guard.restore();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_lock_that_stays_is_named_to_a_reader() {
+    let sb = Sandbox::new();
+    let (col, guard) = keeps_a_file(&sb);
+    let (sync, paused) = reader(config(&sb, &col, Role::Read), 50);
+    pull_elsewhere(&sb, &col);
+    let lock = col.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    sync.changed();
+    wait(
+        "the lock's name",
+        || matches!(sync.status().state, TeamState::Blocked(Block::Failed { message }) if message.contains("index.lock")),
+    );
+    std::fs::remove_file(&lock).unwrap();
+    sync.retry();
+    wait("the wait", || stuck(&sync, WAITS));
+    assert!(!*paused.lock().unwrap());
+    guard.restore();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_right_after_a_readers_own_pull_hides_no_stuck_file() {
+    let sb = Sandbox::new();
+    let (col, guard) = keeps_a_file(&sb);
+    teammate(&sb, &THEIRS);
+    let lock = col.join(".git/index.lock");
+    // Another git takes the lock once, as soon as the pull has recorded what it left.
+    let take = format!(
+        "[ -e \"$dir/once\" ] || [ -z \"$('{}' -C '{}' for-each-ref refs/worktree/apinata-left)\" ] || {{ : > \"$dir/once\"; : > '{}'; }}",
+        real_git().display(),
+        col.display(),
+        lock.display()
+    );
+    let (opts, _) = wrapped(&sb, "locks", "update-ref", "", &take);
+    let config = config(&sb, &col, Role::Read).base_options(opts);
+    let (sync, paused) = reader(config, 1000);
+    assert!(lock.exists());
+    assert_eq!(text(&col, "b.txt"), "theirs\n");
+    std::fs::remove_file(&lock).unwrap();
+    wait("the wait", || stuck(&sync, WAITS));
+    assert!(!*paused.lock().unwrap());
+    guard.restore();
 }

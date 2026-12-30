@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::git::{keep_unsent, left_text, pre_sync_tip};
+use crate::git::{keep_unsent, left_text, not_removed_text, pre_sync_tip};
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
     SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, rebase_pull,
@@ -27,6 +27,8 @@ const DEBOUNCE_MAX: Duration = Duration::from_secs(5);
 const DEBOUNCE_DEFAULT: Duration = Duration::from_secs(4);
 /// How often a pull commits a save that raced it and tries again.
 const DIRTY_RETRIES: u32 = 3;
+/// How often a reader's check waits for git before a pull names what is in the way.
+const CHECK_RETRIES: u32 = 3;
 
 /// Where a team collection lives, who syncs it, and how long a change settles before it commits.
 #[derive(Debug, Clone)]
@@ -342,6 +344,7 @@ impl TeamSync {
             ranges,
             replaced,
             settled: false,
+            unclear: 0,
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -478,6 +481,8 @@ struct Driver {
     /// Whether a push or a pull worked since the start and since the last refusal for a replaced
     /// history. Until then the person may still run a command that Apinata named.
     settled: bool,
+    /// A reader's checks in a row that could not tell a file a pull left from an outside edit.
+    unclear: u32,
 }
 
 impl Driver {
@@ -598,15 +603,39 @@ impl Driver {
                 })
             }
             TeamAction::Pull | TeamAction::Squash => Some(self.pull(action == TeamAction::Pull)),
-            TeamAction::CheckDirty => Some(TeamEvent::Dirty(
-                is_dirty(&root, &self.opts).unwrap_or(false),
-            )),
+            TeamAction::CheckDirty => self.check(),
             TeamAction::DiscardChanges => discard_changes(&root, &self.opts).err().map(|e| {
                 TeamEvent::PullFailed(SyncFailure::Other {
                     message: redact_token(&redact_url(&e.to_string())),
                 })
             }),
         }
+    }
+
+    /// Whether a reader has outside edits. A file that a pull left here is none, so that is settled
+    /// first; when git cannot do it now the check runs again after the quiet period, and after a few
+    /// tries a pull meets the same error and reports it.
+    fn check(&mut self) -> Option<TeamEvent> {
+        let root = &self.config.root;
+        let settled = settle_move(root, &self.opts);
+        if let Err(e) = &settled
+            && !matches!(e, GitError::NotRemoved { .. })
+        {
+            self.unclear += 1;
+            if self.unclear < CHECK_RETRIES {
+                self.deadline = Some(Instant::now() + self.config.debounce);
+                return None;
+            }
+            self.unclear = 0;
+            return Some(TeamEvent::RemoteMoved);
+        }
+        self.unclear = 0;
+        Some(match settled {
+            Err(e) => TeamEvent::NotRemoved {
+                message: e.to_string(),
+            },
+            Ok(()) => TeamEvent::Dirty(is_dirty(root, &self.opts).unwrap_or(false)),
+        })
     }
 
     /// Another failure, such as an unreachable server, says nothing about the history.
@@ -749,17 +778,26 @@ impl Driver {
                 guard.status.replaced = replaced;
             }
         }
-        // Any other error is left to the next commit or pull, which meets it again and reports it.
-        if moved
-            && let Err(GitError::NotRemoved { path, why }) =
-                settle_move(&self.config.root, &self.opts)
-        {
-            return TeamEvent::NotRemoved {
-                message: left_text(&path, &why),
-            };
+        let unsent = unpushed(&self.config.root, &self.opts);
+        if moved {
+            match settle_move(&self.config.root, &self.opts) {
+                Err(GitError::NotRemoved { path, why }) => {
+                    // With commits still to send, or an unknown number, not everything is up to date.
+                    let message = match unsent {
+                        Ok(0) => left_text(&path, &why),
+                        _ => not_removed_text(&path, &why),
+                    };
+                    return TeamEvent::NotRemoved { message };
+                }
+                // A writer's next commit meets the error again; a reader has none, so it checks.
+                Err(_) if self.machine.role() == Role::Read => {
+                    self.deadline = Some(Instant::now() + self.config.debounce);
+                }
+                _ => {}
+            }
         }
         TeamEvent::Pulled {
-            unpushed: unpushed(&self.config.root, &self.opts).unwrap_or(0),
+            unpushed: unsent.unwrap_or(0),
             conflicted,
         }
     }

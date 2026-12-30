@@ -316,6 +316,10 @@ impl TeamMachine {
                 }
                 vec![A::Commit]
             }
+            // The driver asks a reader's check again this way when git could not answer.
+            E::DebounceElapsed if self.state == (S::ReadOnly { paused: false }) => {
+                vec![A::CheckDirty]
+            }
             E::RemoteMoved if matches!(self.state, S::Idle | S::ReadOnly { paused: false }) => {
                 self.pull()
             }

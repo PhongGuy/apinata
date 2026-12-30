@@ -775,3 +775,12 @@ fn a_change_during_the_pull_that_left_a_file_is_not_lost() {
         assert_eq!(m.handle(E::DebounceElapsed), [A::Pull], "{role:?}");
     }
 }
+
+#[test]
+fn a_reader_at_rest_looks_again_when_asked_to_later() {
+    let (mut m, _) = run(Role::Read, vec![]);
+    assert_eq!(m.handle(E::DebounceElapsed), [A::CheckDirty]);
+    assert_eq!(m.state(), &S::ReadOnly { paused: false });
+    m.handle(E::Dirty(true));
+    assert_eq!(m.handle(E::DebounceElapsed), []);
+}
