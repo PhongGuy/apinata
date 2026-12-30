@@ -15,6 +15,8 @@ type Files<'a> = &'a [(&'a str, &'a str)];
 /// A commit: all of its files, and its parents as places in the list.
 type Made<'a> = (Files<'a>, &'a [usize]);
 
+const LONG: &str = "1\n2\n3\n4\n5\n6\n7\n8\n";
+
 /// A clone at the last commit but one of `commits`, whose team is at the last one, and that tip.
 fn clone_of(sb: &Sandbox, commits: &[Made<'_>]) -> (PathBuf, String) {
     let col = base_with(sb, &[]);
@@ -233,4 +235,69 @@ fn a_mode_that_one_side_set_is_kept_when_both_made_the_same_edit() {
         assert!(runs(&sb, &col, "run.sh"), "set by me: {by_me}");
         assert!(clean(&sb, &col));
     }
+}
+
+/// The pull ends with `files`, sent as `unpushed` commits on top of `tip`, and no clash.
+fn goes_through(sb: &Sandbox, col: &Path, tip: &str, unpushed: usize, files: Files<'_>) {
+    let local = rev(sb, col, "HEAD");
+    let got = pulled(sb, col).unwrap();
+    let to = rev(sb, col, "HEAD");
+    assert_eq!(got, RebasePulled::Rebased { to, unpushed });
+    assert_eq!(rev(sb, col, &format!("HEAD~{unpushed}")), tip);
+    assert_eq!(rev(sb, col, "refs/apinata/pre-sync"), local);
+    assert!(nothing_kept(sb));
+    holds(sb, col, files);
+}
+
+/// The subjects of what I would push, the newest first.
+fn subjects(sb: &Sandbox, col: &Path) -> String {
+    sb.git(col, &["log", "--format=%s", "origin/main..HEAD"])
+}
+
+const ONE: &str = "Keep local changes in one commit\n";
+
+#[test]
+fn a_replay_that_stops_on_the_way_to_a_clean_result_goes_through() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 4] = [
+        (&[("f", "a\n")], &[]),
+        (&[("f", "mine\n")], &[0]),
+        (&[("f", "a\n"), ("m", "m\n")], &[1]),
+        (&[("f", "theirs\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    goes_through(&sb, &col, &tip, 1, &[("f", "theirs\n"), ("m", "m\n")]);
+    assert_eq!(subjects(&sb, &col), ONE);
+}
+
+#[test]
+fn a_file_that_one_side_renamed_and_the_other_deleted_stays() {
+    let base: Files<'_> = &[("f", LONG), ("k", "k\n")];
+    let renamed: Files<'_> = &[("g", LONG), ("k", "k\n"), ("m", "m\n")];
+    let mine: [Made<'_>; 3] = [(base, &[]), (renamed, &[0]), (&[("k", "k\n")], &[0])];
+    let theirs: [Made<'_>; 3] = [
+        (base, &[]),
+        (&[("k", "k\n"), ("m", "m\n")], &[0]),
+        (&[("g", LONG), ("k", "k\n")], &[0]),
+    ];
+    for commits in [mine, theirs] {
+        let sb = Sandbox::new();
+        let (col, tip) = clone_of(&sb, &commits);
+        goes_through(&sb, &col, &tip, 1, renamed);
+        assert_eq!(subjects(&sb, &col), ONE);
+    }
+}
+
+#[test]
+fn a_file_i_renamed_stays_beside_a_clash() {
+    let sb = Sandbox::new();
+    let commits: [Made<'_>; 3] = [
+        (&[("f", LONG), ("k", "k\n")], &[]),
+        (&[("g", LONG), ("k", "mine\n")], &[0]),
+        (&[("k", "theirs\n")], &[0]),
+    ];
+    let (col, tip) = clone_of(&sb, &commits);
+    let shown = [("k", ConflictKind::BothChanged)];
+    let want = [("g", LONG), ("k", "theirs\n")];
+    clashes(&sb, &col, &tip, &shown, &want);
 }

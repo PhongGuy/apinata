@@ -384,7 +384,7 @@ fn renaming_mine_lets_the_pull_through() {
 
         let got = pulled(&sb, &col).unwrap();
         assert!(
-            matches!(&got, RebasePulled::Conflicted { paths, .. } if paths.is_empty()),
+            matches!(got, RebasePulled::Rebased { unpushed: 1, .. }),
             "{got:?}"
         );
         assert_eq!(text(&col, moved), "mine\n");
