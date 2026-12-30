@@ -1629,28 +1629,21 @@ impl Actor {
         self.ledger.record_move(from, to, self.seq + 1);
     }
 
-    // Moves the held secrets and the edits held back to the targets `rekey` names.
+    // Moves the held secrets and the edits held back to the targets `rekey` names. Two rows can
+    // become one: then its own secret wins a name both hold.
     fn rekey_held(&mut self, rekey: impl Fn(Target) -> Target) {
-        self.held_dotenv = mem::take(&mut self.held_dotenv)
-            .into_iter()
-            .map(|((t, name), value)| ((rekey(t), name), value))
-            .collect();
+        let named = |(t, name): (Target, String)| (rekey(t), name);
+        self.held_dotenv = own_last(mem::take(&mut self.held_dotenv), named).collect();
         self.left_out = mem::take(&mut self.left_out)
             .into_iter()
             .map(|(t, name)| (rekey(t), name))
             .collect();
-        self.held_env = mem::take(&mut self.held_env)
-            .into_iter()
-            .map(|((t, name), held)| ((rekey(t), name), held))
-            .collect();
+        self.held_env = own_last(mem::take(&mut self.held_env), named).collect();
         if !self.stale.is_empty() {
             let stale = Arc::make_mut(&mut self.stale);
-            // Two rows can become one, which keeps the edits of both. Its own come last, so they
-            // win a field that both changed.
-            let (own, moved): (Vec<_>, Vec<_>) =
-                (mem::take(stale).into_iter()).partition(|(t, _)| rekey(t.clone()) == *t);
-            for (target, edits) in moved.into_iter().chain(own) {
-                stale.entry(rekey(target)).or_default().extend(edits);
+            // One row keeps the edits of both, and its own win a field that both changed.
+            for (target, edits) in own_last(mem::take(stale), &rekey) {
+                stale.entry(target).or_default().extend(edits);
             }
         }
     }
@@ -3382,6 +3375,21 @@ impl Actor {
         };
         path.ok_or_else(|| NoticeKind::NotFound(target.clone()))
     }
+}
+
+// The entries of `map` under the keys `rekey` gives, those that keep theirs last.
+fn own_last<K: Clone + PartialEq, V>(
+    map: HashMap<K, V>,
+    rekey: impl Fn(K) -> K,
+) -> impl Iterator<Item = (K, V)> {
+    let mut entries: Vec<(bool, K, V)> = (map.into_iter())
+        .map(|(old, value)| {
+            let new = rekey(old.clone());
+            (new == old, new, value)
+        })
+        .collect();
+    entries.sort_by_key(|(own, ..)| *own);
+    entries.into_iter().map(|(_, key, value)| (key, value))
 }
 
 // Whether `text` holds `{{name}}`.

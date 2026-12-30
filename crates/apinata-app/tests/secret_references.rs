@@ -193,3 +193,57 @@ fn a_waiting_secret_whose_file_goes_is_told_once(cx: &mut TestAppContext) {
     run(cx, &model, Command::ReloadAll);
     assert_eq!(notices(cx, &model), []);
 }
+
+// Two rows become one when a folder goes and its name leads to the other. The order of what is
+// held is random, so one round could pass by luck.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_secret_a_row_holds_itself_wins_over_one_that_moves_there(cx: &mut TestAppContext) {
+    for _ in 0..8 {
+        let text = request("Get post", "http://127.0.0.1:9/");
+        let dir = write_tree(&[
+            ("opencollection.yml", ROOT),
+            ("f/r.yml", &text),
+            (".gitignore", ".env\n"),
+            (".env", "X=1\n"),
+        ]);
+        if dir.path().join("F").exists() {
+            return;
+        }
+        std::fs::create_dir(dir.path().join("F")).expect("creates");
+        std::fs::write(dir.path().join("F/r.yml"), text).expect("writes");
+        let model = open(cx, &dir);
+        let (old, new) = (
+            Target::Request(ip("f/r.yml")),
+            Target::Request(ip("F/r.yml")),
+        );
+        let typed = |target: &Target, secret: &str| match auth(secret, "") {
+            Command::Edit { edit, .. } => Command::Edit {
+                target: target.clone(),
+                edit,
+            },
+            _ => unreachable!("an edit"),
+        };
+        for command in [
+            typed(&old, "moved-s3cret"),
+            typed(&old, ""),
+            Command::Save(old.clone()),
+            typed(&new, &reference(NAME)),
+            Command::Save(new.clone()),
+            typed(&new, TYPED),
+        ] {
+            run(cx, &model, command);
+        }
+        let held = snap(cx, &model).dotenv_held.clone();
+        let holds = |t: &Target| held.get(t).is_some_and(|h| h.contains(NAME));
+        assert!(holds(&old) && holds(&new), "one name in both rows");
+        std::fs::remove_dir_all(dir.path().join("f")).expect("rm");
+        std::os::unix::fs::symlink("F", dir.path().join("f")).expect("links");
+        run(cx, &model, Command::ReloadAll);
+        run(cx, &model, Command::Save(new));
+        assert!(
+            dotenv(&dir) == format!("X=1\n{NAME}='{TYPED}'\n"),
+            "other text in .env"
+        );
+    }
+}
