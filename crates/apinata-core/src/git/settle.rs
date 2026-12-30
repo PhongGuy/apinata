@@ -23,7 +23,10 @@ use super::{GitError, GitOptions, SyncError, redact_url};
 
 /// The ref that a move holds from before it touches a file until it is done. Git keeps one per
 /// worktree, and its two parents keep both ends from being collected.
-const MOVE_REF: &str = "refs/worktree/apinata-move";
+pub(super) const MOVE_REF: &str = "refs/worktree/apinata-move";
+/// The record of a finished move that still waits for files: the same commit as the move ref held.
+/// A ref of its own, so nothing takes it for a move to undo.
+const LEFT_REF: &str = "refs/worktree/apinata-left";
 const LOCK: &str = "apinata-move.lock";
 /// How the names of the folders in the git dir start that an end is written to.
 pub(super) const FOLDER: &str = "apinata-move-";
@@ -140,36 +143,110 @@ fn hold(polled: Polled, file: File) -> Result<Option<FileLock>, String> {
     }
 }
 
-/// Undo a pull that was cut off in the repository holding `root`, so that no mix of two
-/// versions is committed. `Ok` means nothing is half done. Once a cut-off pull is known, every
-/// error is `Unfinished`, nothing is lost and the next call tries again; before that git's own
-/// failures count as nothing to undo, and only `Io` and `Timeout` are returned.
+/// A move ref or the record of a finished move: its commit, with that commit's parents.
+struct Record {
+    name: &'static str,
+    id: String,
+    parents: Vec<String>,
+}
+
+impl Record {
+    /// Where the move started and where it was going.
+    fn ends(&self) -> Result<(&str, &str), GitError> {
+        match self.parents.as_slice() {
+            [local, target] => Ok((local, target)),
+            _ => Err(GitError::Malformed(format!(
+                "{} does not name both versions",
+                self.name
+            ))),
+        }
+    }
+}
+
+/// What the refs of a repository say about its moves.
+struct Records {
+    /// The finished move that still waits for files.
+    left: Option<Record>,
+    /// The move that was cut off, or that finished but was never closed.
+    moving: Option<Record>,
+}
+
+/// Undo a pull that was cut off in the repository holding `root`, so that no mix of two versions
+/// is committed, and remove the files a finished one could not. `Ok` means nothing is half done
+/// or left over. A file that would not go is `NotRemoved`. Once a pull is known, every other error
+/// is `Unfinished`, nothing is lost and the next call tries again; before that git's own failures
+/// count as nothing to settle, and only `Io` and `Timeout` are returned.
 pub fn settle_move(root: &Path, options: &GitOptions) -> Result<(), GitError> {
     // Until a ref is known the user may never have pulled here, so errors keep their kind.
-    if read_ref(root, options)?.is_none() {
-        return Ok(());
-    }
-    // The one place that maps: whatever fails from here on is a pull that is not undone yet.
-    settle(root, options).map_err(|e| match e {
-        GitError::Unfinished(_) => e,
-        GitError::Busy { lock } => locked(&lock),
-        other => cannot(&other.to_string()),
-    })
-}
-
-fn settle(root: &Path, options: &GitOptions) -> Result<(), GitError> {
+    let explain = match records(root, options)? {
+        Records { left: Some(_), .. } => not_closed,
+        Records {
+            moving: Some(_), ..
+        } => not_undone,
+        _ => return Ok(()),
+    };
     let options = &options.clone().timeout(write_timeout(options.timeout));
-    let dir = git_dir(root, options).ok_or_else(|| cannot("git did not name its folder"))?;
+    let dir = git_dir(root, options).ok_or_else(|| {
+        explain(GitError::Malformed(
+            "git did not name its folder".to_owned(),
+        ))
+    })?;
     let lock = take_lock(dir).map_err(GitError::Unfinished)?;
     // Whoever held the lock may have finished the move meanwhile.
-    let Some(id) = read_ref(root, options)? else {
+    let Records { left, moving } = records(root, options).map_err(explain)?;
+    if left.is_none() && moving.is_none() {
         return Ok(());
-    };
-    let (local, target) = ends(root, &id, options)?;
-    finish(root, &lock, &id, &local, &target, options)
+    }
+    // From the top, since the removal may take the folder of a collection with it.
+    let top = &top_folder(root, options).map_err(explain)?;
+    // The swap makes the record first, so both with one id are a finished move too.
+    let closed = matches!((&left, &moving), (Some(left), Some(moving)) if left.id == moving.id);
+    if let Some(left) = &left {
+        if closed {
+            drop_ref(top, MOVE_REF, &left.id, options).map_err(not_closed)?;
+        }
+        let ends = left.ends().map_err(not_closed)?;
+        clear_record(top, &lock, &left.id, ends, options)?;
+    }
+    match &moving {
+        Some(moving) if !closed => {
+            let undo = |(local, target)| finish(top, &lock, &moving.id, local, target, options);
+            moving.ends().and_then(undo).map_err(not_undone)
+        }
+        _ => Ok(()),
+    }
 }
 
-/// Undo the move `id` records, or only drop the ref when HEAD left `local`.
+/// Close the move `id`, which git has finished: drop its ref when nothing is left at `gone`, else
+/// swap it for the record and clear. Never undoes.
+pub(super) fn moved(
+    top: &Path,
+    lock: &MoveLock,
+    id: &str,
+    ends: (&str, &str),
+    gone: &[PathBuf],
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    if !any_left(gone) {
+        return drop_ref(top, MOVE_REF, id, options).map_err(not_closed);
+    }
+    swap(top, id, options).map_err(not_closed)?;
+    clear_record(top, lock, id, ends, options)
+}
+
+/// Remove what the recorded move `id` left behind, then the record. An error keeps the record.
+fn clear_record(
+    top: &Path,
+    lock: &MoveLock,
+    id: &str,
+    (local, target): (&str, &str),
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    clear_left(top, lock, local, target, options).map_err(not_closed)?;
+    drop_ref(top, LEFT_REF, id, options).map_err(not_closed)
+}
+
+/// Undo the move `id` records, or close it as [`moved`] does when HEAD left `local`.
 pub(super) fn finish(
     root: &Path,
     lock: &MoveLock,
@@ -181,7 +258,9 @@ pub(super) fn finish(
     let top = &top_folder(root, options)?;
     // HEAD elsewhere: the move finished, or the user went on. Either way nothing is ours to undo.
     if !stands(top, local, options)? {
-        return drop_ref(top, id, options);
+        let changes = changes(top, local, target, options).map_err(|e| unlisted(&e))?;
+        let gone = gone_paths(top, &changes);
+        return moved(top, lock, id, (local, target), &gone, options);
     }
     let modes = config_bool(top, "core.fileMode", true, options)?;
     let changes = changes(top, local, target, options).map_err(|e| cannot(&e))?;
@@ -205,13 +284,13 @@ pub(super) fn finish(
         let new = write_end(top, lock, target, &side(true), options).map_err(|e| cannot(&e))?;
         // Filters ran for as long as they liked, and HEAD may have moved meanwhile.
         if !stands(top, local, options)? {
-            return drop_ref(top, id, options);
+            return drop_ref(top, MOVE_REF, id, options);
         }
         let written = put_back(top, &work, &old, &new, modes)?;
         Some((new, written))
     };
     let gone_on = |touched: bool| match touched {
-        false => drop_ref(top, id, options),
+        false => drop_ref(top, MOVE_REF, id, options),
         true => Err(unfinished(
             "another program switched or committed while its files were put back",
             "Compare the changed files with the last commit",
@@ -242,7 +321,7 @@ pub(super) fn finish(
         return gone_on(new.is_some());
     }
     // The ref goes before the folders, which drop here.
-    drop_ref(top, id, options)?;
+    drop_ref(top, MOVE_REF, id, options)?;
     drop((old, new));
     name_foreign(top, &work.changes);
     Ok(())
@@ -387,11 +466,32 @@ fn name_foreign(top: &Path, changes: &[Change]) {
     }
 }
 
-/// The id the move ref holds, `None` without one. A git that fails here has no repository or
-/// refuses this one, which the caller's own git call reports.
-fn read_ref(root: &Path, options: &GitOptions) -> Result<Option<String>, GitError> {
+/// Both refs, each with its id and the parents of its commit, from one git call. A git that fails
+/// here has no repository or refuses this one, which the caller's own git call reports.
+fn records(root: &Path, options: &GitOptions) -> Result<Records, GitError> {
     // Not `rev-parse`, which would also take a tag or branch of this name that a fetch brought.
-    printed_id(&["show-ref", "--verify", "--hash", MOVE_REF], root, options)
+    let format = "--format=%(refname) %(objectname) %(parent)";
+    let out = run::git(&["for-each-ref", format, LEFT_REF, MOVE_REF], root, options)?;
+    let text = match out.status.success() {
+        true => String::from_utf8_lossy(&out.stdout),
+        false => "".into(),
+    };
+    // Compared whole, since git also lists the refs below a name.
+    let find = |name: &'static str| {
+        text.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some(name)).then_some(())?;
+            Some(Record {
+                name,
+                id: words.next()?.to_owned(),
+                parents: words.map(str::to_owned).collect(),
+            })
+        })
+    };
+    Ok(Records {
+        left: find(LEFT_REF),
+        moving: find(MOVE_REF),
+    })
 }
 
 /// The full id `name` resolves to; `None` when git fails or prints anything but an id.
@@ -400,24 +500,11 @@ pub(super) fn full_id(
     name: &str,
     options: &GitOptions,
 ) -> Result<Option<String>, GitError> {
-    printed_id(&["rev-parse", "--verify", "-q", name], cwd, options)
-}
-
-fn printed_id(args: &[&str], cwd: &Path, options: &GitOptions) -> Result<Option<String>, GitError> {
-    let out = run::git(args, cwd, options)?;
+    let out = run::git(&["rev-parse", "--verify", "-q", name], cwd, options)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let id = text.trim();
     let whole = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
     Ok((out.status.success() && whole).then(|| id.to_owned()))
-}
-
-/// Where the move `id` started and where it was going.
-fn ends(root: &Path, id: &str, options: &GitOptions) -> Result<(String, String), GitError> {
-    let parent = |n: u8| full_id(root, &format!("{id}^{n}"), options);
-    match (parent(1)?, parent(2)?) {
-        (Some(local), Some(target)) => Ok((local, target)),
-        _ => Err(cannot(&format!("{MOVE_REF} does not name both versions"))),
-    }
 }
 
 /// HEAD's commit. One that cannot be read is an error: it does not prove that HEAD went elsewhere.
@@ -1214,9 +1301,14 @@ pub(super) fn prove(
         .map(|c| c.path.as_slice())
         .collect();
     write_end(top, lock, target, &paths, opts)?;
+    Ok(gone_paths(top, &changes))
+}
+
+/// Where the files and links lie that a move deletes.
+fn gone_paths(top: &Path, changes: &[Change]) -> Vec<PathBuf> {
     // A name this system can't have is no file here.
-    let gone = deleted(&changes).filter_map(|c| rel_path(&c.path).ok());
-    Ok(gone.map(|rel| top.join(rel)).collect())
+    let gone = deleted(changes).filter_map(|c| rel_path(&c.path).ok());
+    gone.map(|rel| top.join(rel)).collect()
 }
 
 /// The files and links of a move's start that its target no longer has.
@@ -1240,9 +1332,9 @@ fn still_there(path: &Path) -> bool {
 
 /// Remove the files of `local` that a finished move to `target` could not. A path is left over when
 /// the disk holds exactly `local`'s text there, as git writes or as it stores it, and neither HEAD
-/// nor the index has it, wherever HEAD is; all others stay. `Ok` when none is left over any more, `NotRemoved` for the first that would
-/// not go or that git cannot compare. `Unfinished` once git holds a lock: from then on nothing is
-/// removed.
+/// nor the index has it, wherever HEAD is; all others stay. `Ok` when none is left over any more,
+/// `NotRemoved` for the first that would not go or that git cannot compare. `Unfinished` once git
+/// holds a lock: from then on nothing is removed.
 pub(super) fn clear_left(
     top: &Path,
     lock: &MoveLock,
@@ -1358,8 +1450,8 @@ fn next_blob(id: &str, rest: &mut &[u8]) -> Option<Vec<u8>> {
     Some(bytes.to_vec())
 }
 
-/// One try at every path of `old`, each with the forms `local`'s text can have. Returns those that would not go and
-/// why, for another try; an error that no other try would change is `Err`.
+/// One try at every path of `old`, each with the forms `local`'s text can have. Returns those that
+/// would not go and why, for another try; an error that no other try would change is `Err`.
 ///
 /// The order guards against a git in a terminal. A switch that starts after the first look refuses,
 /// since the file is there untracked; one that ran already holds its lock or has the path in the
@@ -1520,13 +1612,27 @@ pub(super) fn make_ref(
     Ok(id)
 }
 
-/// Delete the move ref while it still holds `id`.
-pub(super) fn drop_ref(cwd: &Path, id: &str, options: &GitOptions) -> Result<(), GitError> {
-    write(
-        &["update-ref", "--no-deref", "-d", MOVE_REF, id],
-        cwd,
-        options,
-    )
+/// Delete the ref `name` while it still holds `id`.
+pub(super) fn drop_ref(
+    cwd: &Path,
+    name: &str,
+    id: &str,
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    let args = ["update-ref", "--no-deref", "-d", name, id];
+    write(&args, cwd, options)
+}
+
+/// Make the record of the move `id` and delete the move ref, both or neither. Git writes new refs
+/// before it deletes old ones, so a crash in between leaves both.
+fn swap(top: &Path, id: &str, options: &GitOptions) -> Result<(), GitError> {
+    let args = ["update-ref", "--no-deref", "--stdin"];
+    let input = format!("create {LEFT_REF} {id}\ndelete {MOVE_REF} {id}\n");
+    let out = run::git_write_input(&args, input.into_bytes(), top, options)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(out.failed(&args)),
+    }
 }
 
 /// One call that changes the repository; a refusal naming a lock is `Busy`.
@@ -1553,6 +1659,33 @@ fn unfinished(what: &str, advice: &str) -> GitError {
     let what = what.trim().trim_end_matches('.');
     GitError::Unfinished(format!(
         "A pull was interrupted, and {what}. Nothing is lost. {advice}, then try again."
+    ))
+}
+
+/// What `e` means while a pull that was cut off is undone.
+fn not_undone(e: GitError) -> GitError {
+    match e {
+        GitError::Unfinished(_) | GitError::NotRemoved { .. } => e,
+        GitError::Busy { lock } => locked(&lock),
+        other => cannot(&other.to_string()),
+    }
+}
+
+/// What `e` means once a pull is done and only its refs or left files remain. It may come after the
+/// last file went, so it says nothing of files.
+fn not_closed(e: GitError) -> GitError {
+    let (what, advice) = match e {
+        GitError::Unfinished(_) | GitError::NotRemoved { .. } => return e,
+        GitError::Busy { lock } => (
+            format!("git's lock {} is still there", lock.display()),
+            "Delete the lock if no git process is running",
+        ),
+        other => (redact_url(other.to_string().trim()), "Fix this"),
+    };
+    GitError::Unfinished(format!(
+        "A pull is done, but Apinata could not clean up after it: {}. Nothing is lost. {advice}, \
+         then try again.",
+        what.trim_end_matches('.')
     ))
 }
 
@@ -2812,5 +2945,267 @@ mod tests {
         fs::remove_file(bed.root.join(".git/objects").join(folder).join(file)).unwrap();
         assert_eq!(not_removed(clear(&bed, &local, &target)).0, "m.yml");
         assert_eq!(bed.status(), "?? m.yml\n");
+    }
+
+    /// [`left`], with the ref of the move that ended there.
+    fn left_by_a_move(bed: &Bed) -> (String, String) {
+        let (local, target) = left(bed);
+        fs::remove_file(bed.root.join("d/gone.yml")).unwrap();
+        started(bed, &local, &target);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        bed.write("d/gone.yml", "theirs\n");
+        (local, target)
+    }
+
+    /// Swap the move ref for the record of a finished move.
+    fn record(bed: &Bed) {
+        bed.git(&["update-ref", LEFT_REF, MOVE_REF]);
+        bed.git(&["update-ref", "-d", MOVE_REF]);
+    }
+
+    /// Whether the move ref and the record are there.
+    fn refs(bed: &Bed) -> (bool, bool) {
+        let there = |name| !bed.git(&["for-each-ref", name]).is_empty();
+        (there(MOVE_REF), there(LEFT_REF))
+    }
+
+    #[test]
+    fn the_next_call_removes_what_a_finished_move_left() {
+        for recorded in [false, true] {
+            let bed = Bed::new();
+            let (_, target) = left_by_a_move(&bed);
+            if recorded {
+                record(&bed);
+            }
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert!(!bed.root.join("d").exists(), "recorded: {recorded}");
+            assert_eq!((bed.head(), bed.status()), (target, String::new()));
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    /// A finished move, HEAD brought back to its start with `git reset <how>`, and work of
+    /// somebody's, one file of it staged. Settling changes none of it.
+    fn brought_back(how: &str, both: bool) {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            ("a.txt", Some("old\n")),
+            ("gone.yml", Some("theirs\n")),
+            ("own.txt", Some("own\n")),
+        ]);
+        let target = bed.commit(&[("a.txt", Some("new\n")), ("gone.yml", None)]);
+        started(&bed, &local, &target);
+        if both {
+            bed.git(&["update-ref", LEFT_REF, MOVE_REF]);
+        } else {
+            record(&bed);
+        }
+        bed.git(&["reset", "-q", "--hard", &target]);
+        bed.write("gone.yml", "theirs\n");
+        bed.git(&["reset", "-q", how, &local]);
+        bed.write("own.txt", "mine\n");
+        bed.write("late.txt", "late\n");
+        bed.git(&["add", "late.txt"]);
+        let now = || (bed.head(), bed.status(), bed.git(&["ls-files", "-s"]));
+        let before = now();
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(now(), before, "{how}");
+        let texts = ["a.txt", "gone.yml", "own.txt"].map(|f| bed.read(f));
+        assert_eq!(texts, ["new\n", "theirs\n", "mine\n"], "{how}");
+        assert_eq!(refs(&bed), (false, false), "{how}");
+    }
+
+    #[test]
+    fn a_finished_move_is_never_undone() {
+        brought_back("--mixed", false);
+        brought_back("--soft", false);
+    }
+
+    // The swap makes the record first, so a crash inside it leaves both.
+    #[test]
+    fn both_refs_count_as_done() {
+        brought_back("--mixed", true);
+        brought_back("--soft", true);
+    }
+
+    #[test]
+    fn a_finished_move_without_its_record_is_recorded() {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            (".gitattributes", Some("*.bad filter=need\n")),
+            ("x.bad", Some("theirs\n")),
+        ]);
+        let target = bed.commit(&[("x.bad", None)]);
+        started(&bed, &local, &target);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        bed.write("x.bad", "theirs\n");
+        // Git cannot write the file to compare it, which stops the removal on every system.
+        bed.git(&["config", "filter.need.required", "true"]);
+        bed.git(&["config", "filter.need.smudge", "exit 1"]);
+        for _ in 0..2 {
+            assert_eq!(not_removed(settle_move(&bed.root, &bed.opts)).0, "x.bad");
+            assert_eq!(refs(&bed), (false, true));
+        }
+        fs::remove_file(bed.root.join("x.bad")).unwrap();
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    // The same below the tip, on a branch of its own history and without a branch.
+    #[test]
+    fn an_amended_tip_still_clears_the_file() {
+        let heads: [&[&[&str]]; 4] = [
+            &[&["commit", "-q", "--amend", "--allow-empty", "-m", "mine"]],
+            &[&["commit", "-q", "--allow-empty", "-m", "late"]],
+            &[
+                &["switch", "-q", "--orphan", "side"],
+                &["commit", "-q", "--allow-empty", "-m", "side"],
+            ],
+            &[&["switch", "-q", "--detach"]],
+        ];
+        for calls in heads {
+            let bed = Bed::new();
+            left_by_a_move(&bed);
+            record(&bed);
+            for args in calls {
+                bed.git(args);
+            }
+            let head = bed.head();
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert!(!bed.root.join("d").exists(), "{calls:?}");
+            assert_eq!((bed.head(), bed.status()), (head, String::new()));
+            assert_eq!(refs(&bed), (false, false), "{calls:?}");
+        }
+    }
+
+    #[test]
+    fn an_amend_that_restores_the_file_keeps_it() {
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        record(&bed);
+        bed.git(&["add", "d/gone.yml"]);
+        bed.git(&["commit", "-q", "--amend", "--allow-empty", "-m", "mine"]);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(
+            (bed.read("d/gone.yml"), bed.status()),
+            ("theirs\n".into(), String::new())
+        );
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    #[test]
+    fn a_left_file_that_is_somebodys_now_ends_the_wait() {
+        for staged in [false, true] {
+            let bed = Bed::new();
+            left_by_a_move(&bed);
+            record(&bed);
+            if staged {
+                bed.git(&["add", "d/gone.yml"]);
+            } else {
+                bed.write("d/gone.yml", "mine\n");
+            }
+            let before = (bed.read("d/gone.yml"), bed.status());
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(
+                (bed.read("d/gone.yml"), bed.status()),
+                before,
+                "staged: {staged}"
+            );
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    #[test]
+    fn a_git_lock_keeps_the_record() {
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        record(&bed);
+        bed.write(".git/index.lock", "");
+        let text = unfinished(settle_move(&bed.root, &bed.opts));
+        assert!(text.contains("index.lock"), "{text}");
+        assert_eq!(refs(&bed), (false, true));
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+    }
+
+    // On a disk without locks another window can start a move beside the record.
+    #[test]
+    fn a_record_and_a_cut_off_move_are_settled_in_turn() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))]);
+        let middle = bed.commit(&[("gone.yml", None)]);
+        let target = bed.commit(&[("a.txt", Some("new\n"))]);
+        started(&bed, &local, &middle);
+        record(&bed);
+        started(&bed, &middle, &target);
+        bed.write("a.txt", "new\n");
+        bed.write("gone.yml", "theirs\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(!bed.root.join("gone.yml").exists());
+        assert_eq!(bed.read("a.txt"), "old\n");
+        assert_eq!((bed.head(), bed.status()), (middle, String::new()));
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_file_keeps_the_record_until_it_goes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        let mode = |m| fs::set_permissions(bed.root.join("d"), fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let got = settle_move(&bed.root, &bed.opts);
+        mode(0o755).unwrap();
+        assert_eq!(not_removed(got).0, "d/gone.yml");
+        assert_eq!(refs(&bed), (false, true));
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(refs(&bed), (false, false));
+        assert!(!bed.root.join("d").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_left_file_is_named_and_the_next_call_removes_it() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        // 3 is FILE_SHARE_READ and FILE_SHARE_WRITE: others may not delete.
+        let open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(bed.root.join("d/gone.yml"));
+        let holder = open.unwrap();
+        assert_eq!(
+            not_removed(settle_move(&bed.root, &bed.opts)).0,
+            "d/gone.yml"
+        );
+        assert_eq!(refs(&bed), (false, true));
+        drop(holder);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(refs(&bed), (false, false));
+        assert!(!bed.root.join("d").exists());
+    }
+
+    // The lock can be on the ref that is made, and later on the ref that goes.
+    #[test]
+    fn a_locked_record_is_told_in_words_for_a_finished_pull() {
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        let lock = format!(".git/{LEFT_REF}.lock");
+        for recorded in [false, true] {
+            if recorded {
+                record(&bed);
+            }
+            bed.write(&lock, "");
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.contains("apinata-left.lock is still there"), "{text}");
+            assert!(!text.contains("interrupted"), "{text}");
+            assert_eq!(refs(&bed), (!recorded, recorded));
+            // Without the record nothing may go, since the next call would not look for it.
+            assert_eq!(bed.root.join("d/gone.yml").exists(), !recorded);
+            fs::remove_file(bed.root.join(&lock)).unwrap();
+        }
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(refs(&bed), (false, false));
     }
 }

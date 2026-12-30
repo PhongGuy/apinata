@@ -1046,7 +1046,7 @@ fn move_under(
     let id = settle::make_ref(root, local, target, opts).map_err(from_git)?;
     // Another program may have committed or switched since; the reset would drop that commit.
     if let Err(e) = stands(root, branch, local, opts) {
-        let _ = settle::drop_ref(root, &id, opts);
+        let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
         return Err(e);
     }
     let mut args = vec!["-c", "submodule.recurse=false"];
@@ -1068,11 +1068,11 @@ fn move_under(
             {
                 let _ = settle::clear_left(&top, guard, local, target, opts);
             }
-            let _ = settle::drop_ref(root, &id, opts);
+            let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
             return Ok(());
         }
         Ok(done) if refusal => {
-            let _ = settle::drop_ref(root, &id, opts);
+            let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
             // An edit git was told not to look at can't be committed, so only git's text helps.
             return Err(match branch::ready(root, opts, Untracked::Refuse) {
                 Ok(()) => failed(redact_url(&done.text())),
