@@ -131,11 +131,12 @@ fn uncommitted(e: Exposed) -> GitError {
     ))
 }
 
-/// Fetch, then fold every unpushed commit into one commit of the branch's current tree and
-/// replay that onto the upstream tip, so blobs only the dropped commits held are no longer
-/// pushed. The tip from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do
-/// two names on the upstream that are one file on this disk, and a file that git does not track here
-/// and the upstream would replace. When the team replaced its history, only what came after the last
+/// Fetch, then fold every unpushed commit into one commit of the branch's current tree and replay that
+/// onto the upstream tip, so blobs only the dropped commits held are no longer pushed. The tip from
+/// before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do two names on the upstream
+/// that are one file on this disk, and a file that git does not track here and the upstream would
+/// replace. `FileAgainstFolder` is found while replaying, so nothing is moved onto the upstream, but my
+/// commits stay folded into one. When the team replaced its history, only what came after the last
 /// commit shared with the old one is folded, which is `Rewritten`. Old histories that disagree, commits
 /// that only another branch dropped, and dropped ones that the main branch holds are the error of that
 /// name.
