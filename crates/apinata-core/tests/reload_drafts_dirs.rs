@@ -3,7 +3,7 @@
 
 use crate::tree_support;
 
-use apinata_core::{ChangeKind::*, Collection, DiskState, ItemKind::*};
+use apinata_core::{ChangeKind::*, Collection, DiskState, ItemKind::*, SaveError};
 use std::fs;
 use tempfile::TempDir;
 use tree_support::{ROOT, exists, folder, ip, item, open, read, reload, request, write};
@@ -212,4 +212,69 @@ fn renaming_a_removed_request_draft_fails_before_touching_anything() {
 
 fn rel_name(rel: &str) -> &str {
     rel.trim_start_matches("f/").trim_end_matches(".yml")
+}
+
+/// The draft of `f/g/deep.yml` once `gone`, a folder above it, became a file.
+fn folder_became_a_file(gone: &str) -> (TempDir, Collection) {
+    let (dir, mut c) = tree();
+    fs::remove_dir_all(dir.path().join(gone)).expect("rm");
+    write(&dir, gone, "mine\n");
+    reload(&dir, &mut c, gone);
+    let deep = c.request(&ip("f/g/deep.yml")).expect("the draft is kept");
+    assert_eq!(deep.disk_state(), DiskState::Removed);
+    (dir, c)
+}
+
+#[test]
+fn a_draft_whose_folder_is_a_file_now_names_that_file_and_leaves_it_alone() {
+    for gone in ["f/g", "f"] {
+        let (dir, mut c) = folder_became_a_file(gone);
+        let at = c.root().join("f/g/deep.yml");
+        for overwrite in [false, true] {
+            let saved = match overwrite {
+                false => c.request_mut(&ip("f/g/deep.yml")).expect("kept").save(),
+                true => c.save_overwrite(&at),
+            };
+            let error = saved.expect_err("the folder is a file");
+            let SaveError::FolderIsFile { path, folder } = &error else {
+                panic!("{gone}: {error:?}");
+            };
+            assert_eq!((path, folder), (&at, &c.root().join(gone)));
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "`{}` is a file now, so `{}` cannot be saved. Move or rename that file, then \
+                     save again.",
+                    folder.display(),
+                    at.display()
+                )
+            );
+            assert_eq!(read(&dir, gone), "mine\n", "never touched");
+        }
+        fs::rename(dir.path().join(gone), dir.path().join("moved")).expect("move away");
+        let deep = c.request_mut(&ip("f/g/deep.yml")).expect("kept");
+        deep.save().expect("saves once the file is away");
+        assert!(read(&dir, "f/g/deep.yml").contains("POST"), "{gone}");
+        assert_eq!(read(&dir, "moved"), "mine\n");
+    }
+}
+
+// The change on disk may not have been noticed yet, so the draft still counts as on disk.
+#[test]
+fn a_folder_that_just_became_a_file_is_named_before_any_reload() {
+    let (dir, mut c) = tree();
+    fs::remove_dir_all(dir.path().join("f/g")).expect("rm");
+    write(&dir, "f/g", "mine\n");
+    let at = c.root().join("f/g/deep.yml");
+    let saved = c.request_mut(&ip("f/g/deep.yml")).expect("open").save();
+    assert!(
+        matches!(saved, Err(SaveError::FolderIsFile { .. })),
+        "{saved:?}"
+    );
+    let saved = c.save_overwrite(&at);
+    assert!(
+        matches!(saved, Err(SaveError::FolderIsFile { .. })),
+        "{saved:?}"
+    );
+    assert_eq!(read(&dir, "f/g"), "mine\n");
 }

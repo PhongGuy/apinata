@@ -573,6 +573,14 @@ impl Document {
         };
         // Checked before anything on the disk is looked at, so a refused save changes nothing.
         let text = to_checked_yaml(tree).map_err(io_err)?;
+        // Every later failure may come from a file that took the place of a folder on the way.
+        let io_err = |source| match file_in_the_way(&self.path) {
+            Some(folder) => SaveError::FolderIsFile {
+                path: self.path.clone(),
+                folder,
+            },
+            None => io_err(source),
+        };
         // A removed file may have taken its directories with it.
         if self.disk == DiskState::Removed
             && let Some(parent) = self.path.parent()
@@ -915,6 +923,15 @@ pub(crate) fn rebase(path: &Path, from: &Path, to: &Path) -> PathBuf {
         Ok(rest) => to.join(rest),
         Err(_) => path.to_path_buf(),
     }
+}
+
+/// What stands where a folder above `path` has to be, when that is not a folder: the nearest
+/// thing above it that exists. `None` when that is a folder, or a link that leads nowhere.
+fn file_in_the_way(path: &Path) -> Option<PathBuf> {
+    let mut above = path.ancestors().skip(1);
+    let nearest = above.find(|p| std::fs::symlink_metadata(p).is_ok())?;
+    let there = std::fs::metadata(nearest).ok()?;
+    (!there.is_dir()).then(|| nearest.to_path_buf())
 }
 
 /// The refusal of a write-through to a document whose file is gone.

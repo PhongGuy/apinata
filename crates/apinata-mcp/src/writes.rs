@@ -45,7 +45,9 @@ impl Failure {
     pub(crate) fn save(e: SaveError) -> Failure {
         match e {
             SaveError::Conflict { path } => Failure::Conflict(path),
-            SaveError::Io { ref path, .. } => Failure::at(path, e.to_string()),
+            SaveError::Io { ref path, .. } | SaveError::FolderIsFile { ref path, .. } => {
+                Failure::at(path, e.to_string())
+            }
             other => Failure::refused(other.to_string()),
         }
     }
