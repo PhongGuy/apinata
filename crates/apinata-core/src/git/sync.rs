@@ -291,7 +291,8 @@ pub fn pull_reporting(
     };
     // Before the counts: a server that went back gives nothing to pull there.
     let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
-    if let Some(found) = team_tips::look(root, &remote, &head, Some(&team), Excuses::Count, opts)?
+    let looked = team_tips::look(root, &remote, &head, Some(&team), Excuses::Count, opts)?;
+    if let Some(found) = looked.found
         // What another branch dropped may stay for now: nothing here gets a new id, and a push looks.
         && !found.other
     {
@@ -679,7 +680,8 @@ fn checked(
         None if publishes => None,
         None => return Err(failed(format!("{tracking} does not name a commit"))),
     };
-    if let Some(found) = team_tips::look(root, remote, local, own.as_ref(), Excuses::Count, opts)? {
+    let looked = team_tips::look(root, remote, local, own.as_ref(), Excuses::Count, opts)?;
+    if let Some(found) = looked.found {
         return Err(team_tips::refusal(
             root,
             remote,

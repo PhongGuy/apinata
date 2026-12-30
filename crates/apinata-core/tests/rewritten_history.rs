@@ -1448,12 +1448,13 @@ fn pushed_to_work(sb: &Sandbox, name: &str) {
     sb.git(&seed, &["push", "-q", fork, "HEAD:work"]);
 }
 
+const BOBS_IS_ELSEWHERE: &str = "The history of bob/dev was replaced, and work has unsent commits \
+    that were removed from it. The main branch of another remote still has them. A pull";
+
 /// The merge that a pull names instead of copying the commits, once it is run.
-fn merged_as_named(sb: &Sandbox, col: &Path) {
+fn merged_as_named(sb: &Sandbox, col: &Path, start: &str) {
     let head = rev(sb, col, "HEAD");
     let text = team(sb, col).unwrap_err().to_string();
-    let start = "The history of bob/dev was replaced, and work has unsent commits that were removed \
-                 from it. The main branch of another remote still has them.";
     assert!(text.starts_with(start), "{text}");
     assert!(rev(sb, col, "HEAD") == head && clean(sb, col));
     let (_, command) = text.split_once("folder: git ").unwrap();
@@ -1468,7 +1469,7 @@ fn a_team_pull_does_not_copy_an_excused_drop() {
     let col = reused(&sb, "old base", false, true);
     sb.git(&col, &["config", "merge.ff", "only"]);
     pushed_to_work(&sb, "theirs.txt");
-    merged_as_named(&sb, &col);
+    merged_as_named(&sb, &col, BOBS_IS_ELSEWHERE);
     assert_eq!(team(&sb, &col).unwrap(), RebasePulled::UpToDate);
     send(&sb, &col).unwrap();
     for name in ["theirs.txt", "mine.txt", "one.txt"] {
@@ -1481,7 +1482,7 @@ fn an_excused_drop_is_found_after_the_named_merge() {
     let sb = Sandbox::new();
     let col = reused(&sb, "old base", false, true);
     pushed_to_work(&sb, "theirs.txt");
-    merged_as_named(&sb, &col);
+    merged_as_named(&sb, &col, BOBS_IS_ELSEWHERE);
     let args = ["push", "-q", "--force", "origin", "main~1:main"];
     sb.git(&sb.path().join("seed"), &args);
     sb.git(&col, &["fetch", "-q", "origin"]);
@@ -1552,4 +1553,220 @@ fn an_outdated_main_branch_is_a_known_limit() {
     };
     refused_for("origin/trunk", checked("trunk"));
     checked("main").unwrap();
+}
+
+/// The way out of a refusal because my own upstream, `dev`, dropped commits.
+fn dev_refused<T: std::fmt::Debug>(got: Result<T, SyncError>) -> WayOut {
+    match got {
+        Err(SyncError::Rewritten {
+            branch,
+            way,
+            other: false,
+            ..
+        }) if branch == "dev" => *way,
+        other => panic!("expected Rewritten, got {other:?}"),
+    }
+}
+
+/// Merge what `main` is on the server into my branch.
+fn take_main(sb: &Sandbox, col: &Path) {
+    sb.git(col, &["fetch", "-q"]);
+    sb.git(col, &["merge", "-q", "-m", "take main", "origin/main"]);
+}
+
+/// On `dev`, whose `one.txt` and `two.txt` were merged into `main` on the server. Then I started it
+/// anew, pushed that by force and took `main` in, which is not sent yet. The pushes are git's own, so
+/// nothing of ours has looked.
+pub fn my_reused(sb: &Sandbox, how: &str, forward: bool) -> PathBuf {
+    let col = cloned(sb);
+    sb.git(&col, &["switch", "-q", "-c", "dev"]);
+    local_commit(sb, &col, "one.txt");
+    local_commit(sb, &col, "two.txt");
+    sb.git(&col, &["push", "-q", "-u", "origin", "dev"]);
+    merge_dev(sb, forward);
+    start_anew(sb, &col, how);
+    take_main(sb, &col);
+    col
+}
+
+/// The team merges `dev` as it is on the server into `main`.
+fn merge_dev(sb: &Sandbox, forward: bool) {
+    let seed = sb.path().join("seed");
+    let git = |args: &[&str]| sb.git(&seed, args);
+    git(&["fetch", "-q"]);
+    git(&["switch", "-q", "main"]);
+    match forward {
+        true => git(&["merge", "-q", "--ff-only", "origin/dev"]),
+        false => git(&["merge", "-q", "--no-ff", "-m", "dev", "origin/dev"]),
+    };
+    git(&["push", "-q", "origin", "main"]);
+}
+
+fn start_anew(sb: &Sandbox, col: &Path, how: &str) {
+    match how {
+        "old base" => {
+            sb.git(col, &["reset", "-q", "--hard", "HEAD~2"]);
+            local_commit(sb, col, "new.txt");
+        }
+        "set back" => {
+            sb.git(col, &["reset", "-q", "--hard", "HEAD~1"]);
+        }
+        "amended" => {
+            sb.git(col, &["commit", "-q", "--amend", "-m", "again"]);
+        }
+        other => panic!("no such way: {other}"),
+    }
+    sb.git(col, &["push", "-q", "--force", "origin", "dev"]);
+}
+
+/// Take the merge of `dev` out of `main` on the server.
+fn purge_main(sb: &Sandbox) {
+    let args = ["push", "-q", "--force", "origin", "main~1:main"];
+    sb.git(&sb.path().join("seed"), &args);
+}
+
+#[test]
+fn my_reused_branch_takes_main_in() {
+    for how in ["old base", "set back", "amended"] {
+        for forward in [false, true] {
+            let sb = Sandbox::new();
+            let col = my_reused(&sb, how, forward);
+            let head = rev(&sb, &col, "HEAD");
+            assert_eq!(hand(&sb, &col).unwrap().to, head, "{how} {forward}");
+            assert_eq!(team(&sb, &col).unwrap(), RebasePulled::UpToDate);
+            assert_eq!(send(&sb, &col).unwrap().to, head, "{how} {forward}");
+            local_commit(&sb, &col, "more.txt");
+            send(&sb, &col).unwrap();
+            assert!(kept(&sb, &col).is_empty());
+        }
+    }
+}
+
+#[test]
+fn the_named_reset_and_a_new_merge_can_be_sent() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    sb.git(&col, &["remote", "set-head", "origin", "--delete"]);
+    let way = dev_refused(send(&sb, &col));
+    assert!(matches!(way, WayOut::Reset { .. }), "{way}");
+    run_named(&sb, &col, &way);
+    sb.git(&col, &["remote", "set-head", "origin", "--auto"]);
+    take_main(&sb, &col);
+    hand(&sb, &col).unwrap();
+    send(&sb, &col).unwrap();
+    assert!(col.join("two.txt").is_file() && col.join("new.txt").is_file());
+}
+
+#[test]
+fn a_purge_of_both_branches_stops_my_reused_branch() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    purge_main(&sb);
+    sb.git(&col, &["fetch", "-q"]);
+    dev_refused(send(&sb, &col));
+    dev_refused(hand(&sb, &col));
+    assert!(!sent(&sb).contains("two.txt"));
+}
+
+#[test]
+fn without_a_known_main_my_own_drop_counts() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    sb.git(&col, &["remote", "set-head", "origin", "--delete"]);
+    dev_refused(send(&sb, &col));
+    sb.git(&col, &["remote", "set-head", "origin", "--auto"]);
+    send(&sb, &col).unwrap();
+}
+
+/// `two.txt` was on `dev` too, but only `one.txt` reached `main`: either on top of it, or in a second
+/// start of `dev` beside it.
+#[test]
+fn part_of_a_drop_in_main_excuses_nothing() {
+    for beside in [false, true] {
+        let sb = Sandbox::new();
+        let col = cloned(&sb);
+        sb.git(&col, &["switch", "-q", "-c", "dev"]);
+        local_commit(&sb, &col, "one.txt");
+        sb.git(&col, &["push", "-q", "-u", "origin", "dev"]);
+        merge_dev(&sb, false);
+        if beside {
+            sb.git(&col, &["reset", "-q", "--hard", "HEAD~1"]);
+        }
+        local_commit(&sb, &col, "two.txt");
+        sb.git(&col, &["push", "-q", "--force", "origin", "dev"]);
+        sb.git(&col, &["branch", "old"]);
+        sb.git(&col, &["fetch", "-q"]);
+        sb.git(&col, &["reset", "-q", "--hard", "origin/main~1"]);
+        local_commit(&sb, &col, "new.txt");
+        sb.git(&col, &["push", "-q", "--force", "origin", "dev"]);
+        sb.git(&col, &["merge", "-q", "-m", "old", "old"]);
+        take_main(&sb, &col);
+        dev_refused(send(&sb, &col));
+        dev_refused(hand(&sb, &col));
+        assert!(!sent(&sb).contains("two.txt"), "{beside}");
+    }
+}
+
+/// A clone that knew nothing of the purge pushed the old `main` again.
+#[test]
+fn a_main_that_dropped_it_once_excuses_nothing() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    let old = rev(&sb, &col, "origin/main");
+    purge_main(&sb);
+    sb.git(&col, &["fetch", "-q"]);
+    dev_refused(send(&sb, &col));
+    let args = ["push", "-q", "origin", &format!("{old}:refs/heads/main")];
+    sb.git(&col, &args);
+    sb.git(&col, &["fetch", "-q"]);
+    assert_eq!(rev(&sb, &col, "origin/main"), old);
+    dev_refused(send(&sb, &col));
+    dev_refused(hand(&sb, &col));
+}
+
+/// Git has forgotten what `dev` was by the time `main` loses it too.
+#[test]
+fn my_excused_drop_is_remembered() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    hand(&sb, &col).unwrap();
+    purge_main(&sb);
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git(&col, &["reflog", "expire", "--expire=all", "--all"]);
+    dev_refused(send(&sb, &col));
+}
+
+/// What the first server's `main` holds says nothing about the second one.
+#[test]
+fn two_servers_excuse_nothing() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    // The old tip of `dev` is known from my own push, which counts for one server only.
+    hand(&sb, &col).unwrap();
+    let args = ["clone", "-q", "--bare", "origin.git", "mirror.git"];
+    sb.git(sb.path(), &args);
+    let mirror = sb.path().join("mirror.git");
+    let args = ["remote", "set-url", "--push", "origin"];
+    sb.git(&col, &[&args[..], &[mirror.to_str().unwrap()]].concat());
+    dev_refused(send(&sb, &col));
+    dev_refused(hand(&sb, &col));
+}
+
+#[test]
+fn a_squash_folds_nothing_that_main_holds() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    local_commit(&sb, &col, "mine.txt");
+    let head = rev(&sb, &col, "HEAD");
+    let way = dev_refused(squash(&sb, &col));
+    assert!(rev(&sb, &col, "HEAD") == head && clean(&sb, &col));
+    assert!(matches!(way, WayOut::Reset { .. }), "{way}");
+    run_named(&sb, &col, &way);
+    take_main(&sb, &col);
+    send(&sb, &col).unwrap();
+    assert!(
+        kept(&sb, &col)
+            .iter()
+            .any(|name| rev(&sb, &col, name) == head)
+    );
 }

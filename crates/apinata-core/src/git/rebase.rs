@@ -158,8 +158,8 @@ fn pull_once(
     };
     let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
     // Before the counts: a server that went back gives nothing to pull there.
-    let found = team_tips::look(root, &remote, &local, Some(&team), Excuses::Count, opts)?;
-    if let Some(found) = found {
+    let looked = team_tips::look(root, &remote, &local, Some(&team), Excuses::Count, opts)?;
+    if let Some(found) = looked.found {
         // With new ids, what another branch dropped could never be told from my own commits again.
         let ([(dropped_by, base)], false) = (&found.bases[..], found.other) else {
             return Err(team_tips::refusal(
@@ -191,7 +191,8 @@ fn pull_once(
         }
         _ => {
             let all = Excuses::Ignore;
-            if let Some(found) = team_tips::look(root, &remote, &local, Some(&team), all, opts)? {
+            let looked = team_tips::look(root, &remote, &local, Some(&team), all, opts)?;
+            if let Some(found) = looked.found {
                 return Err(name_a_merge(
                     root,
                     &found.team.name,
