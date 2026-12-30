@@ -11,13 +11,14 @@ use super::dotenv::{
     Exposed, Linked, exclude_dotenv, first_to_go, folder_in_the_way, hide_dotenv, linked_dotenv,
     release_dotenv, unstage_dotenv,
 };
-use super::own_files::refuse_own;
-use super::rebase::{Fold, PRE_SYNC, bases, follow, head, refuse_pair, replay_onto, write_step};
+use super::rebase::{
+    Fold, PRE_SYNC, bases, follow, head, merge_to, refuse_pair, replay_onto, stands, write_step,
+};
 use super::settle::{full_id, shown, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
-    UpstreamRef, counts, current_branch, failed, fast_forward, from_fetch, from_git, from_switch,
-    upstream_of, verify,
+    UpstreamRef, counts, current_branch, failed, from_fetch, from_git, from_switch, upstream_of,
+    verify,
 };
 use super::team_tips::{self, Excuses, has_merges};
 use super::twins::{self, Pair};
@@ -222,7 +223,7 @@ fn squash_onto(
             return Ok(RebasePulled::UpToDate);
         }
         refuse_pair(root, local, tip, opts)?;
-        fast_forward(root, branch, upstream, tip, opts)?;
+        merge_to(root, branch, upstream, local, tip, opts)?;
         return Ok(RebasePulled::FastForwarded { to: tip.to_owned() });
     }
 
@@ -244,14 +245,16 @@ fn squash_onto(
         if base == tip {
             return Ok(RebasePulled::UpToDate);
         }
-        // The branch is at `base` here, so a refusal has to put it back.
-        let free =
-            refuse_pair(root, local, tip, opts).and_then(|()| refuse_own(root, base, tip, opts));
-        if let Err(e) = free {
-            write_step(&["reset", "-q", "--soft", local], root, opts)?;
+        // The branch is at `base` here, so a failure has to put it back.
+        let moved = refuse_pair(root, local, tip, opts)
+            .and_then(|()| merge_to(root, branch, upstream, base, tip, opts));
+        if let Err(e) = moved {
+            // Back at my commits, a move that is not undone yet would look like a finished one.
+            if settle_move(root, opts).is_ok() && stands(root, branch, base, opts).is_ok() {
+                write_step(&["reset", "-q", "--soft", local], root, opts)?;
+            }
             return Err(e);
         }
-        fast_forward(root, branch, upstream, tip, opts)?;
         return Ok(RebasePulled::FastForwarded { to: tip.to_owned() });
     };
     if base == tip {

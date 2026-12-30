@@ -52,10 +52,35 @@ fn a_held_file_does_not_stop_a_pull() {
         let sb = Sandbox::new();
         let (col, tip) = deletes(&sb);
         let holder = hold(&col.join("ro/gone.yml"));
-        go(&sb, &col, by_hand);
+        let took = timed(|| go(&sb, &col, by_hand));
         assert_eq!(rev(&sb, &col, "HEAD"), tip, "by hand: {by_hand}");
         assert_eq!(text(&col, "new.yml"), "new\n");
         assert_eq!(text(&col, "ro/gone.yml"), "theirs\n");
         drop(holder);
+        if by_hand {
+            tell_times(&sb, &col, took);
+        }
     }
+}
+
+/// How many milliseconds `work` takes.
+#[cfg(windows)]
+fn timed(work: impl FnOnce()) -> u128 {
+    let begun = std::time::Instant::now();
+    work();
+    begun.elapsed().as_millis()
+}
+
+/// Print how long the pull by hand took, and how long git takes for the same with that file held.
+#[cfg(windows)]
+fn tell_times(sb: &Sandbox, col: &Path, pull: u128) {
+    use std::io::Write as _;
+    sb.git(col, &["reset", "-q", "--hard", "HEAD~1"]);
+    let holder = hold(&col.join("ro/gone.yml"));
+    let fetch = timed(|| drop(sb.git(col, &["fetch", "-q"])));
+    let merge = timed(|| drop(sb.git(col, &["merge", "-q", "--ff-only", "origin/main"])));
+    drop(holder);
+    // The test runner hides what `println!` says in a test that passes, but not this.
+    let told = format!("pull by hand {pull} ms; git fetch {fetch} ms, git merge {merge} ms");
+    writeln!(std::io::stderr(), "{told}").unwrap();
 }

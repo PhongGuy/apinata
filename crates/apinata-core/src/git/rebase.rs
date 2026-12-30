@@ -1114,7 +1114,12 @@ pub(super) fn refuse_pair(
 
 /// `Dirty` unless HEAD is on `branch` and at `local`, and `Failed` while a merge or conflicts of
 /// the user's are open there, which a reset would drop.
-fn stands(root: &Path, branch: &str, local: &str, opts: &GitOptions) -> Result<(), SyncError> {
+pub(super) fn stands(
+    root: &Path,
+    branch: &str,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
     match current_branch(root, opts) {
         Ok(name) if name == branch => {}
         Ok(_) | Err(SyncError::Detached) => return Err(SyncError::Dirty),

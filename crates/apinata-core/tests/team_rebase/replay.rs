@@ -1,5 +1,7 @@
 //! A pull that is refused, stopped or killed while files move, against a real origin.
 
+#[cfg(unix)]
+use super::case_pairs::there_and_back;
 use super::half_done::{MOVE, NEW, OLD, half, marked, plain, text};
 use super::*;
 use crate::common;
@@ -568,4 +570,73 @@ fn a_signed_pull_cut_short_is_undone() {
     untouched(&sb, &col, &local);
     let got = pull_with(&sb, &col, &signed(&sb, "whole", ":")).unwrap();
     assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manual_pull_cut_short_is_undone() {
+    let sb = Sandbox::new();
+    let (col, local, tip) = big_change(&sb);
+    let small = small_files(&sb, "trap '' XFSZ; ");
+    let got = apinata_core::pull(&col, &CancelFlag::new(), &small);
+    assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+    untouched(&sb, &col, &local);
+    let got = apinata_core::pull(&col, &CancelFlag::new(), &sb.options()).unwrap();
+    assert_eq!((got.from, got.to), (local, tip));
+}
+
+#[cfg(unix)]
+fn squash(sb: &Sandbox, col: &Path, opts: &GitOptions) -> Result<RebasePulled, SyncError> {
+    apinata_core::squash_unpushed(col, "m", &copies(sb), &CancelFlag::new(), opts)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_squash_cut_short_is_undone() {
+    for unpushed in [false, true] {
+        let sb = Sandbox::new();
+        let (col, _, tip) = big_change(&sb);
+        if unpushed {
+            there_and_back(&sb, &col);
+        }
+        let local = rev(&sb, &col, "HEAD");
+        let got = squash(&sb, &col, &small_files(&sb, "trap '' XFSZ; "));
+        assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+        untouched(&sb, &col, &local);
+        let got = squash(&sb, &col, &sb.options()).unwrap();
+        assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+    }
+}
+
+// Back at my commits, the next call would take the half-written files for a finished move.
+#[cfg(unix)]
+#[test]
+fn a_squash_that_is_not_undone_yet_leaves_the_branch_where_the_move_began() {
+    let sb = Sandbox::new();
+    let (col, base, tip) = big_change(&sb);
+    there_and_back(&sb, &col);
+    let lock = col.join(".git/index.lock");
+    let git = real();
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *' --ff-only '*)\n({SMALL}; {git} \"$@\")\ncode=$?\n\
+         : > '{}'\nexit $code ;; esac\nexec {git} \"$@\"\n",
+        lock.display()
+    );
+    let bin = sb.fake_git("locks", &body);
+    let opts = sb.options().env("PATH", path_with(&bin));
+    let got = squash(&sb, &col, &opts);
+    assert!(got.is_err(), "{got:?}");
+    assert!(marked(&sb, &col));
+    assert_eq!(rev(&sb, &col, "HEAD"), base);
+    fs::remove_file(lock).unwrap();
+    untouched_after_settling(&sb, &col, &base);
+    let got = squash(&sb, &col, &sb.options()).unwrap();
+    assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+}
+
+/// [`untouched`] once the next call has undone the move.
+#[cfg(unix)]
+fn untouched_after_settling(sb: &Sandbox, col: &Path, local: &str) {
+    assert!(commit_all(col, "m", &sb.options()).unwrap().is_none());
+    untouched(sb, col, local);
 }

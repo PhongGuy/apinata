@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
-use super::own_files::{path_list, refuse_own};
-use super::rebase::{name_a_merge, write_step};
-use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
+use super::own_files::path_list;
+use super::rebase::{merge_to, name_a_merge, write_step};
+use super::stream::{CancelFlag, StreamError, git_stream_capture};
 use super::team_tips::{self, Excuses, Team, WayOut};
 use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
 
@@ -362,7 +362,7 @@ pub fn pull_reporting(
             });
         }
     }
-    fast_forward(root, &branch, &upstream, &oid, opts)?;
+    merge_to(root, &branch, &upstream, &head, &oid, opts)?;
     team_tips::pulled(root, &team, opts);
     Ok(pulled(oid))
 }
@@ -500,42 +500,6 @@ pub(super) fn config_value(
     }
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(Some(text.trim_end_matches('\n').to_owned()))
-}
-
-/// Fast-forward the checked-out `branch` to `oid`, the tip of `upstream`; `InTheWay` when that would
-/// replace a file git does not track here.
-pub(super) fn fast_forward(
-    root: &Path,
-    branch: &str,
-    upstream: &str,
-    oid: &str,
-    opts: &GitOptions,
-) -> Result<(), SyncError> {
-    // The fetch may have run while another git process took a lock; refuse before touching it.
-    if let Ok(Some(lock)) = known_lock(root, Some(branch), opts) {
-        return Err(SyncError::Busy { lock });
-    }
-    refuse_own(root, "HEAD", oid, opts)?;
-    // A fresh flag: stopping a checkout halfway would leave the tree half moved.
-    match git_stream(
-        &[
-            "-c",
-            "submodule.recurse=false",
-            "merge",
-            "--ff-only",
-            "--no-autostash",
-            oid,
-        ],
-        root,
-        opts,
-        &CancelFlag::new(),
-        &mut |_| {},
-    ) {
-        Ok(done) if done.success => Ok(()),
-        Ok(done) => Err(merge_failed(root, upstream, &done.stderr, opts)),
-        Err(StreamError::Io(e)) => Err(SyncError::Io(e)),
-        Err(StreamError::Cancelled { .. }) => Err(failed("merge cancelled".to_owned())),
-    }
 }
 
 /// Push the branch HEAD is on to its upstream, or with `set_upstream` to the same name on that
