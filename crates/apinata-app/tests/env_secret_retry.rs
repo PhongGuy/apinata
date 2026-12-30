@@ -260,7 +260,7 @@ fn discarding_the_changes_drops_a_refused_secret(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_refused_secret_the_request_drops_is_let_go_by_the_next_save(cx: &mut TestAppContext) {
+fn a_refused_secret_the_request_drops_is_not_stored_by_the_next_save(cx: &mut TestAppContext) {
     let (dir, store, model) = refused(cx);
     notices(cx, &model);
     let edit = Edit::Auth(AuthSpec::None);
@@ -495,4 +495,106 @@ fn a_new_spelling_another_command_finds_takes_the_secret_along(cx: &mut TestAppC
     let held = snap(cx, &model).secrets_unsaved.clone();
     assert!(held.contains(&Target::Request(ip("F/x.yml"))) && held.len() == 1);
     assert_eq!(notices(cx, &model), []);
+}
+
+fn set_auth(cx: &mut TestAppContext, model: &Entity<CollectionModel>, auth: AuthSpec) {
+    let edit = Edit::Auth(auth);
+    run(
+        cx,
+        model,
+        Command::Edit {
+            target: target(),
+            edit,
+        },
+    );
+}
+
+/// `x.yml` saved without auth after its token moved to `dev`, which the store never saw.
+fn left_out(cx: &mut TestAppContext) -> (TempDir, Arc<Listing>, Entity<CollectionModel>) {
+    let dir = with_dev();
+    let store = Arc::new(Listing::default());
+    let model = open_with(cx, &dir, store.clone());
+    for command in move_token(target()) {
+        run(cx, &model, command);
+    }
+    set_auth(cx, &model, AuthSpec::None);
+    assert!(!unsaved(cx, &model), "a save would not store it");
+    notices(cx, &model);
+    run(cx, &model, Command::Save(target()));
+    (dir, store, model)
+}
+
+// The text of the one refusal among the notices.
+fn refusal(cx: &mut TestAppContext, model: &Entity<CollectionModel>) -> String {
+    let told = notices(cx, model);
+    let [NoticeKind::Failed { message, .. }] = told.as_slice() else {
+        panic!("one refusal, not {}", told.len())
+    };
+    message.clone()
+}
+
+#[gpui_kit::test]
+fn an_environment_secret_nothing_refers_to_is_told_once_and_kept(cx: &mut TestAppContext) {
+    let (dir, store, model) = left_out(cx);
+    let text = "The secret x_token was not kept in the dev environment, because nothing in \"x\" \
+                refers to it. The app holds it until you refer to it as {{x_token}} and save. \
+                Discarding later changes there, or closing the collection, drops it.";
+    assert_eq!(
+        notices(cx, &model),
+        [NoticeKind::Warnings(vec![text.into()])]
+    );
+    assert!(stored(&dir, &store).is_none(), "nothing is stored");
+    assert!(!unsaved(cx, &model));
+    run(cx, &model, edit_url("x.yml", "http://127.0.0.1:9/2"));
+    run(cx, &model, Command::Save(target()));
+    assert_eq!(notices(cx, &model), [], "told once");
+    set_auth(cx, &model, bearer("{{x_token}}"));
+    assert!(unsaved(cx, &model), "the next save stores it");
+    run(cx, &model, Command::Save(target()));
+    assert!(holds_typed(stored(&dir, &store)), "the store has the token");
+    assert_eq!(files_with(dir.path(), TYPED), [""; 0].map(PathBuf::from));
+}
+
+// The file never held the reference and the store was never asked, so this is as before a save.
+#[gpui_kit::test]
+fn undo_after_a_save_left_the_secret_out_gives_the_text_back(cx: &mut TestAppContext) {
+    let (_dir, _store, model) = left_out(cx);
+    notices(cx, &model);
+    set_auth(cx, &model, bearer("{{x_token}}"));
+    run(cx, &model, undo_move(target(), "x_token"));
+    assert!(notices(cx, &model).is_empty(), "undo is not refused");
+    let auth = &snap(cx, &model).content.requests[&ip("x.yml")].auth;
+    assert!(*auth == bearer(TYPED), "the token is back in the draft");
+}
+
+#[gpui_kit::test]
+fn undo_after_a_refused_secret_was_left_out_does_not_call_it_saved(cx: &mut TestAppContext) {
+    let (dir, _store, model) = refused(cx);
+    set_auth(cx, &model, AuthSpec::None);
+    run(cx, &model, Command::Save(target()));
+    set_auth(cx, &model, bearer("{{x_token}}"));
+    notices(cx, &model);
+    run(cx, &model, undo_move(target(), "x_token"));
+    assert_eq!(
+        refusal(cx, &model),
+        "The request was saved with the reference already, so undo keeps it"
+    );
+    run(cx, &model, Command::Save(target()));
+    assert_eq!(files_with(dir.path(), TYPED), [""; 0].map(PathBuf::from));
+}
+
+#[gpui_kit::test]
+fn undo_after_the_secret_was_discarded_does_not_call_it_saved(cx: &mut TestAppContext) {
+    let dir = with_dev();
+    let model = open_with(cx, &dir, Arc::new(Listing::default()));
+    for command in move_token(target()) {
+        run(cx, &model, command);
+    }
+    run(cx, &model, Command::Revert(target()));
+    notices(cx, &model);
+    run(cx, &model, undo_move(target(), "x_token"));
+    assert_eq!(
+        refusal(cx, &model),
+        "The app no longer holds the secret, so undo can't bring it back"
+    );
 }
