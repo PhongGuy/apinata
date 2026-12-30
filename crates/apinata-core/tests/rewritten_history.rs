@@ -1753,6 +1753,27 @@ fn two_servers_excuse_nothing() {
 }
 
 #[test]
+fn a_team_pull_names_a_merge_for_my_reused_branch() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    let head = rev(&sb, &col, "HEAD");
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["fetch", "-q"]);
+    sb.git(&seed, &["switch", "-q", "dev"]);
+    local_commit(&sb, &seed, "theirs.txt");
+    sb.git(&seed, &["push", "-q", "origin", "dev"]);
+    let start = "The history of dev was replaced, and dev has unsent commits that were removed from \
+                 it. The main branch still has them. A pull";
+    merged_as_named(&sb, &col, start);
+    sb.git(&col, &["merge-base", "--is-ancestor", &head, "HEAD"]);
+    assert_eq!(team(&sb, &col).unwrap(), RebasePulled::UpToDate);
+    send(&sb, &col).unwrap();
+    for name in ["theirs.txt", "new.txt", "two.txt"] {
+        sb.git(&col, &["show", &format!("origin/dev:{name}")]);
+    }
+}
+
+#[test]
 fn a_squash_folds_nothing_that_main_holds() {
     let sb = Sandbox::new();
     let col = my_reused(&sb, "old base", false);

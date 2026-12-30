@@ -20,7 +20,7 @@ use super::sync::{
     UpstreamRef, config_value, counts, current_branch, failed, fast_forward, from_fetch, from_git,
     from_switch, known_lock, upstream_of, verify,
 };
-use super::team_tips::{self, Excuses, has_merges};
+use super::team_tips::{self, Excuses, Found, has_merges};
 use super::twins::{self, Pair};
 use super::write::{has_identity, write_timeout};
 use super::{GitOptions, SyncError, check_root, redact_url, run, settle};
@@ -193,14 +193,7 @@ fn pull_once(
             let all = Excuses::Ignore;
             let looked = team_tips::look(root, &remote, &local, Some(&team), all, opts)?;
             if let Some(found) = looked.found {
-                return Err(name_a_merge(
-                    root,
-                    &found.team.name,
-                    &branch,
-                    &local,
-                    &tip,
-                    opts,
-                ));
+                return Err(name_a_merge(root, &found, &branch, &local, &tip, opts));
             }
             replay_onto(root, &branch, &local, &tip, copies, None, opts)?
         }
@@ -209,11 +202,11 @@ fn pull_once(
     Ok(done)
 }
 
-/// The error of a pull that would copy commits that `dropped_by` lost and another remote's default
-/// branch still holds. The merge it names keeps their ids, so they are found once that one drops them.
+/// The error of a pull that would copy the commits in `found`, which a default branch still holds. The
+/// merge it names keeps their ids, so they are found once that one drops them.
 fn name_a_merge(
     root: &Path,
-    dropped_by: &str,
+    found: &Found,
     branch: &str,
     local: &str,
     tip: &str,
@@ -225,9 +218,14 @@ fn name_a_merge(
     if let Err(e) = safe {
         return e;
     }
+    let dropped_by = &found.team.name;
+    let main = match found.other {
+        true => "The main branch of another remote",
+        false => "The main branch",
+    };
     failed(format!(
         "The history of {dropped_by} was replaced, and {branch} has unsent commits that were removed \
-         from it. The main branch of another remote still has them. A pull would copy them, and \
+         from it. {main} still has them. A pull would copy them, and \
          Apinata could no longer recognize them. Nothing was changed.\n\
          To take in what is new and keep your commits as they are, run this in the collection's \
          folder: git merge --no-ff {tip:.12}\n\
