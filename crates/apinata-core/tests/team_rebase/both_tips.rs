@@ -941,3 +941,57 @@ fn after_a_replaced_history_commits_that_come_to_nothing_push_nothing() {
     let col = replaced(&sb, &commits);
     follows(pulled, &sb, &col, &[], "", &[("k", "k\n"), ("t", "t\n")]);
 }
+
+#[test]
+fn a_squash_with_two_bases_brings_nothing_back() {
+    let mine: Files<'_> = &[("k", "k\n"), ("m", "m\n"), ("x", "x\n"), ("y", "y\n")];
+    let rows: [(Files<'_>, Files<'_>); 2] = [
+        (
+            &[("k", "k\n"), ("x", "x\n")],
+            &[("k", "k\n"), ("m", "m\n"), ("x", "x\n")],
+        ),
+        (
+            &[("k", "k\n"), ("y", "y\n")],
+            &[("k", "k\n"), ("m", "m\n"), ("y", "y\n")],
+        ),
+    ];
+    for (team, want) in rows {
+        let sb = Sandbox::new();
+        let (col, tip) = clone_of(&sb, &both_merged(mine, team));
+        let local = rev(&sb, &col, "HEAD");
+        let got = squashed(&sb, &col).unwrap();
+        let to = rev(&sb, &col, "HEAD");
+        assert_eq!(got, RebasePulled::Rebased { to, unpushed: 1 });
+        assert_eq!(rev(&sb, &col, "HEAD^"), tip);
+        assert_eq!(rev(&sb, &col, "refs/apinata/pre-sync"), local);
+        holds(&sb, &col, want);
+    }
+}
+
+// A squash is there to leave a refused text out of what is pushed.
+#[test]
+fn a_squash_with_two_bases_pushes_no_older_text() {
+    let merged = both_merged(
+        &[("c", "s3cr3t\n"), ("k", "k\n"), ("x", "x\n"), ("y", "y\n")],
+        &[("k", "k\n"), ("t", "t\n"), ("x", "x\n"), ("y", "y\n")],
+    );
+    let [a, b, c, d, e, with_secret, their_tip] = merged;
+    let then: Files<'_> = &[("c", "fixed\n"), ("k", "k\n"), ("x", "x\n"), ("y", "y\n")];
+    let two: &[Made<'_>] = &[
+        a,
+        b,
+        c,
+        d,
+        e,
+        with_secret,
+        (then, &[5]),
+        (their_tip.0, &[4]),
+    ];
+    let sb = Sandbox::new();
+    let (col, tip) = clone_of(&sb, two);
+    squashed(&sb, &col).unwrap();
+    assert_eq!(rev(&sb, &col, "HEAD^"), tip);
+    let log = sb.git(&col, &["log", "-p", "--format=%h", "origin/main..HEAD"]);
+    assert!(log.contains("fixed") && !log.contains("s3cr3t"), "{log}");
+    assert!(clean(&sb, &col));
+}

@@ -12,7 +12,7 @@ use super::dotenv::{
     release_dotenv, unstage_dotenv,
 };
 use super::own_files::refuse_own;
-use super::rebase::{PRE_SYNC, bases, follow, head, refuse_pair, replay_onto, write_step};
+use super::rebase::{Fold, PRE_SYNC, bases, follow, head, refuse_pair, replay_onto, write_step};
 use super::settle::{full_id, shown, top_folder, unmerged};
 use super::stream::CancelFlag;
 use super::sync::{
@@ -131,15 +131,16 @@ fn uncommitted(e: Exposed) -> GitError {
     ))
 }
 
-/// Fetch, then fold every unpushed commit into one commit of the branch's current tree and replay that
-/// onto the upstream tip, so blobs only the dropped commits held are no longer pushed. The tip from
-/// before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do two names on the upstream
-/// that are one file on this disk, and a file that git does not track here and the upstream would
-/// replace, and `NoSharedCommit` when the two have no commit in common. `FileAgainstFolder` is found
-/// while replaying, so nothing is moved onto the upstream, but my commits stay folded into one. When the team replaced its history, only what came after the last
-/// commit shared with the old one is folded, which is `Rewritten`. Old histories that disagree, commits
-/// that only another branch dropped, and dropped ones that the main branch holds are the error of that
-/// name.
+/// Fetch, then fold every unpushed commit into one commit of the branch's current tree and replay
+/// that onto the upstream tip, so blobs only the dropped commits held are no longer pushed. The tip
+/// from before is kept at `refs/apinata/pre-sync`, and a dirty tree refuses, as do two names on the
+/// upstream that are one file on this disk, and a file that git does not track here and the upstream
+/// would replace, and `NoSharedCommit` when the two have no commit in common. `FileAgainstFolder` is
+/// found while replaying, so nothing is moved onto the upstream, but my commits stay folded into one.
+/// With several merge bases they are folded by the merge of both sides, so a refusal leaves them
+/// apart. When the team replaced its history, only what came after the last commit shared with the
+/// old one is folded, which is `Rewritten`. Old histories that disagree, commits that only another
+/// branch dropped, and dropped ones that the main branch holds are the error of that name.
 pub fn squash_unpushed(
     root: &Path,
     message: &str,
@@ -226,7 +227,18 @@ fn squash_onto(
     }
 
     let bases = bases(root, local, tip, opts)?;
-    let base = bases.first().ok_or(SyncError::NoSharedCommit)?;
+    // Back at one of several, the commit would undo what only the others have.
+    let [base] = &bases[..] else {
+        return replay_onto(
+            root,
+            branch,
+            local,
+            tip,
+            copies,
+            Fold::Always(message),
+            opts,
+        );
+    };
     let Some(squashed) = squash_to(root, local, base, message, opts)? else {
         // The unpushed commits cancel out: what is left is the upstream's own history.
         if base == tip {
@@ -248,7 +260,7 @@ fn squash_onto(
             unpushed: 1,
         });
     }
-    replay_onto(root, branch, &squashed, tip, copies, None, opts)
+    replay_onto(root, branch, &squashed, tip, copies, Fold::IfNeeded, opts)
 }
 
 /// [`squash_unpushed`] after the team replaced its history: what `local` has after the dropped commit

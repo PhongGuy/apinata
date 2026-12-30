@@ -211,7 +211,7 @@ fn pull_once(
                     opts,
                 ));
             }
-            replay_onto(root, &branch, &local, &tip, copies, None, opts)?
+            replay_onto(root, &branch, &local, &tip, copies, Fold::IfNeeded, opts)?
         }
     };
     team_tips::pulled(root, &team, opts);
@@ -279,7 +279,7 @@ pub(super) fn follow(
             fall_back(root, branch, local, tip, copies, Some(old), opts)?
         }
     } else {
-        replay_onto(root, branch, local, tip, copies, Some(base), opts)?
+        replay_onto(root, branch, local, tip, copies, Fold::After(base), opts)?
     };
     let (to, conflicts) = match done {
         RebasePulled::Rebased { to, .. } => (to, Vec::new()),
@@ -324,6 +324,17 @@ fn verifies_signatures(root: &Path, opts: &GitOptions) -> Result<bool, SyncError
     Ok(config_value(root, &args, opts)?.as_deref() == Some("true"))
 }
 
+/// What `replay_onto` does with my commits.
+pub(super) enum Fold<'a> {
+    /// They stay apart when their replay gives what the merge of both tips gives.
+    IfNeeded,
+    /// They become one commit with this message.
+    Always(&'a str),
+    /// The team replaced its history: only those after this commit are mine, and they become one
+    /// when their replay is several commits.
+    After(&'a str),
+}
+
 /// Bring `local`'s changes onto `remote` as git merges the two, and move `branch` and the files
 /// there: as the commits they were when their replay ends in the same files, else as one. A merge
 /// that conflicts takes the fallback that keeps the local bytes under `copies`. With a `base`, only
@@ -335,20 +346,28 @@ pub(super) fn replay_onto(
     local: &str,
     remote: &str,
     copies: &Path,
-    base: Option<&str>,
+    fold: Fold<'_>,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
     // Replayed commits need a committer, and the fallback commit an author too.
     if !has_identity(root, opts).map_err(from_git)? {
         return Err(SyncError::NoIdentity);
     }
+    let (base, message) = match fold {
+        Fold::IfNeeded => (None, ONE_MESSAGE),
+        Fold::Always(message) => (None, message),
+        Fold::After(base) => (Some(base), ONE_MESSAGE),
+    };
     let bases = match base {
         // Without one, everything the team removed would count as mine and be sent again.
         None => bases(root, local, remote, opts)?,
         Some(_) => Vec::new(),
     };
     // The replay comes first and its errors count: only it has the person's hooks and signing.
-    let replayed = replay(root, local, remote, base, opts)?;
+    let replayed = match fold {
+        Fold::Always(_) => Replayed::Stopped,
+        _ => replay(root, local, remote, base, opts)?,
+    };
     let old = base.map(|base| Old {
         base,
         replayed: replayed.tip(),
@@ -365,7 +384,14 @@ pub(super) fn replay_onto(
         (Some(tip), Some(_)) => ahead(root, remote, tip, opts)? <= 1,
         _ => true,
     };
-    let tip = tip_with(root, remote, &tree, replayed.tip().filter(|_| apart), opts)?;
+    let tip = tip_with(
+        root,
+        remote,
+        &tree,
+        replayed.tip().filter(|_| apart),
+        message,
+        opts,
+    )?;
     // Counted before the move, so nothing can fail once the files are at the new tip.
     let unpushed = ahead(root, remote, &tip, opts)?;
     move_to(root, branch, local, &tip, opts)?;
@@ -565,12 +591,13 @@ fn replay_in(
 }
 
 /// The commit that brings `tree` onto `remote`: `remote` itself when it holds just that, else the
-/// `replayed` commits when they end in it, else one new commit.
+/// `replayed` commits when they end in it, else one new commit with `message`.
 fn tip_with(
     root: &Path,
     remote: &str,
     tree: &str,
     replayed: Option<&str>,
+    message: &str,
     opts: &GitOptions,
 ) -> Result<String, SyncError> {
     if tree_of(root, remote, opts)? == tree {
@@ -581,7 +608,7 @@ fn tip_with(
     {
         return Ok(tip.to_owned());
     }
-    commit_tree(root, remote, tree, ONE_MESSAGE, opts)
+    commit_tree(root, remote, tree, message, opts)
 }
 
 /// The tree of the clean replay in `old`, when a merge ends in the same one, else `None`. That merge
