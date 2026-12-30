@@ -214,7 +214,8 @@ struct Actor {
     /// The held `.env` secrets a save has already said it left out, so each is told once.
     left_out: HashSet<(Target, String)>,
     /// Secrets kept out of unsaved drafts for an environment, by the target whose draft refers
-    /// to them and the variable name. Stored when that target is saved, dropped when discarded.
+    /// to them and the variable name. A save of that target stores them; one the store refused
+    /// stays for the next save. Dropped when discarded.
     held_env: HashMap<(Target, String), HeldEnv>,
     /// Environments whose name changed on disk under a typed secret: what the user is told, and
     /// the first snapshot that tells it. What was sent before that did not know.
@@ -1688,6 +1689,11 @@ impl Actor {
                 if self.selected.as_deref() == Some(from.as_str()) {
                     self.selected = Some(to.clone());
                 }
+                for held in self.held_env.values_mut() {
+                    if held.environment == from {
+                        held.environment = to.clone();
+                    }
+                }
                 self.record_move(target, Target::Environment(to));
                 warnings
             }
@@ -2392,6 +2398,7 @@ impl Actor {
                     environment: env.clone(),
                     value: secret.value.clone(),
                     source: secret.source.clone(),
+                    tried: false,
                 };
                 self.held_env
                     .insert((target.clone(), secret.name.clone()), held);
@@ -2406,8 +2413,9 @@ impl Actor {
         replies
     }
 
-    /// After `target` was saved, keep its held environment secrets that the saved file refers
-    /// to; any that could not be kept become one warning for command `id`.
+    /// After `target` was saved, store its held environment secrets that the saved file refers
+    /// to and let go of the others. Any that could not be stored stay held for the next save and
+    /// become one warning for command `id`.
     fn keep_held_env(&mut self, id: u64, target: &Target) {
         let mine: Vec<(String, HeldEnv)> = (self.held_env.iter())
             .filter(|((t, _), _)| t == target)
@@ -2416,12 +2424,14 @@ impl Actor {
         if mine.is_empty() {
             return;
         }
-        self.held_env.retain(|(t, _), _| t != target);
         self.context.invalidate();
-        let text = self.saved_text(target).unwrap_or_default();
+        let text = self.saved_text(target);
         let mut warnings = Vec::new();
         for (name, held) in mine {
-            if !refers_to(&text, &name) {
+            let key = (target.clone(), name.clone());
+            // A file that can't be read may still refer to the secret, so it lets nothing go.
+            if (text.as_deref()).is_some_and(|text| !refers_to(text, &name)) {
+                self.held_env.remove(&key);
                 continue;
             }
             let mut request = ImportedRequest::new("GET", "");
@@ -2434,12 +2444,26 @@ impl Actor {
                 &*self.store,
                 &mut notes,
             );
-            if !notes.is_empty() {
-                warnings.push(format!(
-                    "The secret {name} was not kept in the {} environment; enter its value there",
-                    held.environment
-                ));
+            if notes.is_empty() {
+                self.held_env.remove(&key);
+                continue;
             }
+            if let Some(kept) = self.held_env.get_mut(&key) {
+                kept.tried = true;
+            }
+            let env = &held.environment;
+            warnings.push(if self.collection.environment(env).is_none() {
+                format!(
+                    "The secret {name} was not kept, because the environment {env} is gone. Add \
+                     {env} again and save, or enter the value in another environment and discard \
+                     the changes here."
+                )
+            } else {
+                format!(
+                    "The secret {name} was not kept in the {env} environment; save again to \
+                     retry, or enter its value there and discard the changes here"
+                )
+            });
         }
         self.cache.touch_all();
         if !warnings.is_empty() {
@@ -2524,6 +2548,7 @@ impl Actor {
                     environment: env,
                     value,
                     source: String::new(),
+                    tried: false,
                 };
                 self.held_env.insert((target.clone(), name), held);
                 self.context.invalidate();
@@ -2554,8 +2579,8 @@ impl Actor {
     }
 
     /// Undo a move to a secret: `target`'s auth goes back to `auth` and the value held for
-    /// `reference` is dropped. Once that move was saved nothing is held, so it is refused and
-    /// the literal never returns to a draft whose value is already stored.
+    /// `reference` is dropped. Once a save tried to store the value it is refused, so the
+    /// literal never returns to a draft whose file already holds the reference.
     fn return_from_secret(
         &mut self,
         target: &Target,
@@ -2568,14 +2593,15 @@ impl Actor {
             row: None,
         };
         let key = |name: &String| (target.clone(), name.clone());
+        let saved = || refused("The secret was saved already, so undo keeps it");
         let held = match reference {
-            SecretRef::Environment { env, name } => {
-                (self.held_env.get(&key(name))).is_some_and(|held| held.environment == *env)
+            SecretRef::Environment { name, .. } => {
+                (self.held_env.get(&key(name))).is_some_and(|held| !held.tried)
             }
             SecretRef::Dotenv(name) => self.held_dotenv.contains_key(&key(name)),
         };
         if !held {
-            return Err(refused("The secret was saved already, so undo keeps it"));
+            return Err(saved());
         }
         // Only the moved field may differ: the draft must be `auth` with that one literal
         // swapped for the reference, so no other literal comes back with it.
@@ -2584,6 +2610,13 @@ impl Actor {
         let template = reference.template();
         let slot = (auth_secret_fields(&current).iter()).position(|(_, text)| *text == template);
         let literal = slot.and_then(|at| auth_secret_fields(&auth).get(at).map(|f| f.1.clone()));
+        // The environment may have been renamed since the move, so the value tells whether what
+        // is held came from it.
+        if let (SecretRef::Environment { name, .. }, Some(literal)) = (reference, &literal)
+            && (self.held_env.get(&key(name))).is_none_or(|held| held.value != *literal)
+        {
+            return Err(saved());
+        }
         let restored = literal.map(|literal| {
             let mut back = current.clone();
             replace_auth_secret(&mut back, &template, &literal);
@@ -3195,6 +3228,8 @@ struct HeldEnv {
     environment: String,
     value: String,
     source: String,
+    /// Whether a save already tried to store it, after which undo no longer returns it.
+    tried: bool,
 }
 
 /// A `.env` write done ahead of a save: the names it wrote, the files before it, and its
