@@ -2402,6 +2402,11 @@ impl TabArea {
         self.store_pending_secrets(&ids, false, cx);
     }
 
+    /// Sends the edits that boxes still being typed in, in the tab `id`, owe, as a blur would.
+    pub fn commit_typing(&self, id: TabId, cx: &mut Context<Self>) {
+        self.store_pending_secrets(&[id], false, cx);
+    }
+
     /// Readies the environment tabs of `root`, or of every collection, for a Save sent from
     /// outside the tab area: runs the Save check, then stores their secret typing. `done` hears
     /// whether it agreed, and runs after this update has ended.

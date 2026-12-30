@@ -726,6 +726,15 @@ impl apinata_core::Trash for NoTrash {
     }
 }
 
+// A draft of `from`, shown in `tab`, that the collection at `target` wrote as `saved`.
+struct CrossWritten {
+    from: PathBuf,
+    draft: ItemPath,
+    tab: TabId,
+    target: PathBuf,
+    saved: ItemPath,
+}
+
 /// The window's open collections and its session.
 pub struct Workspace {
     store: Arc<dyn SecretStore>,
@@ -756,6 +765,8 @@ pub struct Workspace {
     // Saves of a draft into another collection, by target root and command id, to the source
     // root, draft and tab; the target's `Created` notice finishes the move.
     cross_saves: HashMap<(PathBuf, u64), (PathBuf, ItemPath, TabId)>,
+    /// Cross saves that were written, until the source has applied what was still sent to it.
+    cross_written: Vec<CrossWritten>,
     // Per open run-selection tab, the members already missing after the last prune, so a
     // close only weighs the members that leave in its own delivery.
     selection_gone: HashMap<TabId, HashSet<ItemPath>>,
@@ -860,6 +871,7 @@ impl Workspace {
             draft_keys: HashMap::new(),
             saved_drafts: HashMap::new(),
             cross_saves: HashMap::new(),
+            cross_written: Vec::new(),
             selection_gone: HashMap::new(),
             runner_members: HashMap::new(),
             run_unchecked: HashMap::new(),
@@ -1235,6 +1247,8 @@ impl Workspace {
         self.awaiting.retain(|a| a.root != root);
         self.cross_saves
             .retain(|(target, _), (from, _, _)| *target != root && *from != root);
+        self.cross_written
+            .retain(|w| w.from != root && w.target != root);
         self.draft_imports.retain(|(r, _), _| *r != root);
         self.env_intents.remove(&root);
         self.script_sides.retain(|(r, _), _| *r != root);
@@ -1641,8 +1655,9 @@ impl Workspace {
 
     /// Writes the draft at `draft` of the collection `from` into `target` as the request `name`
     /// in `parent`, then discards the draft and closes its tab once `target` confirms; a failed
-    /// write keeps the draft. Returns the command id in `target`, or `None` when the draft,
-    /// its tab or the target is gone.
+    /// write keeps the draft. A draft that refers to a secret only the app holds is refused with a
+    /// notice, since the file would refer to a value `target` does not have. Returns the command
+    /// id in `target`, or `None` when it was refused or the draft, its tab or the target is gone.
     #[allow(clippy::too_many_arguments)]
     pub fn save_draft_into(
         &mut self,
@@ -1659,6 +1674,17 @@ impl Workspace {
         let tab = (self.tabs.entries().iter())
             .find(|e| e.root == from && e.kind == kind)?
             .id;
+        if self.holds_secret(from, &draft, cx) {
+            self.update_tabs(cx, |t| {
+                t.activate(tab);
+            });
+            cx.emit(WorkspaceEvent::FolderNotice(format!(
+                "\"{name}\" was not saved: it has a secret that is not stored yet, which can't \
+                 move to another collection. Take the secret out of the draft, save it, then \
+                 enter the secret in the saved request."
+            )));
+            return None;
+        }
         let op = TreeOp::SaveSnapshot {
             parent,
             name,
@@ -1672,15 +1698,49 @@ impl Workspace {
         Some(id)
     }
 
-    // The target wrote the snapshot: the source draft and its tab have served.
-    fn finish_cross_save(
-        &mut self,
-        from: &Path,
-        draft: ItemPath,
-        tab: TabId,
-        cx: &mut Context<Self>,
-    ) {
-        self.send(from, Command::Tree(TreeOp::DiscardDraft { draft }), cx);
+    // Whether the draft at `draft` refers to a secret only the app holds.
+    fn holds_secret(&self, root: &Path, draft: &ItemPath, cx: &App) -> bool {
+        let target = Target::Request(draft.clone());
+        (self.snapshot(root, cx)).is_some_and(|s| s.secrets_unsaved.contains(&target))
+    }
+
+    // Finishes the written cross saves whose source has applied every command sent to it, so its
+    // snapshot shows a secret typed while the target was writing.
+    fn finish_cross_saves(&mut self, cx: &mut Context<Self>) {
+        let written = std::mem::take(&mut self.cross_written);
+        let (ready, rest): (Vec<_>, Vec<_>) = written.into_iter().partition(|w| {
+            (self.entry(&w.from)).is_none_or(|entry| entry.model.read(cx).pending() == 0)
+        });
+        self.cross_written = rest;
+        for written in ready {
+            self.finish_cross_save(written, cx);
+        }
+    }
+
+    // The target wrote the snapshot: the source draft and its tab have served, unless the draft
+    // holds a secret by now, which discarding it would lose.
+    fn finish_cross_save(&mut self, written: CrossWritten, cx: &mut Context<Self>) {
+        let CrossWritten {
+            from,
+            draft,
+            tab,
+            target,
+            saved,
+        } = written;
+        if self.holds_secret(&from, &draft, cx) {
+            let snapshot = self.snapshot(&target, cx);
+            let name = target_name(&target, snapshot.as_deref(), &Target::Request(saved));
+            self.update_tabs(cx, |t| {
+                t.activate(tab);
+            });
+            cx.emit(WorkspaceEvent::FolderNotice(format!(
+                "\"{name}\" was saved, but its draft stays open: a secret typed since is not \
+                 stored yet. Enter the secret in the saved request, then close the draft and \
+                 choose Don't save."
+            )));
+            return;
+        }
+        self.send(&from, Command::Tree(TreeOp::DiscardDraft { draft }), cx);
         let key = self.tabs.history_key(tab).cloned();
         self.update_tabs(cx, |t| {
             t.close(tab);
@@ -1690,6 +1750,8 @@ impl Workspace {
         {
             draft_store::discard(&key, cx);
         }
+        // The draft's tab closed with the save, so show the request it became.
+        self.open_item(&target, saved, false, cx);
     }
 
     /// Approves `texts`, typed in the app, once the write `command` asked for is confirmed
@@ -4310,6 +4372,7 @@ impl Workspace {
         self.settle_approvals(root, &notices, cx);
         self.remember_saved_links(root, &notices, cx);
         self.prune_tabs(root, &notices, cx);
+        self.finish_cross_saves(cx);
         if !notices.is_empty() {
             cx.emit(WorkspaceEvent::Notices {
                 root: root.to_path_buf(),
@@ -4773,9 +4836,23 @@ impl Workspace {
                 }
                 NoticeKind::Created(saved) if self.cross_saves.contains_key(&key) => {
                     if let Some((from, draft, tab)) = self.cross_saves.remove(&key) {
-                        self.finish_cross_save(&from, draft, tab, cx);
-                        // The draft's tab closed with the save, so show the request it became.
-                        self.open_item(root, saved.clone(), false, cx);
+                        let written = CrossWritten {
+                            from,
+                            draft,
+                            tab,
+                            target: root.to_path_buf(),
+                            saved: saved.clone(),
+                        };
+                        // A secret still in its box becomes an edit first, ahead of the discard.
+                        // The box reads the workspace, so this waits for the update to end.
+                        let this = cx.entity();
+                        cx.defer(move |cx| {
+                            crate::closing::commit_typing(tab, cx);
+                            this.update(cx, |w, cx| {
+                                w.cross_written.push(written);
+                                w.finish_cross_saves(cx);
+                            });
+                        });
                     }
                 }
                 NoticeKind::Created(item) if item.is_draft() && self.drafts.remove(&key) => {

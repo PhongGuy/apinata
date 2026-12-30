@@ -715,6 +715,16 @@ fn tab_area(window: &Window, cx: &App) -> Option<Entity<TabArea>> {
     cx.try_global::<TabAreas>()?.0.get(&id)?.upgrade()
 }
 
+/// Sends the edits that the boxes of `tab` still hold back, as a blur would.
+pub(crate) fn commit_typing(tab: crate::tabs::TabId, cx: &mut App) {
+    let areas: Vec<_> = (cx.try_global::<TabAreas>().into_iter())
+        .flat_map(|areas| areas.0.values().filter_map(WeakEntity::upgrade))
+        .collect();
+    for area in areas {
+        area.update(cx, |a, cx| a.commit_typing(tab, cx));
+    }
+}
+
 // The tab area when `scope` has variable typing only the table holds.
 fn holding(scope: &CloseScope, window: &Window, cx: &App) -> Option<Entity<TabArea>> {
     tab_area(window, cx).filter(|a| a.read(cx).holds_typing_in(only(scope), cx))
