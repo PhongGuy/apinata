@@ -2134,9 +2134,12 @@ impl Actor {
         found
     }
 
-    // Whether the collection has no document for `target` any more.
+    // Whether the collection has no document for `target` any more that the app can show.
     fn is_gone(&self, target: &Target) -> bool {
         match target {
+            Target::Request(path) => {
+                (self.collection.request(path)).is_none_or(|r| unopenable(r).is_some())
+            }
             Target::Folder(path) => {
                 (self.collection.folder(path)).is_none_or(|f| f.file().is_none())
             }
@@ -3163,7 +3166,10 @@ impl Actor {
             if !held || !self.is_gone(&target) {
                 continue;
             }
+            // A request of a kind the app does not open still loads.
+            let loads = matches!(target, Target::Request(_)) && self.file_path(&target).is_ok();
             let why = match self.place(&target).exists() {
+                _ if loads => "is no longer a request the app can open",
                 true => "no longer loads",
                 false => "is gone",
             };

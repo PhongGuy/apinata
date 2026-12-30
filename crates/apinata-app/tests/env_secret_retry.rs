@@ -598,3 +598,22 @@ fn undo_after_the_secret_was_discarded_does_not_call_it_saved(cx: &mut TestAppCo
         "The app no longer holds the secret, so undo can't bring it back"
     );
 }
+
+#[gpui_kit::test]
+fn a_refused_secret_of_a_request_that_became_another_kind_is_told(cx: &mut TestAppContext) {
+    let (dir, _store, model) = refused(cx);
+    notices(cx, &model);
+    let file = dir.path().join("x.yml");
+    let saved = fs::read_to_string(&file).expect("reads");
+    let other = saved.replacen("type: http", "type: soap", 1);
+    assert_ne!(saved, other);
+    fs::write(&file, other).expect("writes");
+    run(cx, &model, Command::ReloadAll);
+    assert!(!snap(cx, &model).content.requests.contains_key(&ip("x.yml")));
+    assert!(!unsaved(cx, &model), "nothing to act on");
+    let why = "is no longer a request the app can open";
+    assert_eq!(notices(cx, &model), lost("x", why));
+    fs::write(&file, &saved).expect("writes");
+    run(cx, &model, Command::ReloadAll);
+    assert!(unsaved(cx, &model), "it counts again");
+}
