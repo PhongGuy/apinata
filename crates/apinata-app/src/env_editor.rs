@@ -1091,6 +1091,21 @@ impl EnvEditor {
         self.table.read(cx).has_pending_secrets(cx)
     }
 
+    /// Whether some of that typing was never sent: a refused or unanswered value has an entry
+    /// in `unstored`, and text typed since the store took the last one has none.
+    pub fn has_newer_typing(&self, cx: &App) -> bool {
+        let Some(env) = &self.selected else {
+            return false;
+        };
+        let names = self.table.read(cx).pending_secret_names(cx);
+        (names.iter()).any(|n| !self.unstored.iter().any(|l| l.env == *env && l.var == *n))
+    }
+
+    /// Whether a typed value is not in the store, also one that stopped a close already.
+    pub fn lacks_stored_value(&self) -> bool {
+        !self.unstored.is_empty()
+    }
+
     /// Whether a value sent to the store has no answer yet.
     pub fn awaits_store(&self) -> bool {
         (self.sent.values()).any(|sent| matches!(sent, Sent::Value { .. }))

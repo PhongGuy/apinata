@@ -9,11 +9,14 @@ use std::sync::atomic::Ordering;
 
 use apinata_app::shell::CloseCollection;
 use apinata_core::{Collection, SecretStore};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
 use support::*;
 use tempfile::TempDir;
 
 const TYPED: &str = "typed-s3cret";
+const MORE: &str = "-and-more";
+const UNSTORED: &str = "A secret typed in an environment is not stored yet.";
 
 // Whether the window goes, at once or by the app after the platform was refused.
 fn close_window(cx: &mut TestAppContext, s: &Started) -> bool {
@@ -48,12 +51,28 @@ fn typing(cx: &mut TestAppContext) -> (TempDir, Arc<Listing>, Started) {
     (col, store, s)
 }
 
+fn stored(col: &TempDir, store: &Listing, name: &str) -> Option<String> {
+    let c = Collection::open(col.path()).expect("opens");
+    store.get(&c.secret_key("dev", name)).expect("reads")
+}
+
 // Whether `name` of `dev` holds what was typed; nothing else may ever be stored there.
 fn is_stored(col: &TempDir, store: &Listing, name: &str) -> bool {
-    let c = Collection::open(col.path()).expect("opens");
-    let value = store.get(&c.secret_key("dev", name)).expect("reads");
+    let value = stored(col, store, name);
     assert!(value.as_deref().is_none_or(|v| v == TYPED), "another value");
     value.is_some()
+}
+
+// Whether the store got `TYPED` and then the text typed behind it.
+fn all_is_stored(col: &TempDir, store: &Listing) -> bool {
+    stored(col, store, "token").is_some_and(|v| v == format!("{TYPED}{MORE}"))
+}
+
+fn edit_request(cx: &mut TestAppContext, s: &Started) {
+    s.ws.update(cx, |w, cx| {
+        w.send(&s.root, edit_url("a.yml", "http://x/9"), cx)
+    });
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -117,16 +136,63 @@ fn a_refused_secret_is_sent_again_by_the_next_close(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_question_mentions_a_typed_secret_the_keychain_refuses(cx: &mut TestAppContext) {
     let (_col, store, s) = typing(cx);
-    s.ws.update(cx, |w, cx| {
-        w.send(&s.root, edit_url("a.yml", "http://x/9"), cx)
-    });
-    cx.run_until_parked();
+    edit_request(cx, &s);
     store.fail_set.store(true, Ordering::SeqCst);
     assert!(!close_window(cx, &s));
     assert!(confirm_open(cx));
-    let asked = "\"a\" has unsaved changes. A secret typed in an environment is not stored yet.";
+    let asked = format!("\"a\" has unsaved changes. {UNSTORED}");
     assert_eq!(prompt(cx).1, asked);
     answer_confirm(cx, "confirm-discard");
     cx.run_until_parked();
+    assert_eq!(windows(cx), 0);
+}
+
+// One close stopped for the value already, but the next question's answers still drop it.
+#[gpui_kit::test]
+fn a_question_mentions_a_refused_secret_that_stopped_a_close_before(cx: &mut TestAppContext) {
+    let (_col, store, s) = typing(cx);
+    store.fail_set.store(true, Ordering::SeqCst);
+    assert!(!close_window(cx, &s));
+    assert!(!confirm_open(cx), "stops for the value");
+    edit_request(cx, &s);
+    assert!(!close_window(cx, &s));
+    assert!(confirm_open(cx));
+    let asked = format!("\"a\" has unsaved changes. {UNSTORED}");
+    assert_eq!(prompt(cx).1, asked);
+}
+
+// The window takes keys while the close waits, so the store can answer for text that has grown.
+#[gpui_kit::test]
+fn typing_while_the_store_answers_a_close_is_stored_too(cx: &mut TestAppContext) {
+    let (col, store, s) = typing(cx);
+    assert!(!VisualTestContext::from_window(s.win, cx).simulate_close());
+    assert!(!is_stored(&col, &store, "token"), "no answer yet");
+    type_at_end(cx, s.win, None, ("env-value", 0usize), MORE);
+    cx.run_until_parked();
+    assert!(all_is_stored(&col, &store), "the whole value is stored");
+    assert_eq!(windows(cx), 0);
+}
+
+#[gpui_kit::test]
+fn typing_while_save_all_waits_for_the_store_is_stored_too(cx: &mut TestAppContext) {
+    let (col, store, s) = typing(cx);
+    edit_request(cx, &s);
+    assert!(!close_window(cx, &s));
+    // One step at a time, up to the moment the save is sent and not answered.
+    let win = confirm_window(cx).expect("asks about a.yml");
+    cx.update_window(win, |_, w, cx| w.click("confirm-save", cx))
+        .expect("answers");
+    let pending = |cx: &mut TestAppContext| {
+        let unsaved = s.ws.read_with(cx, |w, cx| w.unsaved(Some(&s.root), cx));
+        unsaved.iter().any(|u| u.pending > 0)
+    };
+    while !pending(cx) {
+        assert!(cx.executor().tick(), "the save is sent");
+    }
+    cx.update_window(s.win, |_, w, cx| w.render_frame(cx))
+        .expect("draws");
+    type_at_end(cx, s.win, None, ("env-value", 0usize), MORE);
+    cx.run_until_parked();
+    assert!(all_is_stored(&col, &store), "the whole value is stored");
     assert_eq!(windows(cx), 0);
 }

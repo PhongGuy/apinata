@@ -2335,9 +2335,28 @@ impl TabArea {
     /// Whether an environment tab of `root`, or of any collection, still has to stop a close;
     /// see [`EnvEditor::has_unstored`].
     pub fn has_unstored_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        self.any_env_editor(root, cx, EnvEditor::has_unstored)
+    }
+
+    /// The same for a typed value the store does not have; see [`EnvEditor::lacks_stored_value`].
+    pub fn lacks_stored_value_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        self.any_env_editor(root, cx, EnvEditor::lacks_stored_value)
+    }
+
+    /// The same for typing never sent to the store; see [`EnvEditor::has_newer_typing`].
+    pub fn has_newer_typing_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        self.any_env_editor(root, cx, |e| e.has_newer_typing(cx))
+    }
+
+    fn any_env_editor(
+        &self,
+        root: Option<&Path>,
+        cx: &App,
+        test: impl Fn(&EnvEditor) -> bool,
+    ) -> bool {
         (self.workspace.read(cx).tabs().entries().iter())
             .filter(|e| root.is_none_or(|root| e.root == root))
-            .any(|e| (self.env_editor(e.id)).is_some_and(|ed| ed.read(cx).has_unstored()))
+            .any(|e| (self.env_editor(e.id)).is_some_and(|editor| test(editor.read(cx))))
     }
 
     fn pending_env_tabs(&self, root: Option<&Path>, cx: &App) -> Vec<TabId> {

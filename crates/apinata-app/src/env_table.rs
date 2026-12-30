@@ -637,6 +637,14 @@ impl EnvVarTable {
         (0..self.rows.len()).any(|ix| self.pending_secret(ix, false, cx).is_some())
     }
 
+    /// The names of the rows [`Self::has_pending_secrets`] speaks of.
+    pub fn pending_secret_names(&self, cx: &App) -> Vec<String> {
+        (0..self.rows.len())
+            .filter(|&ix| self.pending_secret(ix, false, cx).is_some())
+            .map(|ix| self.rows[ix].name.read(cx).value().to_string())
+            .collect()
+    }
+
     // The typing row `ix` would let go of now. Taking and asking share it, since a close that
     // is told of typing nothing takes would never get past it.
     fn pending_secret(&self, ix: usize, unsaved: bool, cx: &App) -> Option<String> {

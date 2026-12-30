@@ -412,7 +412,7 @@ pub fn confirm_close_or_keep(
 }
 
 // Whether one close flow has sent the typing in environment rows to the store. A refused value
-// counts as typing again, so a flow that looked twice would send it for ever.
+// counts as typing again, so after the first time only typing never sent makes it send.
 #[derive(Clone, Copy, PartialEq)]
 enum Typed {
     Unsent,
@@ -459,10 +459,13 @@ fn ask_to_close(
     }
     // Typing in a saved row is no edit, so no question covers it: it is stored, and the flow
     // goes on once the store has answered, or stops below.
-    if typed == Typed::Unsent
-        && let Some(area) = pending_secrets(&scope, window, cx)
+    if let Some(area) = pending_secrets(&scope, window, cx)
+        && (typed == Typed::Unsent || newer_typing(&scope, window, cx))
     {
-        let known = area.read(cx).has_unstored_in(only(&scope), cx);
+        let known = match typed {
+            Typed::Unsent => area.read(cx).has_unstored_in(only(&scope), cx),
+            Typed::Sent { known } => known,
+        };
         area.update(cx, |a, cx| a.store_pending_secrets_in(only(&scope), cx));
         let (w, s) = (workspace.clone(), scope.clone());
         settle_then(workspace, scope, window, cx, move |window, cx| {
@@ -497,8 +500,9 @@ fn ask_to_close(
     if let Some(note) = note {
         detail = format!("{detail} {note}");
     }
-    let unstored = |a: Entity<TabArea>| a.read(cx).has_unstored_in(only(&scope), cx);
-    if in_question && tab_area(window, cx).is_some_and(unstored) {
+    // Also for a value that stopped a close already, since this question can drop it too.
+    let unstored = |a: Entity<TabArea>| a.read(cx).lacks_stored_value_in(only(&scope), cx);
+    if tab_area(window, cx).is_some_and(unstored) {
         detail = format!("{detail} {UNSTORED_NOTE}");
     }
     let id = window.window_handle().window_id();
@@ -719,6 +723,11 @@ fn holding(scope: &CloseScope, window: &Window, cx: &App) -> Option<Entity<TabAr
 // The tab area when an environment tab in `scope` has secret typing the store can take now.
 fn pending_secrets(scope: &CloseScope, window: &Window, cx: &App) -> Option<Entity<TabArea>> {
     tab_area(window, cx).filter(|a| a.read(cx).has_pending_secrets_in(only(scope), cx))
+}
+
+// Whether an environment tab in `scope` has secret typing no close or save has sent yet.
+fn newer_typing(scope: &CloseScope, window: &Window, cx: &App) -> bool {
+    tab_area(window, cx).is_some_and(|a| a.read(cx).has_newer_typing_in(only(scope), cx))
 }
 
 // Whether an environment tab in `scope` stops the close for a typed value that was not stored.
@@ -1086,9 +1095,17 @@ async fn save_all(
             if stop_for_unstored(&scope, window, cx) {
                 return true;
             }
-            match unsaved.is_empty() {
-                true => proceed(&workspace, &scope, window, cx, &kept),
-                false => show_unsaved(&workspace, &unsaved, window, cx),
+            // The window takes keys while the saves run, and no save covers a secret typed then,
+            // so the close starts over for it.
+            let typed = newer_typing(&scope, window, cx) || holding(&scope, window, cx).is_some();
+            if !unsaved.is_empty() {
+                show_unsaved(&workspace, &unsaved, window, cx);
+            } else if typed {
+                let kept = Rc::clone(&kept);
+                let kept = move |cx: &mut App| call_kept(&kept, cx);
+                confirm_close_or_keep(workspace.clone(), scope.clone(), window, cx, kept);
+            } else {
+                proceed(&workspace, &scope, window, cx, &kept);
             }
             true
         });
