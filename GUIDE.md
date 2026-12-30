@@ -383,7 +383,7 @@ a refusal lists; if any of them clashes with what is there now, nothing is resto
 and, with `--write`, removes them from those URLs; the requests' own URLs stay as they are.
 A name already taken in the folder
 gets a number, as `Find 1.yml`, and so does a file name kept for settings, such as
-`workspace.yml` in the root; only a request called `folder` or `collection` and a root
+`workspace.yml` in the root; of these, only a request called `folder` or `collection` and a root
 folder with `environments` in its name are refused. Each prints the item's new path; `--format json` prints
 it as data, with `changed` for a move. A request file that fails to load can still be renamed and removed:
 `rename` renames only its file, since the name inside a file that does not parse
