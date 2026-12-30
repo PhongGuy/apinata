@@ -237,18 +237,43 @@ fn an_amended_tip_does_not_bring_a_stuck_file_back() {
     assert!(clean(&sb, &col) && !marked(&sb, &col));
 }
 
-// The other window pulls while this one fetches, and leaves its record of the stuck files.
+/// The shell lines of another window that takes the branch along with git's `step` and leaves its
+/// record of the stuck files.
+#[cfg(unix)]
+fn other_window(step: &str) -> String {
+    let git = format!("'{}'", real_git().display());
+    format!(
+        "local=$({git} rev-parse HEAD); {git} {step} -q origin/main; \
+         id=$({git} commit-tree 'HEAD^{{tree}}' -p \"$local\" -p HEAD -m x); \
+         {git} update-ref {LEFT} \"$id\""
+    )
+}
+
+// The other window finishes between both looks at HEAD.
+#[cfg(unix)]
+#[test]
+fn a_pull_by_hand_names_what_another_window_left() {
+    let sb = Sandbox::new();
+    let (col, guard) = Way::ByHand.closed(&sb);
+    let other = other_window("merge --ff-only");
+    let (opts, _) = wrapped(&sb, "other", "commit-tree", &other, "");
+    let told = apinata_core::pull(&col, &CancelFlag::new(), &opts).unwrap_err();
+    assert!(matches!(told, SyncError::NotRemoved { .. }), "{told:?}");
+    let told = told.to_string();
+    assert!(told.starts_with(STUCK) && told.ends_with(WAITS), "{told}");
+    assert_eq!(rev(&sb, &col, "HEAD"), rev(&sb, &col, "origin/main"));
+    guard.restore();
+    let done = apinata_core::pull(&col, &CancelFlag::new(), &sb.options()).unwrap();
+    assert_eq!((done.left, done.from), (None, done.to));
+    assert!(clean(&sb, &col) && !marked(&sb, &col));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_squash_stops_when_another_window_pulled_meanwhile() {
     let sb = Sandbox::new();
     let (col, guard) = Way::Replay.closed(&sb);
-    let git = format!("'{}'", real_git().display());
-    let other = format!(
-        "local=$({git} rev-parse HEAD); {git} rebase -q origin/main; \
-         id=$({git} commit-tree 'HEAD^{{tree}}' -p \"$local\" -p HEAD -m x); \
-         {git} update-ref {LEFT} \"$id\""
-    );
+    let other = other_window("rebase");
     let (opts, _) = wrapped(&sb, "other", "fetch", "", &other);
     let copies = sb.path().join("copies");
     let got = squash_unpushed(&col, "m", &copies, &CancelFlag::new(), &opts);
@@ -347,6 +372,10 @@ fn a_pull_by_hand_says_what_it_left() {
     let left = done.left.unwrap();
     assert!(left.starts_with(STUCK), "{left}");
     assert!(left.ends_with(DONE), "{left}");
+    assert!(
+        left.contains("; 1 more file is stuck too. Close "),
+        "{left}"
+    );
     let again = by_hand().unwrap_err().to_string();
     assert!(
         again.starts_with(STUCK) && again.ends_with(WAITS),

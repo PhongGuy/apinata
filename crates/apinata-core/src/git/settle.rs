@@ -1384,9 +1384,10 @@ fn clear_left(
     let Some((first, _)) = there.first() else {
         return Ok(());
     };
-    let modes = config_bool(top, "core.fileMode", true, options)
-        .map_err(|e| not_removed(first, &not_compared(&e.to_string())))?;
-    let stored = stored(top, &there, options).map_err(|e| not_removed(first, &not_compared(&e)))?;
+    let uncompared = |e: &str| not_removed(first, &not_compared(e), there.len() - 1);
+    let modes =
+        config_bool(top, "core.fileMode", true, options).map_err(|e| uncompared(&e.to_string()))?;
+    let stored = stored(top, &there, options).map_err(|e| uncompared(&e))?;
     let mut old = Vec::new();
     let mut unknown = BTreeMap::new();
     let written = written(top, lock, local, &there, options);
@@ -1407,17 +1408,19 @@ fn clear_left(
         }
     }
     // A scanner or an editor often holds a file only for a moment.
-    let mut stuck = clear_once(top, &old, modes, options)?;
+    let mut stuck = clear_once(top, &old, modes, unknown.len(), options)?;
     for _ in 0..2 {
         if stuck.is_empty() {
             break;
         }
         thread::sleep(Duration::from_millis(50));
-        stuck = clear_once(top, &old, modes, options)?;
+        stuck = clear_once(top, &old, modes, unknown.len(), options)?;
     }
     stuck.extend(unknown);
-    let first = stuck.first_key_value();
-    first.map_or(Ok(()), |(rel, why)| Err(not_removed(rel, why)))
+    match stuck.first_key_value() {
+        None => Ok(()),
+        Some((rel, why)) => Err(not_removed(rel, why, stuck.len() - 1)),
+    }
 }
 
 /// What git writes for each of `paths` of `local`, or why it can't.
@@ -1471,7 +1474,8 @@ fn next_blob(id: &str, rest: &mut &[u8]) -> Option<Vec<u8>> {
 }
 
 /// One try at every path of `old`, each with the forms `local`'s text can have. Returns those that
-/// would not go and why, for another try; an error that no other try would change is `Err`.
+/// would not go and why, for another try; an error that no other try would change is `Err`, which
+/// counts `others`, the stuck files that are not in `old`, too.
 ///
 /// The order guards against a git in a terminal. A switch that starts after the first look refuses,
 /// since the file is there untracked; one that ran already holds its lock or has the path in the
@@ -1480,6 +1484,7 @@ fn clear_once<'a>(
     top: &Path,
     old: &[(&'a Path, Vec<Found>)],
     modes: bool,
+    others: usize,
     options: &GitOptions,
 ) -> Result<BTreeMap<&'a Path, String>, GitError> {
     // Never `judge`, which also takes an empty or a cut file for the move's.
@@ -1497,15 +1502,17 @@ fn clear_once<'a>(
         }
     }
     if let Some(&(first, _)) = left.first() {
+        // Nothing is removed before these checks, so every file is still here.
+        let none_go = |why: &str| not_removed(first, why, left.len() - 1 + stuck.len() + others);
         match known_lock(top, None, options) {
             Ok(None) => {}
             Ok(Some(held)) => return Err(locked_after(&held)),
-            Err(why) => return Err(not_removed(first, &why)),
+            Err(why) => return Err(none_go(&why)),
         }
-        let taken = Taken::read(top, options).map_err(|e| not_removed(first, &e))?;
+        let taken = Taken::read(top, options).map_err(|e| none_go(&e))?;
         // It could be another name of any file here.
         if let Some(why) = &taken.unseen {
-            return Err(not_removed(first, why));
+            return Err(none_go(why));
         }
         for (rel, texts) in left {
             let removed = taken.has(top, rel).and_then(|has| {
@@ -1762,11 +1769,18 @@ fn unlisted(why: &str) -> GitError {
     ))
 }
 
-/// The file at `rel`, which the team deleted, is still here; `why` is the system's or git's text.
-fn not_removed(rel: &Path, why: &str) -> GitError {
+/// The file at `rel`, which the team deleted, is still here, and so are `more` others; `why` is the
+/// system's or git's text.
+fn not_removed(rel: &Path, why: &str, more: usize) -> GitError {
+    let why = redact_url(why.trim());
+    let first = why.trim_end_matches('.');
     GitError::NotRemoved {
         path: shown(rel),
-        why: redact_url(why.trim()),
+        why: match more {
+            0 => why,
+            1 => format!("{first}; 1 more file is stuck too"),
+            _ => format!("{first}; {more} more files are stuck too"),
+        },
     }
 }
 
@@ -2842,9 +2856,34 @@ mod tests {
         let (path, why) = not_removed(got);
         assert_eq!(path, "b/2.yml");
         assert!(why.contains("denied"), "{why}");
+        assert!(why.ends_with("; 1 more file is stuck too"), "{why}");
         assert_eq!(bed.status(), "?? b/\n");
         clear(&bed, &local, &target).unwrap();
         assert_eq!(bed.status(), "");
+    }
+
+    #[test]
+    fn the_reason_counts_the_other_stuck_files() {
+        let rows: [(&[&str], &str); 3] = [
+            (&["a.bad"], "keep it with git add"),
+            (&["a.bad", "b.bad"], "; 1 more file is stuck too"),
+            (&["a.bad", "b.bad", "c.bad"], "; 2 more files are stuck too"),
+        ];
+        for (names, end) in rows {
+            // With a broken branch nothing is known to be free of HEAD, so none of them may go.
+            for broken in [false, true] {
+                let bed = Bed::new();
+                let (local, target) = left_unwritable(&bed, names);
+                if broken {
+                    bed.git(&["config", "filter.need.smudge", "cat"]);
+                    bed.write(".git/refs/heads/main", "garbage\n");
+                }
+                let (path, why) = not_removed(clear(&bed, &local, &target));
+                assert_eq!(path, "a.bad");
+                assert_eq!(why.contains("stuck too"), names.len() > 1, "{why}");
+                assert!(broken && names.len() == 1 || why.ends_with(end), "{why}");
+            }
+        }
     }
 
     // Nobody has committed this submodule yet, and its folder is all there is of it.

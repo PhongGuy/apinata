@@ -302,6 +302,7 @@ pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulle
 
 /// [`pull`], calling `fetched` once the fetch has finished and before the fast-forward starts;
 /// from then on `cancel` no longer stops the pull. A pull refused before the fetch never calls it.
+/// When another program moves the branch meanwhile, the step after the fetch starts over once.
 pub fn pull_reporting(
     root: &Path,
     cancel: &CancelFlag,
@@ -314,46 +315,76 @@ pub fn pull_reporting(
     let Some(head) = verify(root, &full, opts)? else {
         return Err(failed(format!("{branch} has no commits yet; commit first")));
     };
+    let up = upstream_of(root, &branch, opts)?;
+    branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+    team_tips::remember_last(root, &head, &up.remote, &up.tracking, opts);
+    branch::fetch_only(root, &up.remote, cancel, opts).map_err(from_fetch)?;
+    if cancel.is_cancelled() {
+        return Err(SyncError::Cancelled);
+    }
+    fetched();
+    team_tips::fetched(root, &up.remote, opts);
+    for _ in 0..2 {
+        match forward(root, &branch, &up, opts) {
+            // Dirty with a clean tree: HEAD moved, for one because another program finished the
+            // same pull first. That is no edit of the user's.
+            Err(SyncError::Dirty) => {
+                branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+            }
+            done => return done,
+        }
+    }
+    Err(failed(
+        "Another program switched or moved the branch meanwhile, so this pull changed nothing. Try \
+         again in a moment."
+            .to_owned(),
+    ))
+}
+
+/// The step of a pull after its fetch: fast-forward `branch` to `up`, or say why not. `Dirty` when
+/// something changed meanwhile, be it a file, the branch or which one is checked out.
+fn forward(
+    root: &Path,
+    branch: &str,
+    up: &UpstreamRef,
+    opts: &GitOptions,
+) -> Result<Pulled, SyncError> {
+    let full = format!("refs/heads/{branch}");
+    let Some(head) = verify(root, &full, opts)? else {
+        return Err(failed(format!("{branch} has no commits yet; commit first")));
+    };
     let UpstreamRef {
         remote,
         tracking,
         name: upstream,
         ..
-    } = upstream_of(root, &branch, opts)?;
-    branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
-    team_tips::remember_last(root, &head, &remote, &tracking, opts);
-    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
-    if cancel.is_cancelled() {
-        return Err(SyncError::Cancelled);
-    }
-    fetched();
-    team_tips::fetched(root, &remote, opts);
+    } = up;
     let Some(oid) = verify(root, &format!("{tracking}^{{commit}}"), opts)? else {
         return Err(SyncError::NoUpstream {
-            branch,
-            gone: Some(upstream),
+            branch: branch.to_owned(),
+            gone: Some(upstream.clone()),
         });
     };
     // Before the counts: a server that went back gives nothing to pull there.
-    let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
-    let looked = team_tips::look(root, &remote, &head, Some(&team), Excuses::Count, opts)?;
+    let team = team_tips::team(root, remote, tracking.clone(), oid.clone(), opts)?;
+    let looked = team_tips::look(root, remote, &head, Some(&team), Excuses::Count, opts)?;
     if let Some(found) = &looked.found
         // What another branch dropped may stay for now: nothing here gets a new id, and a push looks.
         && !found.other
     {
         return Err(team_tips::refusal(
             root,
-            &remote,
+            remote,
             found,
             Some(&team),
-            &branch,
+            branch,
             &head,
             opts,
         ));
     }
     let (ahead, behind) = counts(root, &full, &oid, opts)?;
     let pulled = |to: String| Pulled {
-        branch: branch.clone(),
+        branch: branch.to_owned(),
         upstream: upstream.clone(),
         from: head.clone(),
         to,
@@ -369,17 +400,17 @@ pub fn pull_reporting(
         // A rebase in a terminal, as `Diverged` advises, would hide those commits from every later look.
         _ if looked.held_by.is_some() => {
             let name = &team.name;
-            return Err(name_a_merge(root, name, false, &branch, &head, &oid, opts));
+            return Err(name_a_merge(root, name, false, branch, &head, &oid, opts));
         }
         _ => {
             return Err(SyncError::Diverged {
-                upstream,
+                upstream: upstream.clone(),
                 ahead,
                 behind,
             });
         }
     }
-    merge_to(root, &branch, &upstream, &head, &oid, opts)?;
+    merge_to(root, branch, upstream, &head, &oid, opts)?;
     // The pull is done, so nothing that goes wrong from here on is its error; the next call names it.
     let left = match settle_move(root, opts) {
         Err(GitError::NotRemoved { path, why }) => Some(left_text(&path, &why)),
