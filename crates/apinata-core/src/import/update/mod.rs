@@ -11,6 +11,7 @@ pub use reference::{RecordedSpec, SpecLocation, can_update, recorded_spec};
 pub(crate) use reference::{record_source, spec_location, unrecorded_note};
 
 use super::protect::{held_names, keep_taken, protect_bundle};
+use super::write::{is_kept, kept_reason};
 use super::{
     ImportBundle, ImportError, ImportNote, ImportedItem, ImportedRequest, NoteKind, add_request,
 };
@@ -313,6 +314,12 @@ pub fn apply_update(
                     }
                     Err(e) => {
                         let at = predicted.as_ref();
+                        // Nothing has that name now, so what the plan said of it goes.
+                        let file = at.map(ItemPath::as_str);
+                        let planned = |n: &ImportNote| {
+                            n.kind == NoteKind::Renamed && n.file.as_deref() == file
+                        };
+                        summary.notes.retain(|n| !planned(n));
                         let source = label_of(&request.method, &request.url);
                         summary
                             .notes
@@ -1021,6 +1028,17 @@ pub(crate) fn plan(
             // write would.
             match predicted_path(c, &scope, &folders, &item.name, &mut pending) {
                 Ok(path) => {
+                    let folder = path.parent().unwrap_or_else(ItemPath::root);
+                    if is_kept(&folder, &item.name, false) {
+                        let detail = format!(
+                            "{}, so its file is `{path}`; the display name is kept",
+                            kept_reason(&item.name)
+                        );
+                        let source = label_of(&request.method, &request.url);
+                        let mut renamed = ImportNote::new(&source, NoteKind::Renamed, detail);
+                        renamed.file = Some(path.as_str().to_owned());
+                        summary.notes.push(renamed);
+                    }
                     summary.added.push(path);
                     actions.push(Action::Add {
                         folders,
