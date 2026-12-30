@@ -59,8 +59,8 @@ source under MIT or Apache-2.0.
   Unix socket. HTML responses can be previewed, with secret values masked, and
   the body, script and docs editors offer Vim, Emacs and Sublime key maps.
   Preferences pick the interface and editor fonts from those installed, set the
-  Density of the sidebar, tabs and tables, and show or hide line numbers; a
-  search there finds any setting or shortcut.
+  Density of the sidebar, tabs and tables, and show or hide line numbers, the
+  icon strip and the names in it; a search there finds any setting or shortcut.
 
 - **Traffic capture.** `apinata capture` and the app's Capture traffic run a
   recording proxy on your machine, as a forward proxy or in front of one API,
