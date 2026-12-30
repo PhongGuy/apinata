@@ -945,6 +945,7 @@ mod ui_checkbox;
 mod ui_primitives;
 mod unavailable_entries;
 mod undefined_badge;
+mod unsaved_state;
 mod update_notice;
 mod update_prepare;
 mod update_restart;

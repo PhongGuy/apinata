@@ -26,7 +26,7 @@ use crate::{confirm, dialog_guard, draft_store, save_draft, ui};
 pub struct Unsaved {
     /// The collection's root.
     pub root: PathBuf,
-    /// Its dirty documents, in `dirty_targets` order.
+    /// Its unsaved targets, in `dirty_targets` order.
     pub targets: Vec<Target>,
     /// Commands sent to it and not yet applied.
     pub pending: u64,

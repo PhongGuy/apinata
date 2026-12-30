@@ -13,6 +13,7 @@ use apinata_core::{
 };
 
 use crate::auth_section::inherit_text;
+use crate::closing::dirty_targets;
 use crate::command::{Edit, Notice, Target};
 
 /// What the disk holds for a document, as the app shows it.
@@ -431,6 +432,17 @@ pub enum LoadErrorKind {
     Directory,
 }
 
+/// Why a target is unsaved, the first that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waiting {
+    /// Its document has edits its file does not.
+    Edits,
+    /// Edits are held back because its file changed on disk.
+    Held,
+    /// Only a secret waits, which its next save would store.
+    Secret,
+}
+
 /// One published state of a collection.
 #[derive(Clone)]
 pub struct CollectionSnapshot {
@@ -473,6 +485,76 @@ impl CollectionSnapshot {
         DotenvNames {
             stored: Arc::clone(&self.dotenv_stored),
             held: self.dotenv_held.get(target).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Why `target` is unsaved, or `None` when it is saved or the app has no view of it.
+    pub fn waiting(&self, target: &Target) -> Option<Waiting> {
+        if self.dirty(target)? {
+            Some(Waiting::Edits)
+        } else if self.stale.contains_key(target) {
+            Some(Waiting::Held)
+        } else {
+            (self.secrets_unsaved.contains(target)).then_some(Waiting::Secret)
+        }
+    }
+
+    /// Whether anything of `target` would be lost if the app closed now.
+    pub fn is_unsaved(&self, target: &Target) -> bool {
+        self.waiting(target).is_some()
+    }
+
+    /// The unsaved targets, in the order of `closing::dirty_targets`: requests, folders,
+    /// collection, environments.
+    pub fn unsaved_targets(&self) -> Vec<Target> {
+        let held = (self.stale.keys()).filter(|t| self.waiting(t) == Some(Waiting::Held));
+        let secret =
+            (self.secrets_unsaved.iter()).filter(|t| self.waiting(t) == Some(Waiting::Secret));
+        let mut targets = dirty_targets(&self.content);
+        targets.extend(held.chain(secret).cloned());
+        let environments = &self.content.environments;
+        targets.sort_by_cached_key(|target| match target {
+            Target::Request(path) => (0, Some(path.clone()), 0),
+            Target::Folder(path) => (1, Some(path.clone()), 0),
+            Target::Collection => (2, None, 0),
+            Target::Environment(name) => (
+                3,
+                None,
+                environments
+                    .iter()
+                    .position(|e| &e.name == name)
+                    .unwrap_or(0),
+            ),
+        });
+        targets
+    }
+
+    /// The targets with held edits whose item the app can't show any more, since its file is
+    /// gone or no longer loads, sorted by file.
+    pub fn held_for_gone(&self) -> Vec<Target> {
+        let mut gone: Vec<Target> = (self.stale.keys())
+            .filter(|t| self.dirty(t).is_none())
+            .cloned()
+            .collect();
+        gone.sort_by_cached_key(|target| match target {
+            Target::Request(path) => path.as_str().to_owned(),
+            Target::Folder(path) => format!("{}/folder.yml", path.as_str()),
+            Target::Collection => "opencollection.yml".to_owned(),
+            Target::Environment(name) => format!("environments/{name}.yml"),
+        });
+        gone
+    }
+
+    // Whether the document of `target` has unsaved edits, or `None` without a view of it.
+    fn dirty(&self, target: &Target) -> Option<bool> {
+        let content = &self.content;
+        match target {
+            Target::Request(path) => content.requests.get(path).map(|v| v.dirty),
+            Target::Folder(path) => content.folders.get(path).map(|v| v.dirty),
+            Target::Collection => Some(content.collection.dirty),
+            Target::Environment(name) => (content.environments.iter())
+                .find(|e| &e.name == name)
+                .map(|e| e.dirty),
         }
     }
 }

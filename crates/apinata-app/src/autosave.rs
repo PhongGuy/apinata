@@ -3,13 +3,16 @@
 //! A pass only sends `Command::Save`, so core's hash guard turns any change on disk into a
 //! conflict and the changed-on-disk banner; a file already marked changed, removed or broken,
 //! or with edits held back, is skipped, and nothing is retried until the next edit or discard.
+//! A target that only waits for a refused secret is retried after an edit of its own.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::{Context, Entity, Subscription, Task};
 
 use crate::command::{Command, Target};
-use crate::snapshot::{Content, DiskState};
+use crate::snapshot::{Content, DiskState, Waiting};
 use crate::tab_area::TabArea;
 use crate::workspace::Workspace;
 
@@ -23,6 +26,8 @@ pub struct Autosave {
     enabled: bool,
     // The edit generation last seen, so only a new edit restarts the countdown.
     seen: u64,
+    // When each unsaved target was last edited as of its last autosave, by root.
+    sent: HashMap<(PathBuf, Target), u64>,
     pending: Option<Task<()>>,
     _observe: Subscription,
 }
@@ -51,12 +56,13 @@ impl Autosave {
             area,
             enabled: false,
             seen,
+            sent: HashMap::new(),
             pending: None,
             _observe: observe,
         }
     }
 
-    /// On schedules a pass when anything is dirty; off drops the pending pass; the current
+    /// On schedules a pass when anything is unsaved; off drops the pending pass; the current
     /// value again does nothing.
     pub fn set_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.enabled {
@@ -84,13 +90,18 @@ impl Autosave {
         }));
     }
 
-    // Saves every dirty target that still matches its file, as a manual save would; a draft
+    // Saves every unsaved target that still matches its file, as a manual save would; a draft
     // has no file, and a target whose disk differs or that has edits held back waits for the user.
+    // A refused secret is not sent again unedited: a locked keychain would prompt every time.
     fn pass(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
         let mut saves = Vec::new();
         let workspace = self.workspace.read(cx);
-        for u in workspace.unsaved(None, cx) {
+        let unsaved = workspace.unsaved(None, cx);
+        self.sent.retain(|(root, target), _| {
+            (unsaved.iter()).any(|u| u.root == *root && u.targets.contains(target))
+        });
+        for u in unsaved {
             let Some(snapshot) = workspace.snapshot(&u.root, cx) else {
                 continue;
             };
@@ -98,8 +109,11 @@ impl Autosave {
                 let draft = matches!(&target, Target::Request(item) if item.is_draft());
                 let held = snapshot.stale.contains_key(&target);
                 let present = disk_of(&snapshot.content, &target) == Some(DiskState::Present);
-                if !draft && !held && present {
-                    saves.push((u.root.clone(), target));
+                let key = (u.root.clone(), target);
+                let tried = snapshot.waiting(&key.1) == Some(Waiting::Secret)
+                    && self.sent.get(&key) == Some(&workspace.edited_at(&key.0, &key.1));
+                if !draft && !held && present && !tried {
+                    saves.push(key);
                 }
             }
         }
@@ -109,10 +123,15 @@ impl Autosave {
             let texts = (self.area.as_ref())
                 .map(|a| a.read(cx).typed_for(&root, &target, cx))
                 .unwrap_or_default();
-            self.workspace.update(cx, |w, cx| {
+            let sent = self.workspace.update(cx, |w, cx| {
+                let edited = w.edited_at(&root, &target);
                 let id = w.send(&root, Command::Save(target.clone()), cx);
-                w.approve_when_saved(&root, id, Some(target), texts);
+                w.approve_when_saved(&root, id, Some(target.clone()), texts);
+                id.map(|_| edited)
             });
+            if let Some(edited) = sent {
+                self.sent.insert((root, target), edited);
+            }
         }
     }
 }

@@ -815,6 +815,8 @@ pub struct Workspace {
     // Counts the commands that change a document's content, so autosave can tell an edit
     // from a save, reload or conflict.
     edit_generation: u64,
+    // The edit generation of the last edit sent for each target, by absolute root.
+    edited: HashMap<(PathBuf, Target), u64>,
     // How git runs for status, `None` while git is off.
     git_options: Option<GitOptions>,
     // Roots a branch switch or pull holds read-only: edits and writes to them are refused.
@@ -883,6 +885,7 @@ impl Workspace {
             global_watch: None,
             reference: None,
             edit_generation: 0,
+            edited: HashMap::new(),
             git_options: None,
             switching: BTreeMap::new(),
             generations: 0,
@@ -1224,6 +1227,7 @@ impl Workspace {
         if self.tabs.chosen_root() == Some(root.as_path()) {
             self.tabs.choose_root(None);
         }
+        self.edited.retain(|(r, _), _| *r != root);
         self.drafts.retain(|(r, _)| *r != root);
         self.draft_keys.retain(|(r, _), _| *r != root);
         self.saved_drafts.retain(|(r, _), _| *r != root);
@@ -1575,6 +1579,10 @@ impl Workspace {
             command,
             Command::Save(_) | Command::Overwrite(_) | Command::Tree(_)
         );
+        let edited = match &command {
+            Command::Edit { target, .. } => Some(target.clone()),
+            _ => None,
+        };
         let reverts = match &command {
             Command::Revert(target) => Some(target.clone()),
             _ => None,
@@ -1608,6 +1616,10 @@ impl Workspace {
         }
         if edits {
             self.edit_generation += 1;
+            if let Some(target) = edited {
+                let at = (absolute(root), target);
+                self.edited.insert(at, self.edit_generation);
+            }
             cx.notify();
         }
         if let Some(target) = reverts {
@@ -1737,6 +1749,13 @@ impl Workspace {
     /// `Command::DiscardStale` sent; nothing else moves it.
     pub fn edit_generation(&self) -> u64 {
         self.edit_generation
+    }
+
+    /// The edit generation of the last `Command::Edit` sent for `target` of the collection at
+    /// `root`, 0 for none since it was opened.
+    pub fn edited_at(&self, root: &Path, target: &Target) -> u64 {
+        let key = (absolute(root), target.clone());
+        self.edited.get(&key).copied().unwrap_or(0)
     }
 
     /// Makes `name` the active environment of the collection at `root`, or clears it with
@@ -2126,8 +2145,8 @@ impl Workspace {
     }
 
     /// The unsaved work of every open collection, or only of the one at `only`, in open
-    /// order: dirty documents of its latest snapshot and commands not yet applied. A draft
-    /// kept for after restart is left out, and so is a collection with neither.
+    /// order: the unsaved targets of its latest snapshot and commands not yet applied. A draft
+    /// kept whole for after restart is left out, and so is a collection with neither.
     pub fn unsaved(&self, only: Option<&Path>, cx: &App) -> Vec<Unsaved> {
         let only = only.map(absolute);
         self.collections
@@ -2136,8 +2155,8 @@ impl Workspace {
             .filter_map(|c| {
                 let model = c.model.read(cx);
                 let targets = model.snapshot().map_or_else(Vec::new, |s| {
-                    let mut targets = dirty_targets(&s.content);
-                    targets.retain(|t| !self.kept_draft(&c.root, &s.content, t, cx));
+                    let mut targets = s.unsaved_targets();
+                    targets.retain(|t| !self.kept_draft(&c.root, s, t, cx));
                     targets
                 });
                 let pending = model.pending();
@@ -2150,6 +2169,21 @@ impl Workspace {
             .collect()
     }
 
+    /// Whether a document of the collection at `root` has unsaved edits, kept drafts aside, or
+    /// a command is not applied yet. Held edits and unstored secrets do not count, so only a
+    /// step that keeps both, the update from a link, may ask this instead of [`Self::unsaved`].
+    pub fn has_unsaved_files(&self, root: &Path, cx: &App) -> bool {
+        let Some(entry) = self.entry(root) else {
+            return false;
+        };
+        let model = entry.model.read(cx);
+        model.pending() > 0
+            || model.snapshot().is_some_and(|s| {
+                (dirty_targets(&s.content).iter())
+                    .any(|t| !self.stored_draft(&entry.root, &s.content, t, cx))
+            })
+    }
+
     /// The names of the dirty drafts in every open collection, or only in `only`, that the
     /// draft store keeps, so a close leaves them out of its prompt; in `dirty_targets` order.
     pub fn kept_drafts(&self, only: Option<&Path>, cx: &App) -> Vec<String> {
@@ -2159,7 +2193,7 @@ impl Workspace {
             .filter_map(|c| Some((c, c.model.read(cx).snapshot()?)))
             .flat_map(|(c, s)| {
                 (dirty_targets(&s.content).into_iter())
-                    .filter(|t| self.kept_draft(&c.root, &s.content, t, cx))
+                    .filter(|t| self.kept_draft(&c.root, s, t, cx))
                     .filter_map(|t| match t {
                         Target::Request(item) => Some(s.content.requests.get(&item)?.name.clone()),
                         _ => None,
@@ -2169,8 +2203,22 @@ impl Workspace {
             .collect()
     }
 
+    // Whether the draft store keeps all of the draft `target`. It never keeps a typed secret or
+    // edits held back, so a draft with either is lost by a close.
+    fn kept_draft(
+        &self,
+        root: &Path,
+        snapshot: &CollectionSnapshot,
+        target: &Target,
+        cx: &App,
+    ) -> bool {
+        !snapshot.stale.contains_key(target)
+            && !snapshot.secrets_unsaved.contains(target)
+            && self.stored_draft(root, &snapshot.content, target, cx)
+    }
+
     // Whether `target` is a draft of `root` whose current content the draft store keeps.
-    fn kept_draft(&self, root: &Path, content: &Content, target: &Target, cx: &App) -> bool {
+    fn stored_draft(&self, root: &Path, content: &Content, target: &Target, cx: &App) -> bool {
         let Target::Request(item) = target else {
             return false;
         };
