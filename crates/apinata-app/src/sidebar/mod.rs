@@ -15,6 +15,8 @@ use crate::hidden_tokens::HiddenTokens as _;
 use crate::mock_server::MockState;
 use crate::ui::LockButton as _;
 use crate::ui::PushToast as _;
+use crate::ui::SolidRing as _;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -29,7 +31,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{TreeEvent, TreeState, tree};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
@@ -39,10 +41,11 @@ use gpui_kit::{
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, Modifiers,
     MouseButton, ParentElement, Pixels, Render, RenderOnce, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TestSupportExt, WeakEntity, Window, actions,
-    anchored, deferred, div, px,
+    anchored, canvas, deferred, div, px,
 };
 
 use crate::app::AppState;
+use crate::app_menu::{IMPORT_COMMANDS, NEW_REQUEST_COMMANDS, command_rows};
 use crate::command::{Command, NoticeKind, TreeOp};
 use crate::commands::label;
 use crate::export::ExportFormat;
@@ -57,6 +60,7 @@ use crate::settings::{self, Density};
 use crate::shell::collection_row;
 use crate::snapshot::{CollectionSnapshot, Content, DiskState, RowKind, Unsupported};
 use crate::stale::rebase;
+use crate::stand_in::StandIn;
 use crate::tab_area::{ConvertToGraphql, ConvertToHttp, CopyAsCurl, GenerateCode};
 use crate::tabs::{Side, TabId, TabKind};
 use crate::workspace::{Workspace, WorkspaceEvent};
@@ -82,9 +86,20 @@ pub const UNDO_DELETE_CAP: usize = 10;
 /// The key context around the filter input, so window keys can be masked there alone.
 pub const FILTER_CONTEXT: &str = "SidebarFilter";
 
+/// The key context around the buttons above the filter, which keeps the filter's keys off them.
+pub const ACTIONS_CONTEXT: &str = "SidebarActions";
+
 /// The filter field's placeholder, one word so it fits beside the key hint at the default width.
 pub const FILTER_PLACEHOLDER: &str = "Filter";
 
+/// The New button's name and tooltip in full; the button itself shows its first word.
+pub const NEW_TIP: &str = "New request, folder or collection";
+/// The Import button's name and tooltip in full.
+pub const IMPORT_TIP: &str = "Import a collection, curl command or environment";
+const NEW_NAME: &str = "New";
+const IMPORT_NAME: &str = "Import";
+// The New menu's rows below the kinds of request.
+const NEW_PLACES: [&str; 2] = ["collection.new_folder", "collection.new"];
 /// The tooltip on the filter field, where the `tag:` and `method:` terms are named.
 pub const FILTER_TOOLTIP: &str = "Filter by name. Use tag:name or method:get.";
 
@@ -363,6 +378,10 @@ pub struct Sidebar {
     tag_paints: ui::TagPaints,
     // The density the rows were last drawn at; see `follow_density`.
     density: Density,
+    // Whether the row above the filter was last laid out too narrow for its buttons' names.
+    actions_cramped: Rc<Cell<bool>>,
+    // Where the New and Import menus send their commands, and what gives the focus back after.
+    menu_host: Option<(FocusHandle, Rc<StandIn>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -504,6 +523,8 @@ impl Sidebar {
             space: None,
             tag_paints: ui::TagPaints::default(),
             density: settings::density(cx),
+            actions_cramped: Rc::default(),
+            menu_host: None,
             _subscriptions: subscriptions,
         };
         sidebar.rebuild(window, cx);
@@ -3292,8 +3313,66 @@ impl Sidebar {
 }
 
 impl Sidebar {
-    // The buttons above the filter. The row stands outside the filter's key context, so a key
-    // on one of them never acts on the filter.
+    /// Sends what the New and Import menus choose from `shell`, whose handlers run it, and lets
+    /// `stand_in` keep what held the focus while one is open.
+    pub fn set_menu_host(&mut self, shell: FocusHandle, stand_in: Rc<StandIn>) {
+        self.menu_host = Some((shell, stand_in));
+    }
+
+    // The button `id` that opens a menu of `rows`: groups of commands, those in `off` greyed.
+    fn menu_button(
+        &self,
+        (id, icon, name, tip): (&'static str, IconName, &'static str, &'static str),
+        rows: &'static [&'static [&'static str]],
+        off: Vec<&'static str>,
+        cx: &App,
+    ) -> impl IntoElement {
+        let host = self.menu_host.clone();
+        let stand_in = host.as_ref().map(|(_, stand_in)| Rc::clone(stand_in));
+        let named = !self.actions_cramped.get();
+        Button::new(id)
+            .solid_ring(cx)
+            .ghost()
+            .compact()
+            .icon(icon)
+            .when(named, |b| b.label(name))
+            .accessibility_label(tip)
+            .tooltip(tip)
+            .dropdown_menu(move |menu, _, _| {
+                let menu = match &host {
+                    Some((shell, _)) => menu.action_context(shell.clone()),
+                    None => menu,
+                };
+                rows.iter().enumerate().fold(menu, |menu, (ix, ids)| {
+                    let menu = if ix > 0 { menu.separator() } else { menu };
+                    command_rows(menu, ids, &off)
+                })
+            })
+            .on_open_change(move |open, _, _| {
+                if let Some(stand_in) = &stand_in {
+                    stand_in.freeze(*open);
+                }
+            })
+    }
+
+    // The least width of the row that holds both names, measured in the font it is drawn in.
+    fn named_row_width(window: &Window, cx: &App) -> Pixels {
+        let name = |text: &'static str| {
+            let mut run = window.text_style().to_run(text.len());
+            run.font.family = cx.theme().font_family.clone();
+            let size = style::resolve(style::TEXT_CONTROL, window);
+            let line = (window.text_system()).shape_line(text.into(), size, &[run], None);
+            // The ring's reserved border stands on either side.
+            line.width.ceil() + style::resolve(style::NAMED_BUTTON_FACE, window) + px(2.)
+        };
+        name(NEW_NAME)
+            + name(IMPORT_NAME)
+            + style::resolve(style::SIDEBAR_ACTION, window) * 2.
+            + style::resolve(style::SPACE_1, window) * 4.
+    }
+
+    // The buttons above the filter, in a key context of their own, so a key on one of them
+    // never acts on the filter.
     fn actions_row(&self, idle: bool, cx: &mut Context<Self>) -> impl IntoElement {
         // Mouse shortcuts: the palette commands are the keyboard path, so Tab passes over them.
         let fold = |id: &'static str, icon, command, action: &dyn gpui_kit::Action| {
@@ -3318,13 +3397,53 @@ impl Sidebar {
             "collection.expand_all",
             &ExpandAll,
         );
+        // A row without a place for what it makes would do nothing, so it greys out instead.
+        let ws = self.workspace.read(cx);
+        let nothing_open = ws.shows_empty_state(cx);
+        let mut off = Vec::new();
+        if nothing_open || self.action_root(cx).is_none() {
+            off.push("collection.new_folder");
+        }
+        if nothing_open || ws.current_root().is_none() {
+            off.push("environment.import");
+        }
+        let new = self.menu_button(
+            ("sidebar-new", IconName::Plus, NEW_NAME, NEW_TIP),
+            &[&NEW_REQUEST_COMMANDS, &NEW_PLACES],
+            off.clone(),
+            cx,
+        );
+        let import = self.menu_button(
+            ("sidebar-import", IconName::Import, IMPORT_NAME, IMPORT_TIP),
+            &[&IMPORT_COMMANDS],
+            off,
+            cx,
+        );
+        // The row's width does not depend on the names, so a crossing settles in one more frame.
+        let cramped = Rc::clone(&self.actions_cramped);
+        let was_cramped = cramped.get();
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let now = bounds.size.width < Self::named_row_width(window, cx);
+                cramped.set(now);
+                if now != was_cramped {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        );
         h_flex()
             .id("sidebar-actions")
             .test_support()
+            .key_context(ACTIONS_CONTEXT)
+            .relative()
             .w_full()
             .px(style::SPACE_1)
             .pt(style::SPACE_1)
             .gap(style::SPACE_1)
+            .child(measure.absolute().size_full())
+            .child(new)
+            .child(import)
             .child(
                 h_flex()
                     .ml_auto()

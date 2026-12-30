@@ -14,8 +14,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Bounds, Focusable as _, Modifiers, Pixels, Point, TestAppContext,
-    VisualTestContext, point, px, rems, size,
+    AppContext as _, Bounds, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point,
+    px, rems, size,
 };
 use support::*;
 
@@ -533,21 +533,12 @@ fn the_arrows_walk_the_strip_and_wrap(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_strip_is_one_tab_stop_before_the_filter(cx: &mut TestAppContext) {
+fn the_strip_is_one_tab_stop_before_the_sidebar(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
-    let filter = s
-        .shell
-        .read_with(cx, |sh, _| sh.sidebar().clone())
-        .read_with(cx, |v, _| v.filter().clone());
-    let on_filter = |cx: &mut TestAppContext| {
-        cx.update_window(s.win, |_, w, cx| {
-            filter.read(cx).focus_handle(cx).is_focused(w)
-        })
-        .unwrap()
-    };
+    let on_new = |cx: &mut TestAppContext| holds_focus(cx, s.win, "sidebar-new");
     tab_to(cx, s.win, "strip-requests");
     press(cx, &s, "tab");
-    assert!(on_filter(cx), "Tab leaves the strip for the filter");
+    assert!(on_new(cx), "Tab leaves the strip for the sidebar");
     press(cx, &s, "shift-tab");
     assert_eq!(at(cx, &s), Some("strip-requests"));
     press(cx, &s, "shift-tab");
@@ -556,7 +547,7 @@ fn the_strip_is_one_tab_stop_before_the_filter(cx: &mut TestAppContext) {
     press(cx, &s, "tab");
     press(cx, &s, "end");
     press(cx, &s, "tab");
-    assert!(on_filter(cx));
+    assert!(on_new(cx));
     press(cx, &s, "shift-tab");
     assert_eq!(at(cx, &s), Some("strip-theme"));
 }

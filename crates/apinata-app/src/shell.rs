@@ -616,6 +616,10 @@ impl Shell {
                 }
             }
         }));
+        // The sidebar's own menus act and return the focus as the app menu does.
+        sidebar.update(cx, |s, _| {
+            s.set_menu_host(focus.clone(), Rc::clone(&stand_in))
+        });
         let mut shell = Shell {
             workspace,
             split,

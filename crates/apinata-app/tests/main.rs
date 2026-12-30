@@ -822,6 +822,7 @@ mod sidebar_multi_move;
 mod sidebar_multi_render;
 mod sidebar_multi_run;
 mod sidebar_narrow;
+mod sidebar_new_import;
 mod sidebar_paste;
 mod sidebar_paste_ui;
 mod sidebar_pending;

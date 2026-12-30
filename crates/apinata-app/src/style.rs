@@ -523,6 +523,12 @@ pub const SIDEBAR_MIN: Rems = ui(158.);
 /// which the narrowest sidebar adds to [`SIDEBAR_MIN`].
 pub const SIDEBAR_MIN_FIXED: Pixels = px(28.);
 
+/// What a button with an icon and a name is wide beside the name's own width: the kit's paddings,
+/// icon and gap.
+pub const NAMED_BUTTON_FACE: Rems = rems(2.5);
+/// Side of the square icon buttons at the sidebar's top.
+pub const SIDEBAR_ACTION: Rems = rems(2.);
+
 /// The narrowest a drag takes the sidebar at `window`'s zoom.
 pub fn sidebar_min(window: &Window) -> Pixels {
     resolve(SIDEBAR_MIN, window) + SIDEBAR_MIN_FIXED
