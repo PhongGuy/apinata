@@ -194,3 +194,25 @@ fn autosave_waits_for_the_answer_to_held_edits(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(disk(&dir).contains("newer"), "saved once answered");
 }
+
+#[gpui_kit::test]
+fn a_save_that_makes_the_file_of_a_folder_anew_says_it_saved(cx: &mut TestAppContext) {
+    let dir = write_tree(&[("opencollection.yml", ROOT), ("f/folder.yml", &folder("f"))]);
+    let model = open(cx, &dir);
+    let file = dir.path().join("f/folder.yml");
+    let target = Target::Folder(ip("f"));
+    fs::remove_file(&file).expect("rm");
+    send(cx, &model, Command::Reload(vec![file.clone()]));
+    let command = Command::Edit {
+        target: target.clone(),
+        edit: Edit::Docs("mine".into()),
+    };
+    run(cx, &model, command);
+    assert!(snap(cx, &model).stale.contains_key(&target));
+    notices(cx, &model);
+    run(cx, &model, Command::Save(target));
+    assert!(file.exists());
+    let text = "\"f\" was saved, but edits held back when its file changed on disk are still \
+                waiting. Choose Apply mine or Discard.";
+    assert_eq!(notices(cx, &model), warned(text));
+}

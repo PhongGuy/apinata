@@ -2857,9 +2857,11 @@ impl Actor {
                 .map_err(|e| failed(target, e))?;
         }
         let name = self.shown_name(target);
+        // A folder whose file is gone gets a new one.
+        let anew = matches!(target, Target::Folder(_)) && self.is_gone(target);
         let dirty = self.is_dirty(target);
         let written = self.write_held(target)?;
-        let wrote = dirty || written.is_some();
+        let wrote = anew || dirty || written.is_some();
         let c = &mut self.collection;
         let result = match target {
             Target::Request(path) => c.request_mut(path).ok_or_else(not_found)?.save(),
