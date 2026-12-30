@@ -86,7 +86,7 @@ fn in_head(first: &str, second: &str) -> String {
     )
 }
 
-fn start(sb: &Sandbox, col: &Path, role: Role) -> TeamSync {
+pub(super) fn start(sb: &Sandbox, col: &Path, role: Role) -> TeamSync {
     let config = TeamConfig::new(
         col.to_path_buf(),
         sb.path().join("copies"),
@@ -100,7 +100,7 @@ fn start(sb: &Sandbox, col: &Path, role: Role) -> TeamSync {
 }
 
 /// Wait until sync is up to date (`None`) or stopped with exactly this text.
-fn wait_for(sync: &TeamSync, blocked: Option<&str>) {
+pub(super) fn wait_for(sync: &TeamSync, blocked: Option<&str>) {
     let begun = Instant::now();
     loop {
         let status = sync.status();

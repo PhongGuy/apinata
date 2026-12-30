@@ -1,10 +1,14 @@
 //! A file on one side and a folder of the same name on the other: the pull stops and names it, and
 //! neither side is dropped.
 
-use super::case_pairs::{pulled, refused_by, theirs, told};
+use super::case_pairs::{pulled, refused_by, squashed, start, theirs, told, wait_for};
 use super::half_done::{snapshot, text};
 use super::own_files::on_main;
 use super::*;
+use crate::rewritten_history::{rewrite, shared};
+
+use apinata_core::commit_all;
+use apinata_core::team::Role;
 
 type Files<'a> = &'a [(&'a str, Option<&'a str>)];
 
@@ -321,4 +325,151 @@ fn a_refusal_leaves_nothing_behind() {
         .filter(|name| !name.starts_with("refs/apinata/team/"));
     assert_eq!(ours.collect::<Vec<_>>(), ["refs/apinata/pre-sync"]);
     assert!(no_rebase_left(&col));
+}
+
+/// What a push would send, renames as a delete and an add.
+fn sent(sb: &Sandbox, col: &Path) -> String {
+    let args = [
+        "diff",
+        "--name-status",
+        "--no-renames",
+        "origin/main",
+        "HEAD",
+    ];
+    sb.git(col, &args)
+}
+
+/// The base, my commit, theirs, then my file after `a` became `b`, and what I would send.
+type Renamed<'a> = (
+    Files<'a>,
+    Files<'a>,
+    (&'a str, Option<&'a str>),
+    &'a str,
+    &'a str,
+);
+
+#[test]
+fn renaming_mine_lets_the_pull_through() {
+    let rows: [Renamed<'_>; 3] = [
+        (
+            &[],
+            &[("a/x", Some("mine\n"))],
+            ("a", Some("theirs\n")),
+            "b/x",
+            "A\tb/x\n",
+        ),
+        (
+            &[],
+            &[("a", Some("mine\n"))],
+            ("a/x", Some("theirs\n")),
+            "b",
+            "A\tb\n",
+        ),
+        (
+            &[("a/x", Some("base\n"))],
+            &[("a/x", None), ("a", Some("mine\n"))],
+            ("a/n", Some("theirs\n")),
+            "b",
+            "D\ta/x\nA\tb\n",
+        ),
+    ];
+    for (base, mine, team, moved, want) in rows {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, base);
+        commit_mine(&sb, &col, mine);
+        theirs(&sb, &[team]);
+        assert_eq!(told(pulled(&sb, &col)), rename_mine("a"));
+        fs::rename(col.join("a"), col.join("b")).unwrap();
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+
+        let got = pulled(&sb, &col).unwrap();
+        assert!(
+            matches!(&got, RebasePulled::Conflicted { paths, .. } if paths.is_empty()),
+            "{got:?}"
+        );
+        assert_eq!(text(&col, moved), "mine\n");
+        assert_eq!(text(&col, team.0), "theirs\n");
+        assert_eq!(sent(&sb, &col), want);
+        assert!(clean(&sb, &col) && nothing_kept(&sb));
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+    }
+}
+
+#[test]
+fn sync_names_the_folder_and_goes_on_after_a_rename_and_retry() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    commit_mine(&sb, &col, &[("a/x", Some("mine\n"))]);
+    theirs(&sb, &[("a", Some("theirs\n"))]);
+    let sync = start(&sb, &col, Role::Write);
+    wait_for(&sync, Some(&rename_mine("a")));
+    fs::rename(col.join("a"), col.join("b")).unwrap();
+    sync.retry();
+    wait_for(&sync, None);
+    let origin = sb.path().join("origin.git");
+    let has = |name: &str| sb.git(&origin, &["show", &format!("main:{name}")]);
+    assert_eq!((has("a"), has("b/x")), ("theirs\n".into(), "mine\n".into()));
+}
+
+#[test]
+fn a_reader_is_told_to_ask_for_another_name() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    commit_mine(&sb, &col, &[("a/x", Some("mine\n"))]);
+    let local = rev(&sb, &col, "HEAD");
+    theirs(&sb, &[("a", Some("theirs\n"))]);
+    let sync = start(&sb, &col, Role::Read);
+    let ask = "You and your team both have a, but only one of them is a folder. Nothing was \
+               changed. Ask a teammate to rename theirs, then try again.";
+    wait_for(&sync, Some(ask));
+    assert_eq!(rev(&sb, &col, "HEAD"), local);
+    assert_eq!(text(&col, "a/x"), "mine\n");
+}
+
+#[test]
+fn a_squash_is_refused_too_and_keeps_one_commit() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    commit_mine(&sb, &col, &[("c.txt", Some("s3cr3t\n"))]);
+    commit_mine(
+        &sb,
+        &col,
+        &[("c.txt", Some("fixed\n")), ("a/x", Some("mine\n"))],
+    );
+    theirs(&sb, &[("a", Some("theirs\n"))]);
+    let files = snapshot(&col);
+    assert_eq!(told(squashed(&sb, &col)), rename_mine("a"));
+    assert_eq!(snapshot(&col), files);
+    assert!(clean(&sb, &col) && nothing_kept(&sb));
+    let count = ["rev-list", "--count", "origin/main..HEAD"];
+    assert_eq!(sb.git(&col, &count), "1\n");
+
+    fs::rename(col.join("a"), col.join("b")).unwrap();
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+    pulled(&sb, &col).unwrap();
+    let log = sb.git(&col, &["log", "-p", "--format=%h", "origin/main..HEAD"]);
+    assert!(log.contains("fixed") && !log.contains("s3cr3t"), "{log}");
+}
+
+#[test]
+fn a_replaced_history_is_refused_too_until_i_rename_mine() {
+    let sb = Sandbox::new();
+    let col = shared(&sb);
+    commit_mine(&sb, &col, &[("a/x", Some("mine\n"))]);
+    rewrite(&sb, "last");
+    theirs(&sb, &[("a", Some("theirs\n"))]);
+    refused_by(pulled, &sb, &col, &rename_mine("a"));
+    assert!(nothing_kept(&sb));
+
+    fs::rename(col.join("a"), col.join("b")).unwrap();
+    assert!(commit_all(&col, "m", &sb.options()).unwrap().is_some());
+    let got = pulled(&sb, &col).unwrap();
+    assert!(
+        matches!(&got, RebasePulled::Rewritten { files: 2, conflicts, .. } if conflicts.is_empty()),
+        "{got:?}"
+    );
+    assert_eq!(text(&col, "a"), "theirs\n");
+    // What the team removed stays gone.
+    assert_eq!(sent(&sb, &col), "A\tb/x\n");
+    assert!(clean(&sb, &col) && nothing_kept(&sb));
 }
