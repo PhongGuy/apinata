@@ -1192,6 +1192,7 @@ fn windows_runs_on_every_push_and_pull_request() {
             "cargo test -p apinata-core --locked --lib document::write_info_tests::",
             "cargo test -p apinata-core --locked --test integration edit_info::",
             "cargo test -p apinata-core --locked --test integration cut_siblings::",
+            "cargo test -p apinata-core --locked --test integration import_place::",
             "cargo test -p apinata-core --locked --lib in_place::",
             "cargo test -p apinata-core --locked --lib collection::settings_name::",
             "cargo test -p apinata-core --locked --test integration in_place_names::",
