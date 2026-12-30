@@ -124,3 +124,28 @@ fn a_restore_after_a_prune_keeps_the_old_order_when_the_tail_allows() {
     assert_eq!(seq(&a, "b.yml"), "seq: 2");
     assert_eq!(seq(&a, "c.yml"), "seq: 3");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_cannot_be_opened_is_named_by_the_cli_and_the_mcp_tool() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let a = Copy::new();
+    a.item(&["rm", "users/get.yml"]).code(0);
+    let users = a.root().join("users");
+    let mode = |mode| fs::set_permissions(&users, fs::Permissions::from_mode(mode)).expect("chmod");
+    mode(0o000);
+    if fs::read_dir(&users).is_ok() {
+        mode(0o755);
+        return; // running as root: permissions do not block reads
+    }
+    let text = "cannot restore users/get.yml: its folder users can't be opened, so nothing was \
+                changed; allow access to it, then restore again";
+    let cli = a.item(&["restore"]);
+    let mcp = a.mcp("restore_item", json!({})).await;
+    mode(0o755);
+    cli.code(3).stdout("").stderr(format!("error: {text}\n"));
+    assert_eq!(mcp.expect_err("refused"), text);
+    a.item(&["restore"])
+        .code(0)
+        .stdout("restored users/get.yml\n");
+}

@@ -82,7 +82,8 @@ fn restoring_puts_the_files_and_the_sibling_numbers_back() {
     let trashed = c.trash(&ip("f"), &bin).expect("trashes");
     assert!(!exists(&dir, "f") && c.folder(&ip("f")).is_none());
     assert_eq!(disk_seq(&dir, "c.yml"), Some(2));
-    c.restore_trashed(&trashed, &bin).expect("restores");
+    let back = c.restore_trashed(&trashed, &bin).expect("restores");
+    assert_eq!(back.renumber_failure(), None);
     assert!(exists(&dir, "f/x.yml"));
     assert!(c.request(&ip("f/x.yml")).is_some() && c.folder(&ip("f")).is_some());
     assert_eq!(disk_seq(&dir, "c.yml"), Some(3));

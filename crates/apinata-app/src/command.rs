@@ -8,10 +8,10 @@ use apinata_core::import::{
 };
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
-    Assertion, AuthSpec, BodySpec, ClientCertificate, CollectionProxy, DropTarget, EnvVariable,
-    GlobalEnvironments, GrpcMethodType, ItemPath, KeyValue, Param, PlanOptions, PostResponseVar,
-    ProtobufConfig, RequestKind, RequestSettings, RunPlan, ScriptPhase, TreeError, VarContext,
-    Variable, VariableSet,
+    Assertion, AuthSpec, BlockedBy, BodySpec, ClientCertificate, CollectionProxy, DropTarget,
+    EnvVariable, GlobalEnvironments, GrpcMethodType, ItemPath, KeyValue, Param, PlanOptions,
+    PostResponseVar, ProtobufConfig, RequestKind, RequestSettings, RestoreBlocker, RunPlan,
+    ScriptPhase, TreeError, VarContext, Variable, VariableSet,
 };
 
 /// The document a command addresses.
@@ -976,20 +976,24 @@ pub struct Notice {
     pub kind: NoticeKind,
 }
 
-/// Why `item` of the collection at `root` can't be restored while `blocker`, as
-/// [`apinata_core::restore_blocker`] found it, is in the way.
-pub fn not_restored_why(root: &Path, item: &ItemPath, blocker: &ItemPath) -> String {
-    if blocker == item {
-        let path = item.to_path(root);
-        return TreeError::RestoreClash { path }.to_string();
-    }
+/// Why `item` of the collection at `root` can't be restored while `blocker` is in the way.
+pub fn not_restored_why(root: &Path, item: &ItemPath, blocker: &RestoreBlocker) -> String {
     // The root's item path is empty, so it is named by where it is on disk.
-    let folder = if blocker.is_root() {
+    let folder = if blocker.at.is_root() {
         root.display().to_string()
     } else {
-        blocker.to_string()
+        blocker.at.to_string()
     };
-    format!("\"{folder}\" is no longer a real folder. Put it back, then undo again")
+    match blocker.why {
+        BlockedBy::Taken => {
+            let path = item.to_path(root);
+            TreeError::RestoreClash { path }.to_string()
+        }
+        BlockedBy::Unreadable => {
+            format!("\"{folder}\" can't be opened. Allow access to it, then undo again")
+        }
+        _ => format!("\"{folder}\" is no longer a real folder. Put it back, then undo again"),
+    }
 }
 
 /// The outcome a [`Notice`] reports.

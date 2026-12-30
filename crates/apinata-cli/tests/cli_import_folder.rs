@@ -178,3 +178,29 @@ fn a_traversing_or_absolute_folder_is_rejected_and_nothing_is_written() {
     }
     assert_eq!(tree(parent.path()), before);
 }
+
+#[test]
+fn every_item_the_import_lists_is_on_the_disk() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = collection(parent.path());
+    let request = r#""request":{"method":"GET","url":"http://127.0.0.1:1/x"}"#;
+    let input = format!(
+        r#"{{"info":{{"name":"Dots","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"}},
+        "item":[{{"name":".hidden","item":[{{"name":"in",{request}}}]}},{{"name":".dotreq",{request}}}]}}"#
+    );
+    let file = parent.path().join("src.json");
+    fs::write(&file, input).unwrap();
+    let out = apinata()
+        .args(["import", "collection", "--no-keychain"])
+        .arg(&file)
+        .arg("--into")
+        .arg(&root)
+        .args(["--folder", "sub"])
+        .assert()
+        .code(0);
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    for item in ["sub/.hidden", "sub/.hidden/in.yml", "sub/.dotreq.yml"] {
+        assert!(text.lines().any(|line| line == item), "{item}: {text}");
+        assert!(root.join(item).exists(), "{item}");
+    }
+}

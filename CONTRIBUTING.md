@@ -226,7 +226,7 @@ screenshots. Install the server at the tag the pilot crate builds against
 (`gpui-pilot-host` in `tools/apinata-pilot/Cargo.toml`):
 
 ```sh
-cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.17.0 gpui-pilot
+cargo install --locked --git https://github.com/PhongGuy/gpui-pilot --tag v0.17.1 gpui-pilot
 ```
 
 `.mcp.json` registers it as `gpui-pilot mcp`, and `gpui-pilot.toml` says how

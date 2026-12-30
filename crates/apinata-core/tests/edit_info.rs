@@ -70,7 +70,8 @@ fn a_delete_and_its_undo_renumber_in_the_text() {
     let bin = FakeBin::new(true);
     let trashed = c.trash(&ip("a.yml"), &bin).expect("trashes");
     assert_seqs(&dir, &c, [1, 2, 3, 4]);
-    c.restore_trashed(&trashed, &bin).expect("restores");
+    let back = c.restore_trashed(&trashed, &bin).expect("restores");
+    assert_eq!(back.renumber_failure(), None);
     assert_seqs(&dir, &c, [2, 3, 4, 5]);
     c.delete(&ip("a.yml")).expect("deletes");
     assert_seqs(&dir, &c, [1, 2, 3, 4]);

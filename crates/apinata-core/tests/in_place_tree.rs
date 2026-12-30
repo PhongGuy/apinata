@@ -4,9 +4,9 @@
 use crate::tree_support;
 
 use apinata_core::{
-    AdoptError, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, IgnorePolicy,
-    ItemKind, ItemPath, OpenOptions, Trash, TrashError, TrashHandle, TrashLog, TreeError, item_ops,
-    restore_blocker,
+    AdoptError, BlockedBy, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget,
+    IgnorePolicy, ItemKind, ItemPath, OpenOptions, Trash, TrashError, TrashHandle, TrashLog,
+    TreeError, item_ops, restore_blocker,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -174,7 +174,8 @@ fn a_restore_into_a_swapped_folder_is_refused_and_can_be_repeated() {
             .expect("rm the link");
         fs::rename(dir.path().join("kept"), dir.path().join("f")).expect("back");
         c.reload();
-        c.restore_trashed(&trashed, &bin).expect("restores");
+        let back = c.restore_trashed(&trashed, &bin).expect("restores");
+        assert_eq!(back.renumber_failure(), None);
         assert!(exists(&dir, item));
     }
 }
@@ -375,7 +376,7 @@ fn a_prune_whose_folder_cannot_be_looked_at_is_refused_with_a_path_in_the_collec
     let ((dir, mut c), bin) = (tree(), Bin::new());
     let logs = TempDir::new().expect("tempdir");
     let log = TrashLog::new(logs.path());
-    pruned(&mut c, &bin, &log, &["f/g/y.yml"]);
+    pruned(&mut c, &bin, &log, &["a.yml", "f/g/y.yml", "f/x.yml"]);
     let guard = crate::common::ModeGuard::set(dir.path().join("f"), 0o000);
     if fs::read_dir(dir.path().join("f")).is_ok() {
         return; // running as root: permissions do not block reads
@@ -384,33 +385,71 @@ fn a_prune_whose_folder_cannot_be_looked_at_is_refused_with_a_path_in_the_collec
     assert_eq!(
         err.to_string(),
         "cannot restore this prune; nothing in the collection was changed:\n\
-         f/g/y.yml: f/g: Permission denied (os error 13)"
+         f/x.yml: its folder f can't be opened; allow access to it, then restore again\n\
+         f/g/y.yml: its folder f can't be opened; allow access to it, then restore again"
     );
+    assert_eq!(bin.len(), 3, "all are still in the trash");
     guard.restore();
     c.reload();
     item_ops::restore_prune(&mut c, &bin, &log, "run").expect("restores");
-    assert!(exists(&dir, "f/g/y.yml"));
+    assert_eq!(bin.len(), 0);
+    assert!(exists(&dir, "f/g/y.yml") && exists(&dir, "f/x.yml"));
 }
 
 #[test]
 fn what_blocks_a_restore_is_the_outermost_folder_that_is_not_real_or_the_taken_name() {
     let ((dir, _), out) = (tree(), outside());
     let root = dir.path();
-    let blocker = |item: &str| restore_blocker(root, &ip(item));
+    let blocker = |item: &str| restore_blocker(root, &ip(item)).map(|b| (b.at, b.why));
     assert_eq!(blocker("new.yml"), None);
     assert_eq!(blocker("f/g/new.yml"), None);
-    assert_eq!(blocker("f/x.yml"), Some(ip("f/x.yml")), "taken by a file");
-    assert_eq!(blocker("f/g"), Some(ip("f/g")), "taken by a folder");
+    assert_eq!(
+        blocker("f/x.yml"),
+        Some((ip("f/x.yml"), BlockedBy::Taken)),
+        "taken by a file"
+    );
+    assert_eq!(
+        blocker("f/g"),
+        Some((ip("f/g"), BlockedBy::Taken)),
+        "taken by a folder"
+    );
     link(&root.join("nowhere"), &root.join("f/dangling.yml"));
-    assert_eq!(blocker("f/dangling.yml"), Some(ip("f/dangling.yml")));
-    assert_eq!(blocker("gone/deep/new.yml"), Some(ip("gone")), "missing");
-    assert_eq!(blocker("a.yml/new.yml"), Some(ip("a.yml")), "a file");
+    assert_eq!(
+        blocker("f/dangling.yml"),
+        Some((ip("f/dangling.yml"), BlockedBy::Taken))
+    );
+    assert_eq!(
+        blocker("gone/deep/new.yml"),
+        Some((ip("gone"), BlockedBy::NotAFolder)),
+        "missing"
+    );
+    assert_eq!(
+        blocker("a.yml/new.yml"),
+        Some((ip("a.yml"), BlockedBy::NotAFolder)),
+        "a file"
+    );
     swap(&dir, "f/g", &out.path().join("g"));
-    assert_eq!(blocker("f/g/new.yml"), Some(ip("f/g")), "a nested link");
+    assert_eq!(
+        blocker("f/g/new.yml"),
+        Some((ip("f/g"), BlockedBy::NotAFolder)),
+        "a nested link"
+    );
     assert_eq!(blocker("f/new.yml"), None, "beside it");
     swap(&dir, "f", out.path());
-    assert_eq!(blocker("f/g/new.yml"), Some(ip("f")), "the outer one");
-    assert_eq!(blocker("f/x.yml"), Some(ip("f")), "before the taken name");
+    assert_eq!(
+        blocker("f/g/new.yml"),
+        Some((ip("f"), BlockedBy::NotAFolder)),
+        "the outer one"
+    );
+    assert_eq!(
+        blocker("f/x.yml"),
+        Some((ip("f"), BlockedBy::NotAFolder)),
+        "before the taken name"
+    );
+    let below_a_file = restore_blocker(&root.join("a.yml/c"), &ip("new.yml"));
+    let why = below_a_file.map(|b| (b.at, b.why));
+    let gone = Some((ItemPath::root(), BlockedBy::NotAFolder));
+    assert_eq!(why, gone, "a file is above the root");
     let elsewhere = TempDir::new().expect("tempdir");
     let via = elsewhere.path().join("via");
     link(root, &via);
@@ -445,7 +484,8 @@ fn a_restore_does_not_make_a_missing_folder_again() {
     assert_eq!(bin.0.len(), 1, "it is still in the trash");
     fs::rename(dir.path().join("kept"), dir.path().join("f")).expect("back");
     // Not reloaded: the fix may be a moment old.
-    c.restore_trashed(&trashed, &bin).expect("restores");
+    let back = c.restore_trashed(&trashed, &bin).expect("restores");
+    assert_eq!(back.renumber_failure(), None);
     assert!(exists(&dir, "f/g/y.yml"));
     assert!(c.request(&ip("f/g/y.yml")).is_some(), "and loaded");
 }
@@ -463,7 +503,8 @@ fn a_restore_below_a_folder_that_cannot_be_looked_into_is_refused_as_changed() {
     assert!(matches!(err, TreeError::ChangedOnDisk { .. }), "{err:?}");
     assert_eq!(bin.len(), 1, "it is still in the trash");
     guard.restore();
-    c.restore_trashed(&trashed, &bin).expect("restores");
+    let back = c.restore_trashed(&trashed, &bin).expect("restores");
+    assert_eq!(back.renumber_failure(), None);
     assert!(exists(&dir, "f/g/y.yml"));
     assert!(c.request(&ip("f/g/y.yml")).is_some(), "and loaded");
 }
@@ -485,7 +526,8 @@ fn a_restore_reads_the_folder_that_is_back_and_leaves_other_changes_to_a_reload(
         assert_eq!(c.request(&x).is_some(), unsaved);
         fs::rename(&aside, dir.path().join("f")).expect("back");
         fs::write(dir.path().join("a.yml"), request("other", 1)).expect("write");
-        c.restore_trashed(&trashed, &bin).expect("restores");
+        let back = c.restore_trashed(&trashed, &bin).expect("restores");
+        assert_eq!(back.renumber_failure(), None);
         assert!(c.request(&y).is_some(), "loaded");
         let x = c.request(&x).expect("its neighbour too");
         assert_eq!(
@@ -555,7 +597,8 @@ fn a_restore_never_loads_a_renamed_folder_under_its_old_name() {
             c.reload();
             assert!(c.folder(&ip("F")).is_some());
         }
-        c.restore_trashed(&trashed, &bin).expect("restores");
+        let back = c.restore_trashed(&trashed, &bin).expect("restores");
+        assert_eq!(back.renumber_failure(), None);
         assert!(exists(&dir, "F/g/y.yml"));
         assert!(c.folder(&ip("f/g")).is_none(), "unsaved: {unsaved}");
         if unsaved {
@@ -594,7 +637,10 @@ fn a_restore_is_refused_for_its_place_exactly_when_something_blocks_it() {
         change(&dir, out.path());
         let blocked = restore_blocker(dir.path(), &item).is_some();
         let refused = match c.restore_trashed(&trashed, &bin) {
-            Ok(()) => false,
+            Ok(back) => {
+                assert_eq!(back.renumber_failure(), None, "{what}");
+                false
+            }
             Err(TreeError::ChangedOnDisk { .. } | TreeError::RestoreClash { .. }) => true,
             Err(e) => panic!("{what}: {e:?}"),
         };
@@ -1734,4 +1780,79 @@ fn a_conflict_copy_in_a_folder_that_cannot_be_listed_is_refused() {
         "{result:?}"
     );
     assert_eq!(loaded(&c), before);
+}
+
+#[test]
+fn a_restore_whose_siblings_cannot_be_numbered_is_still_a_restore() {
+    let ((dir, mut c), out, bin) = (tree(), outside(), Bin::new());
+    let trashed = c.trash(&ip("a.yml"), &bin).expect("trashes");
+    swap(&dir, "f", out.path());
+    let before = listing(out.path());
+    let back = c.restore_trashed(&trashed, &bin).expect("it is back");
+    let why = back.renumber_failure().expect("`f` kept its number");
+    assert!(
+        why.ends_with("changed on disk since it was loaded"),
+        "{why}"
+    );
+    assert!(exists(&dir, "a.yml"));
+    assert_eq!(bin.len(), 0);
+    assert_eq!(listing(out.path()), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restore_below_a_closed_folder_names_that_folder_and_keeps_the_record() {
+    for item in ["f/g/y.yml", "f/x.yml"] {
+        let ((dir, mut c), bin) = (tree(), Bin::new());
+        let logs = TempDir::new().expect("tempdir");
+        let log = TrashLog::new(logs.path());
+        item_ops::trash_item_logged(&mut c, item, &bin, Some(&log)).expect("trashes");
+        let closed = crate::common::ModeGuard::set(dir.path().join("f"), 0o000);
+        if fs::read_dir(dir.path().join("f")).is_ok() {
+            return; // running as root: permissions do not block reads
+        }
+        let err = item_ops::restore_last_trashed(&mut c, &bin, &log).expect_err("refused");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "cannot restore {item}: its folder f can't be opened, so nothing was changed; \
+                 allow access to it, then restore again"
+            )
+        );
+        assert_eq!(bin.len(), 1, "it is still in the trash");
+        closed.restore();
+        c.reload();
+        item_ops::restore_last_trashed(&mut c, &bin, &log).expect("restores");
+        assert!(exists(&dir, item));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_looked_into_blocks_what_is_below_it() {
+    use BlockedBy::{NotAFolder, Unreadable};
+    let ((dir, _), out) = (tree(), outside());
+    let blocker = |item: &str| restore_blocker(dir.path(), &ip(item)).map(|b| (b.at, b.why));
+    let closed = crate::common::ModeGuard::set(dir.path().join("f"), 0o000);
+    if fs::read_dir(dir.path().join("f")).is_ok() {
+        return; // running as root: permissions do not block reads
+    }
+    // Whether the name is taken there can't be told.
+    for item in ["f/x.yml", "f/new.yml", "f/g/new.yml", "f/gone/new.yml"] {
+        assert_eq!(blocker(item), Some((ip("f"), Unreadable)), "{item}");
+    }
+    assert_eq!(blocker("t/new.yml"), None, "beside it");
+    closed.restore();
+    let inner = crate::common::ModeGuard::set(dir.path().join("f/g"), 0o000);
+    assert_eq!(blocker("f/g/new.yml"), Some((ip("f/g"), Unreadable)));
+    assert_eq!(blocker("f/new.yml"), None, "above it");
+    inner.restore();
+    // Behind a link nothing is asked.
+    let _behind = crate::common::ModeGuard::set(out.path().join("g"), 0o000);
+    swap(&dir, "f", out.path());
+    assert_eq!(blocker("f/g/new.yml"), Some((ip("f"), NotAFolder)));
+    let _root = crate::common::ModeGuard::set(dir.path(), 0o000);
+    let root = Some((ItemPath::root(), Unreadable));
+    assert_eq!(blocker("new.yml"), root);
+    assert_eq!(blocker("t/new.yml"), root);
 }
