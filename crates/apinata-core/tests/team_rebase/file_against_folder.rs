@@ -12,7 +12,7 @@ use apinata_core::team::{ClashError, Role};
 
 type Files<'a> = &'a [(&'a str, Option<&'a str>)];
 
-fn rename_mine(name: &str) -> String {
+pub(super) fn rename_mine(name: &str) -> String {
     format!(
         "You and your team both have {name}, but only one of them is a folder. Nothing was \
          changed. Rename yours, then try again."
@@ -20,7 +20,7 @@ fn rename_mine(name: &str) -> String {
 }
 
 /// Commits `files` here. A folder that a deletion leaves empty goes too, so a file can follow.
-fn commit_mine(sb: &Sandbox, col: &Path, files: Files<'_>) {
+pub(super) fn commit_mine(sb: &Sandbox, col: &Path, files: Files<'_>) {
     for (rel, text) in files {
         if let Some(text) = text {
             write(col, rel, text);
@@ -35,7 +35,7 @@ fn commit_mine(sb: &Sandbox, col: &Path, files: Files<'_>) {
 }
 
 /// Nothing of a conflict was kept outside the repository.
-fn nothing_kept(sb: &Sandbox) -> bool {
+pub(super) fn nothing_kept(sb: &Sandbox) -> bool {
     let kept = ["copies", "copies.deleted"];
     kept.iter().all(|dir| !sb.path().join(dir).exists())
 }
@@ -231,7 +231,7 @@ fn beside_a_submodule(sb: &Sandbox, mine: impl Fn(&Path), moved: bool) -> PathBu
 }
 
 /// Stages `a` as a submodule at the commit whose id is `digit` 40 times.
-fn put_submodule(sb: &Sandbox, repo: &Path, digit: &str) {
+pub(super) fn put_submodule(sb: &Sandbox, repo: &Path, digit: &str) {
     let entry = format!("160000,{},a", digit.repeat(40));
     sb.git(repo, &["update-index", "--add", "--cacheinfo", &entry]);
 }
@@ -328,7 +328,7 @@ fn a_refusal_leaves_nothing_behind() {
 }
 
 /// What a push would send, renames as a delete and an add.
-fn sent(sb: &Sandbox, col: &Path) -> String {
+pub(super) fn sent(sb: &Sandbox, col: &Path) -> String {
     let args = [
         "diff",
         "--name-status",
@@ -384,7 +384,7 @@ fn renaming_mine_lets_the_pull_through() {
 
         let got = pulled(&sb, &col).unwrap();
         assert!(
-            matches!(&got, RebasePulled::Conflicted { paths, .. } if paths.is_empty()),
+            matches!(got, RebasePulled::Rebased { unpushed: 1, .. }),
             "{got:?}"
         );
         assert_eq!(text(&col, moved), "mine\n");

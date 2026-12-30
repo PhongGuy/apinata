@@ -1399,7 +1399,7 @@ fn their_accented_case_rename_beside_a_conflict_is_whole_or_nothing() {
 
 /// Commits in `col` are signed by a program that runs `lines`.
 #[cfg(unix)]
-fn signs_with(sb: &Sandbox, col: &Path, lines: &str) {
+pub(super) fn signs_with(sb: &Sandbox, col: &Path, lines: &str) {
     let body = format!("#!/bin/sh\ncat > /dev/null\n{lines}");
     let gpg = sb.fake_tool("signer", "gpg", &body).join("gpg");
     sb.git(col, &["config", "gpg.program", gpg.to_str().unwrap()]);

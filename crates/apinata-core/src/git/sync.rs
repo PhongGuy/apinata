@@ -134,6 +134,13 @@ pub enum SyncError {
         /// Relative to the repository's top folder.
         paths: Vec<String>,
     },
+    /// The branch and its upstream share no commit; nothing was changed.
+    #[error(
+        "Your copy and the team's have no commit in common, so they can't be joined. Nothing was \
+         changed. Close Apinata and copy this folder to another place. Then run git reset --hard \
+         \"@{{u}}\" in this folder and put back only what you changed."
+    )]
+    NoSharedCommit,
     /// Git has no name and email to record the replayed commits with; nothing changed.
     #[error("git needs your name and email before it can replay local commits")]
     NoIdentity,

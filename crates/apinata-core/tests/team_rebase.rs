@@ -2,6 +2,7 @@
 //! keeps local bytes outside the repository before it resets.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
+mod both_tips;
 mod case_pairs;
 mod env_guard;
 mod file_against_folder;
