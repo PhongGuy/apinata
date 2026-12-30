@@ -108,6 +108,28 @@ pub enum Sibling<'a> {
     Opaque(&'a OpaqueItem),
 }
 
+/// What an item file is loaded as.
+enum LoadedItem {
+    Request(RequestFile),
+    /// An item of another type, and the error that a collection reports for it.
+    Opaque(OpaqueItem, FileError),
+    Broken(FileError),
+}
+
+impl LoadedItem {
+    /// Load the item file at `path`. A request is tried first, so no kind of request is ever
+    /// taken for an unknown type.
+    fn load(path: &Path) -> LoadedItem {
+        match RequestFile::load(path) {
+            Ok(request) => LoadedItem::Request(request),
+            Err(error) => match OpaqueItem::load(path) {
+                Some(opaque) => LoadedItem::Opaque(opaque, error),
+                None => LoadedItem::Broken(error),
+            },
+        }
+    }
+}
+
 /// An environment file from `environments/`.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -753,14 +775,15 @@ fn next_sub_dir(
             && is_item_file(&file_name)
             && !(is_root && file_name == WORKSPACE_FILE)
         {
-            match RequestFile::load(&path) {
-                Ok(request) => folder.requests.push(request),
+            match LoadedItem::load(&path) {
+                LoadedItem::Request(request) => folder.requests.push(request),
                 // A rejected file stays a load error; one of another request type also joins
                 // the folder's items so it keeps its place in the ordering.
-                Err(e) => {
+                LoadedItem::Opaque(opaque, e) => {
                     errors.push(e);
-                    folder.opaque.extend(OpaqueItem::load(&path));
+                    folder.opaque.push(opaque);
                 }
+                LoadedItem::Broken(e) => errors.push(e),
             }
         }
     }

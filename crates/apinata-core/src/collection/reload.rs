@@ -4,7 +4,7 @@
 
 use super::settings_name::{fixed_paths, settings_part};
 use super::{
-    Collection, ENVIRONMENTS_DIR, Environment, FOLDER_FILE, Folder, Ignore, ROOT_FILE,
+    Collection, ENVIRONMENTS_DIR, Environment, FOLDER_FILE, Folder, Ignore, LoadedItem, ROOT_FILE,
     WORKSPACE_FILE, is_item_file, name_order, resolved_folder, sort_lists, walk,
 };
 use crate::config_file::FolderFile;
@@ -12,7 +12,6 @@ use crate::document::{DiskState, Document, Refresh, hash_bytes, read_regular};
 use crate::error::FileError;
 use crate::in_place::{Listings, check_folders};
 use crate::item_path::ItemPath;
-use crate::opaque::OpaqueItem;
 use crate::request::RequestFile;
 use std::collections::BTreeSet;
 use std::fs;
@@ -590,8 +589,13 @@ impl Collection {
             .as_ref()
             .is_err_and(|e| e.kind() == ErrorKind::NotFound);
         let loaded = match hidden {
-            true => Err(FileError::new(full, "ignored")),
-            false => RequestFile::load(full),
+            true => LoadedItem::Broken(FileError::new(full, "ignored")),
+            false => LoadedItem::load(full),
+        };
+        let (loaded, other) = match loaded {
+            LoadedItem::Request(fresh) => (Ok(fresh), None),
+            LoadedItem::Opaque(fresh, error) => (Err(error), Some(fresh)),
+            LoadedItem::Broken(error) => (Err(error), None),
         };
         match loaded {
             Ok(fresh) => {
@@ -634,7 +638,7 @@ impl Collection {
                     folder.requests.remove(i);
                     changes.push(change(ChangeKind::Removed, ItemKind::Request));
                 }
-                match (OpaqueItem::load(full).filter(|_| !hidden), opaque) {
+                match (other, opaque) {
                     (Some(fresh), Some(i)) => {
                         let refreshed = folder.opaque[i]
                             .document_mut()

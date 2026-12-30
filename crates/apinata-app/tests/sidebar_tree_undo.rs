@@ -622,3 +622,19 @@ fn the_oldest_of_ten_stacked_steps_undoes_byte_identically(cx: &mut TestAppConte
     }
     assert_eq!(all_bytes(&s.root), before);
 }
+
+#[gpui_kit::test]
+fn a_rename_to_a_name_kept_for_settings_shows_undoes_and_redoes(cx: &mut TestAppContext) {
+    let (_col, s) = start(cx);
+    expand(cx, &s, "users");
+    rename(cx, &s, "users/get.yml", "opencollection");
+    let numbered = "users/opencollection 1.yml";
+    assert!(exists(&s, numbered));
+    assert_eq!(children(cx, &s, "users"), [numbered]);
+    focus_tree(cx, &s);
+    press(cx, &s, &secondary("z"));
+    assert_eq!(children(cx, &s, "users"), ["users/get.yml"]);
+    press(cx, &s, &secondary("shift-z"));
+    assert_eq!(children(cx, &s, "users"), [numbered]);
+    assert!(exists(&s, numbered) && !exists(&s, "users/get.yml"));
+}

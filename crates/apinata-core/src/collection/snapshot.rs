@@ -37,10 +37,6 @@ pub enum SnapshotError {
     Parse(String),
 }
 
-/// Every `info.type` a request file takes, each also the key of its request mapping. One list
-/// for reading a snapshot back and for finding its mapping, so no kind is stored unreadable.
-const REQUEST_KEYS: &[&str] = &["http", "graphql", "websocket", "socketio", "mcp", "grpc"];
-
 impl DraftSnapshot {
     /// The snapshot as JSON; `"null"` (which [`DraftSnapshot::from_json`] refuses) when the
     /// mapping has a key JSON cannot hold.
@@ -56,7 +52,7 @@ impl DraftSnapshot {
             serde_json::from_str(json).map_err(|e| SnapshotError::Parse(e.to_string()))?;
         let key = match root.get("info").and_then(|i| i.get("type")) {
             None => "http",
-            Some(Value::String(k)) if REQUEST_KEYS.contains(&k.as_str()) => k.as_str(),
+            Some(Value::String(k)) if RequestKind::from_type(k).is_some() => k.as_str(),
             Some(_) => {
                 return Err(SnapshotError::Parse("not a request of a known type".into()));
             }
@@ -111,15 +107,15 @@ impl DraftSnapshot {
         &mut self.root
     }
 
-    /// The key of the request mapping: the `REQUEST_KEYS` entry `info.type` names when its
+    /// The key of the request mapping: the one `info.type` names when its
     /// mapping is present, else `http`, as the request is dispatched.
     pub(crate) fn request_key(&self) -> &'static str {
         let named = match self.root.get("info").and_then(|i| i.get("type")) {
-            Some(Value::String(k)) => REQUEST_KEYS.iter().find(|key| *key == k),
+            Some(Value::String(k)) => RequestKind::from_type(k).map(RequestKind::key),
             _ => None,
         };
         match named {
-            Some(key) if self.root.get(*key).is_some_and(Value::is_mapping) => key,
+            Some(key) if self.root.get(key).is_some_and(Value::is_mapping) => key,
             _ => "http",
         }
     }

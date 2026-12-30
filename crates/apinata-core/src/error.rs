@@ -1156,6 +1156,31 @@ impl std::fmt::Display for DiskAction {
     }
 }
 
+/// What a refused item name is kept for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeptName {
+    /// A settings file has this name, so no request is called so.
+    Settings,
+    /// A folder in the root has `environments` in its name.
+    Environments,
+}
+
+/// Why `name` is refused, and a way out where the name is `kept` for something.
+fn invalid_name(name: &str, kept: Option<KeptName>) -> String {
+    match kept {
+        None => format!("`{name}` is not a valid name"),
+        Some(KeptName::Settings) => format!(
+            "a request cannot be called `{name}`, because that file name is kept for settings. \
+             Choose another name, such as `{name} 1`"
+        ),
+        Some(KeptName::Environments) => "a folder here cannot have `environments` in its name, \
+             because that is kept for the collection's environments. Choose another name, or \
+             create it inside another folder"
+            .to_owned(),
+    }
+}
+
 /// Why a tree operation was refused or failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -1167,10 +1192,12 @@ pub enum TreeError {
         item: ItemPath,
     },
     /// The name cannot be a file or directory name.
-    #[error("`{name}` is not a valid name")]
+    #[error("{}", invalid_name(name, *kept))]
     InvalidName {
         /// The name asked for.
         name: String,
+        /// What the name is kept for, when that is why.
+        kept: Option<KeptName>,
     },
     /// The request already has an example by that name.
     #[error("{item} already has an example named `{name}`")]

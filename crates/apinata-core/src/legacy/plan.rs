@@ -29,6 +29,8 @@ pub struct ConversionPlan {
     name: String,
     /// Each YAML document to write, (path relative to `root`, text), sorted by path.
     pub(super) files: Vec<(PathBuf, String)>,
+    /// Each request whose file name is kept for settings, with the name it gets instead.
+    renamed: Vec<(PathBuf, PathBuf)>,
     pub(super) copies: Vec<PathBuf>,
     pub(super) removals: Vec<PathBuf>,
     /// SHA-256 of every source the conversion consumes, taken before it was read for planning.
@@ -66,6 +68,22 @@ impl ConversionPlan {
     /// The YAML files the conversion creates, relative to the root, sorted.
     pub fn created(&self) -> Vec<PathBuf> {
         self.files.iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    /// One sentence for each request that gets another file name, because its own is kept for
+    /// settings and would hide it.
+    pub fn notes(&self) -> Vec<String> {
+        let note = |(source, target): &(PathBuf, PathBuf)| {
+            let own = source.with_extension("yml");
+            let own = own.file_name().unwrap_or_default().to_string_lossy();
+            format!(
+                "`{}` becomes `{}`, because the file name `{own}` is kept for settings; the \
+                 display name is kept",
+                source.display(),
+                target.display()
+            )
+        };
+        self.renamed.iter().map(note).collect()
     }
 
     /// The files an in-place conversion deletes: every walked `.bru` file plus `bruno.json`,
@@ -156,11 +174,12 @@ pub fn plan_conversion(root: &Path) -> Result<ConversionPlan, ConvertError> {
         ));
     }
 
-    let documents =
+    let planned =
         plan_walked(root, &bruno_json, &walked).map_err(|errors| ConvertError::Parse {
             errors: errors.into_iter().map(bru_error).collect(),
         })?;
-    let files: Vec<(PathBuf, String)> = documents
+    let files: Vec<(PathBuf, String)> = planned
+        .files
         .into_iter()
         .map(|(path, doc)| match to_checked_yaml(&doc) {
             Ok(text) => Ok((path, text)),
@@ -193,6 +212,7 @@ pub fn plan_conversion(root: &Path) -> Result<ConversionPlan, ConvertError> {
         root: root.to_path_buf(),
         name: collection_name(root, &bruno_json),
         files,
+        renamed: planned.renamed,
         copies,
         removals,
         hashes,
