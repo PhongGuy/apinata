@@ -3116,21 +3116,25 @@ and Team workspaces in the command palette brings it back. It lists each
 server's workspaces: Open clones one and opens it as a collection, a server
 admin can create a new one, and Sign out leaves that server.
 
-A team collection syncs by itself: saved changes are committed and pushed, and
-your teammates' changes are pulled in, so its Switch branch dialog has no Pull
-or Push. The status bar shows each team collection's sync state, and clicking
-it opens the Team sync dialog, which says what holds the sync up and how to
-clear it. When two people changed the same request, Compare shows both sides,
-and Keep theirs or Use mine settles it. When you deleted a file that a teammate
-changed, Delete again moves it to the trash; without a trash it asks before
-deleting it for good. If the name of the file or of a folder above it is spelled
-differently on disk by then, even only in capitals, Delete again and Use mine
-change nothing and say so. Use mine does the same when a file now has the name of
-the folder your side was in: rename that file first, then choose Use mine again.
-Offline, changes are committed and pushed once the server is back. If a teammate's
-changes meet several commits of yours that aren't pushed yet, sync may combine
-yours into one, and messages that you wrote yourself are then gone from the branch.
-Syncing needs git 2.31 or newer.
+A team collection syncs by itself: saved changes are committed and pushed, and your
+teammates' changes are pulled in, so its Switch branch dialog has no Pull or Push.
+The status bar shows each team collection's sync state, and clicking it opens the
+Team sync dialog, which says what holds the sync up and how to clear it. When two
+people changed the same request, Compare shows both sides, and Keep theirs or Use
+mine settles it. When you deleted a file that a teammate changed, Delete again moves
+it to the trash; without a trash it asks before deleting it for good. If you renamed
+a file and your new name clashes, the old file stays until you delete it again. When
+one of you deletes a file that the other renamed, the renamed file stays and nobody
+is told. Delete it as well if you don't need it. If a teammate changed the text of a
+file that you renamed, and another file clashes, both files stay: theirs under the
+old name, listed as a clash, and yours with the older text. If the name of the file
+or of a folder above it is spelled differently on disk by then, even only in
+capitals, Delete again and Use mine change nothing and say so. Use mine does the
+same when a file now has the name of the folder your side was in: rename that file
+first, then choose Use mine again. Offline, changes are committed and pushed once
+the server is back. When a teammate's changes meet commits of yours that aren't
+pushed yet, sync may put yours into one new commit, and messages that you wrote
+yourself are then gone from the branch. Syncing needs git 2.31 or newer.
 
 Automatic sync never sends a new `.env`, since it may hold secrets; to share one
 on purpose, commit it by hand with `git add -f`.
@@ -3199,9 +3203,15 @@ A name can't be a file on one side and a folder on the other either. When you ad
 a folder `a` and a teammate adds a file `a`, or the other way round, sync stops,
 changes nothing and names it. Rename yours and choose Retry; both are kept. A file
 that the sidebar doesn't show can be renamed in your file manager. With read-only
-access, ask a teammate to rename theirs. Sync can miss this when you first
-committed the very same file as your teammate and then made it a folder: it then
-takes theirs out.
+access, ask a teammate to rename theirs.
+
+Sync also stops when your copy and the team's have no commit in common. This can
+happen when the team replaced its whole history and Apinata never saw the old one.
+It changes nothing then. To go on, close Apinata and copy the whole collection
+folder to another place. Run `git reset --hard "@{u}"` in the collection's folder,
+which replaces your saved work with the team's. Put back only what you changed
+yourself, since the team may have removed the rest on purpose, and open Apinata
+again. Keep the copy until you have checked that nothing of yours is missing.
 
 A pull never replaces a file of yours that git doesn't track, such as your own
 `.env`, when a teammate shares one with the same name. If you have no `.env`, or
@@ -3236,8 +3246,9 @@ same: the newest changes are gone. Apinata notices, and does not send the remove
 commits back.
 
 A team collection goes over to the new history by itself. What you had not sent
-yet is kept, and a file that both sides changed is settled as usual. The app says
-how many files changed or went away, and the Team sync dialog repeats it.
+yet is kept, but several commits become one, and a file that both sides changed is
+settled as usual. The app says how many files changed or went away, and the Team
+sync dialog repeats it.
 
 In any other collection, pull and push stop, change nothing and name a command. If
 nobody fetched here since, a push only asks you to pull first; the pull then names

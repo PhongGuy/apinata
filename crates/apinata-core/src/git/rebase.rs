@@ -1,9 +1,10 @@
-//! Pull by replaying unpushed commits on the upstream beside the user's files, then moving branch
-//! and files there in one step. A replay that stops takes a fallback: the local bytes of every
-//! conflicted path are kept outside the repository, and the same step goes to the remote tip, with
-//! the local changes that did not conflict in one commit on top.
+//! Pull by merging both tips beside the user's files, then moving branch and files to the result in
+//! one step. The merge decides what the files become; a replay of the unpushed commits only keeps
+//! them apart, when it ends in the same files. A merge that stops takes a fallback: the local bytes
+//! of every conflicted path are kept outside the repository, and the same step goes to the remote
+//! tip, with the local changes that did not conflict in one commit on top.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -31,6 +32,9 @@ pub(super) const PRE_SYNC: &str = "refs/apinata/pre-sync";
 /// The message of the commit that re-applies the local changes after a conflict.
 const FALLBACK_MESSAGE: &str = "Keep local changes after a sync conflict";
 
+/// The message of the commit that takes the place of mine when only their sum goes on the upstream.
+const ONE_MESSAGE: &str = "Keep local changes in one commit";
+
 /// What `rebase_pull` and `squash_unpushed` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -42,15 +46,16 @@ pub enum RebasePulled {
         /// The full id of the new tip.
         to: String,
     },
-    /// The unpushed commits were replayed on the upstream tip.
+    /// The unpushed changes are on the upstream tip: as the commits they were, or as one commit when
+    /// only their sum could go there.
     Rebased {
         /// The full id of the new tip.
         to: String,
         /// How many commits sit on top of the upstream tip.
         unpushed: usize,
     },
-    /// The rebase stopped; local bytes went to the copies folder, HEAD is the remote tip
-    /// plus at most one fallback commit, and `to` is that HEAD.
+    /// The merge of both sides stopped; local bytes went to the copies folder, HEAD is the remote
+    /// tip plus at most one fallback commit, and `to` is that HEAD.
     Conflicted {
         /// The full id of the new tip.
         to: String,
@@ -87,20 +92,23 @@ pub enum ConflictKind {
     BothChanged,
     /// The remote deleted a file the local side changed; the local bytes are kept as a copy.
     DeletedRemotely,
-    /// The local side deleted a file the remote changed; the remote file stays.
+    /// The local side deleted a file the remote changed, or renamed one and the new name clashes;
+    /// the remote file stays.
     DeletedLocally,
 }
 
 /// Fetch the upstream of the branch HEAD is on and bring the branch onto it: a fast-forward when
-/// nothing is unpushed, otherwise a rebase of the unpushed commits. A rebase that stops falls
-/// back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
+/// nothing is unpushed, otherwise the files that git's merge of both sides gives. The unpushed commits
+/// stay apart where a rebase of them ends in the same files, else they become one. A merge that stops
+/// falls back to the remote tip, keeping each conflicted path's local bytes under `copies`. A detached
 /// HEAD, a missing upstream or any uncommitted change refuses before any ref is touched; the tip
 /// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
 /// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
 /// disagree, and commits that only another branch dropped, are the error of that name. A file in the
-/// way that git does not track here is `InTheWay`, and nothing is moved. When the fallback would drop a
-/// file of the team's for a file or folder of mine, it is `FileAgainstFolder`, and nothing is moved
-/// either. When another program moves the branch meanwhile, the pull starts over once.
+/// way that git does not track here is `InTheWay`, and nothing is moved. Neither is it without a commit
+/// in common, which is `NoSharedCommit`, nor when the fallback would drop a file of the team's for a
+/// file or folder of mine, which is `FileAgainstFolder`. When another program moves the branch
+/// meanwhile, the pull starts over once.
 pub fn rebase_pull(
     root: &Path,
     copies: &Path,
@@ -204,7 +212,7 @@ fn pull_once(
                     opts,
                 ));
             }
-            replay_onto(root, &branch, &local, &tip, copies, None, opts)?
+            replay_onto(root, &branch, &local, &tip, copies, Fold::IfNeeded, opts)?
         }
     };
     team_tips::pulled(root, &team, opts);
@@ -264,9 +272,13 @@ pub(super) fn follow(
         if !has_identity(root, opts).map_err(from_git)? {
             return Err(SyncError::NoIdentity);
         }
-        fall_back(root, branch, local, tip, copies, Some(base), opts)?
+        let old = Old {
+            base,
+            replayed: None,
+        };
+        fall_back(root, branch, local, tip, copies, Some(old), opts)?
     } else {
-        replay_onto(root, branch, local, tip, copies, Some(base), opts)?
+        replay_onto(root, branch, local, tip, copies, Fold::After(base), opts)?
     };
     let (to, conflicts) = match done {
         RebasePulled::Rebased { to, .. } => (to, Vec::new()),
@@ -311,37 +323,88 @@ fn verifies_signatures(root: &Path, opts: &GitOptions) -> Result<bool, SyncError
     Ok(config_value(root, &args, opts)?.as_deref() == Some("true"))
 }
 
-/// Replay the commits of `local` onto `remote` and move `branch` and the files there; commits
-/// that conflict take the fallback that keeps the local bytes under `copies`. With a `base`, only the
-/// commits after it are replayed. HEAD must be on `branch` at `local`, else it is `Dirty`.
+/// What `replay_onto` does with my commits.
+pub(super) enum Fold<'a> {
+    /// They stay apart when their replay gives what the merge of both tips gives.
+    IfNeeded,
+    /// They become one commit with this message.
+    Always(&'a str),
+    /// The team replaced its history: only those after this commit are mine, and they become one
+    /// when their replay is several commits.
+    After(&'a str),
+}
+
+/// Bring `local`'s changes onto `remote` as git merges the two, and move `branch` and the files
+/// there: as the commits they were when their replay ends in the same files, else as one. A merge
+/// that conflicts takes the fallback that keeps the local bytes under `copies`. With a `base`, only
+/// what came after it counts, and it becomes one commit when it was several. HEAD must be on `branch`
+/// at `local`, else it is `Dirty`.
 pub(super) fn replay_onto(
     root: &Path,
     branch: &str,
     local: &str,
     remote: &str,
     copies: &Path,
-    base: Option<&str>,
+    fold: Fold<'_>,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
     // Replayed commits need a committer, and the fallback commit an author too.
     if !has_identity(root, opts).map_err(from_git)? {
         return Err(SyncError::NoIdentity);
     }
-    let tip = match replay(root, local, remote, base, opts)? {
-        Replayed::Clean(tip) => tip,
-        Replayed::Stopped => {
-            return fall_back(root, branch, local, remote, copies, base, opts);
-        }
+    let (base, message) = match fold {
+        Fold::IfNeeded => (None, ONE_MESSAGE),
+        Fold::Always(message) => (None, message),
+        Fold::After(base) => (Some(base), ONE_MESSAGE),
     };
+    let bases = match base {
+        // Without one, everything the team removed would count as mine and be sent again.
+        None => bases(root, local, remote, opts)?,
+        Some(_) => Vec::new(),
+    };
+    // The replay comes first and its errors count: only it has the person's hooks and signing.
+    let replayed = match fold {
+        Fold::Always(_) => Replayed::Stopped,
+        _ => replay(root, local, remote, base, opts)?,
+    };
+    let old = base.map(|base| Old {
+        base,
+        replayed: replayed.tip(),
+    });
+    let tree = match &old {
+        None => joined(root, local, remote, &bases, opts)?,
+        Some(old) => checked(root, local, remote, old, opts)?,
+    };
+    let Some(tree) = tree else {
+        return fall_back(root, branch, local, remote, copies, old, opts);
+    };
+    // After a replaced history one of several commits can hold what the team took out.
+    let apart = match (replayed.tip(), base) {
+        (Some(tip), Some(_)) => ahead(root, remote, tip, opts)? <= 1,
+        _ => true,
+    };
+    let tip = tip_with(
+        root,
+        remote,
+        &tree,
+        replayed.tip().filter(|_| apart),
+        message,
+        opts,
+    )?;
     // Counted before the move, so nothing can fail once the files are at the new tip.
-    let range = format!("{remote}..{tip}");
-    let count = lines(root, &["rev-list", "--count", &range], opts).map_err(from_git)?;
-    let unpushed = count
-        .trim()
-        .parse()
-        .map_err(|_| failed(format!("unexpected rev-list output: {}", count.trim())))?;
+    let unpushed = ahead(root, remote, &tip, opts)?;
     move_to(root, branch, local, &tip, opts)?;
     Ok(RebasePulled::Rebased { to: tip, unpushed })
+}
+
+/// How many commits `tip` has on top of `remote`.
+fn ahead(root: &Path, remote: &str, tip: &str, opts: &GitOptions) -> Result<usize, SyncError> {
+    let range = format!("{remote}..{tip}");
+    let count = lines(root, &["rev-list", "--count", &range], opts).map_err(from_git)?;
+    let count = count.trim();
+    count
+        .parse()
+        .map_err(|_| failed(format!("unexpected rev-list output: {count}")))
 }
 
 /// How the names of the temporary worktrees in the git dir start.
@@ -372,9 +435,25 @@ enum Replayed {
     Stopped,
 }
 
-/// Replay `local`'s commits, or only those after `base`, onto `remote` in a temporary worktree
-/// inside the git dir. HEAD, the branch, the index and the user's files stay as they are, and the
-/// worktree is gone afterwards.
+impl Replayed {
+    fn tip(&self) -> Option<&str> {
+        match self {
+            Replayed::Clean(tip) => Some(tip),
+            Replayed::Stopped => None,
+        }
+    }
+}
+
+/// Where a pull stands after the team replaced its history.
+#[derive(Clone, Copy)]
+struct Old<'a> {
+    /// The last old commit that is in my branch.
+    base: &'a str,
+    /// The tip of a clean replay of what I have after it, when a merge didn't confirm it.
+    replayed: Option<&'a str>,
+}
+
+/// Replay `local`'s commits, or only those after `base`, onto `remote` in a temporary worktree.
 fn replay(
     root: &Path,
     local: &str,
@@ -382,6 +461,21 @@ fn replay(
     base: Option<&str>,
     opts: &GitOptions,
 ) -> Result<Replayed, SyncError> {
+    beside(root, local, opts, |at, opts| {
+        replay_in(at, remote, base, opts)
+    })
+}
+
+/// Run `steps` in a temporary worktree inside the git dir that is at `start` and holds only its
+/// `.gitattributes` files. HEAD, the branch, the index and the user's files stay as they are, and
+/// the worktree is gone afterwards. The repository's own folder is no argument of `steps`, and the
+/// options they get keep git from looking for one above the worktree.
+fn beside<T>(
+    root: &Path,
+    start: &str,
+    opts: &GitOptions,
+    steps: impl FnOnce(&Path, &GitOptions) -> Result<T, SyncError>,
+) -> Result<T, SyncError> {
     let slow = &opts.clone().timeout(write_timeout(opts.timeout));
     let dir =
         git_dir(root, slow).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
@@ -391,23 +485,33 @@ fn replay(
         .prefix(REPLAY)
         .tempdir_in(&dir)?
         .keep();
-    let replayed = add_replay(root, &at, local, slow).and_then(|()| {
+    let done = add_replay(root, &at, start, slow).and_then(|()| {
         // Set here for every call inside: without its `.git` file, the folder would lead git to
         // the user's repository around it. The ceiling is for git started by a hook or filter.
         let inside = slow
             .clone()
             .env("GIT_CEILING_DIRECTORIES", &dir)
             .inside(record_of(&at)?, at.clone());
-        replay_in(&at, remote, base, &inside)
+        only_attributes(&at, &inside)?;
+        let read = [&NO_HOOKS[..], &SPARSE, &["read-tree", "-m", "-u", "HEAD"]].concat();
+        write_step(&read, &at, &inside)?;
+        let done = steps(&at, &inside)?;
+        // Another window may have cleared the worktree, and with it the rules that the steps need.
+        if !at.join(".git").try_exists()? {
+            return Err(failed(
+                "the folder the commits were replayed in was removed".to_owned(),
+            ));
+        }
+        Ok(done)
     });
     if let Some(name) = at.file_name() {
         clear_replays(root, &dir, &name.to_string_lossy(), slow);
     }
-    replayed
+    done
 }
 
-/// Make the empty folder `at` a worktree at `local` without any file.
-fn add_replay(root: &Path, at: &Path, local: &str, opts: &GitOptions) -> Result<(), SyncError> {
+/// Make the empty folder `at` a worktree at `start` without any file.
+fn add_replay(root: &Path, at: &Path, start: &str, opts: &GitOptions) -> Result<(), SyncError> {
     // With relative paths on, git would rewrite the user's config to say so.
     let mut add: Vec<&OsStr> = NO_HOOKS.iter().map(OsStr::new).collect();
     add.extend(
@@ -422,7 +526,7 @@ fn add_replay(root: &Path, at: &Path, local: &str, opts: &GitOptions) -> Result<
         ]
         .map(OsStr::new),
     );
-    add.extend([at.as_os_str(), OsStr::new(local)]);
+    add.extend([at.as_os_str(), OsStr::new(start)]);
     write_step(&add, root, opts)
 }
 
@@ -435,18 +539,13 @@ fn record_of(at: &Path) -> Result<PathBuf, SyncError> {
     Ok(at.join(path.strip_suffix('\n').unwrap_or(path)))
 }
 
-/// The steps of [`replay`] in its worktree `at`. The repository's own folder is no argument, and
-/// `opts` keep git from looking for one above `at`.
+/// The steps of [`replay`] in its worktree `at`.
 fn replay_in(
     at: &Path,
     remote: &str,
     base: Option<&str>,
     opts: &GitOptions,
 ) -> Result<Replayed, SyncError> {
-    only_attributes(at, opts)?;
-    let read = [&NO_HOOKS[..], &SPARSE, &["read-tree", "-m", "-u", "HEAD"]].concat();
-    write_step(&read, at, opts)?;
-
     let rebase = [
         &SPARSE[..],
         &[
@@ -475,12 +574,6 @@ fn replay_in(
         if !is_ancestor(at, remote, &tip, opts).map_err(from_git)? {
             return Err(failed("git replayed the commits elsewhere".to_owned()));
         }
-        // Another window may have cleared the worktree, and with it the rules the replay needs.
-        if !at.join(".git").try_exists()? {
-            return Err(failed(
-                "the folder the commits were replayed in was removed".to_owned(),
-            ));
-        }
         return Ok(Replayed::Clean(tip));
     }
     // Only a rebase that left its state folder stopped on a conflict; a hook or a lock that
@@ -494,6 +587,286 @@ fn replay_in(
         Some(lock) => SyncError::Busy { lock },
         None => failed(redact_url(&done.text())),
     })
+}
+
+/// The commit that brings `tree` onto `remote`: `remote` itself when it holds just that, else the
+/// `replayed` commits when they end in it, else one new commit with `message`.
+fn tip_with(
+    root: &Path,
+    remote: &str,
+    tree: &str,
+    replayed: Option<&str>,
+    message: &str,
+    opts: &GitOptions,
+) -> Result<String, SyncError> {
+    if tree_of(root, remote, opts)? == tree {
+        return Ok(remote.to_owned());
+    }
+    if let Some(tip) = replayed
+        && tree_of(root, tip, opts)? == tree
+    {
+        return Ok(tip.to_owned());
+    }
+    commit_tree(root, remote, tree, message, opts)
+}
+
+/// The tree of the clean replay in `old`, when a merge ends in the same one, else `None`. That merge
+/// takes the team's files as a change of the last old commit: with the new history itself, it would
+/// bring back what the team removed.
+fn checked(
+    root: &Path,
+    local: &str,
+    remote: &str,
+    old: &Old<'_>,
+    opts: &GitOptions,
+) -> Result<Option<String>, SyncError> {
+    let Some(tip) = old.replayed else {
+        return Ok(None);
+    };
+    let slow = &opts.clone().timeout(write_timeout(opts.timeout));
+    let files = tree_of(root, remote, opts)?;
+    // Nobody sees this commit, so it isn't signed: that could ask for a passphrase.
+    let theirs = make_commit(root, &[], old.base, &files, "The team's files", slow)?;
+    let bases = [old.base.to_owned()];
+    let merged = merge_tips(root, local, &theirs, &bases, opts)?;
+    let replayed = tree_of(root, tip, opts)?;
+    match merged.filter(|tree| *tree == replayed) {
+        Some(tree) if explained(root, old.base, local, remote, &tree, opts)? => Ok(Some(tree)),
+        _ => Ok(None),
+    }
+}
+
+/// The tree that joins `local` and `remote`, or `None` when they clash or git's merge can't be
+/// explained. Git merges two merge bases that clash into one without a word, so their own merge
+/// has to be clean as well, and to start from one commit.
+fn joined(
+    root: &Path,
+    local: &str,
+    remote: &str,
+    bases: &[String],
+    opts: &GitOptions,
+) -> Result<Option<String>, SyncError> {
+    let Some(tree) = merge_tips(root, local, remote, bases, opts)? else {
+        return Ok(None);
+    };
+    let base = match bases {
+        [base] => base.clone(),
+        [first, second] => {
+            match self::bases(root, first, second, opts) {
+                Ok(shared) if shared.len() == 1 => {}
+                Ok(_) | Err(SyncError::NoSharedCommit) => return Ok(None),
+                Err(err) => return Err(err),
+            }
+            match merge_tips(root, first, second, &[], opts)? {
+                Some(base) => base,
+                None => return Ok(None),
+            }
+        }
+        _ => return Ok(None),
+    };
+    let explained = explained(root, &base, local, remote, &tree, opts)?;
+    Ok(explained.then_some(tree))
+}
+
+/// Whether `tree`, git's merge of `local` and `remote` from `base`, keeps what each side did. Git
+/// can take two files for a rename that nobody made, and then drops one of them without a word. So
+/// a path must be as the side that changed it left it. The exception is a change that git took
+/// along to a file's new name: one is missing at the old name for each new name that differs.
+fn explained(
+    root: &Path,
+    base: &str,
+    local: &str,
+    remote: &str,
+    tree: &str,
+    opts: &GitOptions,
+) -> Result<bool, SyncError> {
+    let sides = [
+        changed(root, base, local, opts)?,
+        changed(root, base, remote, opts)?,
+    ];
+    let merged = changed(root, base, tree, opts)?;
+    let paths: BTreeSet<_> = (sides.iter().chain([&merged]))
+        .flat_map(BTreeMap::keys)
+        .collect();
+    // For each side: the other's changes to files it moved away, which the merge lacks there, and
+    // how many of its new files the merge has with something else in them.
+    let mut lost = [Vec::new(), Vec::new()];
+    let mut taken = [0, 0];
+    for path in paths {
+        let now = merged.get(path);
+        let [mine, theirs] = [&sides[0], &sides[1]].map(|side| side.get(path));
+        let (side, one) = match (mine, theirs) {
+            (Some(l), Some(r)) if !l.same(r) => {
+                // Text that both changed is git's to merge, but it has to be there.
+                if now.map_or(!l.added, |now| now.mode != GONE) {
+                    continue;
+                }
+                match (l.mode == GONE, r.mode == GONE) {
+                    (true, _) => lost[0].push(r),
+                    (_, true) => lost[1].push(l),
+                    _ => return Ok(false),
+                }
+                continue;
+            }
+            (Some(l), None) => (0, l),
+            (_, Some(r)) => (1, r),
+            (None, None) => return Ok(false),
+        };
+        if now.is_some_and(|now| now.same(one)) {
+            continue;
+        }
+        let alone = mine.is_none() || theirs.is_none();
+        if !(alone && one.added && now.is_some()) {
+            return Ok(false);
+        }
+        taken[side] += 1;
+    }
+    for (side, lost) in lost.iter().enumerate() {
+        let other = &sides[1 - side];
+        // A side can have made the other's change itself, in the file under its new name.
+        let mut moved: Vec<_> = (sides[side].iter())
+            .filter(|(path, new)| new.added && !other.contains_key(*path))
+            .filter(|(path, new)| merged.get(*path).is_some_and(|now| now.same(new)))
+            .map(|(_, new)| new)
+            .collect();
+        let mut open = 0;
+        for change in lost {
+            match moved.iter().position(|new| new.same(change)) {
+                Some(at) => {
+                    moved.swap_remove(at);
+                }
+                None => open += 1,
+            }
+        }
+        if open != taken[side] {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The tree of git's merge of `local` into `remote`, or `None` when git stopped or failed. A file
+/// that only one side has, counted from `bases`, under a new name, is taken when nothing else is
+/// left open. Runs in a temporary worktree inside the git dir that is gone afterwards; HEAD, the
+/// branch, the index and the user's files stay as they are.
+fn merge_tips(
+    root: &Path,
+    local: &str,
+    remote: &str,
+    bases: &[String],
+    opts: &GitOptions,
+) -> Result<Option<String>, SyncError> {
+    beside(root, remote, opts, |at, opts| {
+        let write = |args: &[&str], input| {
+            let args = [&NO_HOOKS[..], args].concat();
+            let out = run::git_at(&args, &Place::default(), input, at, opts).map_err(from_git)?;
+            match out.status.success() {
+                true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
+                false => Err(from_git(out.failed(&args))),
+            }
+        };
+        match merge_in(at, local, opts)? {
+            Merge::Clean => {}
+            Merge::Failed => return Ok(None),
+            Merge::Stopped => {
+                let mine = changed_since(at, bases, local, opts)?;
+                let theirs = changed_since(at, bases, remote, opts)?;
+                let Some(entries) = one_sided(at, &mine, &theirs, opts)? else {
+                    return Ok(None);
+                };
+                write(&["update-index", "-z", "--index-info"], Some(entries))?;
+            }
+        }
+        write(&["write-tree"], None).map(Some)
+    })
+}
+
+/// How git's merge in a worktree ended.
+enum Merge {
+    Clean,
+    /// It left something open.
+    Stopped,
+    /// It ran, but made no merge.
+    Failed,
+}
+
+/// Merge `local` into the worktree `at` without a commit. An error only when git did not run to its
+/// end.
+fn merge_in(at: &Path, local: &str, opts: &GitOptions) -> Result<Merge, SyncError> {
+    // Git below 2.32 names `ort` but can't merge with it. `recursive` second, since up to 2.47 it
+    // doesn't record the base of a file that one side renamed.
+    for strategy in ["ort", "recursive"] {
+        let merge = [
+            &NO_HOOKS[..],
+            &SPARSE,
+            &[
+                "-c",
+                "rerere.enabled=false",
+                "merge",
+                "-q",
+                "-s",
+                strategy,
+                "--no-commit",
+                "--no-ff",
+                "--no-verify-signatures",
+                "--no-autostash",
+                local,
+            ],
+        ]
+        .concat();
+        let out = run::git(&merge, at, opts).map_err(from_git)?;
+        let heads = run::git_paths(at, opts, &["MERGE_HEAD"])
+            .ok_or_else(|| failed("git did not name the files of its merge".to_owned()))?;
+        if heads.iter().any(|head| head.exists()) {
+            return Ok(match out.status.code() {
+                Some(0) => Merge::Clean,
+                Some(1) => Merge::Stopped,
+                _ => Merge::Failed,
+            });
+        }
+    }
+    Ok(Merge::Failed)
+}
+
+/// What to put into the index of the stopped merge in `at` when all that is open are files that one
+/// side renamed and the other deleted, else `None`. Git records those as the base and that side.
+fn one_sided(
+    at: &Path,
+    mine: &BTreeMap<Vec<u8>, Entry>,
+    theirs: &BTreeMap<Vec<u8>, Entry>,
+    opts: &GitOptions,
+) -> Result<Option<Vec<u8>>, SyncError> {
+    let args = ["ls-files", "-u", "-z"];
+    let out = run::git(&args, at, opts).map_err(from_git)?;
+    if !out.status.success() {
+        return Err(from_git(out.failed(&args)));
+    }
+    // Each path with its stages and, without their number, what they hold.
+    let mut open: BTreeMap<&[u8], Vec<(u8, &[u8])>> = BTreeMap::new();
+    for line in out.stdout.split(|&b| b == 0).filter(|l| !l.is_empty()) {
+        // `<mode> <id> <stage>`, a tab, then the path.
+        let tab = line.iter().position(|&b| b == b'\t');
+        let parts = tab.map(|tab| (&line[..tab], &line[tab + 1..]));
+        let Some(([entry @ .., stage], path)) = parts else {
+            let line = String::from_utf8_lossy(line);
+            return Err(failed(format!("unexpected ls-files output: {line}")));
+        };
+        open.entry(path).or_default().push((*stage, entry));
+    }
+    let mut taken = Vec::new();
+    for (path, stages) in &open {
+        let (by_me, by_them) = (mine.contains_key(*path), theirs.contains_key(*path));
+        let entry = match (&stages[..], by_me, by_them) {
+            ([(b'1', _), (b'3', entry)], true, false) => entry,
+            ([(b'1', _), (b'2', entry)], false, true) => entry,
+            _ => return Ok(None),
+        };
+        taken.extend_from_slice(entry);
+        taken.extend_from_slice(b"0\t");
+        taken.extend_from_slice(path);
+        taken.push(0);
+    }
+    Ok((!taken.is_empty()).then_some(taken))
 }
 
 /// Limit the temporary worktree at `at` to its `.gitattributes` files. Refused when git names a
@@ -735,48 +1108,76 @@ fn refused(stderr: &str) -> bool {
     stderr.lines().any(refusal)
 }
 
-/// After a replay that stopped: copy out each conflicted path's local bytes, and only once they
-/// are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
+/// After a merge or a replay that stopped: copy out each conflicted path's local bytes, and only once
+/// they are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
 /// when that holds two names that are one file here, `FileAgainstFolder` when one of mine takes the
 /// place of something on `remote`, `InTheWay` when it would replace a file that git does not track.
 /// An error leaves the copies as they were. What is local and what is the remote's counts from
-/// `base`, or without one from their last shared commit.
+/// the last commit of the `old` history, or without one from every merge base. With a replay in
+/// `old`, what only I changed is a conflict too where the replay left it different: it can hold what
+/// the team took out.
 fn fall_back(
     root: &Path,
     branch: &str,
     local: &str,
     remote: &str,
     copies: &Path,
-    base: Option<&str>,
+    old: Option<Old<'_>>,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
-    let mine_after = |base: &str| changed(root, base, local, opts);
-    let (base, mine) = match base {
-        None => {
-            let base = lines(root, &["merge-base", local, remote], opts).map_err(from_git)?;
-            let base = base.trim().to_owned();
-            let mine = mine_after(&base)?;
-            (base, mine)
-        }
+    let base = old.map(|old| old.base);
+    let bases = match base {
+        None => bases(root, local, remote, opts)?,
+        Some(base) => vec![base.to_owned()],
+    };
+    let mine = match base {
+        None => changed_since(root, &bases, local, opts)?,
         Some(base) => {
-            let mut mine = mine_after(base)?;
+            let mut mine = changed(root, base, local, opts)?;
             // A part of the new history that I merged by hand is not mine: what the team deleted
             // since would come back.
             if let Some(merged) = merge_base(root, local, remote, opts)?
                 && !is_ancestor(root, &merged, base, opts).map_err(from_git)?
             {
-                let since = mine_after(&merged)?;
+                let since = changed(root, &merged, local, opts)?;
                 mine.retain(|path, _| since.contains_key(path));
             }
-            (base.to_owned(), mine)
+            mine
         }
     };
-    let base = base.as_str();
-    let theirs = changed(root, base, remote, opts)?;
+    let theirs = changed_since(root, &bases, remote, opts)?;
     // Held to the end: another window's pull must not meet copies that this one may take back.
     let guard = lock_moves(root, opts)?;
-    let alone = |(path, _): &(&Vec<u8>, &Entry)| !theirs.contains_key(*path);
-    let alone: Vec<_> = mine.iter().filter(alone).collect();
+    let replayed = match old.and_then(|old| old.replayed) {
+        Some(tip) => Some(changed(root, remote, tip, opts)?),
+        None => None,
+    };
+    let kept = |path: &Vec<u8>, l: &Entry| match &replayed {
+        Some(all) => (all.get(path)).is_some_and(|r| r.same(l)),
+        None => true,
+    };
+    let alone = |(path, l): &(&Vec<u8>, &Entry)| match theirs.get(*path) {
+        None => kept(path, l),
+        // The same text on both sides and a mode that only I set.
+        Some(r) => base.is_none() && l.id == r.id && l.mode != r.mode && !r.new_mode,
+    };
+    let mut alone: Vec<_> = mine.iter().filter(alone).collect();
+    // A file whose new name clashes would be gone under both names, so it stays at the old one.
+    let sent: BTreeSet<_> = alone.iter().map(|(path, _)| *path).collect();
+    let clashing = |path: &Vec<u8>| {
+        !sent.contains(path)
+            && mine.get(path).is_some_and(|l| {
+                l.added && l.mode != GONE && theirs.get(path).is_none_or(|r| r.id != l.id)
+            })
+    };
+    let mut held = BTreeSet::new();
+    if mine.keys().any(clashing) {
+        for base in &bases {
+            let moved = renamed(root, base, local, opts)?.into_iter();
+            held.extend(moved.filter(|(new, _)| clashing(new)).map(|(_, old)| old));
+        }
+    }
+    alone.retain(|(path, _)| !held.contains(*path));
     let target = match alone.is_empty() {
         true => remote.to_owned(),
         false => commit_on(&guard, root, remote, &alone, opts)?,
@@ -786,9 +1187,14 @@ fn fall_back(
     let mut texts = Vec::new();
     let mut shown = None;
     for (path, l) in &mine {
-        let Some(r) = theirs.get(path) else { continue };
-        let kind = match (l.mode == GONE, r.mode == GONE) {
-            _ if l.id == r.id => continue,
+        // What the team left alone is there as it was in the last old commit.
+        let gone = match theirs.get(path) {
+            Some(r) if l.id == r.id => continue,
+            Some(r) => r.mode == GONE,
+            None if kept(path, l) && !held.contains(path) => continue,
+            None => l.added,
+        };
+        let kind = match (l.mode == GONE, gone) {
             (true, _) => ConflictKind::DeletedLocally,
             (_, true) => ConflictKind::DeletedRemotely,
             _ => ConflictKind::BothChanged,
@@ -798,7 +1204,7 @@ fn fall_back(
         if l.mode == SUBMODULE {
             let shown = match &mut shown {
                 Some(shown) => shown,
-                none => none.insert(listed(root, base, local, &[], opts)?),
+                none => none.insert(listed_since(root, &bases, local, &[], opts)?),
             };
             if !shown.contains_key(path) {
                 continue;
@@ -838,6 +1244,27 @@ fn fall_back(
         kept.folders.clear();
     }
     moved.map(|()| RebasePulled::Conflicted { to: target, paths })
+}
+
+/// The commits that `local` and `remote` are compared with: all of their merge bases, never none.
+/// `NoSharedCommit` without one.
+pub(super) fn bases(
+    root: &Path,
+    local: &str,
+    remote: &str,
+    opts: &GitOptions,
+) -> Result<Vec<String>, SyncError> {
+    let args = ["merge-base", "--all", local, remote];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(from_git(out.failed(&args)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let bases: Vec<_> = text.lines().map(str::to_owned).collect();
+    match bases.is_empty() {
+        true => Err(SyncError::NoSharedCommit),
+        false => Ok(bases),
+    }
 }
 
 /// The last commit that `a` and `b` share, `None` when they share nothing.
@@ -895,9 +1322,15 @@ impl Drop for Kept {
     }
 }
 
+/// Whether there is no file at a path. The mark of a deleted `a` can be where `a/x` needs a folder.
+fn is_missing(err: &io::Error) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    matches!(err.kind(), NotFound | NotADirectory)
+}
+
 fn held(at: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(at) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if is_missing(&e) => Ok(None),
         read => read.map(Some),
     }
 }
@@ -906,7 +1339,7 @@ fn held(at: &Path) -> io::Result<Option<Vec<u8>>> {
 fn set(at: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
     let Some(bytes) = bytes else {
         return match fs::remove_file(at) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) if is_missing(&e) => Ok(()),
             done => done,
         };
     };
@@ -953,7 +1386,7 @@ fn commit_on(
     let mut changes = given.to_vec();
     changes.sort_by_key(|(_, entry)| entry.mode != GONE);
     let mut input = Vec::new();
-    for (path, Entry { mode, id }) in changes {
+    for (path, Entry { mode, id, .. }) in changes {
         input.extend_from_slice(format!("{mode} {id}\t").as_bytes());
         input.extend_from_slice(path);
         input.push(0);
@@ -963,11 +1396,43 @@ fn commit_on(
     let tree = git(&["write-tree"], None)?;
     // Before signing, which may ask for a passphrase.
     refuse_dropped(root, remote, &tree, given, opts)?;
+    commit_tree(root, remote, &tree, FALLBACK_MESSAGE, opts)
+}
+
+/// A commit of `tree` on `parent`, signed when the user has commits signed. No ref names it.
+fn commit_tree(
+    root: &Path,
+    parent: &str,
+    tree: &str,
+    message: &str,
+    opts: &GitOptions,
+) -> Result<String, SyncError> {
+    let opts = &opts.clone().timeout(write_timeout(opts.timeout));
     // Only `git commit` follows this setting by itself.
     let sign = settle::config_bool(root, "commit.gpgSign", false, opts).map_err(from_git)?;
     let sign = if sign { &["-S"][..] } else { &[] };
-    let args = ["-p", remote, "-m", FALLBACK_MESSAGE, &tree];
-    git(&[&["commit-tree"], sign, &args].concat(), None)
+    make_commit(root, sign, parent, tree, message, opts)
+}
+
+/// `git commit-tree` with `flags`.
+fn make_commit(
+    root: &Path,
+    flags: &[&str],
+    parent: &str,
+    tree: &str,
+    message: &str,
+    opts: &GitOptions,
+) -> Result<String, SyncError> {
+    let args = ["-p", parent, "-m", message, tree];
+    let args = [&NO_HOOKS[..], &["commit-tree"], flags, &args].concat();
+    let made = lines(root, &args, opts).map_err(from_git)?;
+    Ok(made.trim().to_owned())
+}
+
+/// The id of the tree of `commit`.
+fn tree_of(root: &Path, commit: &str, opts: &GitOptions) -> Result<String, SyncError> {
+    let tree = format!("{commit}^{{tree}}");
+    verify(root, &tree, opts)?.ok_or_else(|| failed(format!("git does not know {commit}")))
 }
 
 /// `FileAgainstFolder` when `tree` differs from `remote` in a path that is not in `given`: git
@@ -1008,6 +1473,17 @@ fn refuse_dropped(
 struct Entry {
     mode: String,
     id: String,
+    /// Whether a commit it was compared with has another mode there, or no such path.
+    new_mode: bool,
+    /// Whether a commit it was compared with lacks the path.
+    added: bool,
+}
+
+impl Entry {
+    /// Whether both are the same file, or both none.
+    fn same(&self, other: &Self) -> bool {
+        (&self.mode, &self.id) == (&other.mode, &other.id)
+    }
 }
 
 const GONE: &str = "000000";
@@ -1022,6 +1498,37 @@ fn changed(
     opts: &GitOptions,
 ) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
     listed(root, from, to, &["--ignore-submodules=none"], opts)
+}
+
+/// `changed` from each of `bases`, as one list.
+fn changed_since(
+    root: &Path,
+    bases: &[String],
+    to: &str,
+    opts: &GitOptions,
+) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
+    listed_since(root, bases, to, &["--ignore-submodules=none"], opts)
+}
+
+/// `listed` from each of `bases`, as one list.
+fn listed_since(
+    root: &Path,
+    bases: &[String],
+    to: &str,
+    flags: &[&str],
+    opts: &GitOptions,
+) -> Result<BTreeMap<Vec<u8>, Entry>, SyncError> {
+    let mut all: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
+    for base in bases {
+        for (path, entry) in listed(root, base, to, flags, opts)? {
+            // Each list has the path as it is in `to`, so only the comparison can differ.
+            let (new_mode, added) = (entry.new_mode, entry.added);
+            let seen = all.entry(path).or_insert(entry);
+            seen.new_mode |= new_mode;
+            seen.added |= added;
+        }
+    }
+    Ok(all)
 }
 
 /// `changed` with `flags` for git; without one, what git was told to hide is left out.
@@ -1047,13 +1554,40 @@ fn listed(
     while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
         // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
         let meta = String::from_utf8_lossy(meta);
-        let [_, mode, _, id, _] = meta.split(' ').collect::<Vec<_>>()[..] else {
+        let [old_mode, mode, _, id, _] = meta.split(' ').collect::<Vec<_>>()[..] else {
             return Err(failed(format!("unexpected diff-tree output: {meta}")));
         };
-        let (mode, id) = (mode.to_owned(), id.to_owned());
-        changed.insert(path.to_vec(), Entry { mode, id });
+        let old_mode = old_mode.trim_start_matches(':');
+        let entry = Entry {
+            mode: mode.to_owned(),
+            id: id.to_owned(),
+            new_mode: old_mode != mode,
+            added: old_mode == GONE,
+        };
+        changed.insert(path.to_vec(), entry);
     }
     Ok(changed)
+}
+
+/// The files that `to` has under another name than `from`, the new name first.
+fn renamed(
+    root: &Path,
+    from: &str,
+    to: &str,
+    opts: &GitOptions,
+) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, SyncError> {
+    let args = ["diff-tree", "-r", "-z", "-M", "--diff-filter=R", from, to];
+    let out = run::git(&args, root, opts).map_err(from_git)?;
+    if !out.status.success() {
+        return Err(from_git(out.failed(&args)));
+    }
+    // Each is a line about both, the old name and the new one.
+    let mut fields = out.stdout.split(|&b| b == 0).map(<[u8]>::to_vec);
+    let mut all = BTreeMap::new();
+    while let (Some(_), Some(old), Some(new)) = (fields.next(), fields.next(), fields.next()) {
+        all.insert(new, old);
+    }
+    Ok(all)
 }
 
 /// The bytes of blob `id`.
@@ -1178,6 +1712,159 @@ mod replay_tests {
         assert!(matches!(got, Replayed::Clean(_)), "{got:?}");
         assert!(bed.left("apinata-replay-").is_empty());
         assert_eq!(worktrees(&bed), 1);
+    }
+
+    /// `main` with `mine.txt` and an edit of `f`, and a teammate's edit elsewhere in `f`.
+    fn mergeable(bed: &Bed) -> (String, String) {
+        let text = |first, last| format!("{first}\n1\n2\n3\n4\n5\n6\n7\n8\n{last}\n");
+        let (base, mine, theirs) = (text("a", "b"), text("m", "b"), text("a", "t"));
+        forked(
+            bed,
+            &[("f", Some(base.as_str()))],
+            &[("f", Some(mine.as_str())), ("mine.txt", Some("m\n"))],
+            &[("f", Some(theirs.as_str()))],
+        )
+    }
+
+    /// Nothing moved and nothing of the merge is left.
+    fn untouched(bed: &Bed, local: &str) {
+        assert_eq!(
+            (bed.head(), bed.status()),
+            (local.to_owned(), String::new())
+        );
+        assert!(bed.left("apinata-replay-").is_empty());
+        assert_eq!(worktrees(bed), 1);
+    }
+
+    fn merged(bed: &Bed, local: &str, remote: &str, opts: &GitOptions) -> Option<String> {
+        let bases = bases(&bed.root, local, remote, opts).unwrap();
+        merge_tips(&bed.root, local, remote, &bases, opts).unwrap()
+    }
+
+    #[test]
+    fn a_clean_merge_gives_the_tree_of_an_ordinary_one() {
+        let bed = Bed::new();
+        let (local, remote) = mergeable(&bed);
+        let got = merged(&bed, &local, &remote, &bed.opts);
+        untouched(&bed, &local);
+        bed.git(&["merge", "-q", "-m", "m", &remote]);
+        let tree = bed.git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+        assert_eq!(got, Some(tree));
+    }
+
+    #[test]
+    fn files_that_one_side_renamed_are_taken_when_nothing_else_is_open() {
+        let long = Some("1\n2\n3\n4\n5\n6\n7\n8\n");
+        let base: Edits<'_> = &[("f", long), ("k", Some("k\n"))];
+        // Mine, theirs, and the names in the tree, if there is one.
+        let rows: [(Edits<'_>, Edits<'_>, Option<&str>); 5] = [
+            (&[("f", None), ("g", long)], &[("f", None)], Some("g\nk\n")),
+            (&[("f", None)], &[("f", None), ("g", long)], Some("g\nk\n")),
+            // Two names for one file.
+            (
+                &[("f", None), ("g", long)],
+                &[("f", None), ("h", long)],
+                None,
+            ),
+            // `f` is in both lists, though its stages are those of a rename.
+            (&[("f", Some("mine\n"))], &[("f", None)], None),
+            // A clash beside the rename.
+            (
+                &[("f", None), ("g", long), ("k", Some("mine\n"))],
+                &[("f", None), ("k", Some("theirs\n"))],
+                None,
+            ),
+        ];
+        for (mine, theirs, want) in rows {
+            let bed = Bed::new();
+            let (local, remote) = forked(&bed, base, mine, theirs);
+            let got = merged(&bed, &local, &remote, &bed.opts);
+            let names = got.map(|tree| bed.git(&["ls-tree", "--name-only", &tree]));
+            assert_eq!(names.as_deref(), want);
+            let got = merge_tips(&bed.root, &local, &remote, &[], &bed.opts).unwrap();
+            assert_eq!(got, None, "without bases nothing is one side's");
+            untouched(&bed, &local);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_whose_worktree_is_cleared_is_an_error() {
+        // During the merge, and once the tree is being written.
+        for body in [
+            "case \" $* \" in *' merge '*) rm -f .git; exit 1 ;; esac",
+            "case \" $* \" in *' write-tree '*) \"$real\" \"$@\"; rm -f .git; exit 0 ;; esac",
+        ] {
+            let bed = Bed::new();
+            let (local, remote) = mergeable(&bed);
+            let bases = bases(&bed.root, &local, &remote, &bed.opts).unwrap();
+            let opts = bed.with_git(body);
+            let got = merge_tips(&bed.root, &local, &remote, &bases, &opts);
+            assert!(got.is_err(), "{got:?}");
+            untouched(&bed, &local);
+        }
+    }
+
+    #[test]
+    fn the_users_settings_do_not_change_a_merge() {
+        let bed = Bed::new();
+        let (local, remote) = mergeable(&bed);
+        let plain = merged(&bed, &local, &remote, &bed.opts);
+        assert!(plain.is_some());
+        for (name, value) in [
+            ("pull.twohead", "ours"),
+            ("merge.ff", "only"),
+            ("merge.verifySignatures", "true"),
+            ("merge.autoStash", "true"),
+            ("rerere.enabled", "true"),
+            ("commit.gpgSign", "true"),
+            ("gpg.program", "false"),
+            ("core.editor", "false"),
+        ] {
+            bed.git(&["config", name, value]);
+            let got = merged(&bed, &local, &remote, &bed.opts);
+            assert_eq!(got, plain, "{name}");
+        }
+        untouched(&bed, &local);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_runs_no_hook() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let (local, remote) = mergeable(&bed);
+        let ran = bed.dir().join("ran");
+        for hook in [
+            "pre-merge-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-merge",
+            "post-checkout",
+            "post-index-change",
+        ] {
+            let at = format!(".git/hooks/{hook}");
+            let lines = format!("#!/bin/sh\necho {hook} >> '{}'\nexit 1\n", ran.display());
+            bed.write(&at, &lines);
+            let mode = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(bed.root.join(&at), mode).unwrap();
+        }
+        let got = merged(&bed, &local, &remote, &bed.opts);
+        assert!(got.is_some());
+        assert_eq!(fs::read_to_string(ran).unwrap_or_default(), "");
+    }
+
+    // Git below 2.32 knows the name `ort` but can't merge with it.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_git_merges_the_older_way() {
+        let bed = Bed::new();
+        let (local, remote) = mergeable(&bed);
+        let plain = merged(&bed, &local, &remote, &bed.opts);
+        let old = "case \"$*\" in *' -s ort '*) echo 'Not yet implemented' >&2; exit 128 ;; esac";
+        let got = merged(&bed, &local, &remote, &bed.with_git(old));
+        assert_eq!(got, plain);
+        untouched(&bed, &local);
     }
 
     // The filter deletes the temporary worktree's `.git`, as another window's clean-up could.
