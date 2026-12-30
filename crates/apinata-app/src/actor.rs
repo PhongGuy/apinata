@@ -331,10 +331,10 @@ impl Actor {
         );
         let source = self.collection.file().contract().source;
         let unstored = self.unstored_before(&command, seen);
-        // Core can find a file gone while it carries the command out. An edit reads no disk.
-        let waiting = match command {
-            Command::Edit { .. } => Vec::new(),
-            _ => self.waiting_named(),
+        // Core can find a file gone while it carries the command out.
+        let waiting = match finds_nothing(&command) {
+            true => Vec::new(),
+            false => self.waiting_named(),
         };
         let outcome = match command {
             // Either would take the typed text out of its field, which holds the only copy.
@@ -3535,6 +3535,42 @@ fn shapes_context(command: &Command) -> bool {
         | Command::ApplyImport { .. } => false,
         _ => true,
     }
+}
+
+/// Whether core reports no change of the files it holds after `command`: an edit, a plain
+/// question, or a reload, which tells of the secrets it loses itself.
+fn finds_nothing(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Edit { .. }
+            | Command::Reload(_)
+            | Command::ReloadAll
+            | Command::Plan { .. }
+            | Command::WsPrepare { .. }
+            | Command::SioPrepare { .. }
+            | Command::McpPrepare { .. }
+            | Command::GrpcPrepare { .. }
+            | Command::PlanSaved { .. }
+            | Command::PlanSavedItems { .. }
+            | Command::Variables { .. }
+            | Command::UndefinedVariables { .. }
+            | Command::SecretValues { .. }
+            | Command::MockSource { .. }
+            | Command::FileTexts { .. }
+            | Command::ReadRaw { .. }
+            | Command::Search { .. }
+            | Command::CopyOut { .. }
+            | Command::ConvertPreview { .. }
+            | Command::UpdateInfo { .. }
+            | Command::RecordedSpec { .. }
+            | Command::UpdateFolders { .. }
+            | Command::Contract { .. }
+            | Command::RevealSecret { .. }
+            | Command::StoredSecret { .. }
+            | Command::OrphanedSecrets { .. }
+            | Command::FilelessSecrets { .. }
+            | Command::FindSecretRenames { .. }
+    )
 }
 
 const NOT_TRIED: &str = "not tried: the secret store is unavailable";
