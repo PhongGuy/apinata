@@ -1677,17 +1677,20 @@ impl ChangesView {
                     .child(text)
                     .into_any_element()
             }
-            Notice::Failed(text) => div()
-                .id("changes-notice")
-                .test_support()
-                .aria_label(text.clone())
-                .max_h(notice_cap)
-                .overflow_y_scroll()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(style::TEXT_SMALL)
-                .text_color(theme.warning)
-                .child(text.clone())
-                .into_any_element(),
+            Notice::Failed(text) => {
+                let text = ui::display_safe(text.clone());
+                div()
+                    .id("changes-notice")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .max_h(notice_cap)
+                    .overflow_y_scroll()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(style::TEXT_SMALL)
+                    .text_color(theme.warning)
+                    .child(text)
+                    .into_any_element()
+            }
             Notice::LeftOut(files) => {
                 let text = ui::display_safe(left_out_text(files));
                 let row = style::resolve(style::ROW_HEIGHT, window);

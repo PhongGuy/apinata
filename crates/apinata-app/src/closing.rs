@@ -17,7 +17,7 @@ use crate::shell::Shell;
 use crate::snapshot::{CollectionSnapshot, Content};
 use crate::tab_area::TabArea;
 use crate::tabs::TabEntry;
-use crate::workspace::{Workspace, WorkspaceEvent, display_name};
+use crate::workspace::{Workspace, WorkspaceEvent, label_or_dir};
 use crate::{confirm, dialog_guard, draft_store, save_draft, ui};
 
 /// The unsaved work of one open collection.
@@ -779,8 +779,10 @@ pub(crate) fn target_name(
         Target::Folder(item) => {
             (content.and_then(|c| c.folders.get(item)?.name.clone())).unwrap_or_else(|| last(item))
         }
-        Target::Collection => (content.and_then(|c| c.collection.name.clone()))
-            .unwrap_or_else(|| display_name(root).to_string()),
+        Target::Collection => {
+            let name = content.and_then(|c| c.collection.name.as_deref());
+            label_or_dir(name, root).to_string()
+        }
         Target::Environment(name) => name.clone(),
     }
 }

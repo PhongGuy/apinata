@@ -862,3 +862,22 @@ fn a_draft_with_a_secret_refuses_the_switch_and_says_how_to_answer(cx: &mut Test
     );
     refused_with(cx, &r, &text);
 }
+
+#[gpui_kit::test]
+fn a_changed_document_refuses_the_switch_as_before_though_edits_are_held(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let root = r.dir.path().to_path_buf();
+    let file = root.join("held.yml");
+    std::fs::write(&file, request("held", "http://x/0")).expect("writes");
+    crate::unsaved_state::apply(cx, &r.ws, &root, Command::Reload(vec![file]));
+    crate::unsaved_state::hold_back(cx, &r.ws, &root, "held.yml");
+    edit_docs(&r, cx);
+    cx.run_until_parked();
+    let feature = find(cx, &r, "feature");
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    idle(cx, &r);
+    let notice = r.picker.read_with(cx, |p, _| p.notice().cloned());
+    assert_eq!(notice, Some(Notice::Unsaved));
+}

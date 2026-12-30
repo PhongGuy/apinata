@@ -322,3 +322,20 @@ fn a_file_with_held_back_edits_is_refused_and_says_so(cx: &mut TestAppContext) {
     );
     assert_eq!(bin.len(), 0);
 }
+
+#[gpui_kit::test]
+fn a_refusal_marks_hidden_characters_in_the_file_name(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    let rel = "n\u{202e}w.yml";
+    write(col.path(), rel, &request("n", "http://x/n"));
+    let s = git_started(cx, &sb, &col);
+    with_trash(cx, &s, FakeTrash::broken());
+    open_on(cx, &s, col.path());
+    ask_discard(cx, &s, rel);
+    let shown = label(cx, &s, "changes-notice").expect("a notice");
+    assert!(
+        shown.starts_with("n\u{fffd}w.yml is not in the last commit"),
+        "{shown:?}"
+    );
+}

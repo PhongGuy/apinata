@@ -252,3 +252,50 @@ fn autosave_asks_a_locked_keychain_once(cx: &mut TestAppContext) {
         apply(cx, &ws, &root, edit_url("b.yml", url));
     }
 }
+
+fn waiting(ws: &Workspace, root: &Path, cx: &gpui_kit::App) -> Option<(Waiting, Target)> {
+    let (why, target, _) = ws.waiting(root, cx)?;
+    Some((why, target))
+}
+
+// Requests are listed first, so the changed collection has to be looked for.
+#[gpui_kit::test]
+fn a_changed_document_is_named_before_held_back_edits(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let (_state, ws, root) = open_dir(cx, &col);
+    hold_back(cx, &ws, &root, "a.yml");
+    let found = ws.read_with(cx, |w, cx| waiting(w, &root, cx));
+    assert_eq!(found, Some((Waiting::Held, a())));
+    let edit = Edit::Docs("mine".into());
+    let target = Target::Collection;
+    apply(cx, &ws, &root, Command::Edit { target, edit });
+    assert_eq!(unsaved(cx, &ws, &root), [a(), Target::Collection]);
+    let found = ws.read_with(cx, |w, cx| waiting(w, &root, cx));
+    assert_eq!(found, Some((Waiting::Edits, Target::Collection)));
+}
+
+#[gpui_kit::test]
+fn a_command_not_applied_yet_counts_before_held_back_edits(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let (_state, ws, root) = open_dir(cx, &col);
+    hold_back(cx, &ws, &root, "a.yml");
+    let found = ws.update(cx, |w, cx| {
+        w.send(&root, edit_url("b.yml", "http://x/typed"), cx);
+        waiting(w, &root, cx)
+    });
+    assert_eq!(found, Some((Waiting::Edits, Target::Collection)));
+}
+
+#[gpui_kit::test]
+fn a_collection_with_a_blank_name_is_named_by_its_folder(cx: &mut TestAppContext) {
+    let blank = "opencollection: 1.0.0\ninfo:\n  name: \" \"\n";
+    let col = write_tree(&[("opencollection.yml", blank)]);
+    let (_state, ws, root) = open_dir(cx, &col);
+    replace_secret(cx, &ws, &root, &Target::Collection);
+    let (why, _, name) = ws
+        .read_with(cx, |w, cx| w.waiting(&root, cx))
+        .expect("waits");
+    assert_eq!(why, Waiting::Secret);
+    let folder = root.file_name().expect("a folder").to_string_lossy();
+    assert_eq!(name, folder);
+}
