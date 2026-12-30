@@ -539,3 +539,33 @@ fn a_repository_below_a_name_that_is_not_utf8_pulls() {
         }
     }
 }
+
+/// Shell that lets git write only small files; ignoring the signal makes it a write error.
+#[cfg(unix)]
+const SMALL: &str = "trap '' XFSZ; ulimit -c 0; ulimit -f 100";
+
+/// Options whose git takes every commit for a signed one, and runs the shell `first` before it
+/// moves files. The wrapper lies in the folder `dir`.
+#[cfg(unix)]
+pub(super) fn signed(sb: &Sandbox, dir: &str, first: &str) -> GitOptions {
+    let git = real();
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *' --ff-only '*)\n{first}\n\
+         exec {git} -c merge.verifySignatures=false \"$@\" ;; esac\nexec {git} \"$@\"\n"
+    );
+    let bin = sb.fake_git(dir, &body);
+    sb.options().env("PATH", path_with(&bin))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signed_pull_cut_short_is_undone() {
+    let sb = Sandbox::new();
+    let (col, local, tip) = big_change(&sb);
+    sb.git(&col, &["config", "merge.verifySignatures", "true"]);
+    let got = pull_with(&sb, &col, &signed(&sb, "small", SMALL));
+    assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+    untouched(&sb, &col, &local);
+    let got = pull_with(&sb, &col, &signed(&sb, "whole", ":")).unwrap();
+    assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+}

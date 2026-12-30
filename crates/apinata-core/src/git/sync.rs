@@ -916,7 +916,12 @@ fn lock_names(branch: Option<&str>) -> Vec<String> {
 
 /// Why a failed fast-forward failed. Staged changes come first: a late lock refusal also
 /// leaves the checkout half written, and that is what the user must know about.
-fn merge_failed(root: &Path, upstream: &str, stderr: &str, opts: &GitOptions) -> SyncError {
+pub(super) fn merge_failed(
+    root: &Path,
+    upstream: &str,
+    stderr: &str,
+    opts: &GitOptions,
+) -> SyncError {
     let staged = run::git(&["diff", "--cached", "--quiet"], root, opts)
         .is_ok_and(|out| out.status.code() == Some(1));
     if staged {
