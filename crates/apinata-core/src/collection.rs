@@ -45,7 +45,7 @@ pub use reload::{Change, ChangeKind, ItemKind};
 use settings_name::settings_part;
 pub use snapshot::{DraftSnapshot, SnapshotError};
 pub(crate) use tree::new_request_root;
-pub use tree::{DropTarget, RestoredItem, SeqRecord, Trashed};
+pub use tree::{DropTarget, RestoredItem, SeqRecord, Trashed, check_request_name};
 
 pub(crate) const ROOT_FILE: &str = "opencollection.yml";
 /// A workspace folder's file; at a collection root it belongs to the workspace, not the tree.

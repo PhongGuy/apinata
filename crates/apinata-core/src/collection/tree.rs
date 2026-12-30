@@ -486,6 +486,16 @@ fn request_stem(name: &str) -> Result<String, TreeError> {
     Ok(stem)
 }
 
+/// Whether a request can be called `name`, as creating, renaming or saving one would decide it.
+/// Nothing on the disk is looked at.
+///
+/// # Errors
+///
+/// [`TreeError::InvalidName`] when it cannot be a file name or is kept for settings.
+pub fn check_request_name(name: &str) -> Result<(), TreeError> {
+    request_stem(name).map(|_| ())
+}
+
 /// A folder's directory name: [`checked_stem`], minus `environments` in the root.
 pub(super) fn folder_stem(parent: &ItemPath, name: &str) -> Result<String, TreeError> {
     let stem = checked_stem(name)?;

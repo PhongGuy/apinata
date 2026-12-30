@@ -23,7 +23,7 @@ use std::rc::Rc;
 
 use crate::command::{Command, TreeOp};
 use crate::snapshot::{Content, RowKind};
-use crate::style::{SHORT_FORM_LABEL_WIDTH, SPACE_2};
+use crate::style::{SHORT_FORM_LABEL_WIDTH, SPACE_1, SPACE_2};
 use crate::ui;
 use crate::workspace::Workspace;
 
@@ -84,6 +84,8 @@ pub struct SaveDraftForm {
     name: Entity<InputState>,
     folder: Entity<ui::IdSelect>,
     choice: Option<Choice>,
+    // Why the name was refused, shown under it until it is edited.
+    refused: Option<SharedString>,
     _name_changes: Subscription,
 }
 
@@ -103,12 +105,18 @@ impl SaveDraftForm {
         let name = crate::hidden_tokens::input(window, cx, |s| s.default_value(name.to_owned()));
         let folder = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(at)), window, cx));
         // The Save button's enabled state follows the name, so each keystroke re-renders.
-        let name_changes = cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify());
+        let name_changes = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refused = None;
+            }
+            cx.notify()
+        });
         SaveDraftForm {
             folders: paths,
             name,
             folder,
             choice: None,
+            refused: None,
             _name_changes: name_changes,
         }
     }
@@ -377,6 +385,20 @@ impl SaveDraftForm {
             target,
         })
     }
+
+    // The answer to save under. A name that no request can have gets none: its reason shows
+    // under the field, which takes the focus back to correct it.
+    fn checked_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<SaveAs> {
+        let answer = self.answer(cx)?;
+        let Err(e) = apinata_core::check_request_name(&answer.name) else {
+            return Some(answer);
+        };
+        let why = crate::import_report::failure_text(&e.to_string());
+        self.refused = Some(ui::display_safe(ui::plain_quotes(&why)).into());
+        self.name.update(cx, |name, cx| name.focus(window, cx));
+        cx.notify();
+        None
+    }
 }
 
 impl Render for SaveDraftForm {
@@ -438,15 +460,22 @@ impl Render for SaveDraftForm {
                 ui::form_row(
                     "save-draft-name-row",
                     "Name",
-                    ui::padded_input(
-                        Input::new(&self.name)
-                            .hidden_tokens()
-                            .unmarked_badge("save-draft-name", &self.name, cx)
-                            .id("save-draft-name")
-                            .w_full()
-                            .bg(ui::field_fill(false, cx)),
-                        &self.name,
-                    ),
+                    v_flex()
+                        .w_full()
+                        .gap(SPACE_1)
+                        .child(ui::padded_input(
+                            Input::new(&self.name)
+                                .hidden_tokens()
+                                .unmarked_badge("save-draft-name", &self.name, cx)
+                                .id("save-draft-name")
+                                .w_full()
+                                .bg(ui::field_fill(false, cx)),
+                            &self.name,
+                        ))
+                        .children(
+                            (self.refused.clone())
+                                .map(|why| ui::field_error("save-draft-name-error", why, cx)),
+                        ),
                 )
                 .label_width(SHORT_FORM_LABEL_WIDTH),
             )
@@ -469,7 +498,8 @@ impl Render for SaveDraftForm {
 }
 
 /// Opens the "Save request" dialog over `window` on the next effect cycle with the name
-/// selected for typing over. The receiver yields once: the answer on Save or Enter, `None`
+/// selected for typing over. A name that no request can have is refused under its field and
+/// the dialog stays. The receiver yields once: the answer on Save or Enter, `None`
 /// on Cancel or Escape; it errs when the dialog goes away unanswered.
 pub fn ask(
     form: Entity<SaveDraftForm>,
@@ -484,10 +514,12 @@ pub fn ask(
         crate::ui::open_dialog(window, cx, move |dialog, window, cx| {
             let dialog = crate::dialog_frame::place(dialog, window);
             let answer = builder_form.read(cx).answer(cx);
-            // Enter and the Save button both save, and only while the name is not blank.
+            // Enter and the Save button both save, and only a name that a request can have.
             let save = {
                 let (tx, form) = (tx.clone(), builder_form.clone());
-                move |cx: &mut App| match form.read(cx).answer(cx) {
+                move |window: &mut Window, cx: &mut App| match form
+                    .update(cx, |form, cx| form.checked_answer(window, cx))
+                {
                     Some(answer) => {
                         let _ = tx.try_send(Some(answer));
                         true
@@ -515,7 +547,7 @@ pub fn ask(
                     .primary()
                     .lock_filled(answer.is_none(), cx)
                     .on_click(move |_, window, cx| {
-                        if save(cx) {
+                        if save(window, cx) {
                             window.close_dialog(cx);
                         }
                     }),
@@ -523,7 +555,7 @@ pub fn ask(
             dialog
                 .title("Save request")
                 .close_button(false)
-                .on_ok(move |_, _, cx| on_ok(cx))
+                .on_ok(move |_, window, cx| on_ok(window, cx))
                 .on_cancel(move |_, _, _| {
                     let _ = cancel_tx.try_send(None);
                     true

@@ -211,3 +211,58 @@ fn enter_on_the_focused_folder_select_opens_it_without_saving(cx: &mut TestAppCo
         "nothing saved"
     );
 }
+
+// Answers the open Save dialog, by Enter in the name field or by the Save button.
+fn confirm(cx: &mut TestAppContext, s: &Started, by_enter: bool) {
+    cx.update_window(s.win, |_, w, cx| match by_enter {
+        true => w.press("enter", cx),
+        false => w.click("save-draft-save", cx),
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+}
+
+fn refusal(cx: &mut TestAppContext, s: &Started) -> Option<String> {
+    cx.update_window(s.win, |_, w, _| {
+        let error = w.try_find("save-draft-name-error")?;
+        error.label().map(str::to_owned)
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn a_refused_name_stays_in_the_dialog_with_its_reason_until_it_is_corrected(
+    cx: &mut TestAppContext,
+) {
+    let kept = "A request cannot be called \"folder\", because that file name is kept for \
+                settings. Choose another name, such as \"folder 1\"";
+    for (name, why) in [("folder", kept), ("con", "\"con\" is not a valid name")] {
+        for by_enter in [true, false] {
+            let col = tree();
+            let s = started(cx, &col);
+            focus_shell(cx, &s);
+            cx.simulate_keystrokes(s.win, &key("n"));
+            frame(cx, s.win);
+            cx.simulate_keystrokes(s.win, &key("s"));
+            frame(cx, s.win);
+            cx.update_window(s.win, |_, w, cx| w.input(name, cx))
+                .unwrap();
+            confirm(cx, &s, by_enter);
+            assert!(present(cx, s.win, "save-draft-dialog"), "{name}");
+            assert_eq!(refusal(cx, &s).as_deref(), Some(why));
+            assert!(!col.path().join(format!("{name}.yml")).exists());
+            // Typing goes on in the name, wherever the answer came from.
+            cx.update_window(s.win, |_, w, cx| w.input(" list", cx))
+                .unwrap();
+            cx.run_until_parked();
+            frame(cx, s.win);
+            assert_eq!(refusal(cx, &s), None, "typing clears it");
+            confirm(cx, &s, by_enter);
+            let file = col.path().join(format!("{name} list.yml"));
+            wait_for(cx, "the save", |_| file.exists());
+            frame(cx, s.win);
+            assert!(!present(cx, s.win, "save-draft-dialog"));
+        }
+    }
+}

@@ -322,3 +322,30 @@ fn the_new_button_creates_a_collection_and_picks_it(cx: &mut TestAppContext) {
         "the new one is picked"
     );
 }
+
+#[gpui_kit::test]
+fn a_refused_name_keeps_a_scratch_drafts_dialog_open(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let s = started_blank(cx, blank_data_dir());
+    scratch_draft(cx, &s);
+    let col = collection();
+    let target = col.path().to_path_buf();
+    s.ws.update(cx, |w, cx| w.open(target.clone(), cx));
+    cx.run_until_parked();
+    open_dialog(cx, &s);
+    let press = |cx: &mut TestAppContext, text: &str| {
+        cx.update_window(s.win, |_, w, cx| {
+            w.input(text, cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        frame(cx, s.win);
+    };
+    press(cx, "folder");
+    assert!(present(cx, s.win, "save-draft-dialog"));
+    assert!(present(cx, s.win, "save-draft-name-error"));
+    press(cx, " list");
+    assert!(!present(cx, s.win, "save-draft-dialog"));
+    wait_real(cx, |_| target.join("folder list.yml").exists());
+}
