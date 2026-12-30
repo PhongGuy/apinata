@@ -209,7 +209,8 @@ there is no trash to keep it in. When the trash cannot take a file, nothing is d
 
 `apinata search [collection] <text>` finds text in the collection's requests and its folder
 and collection scripts, as lines of file, field and snippet, or with `--json` as data. It
-lists at most 500 hits and says when more matched. Secret variable values are never searched.
+lists at most 500 hits and says when more matched; `--limit N` and `--offset N` page
+through them. Secret variable values are never searched.
 
 ### Check
 
@@ -280,7 +281,8 @@ resolved. Findings are sorted by item, kind, environment and message.
 
 `apinata ls [collection] [path]` prints the collection's folders and requests as a tree,
 each request as its method, name and the path `apinata run` takes. `--tags`
-adds the request tags and `--json` prints data. A folder whose name differs from
+adds the request tags and `--json` prints data. `--depth N` stops after N levels, and
+`--limit N` with `--offset N` pages through a large folder. A folder whose name differs from
 its directory shows both, and either one works in `path`. A file that fails to
 load is listed last as `broken`, with the reason, and a folder whose `folder.yml`
 fails shows the reason on its line; neither changes the exit code.
@@ -1343,7 +1345,7 @@ and need a system at least that new. The commands below install Linux x86_64;
 the other targets are in [Release files](#release-files).
 
 ```sh
-v=0.6.0 t=x86_64-unknown-linux-gnu
+v=0.7.0 t=x86_64-unknown-linux-gnu
 base=https://github.com/PhongGuy/apinata/releases/download/v$v
 curl -fsSL -O "$base/apinata-$v-$t.tar.gz" -O "$base/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
@@ -1376,7 +1378,7 @@ jobs:
   api:
     runs-on: ubuntu-24.04
     env:
-      APINATA_VERSION: 0.6.0
+      APINATA_VERSION: 0.7.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1415,7 +1417,7 @@ In GitLab CI, with `API_TOKEN` as a masked CI/CD variable:
 api-tests:
   image: ubuntu:24.04
   variables:
-    APINATA_VERSION: "0.6.0"
+    APINATA_VERSION: "0.7.0"
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq --no-install-recommends ca-certificates curl
@@ -2399,23 +2401,25 @@ YAML files; a collection's proxy password or certificate passphrase goes to its
 git-ignored `.env`. Check for updates looks for a newer release.
 
 The icon strip along the left edge has Requests, Search, Environments, History,
-Cookies, Preferences and Theme, each with its name under its icon. Requests hides
-and shows the request list, and Environments opens the current collection's
-environments; each is lit while what it opens is on screen. Theme switches between
-System, Light and Dark, and its tooltip says which is on. Search and Environments
-wait until a collection or a scratch request is open; History works with only the
-scratch pad listed too. Tab reaches the strip once, and Up, Down, Home and End move
-inside it. The strip stays when you hide the sidebar and goes when the window is
-narrow; the title bar then has a Manage environments button in its place. The
-command palette has the strip's entries at any width, Search collection and Manage
-environments only once a collection or scratch work is open.
+Cookies, Preferences and Theme. Point at an icon to see its name and shortcut.
+Requests hides and shows the request list, and Environments opens the current
+collection's environments; each is lit while what it opens is on screen. Theme
+switches between System, Light and Dark, and its tooltip says which is on. Search
+and Environments wait until a collection or a scratch request is open; History
+works with only the scratch pad listed too. Tab reaches the strip once, and Up,
+Down, Home and End move inside it. The strip stays when you hide the sidebar and
+goes when the window is narrow; the title bar then has a Manage environments
+button in its place. The command palette has the strip's entries at any width,
+Search collection and Manage environments only once a collection or scratch work
+is open.
 
-Show names in the icon strip, on the Appearance page of Preferences, turns the names
-off for a slimmer strip, and Show the icon strip hides all of it. Toggle icon strip
-names and Toggle icon strip in the command palette do the same. The request list
-keeps its width whichever you choose, unless it is wider than the window allows: the
-strip and the list together take at most two fifths of the window. In a narrow
-window a sidebar you open by hand is 200 px wide by default at 100% zoom.
+Show names in the icon strip, on the Appearance page of Preferences, puts each
+name under its icon in a wider strip, and turning Show the icon strip off hides
+all of it. Toggle icon strip names and Toggle icon strip in the command palette do
+the same. The request list keeps its width whichever you choose, unless it is
+wider than the window allows: the strip and the list together take at most two
+fifths of the window. In a narrow window a sidebar you open by hand is 200 px wide
+by default at 100% zoom.
 
 New, above the request list, makes an HTTP, GraphQL, WebSocket, Socket.IO, gRPC or
 MCP request, a folder or a collection. A new request or folder goes into the selected
@@ -2773,7 +2777,9 @@ Drag requests and folders in the sidebar to arrange them. A line or a filled row
 shows where the item lands. Near the top or bottom edge of the list, hold the drag
 still and the list scrolls, faster the closer you are to the edge. Hold it over a
 closed folder for half a second and the folder opens, so you can pick a place inside.
-It stays open when you drop something in it, and closes again when you don't. Escape
+It stays open when you drop something in it, and closes again when you don't.
+Drop an item on the empty space below the list to move it to the end of the
+collection's top level. Escape
 cancels the drag, and so does hiding the sidebar or switching to another window.
 
 Delete in the sidebar moves the selected items to the system trash, and Undo on the
@@ -3254,6 +3260,14 @@ on by itself.
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
 so. Remove the secrets or fix what it names, save, then choose Retry.
+
+If the workspace itself is no longer on the server, or you no longer have access to
+it, sync stops. The Team sync dialog says so and counts the local commits that were
+never sent. The files in the folder stay as they are. Ask your team whether the
+workspace was replaced; Team workspaces in the dialog leads to the list, where you can
+open the new one. Keep the old folder until you have what you need from it, and make
+your changes again in the new workspace instead of copying whole files: an old file can
+bring back what your team removed, such as a leaked secret.
 
 ### When a team replaces its history
 
@@ -3998,7 +4012,7 @@ Windows signing notes are in the [README](README.md#signing-and-checksums) and
 
 Each release also publishes the command-line runner as a container image for
 Linux x86_64 and arm64, `ghcr.io/phongguy/apinata`. It is tagged with the
-version (`0.6.0`), the minor line (`0.6`) and `latest`; a prerelease gets only
+version (`0.7.0`), the minor line (`0.7`) and `latest`; a prerelease gets only
 its own version tag. Mount a collection at `/work`, the image's working
 directory:
 

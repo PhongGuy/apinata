@@ -148,7 +148,7 @@ fn the_body_keeps_its_place_across_widths(cx: &mut TestAppContext) {
 fn a_narrower_pane_cuts_the_address_and_keeps_every_button(cx: &mut TestAppContext) {
     let (s, server) = redirected(cx, 2400.);
     let natural = bounds(cx, s.win, "response-address").size.width;
-    resize(cx, &s, 1174.);
+    resize(cx, &s, 1130.);
     assert!(!present(cx, s.win, "response-more"), "still a wide pane");
     assert_eq!(
         on_offer(cx, s.win),
@@ -266,7 +266,7 @@ fn set_zoom(cx: &mut TestAppContext, s: &Started, zoom: f32) {
 // once the zoom is back at 1x.
 #[gpui_kit::test]
 fn a_zoom_round_trip_leaves_the_pane_wide(cx: &mut TestAppContext) {
-    let (s, _server) = redirected(cx, 1144.);
+    let (s, _server) = redirected(cx, 1100.);
     assert!(!present(cx, s.win, "response-more"), "wide at 1x");
     set_zoom(cx, &s, 2.0);
     assert!(present(cx, s.win, "response-more"), "compact at 2x");

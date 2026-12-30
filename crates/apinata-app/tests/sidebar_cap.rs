@@ -60,9 +60,9 @@ fn a_drag_clamps_to_the_cap_and_keeps_the_clamped_width(cx: &mut TestAppContext)
     room(cx, &s, 1000., 1.0);
     drag_to(cx, &s, px(700.));
     let width = sidebar_width(cx, &s);
-    assert!((width - px(316.)).abs() < px(1.), "{width:?}");
+    assert!((width - px(360.)).abs() < px(1.), "{width:?}");
     let kept = saved(cx, &s).expect("a saved width");
-    assert!((kept - 356.).abs() < 1., "{kept}");
+    assert!((kept - 400.).abs() < 1., "{kept}");
 }
 
 // Hiding the sidebar re-lays the split out; the width a drag chose is neither lost nor
@@ -103,7 +103,7 @@ fn a_narrower_window_shrinks_only_the_shown_width(cx: &mut TestAppContext) {
     let kept = saved(cx, &s).expect("a saved width");
     room(cx, &s, 760., 1.0);
     let narrow = sidebar_width(cx, &s);
-    assert!((narrow - px(220.)).abs() < px(1.), "{narrow:?}");
+    assert!((narrow - px(264.)).abs() < px(1.), "{narrow:?}");
     assert_eq!(saved(cx, &s), Some(kept), "a shrink is not a drag");
     room(cx, &s, 1000., 1.0);
     let wide = sidebar_width(cx, &s);
@@ -128,6 +128,6 @@ fn a_saved_width_below_the_minimum_shows_at_the_minimum(cx: &mut TestAppContext)
     let width = sidebar_width(cx, &s);
     assert!((width - min).abs() < px(0.5), "{width:?} vs {min:?}");
     let room = cx.update(|cx| cx.global::<apinata_app::request_editor::TabAreaRoom>().0);
-    assert_eq!(room, px(1280. - 84.) - min);
+    assert_eq!(room, px(1280. - 40.) - min);
     assert_eq!(saved(cx, &s), Some(100.));
 }

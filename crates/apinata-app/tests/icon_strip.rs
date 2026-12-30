@@ -94,14 +94,14 @@ fn the_strip_stands_left_of_the_sidebar_between_the_bars(cx: &mut TestAppContext
     let title = bounds_of(cx, s.win, "title-bar");
     let status = bounds_of(cx, s.win, "status-bar");
     assert!(
-        near(strip.left(), 0.) && near(strip.size.width, 84.),
+        near(strip.left(), 0.) && near(strip.size.width, 40.),
         "{strip:?}"
     );
     assert!(
-        near(panel.left(), 84.) && near(panel.size.width, 200.),
+        near(panel.left(), 40.) && near(panel.size.width, 200.),
         "{panel:?}"
     );
-    assert!((f32::from(tabs.left()) - 284.).abs() < 4., "{tabs:?}");
+    assert!((f32::from(tabs.left()) - 240.).abs() < 4., "{tabs:?}");
     assert!(
         strip.top() >= title.bottom() - px(0.5),
         "{strip:?} {title:?}"
@@ -110,7 +110,7 @@ fn the_strip_stands_left_of_the_sidebar_between_the_bars(cx: &mut TestAppContext
         strip.bottom() <= status.top() + px(0.5),
         "{strip:?} {status:?}"
     );
-    assert!(near(tab_room(cx), 996.), "the tabs take the rest");
+    assert!(near(tab_room(cx), 1040.), "the tabs take the rest");
 }
 
 #[gpui_kit::test]
@@ -122,9 +122,9 @@ fn the_strip_stays_when_the_sidebar_is_hidden(cx: &mut TestAppContext) {
     frame(cx, s.win);
     assert!(!s.shell.read_with(cx, |sh, _| sh.sidebar_visible()));
     assert!(present(cx, s.win, "icon-strip"));
-    assert!(near(tab_room(cx), 1196.));
+    assert!(near(tab_room(cx), 1240.));
     let tabs = bounds_of(cx, s.win, "tab-area");
-    assert!((f32::from(tabs.left()) - 84.).abs() < 4., "{tabs:?}");
+    assert!((f32::from(tabs.left()) - 40.).abs() < 4., "{tabs:?}");
 }
 
 #[gpui_kit::test]
@@ -159,7 +159,7 @@ fn the_strip_follows_the_zoom(cx: &mut TestAppContext) {
     room(cx, &s, 1500., 800., 2.);
     let strip = bounds_of(cx, s.win, "icon-strip");
     let panel = bounds_of(cx, s.win, "sidebar");
-    assert!(near(strip.size.width, 168.), "{strip:?}");
+    assert!(near(strip.size.width, 80.), "{strip:?}");
     assert!(near(panel.size.width, 400.), "{panel:?}");
 }
 
@@ -219,7 +219,7 @@ fn a_drag_in_a_narrow_window_keeps_its_width_when_widened(cx: &mut TestAppContex
 fn a_saved_width_under_the_minimum_is_raised_for_both(cx: &mut TestAppContext) {
     let col = two_requests();
     let s = started(cx, &col);
-    for (zoom, old, panel, region) in [(1., 186., 186., 270.), (2., 344., 344., 512.)] {
+    for (zoom, old, panel, region) in [(1., 186., 186., 226.), (2., 344., 344., 424.)] {
         s.ws.update(cx, |w, cx| {
             w.session()
                 .update(cx, |p, cx| p.update(cx, |st| st.sidebar_width = Some(old)))
@@ -245,7 +245,7 @@ fn the_console_starts_right_of_the_strip(cx: &mut TestAppContext) {
     frame(cx, s.win);
     let dock = bounds_of(cx, s.win, "console-dock");
     let strip = bounds_of(cx, s.win, "icon-strip");
-    assert!(near(dock.left(), 84.), "{dock:?}");
+    assert!(near(dock.left(), 40.), "{dock:?}");
     assert!(
         strip.bottom() >= dock.bottom() - px(1.),
         "{strip:?} {dock:?}"
@@ -262,7 +262,7 @@ fn the_buttons_are_one_size_and_inside_the_strip(cx: &mut TestAppContext) {
     for id in STRIP.iter().copied() {
         let b = bounds_of(cx, s.win, id);
         assert!(
-            near(b.size.width, 76.) && near(b.size.height, 44.),
+            near(b.size.width, 32.) && near(b.size.height, 32.),
             "{id} {b:?}"
         );
         assert!(
@@ -348,7 +348,7 @@ fn search_and_history_are_locked_until_a_collection_opens(cx: &mut TestAppContex
     assert_eq!(label(cx, &s, "strip-history"), "History…");
     let b = bounds_of(cx, s.win, "strip-search");
     assert!(
-        near(b.size.width, 76.) && near(b.size.height, 44.),
+        near(b.size.width, 32.) && near(b.size.height, 32.),
         "a locked button keeps its size: {b:?}"
     );
     let col = two_requests();
@@ -935,7 +935,7 @@ fn requests_and_environments_are_in_the_strip(cx: &mut TestAppContext) {
         })
         .unwrap()
     };
-    assert_eq!(about(cx).as_deref(), Some("Toggle sidebar"));
+    assert_eq!(about(cx).as_deref(), Some("Toggle requests"));
     click(cx, &s, "strip-environments");
     assert!(
         present(cx, s.win, "env-editor"),

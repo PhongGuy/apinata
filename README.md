@@ -59,8 +59,14 @@ source under MIT or Apache-2.0.
   Unix socket. HTML responses can be previewed, with secret values masked, and
   the body, script and docs editors offer Vim, Emacs and Sublime key maps.
   Preferences pick the interface and editor fonts from those installed, set the
-  Density of the sidebar, tabs and tables, and show or hide line numbers, the
-  icon strip and the names in it; a search there finds any setting or shortcut.
+  Density of the sidebar, tabs and tables, and show or hide line numbers; a
+  search there finds any setting or shortcut.
+
+- **Everything within reach.** A strip on the left opens the search,
+  environments, history, cookies and Preferences; point at an icon to see its
+  name, or show the names in Preferences. New and Import sit above the request
+  list, with a filter below them. Drag requests and folders to put them in
+  order. The status bar shows the version and any update.
 
 - **Traffic capture.** `apinata capture` and the app's Capture traffic run a
   recording proxy on your machine, as a forward proxy or in front of one API,
@@ -97,7 +103,10 @@ source under MIT or Apache-2.0.
   [Potluck](https://github.com/PhongGuy/potluck) team server, with a password
   or the server's single sign-on, to share collections as team workspaces. Saved changes sync in the background, the
   status bar shows the sync state, and when two people change the same request
-  the app lets you compare both versions and keep one. Your collections stay on
+  the app lets you compare both versions and keep one. When sync can't join
+  both sides, it keeps a copy of your version and shows the clash. Sync waits
+  while a git conflict is unresolved, and it never sends a new `.env` by
+  itself. Your collections stay on
   your machine unless you join a server or push them with git. The app looks
   for a new version when it starts, at most once a day, which you can turn off
   in Preferences.
