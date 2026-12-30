@@ -202,6 +202,24 @@ impl FetchSetting {
     }
 }
 
+/// Whether a fetch from `remote` puts `branch`, a full name there, at the ref `tracking` here.
+pub(super) fn fetched_to(
+    root: &Path,
+    remote: &str,
+    branch: &str,
+    tracking: &[u8],
+    opts: &GitOptions,
+) -> Result<bool, SyncError> {
+    let setting = FetchSetting::read(root, remote, opts)?;
+    // The setting may write a branch in any of the forms that git knows it by.
+    let names = ["", "refs/", "refs/heads/"].map(|left_out| branch.strip_prefix(left_out));
+    let leads_there = |(from, to): &(Vec<u8>, Vec<u8>)| {
+        let mut names = names.iter().flatten();
+        names.any(|name| through(from, to, name.as_bytes()).as_deref() == Some(tracking))
+    };
+    Ok(setting.takes.iter().any(leads_there))
+}
+
 /// What `name`, matched by `pattern`, is in `other`: a `*` is the same text in both.
 fn through(pattern: &[u8], other: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     let star = |text: &[u8]| text.iter().position(|&b| b == b'*');
@@ -231,7 +249,7 @@ fn two_servers(root: &Path, remote: &str, opts: &GitOptions) -> Result<bool, Syn
 }
 
 /// Whether the address `push` leads to the same server and repository as `fetch`.
-fn one_server(fetch: &str, push: &str) -> bool {
+pub(super) fn one_server(fetch: &str, push: &str) -> bool {
     let (RemoteHost::Host(from), RemoteHost::Host(to)) = (remote_host(fetch), remote_host(push))
     else {
         return bare(fetch) == bare(push);
@@ -1763,6 +1781,36 @@ mod tests {
             let got = look(&bed.root, "origin", &old, Some(&own), excuses, &bed.opts);
             let Looked { found, held_by } = got.unwrap();
             assert!(held_by.is_none() && !found.unwrap().other);
+        }
+    }
+
+    #[test]
+    fn the_servers_branch_is_told_by_the_fetch_setting() {
+        let main = "refs/heads/main";
+        for (value, branch, tracking, same) in [
+            ("+refs/heads/*:refs/remotes/origin/*", main, "main", true),
+            ("+refs/heads/*:refs/remotes/origin/*", main, "trunk", false),
+            (
+                "+refs/heads/*:refs/remotes/origin/x/*",
+                main,
+                "x/main",
+                true,
+            ),
+            ("+refs/heads/*:refs/remotes/origin/x/*", main, "main", false),
+            ("main:refs/remotes/origin/main", main, "main", true),
+            ("heads/main:refs/remotes/origin/main", main, "main", true),
+            (
+                "refs/heads/trunk:refs/remotes/origin/main",
+                main,
+                "main",
+                false,
+            ),
+        ] {
+            let bed = Bed::new();
+            bed.git(&["config", "remote.origin.fetch", value]);
+            let tracking = format!("refs/remotes/origin/{tracking}");
+            let got = fetched_to(&bed.root, "origin", branch, tracking.as_bytes(), &bed.opts);
+            assert_eq!(got.unwrap(), same, "{value} {tracking}");
         }
     }
 }

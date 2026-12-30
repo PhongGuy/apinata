@@ -339,7 +339,8 @@ pub fn pull_reporting(
 pub enum SyncDirection {
     /// A [`pull`], which fetches from the remote's URLs.
     Pull,
-    /// A [`push`] to the upstream, which goes to the remote's push URLs.
+    /// A [`push`] to the upstream, which goes to the remote's push URLs. It can also ask the URL that
+    /// is fetched from, when that is the same server.
     Push,
 }
 
@@ -379,13 +380,23 @@ pub fn sync_targets(
     check_root(root).map_err(from_git)?;
     let branch = current_branch(root, opts)?;
     let remote = upstream_of(root, &branch, opts)?.remote;
-    let mut args = vec!["remote", "get-url", "--all"];
-    if direction == SyncDirection::Push {
-        args.push("--push");
-    }
-    args.extend(["--", &remote]);
-    let text = lines(root, &args, opts).map_err(from_git)?;
-    let urls: Vec<String> = text.lines().map(str::to_owned).collect();
+    let urls = |push: &[&str]| -> Result<Vec<String>, SyncError> {
+        let args = [&["remote", "get-url", "--all"], push, &["--", &remote]].concat();
+        let text = lines(root, &args, opts).map_err(from_git)?;
+        Ok(text.lines().map(str::to_owned).collect())
+    };
+    let urls = match direction {
+        SyncDirection::Pull => urls(&[])?,
+        SyncDirection::Push => {
+            let mut to = urls(&["--push"])?;
+            // Git asks only the first of several.
+            let fetch = urls(&[])?.into_iter().next().unwrap_or_default();
+            if !to.contains(&fetch) && to.iter().all(|to| team_tips::one_server(&fetch, to)) {
+                to.push(fetch);
+            }
+            to
+        }
+    };
     let mut targets = SyncTargets::default();
     for key in ["uploadpack", "receivepack", "vcs"] {
         let key = format!("remote.{remote}.{key}");
@@ -497,10 +508,12 @@ pub(super) fn fast_forward(
 /// remote and make it the upstream. A push to the upstream only ever adds to the tip that was last
 /// fetched: it is `Rejected` when the branch lacks that tip or the server's is another. Publishing
 /// fetches first. Either is `Rewritten` when the branch holds commits that the upstream dropped, or
-/// that another branch of any remote dropped and no branch there or at the target holds now. A
-/// detached HEAD, an unborn branch, a missing or gone upstream or an unknown remote refuses before git
-/// pushes. Uncommitted changes do not matter. A branch that was sent, but whose upstream could not be
-/// set, is no error; `Pushed` tells why.
+/// that another branch of any remote dropped and no branch there or at the target holds now. Commits
+/// that the upstream dropped may go when the remote's default branch holds them; the server is asked
+/// whether it still does, and the push is `Rejected` when that branch has moved and `Failed` when
+/// another one took its place. A detached HEAD, an unborn branch, a missing or gone upstream or an
+/// unknown remote refuses before git pushes. Uncommitted changes do not matter. A branch that was sent,
+/// but whose upstream could not be set, is no error; `Pushed` tells why.
 pub fn push(
     root: &Path,
     set_upstream: Option<&str>,
@@ -551,7 +564,9 @@ pub fn push(
         }
         team_tips::fetched(root, &remote, opts);
     }
-    let team = checked(root, &remote, &tracking, publishes, &branch, &to, opts)?;
+    let team = checked(
+        root, &remote, &tracking, publishes, &branch, &to, cancel, opts,
+    )?;
     // The commit that was looked at, so a branch that moves meanwhile sends nothing else.
     let refspec = format!("{to}:{dst}");
     // Always with the id: git would else compare with a ref that any fetch may move.
@@ -659,7 +674,9 @@ fn track(
 
 /// Look before a push of my `branch` at `local`. Commits that the upstream behind `tracking` or another
 /// branch dropped are `Rewritten`. Returns the upstream as last fetched, `None` when `publishes` and the
-/// server has none yet; a branch that lacks its tip is `Rejected`.
+/// server has none yet; a branch that lacks its tip is `Rejected`. Asks the server only when its default
+/// branch excuses a drop.
+#[allow(clippy::too_many_arguments)] // one step of the push, split off for its length
 fn checked(
     root: &Path,
     remote: &str,
@@ -667,6 +684,7 @@ fn checked(
     publishes: bool,
     branch: &str,
     local: &str,
+    cancel: &CancelFlag,
     opts: &GitOptions,
 ) -> Result<Option<Team>, SyncError> {
     let own = match verify(root, &format!("{tracking}^{{commit}}"), opts)? {
@@ -703,7 +721,67 @@ fn checked(
             stderr: String::new(),
         });
     }
+    if let Some(main) = &looked.held_by {
+        still_main(root, remote, main, cancel, opts)?;
+    }
     Ok(own)
+}
+
+/// Refuse unless the server's default branch is still `main`, at the commit that was last fetched: it
+/// may have dropped the same commits since then.
+fn still_main(
+    root: &Path,
+    remote: &str,
+    main: &Team,
+    cancel: &CancelFlag,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
+    let args = [
+        "-c",
+        "http.followRedirects=false",
+        "ls-remote",
+        "--symref",
+        "--",
+        remote,
+        "HEAD",
+    ];
+    let answer = match git_stream_capture(&args, root, opts, cancel, &mut |_| {}) {
+        Ok(done) if done.success => done.stdout,
+        Ok(done) => return Err(failed(redact_url(&done.text()))),
+        Err(StreamError::Io(e)) => return Err(SyncError::Io(e)),
+        Err(StreamError::Cancelled { .. }) => return Err(SyncError::Cancelled),
+    };
+    if let Some((branch, tip)) = remote_head(&answer)
+        && team_tips::fetched_to(root, remote, branch, &main.tracking, opts)?
+    {
+        return match tip == main.tip {
+            true => Ok(()),
+            false => Err(SyncError::Rejected {
+                reason: "fetch first".to_owned(),
+                stderr: String::new(),
+            }),
+        };
+    }
+    // Not `Rewritten`: team sync would pull, find nothing and push again without end. The fetch comes
+    // first, since `set-head` takes only a branch that is known here.
+    Err(failed(format!(
+        "The main branch of {remote} is another one now. Nothing was sent. Run these two commands in \
+         the collection's folder, then push again:\n\
+         git fetch --prune {remote}\n\
+         git remote set-head {remote} --auto"
+    )))
+}
+
+/// The full name of the server's default branch and its commit in what `ls-remote --symref` printed for
+/// `HEAD`, which also matches branches that end in it.
+fn remote_head(answer: &str) -> Option<(&str, &str)> {
+    let head = || {
+        let named = answer.lines().filter_map(|line| line.split_once('\t'));
+        named.filter(|(_, name)| *name == "HEAD").map(|(is, _)| is)
+    };
+    let branch = head().find_map(|is| is.strip_prefix("ref: "))?;
+    let tip = head().find(|is| !is.starts_with("ref: "))?;
+    Some((branch, tip))
 }
 
 /// The flag and summary of the one ref line in `push --porcelain` output: the line whose second
@@ -950,7 +1028,21 @@ pub(super) fn from_fetch(e: FetchError) -> SyncError {
 
 #[cfg(test)]
 mod tests {
-    use super::rejection_reason;
+    use super::{rejection_reason, remote_head};
+
+    #[test]
+    fn the_servers_head_is_told_from_branches_that_end_in_it() {
+        let own = "ref: refs/heads/main\tHEAD\n1a\tHEAD\n";
+        let other = "ref: refs/heads/x\trefs/remotes/a/HEAD\n2b\trefs/heads/a/HEAD\n";
+        let main = Some(("refs/heads/main", "1a"));
+        assert_eq!(remote_head(own), main);
+        assert_eq!(remote_head(&format!("{own}{other}")), main);
+        assert_eq!(remote_head(&format!("{other}{own}")), main);
+        // No commit is checked out by a branch there, or the server names none.
+        for none in ["", other, "1a\tHEAD\n", "ref: refs/heads/main\tHEAD\n"] {
+            assert_eq!(remote_head(none), None, "{none:?}");
+        }
+    }
 
     #[test]
     fn a_rejection_reason_keeps_nested_parentheses() {

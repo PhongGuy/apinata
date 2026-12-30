@@ -1791,3 +1791,70 @@ fn a_squash_folds_nothing_that_main_holds() {
             .any(|name| rev(&sb, &col, name) == head)
     );
 }
+
+/// The last fetch says that `main` holds `two.txt`; only the server can tell that it was purged.
+#[test]
+fn a_purge_of_main_that_was_not_fetched_sends_nothing() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    purge_main(&sb);
+    assert_eq!(reason(send(&sb, &col)), "fetch first");
+    sb.git(&col, &["fetch", "-q"]);
+    dev_refused(send(&sb, &col));
+    assert!(!sent(&sb).contains("two.txt"));
+}
+
+#[test]
+fn main_moved_on_and_a_pull_lets_the_push_through() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    teammate(&sb, &[("later.txt", Some("l\n"))]);
+    assert_eq!(reason(send(&sb, &col)), "fetch first");
+    hand(&sb, &col).unwrap();
+    assert_eq!(send(&sb, &col).unwrap().to, rev(&sb, &col, "HEAD"));
+}
+
+/// `trunk` is the main branch now, with what `main` holds or without it. `main` itself is still there.
+#[test]
+fn another_main_branch_on_the_server_names_set_head() {
+    for (from, holds) in [("main", true), ("main~1", false)] {
+        let sb = Sandbox::new();
+        let col = my_reused(&sb, "old base", false);
+        let trunk = format!("{from}:refs/heads/trunk");
+        sb.git(&sb.path().join("seed"), &["push", "-q", "origin", &trunk]);
+        let args = ["symbolic-ref", "HEAD", "refs/heads/trunk"];
+        sb.git(&sb.path().join("origin.git"), &args);
+        let before = rev(&sb, &sb.path().join("origin.git"), "dev");
+        let text = send(&sb, &col).unwrap_err().to_string();
+        let start = "The main branch of origin is another one now. Nothing was sent.";
+        assert!(text.starts_with(start), "{text}");
+        assert_eq!(rev(&sb, &sb.path().join("origin.git"), "dev"), before);
+        let commands = text.lines().filter_map(|line| line.strip_prefix("git "));
+        let commands: Vec<&str> = commands.collect();
+        assert_eq!(commands.len(), 2, "{text}");
+        for command in commands {
+            sb.git(&col, &command.split(' ').collect::<Vec<_>>());
+        }
+        match holds {
+            true => assert_eq!(send(&sb, &col).unwrap().to, rev(&sb, &col, "HEAD")),
+            false => drop(dev_refused(send(&sb, &col))),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_an_excused_drop_asks_the_server() {
+    let sb = Sandbox::new();
+    let col = my_reused(&sb, "old base", false);
+    let (opts, log) = wrapped(&sb, "log", "none", ":", "");
+    let asked = || {
+        push(&col, None, &CancelFlag::new(), &opts).unwrap();
+        let text = logged(&log);
+        fs::remove_file(&log).unwrap();
+        text.lines().filter(|l| l.contains(" ls-remote ")).count()
+    };
+    assert_eq!(asked(), 1);
+    local_commit(&sb, &col, "more.txt");
+    assert_eq!(asked(), 0);
+}
