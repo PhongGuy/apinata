@@ -276,6 +276,7 @@ pub(crate) fn add(
         .add_example(&path, &name, &description, &example)
         .map_err(|e| match e {
             TreeError::Io { .. } => format!("{e}; {UNCHANGED}"),
+            TreeError::FolderIsFile { .. } => format!("{e} Nothing was written."),
             // Anything else was refused before the save reached the file.
             other => format!("{other}; {UNWRITTEN}"),
         })?;

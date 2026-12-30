@@ -3740,3 +3740,11 @@ pub fn wrapped_rows(
     }
     rows
 }
+
+/// The texts the last frame drew inside every element of `ids`, in paint order.
+pub fn drawn_in(w: &gpui_kit::Window, ids: &[gpui_kit::ElementId]) -> Vec<String> {
+    (gpui_kit::base::test_support::texts(w).iter())
+        .filter(|t| ids.iter().all(|id| t.path().contains(id)))
+        .map(|t| t.text().to_owned())
+        .collect()
+}

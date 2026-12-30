@@ -8,6 +8,7 @@ use crate::style::{
 use crate::ui::SolidRing as _;
 use crate::ui::{dialog_footer, form_heading, plain_quotes};
 use apinata_core::import::{ImportNote, ImportReport, NoteKind};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -241,13 +242,14 @@ pub fn open_report(
                 let indent = !kind.is_empty();
                 // One text per place, so every line of a long one starts at the same indent.
                 let places = rows.enumerate().map(move |(p, place)| {
+                    let drawn = place_text(place);
                     div()
                         .id(("report-place", p))
                         .test_support()
                         .aria_label(place.to_owned())
                         .when(indent, |d| d.ml(SPACE_3))
                         .min_w_0()
-                        .child(place_text(place))
+                        .child(drawn.clone().test_text(drawn))
                 });
                 div()
                     .id((ids.note, start + i))

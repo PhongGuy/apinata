@@ -8,6 +8,7 @@ use crate::ui::SolidRing as _;
 use std::path::{Path, PathBuf};
 
 use apinata_core::team::{Block, ConflictCopies, TeamState, TeamStore, TeamSync};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -327,6 +328,7 @@ impl Render for SyncView {
         .then_some(1);
         let mono = cx.theme().mono_font_family.clone();
         let lines = self.lines(cx).into_iter().enumerate().map(|(ix, line)| {
+            let drawn = flags_whole(&line);
             div()
                 .id(("team-line", ix))
                 .test_support()
@@ -334,7 +336,7 @@ impl Render for SyncView {
                 .when(output_at == Some(ix), |el| {
                     el.font_family(mono.clone()).text_size(TEXT_SMALL)
                 })
-                .child(flags_whole(&line))
+                .child(drawn.clone().test_text(drawn))
         });
         let (clashes, read_only) = {
             let w = self.workspace.read(cx);

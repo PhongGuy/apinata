@@ -665,6 +665,8 @@ struct PlaceRow {
     place: gpui_kit::Bounds<gpui_kit::Pixels>,
     /// The height of one line of the report's text.
     line: gpui_kit::Pixels,
+    /// The place as it is drawn.
+    drawn: Vec<String>,
     /// Whether the file is an element of its own, which would wrap in its own column.
     split: bool,
 }
@@ -697,6 +699,10 @@ fn place_row(text: &str, cx: &mut TestAppContext) -> PlaceRow {
             note: whole,
             place: place.bounds(),
             line,
+            drawn: drawn_in(
+                w,
+                &[("import-note", ix).into(), ("report-place", 0usize).into()],
+            ),
             split,
         }
     })
@@ -711,6 +717,12 @@ fn a_wrapped_report_place_is_one_text_with_its_file(cx: &mut TestAppContext) {
     let row = place_row(&text, cx);
     assert!(row.label.contains(", in "), "{}", row.label);
     assert!(!row.label.contains('\u{a0}'), "spoken as plain text");
+    let held = |text: &String| text.contains(", in\u{a0}");
+    assert!(
+        !row.drawn.is_empty() && row.drawn.iter().all(held),
+        "{:?}",
+        row.drawn
+    );
     assert!(!row.split, "{}: the file has no column", row.label);
     assert!(row.place.size.height > row.line, "{}", row.label);
 }

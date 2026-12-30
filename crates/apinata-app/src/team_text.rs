@@ -186,7 +186,8 @@ pub fn replaced_text(files: usize) -> String {
 
 /// What the sync dialog says about `status` with `clashes` unsettled and `renames` secrets to
 /// move, one line each. Offline, read-only and blocked folders end with how many local commits
-/// wait for the server; a folder whose workspace is gone counts them among its own lines. A history that the team replaced comes last, in every state.
+/// wait for the server; a folder whose workspace is gone counts them among its own lines. A
+/// history that the team replaced comes last, in every state.
 pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let waits = match &status.state {
@@ -358,7 +359,7 @@ pub fn sync_status(
             Block::Refused { findings, .. } if any_secret(findings) => "secrets found",
             Block::Refused { .. } => "push refused",
             Block::SignedOut => "signed out",
-            Block::Gone => "workspace gone",
+            Block::Gone => "workspace unavailable",
             Block::Hook { .. } => "commit hook refused",
             Block::Failed { .. } => "sync failed",
             Block::Held { .. } => "waiting for you",

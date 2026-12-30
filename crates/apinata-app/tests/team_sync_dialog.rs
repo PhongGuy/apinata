@@ -934,3 +934,32 @@ fn no_width_splits_a_flag(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+// The dialog draws a command's flag whole, and speaks it as it is typed.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_dialog_draws_flags_whole_and_speaks_them_plain(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (sb, col) = (Sandbox::new(), collection());
+    shared_origin(&sb, col.path());
+    let hook = col.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho use --no-ff >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    write(col.path(), "b.yml", &request("b", "http://x/b"));
+    wait_for(cx, "the hook block", |cx| {
+        matches!(state(cx, &s), Some(TeamState::Blocked(Block::Hook { .. })))
+    });
+    open(cx, &s);
+    cx.update_window(s.win, |_, w, _| {
+        let line = w.find(("team-line", 1usize));
+        assert_eq!(line.label(), Some("use --no-ff"));
+        assert_eq!(
+            drawn_in(w, &[("team-line", 1usize).into()]),
+            ["use -\u{2060}-\u{2060}no-\u{2060}ff"]
+        );
+    })
+    .unwrap();
+}

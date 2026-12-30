@@ -116,8 +116,36 @@ fn a_draft_rows_accessible_name_includes_its_folder(cx: &mut TestAppContext) {
 // Whether the folder of the draft row at `path` is drawn inside the row's one line.
 fn folder_shows(cx: &mut TestAppContext, s: &Started, path: &str) -> bool {
     let line = bounds_of(cx, s.win, row(path));
-    let folder = bounds_of(cx, s.win, marker_id("draft-folder", &row(path)));
-    folder.top() < line.bottom()
+    let id = marker_id("draft-folder", &row(path));
+    let folder = bounds_of(cx, s.win, id.clone());
+    let inside = folder.top() < line.bottom();
+    let visible = cx
+        .update_window(s.win, |_, w, _| w.find(id).visible())
+        .unwrap();
+    assert_eq!(visible, inside, "{path}: {folder:?} is clipped to {line:?}");
+    inside
+}
+
+// Every row height and zoom keeps the folder either in the row's one line or out of sight.
+#[gpui_kit::test]
+fn density_and_zoom_never_draw_the_folder_below_its_row(cx: &mut TestAppContext) {
+    use apinata_app::settings::Density;
+    let col = collection();
+    let s = started(cx, &col);
+    let draft = draft_in(cx, &s, "users");
+    for density in [Density::Compact, Density::Default, Density::Comfortable] {
+        for zoom in [0.8, 1.0, 1.5] {
+            set_prefs(cx, |p| {
+                p.density = density;
+                p.zoom = zoom;
+            });
+            let shows = [200., 600.].map(|width| {
+                save_width(cx, &s, width);
+                folder_shows(cx, &s, &draft)
+            });
+            assert_eq!(shows, [false, true], "{density:?} at {zoom}");
+        }
+    }
 }
 
 // The default panel has no room for a folder, so the draft's name keeps the width it has on a

@@ -411,7 +411,8 @@ impl RequestFile {
     }
 
     /// Write pending edits in Bruno's format. Does nothing when clean, and fails with
-    /// [`SaveError::Conflict`] when the file changed on disk since it was loaded or last saved.
+    /// [`SaveError::Conflict`] when the file changed on disk since it was loaded or last saved,
+    /// and with [`SaveError::FolderIsFile`] when a file stands where its folder was.
     pub fn save(&mut self) -> Result<(), SaveError> {
         self.doc.save()
     }
