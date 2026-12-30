@@ -1149,13 +1149,22 @@ impl EnvEditor {
             }),
         }
         let env = env.to_owned();
+        let held = (env.clone(), var.clone());
         let sent = Sent::Value {
             env: env.clone(),
             var: var.clone(),
             value: value.clone(),
         };
         let op = EnvOp::SetSecretValue { env, var, value };
-        self.send(Command::Env(op), sent, cx);
+        // The workspace refuses while a switch or pull holds the collection, or a team does.
+        if self.send(Command::Env(op), sent, cx).is_none()
+            && let Some(lost) = self.unstored_of(&held.0, &held.1)
+        {
+            lost.message = format!(
+                "The value of {} was not stored: the collection is read-only right now",
+                lost.var
+            );
+        }
     }
 
     fn table_event(&mut self, event: &EnvTableEvent, window: &mut Window, cx: &mut Context<Self>) {

@@ -264,3 +264,17 @@ fn a_question_is_silent_about_a_refused_value_whose_text_is_gone(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(asked(cx, &s), "\"a\" has unsaved changes.");
 }
+
+// The keychain is never asked while a switch holds the collection, so it is not to blame.
+#[gpui_kit::test]
+fn a_close_during_a_branch_switch_does_not_blame_the_keychain(cx: &mut TestAppContext) {
+    let (col, store, s) = typing(cx);
+    s.ws.update(cx, |w, cx| w.begin_switch(&s.root, cx));
+    assert!(!close_window(cx, &s));
+    let text = editor(cx, &s).read_with(cx, |e, _| e.error());
+    assert_eq!(
+        text.as_deref(),
+        Some("The value of token was not stored: the collection is read-only right now")
+    );
+    assert!(!is_stored(&col, &store, "token"), "nothing is stored");
+}
