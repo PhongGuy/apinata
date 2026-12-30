@@ -3301,36 +3301,27 @@ fn own_target(kind: &TabKind) -> Option<Target> {
     }
 }
 
-/// The targets of `entry` with unsaved edits: its request, its folder's or the collection's
-/// settings, or every dirty environment for an environments tab.
+/// The unsaved targets of `entry`: its request, its folder's or the collection's settings, or
+/// every unsaved environment for an environments tab. Held edits and unstored secrets count.
 fn dirty_targets(ws: &Workspace, entry: &TabEntry, cx: &App) -> Vec<Target> {
     let Some(snapshot) = ws.snapshot(&entry.root, cx) else {
         return Vec::new();
     };
-    let content = &snapshot.content;
-    let one = |dirty: bool, target: Target| Vec::from_iter(dirty.then_some(target));
-    match &entry.kind {
-        TabKind::Request(item) => one(
-            content.requests.get(item).is_some_and(|v| v.dirty),
-            Target::Request(item.clone()),
-        ),
-        TabKind::Folder(path) => one(
-            content.folders.get(path).is_some_and(|v| v.dirty),
-            Target::Folder(path.clone()),
-        ),
-        TabKind::Collection => one(content.collection.dirty, Target::Collection),
+    let mut targets = match &entry.kind {
+        TabKind::Request(item) => vec![Target::Request(item.clone())],
+        TabKind::Folder(path) => vec![Target::Folder(path.clone())],
+        TabKind::Collection => vec![Target::Collection],
         TabKind::Runner(_)
         | TabKind::RunSelection(_)
         | TabKind::Example { .. }
         | TabKind::Broken(_)
         | TabKind::Capture => Vec::new(),
-        TabKind::Environments => content
-            .environments
-            .iter()
-            .filter(|e| e.dirty)
+        TabKind::Environments => (snapshot.content.environments.iter())
             .map(|e| Target::Environment(e.name.clone()))
             .collect(),
-    }
+    };
+    targets.retain(|t| snapshot.is_unsaved(t));
+    targets
 }
 
 impl Focusable for TabArea {

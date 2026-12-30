@@ -810,7 +810,7 @@ impl EnvEditor {
     /// Asks, then returns the selected environment to its saved file, as the changed-on-disk
     /// banner's Reload does. A clean environment has nothing to discard, so nothing is asked.
     pub fn discard_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(name), true) = (self.selected.clone(), self.is_locked(cx)) else {
+        let (Some(name), true) = (self.selected.clone(), self.discardable(cx)) else {
             return;
         };
         let title = format!("Discard changes to \"{name}\"?");
@@ -934,6 +934,16 @@ impl EnvEditor {
             || [Field::Variables, Field::Color, Field::Extends]
                 .into_iter()
                 .any(|f| self.busy(f, cx))
+    }
+
+    // Whether the selected environment has edits, held ones included, or a secret not stored yet.
+    fn is_unsaved(&self, cx: &App) -> bool {
+        (self.selected.clone().zip(self.snapshot(cx)))
+            .is_some_and(|(name, s)| s.is_unsaved(&Target::Environment(name)))
+    }
+
+    fn discardable(&self, cx: &App) -> bool {
+        self.is_locked(cx) || self.is_unsaved(cx)
     }
 
     fn send(&mut self, command: Command, sent: Sent, cx: &mut Context<Self>) -> Option<u64> {
@@ -2031,7 +2041,7 @@ impl EnvEditor {
     // changes and Save at the right, live only while there are edits to drop or save.
     fn header(&self, locked: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = self.selected.clone().unwrap_or_default();
-        let dirty = self.view(cx).is_some_and(|v| v.dirty);
+        let unsaved = self.is_unsaved(cx);
         let this = cx.entity();
         let dir = environment_dir(&self.root, self.selected.as_deref());
         let followed = |id: &'static str, button: Button| Followed::new(id, &self.follow, button);
@@ -2061,12 +2071,12 @@ impl EnvEditor {
             .child(Followed::new("env-more-follow", &self.follow, more))
             .child(followed(
                 "env-discard-follow",
-                discard_button("env-discard", locked, cx)
+                discard_button("env-discard", self.discardable(cx), cx)
                     .on_click(cx.listener(|e, _, window, cx| e.discard_asking(window, cx))),
             ))
             .child(followed(
                 "env-save-follow",
-                save_button("env-save", dirty, cx)
+                save_button("env-save", unsaved, cx)
                     .on_click(cx.listener(|e, _, window, cx| e.save_asking(window, cx))),
             ))
     }
