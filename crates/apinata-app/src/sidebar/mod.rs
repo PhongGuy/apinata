@@ -1199,6 +1199,9 @@ impl Sidebar {
                         .map(|r| r.path.clone()),
                 );
             }
+            if !open && let Some(held) = &mut self.held {
+                held.close_all(&root);
+            }
             self.expanded.insert(root, set);
         }
         self.rebuild(window, cx);
@@ -1463,8 +1466,16 @@ impl Sidebar {
         if self.landing(target, dragged, hover.zone).as_ref() != Some(&hover) {
             return;
         }
+        let dir = match &hover.to {
+            DropTarget::Inside(dir) | DropTarget::End(dir) => Some(dir.clone()),
+            DropTarget::Before(p) | DropTarget::After(p) => p.parent(),
+            _ => None,
+        }
+        .unwrap_or_else(ItemPath::root);
         if !dragged.also.is_empty() {
-            self.drop_set(target, dragged, cx);
+            if self.drop_set(target, dragged, cx) {
+                self.keep_opened(&target.root, &dir, window, cx);
+            }
             return;
         }
         let item = dragged.path.clone();
@@ -1472,7 +1483,10 @@ impl Sidebar {
             item: item.clone(),
             to: hover.to,
         };
-        self.send_placing(&target.root, vec![(item, op)], Step::Forward, cx);
+        let sent = self.send_placing(&target.root, vec![(item, op)], Step::Forward, cx);
+        if !sent.is_empty() {
+            self.keep_opened(&target.root, &dir, window, cx);
+        }
     }
 
     /// The mark on the empty space, while a drag that a release there would move is over it.
@@ -1568,10 +1582,11 @@ impl Sidebar {
         std::iter::once(space).chain(line).collect()
     }
 
-    fn drop_set(&mut self, target: &Node, dragged: &DraggedRow, cx: &mut Context<Self>) {
+    // Returns whether any move was sent.
+    fn drop_set(&mut self, target: &Node, dragged: &DraggedRow, cx: &mut Context<Self>) -> bool {
         let root = target.root.clone();
         let Some(snapshot) = self.workspace.read(cx).snapshot(&root, cx) else {
-            return;
+            return false;
         };
         let mut items = dragged.items();
         let order: std::collections::HashMap<ItemPath, usize> = snapshot
@@ -1583,7 +1598,7 @@ impl Sidebar {
             .collect();
         items.sort_by_key(|p| order.get(p).copied().unwrap_or(usize::MAX));
         let Some(moving) = multi_drop(&items, &target.path, target.kind) else {
-            return;
+            return false;
         };
         let dir = if target.kind == NodeKind::Collection {
             ItemPath::root()
@@ -1599,19 +1614,25 @@ impl Sidebar {
                 (item, op)
             })
             .collect();
-        self.send_set(&root, ops, cx);
+        self.send_set(&root, ops, cx)
     }
 
     // Sends the moves of a dragged set as one gesture and one batch with a single summary.
-    fn send_set(&mut self, root: &Path, ops: Vec<(ItemPath, TreeOp)>, cx: &mut Context<Self>) {
+    fn send_set(
+        &mut self,
+        root: &Path,
+        ops: Vec<(ItemPath, TreeOp)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let sent = self.send_placing(root, ops, Step::Forward, cx);
         if sent.is_empty() {
-            return;
+            return false;
         }
         let ids: Vec<u64> = sent.iter().map(|(id, _)| *id).collect();
         self.workspace.update(cx, |w, _| w.track_batch(root, &ids));
         let generation = self.generation(root, cx).unwrap_or(u64::MAX);
         (self.batches).push(Batch::new(Verb::Move, root.to_path_buf(), generation, sent));
+        true
     }
 
     /// The collection root and item path being renamed, if any.
@@ -2642,10 +2663,10 @@ impl Sidebar {
 
     /// Tells the sidebar whether the shell draws it now. Hidden, it hears nothing of a drag, so it
     /// forgets one until the next move over it.
-    pub fn set_drawn(&mut self, drawn: bool) {
+    pub fn set_drawn(&mut self, drawn: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.drawn = drawn;
         if !drawn {
-            self.held = None;
+            self.drop_held(window, cx);
             self.hover = None;
             self.space = None;
         }
@@ -2788,7 +2809,7 @@ impl Sidebar {
         let nodes = model::build(
             &inputs,
             &drafts,
-            &self.expanded,
+            &self.shown_expanded(),
             &self.filter_text,
             open.iter()
                 .map(|(root, _)| root.as_path())
@@ -2824,11 +2845,16 @@ impl Sidebar {
         // arrives; a hand-off lasts while its neighbour stays selected, until that batch ends.
         self.handed_off
             .take_if(|(_, near)| current.as_ref() != Some(near));
+        // A selection hidden in a folder that only a drag holds open stays lost: it would go to
+        // a neighbour, and scroll there, when the folder closes again.
+        let hidden = |(root, path): &mut (PathBuf, ItemPath)| {
+            !(self.held.as_ref()).is_some_and(|h| h.shows(root, path))
+        };
         let wanted = self
             .moved_selection
             .take()
             .or(current.clone())
-            .or_else(|| self.lost_selection.take());
+            .or_else(|| self.lost_selection.take_if(hidden));
         let changed = nodes != self.nodes;
         // Where the selection sat before the items change, so a removed row hands it on.
         let old_ix = self.tree.read(cx).selected_index();
@@ -3210,8 +3236,9 @@ impl Sidebar {
         };
         let (root, path) = (node.root.clone(), node.path.clone());
         if self.filter_text.trim().is_empty() || node.kind == NodeKind::Request {
+            let held = self.forget_opened(&root, &path);
             let set = self.expanded.entry(root).or_default();
-            if !set.remove(&path) {
+            if !set.remove(&path) && !held {
                 set.insert(path);
             }
         }
@@ -3252,6 +3279,9 @@ impl Sidebar {
         cx.notify();
         if !self.filter_text.trim().is_empty() {
             return;
+        }
+        if !open {
+            self.forget_opened(&root, &path);
         }
         let set = self.expanded.entry(root).or_default();
         if open {

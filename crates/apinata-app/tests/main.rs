@@ -784,6 +784,7 @@ mod sidebar_density;
 mod sidebar_draft_folder;
 mod sidebar_drafts;
 mod sidebar_drag_label;
+mod sidebar_drag_open;
 mod sidebar_drag_scroll;
 mod sidebar_drop;
 mod sidebar_drop_marks;

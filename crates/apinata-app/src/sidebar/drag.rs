@@ -1,17 +1,24 @@
-//! A sidebar drag while it lasts: the row under the pointer, the mark it shows and the scrolling
-//! near the list's edges.
+//! A sidebar drag while it lasts: the row under the pointer, the mark it shows, the scrolling
+//! near the list's edges and the closed folders it opens.
 
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use apinata_core::{DropTarget, ItemPath};
 use gpui_kit::{
-    Bounds, Context, DragMoveEvent, MouseButton, Pixels, ScrollHandle, Subscription, Window, point,
-    size,
+    Bounds, Context, DragMoveEvent, MouseButton, Pixels, ScrollHandle, SharedString, Subscription,
+    Task, Window, point, size,
 };
 
 use super::Sidebar;
 use super::drop::{DraggedRow, drop_zone};
+use super::model::{Expanded, Node, NodeKind};
+use crate::stale::is_within;
 use crate::style;
 
+// How long the pointer rests on a closed folder before it opens.
+const HOLD_OPEN: Duration = Duration::from_millis(500);
 // A drag that starts on the last row in view must not scroll at once.
 const EDGE_WAIT: Duration = Duration::from_millis(250);
 // The slowest and fastest edge scroll in rows per second, so it follows the zoom and density.
@@ -103,6 +110,11 @@ pub(super) struct HeldDrag {
     /// The list's place and scroll offset the marks were last set for.
     aimed: Option<(Bounds<Pixels>, Pixels)>,
     edge: Option<Edge>,
+    /// The closed folder row the pointer rests on, and the wait to open it.
+    hold: Option<(SharedString, Task<()>)>,
+    /// The folders this drag opened, by collection root. They are open for the drag only, so
+    /// they stay out of what the sidebar keeps and saves.
+    opened: Vec<(PathBuf, ItemPath)>,
 }
 
 impl HeldDrag {
@@ -111,7 +123,20 @@ impl HeldDrag {
             dragged,
             aimed: None,
             edge: None,
+            hold: None,
+            opened: Vec::new(),
         }
+    }
+
+    /// Whether `path` lies inside a folder this drag opened.
+    pub(super) fn shows(&self, root: &Path, path: &ItemPath) -> bool {
+        let inside = |dir: &ItemPath| path != dir && is_within(path, dir);
+        (self.opened.iter()).any(|(r, dir)| r == root && inside(dir))
+    }
+
+    /// Takes every folder of `root` off those the drag holds open.
+    pub(super) fn close_all(&mut self, root: &Path) {
+        self.opened.retain(|(r, _)| r != root);
     }
 }
 
@@ -170,15 +195,142 @@ impl Sidebar {
         }
     }
 
+    /// Forgets the drag and closes, after this frame, every folder it still holds open.
+    pub(super) fn drop_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.held.take();
+        if held.is_some_and(|h| !h.opened.is_empty()) {
+            cx.defer_in(window, Self::rebuild);
+        }
+    }
+
+    /// Ends the drag with a drop into `dir`: the folders the drag opened on the way there stay
+    /// open, the others close.
+    pub(super) fn keep_opened(
+        &mut self,
+        root: &Path,
+        dir: &ItemPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = self.held.take().map(|h| h.opened).unwrap_or_default();
+        if opened.is_empty() {
+            return;
+        }
+        let kept = (opened.into_iter()).filter(|(r, p)| r == root && is_within(dir, p));
+        let set = self.expanded.entry(root.to_path_buf()).or_default();
+        set.extend(kept.map(|(_, path)| path));
+        self.rebuild(window, cx);
+    }
+
+    /// The kept open folders and those the drag holds open: what the tree shows.
+    pub(super) fn shown_expanded(&self) -> Cow<'_, Expanded> {
+        let opened = self.held.as_ref().map_or(&[][..], |h| &h.opened);
+        let mut all = Cow::Borrowed(&self.expanded);
+        for (root, path) in opened {
+            let set = all.to_mut().entry(root.clone()).or_default();
+            set.insert(path.clone());
+        }
+        all
+    }
+
+    /// Takes a folder closed by hand off the drag's own, and returns whether it was one of them.
+    pub(super) fn forget_opened(&mut self, root: &Path, path: &ItemPath) -> bool {
+        let Some(held) = &mut self.held else {
+            return false;
+        };
+        let before = held.opened.len();
+        held.opened.retain(|(r, p)| r != root || p != path);
+        held.opened.len() < before
+    }
+
+    // The closed folder a release would drop into; None while the list scrolls under the pointer.
+    fn closed_target(&self) -> Option<&Node> {
+        let hover = self.hover.as_ref()?;
+        let moving = |e: &Edge| e.stepped.is_some();
+        if self.held.as_ref()?.edge.as_ref().is_some_and(moving) {
+            return None;
+        }
+        let node = self.rows.get(&hover.row)?;
+        let into = matches!(&hover.to, DropTarget::Inside(dir) if *dir == node.path);
+        (into && node.kind == NodeKind::Folder && !node.expanded).then_some(node)
+    }
+
+    /// Starts the wait to open the closed folder under the pointer; any other place ends it.
+    fn hold_folder(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let target = self.closed_target().map(|n| n.id.clone());
+        let Some(held) = &mut self.held else {
+            return;
+        };
+        if held.hold.as_ref().map(|(id, _)| id) == target.as_ref() {
+            return;
+        }
+        held.hold = target.map(|id| {
+            let folder = id.clone();
+            let wait = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(HOLD_OPEN).await;
+                this.update_in(cx, |s, window, cx| s.open_held(&folder, window, cx))
+                    .ok();
+            });
+            (id, wait)
+        });
+    }
+
+    // The wait is over: opens the folder if the drag still rests on it.
+    fn open_held(&mut self, id: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.has_active_drag() {
+            return;
+        }
+        self.aim(window, cx);
+        let target = self.closed_target().filter(|n| n.id == *id);
+        let folder = target.map(|n| (n.root.clone(), n.path.clone()));
+        if let (Some(folder), Some(held)) = (folder, &mut self.held) {
+            held.opened.push(folder);
+            self.rebuild(window, cx);
+        }
+    }
+
+    /// Closes, after this frame, the folders the drag opened and has left upwards or out of the
+    /// list. One left downwards waits for the end: its rows are above the pointer, and taking
+    /// them away would move the row under it.
+    fn close_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.held.as_ref().is_none_or(|h| h.opened.is_empty()) {
+            return;
+        }
+        let list = self.list(window, cx);
+        let at = window.mouse_position();
+        let zone = edge_zone(list.view, list.row);
+        let out =
+            !list.spans(at.x) || at.y < list.view.top() - zone || at.y > list.view.bottom() + zone;
+        let pointed = at.y - list.view.top() - list.handle.offset().y;
+        let left = |root: &Path, path: &ItemPath| {
+            let node = self.find(root, path);
+            let ix = node.and_then(|n| self.tree.read(cx).index_of(&n.id));
+            out || ix.is_none_or(|ix| pointed < list.row * ix as f32)
+        };
+        let Some(held) = &self.held else { return };
+        let kept: Vec<_> = (held.opened.iter())
+            .filter(|(root, path)| !left(root, path))
+            .cloned()
+            .collect();
+        if kept.len() < held.opened.len()
+            && let Some(held) = &mut self.held
+        {
+            held.opened = kept;
+            cx.defer_in(window, Self::rebuild);
+        }
+    }
+
     /// Brings the drag up to date with the list this frame draws, or forgets a drag that ended.
     pub(super) fn follow_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !cx.has_active_drag() {
-            self.held = None;
+            self.drop_held(window, cx);
         }
         if self.scroll_at_edge(window, cx) {
             window.request_animation_frame();
         }
         self.aim(window, cx);
+        self.close_left(window, cx);
+        self.hold_folder(window, cx);
         let Some(held) = &mut self.held else {
             return;
         };
