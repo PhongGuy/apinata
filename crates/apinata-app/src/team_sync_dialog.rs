@@ -312,7 +312,7 @@ impl Render for SyncView {
         let workspaces = matches!(state, Some(TeamState::Blocked(Block::Gone))).then(|| {
             Button::new("team-open-workspaces")
                 .solid_ring(cx)
-                .label("Team workspaces")
+                .label(crate::commands::label("collection.team_workspaces"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     window.close_dialog(cx);
                     crate::team_workspaces::open(&this.workspace, window, cx);

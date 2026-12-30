@@ -1635,8 +1635,8 @@ impl Render for ChangesView {
     }
 }
 
-// The most height the left-out notice takes: room for its text in a small window too, while a
-// long path cannot push the footer out.
+// The most height the left-out notice takes: room for its text in a small window too. The rest
+// of a very long path scrolls, so it cannot push the footer far.
 fn left_out_cap(row: Pixels) -> Pixels {
     row * 3.
 }
