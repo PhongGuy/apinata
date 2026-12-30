@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-use super::dotenv::hide_dotenv;
+use super::dotenv::{hide_dotenv, in_git};
 use super::rebase::clear_folders;
 use super::repo_lock::{FileLock, Polled, REPO_LOCK_WAIT, git_dir, poll_lock};
 use super::run::{self, Place};
@@ -1360,9 +1360,9 @@ fn still_there(path: &Path) -> bool {
 
 /// Remove the files of `local` that a finished move to `target` could not. A path is left over when
 /// the disk holds exactly `local`'s text there, as git writes or as it stores it, and neither HEAD
-/// nor the index has it, wherever HEAD is; all others stay. `Ok` when none is left over any more,
-/// `NotRemoved` for the first that would not go or that git cannot compare. `Unfinished` once git
-/// holds a lock: from then on nothing is removed.
+/// nor the index has it, wherever HEAD is, and git does not ignore it; all others stay. `Ok` when
+/// none is left over any more, `NotRemoved` for the first that would not go or that git cannot
+/// compare. `Unfinished` once git holds a lock: from then on nothing is removed.
 fn clear_left(
     top: &Path,
     lock: &MoveLock,
@@ -1389,6 +1389,10 @@ fn clear_left(
         );
         may_be_left && !taken.as_ref().is_some_and(has)
     });
+    let rels: Vec<&Path> = there.iter().map(|(rel, _)| rel.as_path()).collect();
+    let kept_out = taken.and_then(|taken| taken.ignored(top, &rels, options).ok());
+    let kept_out = kept_out.unwrap_or_default();
+    there.retain(|(rel, _)| !kept_out.contains(rel));
     let Some((first, _)) = there.first() else {
         return Ok(());
     };
@@ -1522,6 +1526,11 @@ fn clear_once<'a>(
         if let Some(why) = &taken.unseen {
             return Err(none_go(why));
         }
+        // Asked anew too: no `add -A` takes in what git ignores, so that may stay.
+        let rels: Vec<&Path> = left.iter().map(|(rel, _)| *rel).collect();
+        let kept_out = taken.ignored(top, &rels, options);
+        let kept_out = kept_out.map_err(|e| none_go(&e))?;
+        left.retain(|(rel, _)| !kept_out.contains(*rel));
         for (rel, texts) in left {
             let removed = taken.has(top, rel).and_then(|has| {
                 if !has && left_over(rel, texts)? {
@@ -1544,6 +1553,8 @@ struct Taken {
     /// The entry of the disk each path leads to, since a disk can take two names for one.
     entries: HashSet<twins::Entry>,
     submodules: Vec<PathBuf>,
+    /// Those of them that are in the index.
+    staged_submodules: Vec<PathBuf>,
     /// Why the entry of one of the paths could not be looked up.
     unseen: Option<String>,
 }
@@ -1554,6 +1565,7 @@ impl Taken {
             paths: HashSet::new(),
             entries: HashSet::new(),
             submodules: Vec::new(),
+            staged_submodules: Vec::new(),
             unseen: None,
         };
         let head = ["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
@@ -1562,7 +1574,8 @@ impl Taken {
             list => list?,
         };
         // Both print a mode first and the path after a tab.
-        for list in [head, printed(&["ls-files", "-s", "-z"], top, options)?] {
+        let index = printed(&["ls-files", "-s", "-z"], top, options)?;
+        for (list, staged) in [(head, false), (index, true)] {
             for entry in list.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
                 let mut halves = entry.splitn(2, |&b| b == b'\t');
                 let (Some(meta), Some(path)) = (halves.next(), halves.next()) else {
@@ -1581,11 +1594,51 @@ impl Taken {
                 }
                 if meta.starts_with(b"160000 ") {
                     taken.submodules.push(rel.clone());
+                    if staged {
+                        taken.staged_submodules.push(rel.clone());
+                    }
                 }
                 taken.paths.insert(rel);
             }
         }
         Ok(taken)
+    }
+
+    /// Those of `paths`, none of which is in the index, that git ignores by any of its rules, as
+    /// `add -A` does. Below a submodule no rule counts, and git fails when it is asked there.
+    fn ignored(
+        &self,
+        top: &Path,
+        paths: &[&Path],
+        options: &GitOptions,
+    ) -> Result<HashSet<PathBuf>, String> {
+        let below = |rel: &Path| {
+            self.staged_submodules
+                .iter()
+                .any(|sub| rel.starts_with(sub))
+        };
+        // This call takes no `--literal-pathspecs`; after `./` no name can be a pattern to it.
+        let ask = |rel: &&Path| [b"./", in_git(rel).as_slice(), b"\0"].concat();
+        let input: Vec<u8> = (paths.iter().filter(|rel| !below(rel)))
+            .flat_map(ask)
+            .collect();
+        if input.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let args = ["check-ignore", "-z", "--stdin"];
+        let out = run::git_input(&args, input, top, options).map_err(|e| e.to_string())?;
+        // Exit 1 says that none is ignored; anything else is git failing.
+        if !matches!(out.status.code(), Some(0 | 1)) {
+            return Err(out.failed(&args).to_string());
+        }
+        let named = out
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|path| !path.is_empty());
+        let rel = |path: &[u8]| rel_path(path.strip_prefix(b"./").unwrap_or(path));
+        named
+            .map(|path| rel(path).map_err(|e| e.to_string()))
+            .collect()
     }
 
     /// Whether `rel` is one of these paths, or the same file on this disk as one.
@@ -2920,6 +2973,24 @@ mod tests {
         assert!(bed.root.join("d").is_dir());
     }
 
+    // Git answers for no path at all when it is asked about one below a submodule.
+    #[test]
+    fn an_ignored_file_stays_beside_a_staged_submodule() {
+        let bed = Bed::new();
+        let names = ["d/gone.yml", "e.yml"];
+        let local = bed.commit(&names.map(|name| (name, Some("theirs\n"))));
+        let target = bed.commit(&names.map(|name| (name, None)));
+        for name in names {
+            bed.write(name, "theirs\n");
+        }
+        let entry = format!("160000,{local},d");
+        bed.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        bed.write(".git/info/exclude", "*.yml\n");
+        clear(&bed, &local, &target).unwrap();
+        assert!(!bed.root.join("d/gone.yml").exists());
+        assert_eq!(bed.read("e.yml"), "theirs\n");
+    }
+
     // Whether the file is there can't be told, so it is neither removed nor forgotten.
     #[cfg(unix)]
     #[test]
@@ -3440,5 +3511,70 @@ mod tests {
             follow_advice(&unfinished(settle_move(&side, &bed.opts)));
             settle_move(&side, &bed.opts).unwrap();
         }
+    }
+
+    // The rule may be this computer's own, and git must take each name as it is.
+    #[test]
+    fn a_left_file_that_git_ignores_stays() {
+        let mut names = vec!["d/gone.yml", "[a].yml"];
+        if cfg!(unix) {
+            names.push(":!odd.yml");
+        }
+        for in_config in [false, true] {
+            let bed = Bed::new();
+            let edits = |text| names.iter().map(|&n| (n, text)).collect::<Vec<_>>();
+            let local = bed.commit(&edits(Some("theirs\n")));
+            let target = bed.commit(&edits(None));
+            started(&bed, &local, &target);
+            bed.git(&["reset", "-q", "--hard", &target]);
+            record(&bed);
+            let rules = match in_config {
+                true => bed.dir().join("rules"),
+                false => bed.root.join(".git/info/exclude"),
+            };
+            if in_config {
+                bed.git(&["config", "core.excludesFile", rules.to_str().unwrap()]);
+            }
+            fs::create_dir_all(rules.parent().unwrap()).unwrap();
+            fs::write(rules, "*.yml\n").unwrap();
+            for name in &names {
+                bed.write(name, "theirs\n");
+            }
+            settle_move(&bed.root, &bed.opts).unwrap();
+            for name in &names {
+                assert_eq!(bed.read(name), "theirs\n", "{name}, {in_config}");
+            }
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_removed_when_git_cannot_tell_what_it_ignores() {
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        record(&bed);
+        let fails = "case \"$*\" in *check-ignore*) echo broken >&2; exit 128 ;; esac";
+        let (path, why) = not_removed(settle_move(&bed.root, &bed.with_git(fails)));
+        assert_eq!(path, "d/gone.yml");
+        assert!(why.contains("broken"), "{why}");
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+        assert_eq!(refs(&bed), (false, true));
+    }
+
+    // Git cannot write its old text either, which would name it for good.
+    #[test]
+    fn an_ignored_file_that_git_cannot_compare_is_not_named() {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            (".gitattributes", Some("*.bad filter=need\n")),
+            ("x.bad", Some("theirs\n")),
+        ]);
+        let target = bed.commit(&[("x.bad", None), (".gitignore", Some("*.bad\n"))]);
+        bed.write("x.bad", "theirs\n");
+        bed.git(&["config", "filter.need.required", "true"]);
+        bed.git(&["config", "filter.need.smudge", "exit 1"]);
+        clear(&bed, &local, &target).unwrap();
+        assert_eq!(bed.read("x.bad"), "theirs\n");
     }
 }

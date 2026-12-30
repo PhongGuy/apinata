@@ -579,8 +579,8 @@ fn git_refuses(path: &Path) -> bool {
     parts.any(|part| part != ".git" && part.eq_ignore_ascii_case(".git"))
 }
 
-/// What a link says, as git stores it.
-fn in_git(says: &Path) -> Vec<u8> {
+/// A path of this system, or what a link says, as git stores it.
+pub(super) fn in_git(says: &Path) -> Vec<u8> {
     match cfg!(windows) {
         true => says.to_string_lossy().replace('\\', "/").into_bytes(),
         false => says.as_os_str().as_encoded_bytes().to_vec(),

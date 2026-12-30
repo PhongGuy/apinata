@@ -460,3 +460,69 @@ fn a_pull_that_takes_the_collections_folder_along_still_names_the_stuck_file() {
     assert_eq!(sb.git(&col, &note).trim(), tip);
     guard.restore();
 }
+
+// No commit can take an ignored file, so the person may keep what the team no longer tracks.
+#[cfg(unix)]
+#[test]
+fn a_file_put_back_that_the_team_ignores_now_stays_while_another_is_stuck() {
+    for by_hand in [false, true] {
+        let sb = Sandbox::new();
+        let names = ["ro/x.yml", "y.yml", "z.yml"];
+        let col = base_with(&sb, &names.map(|name| (name, Some("theirs\n"))));
+        let mut edits = names.map(|name| (name, None)).to_vec();
+        edits.push((".gitignore", Some("y.yml\n")));
+        teammate(&sb, &edits);
+        let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+        go(&sb, &col, by_hand);
+        assert!(!col.join("y.yml").exists());
+        for name in ["y.yml", "z.yml"] {
+            write(&col, name, "theirs\n");
+        }
+        let pulled = if by_hand {
+            apinata_core::pull(&col, &CancelFlag::new(), &sb.options()).map(drop)
+        } else {
+            pull(&sb, &col, &sb.path().join("copies")).map(drop)
+        };
+        assert!(
+            matches!(&pulled, Err(SyncError::NotRemoved { path, .. }) if path == "ro/x.yml"),
+            "{pulled:?}"
+        );
+        let got = commit_all(&col, "m", &sb.options());
+        assert!(
+            matches!(&got, Err(CommitError::Git(GitError::NotRemoved { path, .. })) if path == "ro/x.yml"),
+            "{got:?}"
+        );
+        assert_eq!(text(&col, "y.yml"), "theirs\n", "by hand: {by_hand}");
+        // Without a rule the next commit would bring it back for everybody.
+        assert!(!col.join("z.yml").exists());
+        guard.restore();
+        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+        assert_eq!(text(&col, "y.yml"), "theirs\n");
+        assert!(!col.join("ro").exists());
+        assert!(clean(&sb, &col) && !marked(&sb, &col));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_file_that_the_team_ignores_now_stops_nothing() {
+    for by_hand in [false, true] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("ro/x.yml", Some("theirs\n"))]);
+        teammate(&sb, &[("ro/x.yml", None), (".gitignore", Some("ro/\n"))]);
+        let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+        go(&sb, &col, by_hand);
+        assert!(!marked(&sb, &col), "by hand: {by_hand}");
+        write(&col, "own.yml", "mine\n");
+        commit_all(&col, "m", &sb.options()).unwrap().unwrap();
+        let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(names, "own.yml\n");
+        sb.git(&col, &["push", "-q"]);
+        let tip = teammate(&sb, &[("later.yml", Some("later\n"))]);
+        go(&sb, &col, by_hand);
+        assert_eq!(rev(&sb, &col, "HEAD"), tip);
+        assert_eq!(text(&col, "ro/x.yml"), "theirs\n");
+        assert!(clean(&sb, &col));
+        guard.restore();
+    }
+}
