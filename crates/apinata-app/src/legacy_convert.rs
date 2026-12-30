@@ -87,8 +87,7 @@ fn show(workspace: Entity<Workspace>, root: PathBuf, window: &mut Window, cx: &m
             Some(Ok((new_root, notes))) => {
                 workspace.update(cx, |w, cx| w.open_revealed(new_root, cx));
                 if !notes.is_empty() {
-                    let text = with_notes("The collection was converted.".to_owned(), &notes);
-                    alert("Some files got another name", text, cx).await;
+                    alert("Some files got another name", converted_text(&notes), cx).await;
                 }
             }
             Some(Err(text)) => alert("Could not convert collection", text, cx).await,
@@ -203,6 +202,11 @@ pub fn in_place_detail(created: usize, removed_bru: usize) -> String {
 pub fn in_place_text(plan: &ConversionPlan) -> String {
     let counted = in_place_detail(plan.created().len(), plan.removed_in_place().len() - 1);
     with_notes(counted, &plan.notes())
+}
+
+/// What the alert after a conversion into a new folder says when the plan has `notes`.
+pub fn converted_text(notes: &[String]) -> String {
+    with_notes("The collection was converted.".to_owned(), notes)
 }
 
 /// `error`'s Display, then one line per BruError or existing path (the first ten), then "and N more".

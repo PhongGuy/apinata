@@ -11,7 +11,7 @@ use super::{
     ImportError, ImportNote, ImportReport, ImportedCollection, ImportedEnvironment, ImportedItem,
     ImportedScripts, NoteKind,
 };
-use crate::collection::settings_name::is_reserved;
+use crate::collection::settings_name::{is_reserved, is_reserved_anywhere};
 use crate::collection::{Collection, ENVIRONMENTS_DIR, FOLDER_FILE, ROOT_FILE};
 use crate::error::{OpenError, TreeError};
 use crate::item_path::ItemPath;
@@ -341,7 +341,7 @@ fn write_items(
         let wanted = sanitize_name(name);
         let renamed = stem != wanted;
         let reason = if kept(name) {
-            kept_reason(name)
+            kept_reason(name, is_folder)
         } else {
             rename_reason(name, &wanted, taken.get(&wanted.to_lowercase()))
         };
@@ -396,14 +396,19 @@ fn write_items(
 
 /// Whether the file name an item called `name` would get in `parent` is read as settings there.
 pub(super) fn is_kept(parent: &ItemPath, name: &str, folder: bool) -> bool {
+    is_reserved(parent, &file_name(name, folder))
+}
+
+/// The file name of an item called `name` where nothing else has it.
+fn file_name(name: &str, folder: bool) -> String {
     let stem = sanitize_name(name);
-    is_reserved(parent, &if folder { stem } else { format!("{stem}.yml") })
+    if folder { stem } else { format!("{stem}.yml") }
 }
 
 /// Create an item under the first usable name: `name`, `name 1`, `name 2`..., skipping stems in
-/// `taken` and names `kept` for settings; a name the tree refuses falls back to `fallback` and its suffixes. `name` itself
-/// being refused still tries `name 1` (which rescues reserved names such as `CON`), but a
-/// refused suffixed name abandons `name`.
+/// `taken` and names `kept` for settings; a name the tree refuses falls back to `fallback` and
+/// its suffixes. `name` itself being refused still tries `name 1` (which rescues reserved names
+/// such as `CON`), but a refused suffixed name abandons `name`.
 fn place(
     name: &str,
     fallback: &str,
@@ -432,8 +437,16 @@ fn place(
     unreachable!("the fallback either succeeds or returns its error")
 }
 
-pub(super) fn kept_reason(name: &str) -> String {
-    format!("the name `{name}` is kept for settings")
+/// Why [`is_kept`] holds for `name`. It names the root where only that keeps the name, since the
+/// items of an import into a folder are named as in a root first.
+pub(super) fn kept_reason(name: &str, folder: bool) -> String {
+    let anywhere = is_reserved_anywhere(&file_name(name, folder));
+    let place = if anywhere {
+        ""
+    } else {
+        " in the collection's root"
+    };
+    format!("the name `{name}` is kept for settings{place}")
 }
 
 /// Why `name`, whose file stem would be `wanted`, cannot have it: the earlier sibling `holder`

@@ -47,7 +47,7 @@ fn an_import_lists_every_item_and_says_which_got_another_file_name() {
     assert_eq!(
         renamed,
         [
-            "the name `workspace` is kept for settings, so it was written to `workspace 1.yml`; \
+            "the name `workspace` is kept for settings in the collection's root, so it was written to `workspace 1.yml`; \
              the display name is kept",
             "the name `Folder` is kept for settings, so it was written to `Folder 2.yml`; \
              the display name is kept",
@@ -88,7 +88,34 @@ fn a_spec_update_plans_the_file_name_it_writes_and_says_why() {
     assert_eq!(
         notes,
         [
-            "the name `workspace` is kept for settings, so its file is `workspace 1.yml`; the display name is kept"
+            "the name `workspace` is kept for settings in the collection's root, so its file is `workspace 1.yml`; the display name is kept"
         ]
     );
+}
+
+#[test]
+fn a_spec_update_names_the_file_it_wrote_for_each_operation() {
+    let spec = |paths: &str| {
+        let text = format!(
+            r#"{{"openapi":"3.0.0","info":{{"title":"Shop","version":"1"}},
+"servers":[{{"url":"http://127.0.0.1:1"}}],"paths":{{{paths}}}}}"#
+        );
+        bundle(text.as_bytes())
+    };
+    let parent = TempDir::new().expect("tempdir");
+    let old = spec(r#""/a":{"get":{"summary":"List"}}"#);
+    let (mut c, _) =
+        write_collection(parent.path(), &old.collection, &[], &MemoryStore::new()).expect("writes");
+    let new = spec(
+        r#""/a":{"get":{"summary":"List"}},"/v":{"get":{"summary":"workspace"}},"/w":{"get":{"summary":"Workspace"}}"#,
+    );
+    let applied = apply_update(&mut c, &new, &UpdateOptions::default(), None).expect("applies");
+    let renamed: Vec<_> = (applied.notes.iter())
+        .filter(|n| n.kind == NoteKind::Renamed)
+        .collect();
+    assert_eq!((applied.added.len(), renamed.len()), (2, 2));
+    for (note, path) in renamed.into_iter().zip(&applied.added) {
+        assert_eq!(note.file.as_deref(), Some(path.as_str()));
+        assert!(note.detail.contains(&format!("`{path}`")), "{note:?}");
+    }
 }

@@ -515,7 +515,8 @@ impl Collection {
 
     /// Create a request named `name` in the folder `parent`, as a GET with an empty URL and the
     /// next `seq` among its siblings. The file is `<sanitised name>.yml`, with Bruno's numeric
-    /// suffix when that is taken or is read as settings there, such as `Folder.yml`. Returns the new item's path.
+    /// suffix when that is taken or is read as settings there, such as `Folder.yml`. Returns the
+    /// new item's path.
     ///
     /// Fails with `NotFound` for an unknown folder, `InvalidName` for a name that cannot be a
     /// file name (or is `collection` or `folder`, or names a path the ignore rule hides), and
@@ -1309,9 +1310,10 @@ impl Collection {
     }
 
     /// Move the item at `item` to where `to` says, from the order its folder shows, and renumber
-    /// what that takes in the folder it goes to and the one it leaves. A file name in the
-    /// target that is taken, or read as settings there, gets a numeric suffix. Returns the item's new path. A drop that leaves the folder's
-    /// order as it is, or one `Inside` the item's own parent, writes nothing.
+    /// what that takes in the folder it goes to and the one it leaves. A file name in the target
+    /// that is taken, or read as settings there, gets a numeric suffix. Returns the item's new
+    /// path. A drop that leaves the folder's order as it is, or one `Inside` the item's own parent,
+    /// writes nothing.
     ///
     /// Fails with `NotFound` for an unknown item or target, `InvalidMove` for the root, a drop
     /// on the item or under it, `Inside` or at the `End` of a non-folder, beside the root, or into

@@ -4,7 +4,7 @@ use crate::support;
 use crate::support::Opened as _;
 
 use apinata_app::legacy_convert::{
-    conversion_failure, failure_text, in_place_detail, in_place_text, offer_detail,
+    conversion_failure, converted_text, failure_text, in_place_detail, in_place_text, offer_detail,
 };
 use apinata_app::session::Session;
 use apinata_app::shell::Shell;
@@ -364,9 +364,11 @@ fn a_new_folder_with_another_file_name_opens_and_says_so(cx: &mut TestAppContext
 const RENAMED: &str = "`workspace.bru` becomes `workspace 1.yml`, because the file name `workspace.yml` is kept for settings; the display name is kept";
 
 #[test]
-fn the_second_confirmation_names_the_files_that_get_another_name() {
+fn the_dialogs_name_the_files_that_get_another_name() {
     let src = legacy_with_workspace();
     let text = in_place_text(&plan_conversion(src.path()).unwrap());
     let counted = in_place_detail(3, 2);
     assert_eq!(text, format!("{counted}\n{RENAMED}"));
+    let text = converted_text(&plan_conversion(src.path()).unwrap().notes());
+    assert_eq!(text, format!("The collection was converted.\n{RENAMED}"));
 }

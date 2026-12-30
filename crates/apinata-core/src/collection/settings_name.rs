@@ -18,8 +18,14 @@ mod tests;
 /// one system opens the same on another.
 pub(crate) fn is_reserved(parent: &ItemPath, name: &str) -> bool {
     let is = |fixed: &&str| name.eq_ignore_ascii_case(fixed);
-    [FOLDER_FILE, ROOT_FILE].iter().any(is)
+    is_reserved_anywhere(name)
         || (parent.is_root() && [WORKSPACE_FILE, ENVIRONMENTS_DIR, ".env"].iter().any(is))
+}
+
+/// Whether [`is_reserved`] holds for `name` in every folder and not only in the root.
+pub(crate) fn is_reserved_anywhere(name: &str) -> bool {
+    let is = |fixed: &&str| name.eq_ignore_ascii_case(fixed);
+    [FOLDER_FILE, ROOT_FILE].iter().any(is)
 }
 
 /// A part of an item path that is a fixed name in another case.
