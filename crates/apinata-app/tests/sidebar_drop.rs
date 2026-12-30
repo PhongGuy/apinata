@@ -385,9 +385,10 @@ fn a_request_that_shows_its_examples_is_marked_only_above_it(cx: &mut TestAppCon
     marks_with_examples(cx, true, [Some(DropZone::Before), None, None]);
 }
 
-// The lower edge meant "below" when it was marked; with a row in the folder it means "into".
+// The lower edge means "below" an empty folder; once a row is in the folder it means "into", and
+// the mark says so without the pointer moving.
 #[gpui_kit::test]
-fn a_release_that_means_something_else_than_the_mark_moves_nothing(cx: &mut TestAppContext) {
+fn a_release_after_the_rows_changed_lands_where_the_new_mark_is(cx: &mut TestAppContext) {
     for changed in [false, true] {
         let h = open_sidebar_with(
             cx,
@@ -412,7 +413,12 @@ fn a_release_that_means_something_else_than_the_mark_moves_nothing(cx: &mut Test
             assert!(shown(cx, h.win, row("empty/new.yml")));
         }
         let mark = h.view.read_with(cx, |s, _| s.hover());
-        assert_eq!(mark, Some((row("empty"), DropZone::After)));
+        let zone = if changed {
+            DropZone::Inside
+        } else {
+            DropZone::After
+        };
+        assert_eq!(mark, Some((row("empty"), zone)));
         cx.update_window(h.win, |_, w, cx| {
             let b = w.find(row("empty")).bounds();
             let up = MouseUpEvent {
@@ -425,9 +431,9 @@ fn a_release_that_means_something_else_than_the_mark_moves_nothing(cx: &mut Test
         })
         .unwrap();
         cx.run_until_parked();
-        let sent = h.view.read_with(cx, |s, cx| s.can_undo_in_tree(cx));
-        assert_eq!(sent, !changed, "changed: {changed}");
-        assert!(h.root.join("z").exists(), "changed: {changed}");
+        assert!(h.view.read_with(cx, |s, cx| s.can_undo_in_tree(cx)));
+        assert_eq!(h.root.join("z").exists(), !changed);
+        assert_eq!(h.root.join("empty/z").exists(), changed);
     }
 }
 

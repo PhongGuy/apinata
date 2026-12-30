@@ -3778,7 +3778,8 @@ impl Render for Shell {
                 px(0.)
             };
         let drawn = self.sidebar_visible;
-        self.sidebar.update(cx, |s, _| s.set_drawn(drawn));
+        self.sidebar
+            .update(cx, |s, cx| s.set_drawn(drawn, window, cx));
         cx.set_global(crate::request_editor::TabAreaRoom(viewport - beside));
         let applied = (side.panel, viewport, strip_shown, self.sidebar_visible);
         if applied != self.sidebar_applied {
