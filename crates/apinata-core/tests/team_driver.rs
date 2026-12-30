@@ -4,10 +4,10 @@
 
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
-use crate::git_sync::{rev, wrapped};
+use crate::git_sync::{local_commit, logged, rev, wrapped};
 use crate::rewritten_history::{
-    KINDS, SECRET as PURGED, disagree, kept, push_to_topic, reused, rewrite, run_named, sent,
-    shared, took_in_main,
+    KINDS, SECRET as PURGED, disagree, kept, my_reused, push_to_topic, reused, rewrite, run_named,
+    sent, shared, took_in_main,
 };
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
@@ -1060,6 +1060,72 @@ fn team_sync_stops_when_another_branch_was_replaced() {
     wait("idle", || settled(&sync));
     assert!(a.join("theirs.txt").is_file());
     assert!(!sent(&sb).contains(PURGED));
+}
+
+/// In the second round the server's `main` goes on right before the first question about it.
+#[cfg(unix)]
+#[test]
+fn team_sync_sends_a_reused_branch() {
+    for moved in [false, true] {
+        let sb = Sandbox::new();
+        let a = my_reused(&sb, "old base", false);
+        write(&a, "mine.txt", "m\n");
+        sb.commit_all(&a, "mine");
+        let head = rev(&sb, &a, "HEAD");
+        let before = if moved {
+            let seed = sb.path().join("seed");
+            local_commit(&sb, &seed, "later.txt");
+            sb.git(&seed, &["push", "-q", "origin", "main:refs/heads/next"]);
+            let git = real_git();
+            let bare = sb.path().join("origin.git");
+            let to = "update-ref refs/heads/main next";
+            format!("'{}' --git-dir='{}' {to}", git.display(), bare.display())
+        } else {
+            ":".to_owned()
+        };
+        let (opts, log) = wrapped(&sb, "race", "ls-remote", &before, "");
+        let sync = start(config(&sb, &a, Role::Write).base_options(opts));
+        wait("my branch on the server", || {
+            let dev = origin(&sb, &["rev-parse", "dev"]);
+            dev.is_some_and(|dev| dev.trim() == head) && settled(&sync)
+        });
+        assert_eq!(rev(&sb, &a, "HEAD"), head);
+        let text = logged(&log);
+        let asked = text.lines().filter(|l| l.contains(" ls-remote ")).count();
+        assert_eq!(asked, 1 + usize::from(moved), "{text}");
+    }
+}
+
+/// Retry would fold my commits into one after the server refused a secret among them.
+#[cfg(unix)]
+#[test]
+fn a_stopped_squash_of_a_reused_branch_names_the_reset() {
+    let sb = Sandbox::new();
+    let a = my_reused(&sb, "old base", false);
+    sb.fake_tool("origin.git/hooks", "pre-receive", REFUSES_SECRETS);
+    write(&a, "environments/dev.yml", "value: s3cr3t\n");
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("the server's refusal", || {
+        let state = sync.status().state;
+        matches!(state, TeamState::Blocked(Block::Refused { .. }))
+    });
+    let head = rev(&sb, &a, "HEAD");
+    sync.retry();
+    let command = || match sync.status().state {
+        TeamState::Blocked(Block::Failed { message }) => {
+            let (_, rest) = message.split_once("folder: git ")?;
+            Some(rest.lines().next().unwrap().to_owned())
+        }
+        _ => None,
+    };
+    wait("the named command", || command().is_some());
+    let command = command().unwrap();
+    assert!(command.starts_with("reset --keep "), "{command}");
+    assert_eq!(rev(&sb, &a, "HEAD"), head);
+    sb.git(&a, &command.split(' ').collect::<Vec<_>>());
+    sync.retry();
+    wait("idle", || settled(&sync));
+    assert_eq!(rev(&sb, &a, "HEAD"), rev(&sb, &a, "origin/dev"));
 }
 
 /// Sync commits what I save by itself, so the commits that are kept for me have to follow, also while

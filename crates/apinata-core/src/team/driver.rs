@@ -715,6 +715,11 @@ impl Driver {
                 let error = SyncError::Twins { name, other, here };
                 return TeamEvent::PullFailed(classify(&error));
             }
+            // A pull goes over to a new history by itself when it can, so what is left needs the person.
+            Err(e @ SyncError::Rewritten { .. }) => {
+                let message = redact_token(&redact_url(&e.to_string()));
+                return TeamEvent::PullFailed(SyncFailure::Other { message });
+            }
             Err(e) => return TeamEvent::PullFailed(classify(&e)),
         };
         {
