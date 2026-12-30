@@ -475,3 +475,19 @@ fn move_secrets_moves_literal_password_and_passphrase_to_dotenv() {
         .code(0)
         .stdout(contains("nothing to move"));
 }
+
+#[test]
+fn a_name_another_field_uses_in_a_longer_value_is_not_reused() {
+    let dir = write_tree(&[("opencollection.yml", ROOT)]);
+    let set = ["proxy", "set", "--host", "p.test", "--password-stdin"];
+    network_stdin(dir.path(), &set, "old\n").code(0);
+    let cert = "cert set a.test --pfx c.pfx \
+                --passphrase pre-{{process.env.APINATA_PROXY_PASSWORD}}";
+    network(dir.path(), &cert.split(' ').collect::<Vec<_>>()).code(0);
+    network_stdin(dir.path(), &set, "new\n").code(0);
+    let env = fs::read_to_string(dir.path().join(".env")).expect("env");
+    assert!(
+        env.contains("APINATA_PROXY_PASSWORD='old'"),
+        "old value overwritten"
+    );
+}

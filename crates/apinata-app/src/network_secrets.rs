@@ -4,7 +4,7 @@
 use crate::command::{Edit, NetworkSlot};
 use apinata_core::{
     Collection, CollectionNetwork, CollectionProxy, DotenvBackup, DotenvMoves as Moves,
-    dotenv_quotable,
+    dotenv_quotable, dotenv_references,
 };
 use std::collections::BTreeSet;
 
@@ -73,7 +73,7 @@ pub fn apply(
     let kept_certs = certificates.as_deref().unwrap_or(&current.certificates);
     let referenced: BTreeSet<String> = std::iter::once(proxy_password(kept_proxy))
         .chain(kept_certs.iter().map(|c| c.passphrase.as_str()))
-        .filter_map(env_name)
+        .flat_map(dotenv_references)
         .map(str::to_owned)
         .collect();
     taken.extend(referenced.iter().cloned());
@@ -177,12 +177,16 @@ fn proxy_password(proxy: &CollectionProxy) -> &str {
     }
 }
 
-/// The `.env` names the secrets of `target`'s draft refer to: its auth credentials, and for
-/// the collection also the proxy password and certificate passphrases.
+/// The `.env` names `target`'s draft refers to, anywhere in the text a save would write. A
+/// target with no file of its own answers from its secret fields alone.
 pub(crate) fn referenced_names(
     c: &Collection,
     target: &crate::command::Target,
 ) -> BTreeSet<String> {
+    if let Some(texts) = draft_path(c, target).and_then(|path| c.file_texts(&path)) {
+        // Line by line, so a stray `{{` in one value cannot hide the references in the next.
+        return names_in(texts.draft.lines());
+    }
     let mut values = Vec::new();
     if let Some(auth) = crate::auth_secrets::current(c, target) {
         let fields = apinata_core::import::auth_secret_fields(&auth);
@@ -193,11 +197,25 @@ pub(crate) fn referenced_names(
         values.push(proxy_password(&network.proxy).to_owned());
         values.extend(network.certificates.into_iter().map(|c| c.passphrase));
     }
-    values
-        .iter()
-        .filter_map(|v| env_name(v))
+    names_in(values.iter().map(String::as_str))
+}
+
+fn names_in<'a>(texts: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
+    texts
+        .flat_map(dotenv_references)
         .map(str::to_owned)
         .collect()
+}
+
+// The file a save of `target` writes; none for environments, which hold no `.env` secrets.
+fn draft_path(c: &Collection, target: &crate::command::Target) -> Option<std::path::PathBuf> {
+    use crate::command::Target;
+    match target {
+        Target::Request(path) => c.request(path).map(|r| r.path().to_path_buf()),
+        Target::Folder(path) => c.folder(path).map(|f| f.path().join("folder.yml")),
+        Target::Collection => Some(c.file().path().to_path_buf()),
+        Target::Environment(_) => None,
+    }
 }
 
 #[cfg(test)]

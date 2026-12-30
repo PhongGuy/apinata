@@ -3,8 +3,8 @@
 //! The draft takes the reference at once; `.env` is written only when the target is saved.
 
 use crate::command::Target;
-use crate::network_secrets::{self, env_name, is_template};
-use apinata_core::{AuthSpec, Collection, DotenvMoves};
+use crate::network_secrets::{self, is_template};
+use apinata_core::{AuthSpec, Collection, DotenvMoves, dotenv_references};
 use std::collections::BTreeSet;
 
 pub use apinata_core::{
@@ -36,7 +36,7 @@ pub fn apply(
         .collect();
     let referenced: BTreeSet<String> = [&edited.client_secret, &edited.password]
         .into_iter()
-        .filter_map(|s| env_name(s))
+        .flat_map(|s| dotenv_references(s))
         .map(str::to_owned)
         .collect();
     let mut taken = c

@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::interpolate::placeholders;
+
 /// The base `.env` name of the collection's proxy password.
 pub const PROXY_PASSWORD_DOTENV: &str = "APINATA_PROXY_PASSWORD";
 /// The base `.env` name of an OAuth 2.0 client secret.
@@ -29,11 +31,26 @@ pub fn is_template(value: &str) -> bool {
 /// a portable environment variable name: a letter or `_`, then letters, digits or `_`.
 pub fn dotenv_reference_name(value: &str) -> Option<&str> {
     let name = value.strip_prefix("{{process.env.")?.strip_suffix("}}")?;
+    is_portable(name).then_some(name)
+}
+
+/// Every `.env` name `text` refers to as `{{process.env.NAME}}`, in order and with repeats,
+/// found as a send finds them and with the name rule of [`dotenv_reference_name`].
+pub fn dotenv_references(text: &str) -> Vec<&str> {
+    placeholders(text)
+        .into_iter()
+        .filter_map(|(_, name)| name.strip_prefix("process.env."))
+        .filter(|name| is_portable(name))
+        .collect()
+}
+
+// A letter or `_`, then letters, digits or `_`.
+fn is_portable(name: &str) -> bool {
     let mut chars = name.chars();
-    let first = chars.next()?;
-    let portable = (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    portable.then_some(name)
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// `base` when it is not in `taken`, else the first of `base_2`, `base_3`, ... that is not.
@@ -180,6 +197,23 @@ mod tests {
                 Some(inner),
                 "{template:?}"
             );
+        }
+    }
+
+    #[test]
+    fn references_are_found_inside_longer_values() {
+        let text = "a{{process.env.ONE}}b{{two}}{{process.env.THREE}}";
+        assert_eq!(dotenv_references(text), ["ONE", "THREE"]);
+        assert_eq!(dotenv_references("{{process.env.ONE}}"), ["ONE"]);
+        for text in [
+            "",
+            "process.env.ONE",
+            "{{ process.env.ONE }}",
+            "{{process.env.my-var}}",
+            "{{process.env.ONE",
+            "{{{process.env.ONE}}",
+        ] {
+            assert_eq!(dotenv_references(text), [""; 0], "{text:?}");
         }
     }
 

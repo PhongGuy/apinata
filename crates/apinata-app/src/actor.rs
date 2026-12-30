@@ -211,6 +211,8 @@ struct Actor {
     /// Secrets moved out of unsaved drafts, by the target whose draft holds the reference and
     /// the `.env` name. Written to `.env` when that target is saved, dropped when discarded.
     held_dotenv: HashMap<(Target, String), String>,
+    /// The held `.env` secrets a save has already said it left out, so each is told once.
+    left_out: HashSet<(Target, String)>,
     /// Secrets kept out of unsaved drafts for an environment, by the target whose draft refers
     /// to them and the variable name. Stored when that target is saved, dropped when discarded.
     held_env: HashMap<(Target, String), HeldEnv>,
@@ -291,6 +293,7 @@ impl Actor {
             dotenv_seq: 0,
             save_seq: 0,
             held_dotenv: HashMap::new(),
+            left_out: HashSet::new(),
             held_env: HashMap::new(),
             unstored: HashMap::new(),
             dotenv_stored: Arc::default(),
@@ -1396,7 +1399,7 @@ impl Actor {
                 let from = Target::Request(draft.clone());
                 let written = self.write_held(&from)?;
                 let to = self.collection.save_draft(&draft, &parent, &name);
-                self.finish_held(id, &from, written, to.is_ok());
+                self.finish_held(id, &from, &name, written, to.is_ok());
                 let saved = to.as_ref().ok().map(|path| Target::Request(path.clone()));
                 let moved = self.moved_to(from, to);
                 if let Some(saved) = saved {
@@ -1600,6 +1603,10 @@ impl Actor {
         self.held_dotenv = mem::take(&mut self.held_dotenv)
             .into_iter()
             .map(|((t, name), value)| ((rekey(t), name), value))
+            .collect();
+        self.left_out = mem::take(&mut self.left_out)
+            .into_iter()
+            .map(|(t, name)| (rekey(t), name))
             .collect();
         self.held_env = mem::take(&mut self.held_env)
             .into_iter()
@@ -2183,7 +2190,9 @@ impl Actor {
             return;
         }
         for (name, value) in moved {
-            self.held_dotenv.insert((target.clone(), name), value);
+            let key = (target.clone(), name);
+            self.left_out.remove(&key);
+            self.held_dotenv.insert(key, value);
         }
         self.context.invalidate();
     }
@@ -2192,6 +2201,7 @@ impl Actor {
     fn release(&mut self, gone: impl Fn(&Target) -> bool) {
         let before = self.held_dotenv.len() + self.held_env.len();
         self.held_dotenv.retain(|(t, _), _| !gone(t));
+        self.left_out.retain(|(t, _)| !gone(t));
         self.held_env.retain(|(t, _), _| !gone(t));
         if self.held_dotenv.len() + self.held_env.len() != before {
             self.context.invalidate();
@@ -2253,6 +2263,7 @@ impl Actor {
         let c = &mut self.collection;
         match network_secrets::write(c, &planned, &mut backup, &mut written) {
             Ok(warnings) => Ok(Some(HeldWrite {
+                names: planned.into_iter().map(|(name, _)| name).collect(),
                 backup,
                 written,
                 warnings,
@@ -2267,33 +2278,65 @@ impl Actor {
         }
     }
 
-    /// After the save `write_held` went before: on success the held secrets of `target` are
-    /// done and its warnings become a notice for command `id`; on failure `.env` and
-    /// `.gitignore` go back as they were, so nothing is left that no file refers to, unless
-    /// something else changed them since the write: then they stay, with a warning.
-    fn finish_held(&mut self, id: u64, target: &Target, written: Option<HeldWrite>, saved: bool) {
-        let Some(written) = written else {
-            return;
-        };
-        self.dotenv_stored_stale = true;
-        self.context.invalidate();
-        let warnings = if saved {
-            // Only the `.env` holds are done: the target's environment secrets are kept after.
-            self.held_dotenv.retain(|(t, _), _| t != target);
-            written.warnings
-        } else {
-            match (self.collection).undo_dotenv(&written.backup, &written.written) {
-                Ok(true) => Vec::new(),
-                Ok(false) => vec![
-                    ".env changed while saving, so it was kept as it is; check its values".into(),
-                ],
-                Err(e) => vec![format!("Could not undo the .env change: {e}")],
+    /// After the save `write_held` went before. On success the secrets it wrote are done, and
+    /// one notice for command `id` holds its warnings and the held secrets nothing in `target`,
+    /// shown as `shown`, refers to. On failure `.env` and `.gitignore` go back as they were,
+    /// unless something else changed them since the write: then they stay, with a warning.
+    fn finish_held(
+        &mut self,
+        id: u64,
+        target: &Target,
+        shown: &str,
+        written: Option<HeldWrite>,
+        saved: bool,
+    ) {
+        let mut warnings = Vec::new();
+        if let Some(written) = written {
+            self.dotenv_stored_stale = true;
+            self.context.invalidate();
+            if saved {
+                (self.held_dotenv).retain(|(t, n), _| t != target || !written.names.contains(n));
+                (self.left_out).retain(|(t, n)| t != target || !written.names.contains(n));
+                warnings = written.warnings;
+            } else {
+                match (self.collection).undo_dotenv(&written.backup, &written.written) {
+                    Ok(true) => {}
+                    Ok(false) => warnings.push(
+                        ".env changed while saving, so it was kept as it is; check its values"
+                            .into(),
+                    ),
+                    Err(e) => warnings.push(format!("Could not undo the .env change: {e}")),
+                }
             }
-        };
+        }
+        if saved {
+            warnings.extend(self.tell_left_out(target, shown));
+        }
         if !warnings.is_empty() {
             let kind = NoticeKind::Warnings(warnings);
             self.notices.push(Notice { command: id, kind });
         }
+    }
+
+    // A save writes every held secret the draft refers to, so what is still held after it is
+    // what nothing refers to. One text per name not told before, sorted, without the value.
+    fn tell_left_out(&mut self, target: &Target, shown: &str) -> Vec<String> {
+        let mut left: Vec<(Target, String)> = (self.held_dotenv.keys())
+            .filter(|key| key.0 == *target && !self.left_out.contains(key))
+            .cloned()
+            .collect();
+        left.sort_by(|a, b| a.1.cmp(&b.1));
+        let texts = (left.iter())
+            .map(|(_, name)| {
+                format!(
+                    "The secret for {name} was not stored, because nothing in \"{shown}\" refers \
+                     to it. The app holds it until you refer to it as {{{{process.env.{name}}}}} \
+                     and save, or close the collection."
+                )
+            })
+            .collect();
+        self.left_out.extend(left);
+        texts
     }
 
     /// Apply an OAuth 2.0 auth edit, holding a typed secret for `.env` until the target is
@@ -2552,7 +2595,10 @@ impl Actor {
         self.edit(target, Edit::Auth(auth))?;
         match reference {
             SecretRef::Environment { name, .. } => _ = self.held_env.remove(&key(name)),
-            SecretRef::Dotenv(name) => _ = self.held_dotenv.remove(&key(name)),
+            SecretRef::Dotenv(name) => {
+                self.held_dotenv.remove(&key(name));
+                self.left_out.remove(&key(name));
+            }
         }
         self.context.invalidate();
         Ok(())
@@ -2745,7 +2791,7 @@ impl Actor {
         // A file changed under the draft marks the target changed on disk, after the
         // settle step, so the editor offers its banner instead of a failure notice.
         self.settled(target, result.is_ok());
-        self.finish_held(id, target, written, result.is_ok());
+        self.finish_held(id, target, &name, written, result.is_ok());
         self.note_saved_link(id, target, result.is_ok());
         if result.is_ok() {
             self.drop_orphaned_secrets(id, target, &before);
@@ -2869,7 +2915,7 @@ impl Actor {
         let written = self.write_held(target)?;
         let result = self.collection.save_overwrite(&path);
         self.settled(target, result.is_ok());
-        self.finish_held(id, target, written, result.is_ok());
+        self.finish_held(id, target, &name, written, result.is_ok());
         self.note_saved_link(id, target, result.is_ok());
         if result.is_ok() {
             self.drop_orphaned_secrets(id, target, &before);
@@ -3151,8 +3197,10 @@ struct HeldEnv {
     source: String,
 }
 
-/// A `.env` write done ahead of a save: the files before it, and its warnings.
+/// A `.env` write done ahead of a save: the names it wrote, the files before it, and its
+/// warnings.
 struct HeldWrite {
+    names: BTreeSet<String>,
     backup: apinata_core::DotenvBackup,
     written: apinata_core::DotenvBackup,
     warnings: Vec<String>,
