@@ -202,7 +202,8 @@ goes back to it, a new file is removed, and your version goes to the system
 trash. Undo on the notice that follows puts your version back. When there is no
 trash, or the file's staged version differs from the one on disk, the question
 says the discard cannot be undone and no Undo is offered. A file with unsaved
-edits in a tab or with conflicts is left alone, and so is a new or renamed file when
+edits in a tab, with edits held back, with a secret that is not stored yet or with
+conflicts is left alone, and so is a new or renamed file when
 there is no trash to keep it in. When the trash cannot take a file, nothing is discarded.
 
 ### Search
@@ -2747,6 +2748,10 @@ and Push, which pushes it to its upstream; the command palette has them as Pull
 from remote and Push to remote. A branch that is not on the remote yet offers
 Publish to followed by the remote's name instead.
 
+Switch and Pull wait until your unsaved work is saved or discarded. When it is a
+secret that is not stored yet, or edits held back because a file changed on disk,
+the dialog names the item.
+
 Each local branch in Switch branch, except the current one, has a delete
 button, and Delete or Backspace on a focused row does the same. It asks first;
 a branch with commits that are on no other branch asks again, since those
@@ -2772,6 +2777,15 @@ file. Once the file loads again, for example after you fix it in another editor,
 the tab turns into the request's own tab, and a request tab whose file breaks on
 disk turns into the read-only tab instead of closing. A tab with unsaved edits keeps
 its banner. A folder that cannot be read is listed too, with Show in file manager.
+
+When a file that changed on disk is reloaded while you type in it, the app holds
+those edits back and shows a banner with Apply mine and Discard. Saving does not
+answer it: the edits stay until you choose. A dot on a tab or a sidebar row means
+something there is not saved yet: an edit, edits held back, or a secret that has not
+reached the keychain or `.env`. Closing asks about all three, but a new request you
+never saved is kept for next time when you close the window. Save all saves what it
+can and keeps the window open when edits are still held back or a secret could not be
+stored.
 
 Drag requests and folders in the sidebar to arrange them. A line or a filled row
 shows where the item lands. Near the top or bottom edge of the list, hold the drag

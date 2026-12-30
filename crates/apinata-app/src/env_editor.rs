@@ -1086,6 +1086,11 @@ impl EnvEditor {
         }
     }
 
+    /// Whether [`Self::store_pending_secrets`] would send anything without a Save.
+    pub fn has_pending_secrets(&self, cx: &App) -> bool {
+        self.table.read(cx).has_pending_secrets(cx)
+    }
+
     /// Whether a value sent to the store has no answer yet.
     pub fn awaits_store(&self) -> bool {
         (self.sent.values()).any(|sent| matches!(sent, Sent::Value { .. }))

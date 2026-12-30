@@ -200,6 +200,7 @@ mod closing_held;
 mod closing_load;
 mod closing_run;
 mod closing_sessions;
+mod closing_typing;
 mod closing_unsent;
 mod collection_label;
 mod collection_overview;

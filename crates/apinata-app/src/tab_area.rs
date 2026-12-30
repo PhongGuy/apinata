@@ -2320,6 +2320,36 @@ impl TabArea {
         });
     }
 
+    /// Whether an environment tab of `root`, or of any collection, has secret typing the store
+    /// can take now; see [`EnvEditor::has_pending_secrets`].
+    pub fn has_pending_secrets_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        !self.pending_env_tabs(root, cx).is_empty()
+    }
+
+    /// Sends that typing to the store. A row its file does not have yet keeps its own.
+    pub fn store_pending_secrets_in(&self, root: Option<&Path>, cx: &mut Context<Self>) {
+        let ids = self.pending_env_tabs(root, cx);
+        self.store_pending_secrets(&ids, false, cx);
+    }
+
+    /// Whether an environment tab of `root`, or of any collection, still has to stop a close;
+    /// see [`EnvEditor::has_unstored`].
+    pub fn has_unstored_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        (self.workspace.read(cx).tabs().entries().iter())
+            .filter(|e| root.is_none_or(|root| e.root == root))
+            .any(|e| (self.env_editor(e.id)).is_some_and(|ed| ed.read(cx).has_unstored()))
+    }
+
+    fn pending_env_tabs(&self, root: Option<&Path>, cx: &App) -> Vec<TabId> {
+        (self.workspace.read(cx).tabs().entries().iter())
+            .filter(|e| root.is_none_or(|root| e.root == root))
+            .filter(|e| {
+                (self.env_editor(e.id)).is_some_and(|ed| ed.read(cx).has_pending_secrets(cx))
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
     /// The targets of the request and settings tabs of `root`, or of every collection, with
     /// text a box holds back, not yet sent, as `(root, target)`.
     pub fn unsent_targets(&self, root: Option<&Path>, cx: &App) -> Vec<(PathBuf, Target)> {
