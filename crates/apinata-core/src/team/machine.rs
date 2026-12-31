@@ -88,6 +88,12 @@ pub enum Block {
         /// Which file is stuck, why, and what to do.
         message: String,
     },
+    /// A finished branch switch still waits for files that could not be written here. Ends like
+    /// `InTheWay`: a change on disk, a new remote tip, another role and Retry all pull again.
+    NotWritten {
+        /// Which files wait, why, and what to do.
+        message: String,
+    },
     /// Any other failure; only Retry pulls again.
     Failed {
         /// Git's text.
@@ -156,6 +162,12 @@ pub enum TeamEvent {
     /// is committed until it is gone.
     NotRemoved {
         /// Which file is stuck, why, and what to do.
+        message: String,
+    },
+    /// A finished branch switch still waits for files that could not be written here; nothing is
+    /// committed until they are.
+    NotWritten {
+        /// Which files wait, why, and what to do.
         message: String,
     },
     /// The server accepted the push.
@@ -266,6 +278,7 @@ impl TeamMachine {
             E::SignedOut => self.stop(S::Blocked(Block::SignedOut)),
             // A reader's pull meets such a file too, so this is never stale.
             E::NotRemoved { message } => self.stop(S::Blocked(Block::NotRemoved { message })),
+            E::NotWritten { message } => self.stop(S::Blocked(Block::NotWritten { message })),
             // The read role never commits, so a refusal arriving after the role dropped is stale.
             E::CommitRefused { .. } | E::CommitFailed { .. } | E::CommitHeld { .. } if !writes => {
                 Vec::new()
@@ -406,11 +419,13 @@ impl TeamMachine {
         )
     }
 
-    /// Whether the block ends by itself once a file on disk goes away.
+    /// Whether the block ends by itself once a file on disk goes away or can be written.
     fn waits_for_a_file(&self) -> bool {
         matches!(
             self.state,
-            TeamState::Blocked(Block::InTheWay { .. } | Block::NotRemoved { .. })
+            TeamState::Blocked(
+                Block::InTheWay { .. } | Block::NotRemoved { .. } | Block::NotWritten { .. }
+            )
         )
     }
 

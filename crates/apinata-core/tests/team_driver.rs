@@ -1439,3 +1439,71 @@ fn a_lock_right_after_a_readers_own_pull_hides_no_stuck_file() {
     assert!(!*paused.lock().unwrap());
     guard.restore();
 }
+
+/// A collection on `main` that switched to `side`, which changes `ro/x.yml` and adds `ro/n.yml`,
+/// while the folder `ro` was closed, and the commit of `side`.
+#[cfg(unix)]
+fn waits_for_a_switch(sb: &Sandbox) -> (PathBuf, common::ModeGuard, String) {
+    let col = base_with(sb, &[("ro/x.yml", Some("old text\n"))]);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    write(&col, "ro/x.yml", "new text\n");
+    write(&col, "ro/n.yml", "new\n");
+    sb.commit_all(&col, "side");
+    sb.git(&col, &["push", "-q", "-u", "origin", "side"]);
+    let tip = rev(sb, &col, "HEAD");
+    sb.git(&col, &["switch", "-q", "main"]);
+    let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+    let rows = apinata_core::branches(&col, &sb.options()).unwrap();
+    let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+    let done = apinata_core::switch_branch(&col, side.unwrap(), &sb.options()).unwrap();
+    assert!(done.left.is_some());
+    (col, guard, tip)
+}
+
+#[cfg(unix)]
+fn says_that_a_switch_waits(sync: &TeamSync) -> bool {
+    matches!(sync.status().state, TeamState::Blocked(Block::NotWritten { message })
+        if message.starts_with("The last branch switch is done, but not every file could be \
+                                written here yet: ro/")
+            && message.contains(" could not be written or removed: "))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_a_switch_could_not_write_is_never_sent_as_it_is_here() {
+    let sb = Sandbox::new();
+    let (col, guard, tip) = waits_for_a_switch(&sb);
+    let sync = start(config(&sb, &col, Role::Write));
+    for name in ["own.txt", "late.txt"] {
+        write(&col, name, "mine\n");
+        sync.changed();
+        std::thread::sleep(Duration::from_millis(300));
+        wait("the wait", || says_that_a_switch_waits(&sync));
+        assert_eq!(rev(&sb, &col, "HEAD"), tip, "nothing was committed");
+    }
+    guard.restore();
+    // Any change on disk will do, so nobody has to press Retry.
+    sync.changed();
+    wait("my files", || {
+        origin(&sb, &["show", "side:late.txt"]).as_deref() == Some("mine\n")
+    });
+    wait("rest", || settled(&sync));
+    let sent = origin(&sb, &["diff", "--name-only", &tip, "side"]);
+    assert_eq!(sent.as_deref(), Some("late.txt\nown.txt\n"));
+    assert_eq!(text(&col, "ro/x.yml"), "new text\n");
+    assert_eq!(text(&col, "ro/n.yml"), "new\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_goes_on_after_a_switch_that_waited() {
+    let sb = Sandbox::new();
+    let (col, guard, _) = waits_for_a_switch(&sb);
+    let sync = start(config(&sb, &col, Role::Read));
+    wait("the wait", || says_that_a_switch_waits(&sync));
+    guard.restore();
+    sync.changed();
+    wait("rest", || at_rest(&sync));
+    assert_eq!(text(&col, "ro/x.yml"), "new text\n");
+    assert_eq!(text(&col, "ro/n.yml"), "new\n");
+}

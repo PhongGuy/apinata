@@ -784,3 +784,31 @@ fn a_reader_at_rest_looks_again_when_asked_to_later() {
     m.handle(E::Dirty(true));
     assert_eq!(m.handle(E::DebounceElapsed), []);
 }
+
+fn not_written() -> E {
+    E::NotWritten {
+        message: "a.yml could not be written".into(),
+    }
+}
+
+fn waits_for_a_switch() -> S {
+    S::Blocked(Block::NotWritten {
+        message: "a.yml could not be written".into(),
+    })
+}
+
+#[test]
+fn a_switch_that_waits_for_files_is_tried_again() {
+    for (role, other) in [(Role::Write, Role::Read), (Role::Read, Role::Write)] {
+        let blocked = || run(role, vec![E::RemoteMoved, not_written()]).0;
+        assert_eq!(blocked().state(), &waits_for_a_switch(), "{role:?}");
+        for event in [E::RemoteMoved, E::Retry, E::RoleChanged(other)] {
+            let mut m = blocked();
+            assert_eq!(m.handle(event.clone()), [A::Pull], "{role:?} {event:?}");
+        }
+        let mut m = blocked();
+        assert_eq!(m.handle(E::Changed), [A::StartDebounce], "{role:?}");
+        assert_eq!(m.state(), &waits_for_a_switch());
+        assert_eq!(m.handle(E::DebounceElapsed), [A::Pull], "{role:?}");
+    }
+}

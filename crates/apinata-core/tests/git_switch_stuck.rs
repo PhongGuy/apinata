@@ -1387,3 +1387,29 @@ fn a_switch_between_distant_branches_tells_its_time() {
     ));
     assert_eq!(text(&root, "many/7.yml"), "feature 7\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_switch_with_a_stuck_file_keeps_the_submodule_right() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Changed);
+    let lib = sb.repo("lib");
+    write(&lib, "f", "1\n");
+    sb.commit_all(&lib, "1");
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    sb.git(&root, &[&add[..], &[lib.to_str().unwrap(), "sub"]].concat());
+    sb.commit_all(&root, "sub");
+    sb.git(&root, &["switch", "-q", "feature"]);
+    sb.git(&root, &["merge", "-q", "-m", "sub", "main"]);
+    write(&root, "sub/f", "2\n");
+    sb.commit_all(&root.join("sub"), "2");
+    sb.commit_all(&root, "newer sub");
+    sb.git(&root, &["config", "submodule.recurse", "true"]);
+    sb.git(&root, &["switch", "-q", "main"]);
+    assert_eq!(text(&root, "sub/f"), "1\n");
+    let held = hold(&root, Stuck::Changed, &mut Vec::new());
+    left(&root, &sb.options());
+    drop(held);
+    finishes(&sb, &root);
+    assert_eq!(text(&root, "sub/f"), "2\n");
+}

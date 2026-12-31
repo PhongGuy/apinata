@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::git::{keep_unsent, left_text, not_removed_text, pre_sync_tip};
+use crate::git::{keep_unsent, left_text, not_removed_text, pre_sync_tip, switch_waits};
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
     SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, rebase_pull,
@@ -649,8 +649,9 @@ impl Driver {
 
     /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused,
     /// `CommitFailed` when a cut-off pull or a new `.env` is in the way or HEAD holds two names
-    /// that are one file here, `NotRemoved` while a file the team removed is stuck here, or
-    /// `CommitHeld` while git waits for the person.
+    /// that are one file here, `NotRemoved` while a file the team removed is stuck here,
+    /// `NotWritten` while a branch switch waits for files, or `CommitHeld` while git waits for the
+    /// person.
     fn commit(&self) -> Result<bool, TeamEvent> {
         match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok(made) => {
@@ -667,7 +668,10 @@ impl Driver {
             // No hook refused: a cut-off pull could not be undone, or a new `.env` could not be
             // kept out, and the text says why.
             Err(CommitError::Git(GitError::Unfinished(message))) => {
-                Err(TeamEvent::CommitFailed { message })
+                Err(match switch_waits(&self.config.root, &self.opts) {
+                    true => TeamEvent::NotWritten { message },
+                    false => TeamEvent::CommitFailed { message },
+                })
             }
             Err(CommitError::Git(e @ GitError::NotRemoved { .. })) => Err(TeamEvent::NotRemoved {
                 message: e.to_string(),
@@ -752,6 +756,13 @@ impl Driver {
                 return TeamEvent::NotRemoved {
                     message: e.to_string(),
                 };
+            }
+            // The same for a switch: it is settled before anything else can fail this way.
+            Err(SyncError::Failed { stderr })
+                if self.machine.role() == Role::Read
+                    && switch_waits(&self.config.root, &self.opts) =>
+            {
+                return TeamEvent::NotWritten { message: stderr };
             }
             // A reader's own rename is never sent, so only a teammate can part the names.
             Err(SyncError::Twins { name, other, .. }) if self.machine.role() == Role::Read => {

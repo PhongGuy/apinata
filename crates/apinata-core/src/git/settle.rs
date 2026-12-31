@@ -413,6 +413,11 @@ fn go_on(
     finish_ends(top, lock, &moving.id, ends, options)
 }
 
+/// Whether a finished branch switch still waits for files that could not be written.
+pub(crate) fn switch_waits(root: &Path, options: &GitOptions) -> bool {
+    records(root, options).is_ok_and(|r| r.moving.is_some_and(|moving| moving.turned))
+}
+
 /// Whether a finished move still waits for files.
 pub(super) fn waiting(root: &Path, options: &GitOptions) -> Result<bool, GitError> {
     Ok(records(root, options)?.left.is_some())
