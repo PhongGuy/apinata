@@ -1680,7 +1680,7 @@ pub fn tooltip(
     build: impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static,
 ) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
     move |window, cx| {
-        // The pointer and the keyboard never have a popup each.
+        // This tooltip replaces the popup the keyboard brought up.
         hush_tip(window, cx);
         let tip = build(window, cx);
         let opens_at_show = dialog_opens(window, cx);

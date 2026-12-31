@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::base::{POPUP_PRIORITY, Placement, TooltipPositioner};
+use gpui_kit::base::{POPUP_PRIORITY, Placement, TooltipPositioner, layer_priority};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::DropdownMenu;
@@ -363,7 +363,9 @@ impl Named {
             .child(view)
             .into_any_element();
         popup.layout_as_root(AvailableSpace::min_size(), window, cx);
-        window.defer_draw(popup, Point::default(), POPUP_PRIORITY, None);
+        // Counted from the layer being laid out, so inside a dialog it paints over the dialog.
+        let priority = layer_priority(POPUP_PRIORITY);
+        window.defer_draw(popup, Point::default(), priority, None);
     }
 }
 

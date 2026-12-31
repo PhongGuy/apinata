@@ -235,3 +235,48 @@ fn a_window_behind_leaves_the_name_in_front_alone(cx: &mut TestAppContext) {
     next_frame(cx, front);
     assert_eq!(popup(cx, front, "first"), None);
 }
+
+// Bounds are the same above and under the dialog, so this reads the draw order: the topmost
+// opaque fill behind the words has to be the popup's own card, not the dialog's panel.
+#[gpui_kit::test]
+fn a_name_in_a_dialog_is_painted_over_the_dialog(cx: &mut TestAppContext) {
+    let (win, _view) = pair(cx);
+    cx.update_window(win, |_, w, cx| {
+        ui::open_dialog(w, cx, |d, _, _| {
+            d.close_button(false).child(
+                div().id("panel").test_support().p(px(80.)).child(
+                    ui::IconButton::new("inside")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .tooltip("Inside"),
+                ),
+            )
+        });
+    })
+    .unwrap();
+    frame(cx, win);
+    key_to(cx, win, "inside");
+    let words = popup(cx, win, "inside").expect("the name shows in the dialog");
+    let panel = stood(cx, win, "panel");
+    assert!(
+        panel.contains(&words.origin) && panel.contains(&words.bottom_right()),
+        "the words lie over the dialog: {words:?} in {panel:?}"
+    );
+    let on_top = cx
+        .update_window(win, |_, w, _| {
+            let at = words.center().scale(w.scale_factor());
+            whole_quads(w)
+                .into_iter()
+                .filter(|q| q.bounds.contains(&at) && q.content_mask.bounds.contains(&at))
+                .filter(|q| q.background.as_solid().is_some_and(|c| c.a >= 1.))
+                .max_by_key(|q| q.order)
+                .map(|q| q.bounds.size.width.0 / w.scale_factor())
+        })
+        .unwrap()
+        .expect("something opaque is behind the words");
+    assert!(
+        on_top < words.size.width.as_f32() + 40.,
+        "a surface {on_top} px wide covers the name"
+    );
+}
