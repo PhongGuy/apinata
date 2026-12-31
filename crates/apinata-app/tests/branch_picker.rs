@@ -1212,6 +1212,29 @@ fn an_empty_folder_can_get_a_collection_while_the_switch_waits_for_another_file(
     assert_eq!(open_at(cx, &r, fresh), empty);
 }
 
+// Here git keeps an old file of a finished switch on record, and another window holds the lock.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_empty_folder_can_get_a_collection_while_an_old_file_can_not_be_cleared(
+    cx: &mut TestAppContext,
+) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, add_gone);
+    let _guard = ModeGuard::set(r.dir.path().join("ro"), 0o555);
+    let feature = find(cx, &r, "feature");
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    idle(cx, &r);
+    let lock = std::fs::File::create(r.dir.path().join(".git/apinata-move.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let fresh = r.dir.path().join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    let empty = WorkspaceEvent::EmptyFolder {
+        root: fresh.clone(),
+    };
+    assert_eq!(open_at(cx, &r, fresh), empty);
+}
+
 // Git is switched on after the saved collections open, so the start names its own.
 #[cfg(unix)]
 #[gpui_kit::test]

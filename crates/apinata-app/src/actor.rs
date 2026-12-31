@@ -127,7 +127,7 @@ pub async fn run_actor(
         // The folder is no other kind of folder while its own file still waits to be written.
         if lacks_file(&opened)
             && let Ok((Err(GitError::Unfinished(why)), files)) = settled
-            && files.is_none_or(|files| files.contains(&root.join("opencollection.yml")))
+            && files.is_some_and(|files| files.contains(&root.join("opencollection.yml")))
         {
             let _ = updates.send(Update::Unwritten(why)).await;
             return;
