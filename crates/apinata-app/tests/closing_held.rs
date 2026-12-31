@@ -192,6 +192,118 @@ fn a_kept_draft_with_a_typed_secret_is_asked_about(cx: &mut TestAppContext) {
     assert_eq!(windows(cx), 1);
 }
 
+/// A kept draft whose moved token, or typed `.env` secret, nothing refers to any more.
+fn left_in_draft(cx: &mut TestAppContext, dotenv: bool) -> (TempDir, Started) {
+    let col = write_tree(&[
+        ("opencollection.yml", ROOT),
+        ("a.yml", &request("a", "http://x/0")),
+        ("environments/dev.yml", "name: dev\n"),
+    ]);
+    let s = started(cx, &col);
+    let select = Command::SelectEnvironment(Some("dev".into()));
+    apply(cx, &s.ws, &s.root, select);
+    let (draft, _key) = new_draft_at(cx, &s, ItemPath::root());
+    let target = Target::Request(ip(&draft));
+    if dotenv {
+        apply(cx, &s.ws, &s.root, typed_secret(target.clone(), NEW));
+    } else {
+        move_token(cx, &s, &target);
+    }
+    let edit = Edit::Auth(AuthSpec::None);
+    let none = Command::Edit { target, edit };
+    apply(cx, &s.ws, &s.root, none);
+    wait_save(cx);
+    let snap = ws_snap(cx, &s.ws, &s.root);
+    assert!(snap.secrets_unsaved.is_empty(), "nothing refers to it");
+    (col, s)
+}
+
+fn name_the_draft(cx: &mut TestAppContext, s: &Started) {
+    frame(cx, s.win);
+    assert!(present(cx, s.win, "save-draft-dialog"), "asks a name");
+    cx.update_window(s.win, |_, w, cx| {
+        w.input("Echo", cx);
+        w.press("enter", cx);
+    })
+    .expect("saves");
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_kept_draft_with_a_secret_nothing_refers_to_is_asked_about(cx: &mut TestAppContext) {
+    for (dotenv, answer) in [
+        (false, "confirm-save"),
+        (true, "confirm-save"),
+        (false, "confirm-discard"),
+        (true, "confirm-discard"),
+    ] {
+        let (col, s) = left_in_draft(cx, dotenv);
+        assert!(!close_window(cx, &s), "dotenv: {dotenv}");
+        let detail = detail(cx);
+        assert!(detail.ends_with("has unsaved changes."), "{detail}");
+        answer_confirm(cx, answer);
+        cx.run_until_parked();
+        if answer == "confirm-save" {
+            name_the_draft(cx, &s);
+            assert!(col.path().join("Echo.yml").exists());
+            assert_eq!(windows(cx), 1, "the notice has to be seen");
+            let text = match dotenv {
+                true => {
+                    "The secret for APINATA_OAUTH2_CLIENT_SECRET was not stored, because nothing \
+                     in \"Echo\" refers to it. The app holds it until you refer to it as \
+                     {{process.env.APINATA_OAUTH2_CLIENT_SECRET}} and save. Discarding later \
+                     changes there, or closing the collection, drops it."
+                }
+                false => {
+                    "The secret untitled_request_token was not kept in the dev environment, \
+                     because nothing in \"Echo\" refers to it. The app holds it until you refer \
+                     to it as {{untitled_request_token}} and save. Discarding later changes \
+                     there, or closing the collection, drops it."
+                }
+            };
+            assert!(logged(cx, text), "says so; dotenv: {dotenv}");
+            assert!(close_window(cx, &s), "asks once; dotenv: {dotenv}");
+            // The platform takes a window whose close was allowed.
+            cx.update_window(s.win, |_, w, _| w.remove_window())
+                .expect("goes");
+            cx.run_until_parked();
+        }
+        assert_eq!(windows(cx), 0, "dotenv: {dotenv}, {answer}");
+    }
+}
+
+// The save stores the secret the draft refers to, and still has to tell of the other one.
+#[gpui_kit::test]
+fn save_all_tells_of_an_unused_secret_beside_one_it_stores(cx: &mut TestAppContext) {
+    let (col, s) = left_in_draft(cx, false);
+    let draft = Target::Request(ip(&active(cx, &s).expect("the draft")));
+    apply(cx, &s.ws, &s.root, typed_secret(draft, NEW));
+    assert!(!close_window(cx, &s));
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    name_the_draft(cx, &s);
+    let env = fs::read_to_string(col.path().join(".env")).expect("reads");
+    assert!(env.contains(NEW), "one is stored");
+    assert_eq!(windows(cx), 1, "the notice has to be seen");
+    assert!(close_window(cx, &s), "asks once");
+}
+
+#[gpui_kit::test]
+fn a_draft_with_a_secret_nothing_refers_to_stops_a_close_and_a_switch(cx: &mut TestAppContext) {
+    use apinata_app::snapshot::Waiting;
+    for dotenv in [false, true] {
+        let (_col, s) = left_in_draft(cx, dotenv);
+        let why = s.ws.read_with(cx, |w, cx| w.waiting(&s.root, cx));
+        assert_eq!(why.map(|(why, ..)| why), Some(Waiting::Secret));
+        cx.dispatch_action(s.win, CloseCollection);
+        cx.run_until_parked();
+        assert!(confirm_open(cx), "dotenv: {dotenv}");
+        answer_confirm(cx, "confirm-discard");
+        cx.run_until_parked();
+        assert!(s.ws.read_with(cx, |w, _| w.collections().is_empty()));
+    }
+}
+
 fn stored(col: &TempDir, store: &Listing, name: &str) -> Option<String> {
     let c = Collection::open(col.path()).expect("opens");
     store.get(&c.secret_key("dev", name)).expect("reads")
@@ -208,6 +320,12 @@ fn moved_secret(cx: &mut TestAppContext) -> (TempDir, Arc<Listing>, Started) {
     let s = started_with_store(cx, &col, store.clone());
     let select = Command::SelectEnvironment(Some("dev".into()));
     apply(cx, &s.ws, &s.root, select);
+    move_token(cx, &s, &a());
+    (col, store, s)
+}
+
+/// Types a token into `target` and moves it to a secret.
+fn move_token(cx: &mut TestAppContext, s: &Started, target: &Target) {
     let bearer = |token: &str| AuthSpec::Bearer {
         token: token.into(),
     };
@@ -216,9 +334,9 @@ fn moved_secret(cx: &mut TestAppContext) -> (TempDir, Arc<Listing>, Started) {
         pinned: None,
     };
     for edit in [Edit::Auth(bearer(NEW)), moved] {
-        apply(cx, &s.ws, &s.root, Command::Edit { target: a(), edit });
+        let target = target.clone();
+        apply(cx, &s.ws, &s.root, Command::Edit { target, edit });
     }
-    (col, store, s)
 }
 
 // The keychain refuses the request's secret, so Save all has saved the file but not everything.

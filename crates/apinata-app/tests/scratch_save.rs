@@ -646,3 +646,30 @@ fn a_secret_still_in_its_box_when_the_draft_is_saved_keeps_the_draft(cx: &mut Te
     c.save(cx);
     assert_kept_late(cx, &c);
 }
+
+// The value can't move along, so Save all says so and leaves the window open for once.
+#[gpui_kit::test]
+fn save_all_tells_of_a_secret_that_does_not_move_along(cx: &mut TestAppContext) {
+    let c = Crossing::new(cx);
+    c.apply(cx, typed_secret(c.target(), NEW));
+    c.edit(cx, Edit::Auth(AuthSpec::None));
+    wait_save(cx);
+    let close = |cx: &mut TestAppContext| {
+        let at_once = gpui_kit::VisualTestContext::from_window(c.s.win, cx).simulate_close();
+        cx.run_until_parked();
+        at_once
+    };
+    assert!(!close(cx));
+    assert!(confirm_open(cx), "asks first");
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    c.answer_dialog(cx);
+    assert_eq!(c.written(), 1);
+    assert!(c.env_is_theirs() && !c.is_open(cx));
+    let text = "A secret typed in the draft of \"Echo\" is not stored and does not move along, \
+                because nothing in it refers to the secret. Enter it in the saved request if you \
+                still need it.";
+    assert!(crate::sidebar_delete_for_good::logged(cx, text));
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1, "it has to be seen");
+    assert!(close(cx), "asks nothing more");
+}

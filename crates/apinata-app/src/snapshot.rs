@@ -469,6 +469,8 @@ pub struct CollectionSnapshot {
     pub dotenv_stored: Arc<std::collections::BTreeSet<String>>,
     /// The `.env` names each target's unsaved draft holds a secret for, written when it is saved.
     pub dotenv_held: Arc<HashMap<Target, std::collections::BTreeSet<String>>>,
+    /// The targets the app holds an environment secret for, whether or not they refer to it.
+    pub env_held: Arc<std::collections::HashSet<Target>>,
     /// The targets with a secret value only the app holds until they are saved, for `.env` or for
     /// an environment. The target itself can read as saved, when its reference kept its name.
     pub secrets_unsaved: Arc<std::collections::HashSet<Target>>,
@@ -486,6 +488,11 @@ impl CollectionSnapshot {
             stored: Arc::clone(&self.dotenv_stored),
             held: self.dotenv_held.get(target).cloned().unwrap_or_default(),
         }
+    }
+
+    /// Whether the app holds any secret for `target`, even one that nothing in it refers to.
+    pub fn holds_any_secret(&self, target: &Target) -> bool {
+        self.dotenv_held.contains_key(target) || self.env_held.contains(target)
     }
 
     /// Why `target` is unsaved, or `None` when it is saved or the app has no view of it.

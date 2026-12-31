@@ -2258,7 +2258,7 @@ impl Workspace {
         let why = |target: &Target| {
             let s = snapshot.as_deref()?;
             let draft = matches!(target, Target::Request(item) if item.is_draft());
-            if draft && s.secrets_unsaved.contains(target) {
+            if draft && s.holds_any_secret(target) {
                 Some(Waiting::Secret)
             } else {
                 s.waiting(target)
@@ -2307,8 +2307,8 @@ impl Workspace {
             .collect()
     }
 
-    // Whether the draft store keeps all of the draft `target`. It never keeps a typed secret or
-    // edits held back, so a draft with either is lost by a close.
+    // Whether the draft store keeps all of the draft `target`. It never keeps a typed secret, not
+    // even one that nothing refers to now, or edits held back; a close loses those.
     fn kept_draft(
         &self,
         root: &Path,
@@ -2317,7 +2317,7 @@ impl Workspace {
         cx: &App,
     ) -> bool {
         !snapshot.stale.contains_key(target)
-            && !snapshot.secrets_unsaved.contains(target)
+            && !snapshot.holds_any_secret(target)
             && self.stored_draft(root, &snapshot.content, target, cx)
     }
 

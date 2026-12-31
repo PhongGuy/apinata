@@ -1012,7 +1012,8 @@ async fn check_before_save(scope: &CloseScope, cx: &mut AsyncWindowContext) -> b
 // tab, one at a time; a cancelled dialog keeps everything open. Then closes once nothing in
 // scope is unsaved. It gives up, leaving everything open, on a Failed notice for one of its
 // saves, or when nothing is pending any more and something is still unsaved, as after a save
-// conflict or with held edits; that item then comes to the front.
+// conflict or with held edits; that item then comes to the front. It also stops once for a draft
+// whose secret nothing refers to, as only a notice in this window tells of it.
 async fn save_all(
     workspace: Entity<Workspace>,
     scope: CloseScope,
@@ -1021,6 +1022,8 @@ async fn save_all(
 ) {
     let (tx, rx) = async_channel::unbounded::<bool>();
     let ids = Rc::new(RefCell::new(HashSet::new()));
+    // The requests that drafts became, by their collection.
+    let named = Rc::new(RefCell::new(Vec::new()));
     let started = cx.update(|window, cx| {
         // Text the boxes hold back becomes edits now, each ahead of the save that writes it.
         let unsaved = unsaved_in(&workspace, &scope, window, cx);
@@ -1053,7 +1056,15 @@ async fn save_all(
         });
         let failed = tx.clone();
         let watched = Rc::clone(&ids);
+        let saved_as = Rc::clone(&named);
         let notices = cx.subscribe(&workspace, move |_, e: &WorkspaceEvent, _| {
+            if let WorkspaceEvent::Notices { root, notices, .. } = e {
+                let to = notices.iter().filter_map(|n| match &n.kind {
+                    NoticeKind::Moved { from, to } if from.is_draft() => Some(to),
+                    _ => None,
+                });
+                (saved_as.borrow_mut()).extend(to.map(|to| (root.clone(), to.clone())));
+            }
             if let WorkspaceEvent::Notices { root, notices, .. } = e
                 && notices.iter().any(|n| {
                     matches!(n.kind, NoticeKind::Failed { .. })
@@ -1068,6 +1079,7 @@ async fn save_all(
     let Ok((_subscriptions, drafts)) = started else {
         return;
     };
+    let mut left_behind = false;
     for (root, draft) in drafts {
         let asked = cx.update(|window, cx| {
             workspace.update(cx, |w, cx| w.open_item(&root, draft.clone(), false, cx));
@@ -1080,6 +1092,12 @@ async fn save_all(
             return;
         };
         let sent = cx.update(|window, cx| {
+            // A save in the same collection keeps the secret and tells of it itself.
+            if save_as.target.is_some() && holds_only_unused_secrets(&workspace, &root, &draft, cx)
+            {
+                left_behind = true;
+                window.push_toast(ui::warning_toast(left_behind_text(&save_as.name)), cx);
+            }
             let texts = draft_texts(window, &root, &draft, cx);
             let id = save_draft::send_with(&workspace, &root, draft, save_as, texts.clone(), cx);
             workspace.update(cx, |w, _| w.approve_when_saved(&root, id, None, texts));
@@ -1110,6 +1128,8 @@ async fn save_all(
             let typed = newer_typing(&scope, window, cx) || holding(&scope, window, cx).is_some();
             if !unsaved.is_empty() {
                 show_unsaved(&workspace, &unsaved, window, cx);
+            } else if left_behind || still_held(&workspace, &named.borrow(), cx) {
+                // Nothing is unsaved any more, so the next close goes through.
             } else if typed {
                 let kept = Rc::clone(&kept);
                 let kept = move |cx: &mut App| call_kept(&kept, cx);
@@ -1123,6 +1143,33 @@ async fn save_all(
             return;
         }
     }
+}
+
+// Whether one of the requests `named`, just saved from a draft, has a secret still held for it.
+fn still_held(workspace: &Entity<Workspace>, named: &[(PathBuf, ItemPath)], cx: &App) -> bool {
+    named.iter().any(|(root, item)| {
+        (workspace.read(cx).snapshot(root, cx))
+            .is_some_and(|s| s.holds_any_secret(&Target::Request(item.clone())))
+    })
+}
+
+// Whether the app holds a secret for `draft` and nothing in the draft refers to one.
+fn holds_only_unused_secrets(
+    workspace: &Entity<Workspace>,
+    root: &Path,
+    draft: &ItemPath,
+    cx: &App,
+) -> bool {
+    let target = Target::Request(draft.clone());
+    (workspace.read(cx).snapshot(root, cx))
+        .is_some_and(|s| s.holds_any_secret(&target) && !s.secrets_unsaved.contains(&target))
+}
+
+fn left_behind_text(name: &str) -> String {
+    format!(
+        "A secret typed in the draft of \"{name}\" is not stored and does not move along, because \
+         nothing in it refers to the secret. Enter it in the saved request if you still need it."
+    )
 }
 
 // Brings the first item Save all left unsaved to the front, where its banner or its mark tells

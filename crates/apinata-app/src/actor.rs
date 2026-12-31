@@ -2193,6 +2193,7 @@ impl Actor {
             save_seq: self.save_seq,
             dotenv_stored: self.dotenv_stored(),
             dotenv_held: Arc::new(self.held_by_target()),
+            env_held: Arc::new(self.held_env.keys().map(|(t, _)| t.clone()).collect()),
             secrets_unsaved: Arc::new(self.secrets_unsaved()),
             network_notice: self.network_notice(),
             network_own: self.network_own.clone(),
