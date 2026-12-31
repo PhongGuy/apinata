@@ -1148,10 +1148,11 @@ pub(super) fn stands(
     Err(failed(text.to_owned()))
 }
 
-/// Whether `line` says that `reset --keep` or `merge --ff-only` refused, which both do before they
-/// change anything: over the user's work or, for a merge, over a signature.
-fn refused(line: &str) -> bool {
-    const REFUSALS: [&str; 11] = [
+/// Whether `line` says that `reset --keep`, `merge --ff-only` or `switch` refused, which all do
+/// before they change a file: over the user's work, for a merge over a signature, and for a switch
+/// over its branch.
+pub(super) fn refused(line: &str) -> bool {
+    const REFUSALS: [&str; 17] = [
         "error: Entry '",
         "error: Untracked working tree file '",
         "error: Updating '",
@@ -1163,8 +1164,16 @@ fn refused(line: &str) -> bool {
         "error: Merging is not possible because you have unmerged files.",
         "fatal: You have not concluded your merge",
         "fatal: You have not concluded your cherry-pick",
+        "error: Your local changes to the following files would be overwritten by checkout:",
+        "error: The following untracked working tree files would be overwritten by checkout:",
+        "error: The following untracked working tree files would be removed by checkout:",
+        "error: you need to resolve your current index first",
+        "fatal: cannot switch branch while ",
+        "fatal: invalid reference: ",
     ];
-    REFUSALS.iter().any(|start| line.starts_with(start)) || refused_signature(line)
+    REFUSALS.iter().any(|start| line.starts_with(start))
+        || line.starts_with("fatal: '") && line.contains("' is already used by worktree at '")
+        || refused_signature(line)
 }
 
 /// Whether `line` is git's refusal of a commit for its signature. A hook may start its own words
@@ -2044,6 +2053,31 @@ mod move_tests {
     fn nothing_left(bed: &Bed) {
         assert_eq!(bed.git(&["for-each-ref", MOVE, LEFT]), "");
         assert_eq!(bed.left("apinata-move-"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_what_git_says_before_it_touches_a_file_is_a_refusal() {
+        let refusals = [
+            "error: Your local changes to the following files would be overwritten by checkout:",
+            "error: The following untracked working tree files would be overwritten by checkout:",
+            "error: The following untracked working tree files would be removed by checkout:",
+            "error: Updating the following directories would lose untracked files in them:",
+            "error: you need to resolve your current index first",
+            "fatal: cannot switch branch while merging",
+            "fatal: invalid reference: topic",
+            "fatal: 'topic' is already used by worktree at '/tmp/other'",
+        ];
+        for line in refusals {
+            assert!(refused(line), "{line}");
+        }
+        for line in [
+            "fatal: Unable to create '/repo/.git/HEAD.lock': File exists.",
+            "error: unable to create file ro/x.yml: Permission denied",
+            "fatal: 'topic' could not be written",
+            "note: 'topic' is already used by worktree at '/tmp/other'",
+        ] {
+            assert!(!refused(line), "{line}");
+        }
     }
 
     #[test]

@@ -1,17 +1,21 @@
 //! Switching branch while a file cannot be removed, changed or created here: its folder is closed
 //! on Unix, and on Windows another program holds the file or the folder takes no new one.
 
+#[cfg(unix)]
+use crate::git_support::real_git;
 use crate::git_support::{SCRUBBED, Sandbox, write};
-use crate::git_sync::rev;
 #[cfg(unix)]
 use crate::git_sync::wrapped;
+use crate::git_sync::{clean, rev};
 
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use apinata_core::{GitOptions, SwitchError, Switched, branches, switch_branch};
+use apinata_core::{
+    CommitError, GitError, GitOptions, SwitchError, Switched, branches, commit_all, switch_branch,
+};
 
 /// Which branches have the stuck file `ro/x.yml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +340,107 @@ fn a_switch_during_a_merge_is_refused_and_leaves_no_record() {
         (branch(&sb, &root), records(&sb, &root)),
         ("main".into(), String::new())
     );
+}
+
+#[test]
+fn an_old_file_that_stays_is_named_and_not_committed() {
+    for detached in [false, true] {
+        let sb = Sandbox::new();
+        let root = repo(&sb, Stuck::Old);
+        if detached {
+            sb.git(&root, &["switch", "-q", "--detach"]);
+        }
+        let held = hold(&root, Stuck::Old, &mut Vec::new());
+        let left = to_feature(&root, &sb.options()).unwrap().left.unwrap();
+        let start = "ro/x.yml is not in the version you have checked out, but the old file could \
+                     not be removed here: ";
+        assert!(left.starts_with(start), "{left}");
+        assert_eq!(branch(&sb, &root), "feature");
+        assert_eq!(text(&root, "a/a.txt"), "feature\n");
+        write(&root, "own.yml", "mine\n");
+        let got = commit_all(&root, "m", &sb.options());
+        assert!(
+            matches!(&got, Err(CommitError::Git(GitError::NotRemoved { path, .. })) if path == "ro/x.yml"),
+            "{got:?}"
+        );
+        drop(held);
+        commit_all(&root, "m", &sb.options()).unwrap().unwrap();
+        let names = sb.git(&root, &["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(names, "own.yml\n");
+        assert!(!root.join("ro/x.yml").exists() && clean(&sb, &root));
+        assert_eq!(records(&sb, &root), "");
+    }
+}
+
+#[test]
+fn a_switch_that_leaves_nothing_behind_says_nothing() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    assert_eq!(to_feature(&root, &sb.options()).unwrap().left, None);
+    assert!(!root.join("ro/x.yml").exists() && clean(&sb, &root));
+    assert_eq!(records(&sb, &root), "");
+}
+
+#[test]
+fn a_switch_waits_for_a_move_that_runs() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    let lock = fs::File::create(root.join(".git/apinata-move.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let said = told(to_feature(&root, &sb.options()));
+    assert!(
+        said.contains("is finishing a pull or a branch switch here"),
+        "{said}"
+    );
+    assert_eq!(branch(&sb, &root), "main");
+    assert!(clean(&sb, &root));
+    lock.unlock().unwrap();
+    to_feature(&root, &sb.options()).unwrap();
+}
+
+// The files and the index are at the new branch when git stops, and its lock keeps the next step out.
+#[cfg(unix)]
+#[test]
+fn a_switch_killed_halfway_is_put_back_by_the_next_call() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Changed);
+    let half = format!(
+        "'{}' read-tree -m -u feature; printf fea > a/a.txt; : > .git/index.lock; \
+         echo 'fatal: stopped' >&2; exit 1",
+        real_git().display()
+    );
+    let (opts, _) = wrapped(&sb, "half", "switch", &half, ":");
+    let said = told(to_feature(&root, &opts));
+    assert!(said.contains("stopped"), "{said}");
+    assert_eq!(records(&sb, &root), "refs/worktree/apinata-move\n");
+    assert_eq!(text(&root, "a/a.txt"), "fea");
+    fs::remove_file(root.join(".git/index.lock")).unwrap();
+    assert!(commit_all(&root, "m", &sb.options()).unwrap().is_none());
+    assert_eq!(branch(&sb, &root), "main");
+    assert_eq!(text(&root, "a/a.txt"), "main\n");
+    assert_eq!(text(&root, "ro/x.yml"), "old text\n");
+    assert!(!root.join("z.yml").exists() && clean(&sb, &root));
+    assert_eq!(records(&sb, &root), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_made_while_the_switch_is_recorded_stops_it() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    let late = format!("'{}' commit -q --allow-empty -m late", real_git().display());
+    let (opts, _) = wrapped(&sb, "late", "commit-tree", &late, ":");
+    let said = told(to_feature(&root, &opts));
+    assert!(
+        said.starts_with("Another program switched or committed meanwhile."),
+        "{said}"
+    );
+    assert_eq!(sb.git(&root, &["log", "-1", "--format=%s"]), "late\n");
+    assert_eq!(
+        (branch(&sb, &root), records(&sb, &root)),
+        ("main".into(), String::new())
+    );
+    assert!(clean(&sb, &root));
 }
 
 // Measures what the check before a switch costs where starting git is slow.

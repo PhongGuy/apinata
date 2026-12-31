@@ -8,9 +8,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::own_files::{named, path_list, refuse_switch};
+use super::rebase::refused;
 use super::redact_url;
+use super::repo_lock::git_dir;
+use super::settle::{self, MoveLock};
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::team_tips;
+use super::write::write_timeout;
 use super::{
     GitError, GitOptions, busy_message, check_root, head_paths, not_removed_text, run, settle_move,
 };
@@ -330,6 +334,8 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
 /// or a branch gone since the listing refuse the switch before git writes anything, and so does an
 /// untracked file, ignored or not, that the branch would replace: [`SwitchError::WouldOverwrite`].
+/// A switch that stops halfway is undone, by the next call if need be, and an old file that could
+/// not be removed is told in [`Switched::left`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -353,13 +359,14 @@ pub fn switch_branch(
     if let Some(lock) = held_lock(root, opts, local, &Mode::Existing) {
         return Err(SwitchError::Busy { lock });
     }
-    refuse_switch(root, &full, opts)?;
     let done = Switched {
         branch: local.clone(),
         upstream: Upstream::Unchanged,
+        left: None,
     };
     let switch = strings(&[SWITCH, KEEP_IGNORED, "--", local]);
-    run_steps(root, opts, &Mode::Existing, None, vec![switch], done)
+    let to = Some(full.as_str());
+    run_steps(root, opts, &Mode::Existing, None, to, vec![switch], done)
 }
 
 /// The full name of the local branch `local`, which must be there.
@@ -413,9 +420,11 @@ pub fn create_branch(root: &Path, name: &str, opts: &GitOptions) -> Result<Switc
     let done = Switched {
         branch: name.to_owned(),
         upstream: Upstream::Unchanged,
+        left: None,
     };
     let switch = strings(&["switch", "-c", name]);
-    run_steps(root, opts, &Mode::Existing, None, vec![switch], done)
+    // HEAD's commit stays the same, so no file moves.
+    run_steps(root, opts, &Mode::Existing, None, None, vec![switch], done)
 }
 
 /// A local branch [`delete_branch`] removed: enough to put it back with [`restore_branch`].
@@ -771,6 +780,8 @@ pub struct Switched {
     pub branch: String,
     /// How that branch relates to the picked remote branch.
     pub upstream: Upstream,
+    /// Names an old file that could not be removed here and says what to do.
+    pub left: Option<String>,
 }
 
 /// What a switch did to the upstream of the local branch it landed on.
@@ -826,12 +837,10 @@ pub fn switch_to_remote(
         }
         _ => None,
     };
-    // Before any step, so that a refusal leaves no branch or upstream behind.
     let to = match (&mode, &tip) {
         (Mode::Create, Some(tip)) => tip.trim().to_owned(),
         _ => format!("refs/heads/{local}"),
     };
-    refuse_switch(root, &to, opts)?;
     let switch = strings(&[SWITCH, KEEP_IGNORED, "--", &local]);
     let steps = match mode {
         Mode::Existing | Mode::Other(_) => vec![switch],
@@ -860,31 +869,158 @@ pub fn switch_to_remote(
     let done = Switched {
         branch: local,
         upstream,
+        left: None,
     };
-    run_steps(root, opts, &mode, tip.as_deref(), steps, done)
+    run_steps(root, opts, &mode, tip.as_deref(), Some(&to), steps, done)
+}
+
+/// A switch whose files move, checked and holding the lock of every move, but not recorded yet.
+struct Recorded {
+    lock: MoveLock,
+    /// Where git runs once files move, since the new branch may lack the folder of the collection.
+    top: PathBuf,
+    /// HEAD's commit before and after.
+    local: String,
+    target: String,
+    /// Where the files lie that the new branch does not have.
+    gone: Vec<PathBuf>,
+}
+
+impl Recorded {
+    /// Check the switch to `to`, a full ref or commit, without changing anything. `None` when it
+    /// moves no file: before the first commit, or when HEAD is at that commit already.
+    fn begin(root: &Path, to: &str, opts: &GitOptions) -> Result<Option<Self>, SwitchError> {
+        let failed = |stderr: String| SwitchError::Failed { stderr };
+        let Some(local) = settle::full_id(root, "HEAD", opts).map_err(from_git)? else {
+            return Ok(None);
+        };
+        let commit = format!("{to}^{{commit}}");
+        let target = lines(root, &["rev-parse", "--verify", &commit], opts).map_err(from_git)?;
+        let target = target.trim().to_owned();
+        if local == target {
+            return Ok(None);
+        }
+        let dir =
+            git_dir(root, opts).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
+        let lock = settle::take_lock(dir).map_err(failed)?;
+        // The caller has settled, so this record is another window's.
+        if settle::waiting(root, opts).map_err(from_git)? {
+            return Err(failed(settle::BUSY.to_owned()));
+        }
+        let top = settle::top_folder(root, opts).map_err(from_git)?;
+        let gone = settle::prove(root, &lock, &local, &target, opts);
+        let gone = gone.map_err(|e| failed(redact_url(&e)))?;
+        // After the slow check, since git replaces some of these files without a word.
+        refuse_switch(root, to, opts)?;
+        Ok(Some(Self {
+            lock,
+            top,
+            local,
+            target,
+            gone,
+        }))
+    }
+
+    /// Record the move, run the switch `step` from the branch `before` to the branch `onto`, and
+    /// close or undo the move. Returns what [`Switched::left`] says; after an error HEAD did not
+    /// come to `onto`.
+    fn switch(
+        self,
+        root: &Path,
+        step: &[String],
+        before: Option<&str>,
+        onto: &str,
+        opts: &GitOptions,
+    ) -> Result<Option<String>, SwitchError> {
+        let Self {
+            lock,
+            top,
+            local,
+            target,
+            gone,
+        } = self;
+        let id = settle::make_ref(&top, &local, &target, opts).map_err(from_git)?;
+        let forget = || drop(settle::drop_ref(&top, settle::MOVE_REF, &id, opts));
+        // The record is of no use to a switch that starts from another commit.
+        let now = settle::full_id(&top, "HEAD", opts);
+        let same = matches!(&now, Ok(Some(now)) if *now == local);
+        if !same || current_head(&top, opts).as_deref() != before {
+            forget();
+            return Err(match now {
+                Err(e) => from_git(e),
+                Ok(_) => SwitchError::Failed {
+                    stderr: "Another program switched or committed meanwhile. Nothing was \
+                             changed. Try again."
+                        .to_owned(),
+                },
+            });
+        }
+        // Each line is looked at as it comes, since only the last ones are kept.
+        let mut refusal = false;
+        let run = write_step(root, step, opts, &mut |line| refusal |= refused(line));
+        // Asked before the refusal: a hook, which can print anything, runs once HEAD has moved.
+        let there = || before != Some(onto) && current_head(&top, opts).as_deref() == Some(onto);
+        let Err(e) = run.or_else(|e| if there() { Ok(()) } else { Err(e) }) else {
+            // Never undone from here on. What this can't close the next settling call does.
+            let _ = settle::moved(&top, &lock, &id, (&local, &target), &gone, opts);
+            drop(lock);
+            return Ok(match settle_move(&top, opts) {
+                Err(GitError::NotRemoved { path, why }) => Some(not_removed_text(&path, &why)),
+                _ => None,
+            });
+        };
+        if refusal {
+            // No file was touched, so one that looks half written is the person's own.
+            forget();
+        } else {
+            // An undo that fails keeps the ref, and the next call repeats it; git's error says why.
+            let _ = settle::finish(&top, &lock, &id, &local, &target, opts);
+        }
+        Err(e)
+    }
 }
 
 /// Run the planned write steps in order and report `done` once they all succeed. A failing step
 /// that still left HEAD on the new branch counts as switched; otherwise what this call made is
-/// undone (see [`roll_back`]) and the step's error is returned.
+/// undone (see [`roll_back`]) and the step's error is returned. `to` is the full ref or commit that
+/// the switch goes to, and makes it a recorded move; without it no file may move.
 fn run_steps(
     root: &Path,
     opts: &GitOptions,
     mode: &Mode,
     tip: Option<&str>,
+    to: Option<&str>,
     steps: Vec<Vec<String>>,
-    done: Switched,
+    mut done: Switched,
 ) -> Result<Switched, SwitchError> {
+    let opts = &opts.clone().timeout(write_timeout(opts.timeout));
     let local = done.branch.as_str();
+    let onto = format!("refs/heads/{local}");
     let before = current_head(root, opts);
+    let mut moving = match to {
+        Some(to) => Recorded::begin(root, to, opts)?,
+        None => None,
+    };
+    let recorded = moving.is_some();
+    let top = moving.as_ref().map(|moving| moving.top.clone());
+    let at = top.as_deref().unwrap_or(root);
     for step in steps {
-        let Err(e) = write_step(root, &step, opts) else {
-            continue;
+        let stepped = match moving.take_if(|_| step[0] == SWITCH) {
+            Some(moving) => moving.switch(root, &step, before.as_deref(), &onto, opts),
+            None => write_step(root, &step, opts, &mut |_| {}).map(|()| None),
         };
-        // A git that moved HEAD and then failed (a post-checkout hook, say) did switch.
-        let head = current_head(root, opts);
-        let on_local = head.as_deref() == Some(format!("refs/heads/{local}").as_str());
-        if on_local && head != before {
+        let e = match stepped {
+            Ok(left) => {
+                done.left = left;
+                continue;
+            }
+            Err(e) => e,
+        };
+        // A git that moved HEAD and then failed (a post-checkout hook, say) did switch. A recorded
+        // switch has looked at that itself.
+        let head = current_head(at, opts);
+        let on_local = head.as_deref() == Some(onto.as_str());
+        if !recorded && on_local && head != before {
             return Ok(done);
         }
         // A branch step refused because the branch exists means another process made it
@@ -892,7 +1028,7 @@ fn run_steps(
         let theirs = step[0] == "branch"
             && matches!(&e, SwitchError::Failed { stderr } if stderr.contains("already exists"));
         if !on_local && !theirs {
-            roll_back(root, opts, mode, local, tip);
+            roll_back(at, opts, mode, local, tip);
         }
         return Err(e);
     }
@@ -985,22 +1121,28 @@ fn current_head(root: &Path, opts: &GitOptions) -> Option<String> {
 }
 
 /// Run one write step: the switch streams, so a long checkout has no time limit, while the
-/// branch edits are short calls. A refusal naming a lock is `Busy`.
-fn write_step(root: &Path, args: &[String], opts: &GitOptions) -> Result<(), SwitchError> {
-    let refused = |stderr: &str| match run::refused_lock(stderr, root) {
+/// branch edits are short calls. A refusal naming a lock is `Busy`. `on_line` gets each line of the
+/// switch's error output.
+fn write_step(
+    root: &Path,
+    args: &[String],
+    opts: &GitOptions,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<(), SwitchError> {
+    let error = |stderr: &str| match run::refused_lock(stderr, root) {
         Some(lock) => SwitchError::Busy { lock },
         None => SwitchError::Failed {
             stderr: redact_url(stderr.trim()),
         },
     };
     if args.first().is_some_and(|a| a == SWITCH) {
-        return match git_stream(args, root, opts, &CancelFlag::new(), &mut |_| {}) {
+        return match git_stream(args, root, opts, &CancelFlag::new(), on_line) {
             Ok(done) if done.success => Ok(()),
             Ok(done) => Err(match overwritten(&done.stderr) {
                 Some(paths) => SwitchError::WouldOverwrite {
                     paths: named(root, paths, opts),
                 },
-                None => refused(&done.stderr),
+                None => error(&done.stderr),
             }),
             Err(StreamError::Io(e)) => Err(SwitchError::Io(e)),
             // The flag is never set, so a cancel cannot happen; report it as a failure anyway.
@@ -1013,7 +1155,7 @@ fn write_step(root: &Path, args: &[String], opts: &GitOptions) -> Result<(), Swi
     if out.status.success() {
         Ok(())
     } else {
-        Err(refused(&String::from_utf8_lossy(&out.stderr)))
+        Err(error(&String::from_utf8_lossy(&out.stderr)))
     }
 }
 

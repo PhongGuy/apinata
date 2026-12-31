@@ -268,15 +268,15 @@ fn the_palette_command_explains_when_there_is_no_repository(cx: &mut TestAppCont
     assert_eq!(toasts(cx, &p), 1);
 }
 
-/// `app` under a git whose `switch` and `checkout` first block on a latch, then run the real
-/// git and exit with `exit_code`.
+/// `app` under a git whose `switch` first blocks on a latch, then runs the real git and
+/// exits with `exit_code`.
 fn latched_app(
     cx: &mut TestAppContext,
     sb: &Sandbox,
     exit_code: u8,
 ) -> (tempfile::TempDir, Started, std::path::PathBuf) {
     let body = format!(
-        "#!/bin/sh\ndir=${{0%/*}}\ncase \"$*\" in\n*switch*|*checkout*)\n  : > \"$dir/reached\"\n  \
+        "#!/bin/sh\ndir=${{0%/*}}\ncase \"$*\" in\n*\" switch \"*)\n  : > \"$dir/reached\"\n  \
          while [ ! -e \"$dir/release\" ]; do sleep 0.02; done\n  /usr/bin/git \"$@\"\n  \
          exit {exit_code} ;;\nesac\nexec /usr/bin/git \"$@\"\n"
     );

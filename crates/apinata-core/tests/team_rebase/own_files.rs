@@ -1159,6 +1159,27 @@ fn a_switch_keeps_my_files_around_a_submodule() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
+// Git takes the submodule's folder away without a word about the file that its rules ignore.
+#[cfg(unix)]
+#[test]
+fn a_file_saved_while_a_switch_is_checked_is_kept() {
+    for remote in [false, true] {
+        let sb = Sandbox::new();
+        let col = sub_replaced(&sb, "d/sub", "d");
+        let row = topic_row(&sb, &col, remote, false);
+        let mine = col.join("d/sub/w.log");
+        let save = format!("printf '%s' '{SECRET}' > '{}'", mine.display());
+        let (opts, _) = crate::git_sync::wrapped(&sb, "save", "checkout-index", &save, ":");
+        let got = switch_branch(&col, &row, &opts);
+        assert!(
+            matches!(&got, Err(SwitchError::WouldOverwrite { paths }) if *paths == ["d/sub/w.log"]),
+            "{got:?}"
+        );
+        assert_eq!(fs::read_to_string(&mine).unwrap(), SECRET);
+        assert!(!marked(&sb, &col));
+    }
+}
+
 #[test]
 fn a_switch_names_every_file_in_its_way_at_once() {
     for route in ROUTES {
