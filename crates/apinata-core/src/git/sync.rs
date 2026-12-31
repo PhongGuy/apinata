@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::branch::{self, SwitchError, Untracked, lines};
-use super::own_files::{path_list, refuse_own};
-use super::rebase::{name_a_merge, write_step};
-use super::stream::{CancelFlag, StreamError, git_stream, git_stream_capture};
+use super::own_files::path_list;
+use super::rebase::{merge_to, name_a_merge, write_step};
+use super::stream::{CancelFlag, StreamError, git_stream_capture};
 use super::team_tips::{self, Excuses, Team, WayOut};
-use super::{FetchError, GitError, GitOptions, busy_message, check_root, redact_url, run};
+use super::{
+    FetchError, GitError, GitOptions, busy_message, check_root, left_text, not_removed_text,
+    redact_url, run, settle_move,
+};
 
 /// What a pull did to the current branch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -27,6 +30,9 @@ pub struct Pulled {
     pub to: String,
     /// How many local commits the upstream does not have.
     pub ahead: usize,
+    /// What the pull could not remove here and what to do; everything else is up to date.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
 }
 
 /// What a push sent.
@@ -91,6 +97,15 @@ pub enum SyncError {
     Busy {
         /// The lock file, such as `.git/index.lock`.
         lock: PathBuf,
+    },
+    /// A pull before this one is done, but a file that the team deleted or renamed could not be
+    /// removed here; nothing was changed.
+    #[error("{}", not_removed_text(path, why))]
+    NotRemoved {
+        /// The file, relative to the repository's top folder.
+        path: String,
+        /// What the system or git said about it.
+        why: String,
     },
     /// The fast-forward failed after it had already changed files.
     #[error("the fast-forward to {upstream} stopped after it changed the files: {stderr}")]
@@ -279,13 +294,15 @@ fn rewritten_text(
 /// is refused after it, with nothing touched, and so is one that would replace a file git does not
 /// track here, or that holds commits the upstream dropped, which is `Rewritten`. When the remote's
 /// default branch holds those, only a diverged branch is refused, with a merge that keeps their ids.
-/// Only `cancel` stops the fetch early.
+/// A file of the team's that a pull before could not remove refuses this one, which is `NotRemoved`;
+/// one that this pull could not remove is told in `left`. Only `cancel` stops the fetch early.
 pub fn pull(root: &Path, cancel: &CancelFlag, opts: &GitOptions) -> Result<Pulled, SyncError> {
     pull_reporting(root, cancel, opts, &mut || {})
 }
 
 /// [`pull`], calling `fetched` once the fetch has finished and before the fast-forward starts;
 /// from then on `cancel` no longer stops the pull. A pull refused before the fetch never calls it.
+/// When another program moves the branch meanwhile, the step after the fetch starts over once.
 pub fn pull_reporting(
     root: &Path,
     cancel: &CancelFlag,
@@ -298,50 +315,81 @@ pub fn pull_reporting(
     let Some(head) = verify(root, &full, opts)? else {
         return Err(failed(format!("{branch} has no commits yet; commit first")));
     };
+    let up = upstream_of(root, &branch, opts)?;
+    branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+    team_tips::remember_last(root, &head, &up.remote, &up.tracking, opts);
+    branch::fetch_only(root, &up.remote, cancel, opts).map_err(from_fetch)?;
+    if cancel.is_cancelled() {
+        return Err(SyncError::Cancelled);
+    }
+    fetched();
+    team_tips::fetched(root, &up.remote, opts);
+    for _ in 0..2 {
+        match forward(root, &branch, &up, opts) {
+            // Dirty with a clean tree: HEAD moved, for one because another program finished the
+            // same pull first. That is no edit of the user's.
+            Err(SyncError::Dirty) => {
+                branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
+            }
+            done => return done,
+        }
+    }
+    Err(failed(
+        "Another program switched or moved the branch meanwhile, so this pull changed nothing. Try \
+         again in a moment."
+            .to_owned(),
+    ))
+}
+
+/// The step of a pull after its fetch: fast-forward `branch` to `up`, or say why not. `Dirty` when
+/// something changed meanwhile, be it a file, the branch or which one is checked out.
+fn forward(
+    root: &Path,
+    branch: &str,
+    up: &UpstreamRef,
+    opts: &GitOptions,
+) -> Result<Pulled, SyncError> {
+    let full = format!("refs/heads/{branch}");
+    let Some(head) = verify(root, &full, opts)? else {
+        return Err(failed(format!("{branch} has no commits yet; commit first")));
+    };
     let UpstreamRef {
         remote,
         tracking,
         name: upstream,
         ..
-    } = upstream_of(root, &branch, opts)?;
-    branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
-    team_tips::remember_last(root, &head, &remote, &tracking, opts);
-    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
-    if cancel.is_cancelled() {
-        return Err(SyncError::Cancelled);
-    }
-    fetched();
-    team_tips::fetched(root, &remote, opts);
+    } = up;
     let Some(oid) = verify(root, &format!("{tracking}^{{commit}}"), opts)? else {
         return Err(SyncError::NoUpstream {
-            branch,
-            gone: Some(upstream),
+            branch: branch.to_owned(),
+            gone: Some(upstream.clone()),
         });
     };
     // Before the counts: a server that went back gives nothing to pull there.
-    let team = team_tips::team(root, &remote, tracking, oid.clone(), opts)?;
-    let looked = team_tips::look(root, &remote, &head, Some(&team), Excuses::Count, opts)?;
+    let team = team_tips::team(root, remote, tracking.clone(), oid.clone(), opts)?;
+    let looked = team_tips::look(root, remote, &head, Some(&team), Excuses::Count, opts)?;
     if let Some(found) = &looked.found
         // What another branch dropped may stay for now: nothing here gets a new id, and a push looks.
         && !found.other
     {
         return Err(team_tips::refusal(
             root,
-            &remote,
+            remote,
             found,
             Some(&team),
-            &branch,
+            branch,
             &head,
             opts,
         ));
     }
     let (ahead, behind) = counts(root, &full, &oid, opts)?;
     let pulled = |to: String| Pulled {
-        branch: branch.clone(),
+        branch: branch.to_owned(),
         upstream: upstream.clone(),
         from: head.clone(),
         to,
         ahead,
+        left: None,
     };
     match (ahead, behind) {
         (_, 0) => {
@@ -352,19 +400,27 @@ pub fn pull_reporting(
         // A rebase in a terminal, as `Diverged` advises, would hide those commits from every later look.
         _ if looked.held_by.is_some() => {
             let name = &team.name;
-            return Err(name_a_merge(root, name, false, &branch, &head, &oid, opts));
+            return Err(name_a_merge(root, name, false, branch, &head, &oid, opts));
         }
         _ => {
             return Err(SyncError::Diverged {
-                upstream,
+                upstream: upstream.clone(),
                 ahead,
                 behind,
             });
         }
     }
-    fast_forward(root, &branch, &upstream, &oid, opts)?;
-    team_tips::pulled(root, &team, opts);
-    Ok(pulled(oid))
+    let top = &merge_to(root, branch, upstream, &head, &oid, opts)?;
+    // The pull is done, so nothing that goes wrong from here on is its error; the next call names it.
+    let left = match settle_move(top, opts) {
+        Err(GitError::NotRemoved { path, why }) => Some(left_text(&path, &why)),
+        _ => None,
+    };
+    team_tips::pulled(top, &team, opts);
+    Ok(Pulled {
+        left,
+        ..pulled(oid)
+    })
 }
 
 /// Which way a sync goes, for [`sync_targets`].
@@ -500,42 +556,6 @@ pub(super) fn config_value(
     }
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(Some(text.trim_end_matches('\n').to_owned()))
-}
-
-/// Fast-forward the checked-out `branch` to `oid`, the tip of `upstream`; `InTheWay` when that would
-/// replace a file git does not track here.
-pub(super) fn fast_forward(
-    root: &Path,
-    branch: &str,
-    upstream: &str,
-    oid: &str,
-    opts: &GitOptions,
-) -> Result<(), SyncError> {
-    // The fetch may have run while another git process took a lock; refuse before touching it.
-    if let Ok(Some(lock)) = known_lock(root, Some(branch), opts) {
-        return Err(SyncError::Busy { lock });
-    }
-    refuse_own(root, "HEAD", oid, opts)?;
-    // A fresh flag: stopping a checkout halfway would leave the tree half moved.
-    match git_stream(
-        &[
-            "-c",
-            "submodule.recurse=false",
-            "merge",
-            "--ff-only",
-            "--no-autostash",
-            oid,
-        ],
-        root,
-        opts,
-        &CancelFlag::new(),
-        &mut |_| {},
-    ) {
-        Ok(done) if done.success => Ok(()),
-        Ok(done) => Err(merge_failed(root, upstream, &done.stderr, opts)),
-        Err(StreamError::Io(e)) => Err(SyncError::Io(e)),
-        Err(StreamError::Cancelled { .. }) => Err(failed("merge cancelled".to_owned())),
-    }
 }
 
 /// Push the branch HEAD is on to its upstream, or with `set_upstream` to the same name on that
@@ -916,7 +936,12 @@ fn lock_names(branch: Option<&str>) -> Vec<String> {
 
 /// Why a failed fast-forward failed. Staged changes come first: a late lock refusal also
 /// leaves the checkout half written, and that is what the user must know about.
-fn merge_failed(root: &Path, upstream: &str, stderr: &str, opts: &GitOptions) -> SyncError {
+pub(super) fn merge_failed(
+    root: &Path,
+    upstream: &str,
+    stderr: &str,
+    opts: &GitOptions,
+) -> SyncError {
     let staged = run::git(&["diff", "--cached", "--quiet"], root, opts)
         .is_ok_and(|out| out.status.code() == Some(1));
     if staged {
@@ -1041,6 +1066,7 @@ pub(super) fn from_git(e: GitError) -> SyncError {
     match e {
         GitError::Io(e) => SyncError::Io(e),
         GitError::Busy { lock } => SyncError::Busy { lock },
+        GitError::NotRemoved { path, why } => SyncError::NotRemoved { path, why },
         other => failed(redact_url(&other.to_string())),
     }
 }
@@ -1049,6 +1075,7 @@ pub(super) fn from_switch(e: SwitchError) -> SyncError {
     match e {
         SwitchError::Dirty => SyncError::Dirty,
         SwitchError::Busy { lock } => SyncError::Busy { lock },
+        SwitchError::NotRemoved { path, why } => SyncError::NotRemoved { path, why },
         SwitchError::Failed { stderr } => SyncError::Failed { stderr },
         e @ SwitchError::WouldOverwrite { .. } => SyncError::Failed {
             stderr: e.to_string(),

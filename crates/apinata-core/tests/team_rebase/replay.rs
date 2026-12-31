@@ -1,6 +1,8 @@
 //! A pull that is refused, stopped or killed while files move, against a real origin.
 
-use super::half_done::{MOVE, NEW, OLD, half, marked, plain, text};
+#[cfg(unix)]
+use super::case_pairs::there_and_back;
+use super::half_done::{MOVE, NEW, OLD, half, marked, plain, snapshot, text};
 use super::*;
 use crate::common;
 use crate::git_support::{SCRUBBED, path_with, real_git};
@@ -514,4 +516,159 @@ fn a_new_file_that_status_was_told_to_hide_is_kept() {
     assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
     assert_eq!(rev(&sb, &col, "HEAD"), local);
     assert_eq!(text(&col, "n.txt"), "saved\n");
+}
+
+// Only Linux keeps such a name on every disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_below_a_name_that_is_not_utf8_pulls() {
+    use std::os::unix::ffi::OsStrExt as _;
+    for by_hand in [false, true] {
+        for below in ["", "f"] {
+            let sb = Sandbox::new();
+            let made = base_with(&sb, &[("f/r.yml", Some(OLD))]);
+            let col = sb.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+            fs::rename(made, &col).unwrap();
+            let tip = teammate(&sb, &[("f/r.yml", Some(NEW))]);
+            let root = col.join(below);
+            if by_hand {
+                apinata_core::pull(&root, &CancelFlag::new(), &sb.options()).unwrap();
+            } else {
+                pull(&sb, &root, &copies(&sb)).unwrap();
+            }
+            assert_eq!(rev(&sb, &col, "HEAD"), tip, "by hand: {by_hand}, {below:?}");
+            assert_eq!(text(&col, "f/r.yml"), NEW);
+        }
+    }
+}
+
+/// Shell that lets git write only small files; ignoring the signal makes it a write error.
+#[cfg(unix)]
+const SMALL: &str = "trap '' XFSZ; ulimit -c 0; ulimit -f 100";
+
+/// Options whose git takes every commit for a signed one, and runs the shell `first` before it
+/// moves files. The wrapper lies in the folder `dir`.
+#[cfg(unix)]
+pub(super) fn signed(sb: &Sandbox, dir: &str, first: &str) -> GitOptions {
+    let git = real();
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *' --ff-only '*)\n{first}\n\
+         exec {git} -c merge.verifySignatures=false \"$@\" ;; esac\nexec {git} \"$@\"\n"
+    );
+    let bin = sb.fake_git(dir, &body);
+    sb.options().env("PATH", path_with(&bin))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signed_pull_cut_short_is_undone() {
+    let sb = Sandbox::new();
+    let (col, local, tip) = big_change(&sb);
+    sb.git(&col, &["config", "merge.verifySignatures", "true"]);
+    let got = pull_with(&sb, &col, &signed(&sb, "small", SMALL));
+    assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+    untouched(&sb, &col, &local);
+    let got = pull_with(&sb, &col, &signed(&sb, "whole", ":")).unwrap();
+    assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manual_pull_cut_short_is_undone() {
+    let sb = Sandbox::new();
+    let (col, local, tip) = big_change(&sb);
+    let small = small_files(&sb, "trap '' XFSZ; ");
+    let got = apinata_core::pull(&col, &CancelFlag::new(), &small);
+    assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+    untouched(&sb, &col, &local);
+    let got = apinata_core::pull(&col, &CancelFlag::new(), &sb.options()).unwrap();
+    assert_eq!((got.from, got.to), (local, tip));
+}
+
+#[cfg(unix)]
+fn squash(sb: &Sandbox, col: &Path, opts: &GitOptions) -> Result<RebasePulled, SyncError> {
+    apinata_core::squash_unpushed(col, "m", &copies(sb), &CancelFlag::new(), opts)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_squash_cut_short_is_undone() {
+    for unpushed in [false, true] {
+        let sb = Sandbox::new();
+        let (col, _, tip) = big_change(&sb);
+        if unpushed {
+            there_and_back(&sb, &col);
+        }
+        let local = rev(&sb, &col, "HEAD");
+        let got = squash(&sb, &col, &small_files(&sb, "trap '' XFSZ; "));
+        assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+        untouched(&sb, &col, &local);
+        let got = squash(&sb, &col, &sb.options()).unwrap();
+        assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+    }
+}
+
+// Back at my commits, the next call would take the half-written files for a finished move.
+#[cfg(unix)]
+#[test]
+fn a_squash_that_is_not_undone_yet_leaves_the_branch_where_the_move_began() {
+    let sb = Sandbox::new();
+    let (col, base, tip) = big_change(&sb);
+    there_and_back(&sb, &col);
+    let lock = col.join(".git/index.lock");
+    let git = real();
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *' --ff-only '*)\n({SMALL}; {git} \"$@\")\ncode=$?\n\
+         : > '{}'\nexit $code ;; esac\nexec {git} \"$@\"\n",
+        lock.display()
+    );
+    let bin = sb.fake_git("locks", &body);
+    let opts = sb.options().env("PATH", path_with(&bin));
+    let got = squash(&sb, &col, &opts);
+    assert!(got.is_err(), "{got:?}");
+    assert!(marked(&sb, &col));
+    assert_eq!(rev(&sb, &col, "HEAD"), base);
+    fs::remove_file(lock).unwrap();
+    untouched_after_settling(&sb, &col, &base);
+    let got = squash(&sb, &col, &sb.options()).unwrap();
+    assert_eq!(got, RebasePulled::FastForwarded { to: tip });
+}
+
+/// [`untouched`] once the next call has undone the move.
+#[cfg(unix)]
+fn untouched_after_settling(sb: &Sandbox, col: &Path, local: &str) {
+    assert!(commit_all(col, "m", &sb.options()).unwrap().is_none());
+    untouched(sb, col, local);
+}
+
+// Git before 2.35 removes the folder it was started in, and here the merge fails after that.
+#[cfg(unix)]
+#[test]
+fn a_pull_by_hand_that_fails_after_the_collections_folder_went_is_undone() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("api/r.yml", Some(OLD)), ("b.txt", Some(OLD))]);
+    let local = rev(&sb, &col, "HEAD");
+    let edits = [
+        ("api/r.yml", None),
+        ("apis/r.yml", Some(OLD)),
+        ("b.txt", Some(NEW)),
+    ];
+    let tip = teammate(&sb, &edits);
+    let (api, top) = (col.join("api"), col.display());
+    let before = snapshot(&col);
+    let breaks = format!(
+        "rm -r '{top}/api'; mkdir '{top}/apis'; printf 'old te' > '{top}/apis/r.yml'; \
+         echo 'error: unable to write file b.txt' >&2; exit 1"
+    );
+    let (opts, _) = wrapped(&sb, "breaks", "merge", &breaks, "");
+    let got = apinata_core::pull(&api, &CancelFlag::new(), &opts);
+    assert!(
+        matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("b.txt")),
+        "{got:?}"
+    );
+    assert!(!marked(&sb, &col));
+    assert_eq!(snapshot(&col), before);
+    untouched(&sb, &col, &local);
+    let done = apinata_core::pull(&api, &CancelFlag::new(), &sb.options()).unwrap();
+    assert_eq!(done.to, tip);
 }

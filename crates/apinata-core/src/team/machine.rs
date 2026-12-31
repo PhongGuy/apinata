@@ -82,6 +82,12 @@ pub enum Block {
         /// What is in the way and what to do.
         message: String,
     },
+    /// A file the team deleted or renamed could not be removed here. Ends like `InTheWay`: a change
+    /// on disk, a new remote tip, another role and Retry all pull again.
+    NotRemoved {
+        /// Which file is stuck, why, and what to do.
+        message: String,
+    },
     /// Any other failure; only Retry pulls again.
     Failed {
         /// Git's text.
@@ -144,6 +150,11 @@ pub enum TeamEvent {
     /// Nothing was committed, since git waits for the person.
     CommitHeld {
         /// What is waiting and what to do.
+        message: String,
+    },
+    /// A file the team deleted or renamed could not be removed here; nothing is committed until it is.
+    NotRemoved {
+        /// Which file is stuck, why, and what to do.
         message: String,
     },
     /// The server accepted the push.
@@ -252,6 +263,8 @@ impl TeamMachine {
         match event {
             E::Gone => self.stop(S::Blocked(Block::Gone)),
             E::SignedOut => self.stop(S::Blocked(Block::SignedOut)),
+            // A reader's pull meets such a file too, so this is never stale.
+            E::NotRemoved { message } => self.stop(S::Blocked(Block::NotRemoved { message })),
             // The read role never commits, so a refusal arriving after the role dropped is stale.
             E::CommitRefused { .. } | E::CommitFailed { .. } | E::CommitHeld { .. } if !writes => {
                 Vec::new()
@@ -275,10 +288,12 @@ impl TeamMachine {
             }
             // Any change can be the file going away. A reader waits for the debounce here too, or
             // a file that is written all the time would start a fetch each time.
-            E::Changed if self.in_the_way() => vec![A::StartDebounce],
-            E::DebounceElapsed | E::RemoteMoved | E::Retry if self.in_the_way() => self.pull(),
+            E::Changed if self.waits_for_a_file() => vec![A::StartDebounce],
+            E::DebounceElapsed | E::RemoteMoved | E::Retry if self.waits_for_a_file() => {
+                self.pull()
+            }
             // The debounce runs on, since the pull that a change asked for is still to come.
-            E::Flush if writes && self.in_the_way() => vec![A::Commit],
+            E::Flush if writes && self.waits_for_a_file() => vec![A::Commit],
             E::Changed => match self.state {
                 S::ReadOnly { paused: false } => vec![A::CheckDirty],
                 _ if writes => vec![A::StartDebounce],
@@ -300,6 +315,10 @@ impl TeamMachine {
                     self.state = S::Committing;
                 }
                 vec![A::Commit]
+            }
+            // The driver asks a reader's check again this way when git could not answer.
+            E::DebounceElapsed if self.state == (S::ReadOnly { paused: false }) => {
+                vec![A::CheckDirty]
             }
             E::RemoteMoved if matches!(self.state, S::Idle | S::ReadOnly { paused: false }) => {
                 self.pull()
@@ -386,8 +405,12 @@ impl TeamMachine {
         )
     }
 
-    fn in_the_way(&self) -> bool {
-        matches!(self.state, TeamState::Blocked(Block::InTheWay { .. }))
+    /// Whether the block ends by itself once a file on disk goes away.
+    fn waits_for_a_file(&self) -> bool {
+        matches!(
+            self.state,
+            TeamState::Blocked(Block::InTheWay { .. } | Block::NotRemoved { .. })
+        )
     }
 
     /// Starts a pull, which under a write role commits the tree first and so covers a flush.
@@ -425,24 +448,25 @@ impl TeamMachine {
         Vec::new()
     }
 
-    /// Blocks after a commit that did not land. Inside a pull or squash, or after a pull that a file
-    /// was in the way of, that pull stays owed until one does.
+    /// Blocks after a commit that did not land. Inside a pull or squash, or while a file is
+    /// waited for, that pull stays owed until one does.
     fn no_commit(&mut self, block: Block) -> Vec<TeamAction> {
         let pulling = matches!(self.state, TeamState::Pulling | TeamState::Squashing);
-        let pull_owed = self.pending_pull || pulling || self.in_the_way();
+        let pull_owed = self.pending_pull || pulling || self.waits_for_a_file();
         let actions = self.stop(TeamState::Blocked(block));
         self.pending_pull = pull_owed;
         actions
     }
 
     /// Enters a state that waits on the user or the network. A pending pull is moot there, but a
-    /// pending flush still commits locally at once and a pending change still debounces. With a file
-    /// in the way the change also counts for a reader and beside a flush: it asks for a new pull.
+    /// pending flush still commits locally at once and a pending change still debounces. While a
+    /// file is waited for the change also counts for a reader and beside a flush: it asks for a new
+    /// pull.
     fn stop(&mut self, state: TeamState) -> Vec<TeamAction> {
         self.state = state;
         self.pending_pull = false;
         let writes = self.role != Role::Read;
-        if self.in_the_way() {
+        if self.waits_for_a_file() {
             let flush = std::mem::take(&mut self.pending_flush) && writes;
             let change = std::mem::take(&mut self.pending_change);
             let commit = flush.then_some(TeamAction::Commit);
@@ -499,12 +523,12 @@ impl TeamMachine {
     }
 
     /// A lowered role turns read-only from rest, a commit or a block only a write could clear;
-    /// a raised one leaves read-only by pulling, so the commits kept while read-only push. With a
-    /// file in the way any other role pulls again, for the text that fits it; the same role, which
-    /// the app may send at any time, changes nothing.
+    /// a raised one leaves read-only by pulling, so the commits kept while read-only push. While
+    /// a file is waited for any other role pulls again, for the text that fits it; the same role,
+    /// which the app may send at any time, changes nothing.
     fn role_changed(&mut self, role: Role) -> Vec<TeamAction> {
         let old = std::mem::replace(&mut self.role, role);
-        if self.in_the_way() && old != role {
+        if self.waits_for_a_file() && old != role {
             return self.pull();
         }
         match self.state {

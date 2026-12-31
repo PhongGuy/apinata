@@ -144,6 +144,8 @@ replaced, both can stop with exit code 3 and name
 [the command to go on](#when-a-team-replaces-its-history). A pull that would
 replace your own file stops with exit code 3: it names one that git ignores, and a
 new one counts as an uncommitted change. A switch stops too and names both kinds.
+If a pull could not remove a file that your team deleted, it says so and exits with
+0; the next pull, commit or switch tries again and stops while the file is still there.
 
 A new branch with no upstream yet takes `--set-upstream <REMOTE>`, which
 publishes it under its own name on that remote and tracks it from then on:
@@ -3251,6 +3253,17 @@ When the team removes the file, it is deleted here too. So keep personal values
 in secret variables instead. A shell variable doesn't help, because `.env` wins
 over it.
 
+When a teammate deletes or renames a file that another program holds open here,
+or whose folder is read-only, the pull goes through but the old file stays.
+Apinata then commits, pulls and switches nothing in that repository until the
+file is gone, so it doesn't come back for everyone. The Team sync dialog, or the
+message after a pull, names it. Close the program that uses it and choose Retry,
+or pull again, or delete the file yourself. If you want to keep it and can write
+to the workspace, rename it or change something in it: then it counts as yours,
+and automatic sync sends it to your team as a new file. With read-only access,
+move it out of the collection folder instead: a renamed or changed file pauses
+sync, and Discard deletes it.
+
 If you can write to the workspace, automatic sync sends and fetches nothing
 while a file has a conflict from a merge, rebase, cherry-pick or stash of your
 own, or no branch is checked out, and the Team sync dialog says what it waits
@@ -3749,7 +3762,8 @@ Untracked files are carried over, unless the branch holds one of them; then the
 switch is refused with the files named. `git_pull`
 fast-forwards the current branch to its upstream, and `git_push` pushes it to
 its existing upstream, never forced and never setting a new upstream. Both stop
-when the team replaced the history of the branch. Pull and push follow the same
+when the team replaced the history of the branch. `left` in the answer
+of `git_pull` names a file that could not be removed here. Pull and push follow the same
 trust rule as sends: a remote on a host other than a local path, a `file://` URL,
 `localhost` or a loopback address needs that host trusted for the collection, and
 an untrusted one is refused before git runs and waits for your approval in the

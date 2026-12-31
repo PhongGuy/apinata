@@ -427,7 +427,7 @@ async fn git_commit_says_when_a_team_pull_cannot_be_undone() {
     let args = json!({"message": "m", "paths": ["other.yml"]});
     let err = server.err("git_commit", args).await;
     assert!(
-        err.contains("A team pull was interrupted, and git's lock "),
+        err.contains("A pull was interrupted, and git's lock "),
         "{err}"
     );
     assert_eq!(head_subject(&sb, server.root()), "base");
@@ -477,4 +477,46 @@ async fn a_resolved_file_named_beside_the_folder_commits() {
     server.ok("git_commit", args).await;
     assert_eq!(head_subject(&sb, server.root()), "resolved");
     assert_eq!(sb.git(server.root(), &["status", "--porcelain"]), "");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_commit_names_a_file_the_team_removed_that_is_stuck() {
+    let sb = Sandbox::new();
+    let server = edited(&sb).await;
+    let root = server.root();
+    let id = |rev: &str| sb.git(root, &["rev-parse", rev]).trim().to_owned();
+    let get = std::fs::read_to_string(root.join("users/get.yml")).unwrap();
+    sb.commit_all(root, "local");
+    let local = id("HEAD");
+    sb.git(root, &["rm", "-q", "users/get.yml"]);
+    sb.git(root, &["commit", "-q", "-m", "target"]);
+    let args = [
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        &local,
+        "-p",
+        "HEAD",
+        "-m",
+        "x",
+    ];
+    let both = sb.git(root, &args);
+    let made = ["update-ref", "refs/worktree/apinata-move", both.trim()];
+    sb.git(root, &made);
+    server.write("users/get.yml", &get);
+    server.write("other.yml", "info:\n  name: other\n");
+    let guard = common::ModeGuard::set(root.join("users"), 0o555);
+    let args = json!({"message": "m", "paths": ["other.yml"]});
+    let err = server.err("git_commit", args.clone()).await;
+    guard.restore();
+    let told = "users/get.yml was deleted or renamed by your team but could not be removed here: ";
+    assert!(
+        err.contains(told) && err.contains(" wait until it is gone."),
+        "{err}"
+    );
+    assert_eq!(head_subject(&sb, root), "target");
+    server.ok("git_commit", args).await;
+    assert!(!root.join("users").exists());
+    assert_eq!(head_subject(&sb, root), "m");
 }

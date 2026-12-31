@@ -963,3 +963,53 @@ fn the_dialog_draws_flags_whole_and_speaks_them_plain(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// A file the team deleted is stuck in a closed folder: the dialog names it, and Retry comes to
+/// `rest` once the folder is open again.
+#[cfg(unix)]
+fn a_stuck_file_goes_on_at_retry(cx: &mut TestAppContext, role: Role, rest: TeamState) {
+    let (sb, col) = (Sandbox::new(), collection());
+    write(col.path(), "ro/gone.yml", &request("gone", "http://x/g"));
+    shared_origin(&sb, col.path());
+    let guard = ModeGuard::set(col.path().join("ro"), 0o555);
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, role, FAST);
+    let mate = sb.path().join("mate");
+    std::fs::remove_file(mate.join("ro/gone.yml")).unwrap();
+    sb.commit_all(&mate, "gone");
+    sb.git(&mate, &["push", "-q"]);
+    s.ws.read_with(cx, |w, _| w.team_sync(&s.root))
+        .unwrap()
+        .remote_moved(None);
+    wait_for(cx, "the wait", |cx| {
+        matches!(
+            state(cx, &s),
+            Some(TeamState::Blocked(Block::NotRemoved { .. }))
+        )
+    });
+    settle(cx);
+    let view = open(cx, &s);
+    let text = lines(cx, &view);
+    assert!(
+        text[0].starts_with("ro/gone.yml was deleted or renamed by your team"),
+        "{text:?}"
+    );
+    assert!(shown(cx, s.win, "team-retry"));
+    assert!(shown(cx, s.win, "team-show-files"));
+    guard.restore();
+    click(cx, &s, "team-retry");
+    wait_for(cx, "rest", |cx| state(cx, &s).as_ref() == Some(&rest));
+    assert!(!col.path().join("ro").exists());
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_file_that_could_not_be_removed_is_named_and_retry_goes_on(cx: &mut TestAppContext) {
+    a_stuck_file_goes_on_at_retry(cx, Role::Write, TeamState::Idle);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_reader_can_retry_a_file_that_could_not_be_removed(cx: &mut TestAppContext) {
+    a_stuck_file_goes_on_at_retry(cx, Role::Read, TeamState::ReadOnly { paused: false });
+}

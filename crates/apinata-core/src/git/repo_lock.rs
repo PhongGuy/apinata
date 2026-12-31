@@ -114,6 +114,5 @@ pub(super) fn git_dir(root: &Path, options: &GitOptions) -> Option<PathBuf> {
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8(out.stdout).ok()?;
-    Some(PathBuf::from(text.trim_end_matches(['\n', '\r'])))
+    run::line_path(&out.stdout)
 }

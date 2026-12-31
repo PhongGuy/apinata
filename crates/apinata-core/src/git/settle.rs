@@ -1,16 +1,17 @@
-//! Undoing a team pull that was cut off while git wrote files. A ref names both ends of every
+//! Undoing a pull that was cut off while git wrote files. A ref names both ends of every
 //! such move, so what git left half written is told apart from what the user saved since.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
 use tempfile::TempDir;
 
-use super::dotenv::hide_dotenv;
+use super::dotenv::{hide_dotenv, in_git};
 use super::rebase::clear_folders;
 use super::repo_lock::{FileLock, Polled, REPO_LOCK_WAIT, git_dir, poll_lock};
 use super::run::{self, Place};
@@ -22,12 +23,15 @@ use super::{GitError, GitOptions, SyncError, redact_url};
 
 /// The ref that a move holds from before it touches a file until it is done. Git keeps one per
 /// worktree, and its two parents keep both ends from being collected.
-const MOVE_REF: &str = "refs/worktree/apinata-move";
+pub(super) const MOVE_REF: &str = "refs/worktree/apinata-move";
+/// The record of a finished move that still waits for files: the same commit as the move ref held.
+/// A ref of its own, so nothing takes it for a move to undo.
+const LEFT_REF: &str = "refs/worktree/apinata-left";
 const LOCK: &str = "apinata-move.lock";
 /// How the names of the folders in the git dir start that an end is written to.
 pub(super) const FOLDER: &str = "apinata-move-";
-const BUSY: &str =
-    "Another Apinata window or command is finishing a team pull here. Try again in a moment.";
+pub(super) const BUSY: &str =
+    "Another Apinata window or command is finishing a pull here. Try again in a moment.";
 
 /// The lock a move and its undo hold; `dir` is the absolute git dir it lies in.
 pub(super) struct MoveLock {
@@ -55,6 +59,8 @@ enum Side {
 struct Change {
     path: Vec<u8>,
     old: Side,
+    /// Git's id of what `old` holds; empty when `kept`.
+    old_id: String,
     new: Side,
     /// Both ends hold the same here, but a path only the target has may take its place on disk.
     kept: bool,
@@ -137,48 +143,128 @@ fn hold(polled: Polled, file: File) -> Result<Option<FileLock>, String> {
     }
 }
 
-/// Undo a team pull that was cut off in the repository holding `root`, so that no mix of two
-/// versions is committed. `Ok` means nothing is half done. Once a cut-off pull is known, every
-/// error is `Unfinished`, nothing is lost and the next call tries again; before that git's own
-/// failures count as nothing to undo, and only `Io` and `Timeout` are returned.
-pub fn settle_move(root: &Path, options: &GitOptions) -> Result<(), GitError> {
-    // Until a ref is known the user may never have used a team, so errors keep their kind.
-    if read_ref(root, options)?.is_none() {
-        return Ok(());
-    }
-    // The one place that maps: whatever fails from here on is a pull that is not undone yet.
-    settle(root, options).map_err(|e| match e {
-        GitError::Unfinished(_) => e,
-        GitError::Busy { lock } => locked(&lock),
-        other => cannot(&other.to_string()),
-    })
+/// A move ref or the record of a finished move: its commit, with that commit's parents.
+struct Record {
+    name: &'static str,
+    id: String,
+    parents: Vec<String>,
 }
 
-fn settle(root: &Path, options: &GitOptions) -> Result<(), GitError> {
+impl Record {
+    /// Where the move started and where it was going.
+    fn ends(&self) -> Result<(&str, &str), GitError> {
+        match self.parents.as_slice() {
+            [local, target] => Ok((local, target)),
+            _ => Err(GitError::Malformed(format!(
+                "{} does not name both versions",
+                self.name
+            ))),
+        }
+    }
+}
+
+/// What the refs of a repository say about its moves.
+struct Records {
+    /// The finished move that still waits for files.
+    left: Option<Record>,
+    /// The move that was cut off, or that finished but was never closed.
+    moving: Option<Record>,
+}
+
+/// Undo a pull that was cut off in the repository holding `root`, so that no mix of two versions
+/// is committed, and remove the files a finished one could not. `Ok` means nothing is half done
+/// or left over. A file that would not go is `NotRemoved`. Once a pull is known, every other error
+/// is `Unfinished`, nothing is lost and the next call tries again; before that git's own failures
+/// count as nothing to settle, and only `Io` and `Timeout` are returned.
+pub fn settle_move(root: &Path, options: &GitOptions) -> Result<(), GitError> {
+    // Until a ref is known the user may never have pulled here, so errors keep their kind.
+    let explain = match records(root, options)? {
+        Records { left: Some(_), .. } => not_closed,
+        Records {
+            moving: Some(_), ..
+        } => not_undone,
+        _ => return Ok(()),
+    };
     let options = &options.clone().timeout(write_timeout(options.timeout));
-    let dir = git_dir(root, options).ok_or_else(|| cannot("git did not name its folder"))?;
+    let dir = git_dir(root, options).ok_or_else(|| {
+        explain(GitError::Malformed(
+            "git did not name its folder".to_owned(),
+        ))
+    })?;
     let lock = take_lock(dir).map_err(GitError::Unfinished)?;
     // Whoever held the lock may have finished the move meanwhile.
-    let Some(id) = read_ref(root, options)? else {
+    let Records { left, moving } = records(root, options).map_err(explain)?;
+    if left.is_none() && moving.is_none() {
         return Ok(());
-    };
-    let (local, target) = ends(root, &id, options)?;
-    finish(root, &lock, &id, &local, &target, options)
+    }
+    // From the top, since the removal may take the folder of a collection with it.
+    let top = &top_folder(root, options).map_err(explain)?;
+    // The swap makes the record first, so both with one id are a finished move too.
+    let closed = matches!((&left, &moving), (Some(left), Some(moving)) if left.id == moving.id);
+    if let Some(left) = &left {
+        if closed {
+            drop_ref(top, MOVE_REF, &left.id, options).map_err(not_closed)?;
+        }
+        let ends = left.ends().map_err(not_closed)?;
+        clear_record(top, &lock, &left.id, ends, options)?;
+    }
+    match &moving {
+        Some(moving) if !closed => {
+            let undo = |(local, target)| finish(top, &lock, &moving.id, local, target, options);
+            moving.ends().and_then(undo).map_err(not_undone)
+        }
+        _ => Ok(()),
+    }
 }
 
-/// Undo the move `id` records, or only drop the ref when HEAD left `local`.
+/// Whether a finished move still waits for files.
+pub(super) fn waiting(root: &Path, options: &GitOptions) -> Result<bool, GitError> {
+    Ok(records(root, options)?.left.is_some())
+}
+
+/// Close the move `id`, which git has finished: drop its ref when nothing is left at `gone`, else
+/// swap it for the record and clear. Never undoes.
+pub(super) fn moved(
+    top: &Path,
+    lock: &MoveLock,
+    id: &str,
+    ends: (&str, &str),
+    gone: &[PathBuf],
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    if !any_left(gone) {
+        return drop_ref(top, MOVE_REF, id, options).map_err(not_closed);
+    }
+    swap(top, id, options).map_err(not_closed)?;
+    clear_record(top, lock, id, ends, options)
+}
+
+/// Remove what the recorded move `id` left behind, then the record. An error keeps the record.
+fn clear_record(
+    top: &Path,
+    lock: &MoveLock,
+    id: &str,
+    (local, target): (&str, &str),
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    clear_left(top, lock, local, target, options).map_err(not_closed)?;
+    drop_ref(top, LEFT_REF, id, options).map_err(not_closed)
+}
+
+/// Undo the move `id` records, or close it as [`moved`] does when HEAD left `local`.
 pub(super) fn finish(
-    root: &Path,
+    top: &Path,
     lock: &MoveLock,
     id: &str,
     local: &str,
     target: &str,
     options: &GitOptions,
 ) -> Result<(), GitError> {
-    let top = &top_folder(root, options)?;
     // HEAD elsewhere: the move finished, or the user went on. Either way nothing is ours to undo.
     if !stands(top, local, options)? {
-        return drop_ref(top, id, options);
+        let changes = changes(top, local, target, options).map_err(|e| unlisted(&e))?;
+        let gone = gone_paths(top, &changes);
+        return moved(top, lock, id, (local, target), &gone, options);
     }
     let modes = config_bool(top, "core.fileMode", true, options)?;
     let changes = changes(top, local, target, options).map_err(|e| cannot(&e))?;
@@ -202,13 +288,13 @@ pub(super) fn finish(
         let new = write_end(top, lock, target, &side(true), options).map_err(|e| cannot(&e))?;
         // Filters ran for as long as they liked, and HEAD may have moved meanwhile.
         if !stands(top, local, options)? {
-            return drop_ref(top, id, options);
+            return drop_ref(top, MOVE_REF, id, options);
         }
         let written = put_back(top, &work, &old, &new, modes)?;
         Some((new, written))
     };
     let gone_on = |touched: bool| match touched {
-        false => drop_ref(top, id, options),
+        false => drop_ref(top, MOVE_REF, id, options),
         true => Err(unfinished(
             "another program switched or committed while its files were put back",
             "Compare the changed files with the last commit",
@@ -239,7 +325,7 @@ pub(super) fn finish(
         return gone_on(new.is_some());
     }
     // The ref goes before the folders, which drop here.
-    drop_ref(top, id, options)?;
+    drop_ref(top, MOVE_REF, id, options)?;
     drop((old, new));
     name_foreign(top, &work.changes);
     Ok(())
@@ -263,11 +349,13 @@ fn rules_change(
         target,
     ];
     let names = printed(&args, top, options).map_err(|e| cannot(&e))?;
-    let rules = |path: &[u8]| {
-        let name = path.rsplit(|&b| b == b'/').next();
-        name.is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
-    };
-    Ok(names.split(|&b| b == 0).any(rules))
+    Ok(names.split(|&b| b == 0).any(holds_rules))
+}
+
+/// Whether the file at git's `path` is a `.gitignore`.
+fn holds_rules(path: &[u8]) -> bool {
+    let name = path.rsplit(|&b| b == b'/').next();
+    name.is_some_and(|name| name.eq_ignore_ascii_case(b".gitignore"))
 }
 
 /// Whether HEAD is still at `local`. An error when another git holds a lock that a write here
@@ -378,17 +466,62 @@ fn name_foreign(top: &Path, changes: &[Change]) {
         {
             tracing::warn!(
                 path = %shown(&rel),
-                "left alone while a team pull was undone: it lies in another repository"
+                "left alone while a pull was undone: it lies in another repository"
             );
         }
     }
 }
 
-/// The id the move ref holds, `None` without one. A git that fails here has no repository or
-/// refuses this one, which the caller's own git call reports.
-fn read_ref(root: &Path, options: &GitOptions) -> Result<Option<String>, GitError> {
+/// Both refs, each with its id and the parents of its commit, from one git call. A ref whose file or
+/// commit git cannot read is `Unfinished`. A git that lists neither has no repository or refuses this one,
+/// which the caller's own git call reports.
+fn records(root: &Path, options: &GitOptions) -> Result<Records, GitError> {
     // Not `rev-parse`, which would also take a tag or branch of this name that a fetch brought.
-    printed_id(&["show-ref", "--verify", "--hash", MOVE_REF], root, options)
+    let list = |format: &str, names: &[&str]| -> Result<Option<String>, GitError> {
+        let out = run::git(&[&["for-each-ref", format], names].concat(), root, options)?;
+        // A file that holds no id is no failure to git, which only warns of it.
+        let told = String::from_utf8_lossy(&out.stderr);
+        let broken = |name: &&&str| {
+            let warning = format!("warning: ignoring broken ref {name}");
+            told.lines().any(|line| line == warning)
+        };
+        if let Some(name) = names.iter().find(broken) {
+            return Err(broken_file(root, name, options));
+        }
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        Ok(out.status.success().then_some(text))
+    };
+    let whole = "--format=%(refname) %(objectname) %(parent)";
+    let text = match list(whole, &[LEFT_REF, MOVE_REF])? {
+        Some(text) => text,
+        // One unreadable commit fails the call for both refs; their names alone need no commit.
+        None => {
+            let names = list("--format=%(refname)", &[LEFT_REF, MOVE_REF])?.unwrap_or_default();
+            let mut text = String::new();
+            for name in [LEFT_REF, MOVE_REF] {
+                if names.lines().any(|line| line == name) {
+                    text += &list(whole, &[name])?.ok_or_else(|| unreadable(name))?;
+                }
+            }
+            text
+        }
+    };
+    // Compared whole, since git also lists the refs below a name.
+    let find = |name: &'static str| {
+        text.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some(name)).then_some(())?;
+            Some(Record {
+                name,
+                id: words.next()?.to_owned(),
+                parents: words.map(str::to_owned).collect(),
+            })
+        })
+    };
+    Ok(Records {
+        left: find(LEFT_REF),
+        moving: find(MOVE_REF),
+    })
 }
 
 /// The full id `name` resolves to; `None` when git fails or prints anything but an id.
@@ -397,24 +530,11 @@ pub(super) fn full_id(
     name: &str,
     options: &GitOptions,
 ) -> Result<Option<String>, GitError> {
-    printed_id(&["rev-parse", "--verify", "-q", name], cwd, options)
-}
-
-fn printed_id(args: &[&str], cwd: &Path, options: &GitOptions) -> Result<Option<String>, GitError> {
-    let out = run::git(args, cwd, options)?;
+    let out = run::git(&["rev-parse", "--verify", "-q", name], cwd, options)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let id = text.trim();
     let whole = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
     Ok((out.status.success() && whole).then(|| id.to_owned()))
-}
-
-/// Where the move `id` started and where it was going.
-fn ends(root: &Path, id: &str, options: &GitOptions) -> Result<(String, String), GitError> {
-    let parent = |n: u8| full_id(root, &format!("{id}^{n}"), options);
-    match (parent(1)?, parent(2)?) {
-        (Some(local), Some(target)) => Ok((local, target)),
-        _ => Err(cannot(&format!("{MOVE_REF} does not name both versions"))),
-    }
 }
 
 /// HEAD's commit. One that cannot be read is an error: it does not prove that HEAD went elsewhere.
@@ -430,17 +550,8 @@ pub(super) fn top_folder(root: &Path, options: &GitOptions) -> Result<PathBuf, G
     if !out.status.success() {
         return Err(out.failed(&args));
     }
-    let mut path = out.stdout;
-    // One line ending and no more: a folder's name may end in one too.
-    if path.ends_with(b"\n") {
-        path.pop();
-    }
-    #[cfg(unix)]
-    let top = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path);
-    #[cfg(not(unix))]
-    let top = String::from_utf8(path)
-        .map_err(|_| GitError::Malformed("the repository's path is not UTF-8".to_owned()))?;
-    Ok(PathBuf::from(top))
+    run::line_path(&out.stdout)
+        .ok_or_else(|| GitError::Malformed("the repository's path is not UTF-8".to_owned()))
 }
 
 /// Git's setting `name`, or `default` when nobody has set it.
@@ -487,15 +598,17 @@ fn changes(
         let modes = meta
             .strip_prefix(b":")
             .map(|rest| rest.splitn(3, |&b| b == b' ').collect::<Vec<_>>());
-        let (Some([old, new, _]), Some(path)) = (modes.as_deref(), fields.next()) else {
+        let (Some([old, new, ids]), Some(path)) = (modes.as_deref(), fields.next()) else {
             return Err("git listed the changed files in an unknown way".to_owned());
         };
+        let old_id = ids.split(|&b| b == b' ').next().unwrap_or_default();
         let (old, new) = (side_of(old)?, side_of(new)?);
         let pointer_only = old == Side::Submodule && new == Side::Submodule;
         if !pointer_only && !sparse.contains(path) {
             changes.push(Change {
                 path: path.to_vec(),
                 old,
+                old_id: String::from_utf8_lossy(old_id).into_owned(),
                 new,
                 kept: false,
             });
@@ -594,6 +707,7 @@ fn work(
             kept.push(Change {
                 path: path.to_vec(),
                 old: side,
+                old_id: String::new(),
                 new: side,
                 kept: true,
             });
@@ -759,17 +873,20 @@ impl End {
     /// link that git did not write is an error, never `Absent`.
     fn found(&self, side: Side, path: &[u8]) -> Result<Found, GitError> {
         match side {
-            Side::Absent => return Ok(Found::Absent),
-            Side::Submodule => return Ok(Found::Submodule),
-            Side::File | Side::Link => {}
+            Side::Absent => Ok(Found::Absent),
+            Side::Submodule => Ok(Found::Submodule),
+            Side::File | Side::Link => self.written(path, &rel_path(path)?).map_err(|e| cannot(&e)),
         }
-        let rel = &rel_path(path)?;
+    }
+
+    /// The file or link that git wrote for `path`, which is `rel` on this system.
+    fn written(&self, path: &[u8], rel: &Path) -> Result<Found, String> {
         let number = self.layers.get(path).copied().unwrap_or_default();
         // Without symbolic links git writes a link as a file, so either kind will do.
         match look_in(&self.folder.path().join(number.to_string()), rel) {
             Ok(found @ (Found::File { .. } | Found::Link(_))) => Ok(found),
-            Ok(_) => Err(cannot(&format!("git did not write {}", shown(rel)))),
-            Err(e) => Err(cannot(&format!("{} cannot be read: {e}", shown(rel)))),
+            Ok(_) => Err(format!("git did not write {}", shown(rel))),
+            Err(e) => Err(format!("{} cannot be read: {e}", shown(rel))),
         }
     }
 }
@@ -782,8 +899,13 @@ fn look(top: &Path, rel: &Path) -> Result<Found, GitError> {
 /// What is on disk at `rel`, a path only the target has. In another repository's folder nothing
 /// is the move's.
 fn look_added(top: &Path, rel: &Path) -> Result<Found, GitError> {
-    let above = repository_above(top, rel).map_err(|e| stuck(rel, &e))?;
-    above.map_or_else(|| look(top, rel), |folder| Ok(Found::Behind(folder)))
+    look_outside(top, rel).map_err(|e| stuck(rel, &e))
+}
+
+/// `look_added` with the system's own error.
+fn look_outside(top: &Path, rel: &Path) -> io::Result<Found> {
+    let above = repository_above(top, rel)?;
+    above.map_or_else(|| look_in(top, rel), |folder| Ok(Found::Behind(folder)))
 }
 
 /// The first folder above `rel`, below the top, that holds a `.git` of its own.
@@ -964,7 +1086,7 @@ fn put_back(
             // is ours to remove.
             Step::InTheWay(_) => continue,
         }
-        remove_empty_parents(top, &rel, work);
+        remove_empty_parents(top, &rel, &work.submodules);
     }
     for change in work.changes.iter().filter(|c| c.old != Side::Absent) {
         let rel = rel_path(&change.path)?;
@@ -1076,6 +1198,11 @@ fn respell(top: &Path, rel: &Path, twin: &Change) {
 
 /// Remove the file, link or empty folder at `rel`; a folder with files in it is refused.
 fn remove(top: &Path, rel: &Path) -> Result<(), GitError> {
+    remove_there(top, rel).map_err(|e| stuck(rel, &e))
+}
+
+/// `remove` with the system's own error.
+fn remove_there(top: &Path, rel: &Path) -> io::Result<()> {
     let path = top.join(rel);
     let removed = match path.symlink_metadata() {
         Ok(meta) if meta.is_dir() => fs::remove_dir(&path),
@@ -1087,17 +1214,18 @@ fn remove(top: &Path, rel: &Path) -> Result<(), GitError> {
         Err(e) => Err(e),
     };
     match removed {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(stuck(rel, &e)),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
 
 /// Remove the folders above `rel` that hold nothing any more, up to but never the top or the
-/// folder of a submodule.
-fn remove_empty_parents(top: &Path, rel: &Path, work: &Work) {
+/// folder of one of `submodules`.
+fn remove_empty_parents(top: &Path, rel: &Path, submodules: &[PathBuf]) {
     for parent in twins::above(rel) {
-        let submodule = |sub: &PathBuf| !matches!(work.one_file_there(top, parent, sub), Ok(false));
-        if work.submodules.iter().any(submodule) {
+        let submodule =
+            |sub: &PathBuf| !matches!(twins::one_file(top, parent, sub, false), Ok(false));
+        if submodules.iter().any(submodule) {
             return;
         }
         match fs::remove_dir(top.join(parent)) {
@@ -1187,13 +1315,14 @@ fn read_tree_reset(top: &Path, local: &str, options: &GitOptions) -> Result<(), 
 }
 
 /// Write the target's end once, so a commit git cannot check out fails before anything moves.
+/// Returns where the files and links lie that the target no longer has.
 pub(super) fn prove(
     root: &Path,
     lock: &MoveLock,
     local: &str,
     target: &str,
     opts: &GitOptions,
-) -> Result<(), String> {
+) -> Result<Vec<PathBuf>, String> {
     let top = &top_folder(root, opts).map_err(|e| e.to_string())?;
     let changes = changes(top, local, target, opts)?;
     let paths: Vec<&[u8]> = changes
@@ -1201,7 +1330,391 @@ pub(super) fn prove(
         .filter(|c| matches!(c.new, Side::File | Side::Link))
         .map(|c| c.path.as_slice())
         .collect();
-    write_end(top, lock, target, &paths, opts).map(drop)
+    write_end(top, lock, target, &paths, opts)?;
+    Ok(gone_paths(top, &changes))
+}
+
+/// Where the files and links lie that a move deletes.
+fn gone_paths(top: &Path, changes: &[Change]) -> Vec<PathBuf> {
+    // A name this system can't have is no file here.
+    let gone = deleted(changes).filter_map(|c| rel_path(&c.path).ok());
+    gone.map(|rel| top.join(rel)).collect()
+}
+
+/// The files and links of a move's start that its target no longer has.
+fn deleted(changes: &[Change]) -> impl Iterator<Item = &Change> {
+    let gone = |c: &&Change| matches!(c.old, Side::File | Side::Link) && c.new == Side::Absent;
+    changes.iter().filter(gone)
+}
+
+/// Whether something that is no folder is still at one of `gone`. One look at the disk each.
+fn any_left(gone: &[PathBuf]) -> bool {
+    gone.iter().any(|path| still_there(path))
+}
+
+/// Whether something that is no folder is at `path`, or may be since the disk does not say.
+fn still_there(path: &Path) -> bool {
+    match path.symlink_metadata() {
+        Ok(meta) => !meta.is_dir(),
+        Err(e) => !twins::not_there(&e),
+    }
+}
+
+/// Remove the files of `local` that a finished move to `target` could not. A path is left over when
+/// the disk holds exactly `local`'s text there, as git writes or as it stores it, and neither HEAD
+/// nor the index has it, wherever HEAD is, and git does not ignore it; all others stay. `Ok` when
+/// none is left over any more, `NotRemoved` for the first that would not go or that git cannot
+/// compare. `Unfinished` once git holds a lock: from then on nothing is removed.
+fn clear_left(
+    top: &Path,
+    lock: &MoveLock,
+    local: &str,
+    target: &str,
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    let changes = changes(top, local, target, options).map_err(|e| unlisted(&e))?;
+    // A `.gitignore` that goes can show git a file that was let be, so only a pass that finds
+    // nothing left ends this. Each one the team deleted may cost a pass, and so may a person's.
+    let rules = deleted(&changes).filter(|c| holds_rules(&c.path)).count();
+    for _ in 0..rules + 3 {
+        if clear_pass(top, lock, local, &changes, options)? {
+            return Ok(());
+        }
+    }
+    Err(GitError::Unfinished(
+        "Files your team deleted may still be here, since git's ignore rules changed while they \
+         were removed. Nothing is lost. Try again."
+            .to_owned(),
+    ))
+}
+
+/// One pass of [`clear_left`] over all of `changes`, with git's rules as they are now. `true` when
+/// it found nothing left over, `false` when there was something, which is gone or let be by now.
+fn clear_pass(
+    top: &Path,
+    lock: &MoveLock,
+    local: &str,
+    changes: &[Change],
+    options: &GitOptions,
+) -> Result<bool, GitError> {
+    let mut there: Vec<(PathBuf, &Change)> = deleted(changes)
+        .filter_map(|c| Some((rel_path(&c.path).ok()?, c)))
+        .filter(|(rel, _)| still_there(&top.join(rel)))
+        .collect();
+    if there.is_empty() {
+        return Ok(true);
+    }
+    // What somebody kept must not wait for git to write its old text, which may never work again.
+    // This only takes paths out, so when it can't be told here, `clear_once` still finds out.
+    let taken = Taken::read(top, options).ok();
+    there.retain(|(rel, _)| {
+        let has = |taken: &Taken| matches!(taken.has(top, rel), Ok(true));
+        let may_be_left = matches!(
+            look_outside(top, rel),
+            Ok(Found::File { .. } | Found::Link(_)) | Err(_)
+        );
+        may_be_left && !taken.as_ref().is_some_and(has)
+    });
+    let rels: Vec<&Path> = there.iter().map(|(rel, _)| rel.as_path()).collect();
+    let ignored = |rels: &[&Path]| {
+        let taken = taken.as_ref()?;
+        taken.ignored(top, rels, options).ok()
+    };
+    let kept_out = ignored(&rels).unwrap_or_default();
+    there.retain(|(rel, _)| !kept_out.contains(rel));
+    let Some((first, _)) = there.first() else {
+        return Ok(true);
+    };
+    let uncompared = |e: &str| not_removed(first, &not_compared(e), there.len() - 1);
+    let modes =
+        config_bool(top, "core.fileMode", true, options).map_err(|e| uncompared(&e.to_string()))?;
+    let stored = stored(top, &there, options).map_err(|e| uncompared(&e))?;
+    let mut old = Vec::new();
+    let mut unknown = BTreeMap::new();
+    let written = written(top, lock, local, &there, options);
+    for (((rel, _), written), stored) in there.iter().zip(written).zip(stored) {
+        match (written, stored) {
+            // Git also takes a file for unchanged whose line ends it would write in another way.
+            (Ok(Found::File { bytes, exec }), Ok(stored)) => {
+                let stored = Found::File {
+                    bytes: stored,
+                    exec,
+                };
+                old.push((rel.as_path(), vec![Found::File { bytes, exec }, stored]));
+            }
+            (Ok(link), Ok(_)) => old.push((rel.as_path(), vec![link])),
+            (Err(why), _) | (_, Err(why)) => {
+                unknown.insert(rel.as_path(), not_compared(&why));
+            }
+        }
+    }
+    // A scanner or an editor often holds a file only for a moment.
+    let (mut found, mut stuck) = clear_once(top, &old, modes, unknown.len(), options)?;
+    for _ in 0..2 {
+        if stuck.is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+        let again = clear_once(top, &old, modes, unknown.len(), options)?;
+        (found, stuck) = (found || again.0, again.1);
+    }
+    stuck.extend(unknown);
+    match stuck.first_key_value() {
+        // Git took its time to write the old texts, so the rules count as they are now.
+        None => {
+            let let_be: Vec<&Path> = kept_out.iter().map(PathBuf::as_path).collect();
+            let still = || ignored(&let_be).is_some_and(|still| still == kept_out);
+            Ok(!found && (kept_out.is_empty() || still()))
+        }
+        Some((rel, why)) => Err(not_removed(rel, why, stuck.len() - 1)),
+    }
+}
+
+/// What git writes for each of `paths` of `local`, or why it can't.
+fn written(
+    top: &Path,
+    lock: &MoveLock,
+    local: &str,
+    paths: &[(PathBuf, &Change)],
+    options: &GitOptions,
+) -> Vec<Result<Found, String>> {
+    let all: Vec<&[u8]> = paths.iter().map(|(_, c)| c.path.as_slice()).collect();
+    // Git ends at the first file it can't write, so then each gets a call of its own.
+    let together = write_end(top, lock, local, &all, options).ok();
+    let text = |(rel, change): &(PathBuf, &Change)| match &together {
+        Some(end) => end.written(&change.path, rel),
+        None => write_end(top, lock, local, &[&change.path], options)?.written(&change.path, rel),
+    };
+    paths.iter().map(text).collect()
+}
+
+/// The bytes git has stored for the start of each of `paths`, or why it has none.
+fn stored(
+    top: &Path,
+    paths: &[(PathBuf, &Change)],
+    options: &GitOptions,
+) -> Result<Vec<Result<Vec<u8>, String>>, String> {
+    let ids: Vec<&str> = paths.iter().map(|(_, c)| c.old_id.as_str()).collect();
+    let input = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+    let args = ["cat-file", "--batch"];
+    let out = run::git_input(&args, input.into_bytes(), top, options).map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(out.failed(&args).to_string());
+    }
+    let mut rest = out.stdout.as_slice();
+    let blob = |id| next_blob(id, &mut rest).ok_or_else(|| format!("git has no object {id}"));
+    Ok(ids.into_iter().map(blob).collect())
+}
+
+/// Take the answer for the blob `id` off the front of what `cat-file --batch` printed: a line
+/// `<id> blob <size>`, the bytes and a line end. For an object it does not have, git prints another
+/// line only.
+fn next_blob(id: &str, rest: &mut &[u8]) -> Option<Vec<u8>> {
+    let end = rest.iter().position(|&b| b == b'\n')?;
+    let line = &rest[..end];
+    *rest = &rest[end + 1..];
+    let size = std::str::from_utf8(line).ok()?;
+    let size: usize = size.strip_prefix(&format!("{id} blob "))?.parse().ok()?;
+    let (bytes, after) = rest.split_at_checked(size)?;
+    *rest = after.strip_prefix(b"\n")?;
+    Some(bytes.to_vec())
+}
+
+/// One try at every path of `old`, each with the forms `local`'s text can have. Returns whether any
+/// was left over, and those that would not go and why, for another try; an error that no other try
+/// would change is `Err`, which counts `others`, the stuck files that are not in `old`, too.
+///
+/// The order guards against a git in a terminal. A switch that starts after the first look refuses,
+/// since the file is there untracked; one that ran already holds its lock or has the path in the
+/// index by then.
+fn clear_once<'a>(
+    top: &Path,
+    old: &[(&'a Path, Vec<Found>)],
+    modes: bool,
+    others: usize,
+    options: &GitOptions,
+) -> Result<(bool, BTreeMap<&'a Path, String>), GitError> {
+    // Never `judge`, which also takes an empty or a cut file for the move's.
+    let left_over = |rel: &Path, texts: &[Found]| -> io::Result<bool> {
+        let now = look_outside(top, rel)?;
+        Ok(texts.iter().any(|text| same(&now, text, modes)))
+    };
+    let mut stuck = BTreeMap::new();
+    let mut left = Vec::new();
+    for (rel, texts) in old {
+        match left_over(rel, texts) {
+            Ok(true) => left.push((*rel, texts)),
+            Ok(false) => {}
+            Err(e) => drop(stuck.insert(*rel, e.to_string())),
+        }
+    }
+    let found = !left.is_empty();
+    if let Some(&(first, _)) = left.first() {
+        // Nothing is removed before these checks, so every file is still here.
+        let none_go = |why: &str| not_removed(first, why, left.len() - 1 + stuck.len() + others);
+        match known_lock(top, None, options) {
+            Ok(None) => {}
+            Ok(Some(held)) => return Err(locked_after(&held)),
+            Err(why) => return Err(none_go(&why)),
+        }
+        let taken = Taken::read(top, options).map_err(|e| none_go(&e))?;
+        // It could be another name of any file here.
+        if let Some(why) = &taken.unseen {
+            return Err(none_go(why));
+        }
+        // Asked anew too: no `add -A` takes in what git ignores, so that may stay.
+        let rels: Vec<&Path> = left.iter().map(|(rel, _)| *rel).collect();
+        let kept_out = taken.ignored(top, &rels, options);
+        let kept_out = kept_out.map_err(|e| none_go(&e))?;
+        left.retain(|(rel, _)| !kept_out.contains(*rel));
+        for (rel, texts) in left {
+            let removed = taken.has(top, rel).and_then(|has| {
+                if !has && left_over(rel, texts)? {
+                    remove_there(top, rel)?;
+                    remove_empty_parents(top, rel, &taken.submodules);
+                }
+                Ok(())
+            });
+            if let Err(e) = removed {
+                stuck.insert(rel, e.to_string());
+            }
+        }
+    }
+    Ok((found, stuck))
+}
+
+/// What HEAD and the index hold: none of it is left over from a move.
+struct Taken {
+    paths: HashSet<PathBuf>,
+    /// The entry of the disk each path leads to, since a disk can take two names for one.
+    entries: HashSet<twins::Entry>,
+    submodules: Vec<PathBuf>,
+    /// Those of them that are in the index.
+    staged_submodules: Vec<PathBuf>,
+    /// Why the entry of one of the paths could not be looked up.
+    unseen: Option<String>,
+}
+
+impl Taken {
+    fn read(top: &Path, options: &GitOptions) -> Result<Self, String> {
+        let mut taken = Self {
+            paths: HashSet::new(),
+            entries: HashSet::new(),
+            submodules: Vec::new(),
+            staged_submodules: Vec::new(),
+            unseen: None,
+        };
+        let head = ["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
+        let head = match printed(&head, top, options) {
+            Err(_) if unborn(top, options) => Vec::new(),
+            list => list?,
+        };
+        // Both print a mode first and the path after a tab.
+        let index = printed(&["ls-files", "-s", "-z"], top, options)?;
+        for (list, staged) in [(head, false), (index, true)] {
+            for entry in list.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
+                let mut halves = entry.splitn(2, |&b| b == b'\t');
+                let (Some(meta), Some(path)) = (halves.next(), halves.next()) else {
+                    return Err("git listed its files in an unknown way".to_owned());
+                };
+                // A name this system can't have is no file here.
+                let Ok(rel) = rel_path(path) else {
+                    continue;
+                };
+                match twins::entry(&top.join(&rel)) {
+                    Ok(here) => taken.entries.extend(here),
+                    Err(e) => {
+                        let why = format!("{} cannot be looked up: {e}", shown(&rel));
+                        taken.unseen.get_or_insert(why);
+                    }
+                }
+                if meta.starts_with(b"160000 ") {
+                    taken.submodules.push(rel.clone());
+                    if staged {
+                        taken.staged_submodules.push(rel.clone());
+                    }
+                }
+                taken.paths.insert(rel);
+            }
+        }
+        Ok(taken)
+    }
+
+    /// Those of `paths`, none of which is in the index, that git ignores by any of its rules, as
+    /// `add -A` does. Below a submodule no rule counts, and git fails when it is asked there.
+    fn ignored(
+        &self,
+        top: &Path,
+        paths: &[&Path],
+        options: &GitOptions,
+    ) -> Result<HashSet<PathBuf>, String> {
+        let below = |rel: &Path| {
+            self.staged_submodules
+                .iter()
+                .any(|sub| rel.starts_with(sub))
+        };
+        let mut open: Vec<&Path> = paths.iter().copied().filter(|rel| !below(rel)).collect();
+        let mut ignored = check_ignore(top, &["check-ignore", "-z", "--stdin"], &open, options)?;
+        // Git also reads a name as a pattern, and calls it not ignored when a tracked file fits it.
+        // Without the index it does not, but may miss rules that a sparse checkout left out.
+        let pattern = |rel: &Path| in_git(rel).iter().any(|b| b"*?[\\".contains(b));
+        open.retain(|rel| pattern(rel) && !ignored.contains(*rel));
+        let args = ["check-ignore", "--no-index", "-z", "--stdin"];
+        ignored.extend(check_ignore(top, &args, &open, options)?);
+        Ok(ignored)
+    }
+
+    /// Whether `rel` is one of these paths, or the same file on this disk as one.
+    fn has(&self, top: &Path, rel: &Path) -> io::Result<bool> {
+        if self.paths.contains(rel) {
+            return Ok(true);
+        }
+        let here = twins::entry(&top.join(rel))?;
+        Ok(here.is_some_and(|here| self.entries.contains(&here)))
+    }
+}
+
+/// Those of `paths` that the `check-ignore` call `args` names.
+fn check_ignore(
+    top: &Path,
+    args: &[&str],
+    paths: &[&Path],
+    options: &GitOptions,
+) -> Result<HashSet<PathBuf>, String> {
+    if paths.is_empty() {
+        return Ok(HashSet::new());
+    }
+    // The call takes no `--literal-pathspecs`; `./` keeps a leading `:` from being magic.
+    let ask = |rel: &&Path| [b"./", in_git(rel).as_slice(), b"\0"].concat();
+    let input = paths.iter().flat_map(ask).collect();
+    let out = run::git_input(args, input, top, options).map_err(|e| e.to_string())?;
+    // Exit 1 says that none is ignored; anything else is git failing.
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(out.failed(args).to_string());
+    }
+    let named = (out.stdout.split(|&b| b == 0)).filter(|path| !path.is_empty());
+    let rel = |path: &[u8]| rel_path(path.strip_prefix(b"./").unwrap_or(path));
+    let rels = named.map(|path| rel(path).map_err(|e| e.to_string()));
+    rels.collect()
+}
+
+/// Whether HEAD names a branch that has no commit yet. `false` when that is not certain, as for a
+/// branch that git cannot read.
+fn unborn(top: &Path, options: &GitOptions) -> bool {
+    let Ok(branch) = current_branch(top, options) else {
+        return false;
+    };
+    let name = format!("refs/heads/{branch}");
+    // Git only warns of a broken branch, and does not list it.
+    let silent = run::git(&["for-each-ref", &name], top, options)
+        .is_ok_and(|out| out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+    // It says nothing at all where it may not look.
+    let no_file = |path: &PathBuf| matches!(twins::entry(path), Ok(None));
+    // A name that is not UTF-8 was changed on the way here, so nothing is known of it.
+    silent
+        && !branch.contains(char::REPLACEMENT_CHARACTER)
+        && run::git_paths(top, options, &[name])
+            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(no_file))
 }
 
 /// Record both ends; fails when a move is already recorded. Returns the ref's id.
@@ -1219,7 +1732,7 @@ pub(super) fn make_ref(
         "-p",
         target,
         "-m",
-        "A team pull moves the files between these two commits",
+        "A pull moves the files between these two commits",
         &tree,
     ];
     // An identity of its own: the user's may be missing, and nobody ever sees this commit.
@@ -1234,13 +1747,27 @@ pub(super) fn make_ref(
     Ok(id)
 }
 
-/// Delete the move ref while it still holds `id`.
-pub(super) fn drop_ref(cwd: &Path, id: &str, options: &GitOptions) -> Result<(), GitError> {
-    write(
-        &["update-ref", "--no-deref", "-d", MOVE_REF, id],
-        cwd,
-        options,
-    )
+/// Delete the ref `name` while it still holds `id`.
+pub(super) fn drop_ref(
+    cwd: &Path,
+    name: &str,
+    id: &str,
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    let args = ["update-ref", "--no-deref", "-d", name, id];
+    write(&args, cwd, options)
+}
+
+/// Make the record of the move `id` and delete the move ref, both or neither. Git writes new refs
+/// before it deletes old ones, so a crash in between leaves both.
+fn swap(top: &Path, id: &str, options: &GitOptions) -> Result<(), GitError> {
+    let args = ["update-ref", "--no-deref", "--stdin"];
+    let input = format!("create {LEFT_REF} {id}\ndelete {MOVE_REF} {id}\n");
+    let out = run::git_write_input(&args, input.into_bytes(), top, options)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(out.failed(&args)),
+    }
 }
 
 /// One call that changes the repository; a refusal naming a lock is `Busy`.
@@ -1266,7 +1793,66 @@ pub(super) fn shown(rel: &Path) -> String {
 fn unfinished(what: &str, advice: &str) -> GitError {
     let what = what.trim().trim_end_matches('.');
     GitError::Unfinished(format!(
-        "A team pull was interrupted, and {what}. Nothing is lost. {advice}, then try again."
+        "A pull was interrupted, and {what}. Nothing is lost. {advice}, then try again."
+    ))
+}
+
+/// What `e` means while a pull that was cut off is undone.
+fn not_undone(e: GitError) -> GitError {
+    match e {
+        GitError::Unfinished(_) | GitError::NotRemoved { .. } => e,
+        GitError::Busy { lock } => locked(&lock),
+        other => cannot(&other.to_string()),
+    }
+}
+
+/// What `e` means once a pull is done and only its refs or left files remain. It may come after the
+/// last file went, so it says nothing of files.
+fn not_closed(e: GitError) -> GitError {
+    let (what, advice) = match e {
+        GitError::Unfinished(_) | GitError::NotRemoved { .. } => return e,
+        GitError::Busy { lock } => (
+            format!("git's lock {} is still there", lock.display()),
+            "Delete the lock if no git process is running",
+        ),
+        other => (redact_url(other.to_string().trim()), "Fix this"),
+    };
+    GitError::Unfinished(format!(
+        "A pull is done, but Apinata could not clean up after it: {}. Nothing is lost. {advice}, \
+         then try again.",
+        what.trim_end_matches('.')
+    ))
+}
+
+/// Git cannot read the commit of the ref `name`.
+fn unreadable(name: &str) -> GitError {
+    no_record(name, &format!("run git update-ref -d {name}"))
+}
+
+/// The file behind the ref `name` holds no id. Git also refuses to delete such a ref.
+fn broken_file(root: &Path, name: &str, options: &GitOptions) -> GitError {
+    let file = match git_dir(root, options) {
+        Some(dir) => dir.join(name).display().to_string(),
+        None => format!("{name} in git's folder"),
+    };
+    no_record(name, &format!("delete the file {file}"))
+}
+
+/// Nobody knows which files the pull behind the ref `name` was about; `way_out` gets rid of it.
+fn no_record(name: &str, way_out: &str) -> GitError {
+    let (what, look) = match name {
+        LEFT_REF => (
+            "A pull is done, but git cannot read its record, so a file your team deleted may still \
+             be here",
+            "Look for such a file among the changed files",
+        ),
+        _ => (
+            "A pull may be half done here, and git cannot read its record",
+            "Compare the changed files with the last commit",
+        ),
+    };
+    GitError::Unfinished(format!(
+        "{what}. Apinata changed nothing. {look}, then {way_out} and try again."
     ))
 }
 
@@ -1283,6 +1869,49 @@ fn locked(lock: &Path) -> GitError {
     unfinished(
         &format!("git's lock {} is still there", lock.display()),
         "Delete it if no git process is running",
+    )
+}
+
+/// Another git holds `lock` once a pull is done, so nothing was interrupted.
+fn locked_after(lock: &Path) -> GitError {
+    GitError::Unfinished(format!(
+        "git's lock {} is still there, so a file your team deleted could not be removed here yet. \
+         Nothing is lost. Delete the lock if no git process is running, then try again.",
+        lock.display()
+    ))
+}
+
+/// The pull is done, but git does not say which files it deleted; `why` is git's text.
+fn unlisted(why: &str) -> GitError {
+    let why = redact_url(why.trim());
+    GitError::Unfinished(format!(
+        "git could not list the files your team deleted: {}. Nothing is lost. Fix this, then try \
+         again.",
+        why.trim_end_matches('.')
+    ))
+}
+
+/// The file at `rel`, which the team deleted, is still here, and so are `more` others; `why` is the
+/// system's or git's text.
+fn not_removed(rel: &Path, why: &str, more: usize) -> GitError {
+    let why = redact_url(why.trim());
+    let first = why.trim_end_matches('.');
+    GitError::NotRemoved {
+        path: shown(rel),
+        why: match more {
+            0 => why,
+            1 => format!("{first}; 1 more file is stuck too"),
+            _ => format!("{first}; {more} more files are stuck too"),
+        },
+    }
+}
+
+/// The reason when git does not give a file's old text, so nobody knows whether it was changed.
+fn not_compared(why: &str) -> String {
+    format!(
+        "it could not be compared with its old version: {}. If you changed the file, keep it \
+         with git add",
+        redact_url(why.trim()).trim_end_matches('.')
     )
 }
 
@@ -1421,7 +2050,7 @@ mod tests {
         bed.write(".git/index.lock", "");
         let text = unfinished(settle_move(&bed.root, &bed.opts));
         assert!(
-            text.starts_with("A team pull was interrupted, and git's lock "),
+            text.starts_with("A pull was interrupted, and git's lock "),
             "{text}"
         );
         let end = "index.lock is still there. Nothing is lost. \
@@ -2130,5 +2759,959 @@ mod tests {
         let got = crate::commit_all(&bed.root, "m", &opts);
         assert!(matches!(got, Err(crate::CommitError::Git(_))), "{got:?}");
         assert_eq!((bed.head(), bed.git(&["ls-files", "-s"])), (head, index));
+    }
+
+    /// What a move from `local` to `target` left behind is removed, or named in the error.
+    fn clear(bed: &Bed, local: &str, target: &str) -> Result<(), GitError> {
+        let lock = take_lock(bed.root.join(".git")).unwrap();
+        clear_left(&bed.root, &lock, local, target, &bed.opts)
+    }
+
+    /// HEAD at a target that deletes `d/gone.yml`, which is back on disk as git could not remove it.
+    fn left(bed: &Bed) -> (String, String) {
+        let local = bed.commit(&[
+            ("d/gone.yml", Some("theirs\n")),
+            ("other.yml", Some("other\n")),
+        ]);
+        let target = bed.commit(&[("d/gone.yml", None)]);
+        bed.write("d/gone.yml", "theirs\n");
+        (local, target)
+    }
+
+    #[test]
+    fn a_left_file_goes_with_the_folder_it_empties() {
+        let bed = Bed::new();
+        let (local, target) = left(&bed);
+        clear(&bed, &local, &target).unwrap();
+        assert!(!bed.root.join("d").exists());
+        assert_eq!((bed.head(), bed.status()), (target, String::new()));
+        assert_eq!(bed.left(FOLDER), Vec::<String>::new());
+    }
+
+    // Git calls both clean, and this app saves with plain line ends whatever git writes.
+    #[test]
+    fn a_left_file_is_compared_with_what_git_writes_and_stores() {
+        for text in ["one\r\ntwo\r\n", "one\ntwo\n"] {
+            let bed = Bed::new();
+            bed.git(&["config", "core.autocrlf", "true"]);
+            let local = bed.commit(&[("d/gone.yml", Some("one\ntwo\n"))]);
+            let target = bed.commit(&[("d/gone.yml", None)]);
+            for other in ["one\ntwO\n", "one\r\ntwo\n", "one\ntwo\r\n", "one\ntwo", ""] {
+                bed.write("d/gone.yml", other);
+                clear(&bed, &local, &target).unwrap();
+                assert_eq!(bed.read("d/gone.yml"), other);
+            }
+            bed.write("d/gone.yml", text);
+            clear(&bed, &local, &target).unwrap();
+            assert!(!bed.root.join("d").exists(), "{text:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_left_file_as_git_stores_it_stays_with_a_new_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        bed.git(&["config", "core.autocrlf", "true"]);
+        let (local, target) = left(&bed);
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(bed.root.join("d/gone.yml"), mode).unwrap();
+        clear(&bed, &local, &target).unwrap();
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+    }
+
+    #[test]
+    fn a_left_file_that_somebody_changed_stays() {
+        for text in ["theirs\nmine\n", "the", ""] {
+            let bed = Bed::new();
+            let (local, target) = left(&bed);
+            bed.write("d/gone.yml", text);
+            clear(&bed, &local, &target).unwrap();
+            assert_eq!(bed.read("d/gone.yml"), text);
+        }
+    }
+
+    #[test]
+    fn an_indexed_or_committed_file_stays() {
+        for commit in [false, true] {
+            let bed = Bed::new();
+            let (local, target) = left(&bed);
+            bed.git(&["add", "d/gone.yml"]);
+            if commit {
+                bed.git(&["commit", "-q", "-m", "mine"]);
+            }
+            clear(&bed, &local, &target).unwrap();
+            assert_eq!(bed.read("d/gone.yml"), "theirs\n", "committed: {commit}");
+        }
+    }
+
+    #[test]
+    fn a_left_file_in_another_repository_stays() {
+        let bed = Bed::new();
+        let (local, target) = left(&bed);
+        bed.git(&["init", "-q", "d"]);
+        clear(&bed, &local, &target).unwrap();
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_behind_a_link_and_one_with_a_new_mode_stay() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let (local, target) = left(&bed);
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(bed.root.join("d/gone.yml"), mode).unwrap();
+        clear(&bed, &local, &target).unwrap();
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+        let away = bed.dir().join("away");
+        fs::remove_dir_all(bed.root.join("d")).unwrap();
+        fs::create_dir(&away).unwrap();
+        fs::write(away.join("gone.yml"), "theirs\n").unwrap();
+        std::os::unix::fs::symlink(&away, bed.root.join("d")).unwrap();
+        clear(&bed, &local, &target).unwrap();
+        assert!(away.join("gone.yml").is_file());
+    }
+
+    /// `local` with the file `from` named `to`, made without the index or the disk, which may take
+    /// both names for one.
+    fn renamed(bed: &Bed, local: &str, from: &str, to: &str) -> String {
+        let list = bed.git(&["-c", "core.quotePath=false", "ls-tree", local]);
+        let lines = list.replace(from, to).into_bytes();
+        let out = run::git_input(&["mktree"], lines, &bed.root, &bed.opts).unwrap();
+        let tree = String::from_utf8(out.stdout).unwrap();
+        let made = bed.git(&["commit-tree", tree.trim(), "-p", local, "-m", "x"]);
+        made.trim().to_owned()
+    }
+
+    // Where the disk takes both names for one, the old name leads to the team's file.
+    #[test]
+    fn a_new_spelling_of_a_name_is_removed_only_where_it_is_another_file() {
+        for (from, to) in [("Name.yml", "name.yml"), ("\u{e9}.yml", "e\u{301}.yml")] {
+            let bed = Bed::new();
+            let local = bed.commit(&[(from, Some("n\n"))]);
+            let target = renamed(&bed, &local, from, to);
+            fs::remove_file(bed.root.join(from)).unwrap();
+            bed.git(&["reset", "-q", "--hard", &target]);
+            let one = bed.root.join(from).exists();
+            if !one {
+                bed.write(from, "n\n");
+            }
+            clear(&bed, &local, &target).unwrap();
+            assert_eq!(bed.read(to), "n\n");
+            assert_eq!(bed.root.join(from).exists(), one, "{from}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_of_a_file_the_team_still_has_stays() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("d/gone.yml", Some("theirs\n"))]);
+        let target = bed.commit(&[("d/gone.yml", None), ("d/kept.yml", Some("theirs\n"))]);
+        let kept = bed.root.join("d/kept.yml");
+        fs::hard_link(kept, bed.root.join("d/gone.yml")).unwrap();
+        clear(&bed, &local, &target).unwrap();
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+    }
+
+    /// The path and the reason of the error.
+    fn not_removed(got: Result<(), GitError>) -> (String, String) {
+        match got {
+            Err(GitError::NotRemoved { path, why }) => (path, why),
+            other => panic!("expected NotRemoved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_left_file_git_cannot_compare_is_named() {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            (".gitattributes", Some("*.bad filter=need\n")),
+            ("x.bad", Some("theirs\n")),
+        ]);
+        let target = bed.commit(&[("x.bad", None)]);
+        bed.write("x.bad", "theirs\n");
+        bed.git(&["config", "filter.need.required", "true"]);
+        bed.git(&["config", "filter.need.smudge", "exit 1"]);
+        assert_eq!(not_removed(clear(&bed, &local, &target)).0, "x.bad");
+        // Deleting it by hand is the way out, and then git need not write it.
+        fs::remove_file(bed.root.join("x.bad")).unwrap();
+        clear(&bed, &local, &target).unwrap();
+    }
+
+    // A running switch holds one of these while it writes files that no list names yet.
+    #[test]
+    fn nothing_is_removed_under_a_git_lock() {
+        for lock in ["index.lock", "HEAD.lock"] {
+            let bed = Bed::new();
+            let (local, target) = left(&bed);
+            let held = format!(".git/{lock}");
+            bed.write(&held, "");
+            let text = unfinished(clear(&bed, &local, &target));
+            assert!(
+                text.contains(lock) && !text.contains("interrupted"),
+                "{text}"
+            );
+            assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+            fs::remove_file(bed.root.join(&held)).unwrap();
+            clear(&bed, &local, &target).unwrap();
+            assert!(!bed.root.join("d").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_first_stuck_file_is_named_and_the_others_go() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let files = ["a/1.yml", "b/2.yml", "b/3.yml", "c/4.yml"];
+        let local = bed.commit(&files.map(|f| (f, Some("theirs\n"))));
+        let target = bed.commit(&files.map(|f| (f, None)));
+        for file in files {
+            bed.write(file, "theirs\n");
+        }
+        let mode = |m| fs::set_permissions(bed.root.join("b"), fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let got = clear(&bed, &local, &target);
+        mode(0o755).unwrap();
+        let (path, why) = not_removed(got);
+        assert_eq!(path, "b/2.yml");
+        assert!(why.contains("denied"), "{why}");
+        assert!(why.ends_with("; 1 more file is stuck too"), "{why}");
+        assert_eq!(bed.status(), "?? b/\n");
+        clear(&bed, &local, &target).unwrap();
+        assert_eq!(bed.status(), "");
+    }
+
+    #[test]
+    fn the_reason_counts_the_other_stuck_files() {
+        let rows: [(&[&str], &str); 3] = [
+            (&["a.bad"], "keep it with git add"),
+            (&["a.bad", "b.bad"], "; 1 more file is stuck too"),
+            (&["a.bad", "b.bad", "c.bad"], "; 2 more files are stuck too"),
+        ];
+        for (names, end) in rows {
+            // With a broken branch nothing is known to be free of HEAD, so none of them may go.
+            for broken in [false, true] {
+                let bed = Bed::new();
+                let (local, target) = left_unwritable(&bed, names);
+                if broken {
+                    bed.git(&["config", "filter.need.smudge", "cat"]);
+                    bed.write(".git/refs/heads/main", "garbage\n");
+                }
+                let (path, why) = not_removed(clear(&bed, &local, &target));
+                assert_eq!(path, "a.bad");
+                assert_eq!(why.contains("stuck too"), names.len() > 1, "{why}");
+                assert!(broken && names.len() == 1 || why.ends_with(end), "{why}");
+            }
+        }
+    }
+
+    // Nobody has committed this submodule yet, and its folder is all there is of it.
+    #[test]
+    fn the_folder_of_a_staged_submodule_stays() {
+        let bed = Bed::new();
+        let (local, target) = left(&bed);
+        let entry = format!("160000,{local},d");
+        bed.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        clear(&bed, &local, &target).unwrap();
+        assert!(!bed.root.join("d/gone.yml").exists());
+        assert!(bed.root.join("d").is_dir());
+    }
+
+    // Git answers for no path at all when it is asked about one below a submodule.
+    #[test]
+    fn an_ignored_file_stays_beside_a_staged_submodule() {
+        let bed = Bed::new();
+        let names = ["d/gone.yml", "e.yml"];
+        let local = bed.commit(&names.map(|name| (name, Some("theirs\n"))));
+        let target = bed.commit(&names.map(|name| (name, None)));
+        for name in names {
+            bed.write(name, "theirs\n");
+        }
+        let entry = format!("160000,{local},d");
+        bed.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        bed.write(".git/info/exclude", "*.yml\n");
+        clear(&bed, &local, &target).unwrap();
+        assert!(!bed.root.join("d/gone.yml").exists());
+        assert_eq!(bed.read("e.yml"), "theirs\n");
+    }
+
+    // Whether the file is there can't be told, so it is neither removed nor forgotten.
+    #[cfg(unix)]
+    #[test]
+    fn a_left_file_in_a_folder_that_cannot_be_read_is_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let (local, target) = left(&bed);
+        let mode = |m| fs::set_permissions(bed.root.join("d"), fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let got = clear(&bed, &local, &target);
+        mode(0o755).unwrap();
+        assert_eq!(not_removed(got).0, "d/gone.yml");
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+    }
+
+    /// `names` as `left` leaves them, where git can no longer write the ones that end in `.bad`.
+    fn left_unwritable(bed: &Bed, names: &[&str]) -> (String, String) {
+        bed.commit(&[(".gitattributes", Some("*.bad filter=need\n"))]);
+        let all = |text| names.iter().map(|n| (*n, text)).collect::<Vec<_>>();
+        let local = bed.commit(&all(Some("theirs\n")));
+        let target = bed.commit(&all(None));
+        for name in names {
+            bed.write(name, "theirs\n");
+        }
+        bed.git(&["config", "filter.need.required", "true"]);
+        bed.git(&["config", "filter.need.clean", "cat"]);
+        bed.git(&["config", "filter.need.smudge", "exit 1"]);
+        (local, target)
+    }
+
+    #[test]
+    fn a_kept_file_that_git_cannot_write_is_not_named() {
+        for commit in [false, true] {
+            let bed = Bed::new();
+            let (local, target) = left_unwritable(&bed, &["x.bad"]);
+            // Before it is staged it may be an edit, so the text must offer to keep it.
+            let (path, why) = not_removed(clear(&bed, &local, &target));
+            assert_eq!(path, "x.bad");
+            assert!(why.contains("keep it with git add"), "{why}");
+            bed.git(&["add", "x.bad"]);
+            if commit {
+                bed.git(&["commit", "-q", "-m", "mine"]);
+            }
+            clear(&bed, &local, &target).unwrap();
+            assert_eq!(bed.read("x.bad"), "theirs\n", "committed: {commit}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_behind_a_link_that_git_cannot_write_is_not_named() {
+        let bed = Bed::new();
+        let (local, target) = left_unwritable(&bed, &["d/x.bad"]);
+        let away = bed.dir().join("away");
+        fs::rename(bed.root.join("d"), &away).unwrap();
+        std::os::unix::fs::symlink(&away, bed.root.join("d")).unwrap();
+        clear(&bed, &local, &target).unwrap();
+        assert!(away.join("x.bad").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_file_that_cannot_be_read_is_not_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let (local, target) = left(&bed);
+        bed.git(&["add", "d/gone.yml"]);
+        let mode = |m| fs::set_permissions(bed.root.join("d"), fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let got = clear(&bed, &local, &target);
+        mode(0o755).unwrap();
+        got.unwrap();
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+    }
+
+    #[test]
+    fn a_file_git_cannot_write_is_named_and_the_others_go() {
+        let bed = Bed::new();
+        let (local, target) = left_unwritable(&bed, &["a.yml", "m.bad", "z.yml"]);
+        assert_eq!(not_removed(clear(&bed, &local, &target)).0, "m.bad");
+        assert_eq!(bed.status(), "?? m.bad\n");
+    }
+
+    #[test]
+    fn a_branch_without_a_commit_holds_only_what_is_staged() {
+        for staged in [true, false] {
+            let bed = Bed::new();
+            let (local, target) = left(&bed);
+            bed.git(&["checkout", "-q", "--orphan", "fresh"]);
+            if staged {
+                bed.git(&["add", "d/gone.yml"]);
+            }
+            clear(&bed, &local, &target).unwrap();
+            assert_eq!(bed.root.join("d/gone.yml").exists(), staged);
+        }
+    }
+
+    // Git can't say what HEAD holds, which is not the same as nothing.
+    #[test]
+    fn a_broken_branch_is_not_one_without_a_commit() {
+        for text in ["garbage\n", ""] {
+            let bed = Bed::new();
+            let (local, target) = left(&bed);
+            bed.write(".git/refs/heads/main", text);
+            assert_eq!(not_removed(clear(&bed, &local, &target)).0, "d/gone.yml");
+            assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_old_text_git_lost_is_named_and_the_others_go() {
+        let bed = Bed::new();
+        let names = ["a.yml", "m.yml", "z.yml"];
+        let local = bed.commit(&names.map(|name| (name, Some(name))));
+        let id = bed.git(&["rev-parse", "HEAD:m.yml"]);
+        let target = bed.commit(&names.map(|name| (name, None)));
+        for name in names {
+            bed.write(name, name);
+        }
+        let (folder, file) = id.trim().split_at(2);
+        fs::remove_file(bed.root.join(".git/objects").join(folder).join(file)).unwrap();
+        assert_eq!(not_removed(clear(&bed, &local, &target)).0, "m.yml");
+        assert_eq!(bed.status(), "?? m.yml\n");
+    }
+
+    /// [`left`], with the ref of the move that ended there.
+    fn left_by_a_move(bed: &Bed) -> (String, String) {
+        let (local, target) = left(bed);
+        fs::remove_file(bed.root.join("d/gone.yml")).unwrap();
+        started(bed, &local, &target);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        bed.write("d/gone.yml", "theirs\n");
+        (local, target)
+    }
+
+    /// Swap the move ref for the record of a finished move.
+    fn record(bed: &Bed) {
+        bed.git(&["update-ref", LEFT_REF, MOVE_REF]);
+        bed.git(&["update-ref", "-d", MOVE_REF]);
+    }
+
+    /// Whether the move ref and the record are there.
+    fn refs(bed: &Bed) -> (bool, bool) {
+        let there = |name| !bed.git(&["for-each-ref", name]).is_empty();
+        (there(MOVE_REF), there(LEFT_REF))
+    }
+
+    #[test]
+    fn the_next_call_removes_what_a_finished_move_left() {
+        for recorded in [false, true] {
+            let bed = Bed::new();
+            let (_, target) = left_by_a_move(&bed);
+            if recorded {
+                record(&bed);
+            }
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert!(!bed.root.join("d").exists(), "recorded: {recorded}");
+            assert_eq!((bed.head(), bed.status()), (target, String::new()));
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    /// A finished move, HEAD brought back to its start with `git reset <how>`, and work of
+    /// somebody's, one file of it staged. Settling changes none of it.
+    fn brought_back(how: &str, both: bool) {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            ("a.txt", Some("old\n")),
+            ("gone.yml", Some("theirs\n")),
+            ("own.txt", Some("own\n")),
+        ]);
+        let target = bed.commit(&[("a.txt", Some("new\n")), ("gone.yml", None)]);
+        started(&bed, &local, &target);
+        if both {
+            bed.git(&["update-ref", LEFT_REF, MOVE_REF]);
+        } else {
+            record(&bed);
+        }
+        bed.git(&["reset", "-q", "--hard", &target]);
+        bed.write("gone.yml", "theirs\n");
+        bed.git(&["reset", "-q", how, &local]);
+        bed.write("own.txt", "mine\n");
+        bed.write("late.txt", "late\n");
+        bed.git(&["add", "late.txt"]);
+        let now = || (bed.head(), bed.status(), bed.git(&["ls-files", "-s"]));
+        let before = now();
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(now(), before, "{how}");
+        let texts = ["a.txt", "gone.yml", "own.txt"].map(|f| bed.read(f));
+        assert_eq!(texts, ["new\n", "theirs\n", "mine\n"], "{how}");
+        assert_eq!(refs(&bed), (false, false), "{how}");
+    }
+
+    #[test]
+    fn a_finished_move_is_never_undone() {
+        brought_back("--mixed", false);
+        brought_back("--soft", false);
+    }
+
+    // The swap makes the record first, so a crash inside it leaves both.
+    #[test]
+    fn both_refs_count_as_done() {
+        brought_back("--mixed", true);
+        brought_back("--soft", true);
+    }
+
+    #[test]
+    fn a_finished_move_without_its_record_is_recorded() {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            (".gitattributes", Some("*.bad filter=need\n")),
+            ("x.bad", Some("theirs\n")),
+        ]);
+        let target = bed.commit(&[("x.bad", None)]);
+        started(&bed, &local, &target);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        bed.write("x.bad", "theirs\n");
+        // Git cannot write the file to compare it, which stops the removal on every system.
+        bed.git(&["config", "filter.need.required", "true"]);
+        bed.git(&["config", "filter.need.smudge", "exit 1"]);
+        for _ in 0..2 {
+            assert_eq!(not_removed(settle_move(&bed.root, &bed.opts)).0, "x.bad");
+            assert_eq!(refs(&bed), (false, true));
+        }
+        fs::remove_file(bed.root.join("x.bad")).unwrap();
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    // The same below the tip, on a branch of its own history and without a branch.
+    #[test]
+    fn an_amended_tip_still_clears_the_file() {
+        let heads: [&[&[&str]]; 4] = [
+            &[&["commit", "-q", "--amend", "--allow-empty", "-m", "mine"]],
+            &[&["commit", "-q", "--allow-empty", "-m", "late"]],
+            &[
+                &["switch", "-q", "--orphan", "side"],
+                &["commit", "-q", "--allow-empty", "-m", "side"],
+            ],
+            &[&["switch", "-q", "--detach"]],
+        ];
+        for calls in heads {
+            let bed = Bed::new();
+            left_by_a_move(&bed);
+            record(&bed);
+            for args in calls {
+                bed.git(args);
+            }
+            let head = bed.head();
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert!(!bed.root.join("d").exists(), "{calls:?}");
+            assert_eq!((bed.head(), bed.status()), (head, String::new()));
+            assert_eq!(refs(&bed), (false, false), "{calls:?}");
+        }
+    }
+
+    #[test]
+    fn an_amend_that_restores_the_file_keeps_it() {
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        record(&bed);
+        bed.git(&["add", "d/gone.yml"]);
+        bed.git(&["commit", "-q", "--amend", "--allow-empty", "-m", "mine"]);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(
+            (bed.read("d/gone.yml"), bed.status()),
+            ("theirs\n".into(), String::new())
+        );
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    #[test]
+    fn a_left_file_that_is_somebodys_now_ends_the_wait() {
+        for staged in [false, true] {
+            let bed = Bed::new();
+            left_by_a_move(&bed);
+            record(&bed);
+            if staged {
+                bed.git(&["add", "d/gone.yml"]);
+            } else {
+                bed.write("d/gone.yml", "mine\n");
+            }
+            let before = (bed.read("d/gone.yml"), bed.status());
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(
+                (bed.read("d/gone.yml"), bed.status()),
+                before,
+                "staged: {staged}"
+            );
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    #[test]
+    fn a_git_lock_keeps_the_record() {
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        record(&bed);
+        bed.write(".git/index.lock", "");
+        let text = unfinished(settle_move(&bed.root, &bed.opts));
+        assert!(text.contains("index.lock"), "{text}");
+        assert_eq!(refs(&bed), (false, true));
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+    }
+
+    // On a disk without locks another window can start a move beside the record.
+    #[test]
+    fn a_record_and_a_cut_off_move_are_settled_in_turn() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))]);
+        let middle = bed.commit(&[("gone.yml", None)]);
+        let target = bed.commit(&[("a.txt", Some("new\n"))]);
+        started(&bed, &local, &middle);
+        record(&bed);
+        started(&bed, &middle, &target);
+        bed.write("a.txt", "new\n");
+        bed.write("gone.yml", "theirs\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(!bed.root.join("gone.yml").exists());
+        assert_eq!(bed.read("a.txt"), "old\n");
+        assert_eq!((bed.head(), bed.status()), (middle, String::new()));
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_file_keeps_the_record_until_it_goes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        let mode = |m| fs::set_permissions(bed.root.join("d"), fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let got = settle_move(&bed.root, &bed.opts);
+        mode(0o755).unwrap();
+        assert_eq!(not_removed(got).0, "d/gone.yml");
+        assert_eq!(refs(&bed), (false, true));
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(refs(&bed), (false, false));
+        assert!(!bed.root.join("d").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_left_file_is_named_and_the_next_call_removes_it() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        // 3 is FILE_SHARE_READ and FILE_SHARE_WRITE: others may not delete.
+        let open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(bed.root.join("d/gone.yml"));
+        let holder = open.unwrap();
+        assert_eq!(
+            not_removed(settle_move(&bed.root, &bed.opts)).0,
+            "d/gone.yml"
+        );
+        assert_eq!(refs(&bed), (false, true));
+        drop(holder);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(refs(&bed), (false, false));
+        assert!(!bed.root.join("d").exists());
+    }
+
+    // The lock can be on the ref that is made, and later on the ref that goes.
+    #[test]
+    fn a_locked_record_is_told_in_words_for_a_finished_pull() {
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        let lock = format!(".git/{LEFT_REF}.lock");
+        for recorded in [false, true] {
+            if recorded {
+                record(&bed);
+            }
+            bed.write(&lock, "");
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.contains("apinata-left.lock is still there"), "{text}");
+            assert!(!text.contains("interrupted"), "{text}");
+            assert_eq!(refs(&bed), (!recorded, recorded));
+            // Without the record nothing may go, since the next call would not look for it.
+            assert_eq!(bed.root.join("d/gone.yml").exists(), !recorded);
+            fs::remove_file(bed.root.join(&lock)).unwrap();
+        }
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    /// Leave the commit behind the ref `name` as an empty file, or without one.
+    #[cfg(unix)]
+    fn lose_commit(bed: &Bed, name: &str, empty: bool) {
+        let id = bed.git(&["rev-parse", name]);
+        let (folder, file) = id.trim().split_at(2);
+        let path = bed.root.join(".git/objects").join(folder).join(file);
+        fs::remove_file(&path).unwrap();
+        if empty {
+            fs::write(&path, "").unwrap();
+        }
+    }
+
+    // A power loss can leave the commit empty.
+    #[cfg(unix)]
+    #[test]
+    fn a_move_whose_commit_is_unreadable_is_named_until_its_ref_goes() {
+        for empty in [true, false] {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+            let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+            started(&bed, &local, &target);
+            bed.write("a.txt", "new te");
+            lose_commit(&bed, MOVE_REF, empty);
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.contains("may be half done"), "{text}");
+            let way_out = format!("git update-ref -d {MOVE_REF}");
+            assert!(text.contains(&way_out), "{text}");
+            assert_eq!((bed.head(), bed.read("a.txt")), (local, "new te".into()));
+            bed.git(&["update-ref", "-d", MOVE_REF]);
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("a.txt"), "new te");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_whose_commit_is_unreadable_does_not_hide_a_move() {
+        for empty in [true, false] {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))]);
+            let middle = bed.commit(&[("gone.yml", None)]);
+            let target = bed.commit(&[("a.txt", Some("new\n"))]);
+            started(&bed, &local, &middle);
+            record(&bed);
+            started(&bed, &middle, &target);
+            bed.write("a.txt", "new\n");
+            bed.write("gone.yml", "theirs\n");
+            lose_commit(&bed, LEFT_REF, empty);
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.starts_with("A pull is done, but "), "{text}");
+            let way_out = format!("git update-ref -d {LEFT_REF}");
+            assert!(text.contains(&way_out), "{text}");
+            assert_eq!(bed.status(), " M a.txt\n?? gone.yml\n");
+            bed.git(&["update-ref", "-d", LEFT_REF]);
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("a.txt"), "old\n");
+            assert_eq!(bed.read("gone.yml"), "theirs\n");
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    /// Put `bytes` in the file behind the ref `name` in the git folder `dir`.
+    fn break_ref(dir: &Path, name: &str, bytes: &[u8]) {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// Delete the file that `text` tells to delete.
+    fn follow_advice(text: &str) {
+        let (_, rest) = text.split_once("delete the file ").expect(text);
+        let (path, _) = rest.split_once(" and try again.").expect(text);
+        fs::remove_file(path).expect(path);
+    }
+
+    /// What a power loss or a failing disk leaves of a ref file.
+    const BROKEN: [&[u8]; 3] = [b"", b"no id\n", &[0; 41]];
+
+    #[test]
+    fn a_broken_move_ref_is_named_until_its_file_goes() {
+        for bytes in BROKEN {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+            bed.write("a.txt", "new te");
+            break_ref(&bed.root.join(".git"), MOVE_REF, bytes);
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.contains("may be half done"), "{text}");
+            assert!(!text.contains("update-ref"), "{text}");
+            assert!(crate::commit_all(&bed.root, "m", &bed.opts).is_err());
+            assert_eq!((bed.head(), bed.read("a.txt")), (local, "new te".into()));
+            follow_advice(&text);
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("a.txt"), "new te");
+        }
+    }
+
+    #[test]
+    fn a_broken_record_does_not_hide_a_move() {
+        for bytes in BROKEN {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))]);
+            let target = bed.commit(&[("a.txt", Some("new\n")), ("gone.yml", None)]);
+            started(&bed, &local, &target);
+            bed.write("a.txt", "new\n");
+            break_ref(&bed.root.join(".git"), LEFT_REF, bytes);
+            let text = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(text.starts_with("A pull is done, but "), "{text}");
+            assert!(!text.contains("update-ref"), "{text}");
+            assert_eq!(bed.status(), " M a.txt\n");
+            assert!(marked(&bed));
+            follow_advice(&text);
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(
+                (bed.read("a.txt"), bed.status()),
+                ("old\n".into(), String::new())
+            );
+            assert!(!marked(&bed));
+        }
+    }
+
+    #[test]
+    fn a_broken_ref_in_a_linked_worktree_is_named_by_its_own_file() {
+        let bed = Bed::new();
+        bed.commit(&[("a.txt", Some("old\n"))]);
+        let side = bed.dir().join("side");
+        bed.git(&["worktree", "add", "-q", side.to_str().unwrap()]);
+        for name in [MOVE_REF, LEFT_REF] {
+            break_ref(&git_dir(&side, &bed.opts).unwrap(), name, b"");
+            settle_move(&bed.root, &bed.opts).unwrap();
+            follow_advice(&unfinished(settle_move(&side, &bed.opts)));
+            settle_move(&side, &bed.opts).unwrap();
+        }
+    }
+
+    // The rule may be this computer's own, and git must take each name as it is.
+    #[test]
+    fn a_left_file_that_git_ignores_stays() {
+        let mut names = vec!["d/gone.yml", "[a].yml"];
+        if cfg!(unix) {
+            names.push(":!odd.yml");
+        }
+        for in_config in [false, true] {
+            let bed = Bed::new();
+            let edits = |text| names.iter().map(|&n| (n, text)).collect::<Vec<_>>();
+            let local = bed.commit(&edits(Some("theirs\n")));
+            let target = bed.commit(&edits(None));
+            started(&bed, &local, &target);
+            bed.git(&["reset", "-q", "--hard", &target]);
+            record(&bed);
+            let rules = match in_config {
+                true => bed.dir().join("rules"),
+                false => bed.root.join(".git/info/exclude"),
+            };
+            if in_config {
+                bed.git(&["config", "core.excludesFile", rules.to_str().unwrap()]);
+            }
+            fs::create_dir_all(rules.parent().unwrap()).unwrap();
+            fs::write(rules, "*.yml\n").unwrap();
+            for name in &names {
+                bed.write(name, "theirs\n");
+            }
+            settle_move(&bed.root, &bed.opts).unwrap();
+            for name in &names {
+                assert_eq!(bed.read(name), "theirs\n", "{name}, {in_config}");
+            }
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_removed_when_git_cannot_tell_what_it_ignores() {
+        let bed = Bed::new();
+        left_by_a_move(&bed);
+        record(&bed);
+        let fails = "case \"$*\" in *check-ignore*) echo broken >&2; exit 128 ;; esac";
+        let (path, why) = not_removed(settle_move(&bed.root, &bed.with_git(fails)));
+        assert_eq!(path, "d/gone.yml");
+        assert!(why.contains("broken"), "{why}");
+        assert_eq!(bed.read("d/gone.yml"), "theirs\n");
+        assert_eq!(refs(&bed), (false, true));
+    }
+
+    // Git cannot write its old text either, which would name it for good.
+    #[test]
+    fn an_ignored_file_that_git_cannot_compare_is_not_named() {
+        let bed = Bed::new();
+        let local = bed.commit(&[
+            (".gitattributes", Some("*.bad filter=need\n")),
+            ("x.bad", Some("theirs\n")),
+        ]);
+        let target = bed.commit(&[("x.bad", None), (".gitignore", Some("*.bad\n"))]);
+        bed.write("x.bad", "theirs\n");
+        bed.git(&["config", "filter.need.required", "true"]);
+        bed.git(&["config", "filter.need.smudge", "exit 1"]);
+        clear(&bed, &local, &target).unwrap();
+        assert_eq!(bed.read("x.bad"), "theirs\n");
+    }
+
+    /// `edits` deleted by a finished move whose record is there, and all of them back on disk.
+    fn all_left(bed: &Bed, texts: &[(&str, &str)]) {
+        for (name, text) in texts {
+            bed.write(name, text);
+        }
+        bed.git(&["add", "-A", "-f"]);
+        bed.git(&["commit", "-q", "-m", "all"]);
+        let local = bed.head();
+        let gone: Vec<_> = texts.iter().map(|(name, _)| (*name, None)).collect();
+        let target = bed.commit(&gone);
+        started(bed, &local, &target);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        record(bed);
+        for (name, text) in texts {
+            bed.write(name, text);
+        }
+    }
+
+    // Each rule file hides the next one, so only one of them can go at a time.
+    #[test]
+    fn a_file_does_not_outlive_the_left_rules_that_hid_it() {
+        let bed = Bed::new();
+        bed.commit(&[("other.txt", Some("other\n"))]);
+        let texts = [
+            (".gitignore", "a/.gitignore\n"),
+            ("a/.gitignore", "*.yml\n"),
+            ("a/x.yml", "theirs\n"),
+        ];
+        all_left(&bed, &texts);
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(!bed.root.join("a").exists() && !bed.root.join(".gitignore").exists());
+        assert_eq!(bed.status(), "");
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    // The person's own rule goes right after git was first asked. The other file is left over too,
+    // or it is the person's by now.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_that_goes_meanwhile_does_not_count() {
+        for other in ["theirs\n", "mine\n"] {
+            let bed = Bed::new();
+            bed.commit(&[("other.txt", Some("other\n"))]);
+            all_left(&bed, &[("x.yml", "theirs\n"), ("z.txt", "theirs\n")]);
+            bed.write("z.txt", other);
+            bed.write(".gitignore", "*.yml\n");
+            let goes = "case \"$*\" in *check-ignore*) \"$real\" \"$@\"; code=$?; \
+                        rm -f .gitignore; exit $code ;; esac";
+            settle_move(&bed.root, &bed.with_git(goes)).unwrap();
+            assert!(!bed.root.join(".gitignore").exists());
+            assert!(!bed.root.join("x.yml").exists(), "{other}");
+            assert_eq!(bed.root.join("z.txt").exists(), other == "mine\n");
+            assert_eq!(refs(&bed), (false, false));
+        }
+    }
+
+    // Read as a pattern, each name also stands for a file that git tracks.
+    #[test]
+    fn an_ignored_name_that_is_also_a_pattern_stays() {
+        let mut names = vec!["[id].yml"];
+        if cfg!(unix) {
+            names.extend(["a*.yml", "b?.yml", "c\\d.yml"]);
+        }
+        let bed = Bed::new();
+        let tracked = ["i.yml", "ab.yml", "bc.yml", "cd.yml"];
+        bed.commit(&tracked.map(|name| (name, Some("mine\n"))));
+        let texts: Vec<_> = names.iter().map(|&name| (name, "theirs\n")).collect();
+        all_left(&bed, &texts);
+        bed.write(".git/info/exclude", "*.yml\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        for name in names {
+            assert!(bed.root.join(name).exists(), "{name}");
+        }
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_removed_when_git_cannot_tell_about_a_pattern() {
+        let bed = Bed::new();
+        bed.commit(&[("i.yml", Some("mine\n"))]);
+        all_left(&bed, &[("[id].yml", "theirs\n"), ("z.txt", "theirs\n")]);
+        let fails = "case \"$*\" in *--no-index*) echo broken >&2; exit 128 ;; esac";
+        let (path, why) = not_removed(settle_move(&bed.root, &bed.with_git(fails)));
+        assert_eq!(path, "[id].yml");
+        assert!(why.contains("broken"), "{why}");
+        assert!(bed.root.join("[id].yml").exists() && bed.root.join("z.txt").exists());
+        assert_eq!(refs(&bed), (false, true));
     }
 }

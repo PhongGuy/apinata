@@ -9,11 +9,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::git::{keep_unsent, pre_sync_tip};
+use crate::git::{keep_unsent, left_text, not_removed_text, pre_sync_tip};
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
     SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, rebase_pull,
-    redact_url, remote_tip, squash_unpushed, tracking_tip, unpushed,
+    redact_url, remote_tip, settle_move, squash_unpushed, tracking_tip, unpushed,
 };
 
 use super::{
@@ -27,6 +27,8 @@ const DEBOUNCE_MAX: Duration = Duration::from_secs(5);
 const DEBOUNCE_DEFAULT: Duration = Duration::from_secs(4);
 /// How often a pull commits a save that raced it and tries again.
 const DIRTY_RETRIES: u32 = 3;
+/// How often a reader's check waits for git before a pull names what is in the way.
+const CHECK_RETRIES: u32 = 3;
 
 /// Where a team collection lives, who syncs it, and how long a change settles before it commits.
 #[derive(Debug, Clone)]
@@ -342,6 +344,7 @@ impl TeamSync {
             ranges,
             replaced,
             settled: false,
+            unclear: 0,
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -478,6 +481,8 @@ struct Driver {
     /// Whether a push or a pull worked since the start and since the last refusal for a replaced
     /// history. Until then the person may still run a command that Apinata named.
     settled: bool,
+    /// A reader's checks in a row that could not tell a file a pull left from an outside edit.
+    unclear: u32,
 }
 
 impl Driver {
@@ -598,15 +603,39 @@ impl Driver {
                 })
             }
             TeamAction::Pull | TeamAction::Squash => Some(self.pull(action == TeamAction::Pull)),
-            TeamAction::CheckDirty => Some(TeamEvent::Dirty(
-                is_dirty(&root, &self.opts).unwrap_or(false),
-            )),
+            TeamAction::CheckDirty => self.check(),
             TeamAction::DiscardChanges => discard_changes(&root, &self.opts).err().map(|e| {
                 TeamEvent::PullFailed(SyncFailure::Other {
                     message: redact_token(&redact_url(&e.to_string())),
                 })
             }),
         }
+    }
+
+    /// Whether a reader has outside edits. A file that a pull left here is none, so that is settled
+    /// first; when git cannot do it now the check runs again after the quiet period, and after a few
+    /// tries a pull meets the same error and reports it.
+    fn check(&mut self) -> Option<TeamEvent> {
+        let root = &self.config.root;
+        let settled = settle_move(root, &self.opts);
+        if let Err(e) = &settled
+            && !matches!(e, GitError::NotRemoved { .. })
+        {
+            self.unclear += 1;
+            if self.unclear < CHECK_RETRIES {
+                self.deadline = Some(Instant::now() + self.config.debounce);
+                return None;
+            }
+            self.unclear = 0;
+            return Some(TeamEvent::RemoteMoved);
+        }
+        self.unclear = 0;
+        Some(match settled {
+            Err(e) => TeamEvent::NotRemoved {
+                message: e.to_string(),
+            },
+            Ok(()) => TeamEvent::Dirty(is_dirty(root, &self.opts).unwrap_or(false)),
+        })
     }
 
     /// Another failure, such as an unreachable server, says nothing about the history.
@@ -620,7 +649,8 @@ impl Driver {
 
     /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused,
     /// `CommitFailed` when a cut-off pull or a new `.env` is in the way or HEAD holds two names
-    /// that are one file here, or `CommitHeld` while git waits for the person.
+    /// that are one file here, `NotRemoved` while a file the team removed is stuck here, or
+    /// `CommitHeld` while git waits for the person.
     fn commit(&self) -> Result<bool, TeamEvent> {
         match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok(made) => {
@@ -639,6 +669,9 @@ impl Driver {
             Err(CommitError::Git(GitError::Unfinished(message))) => {
                 Err(TeamEvent::CommitFailed { message })
             }
+            Err(CommitError::Git(e @ GitError::NotRemoved { .. })) => Err(TeamEvent::NotRemoved {
+                message: e.to_string(),
+            }),
             Err(e @ CommitError::Twins { .. }) => Err(TeamEvent::CommitFailed {
                 message: e.to_string(),
             }),
@@ -678,16 +711,21 @@ impl Driver {
     }
 
     /// The event a pull or squash result stands for; it also records the pull's conflicts and a
-    /// replaced history, and widens the pending rename range when HEAD moved.
+    /// replaced history, and widens the pending rename range when HEAD moved. A file that the pull
+    /// had to leave here is `NotRemoved`, told only once all of that is recorded.
     fn pulled(&mut self, result: Result<RebasePulled, SyncError>) -> TeamEvent {
         self.note(&result);
-        if let Ok(
-            RebasePulled::FastForwarded { to }
-            | RebasePulled::Rebased { to, .. }
-            | RebasePulled::Conflicted { to, .. }
-            | RebasePulled::Rewritten { to, .. },
-        ) = &result
-        {
+        let moved_to = match &result {
+            Ok(
+                RebasePulled::FastForwarded { to }
+                | RebasePulled::Rebased { to, .. }
+                | RebasePulled::Conflicted { to, .. }
+                | RebasePulled::Rewritten { to, .. },
+            ) => Some(to),
+            _ => None,
+        };
+        let moved = moved_to.is_some();
+        if let Some(to) = moved_to {
             // Git runs before the range lock is taken, never under it.
             let pre = pre_sync_tip(&self.config.root, &self.opts).ok().flatten();
             self.ranges.record(pre, to);
@@ -709,6 +747,12 @@ impl Driver {
             }
             Ok(_) => (Vec::new(), false),
             Err(SyncError::Dirty) => return TeamEvent::Dirty(true),
+            // A reader never commits, so its pull is what meets a file that an earlier one left.
+            Err(e @ SyncError::NotRemoved { .. }) => {
+                return TeamEvent::NotRemoved {
+                    message: e.to_string(),
+                };
+            }
             // A reader's own rename is never sent, so only a teammate can part the names.
             Err(SyncError::Twins { name, other, .. }) if self.machine.role() == Role::Read => {
                 let here = false;
@@ -734,8 +778,26 @@ impl Driver {
                 guard.status.replaced = replaced;
             }
         }
+        let unsent = unpushed(&self.config.root, &self.opts);
+        if moved {
+            match settle_move(&self.config.root, &self.opts) {
+                Err(GitError::NotRemoved { path, why }) => {
+                    // With commits still to send, or an unknown number, not everything is up to date.
+                    let message = match unsent {
+                        Ok(0) => left_text(&path, &why),
+                        _ => not_removed_text(&path, &why),
+                    };
+                    return TeamEvent::NotRemoved { message };
+                }
+                // A writer's next commit meets the error again; a reader has none, so it checks.
+                Err(_) if self.machine.role() == Role::Read => {
+                    self.deadline = Some(Instant::now() + self.config.debounce);
+                }
+                _ => {}
+            }
+        }
         TeamEvent::Pulled {
-            unpushed: unpushed(&self.config.root, &self.opts).unwrap_or(0),
+            unpushed: unsent.unwrap_or(0),
             conflicted,
         }
     }

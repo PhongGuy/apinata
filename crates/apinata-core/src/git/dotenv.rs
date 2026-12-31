@@ -28,7 +28,7 @@ pub enum DotenvGit {
 
 /// Make git ignore `<root>/.env`, judged as `git check-ignore` judges it, so a rule anywhere
 /// git reads counts and one undone by a later `!` rule does not. A missing rule is appended to
-/// `<root>/.gitignore`, once a team pull that was cut off is undone. A pipe, socket or device at
+/// `<root>/.gitignore`, once a pull that was cut off is undone. A pipe, socket or device at
 /// that `.gitignore` is `Io` of kind `InvalidInput` before git runs; other git failures are errors.
 pub fn ignore_dotenv(root: &Path, options: &GitOptions) -> Result<DotenvGit, GitError> {
     check_root(root)?;
@@ -579,8 +579,8 @@ fn git_refuses(path: &Path) -> bool {
     parts.any(|part| part != ".git" && part.eq_ignore_ascii_case(".git"))
 }
 
-/// What a link says, as git stores it.
-fn in_git(says: &Path) -> Vec<u8> {
+/// A path of this system, or what a link says, as git stores it.
+pub(super) fn in_git(says: &Path) -> Vec<u8> {
     match cfg!(windows) {
         true => says.to_string_lossy().replace('\\', "/").into_bytes(),
         false => says.as_os_str().as_encoded_bytes().to_vec(),

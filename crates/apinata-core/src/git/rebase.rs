@@ -18,8 +18,8 @@ use super::run::Place;
 use super::settle::{MoveLock, Open};
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::sync::{
-    UpstreamRef, config_value, counts, current_branch, failed, fast_forward, from_fetch, from_git,
-    from_switch, known_lock, upstream_of, verify,
+    UpstreamRef, config_value, counts, current_branch, failed, from_fetch, from_git, from_switch,
+    known_lock, merge_failed, upstream_of, verify,
 };
 use super::team_tips::{self, Excuses, has_merges};
 use super::twins::{self, Pair};
@@ -192,7 +192,7 @@ fn pull_once(
             // Only a merge checks signatures, so a user who asks for that keeps git's own.
             if verifies_signatures(root, opts)? {
                 refuse_pair(root, &local, &tip, opts)?;
-                fast_forward(root, &branch, &upstream, &tip, opts)?;
+                merge_to(root, &branch, &upstream, &local, &tip, opts)?;
             } else {
                 move_to(root, &branch, &local, &tip, opts)?;
             }
@@ -979,7 +979,24 @@ fn move_to(
     target: &str,
     opts: &GitOptions,
 ) -> Result<(), SyncError> {
-    move_under(&lock_moves(root, opts)?, root, branch, local, target, opts)
+    let guard = &lock_moves(root, opts)?;
+    move_under(guard, root, branch, local, target, Mover::Reset, opts).map(drop)
+}
+
+/// `move_to` with git's fast-forward; `upstream` is its name for the error. It does not look for
+/// two names that are one file here, and is `Partial` when git stopped halfway and that could not
+/// be undone. Returns the top folder, since the move may have taken `root` with it.
+pub(super) fn merge_to(
+    root: &Path,
+    branch: &str,
+    upstream: &str,
+    local: &str,
+    target: &str,
+    opts: &GitOptions,
+) -> Result<PathBuf, SyncError> {
+    let guard = &lock_moves(root, opts)?;
+    let mover = Mover::Merge { upstream };
+    move_under(guard, root, branch, local, target, mover, opts)
 }
 
 /// The lock that every move and undo in this repository takes.
@@ -990,21 +1007,44 @@ fn lock_moves(root: &Path, opts: &GitOptions) -> Result<MoveLock, SyncError> {
     settle::take_lock(dir).map_err(failed)
 }
 
-/// `move_to` for a caller that holds the lock.
+/// What takes the branch and the files to the target.
+#[derive(Clone, Copy)]
+enum Mover<'a> {
+    Reset,
+    /// Git's own fast-forward, with its hooks and its check of signatures.
+    Merge {
+        upstream: &'a str,
+    },
+}
+
+/// `move_to` or `merge_to` for a caller that holds the lock. Returns the top folder.
 fn move_under(
     guard: &MoveLock,
     root: &Path,
     branch: &str,
     local: &str,
     target: &str,
+    mover: Mover<'_>,
     opts: &GitOptions,
-) -> Result<(), SyncError> {
+) -> Result<PathBuf, SyncError> {
     let opts = &opts.clone().timeout(write_timeout(opts.timeout));
     if let Some(lock) = known_lock(root, Some(branch), opts).map_err(failed)? {
         return Err(SyncError::Busy { lock });
     }
-    refuse_pair(root, local, target, opts)?;
-    settle::prove(root, guard, local, target, opts).map_err(|e| failed(redact_url(&e)))?;
+    // One record at most. The caller has settled, so this one is another window's. Where that moved
+    // the branch too, `Dirty` has the caller start over, which settles the record.
+    if settle::waiting(root, opts).map_err(from_git)? {
+        stands(root, branch, local, opts)?;
+        return Err(failed(settle::BUSY.to_owned()));
+    }
+    // Callers of the merge that need this ask for it themselves.
+    if let Mover::Reset = mover {
+        refuse_pair(root, local, target, opts)?;
+    }
+    // Asked before the move, which may take the folder `root` with it, also when it fails.
+    let top = settle::top_folder(root, opts).map_err(from_git)?;
+    let gone = settle::prove(root, guard, local, target, opts);
+    let gone = gone.map_err(|e| failed(redact_url(&e)))?;
     stands(root, branch, local, opts)?;
     // After the slow checks and before the move is recorded, so a refusal has nothing to undo.
     refuse_own(root, local, target, opts)?;
@@ -1014,41 +1054,48 @@ fn move_under(
     let id = settle::make_ref(root, local, target, opts).map_err(from_git)?;
     // Another program may have committed or switched since; the reset would drop that commit.
     if let Err(e) = stands(root, branch, local, opts) {
-        let _ = settle::drop_ref(root, &id, opts);
+        let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
         return Err(e);
     }
-    let args = [
-        "-c",
-        "submodule.recurse=false",
-        "reset",
-        "-q",
-        "--keep",
-        target,
-    ];
+    let mut args = vec!["-c", "submodule.recurse=false"];
+    args.extend_from_slice(match mover {
+        Mover::Reset => &["reset", "-q", "--keep"],
+        Mover::Merge { .. } => &["merge", "--ff-only", "--no-autostash"],
+    });
+    args.push(target);
     // A fresh flag: nothing may stop git while it writes files.
-    let error = match git_stream(&args, root, opts, &CancelFlag::new(), &mut |_| {}) {
-        // A ref that stays is dropped by the next settling call: HEAD is no longer `local`.
+    // Each line is looked at as it comes: only the last ones are kept, and a merge names every file.
+    let mut refusal = false;
+    let look = &mut |line: &str| refusal |= refused(line);
+    let error = match git_stream(&args, root, opts, &CancelFlag::new(), look) {
+        // Never `finish`, which would undo the pull if HEAD is back at `local` by now. What could
+        // not be closed or removed is still on record, and the next settling call names it.
         Ok(done) if done.success => {
-            let _ = settle::drop_ref(root, &id, opts);
-            return Ok(());
+            let _ = settle::moved(&top, guard, &id, (local, target), &gone, opts);
+            return Ok(top);
         }
-        Ok(done) if refused(&done.stderr) => {
-            let _ = settle::drop_ref(root, &id, opts);
+        Ok(done) if refusal => {
+            let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
             // An edit git was told not to look at can't be committed, so only git's text helps.
             return Err(match branch::ready(root, opts, Untracked::Refuse) {
                 Ok(()) => failed(redact_url(&done.text())),
                 Err(e) => from_switch(e),
             });
         }
-        Ok(done) => match run::refused_lock(&done.stderr, root) {
-            Some(lock) => SyncError::Busy { lock },
-            None => failed(redact_url(&done.text())),
+        Ok(done) => match (mover, run::refused_lock(&done.stderr, root)) {
+            // `merge_failed` looks at the index, so the undo has to come first.
+            (Mover::Merge { upstream }, _) => {
+                let _ = settle::finish(&top, guard, &id, local, target, opts);
+                return Err(merge_failed(&top, upstream, &done.text(), opts));
+            }
+            (Mover::Reset, Some(lock)) => SyncError::Busy { lock },
+            (Mover::Reset, None) => failed(redact_url(&done.text())),
         },
         Err(StreamError::Io(e)) => SyncError::Io(e),
-        Err(StreamError::Cancelled { .. }) => failed("reset cancelled".to_owned()),
+        Err(StreamError::Cancelled { .. }) => failed("git was cancelled".to_owned()),
     };
     // An undo that fails keeps the ref, and the next call repeats it; the first error says why.
-    let _ = settle::finish(root, guard, &id, local, target, opts);
+    let _ = settle::finish(&top, guard, &id, local, target, opts);
     Err(error)
 }
 
@@ -1077,7 +1124,12 @@ pub(super) fn refuse_pair(
 
 /// `Dirty` unless HEAD is on `branch` and at `local`, and `Failed` while a merge or conflicts of
 /// the user's are open there, which a reset would drop.
-fn stands(root: &Path, branch: &str, local: &str, opts: &GitOptions) -> Result<(), SyncError> {
+pub(super) fn stands(
+    root: &Path,
+    branch: &str,
+    local: &str,
+    opts: &GitOptions,
+) -> Result<(), SyncError> {
     match current_branch(root, opts) {
         Ok(name) if name == branch => {}
         Ok(_) | Err(SyncError::Detached) => return Err(SyncError::Dirty),
@@ -1096,16 +1148,39 @@ fn stands(root: &Path, branch: &str, local: &str, opts: &GitOptions) -> Result<(
     Err(failed(text.to_owned()))
 }
 
-/// Whether `reset --keep` refused over the user's work, which it does before it changes anything.
-fn refused(stderr: &str) -> bool {
-    const REFUSALS: [&str; 4] = [
+/// Whether `line` says that `reset --keep` or `merge --ff-only` refused, which both do before they
+/// change anything: over the user's work or, for a merge, over a signature.
+fn refused(line: &str) -> bool {
+    const REFUSALS: [&str; 11] = [
         "error: Entry '",
         "error: Untracked working tree file '",
         "error: Updating '",
         "fatal: Cannot do a keep reset in the middle of a merge.",
+        "error: Your local changes to the following files would be overwritten by merge:",
+        "error: The following untracked working tree files would be overwritten by merge:",
+        "error: The following untracked working tree files would be removed by merge:",
+        "error: Updating the following directories would lose untracked files in them:",
+        "error: Merging is not possible because you have unmerged files.",
+        "fatal: You have not concluded your merge",
+        "fatal: You have not concluded your cherry-pick",
     ];
-    let refusal = |line: &str| REFUSALS.iter().any(|start| line.starts_with(start));
-    stderr.lines().any(refusal)
+    REFUSALS.iter().any(|start| line.starts_with(start)) || refused_signature(line)
+}
+
+/// Whether `line` is git's refusal of a commit for its signature. A hook may start its own words
+/// the same way, and it speaks after the files are written.
+fn refused_signature(line: &str) -> bool {
+    const REASONS: [&str; 3] = [
+        "does not have a GPG signature",
+        "has a bad GPG signature",
+        "has an untrusted GPG signature",
+    ];
+    let rest = line.strip_prefix("fatal: Commit ");
+    rest.and_then(|rest| rest.split_once(' '))
+        .is_some_and(|(id, why)| {
+            id.bytes().all(|b| b.is_ascii_hexdigit())
+                && REASONS.iter().any(|reason| why.starts_with(reason))
+        })
 }
 
 /// After a merge or a replay that stopped: copy out each conflicted path's local bytes, and only once
@@ -1237,13 +1312,13 @@ fn fall_back(
             }
         }
     }
-    let moved = move_under(&guard, root, branch, local, &target, opts);
+    let moved = move_under(&guard, root, branch, local, &target, Mover::Reset, opts);
     // Once HEAD has left my commit, or may have, these can be the only copies in sight.
     if moved.is_ok() || !head(root, opts).is_ok_and(|at| at == local) {
         kept.files.clear();
         kept.folders.clear();
     }
-    moved.map(|()| RebasePulled::Conflicted { to: target, paths })
+    moved.map(|_| RebasePulled::Conflicted { to: target, paths })
 }
 
 /// The commits that `local` and `remote` are compared with: all of their merge bases, never none.
@@ -1951,6 +2026,7 @@ mod move_tests {
     use super::*;
 
     const MOVE: &str = "refs/worktree/apinata-move";
+    const LEFT: &str = "refs/worktree/apinata-left";
 
     /// `main` at the first commit; the second also adds `new.txt` and makes folder `d` a file.
     fn two(bed: &Bed) -> (String, String) {
@@ -1966,7 +2042,7 @@ mod move_tests {
     }
 
     fn nothing_left(bed: &Bed) {
-        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
+        assert_eq!(bed.git(&["for-each-ref", MOVE, LEFT]), "");
         assert_eq!(bed.left("apinata-move-"), Vec::<String>::new());
     }
 
@@ -2152,5 +2228,274 @@ mod move_tests {
         );
         assert_eq!((bed.head(), bed.read("new.txt")), (local, "mine\n".into()));
         nothing_left(&bed);
+    }
+
+    fn merged(bed: &Bed, local: &str, target: &str, opts: &GitOptions) -> Result<(), SyncError> {
+        merge_to(&bed.root, "main", "origin/main", local, target, opts).map(drop)
+    }
+
+    #[test]
+    fn a_merge_takes_the_branch_and_the_files() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        merged(&bed, &local, &target, &bed.opts).unwrap();
+        assert_eq!((bed.head(), bed.status()), (target, String::new()));
+        assert_eq!(bed.git(&["symbolic-ref", "--short", "HEAD"]), "main\n");
+        assert_eq!(bed.read("a.txt"), "new text\n");
+        nothing_left(&bed);
+    }
+
+    // Nothing looks at these files between the refusal of git and the answer.
+    #[test]
+    fn a_merge_refused_over_an_edit_is_dirty_and_the_edit_stays() {
+        for (staged, text) in [(false, "mine\n"), (true, "mine\n"), (false, "")] {
+            let bed = Bed::new();
+            let (local, target) = two(&bed);
+            bed.write("a.txt", text);
+            if staged {
+                bed.git(&["add", "a.txt"]);
+            }
+            let before = bed.status();
+            let got = merged(&bed, &local, &target, &bed.opts);
+            assert!(matches!(got, Err(SyncError::Dirty)), "{staged}: {got:?}");
+            assert_eq!(bed.read("a.txt"), text);
+            assert_eq!((bed.head(), bed.status()), (local, before));
+            nothing_left(&bed);
+        }
+    }
+
+    // The index has lost the file and the disk has not. An undo would drop what is staged.
+    #[test]
+    fn a_merge_refused_over_an_untracked_file_keeps_what_is_staged() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new\n")), ("gone.yml", None)]);
+        bed.git(&["reset", "-q", "--hard", &local]);
+        bed.git(&["rm", "-q", "--cached", "gone.yml"]);
+        let before = bed.status();
+        let got = merged(&bed, &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!(bed.read("gone.yml"), "theirs\n");
+        assert_eq!((bed.head(), bed.status()), (local, before));
+        nothing_left(&bed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_that_stops_halfway_is_undone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old\n")), ("ro/f", Some("old\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new\n")), ("ro/f", Some("new\n"))]);
+        bed.git(&["reset", "-q", "--hard", &local]);
+        let mode = |m| fs::set_permissions(bed.root.join("ro"), fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        let got = merged(&bed, &local, &target, &bed.opts);
+        mode(0o755).unwrap();
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("ro/f")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.read("a.txt"), "old\n");
+        nothing_left(&bed);
+    }
+
+    // Git names every file, and only the end of what it says is kept.
+    #[test]
+    fn a_merge_refused_over_many_files_undoes_nothing() {
+        let names: Vec<String> = (0..60).map(|n| format!("f{n:02}.yml")).collect();
+        let all = |text| {
+            names
+                .iter()
+                .map(|name| (name.as_str(), text))
+                .collect::<Vec<_>>()
+        };
+        for staged in [false, true] {
+            let bed = Bed::new();
+            let local = bed.commit(&all(Some("old\n")));
+            let target = bed.commit(&all((!staged).then_some("new\n")));
+            bed.git(&["reset", "-q", "--hard", &local]);
+            for name in &names {
+                match staged {
+                    true => drop(bed.git(&["rm", "-q", "--cached", name])),
+                    // The team's own text, which an undo would take for a move cut short.
+                    false => bed.write(name, "new\n"),
+                }
+            }
+            let before = bed.status();
+            let got = merged(&bed, &local, &target, &bed.opts);
+            assert!(matches!(got, Err(SyncError::Dirty)), "{staged}: {got:?}");
+            assert_eq!((bed.head(), bed.status()), (local, before), "{staged}");
+            nothing_left(&bed);
+        }
+    }
+
+    #[test]
+    fn a_merge_refused_over_an_open_cherry_pick_undoes_nothing() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.git(&["update-ref", "CHERRY_PICK_HEAD", &target]);
+        bed.write("a.txt", "mine\n");
+        bed.git(&["add", "a.txt"]);
+        let before = bed.status();
+        let got = merged(&bed, &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (local, before));
+        nothing_left(&bed);
+    }
+
+    // The branch moves last, so git has written every file when the hook says no.
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_words_its_no_like_git_does_not_stop_the_undo() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let hook = bed.root.join(".git/hooks/reference-transaction");
+        let body = "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\ngrep -q refs/heads/main || exit 0\n\
+                    echo 'fatal: Commit rejected by policy' >&2\nexit 1\n";
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, body).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let got = merged(&bed, &local, &target, &bed.opts);
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("by policy")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.read("a.txt"), "old text\n");
+        nothing_left(&bed);
+    }
+
+    #[test]
+    fn only_gits_own_words_about_a_signature_are_a_refusal() {
+        for (line, refusal) in [
+            ("fatal: Commit 1a2b3c4 does not have a GPG signature.", true),
+            (
+                "fatal: Commit 1a2b3c4 has a bad GPG signature allegedly by A.",
+                true,
+            ),
+            (
+                "fatal: Commit 1a2b3c4 has an untrusted GPG signature, allegedly by A.",
+                true,
+            ),
+            ("fatal: Commit rejected by policy", false),
+            (
+                "fatal: Commit message does not have a GPG signature.",
+                false,
+            ),
+            ("fatal: Commit 1a2b3c4 is not allowed here", false),
+        ] {
+            assert_eq!(refused(line), refusal, "{line}");
+        }
+    }
+
+    // The program that held the file is done by the time git is.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_held_only_while_git_moves_is_removed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for merge in [false, true] {
+            let bed = Bed::new();
+            let local = bed.commit(&[("a.txt", Some("a\n")), ("ro/gone", Some("theirs\n"))]);
+            let target = bed.commit(&[("a.txt", Some("new\n")), ("ro/gone", None)]);
+            bed.git(&["reset", "-q", "--hard", &local]);
+            let locked = fs::Permissions::from_mode(0o555);
+            fs::set_permissions(bed.root.join("ro"), locked).unwrap();
+            let opts = bed.with_git(
+                "case \"$*\" in *' --keep '*|*' --ff-only '*)\n\
+                 \"$real\" \"$@\"; code=$?; chmod 755 ro; exit $code ;; esac",
+            );
+            if merge {
+                merged(&bed, &local, &target, &opts).unwrap();
+            } else {
+                move_to(&bed.root, "main", &local, &target, &opts).unwrap();
+            }
+            assert!(!bed.root.join("ro").exists(), "merge: {merge}");
+            assert_eq!((bed.head(), bed.status()), (target, String::new()));
+            nothing_left(&bed);
+        }
+    }
+
+    #[test]
+    fn a_move_waits_for_the_record_of_another() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.git(&["update-ref", LEFT, &local]);
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Failed { .. })), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
+    }
+
+    // The other window has finished the same pull, so the caller only has to start over.
+    #[test]
+    fn a_record_of_a_move_that_took_the_branch_is_dirty() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        bed.git(&["update-ref", LEFT, &local]);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
+        assert_eq!((bed.head(), bed.status()), (target, String::new()));
+        assert_ne!(bed.git(&["for-each-ref", LEFT]), "");
+        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
+    }
+
+    // HEAD at the start usually means that a move was cut short; here git has said it is done.
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_move_is_not_undone_when_head_is_back_at_its_start() {
+        for merge in [false, true] {
+            for left in [false, true] {
+                let bed = Bed::new();
+                let old = [("a.txt", Some("old\n")), ("gone.yml", Some("theirs\n"))];
+                let local = bed.commit(&old);
+                let target = bed.commit(&[("a.txt", Some("new\n")), ("gone.yml", None)]);
+                let index = bed.git(&["ls-files", "-s"]);
+                bed.git(&["reset", "-q", "--hard", &local]);
+                let stuck = if left {
+                    "printf 'theirs\\n' > gone.yml"
+                } else {
+                    ":"
+                };
+                let opts = bed.with_git(&format!(
+                    "case \"$*\" in *' --keep '*|*' --ff-only '*)\n\
+                     \"$real\" \"$@\" || exit; {stuck}\n\
+                     exec \"$real\" update-ref refs/heads/main {local} ;; esac"
+                ));
+                if merge {
+                    merged(&bed, &local, &target, &opts).unwrap();
+                } else {
+                    move_to(&bed.root, "main", &local, &target, &opts).unwrap();
+                }
+                let row = format!("merge: {merge}, left: {left}");
+                assert_eq!(bed.head(), local, "{row}");
+                assert_eq!(bed.read("a.txt"), "new\n", "{row}");
+                assert_eq!(bed.git(&["ls-files", "-s"]), index, "{row}");
+                assert_eq!(bed.root.join("gone.yml").exists(), left, "{row}");
+                nothing_left(&bed);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_waits_for_a_record_that_git_cannot_read() {
+        let bed = Bed::new();
+        let (local, target) = two(&bed);
+        let tree = format!("{target}^{{tree}}");
+        let id = bed.git(&["commit-tree", &tree, "-p", &local, "-p", &target, "-m", "x"]);
+        bed.git(&["update-ref", LEFT, id.trim()]);
+        let (folder, file) = id.trim().split_at(2);
+        fs::remove_file(bed.root.join(".git/objects").join(folder).join(file)).unwrap();
+        let got = move_to(&bed.root, "main", &local, &target, &bed.opts);
+        assert!(
+            matches!(&got, Err(SyncError::Failed { stderr }) if stderr.contains("cannot read")),
+            "{got:?}"
+        );
+        assert_eq!((bed.head(), bed.status()), (local, String::new()));
+        assert_eq!(bed.git(&["for-each-ref", MOVE]), "");
     }
 }

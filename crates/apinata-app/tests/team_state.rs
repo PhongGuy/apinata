@@ -1012,3 +1012,40 @@ fn a_git_change_does_not_wake_a_sync_with_a_file_in_the_way(cx: &mut TestAppCont
     assert_eq!(fetches(), before, "a change in git started a pull");
     assert!(stopped(cx));
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn files_that_go_one_by_one_are_one_problem_event(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    for rel in ["one/a.yml", "two/b.yml"] {
+        write(col.path(), rel, &request("gone", "http://x/g"));
+    }
+    shared_origin(&sb, col.path());
+    let one = ModeGuard::set(col.path().join("one"), 0o555);
+    let two = ModeGuard::set(col.path().join("two"), 0o555);
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let seen = events(cx, &s.ws);
+    let mate = sb.path().join("mate");
+    for rel in ["one/a.yml", "two/b.yml"] {
+        std::fs::remove_file(mate.join(rel)).unwrap();
+    }
+    sb.commit_all(&mate, "gone");
+    sb.git(&mate, &["push", "-q"]);
+    let sync = s.ws.read_with(cx, |w, _| w.team_sync(&s.root)).unwrap();
+    sync.remote_moved(None);
+    let named = |cx: &mut TestAppContext, file: &str| {
+        s.ws.read_with(cx, |w, _| match w.team_status(&s.root).map(|t| t.state) {
+            Some(TeamState::Blocked(Block::NotRemoved { message })) => message.starts_with(file),
+            _ => false,
+        })
+    };
+    wait_for(cx, "the first file", |cx| named(cx, "one/a.yml "));
+    settle(cx);
+    one.restore();
+    sync.retry();
+    wait_for(cx, "the other file", |cx| named(cx, "two/b.yml "));
+    settle(cx);
+    assert_eq!(problems(&seen), 1);
+    two.restore();
+}

@@ -288,14 +288,42 @@ pub enum GitError {
     /// Git's output could not be understood.
     #[error("{0}")]
     Malformed(String),
-    /// A team pull was cut off and could not be undone yet, a new `.env` could not be kept out of
+    /// A pull was cut off and could not be undone yet, a new `.env` could not be kept out of
     /// an automatic commit, a Discard stopped because it could lose one, or two names in the index
     /// are one file here; the text says what to do.
     #[error("{0}")]
     Unfinished(String),
+    /// A pull is done, but a file that the team deleted or renamed could not be removed here.
+    #[error("{}", not_removed_text(path, why))]
+    NotRemoved {
+        /// The file, relative to the repository's top folder.
+        path: String,
+        /// What the system or git said about it.
+        why: String,
+    },
     /// Git could not be started or read.
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+/// The text of every error about a file that a finished pull could not remove.
+pub(crate) fn not_removed_text(path: &str, why: &str) -> String {
+    let stuck = stuck_text(path, why);
+    format!("{stuck} Commits, pulls and switches wait until it is gone.")
+}
+
+/// The text of a pull that just finished and could not remove a file.
+pub(crate) fn left_text(path: &str, why: &str) -> String {
+    let stuck = stuck_text(path, why);
+    format!("{stuck} Everything else is up to date.")
+}
+
+fn stuck_text(path: &str, why: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    format!(
+        "{path} was deleted or renamed by your team but could not be removed here: {why}. Close \
+         programs that use it or delete it yourself, then try again."
+    )
 }
 
 /// The text of every busy error on this platform.

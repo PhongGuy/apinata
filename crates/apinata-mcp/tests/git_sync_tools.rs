@@ -586,3 +586,35 @@ async fn a_replaced_history_is_neither_pulled_nor_pushed() {
     assert_eq!(rev(&sb, root, "HEAD"), head);
     assert_eq!(rev(&sb, &bare, "refs/heads/main"), base);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_pull_names_a_file_it_could_not_remove() {
+    let sb = Sandbox::new();
+    let (server, bare) = tracking(&sb).await;
+    let root = server.root();
+    let got = server.ok("git_pull", json!({})).await;
+    assert_eq!(got.get("left"), None, "{got}");
+    server.write("ro/gone.txt", "g\n");
+    sb.commit_all(root, "ro");
+    sb.git(root, &["push", "-q"]);
+    let mate = sb.path().join("mate");
+    let url = bare.to_str().expect("utf-8");
+    sb.git(sb.path(), &["clone", "-q", url, "mate"]);
+    sb.git(&mate, &["rm", "-q", "ro/gone.txt"]);
+    sb.commit_all(&mate, "gone");
+    sb.git(&mate, &["push", "-q"]);
+    let guard = common::ModeGuard::set(root.join("ro"), 0o555);
+    let got = server.ok("git_pull", json!({})).await;
+    let err = server.err("git_pull", json!({})).await;
+    guard.restore();
+    assert_eq!(got["to"], json!(rev(&sb, &mate, "HEAD")));
+    let told = "ro/gone.txt was deleted or renamed by your team but could not be removed here: ";
+    let left = got["left"].as_str().expect("left");
+    assert!(left.starts_with(told), "{left}");
+    assert!(left.ends_with(" Everything else is up to date."), "{left}");
+    assert!(
+        err.contains(told) && err.contains(" wait until it is gone."),
+        "{err}"
+    );
+}

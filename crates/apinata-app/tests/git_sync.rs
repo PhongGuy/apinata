@@ -108,7 +108,7 @@ fn notice_text(cx: &mut TestAppContext, r: &Rig) -> String {
 fn synced(r: &Rig) -> Vec<String> {
     (r.events.borrow().iter())
         .filter_map(|e| match e {
-            PickerEvent::Synced { message } => Some(message.clone()),
+            PickerEvent::Synced { message, .. } => Some(message.clone()),
             _ => None,
         })
         .collect()
@@ -609,5 +609,155 @@ fn a_publish_whose_upstream_cannot_be_set_says_so(cx: &mut TestAppContext) {
     assert!(
         matches!(said.as_slice(), [m] if m.contains(part)),
         "{said:?}"
+    );
+}
+
+/// Deletes `files` on origin's `main` from the seed work tree; returns the new tip.
+#[cfg(unix)]
+fn remove(sb: &Sandbox, files: &[&str]) -> String {
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "main"]);
+    sb.git(&seed, &[&["rm", "-q"], files].concat());
+    advance(sb, "c.txt", "c\n")
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_pull_names_a_file_it_could_not_remove(cx: &mut TestAppContext) {
+    let r = rig(cx, Sandbox::new(), |sb| {
+        advance(sb, "ro/gone.txt", "g\n");
+    });
+    let tip = remove(&r.sb, &["ro/gone.txt"]);
+    let _guard = ModeGuard::set(r.root().join("ro"), 0o555);
+    pull(cx, &r);
+    assert_eq!(r.head(), tip);
+    let said = synced(&r);
+    assert!(
+        matches!(said.as_slice(), [m] if m.starts_with("Fast-forwarded main to origin/main")
+            && m.contains(". ro/gone.txt was deleted or renamed by your team")
+            && m.ends_with(" Everything else is up to date.")),
+        "{said:?}"
+    );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_pull_that_closes_the_collection_still_names_the_file_it_left(cx: &mut TestAppContext) {
+    let r = rig(cx, Sandbox::new(), |sb| {
+        advance(sb, "ro/gone.txt", "g\n");
+    });
+    remove(&r.sb, &["ro/gone.txt", "opencollection.yml"]);
+    let _guard = ModeGuard::set(r.root().join("ro"), 0o555);
+    pull(cx, &r);
+    let events = r.events.borrow();
+    assert!(
+        matches!(events.as_slice(), [PickerEvent::CollectionClosed { message, .. }]
+            if message.starts_with("Closed the collection: main")
+                && message.contains("root. ro/gone.txt was deleted or renamed by your team")),
+        "{events:?}"
+    );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_pull_whose_reload_never_answers_still_names_the_file_it_left(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let r = rig(cx, Sandbox::new(), |sb| {
+        advance(sb, "ro/gone.txt", "g\n");
+    });
+    let stall = Arc::new(AtomicBool::new(false));
+    let root = r.s.root.clone();
+    r.s.ws.update(cx, |w, cx| {
+        w.close(&root, cx);
+        w.set_open_faults(apinata_app::actor::Faults {
+            stall: Some(stall.clone()),
+            ..Default::default()
+        });
+        w.open(root.clone(), cx);
+    });
+    cx.run_until_parked();
+    let tip = remove(&r.sb, &["ro/gone.txt"]);
+    let _guard = ModeGuard::set(r.root().join("ro"), 0o555);
+    stall.store(true, Ordering::SeqCst);
+    r.picker.update(cx, |p, cx| p.pull(cx));
+    wait_for(cx, "git to finish", |_| r.head() == tip);
+    wait_for(cx, "the wait for the reload to end", |cx| {
+        cx.executor()
+            .advance_clock(apinata_app::branch_picker::RELOAD_BOUND);
+        r.picker
+            .read_with(cx, |p, _| p.activity() == Activity::Idle)
+    });
+    stall.store(false, Ordering::SeqCst);
+    let text = notice_text(cx, &r);
+    assert!(
+        text.contains("not reloaded. ro/gone.txt was deleted or renamed by your team"),
+        "{text}"
+    );
+}
+
+/// Pulls with the palette's command in the real shell and returns how many notices are still
+/// there long after an ordinary one has gone.
+#[cfg(unix)]
+fn notices_left_after_a_pull(cx: &mut TestAppContext, s: &Started) -> usize {
+    use gpui_kit::component::WindowExt as _;
+    let count = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.notifications(cx).len())
+            .unwrap()
+    };
+    let shell = s.shell.clone();
+    cx.update_window(s.win, |_, w, cx| {
+        use gpui_kit::Focusable as _;
+        shell.read(cx).focus_handle(cx).focus(w, cx);
+        w.dispatch_action(Box::new(PullBranch), cx);
+    })
+    .unwrap();
+    wait_for(cx, "the notice", |cx| count(cx) == 1);
+    for _ in 0..3 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(10));
+        frame(cx, s.win);
+    }
+    count(cx)
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn only_a_notice_about_a_file_a_pull_left_stays(cx: &mut TestAppContext) {
+    for (files, stay) in [
+        (&["a.txt"][..], 0),
+        (&["ro/gone.txt"], 1),
+        (&["opencollection.yml"], 0),
+        (&["ro/gone.txt", "opencollection.yml"], 1),
+    ] {
+        let sb = Sandbox::new();
+        let (_dir, s) = crate::branch_shell::app(cx, &sb, |sb| {
+            advance(sb, "ro/gone.txt", "g\n");
+        });
+        remove(&sb, files);
+        let _guard = ModeGuard::set(s.root.join("ro"), 0o555);
+        assert_eq!(notices_left_after_a_pull(cx, &s), stay, "{files:?}");
+    }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_discard_stopped_by_a_left_file_keeps_the_case_of_its_name(cx: &mut TestAppContext) {
+    use apinata_app::workspace::{GitWrite, GitWriteDone};
+    let r = rig(cx, Sandbox::new(), |sb| {
+        advance(sb, "my folder/gone.txt", "g\n");
+    });
+    remove(&r.sb, &["my folder/gone.txt"]);
+    let _guard = ModeGuard::set(r.root().join("my folder"), 0o555);
+    pull(cx, &r);
+    write(r.root(), "a.txt", "mine\n");
+    let root = r.s.root.clone();
+    let task = r.s.ws.update(cx, |w, cx| {
+        w.run_git_write(&root, GitWrite::Discard("a.txt".into()), cx)
+    });
+    let done = cx.foreground_executor().block_test(task.unwrap());
+    assert!(
+        matches!(&done, GitWriteDone::Failed(text)
+            if text.starts_with("my folder/gone.txt was deleted or renamed by your team")),
+        "{done:?}"
     );
 }
