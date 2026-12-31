@@ -149,6 +149,11 @@ enum Found {
     Behind(PathBuf),
 }
 
+/// Whether `text` is the error of a call that met the lock of another window's or command's move.
+pub(crate) fn is_locked_out(text: &str) -> bool {
+    text == BUSY
+}
+
 /// Take the lock of the git dir `dir` and clear what a dead holder left there. The error is the
 /// text for the user when another holder keeps it.
 pub(super) fn take_lock(dir: PathBuf) -> Result<MoveLock, String> {

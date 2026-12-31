@@ -115,19 +115,47 @@ pub fn rebase_pull(
     cancel: &CancelFlag,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
+    pull_or_stop(root, copies, cancel, opts).map_err(|stop| stop.error)
+}
+
+/// Why a pull stopped.
+pub(crate) struct PullStop {
+    pub(crate) error: SyncError,
+    /// The fetch failed, so the error says nothing of what is here.
+    pub(crate) fetch: bool,
+}
+
+impl From<SyncError> for PullStop {
+    fn from(error: SyncError) -> Self {
+        let fetch = false;
+        Self { error, fetch }
+    }
+}
+
+/// [`rebase_pull`] with an error that tells a failed fetch from everything else.
+pub(crate) fn pull_or_stop(
+    root: &Path,
+    copies: &Path,
+    cancel: &CancelFlag,
+    opts: &GitOptions,
+) -> Result<RebasePulled, PullStop> {
     for _ in 0..2 {
         match pull_once(root, copies, cancel, opts) {
             // Dirty with a clean tree: HEAD moved, for one because another window finished the
             // same pull first. That is no edit of the user's.
-            Err(SyncError::Dirty) => {
+            Err(PullStop {
+                error: SyncError::Dirty,
+                ..
+            }) => {
                 branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
             }
             done => return done,
         }
     }
-    Err(failed(
-        "Another program keeps moving this branch. Try again in a moment.".to_owned(),
-    ))
+    Err(
+        failed("Another program keeps moving this branch. Try again in a moment.".to_owned())
+            .into(),
+    )
 }
 
 fn pull_once(
@@ -135,12 +163,12 @@ fn pull_once(
     copies: &Path,
     cancel: &CancelFlag,
     opts: &GitOptions,
-) -> Result<RebasePulled, SyncError> {
+) -> Result<RebasePulled, PullStop> {
     check_root(root).map_err(from_git)?;
     let branch = current_branch(root, opts)?;
     let full = format!("refs/heads/{branch}");
     let Some(local) = verify(root, &full, opts)? else {
-        return Err(failed(format!("{branch} has no commits yet; commit first")));
+        return Err(failed(format!("{branch} has no commits yet; commit first")).into());
     };
     let UpstreamRef {
         remote,
@@ -151,19 +179,20 @@ fn pull_once(
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     write_step(&["update-ref", PRE_SYNC, &local], root, opts)?;
     team_tips::remember_last(root, &local, &remote, &tracking, opts);
-    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
+    branch::fetch_only(root, &remote, cancel, opts).map_err(|e| PullStop {
+        error: from_fetch(e),
+        fetch: true,
+    })?;
     if cancel.is_cancelled() {
-        return Err(SyncError::Cancelled);
+        return Err(SyncError::Cancelled.into());
     }
     team_tips::fetched(root, &remote, opts);
     // A save can land while the fetch runs; it reads as a dirty tree the caller retries, not a
     // failure git's own refusal would report.
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     let Some(tip) = verify(root, &format!("{tracking}^{{commit}}"), opts)? else {
-        return Err(SyncError::NoUpstream {
-            branch,
-            gone: Some(upstream),
-        });
+        let gone = Some(upstream);
+        return Err(SyncError::NoUpstream { branch, gone }.into());
     };
     let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
     // Before the counts: a server that went back gives nothing to pull there.
@@ -179,7 +208,8 @@ fn pull_once(
                 &branch,
                 &local,
                 opts,
-            ));
+            )
+            .into());
         };
         team_tips::keep(root, dropped_by, base, &local, opts)?;
         let done = follow(root, &branch, &local, base, &tip, copies, opts)?;
@@ -210,7 +240,8 @@ fn pull_once(
                     &local,
                     &tip,
                     opts,
-                ));
+                )
+                .into());
             }
             replay_onto(root, &branch, &local, &tip, copies, Fold::IfNeeded, opts)?
         }

@@ -32,13 +32,13 @@ pub(crate) use renames::{
 };
 pub use repo_lock::{REPO_LOCK_WAIT, RepoBusy, RepoLock, repo_lock};
 mod rebase;
-pub(crate) use rebase::deleted_marks;
 pub use rebase::{ConflictKind, ConflictPath, RebasePulled, rebase_pull};
+pub(crate) use rebase::{PullStop, deleted_marks, pull_or_stop};
 mod run;
 mod settle;
 pub use settle::settle_move;
 pub use settle::switch_files;
-pub(crate) use settle::switch_waits;
+pub(crate) use settle::{is_locked_out, switch_waits};
 mod stream;
 pub use branch::{
     Branch, DeleteError, Deleted, FetchError, RemoteBranch, SwitchError, Switched, Upstream,
