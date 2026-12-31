@@ -2389,8 +2389,22 @@ impl TabArea {
     /// Whether text typed in a box of `view`, an editor or a part of one, has to stay there
     /// because its folder takes no edits now; see [`Workspace::refuses_edits`].
     pub(crate) fn refuses_typing(&self, view: EntityId, cx: &mut Context<Self>) -> bool {
-        // `view` asks while it is being updated, so only its id is looked at.
-        let root = (self.workspace.read(cx).tabs().entries().iter())
+        let root = self.typing_tab(view, cx).map(|e| e.root);
+        root.is_some_and(|root| (self.workspace).update(cx, |w, cx| w.refuses_edits(&root, cx)))
+    }
+
+    /// Makes the tab with a box of `view` permanent, so no preview takes its place and the text
+    /// typed there with it.
+    pub(crate) fn keep_typing_tab(&self, view: EntityId, cx: &mut Context<Self>) {
+        if let Some(entry) = self.typing_tab(view, cx).filter(|e| e.preview) {
+            self.tabs_action(cx, |t| t.keep(entry.id));
+        }
+    }
+
+    // The tab whose editor is `view` or has it as a part. `view` asks while it is being updated,
+    // so only its id is looked at.
+    fn typing_tab(&self, view: EntityId, cx: &App) -> Option<TabEntry> {
+        (self.workspace.read(cx).tabs().entries().iter())
             .find(|e| {
                 (self.editors.get(&e.id)).is_some_and(|(_, tab)| match tab {
                     TabView::Request(ed) => ed.entity_id() == view || ed.read(cx).has(view, cx),
@@ -2398,8 +2412,7 @@ impl TabArea {
                     _ => false,
                 })
             })
-            .map(|e| e.root.clone());
-        root.is_some_and(|root| (self.workspace).update(cx, |w, cx| w.refuses_edits(&root, cx)))
+            .cloned()
     }
 
     /// Sends the edits that boxes still being typed in, in the request and settings tabs of
