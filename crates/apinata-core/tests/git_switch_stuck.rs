@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use apinata_core::{
-    CommitError, GitError, GitOptions, SwitchError, Switched, branches, commit_all, switch_branch,
+    CommitError, GitError, GitOptions, SwitchError, Switched, branches, commit_all, settle_move,
+    switch_branch,
 };
 
 /// Which branches have the stuck file `ro/x.yml`.
@@ -800,7 +801,11 @@ fn an_unwritten_file_is_named_also_when_a_hook_switches_again() {
     let said = left(&root, &sb.options());
     drop(held);
     assert_eq!(branch(&sb, &root), "other");
-    assert_eq!(said, UNWRITTEN);
+    assert!(said.starts_with(&format!("{WAITS}ro/x.yml. ")), "{said}");
+    assert_eq!(records(&sb, &root), MOVING);
+    assert!(commit_all(&root, "m", &sb.options()).unwrap().is_none());
+    assert_eq!(text(&root, "ro/x.yml"), "new text\n");
+    assert_eq!(records(&sb, &root), "");
 }
 
 /// A filter `f` for `file` in `root`, as a script in the folder that git's own switch runs it from.
@@ -895,25 +900,139 @@ fn a_switch_names_the_unwritten_and_the_old_file() {
     let held = hold(&root, Stuck::Old, &mut Vec::new());
     let said = left(&root, &sb.options());
     drop(held);
-    assert!(said.contains("could not write ro/n.yml here"), "{said}");
+    assert!(said.starts_with(&format!("{WAITS}ro/n.yml. ")), "{said}");
     assert!(
         said.contains(" ro/x.yml is not in the version you have checked out"),
         "{said}"
     );
 }
 
+const WAITS: &str = "The switch to feature is done, but not every file could be written here yet: ";
+const MOVING: &str = "refs/worktree/apinata-move\n";
+#[cfg(unix)]
+const LEFT: &str = "refs/worktree/apinata-left\n";
+
+/// Why no commit is made now.
+fn held_up(sb: &Sandbox, root: &Path) -> String {
+    commit_all(root, "m", &sb.options())
+        .unwrap_err()
+        .to_string()
+}
+
+/// The next call finishes the switch, and nothing is left to commit.
+fn finishes(sb: &Sandbox, root: &Path) {
+    assert!(commit_all(root, "m", &sb.options()).unwrap().is_none());
+    assert_eq!(branch(sb, root), "feature");
+    assert!(clean(sb, root));
+    assert_eq!(records(sb, root), "");
+}
+
+#[test]
+fn a_switch_that_could_not_write_a_file_holds_commits_and_finishes() {
+    for (stuck, detached) in [
+        (Stuck::Changed, false),
+        (Stuck::New, false),
+        (Stuck::New, true),
+        (Stuck::Case, false),
+    ] {
+        let sb = Sandbox::new();
+        let root = repo(&sb, stuck);
+        if stuck == Stuck::Case && !ignores_case(&root) {
+            continue;
+        }
+        if detached {
+            sb.git(&root, &["switch", "-q", "--detach"]);
+        }
+        let held = hold(&root, stuck, &mut Vec::new());
+        let want = format!(
+            "{WAITS}ro/x.yml. Commits, pulls and switches wait until that is done. Nothing is \
+             lost. Make the folder writable or close the program that uses the file, then try \
+             again."
+        );
+        assert_eq!(left(&root, &sb.options()), want);
+        for _ in 0..2 {
+            let why = held_up(&sb, &root);
+            assert!(
+                why.contains("ro/x.yml could not be written or removed: "),
+                "{why}"
+            );
+            assert_eq!(records(&sb, &root), MOVING);
+        }
+        drop(held);
+        finishes(&sb, &root);
+        assert_eq!(text(&root, "ro/x.yml"), "new text\n");
+    }
+}
+
+// Each is what a cut-off pull would take for git's own half-written file.
 #[cfg(unix)]
 #[test]
-fn a_switch_says_when_git_cannot_tell_what_it_wrote() {
+fn an_old_file_somebody_took_over_stays_while_a_new_one_waits() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    let names = ["cut", "empty", "ignored", "staged"].map(|name| format!("ro/{name}.yml"));
+    for name in &names {
+        write(&root, name, "old text\n");
+    }
+    sb.commit_all(&root, "only on main");
+    let held = hold(&root, Stuck::New, &mut Vec::new());
+    let said = left(&root, &sb.options());
+    assert!(said.starts_with(&format!("{WAITS}ro/x.yml. ")), "{said}");
+    assert_eq!(records(&sb, &root), format!("{LEFT}{MOVING}"));
+    write(&root, "ro/cut.yml", "old");
+    write(&root, "ro/empty.yml", "");
+    write(&root, ".git/info/exclude", "ro/ignored.yml\n");
+    sb.git(&root, &["add", "ro/staged.yml"]);
+    held_up(&sb, &root);
+    drop(held);
+    settle_move(&root, &sb.options()).unwrap();
+    let texts = names.map(|name| text(&root, &name));
+    assert_eq!(texts, ["old", "", "old text\n", "old text\n"]);
+    let staged = sb.git(&root, &["diff", "--cached", "--name-status"]);
+    assert_eq!(staged, "A\tro/staged.yml\n");
+    assert_eq!(text(&root, "ro/x.yml"), "new text\n");
+    assert_eq!(records(&sb, &root), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_git_could_not_tell_is_not_claimed() {
     let sb = Sandbox::new();
     let root = repo(&sb, Stuck::New);
     let opts = fails_after(&sb, "--untracked-files=no");
+    let held = hold(&root, Stuck::New, &mut Vec::new());
     assert_eq!(
         left(&root, &opts),
-        "The switch to feature is done, but git could not say whether it wrote every file here. Don't \
-         commit yet. Compare the changed files with the last commit first."
+        "The switch to feature is done, but git could not say whether every file was written here. \
+         Commits, pulls and switches wait until Apinata has checked. Nothing is lost. Try again."
     );
-    assert_eq!(branch(&sb, &root), "feature");
+    held_up(&sb, &root);
+    drop(held);
+    finishes(&sb, &root);
+    assert_eq!(text(&root, "ro/x.yml"), "new text\n");
+}
+
+// The folder can be written to again, so what is left is to say whose text this is.
+#[cfg(unix)]
+#[test]
+fn a_file_that_only_git_reads_as_old_is_named_with_its_own_way_out() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Changed);
+    write(&root, ".git/info/attributes", "ro/x.yml filter=notes\n");
+    sb.git(&root, &["config", "filter.notes.clean", "sed '/^#/d'"]);
+    write(&root, "ro/x.yml", "old text\n# note\n");
+    sb.git(&root, &["add", "ro/x.yml"]);
+    assert!(clean(&sb, &root));
+    let (opts, _) = wrapped(&sb, "closes", "switch", "chmod 555 ro", "chmod 755 ro");
+    let said = left(&root, &opts);
+    assert!(said.starts_with(&format!("{WAITS}ro/x.yml. ")), "{said}");
+    assert!(said.contains(" Delete ro/x.yml if you did not"), "{said}");
+    assert!(!said.contains("Make the folder writable"), "{said}");
+    assert!(held_up(&sb, &root).contains("whether you changed ro/x.yml"));
+    assert_eq!(text(&root, "ro/x.yml"), "old text\n# note\n");
+    fs::remove_file(root.join("ro/x.yml")).unwrap();
+    finishes(&sb, &root);
+    assert_eq!(text(&root, "ro/x.yml"), "new text\n");
 }
 
 // Measures what the check before a switch costs where starting git is slow.

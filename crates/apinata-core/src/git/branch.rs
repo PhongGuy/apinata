@@ -16,7 +16,8 @@ use super::stream::{CancelFlag, StreamError, git_stream};
 use super::team_tips;
 use super::write::write_timeout;
 use super::{
-    GitError, GitOptions, busy_message, check_root, head_paths, not_removed_text, run, settle_move,
+    Advice, GitError, GitOptions, busy_message, check_root, head_paths, not_removed_text, run,
+    settle_move,
 };
 
 /// A branch on a remote and the local branch that tracks it, if any.
@@ -934,49 +935,90 @@ impl Ends {
         words.ends_with(&said).then(|| commit.to_owned())
     }
 
-    /// What [`Switched::left`] says about files that git did not write when it took HEAD to the
-    /// commit `landed`, or to HEAD's own when that is not known. No record holds commits up for
-    /// them, so the text has to.
-    fn missed(
+    /// The files that git did not write, as git's paths. By HEAD's own commit: a hook may have gone
+    /// on, and a commit would change what is there now.
+    fn unwritten(
         &self,
         top: &Path,
         lock: &MoveLock,
-        landed: Option<&str>,
+        opts: &GitOptions,
+    ) -> Result<Vec<Vec<u8>>, String> {
+        match (settle::full_id(top, "HEAD", opts), &self.local) {
+            (Ok(Some(head)), Some(local)) => settle::unwritten(top, lock, local, &head, opts),
+            _ => Err("git finds no commit at HEAD".to_owned()),
+        }
+    }
+
+    /// What [`Switched::left`] says about the files of [`Ends::unwritten`] when no record holds
+    /// commits up for them, so the text has to. `None` as `files` means that git could not say.
+    fn missed(&self, files: Option<&[Vec<u8>]>) -> Option<String> {
+        let name = self.name();
+        match files {
+            Some([]) => None,
+            Some(files) => Some(format!(
+                "The switch to {name} is done, but git could not write {} here. Don't commit yet, \
+                 or its old state goes into the version you have checked out. Close programs \
+                 that use the file, and check that its folder is writable and that the disk has \
+                 space. Then run git restore on it.",
+                shown_list(files)
+            )),
+            None => Some(format!(
+                "The switch to {name} is done, but git could not say whether it wrote every file \
+                 here. Don't commit yet. Compare the changed files with the last commit first."
+            )),
+        }
+    }
+
+    /// Write the files of [`Ends::unwritten`] now that they are on record, and return what
+    /// [`Switched::left`] says about those that still wait.
+    fn write_rest(
+        &self,
+        top: &Path,
+        files: Option<&[Vec<u8>]>,
         opts: &GitOptions,
     ) -> Option<String> {
         let name = self.name();
-        let head = match landed {
-            Some(landed) => Ok(Some(landed.to_owned())),
-            None => settle::full_id(top, "HEAD", opts),
+        let (moving, old) = match settle::settle_each(top, opts) {
+            Ok(waits) => (waits.moving, waits.old),
+            Err(e) => (Some(e), None),
         };
-        let files = match (head, &self.local) {
-            (Ok(Some(head)), Some(local)) => settle::unwritten(top, lock, local, &head, opts),
-            _ => Err("git finds no commit at HEAD".to_owned()),
+        let why = |e: &GitError| redact_url(&e.to_string());
+        let Some(e) = moving else {
+            return old.map(|e| match e {
+                GitError::NotRemoved { path, why } => not_removed_text(&path, &why),
+                e => format!(
+                    "The switch to {name} is done, and every file of it is written. Apinata still \
+                     has to clear away old files, and commits, pulls and switches wait until that is \
+                     done. {}",
+                    why(&e)
+                ),
+            });
         };
-        let shown = |path: &Vec<u8>| match settle::rel_path(path) {
-            Ok(rel) => settle::shown(&rel),
-            Err(_) => String::from_utf8_lossy(path).into_owned(),
+        let stuck = settle::is_stuck(&e);
+        let text = match files {
+            Some(files) => format!(
+                "The switch to {name} is done, but not every file could be written here yet: {}. \
+                 Commits, pulls and switches wait until that is done. {}",
+                shown_list(files),
+                match stuck {
+                    true => format!("Nothing is lost. {}", Advice::LocalFile.text()),
+                    false => why(&e),
+                }
+            ),
+            None => format!(
+                "The switch to {name} is done, but git could not say whether every file was written \
+                 here. Commits, pulls and switches wait until Apinata has checked. {}",
+                match stuck {
+                    true => "Nothing is lost. Try again.".to_owned(),
+                    false => why(&e),
+                }
+            ),
         };
-        match files {
-            Ok(files) if files.is_empty() => None,
-            Ok(files) => {
-                let files: Vec<String> = files.iter().map(shown).collect();
-                Some(format!(
-                    "The switch to {name} is done, but git could not write {} here. Don't commit yet, \
-                     or its old state goes into the version you have checked out. Close programs \
-                     that use the file, and check that its folder is writable and that the disk has \
-                     space. Then run git restore on it.",
-                    path_list(&files)
-                ))
-            }
-            Err(e) => {
-                tracing::warn!(error = %redact_url(&e), "the files of a switch could not be checked");
-                Some(format!(
-                    "The switch to {name} is done, but git could not say whether it wrote every file \
-                     here. Don't commit yet. Compare the changed files with the last commit first."
-                ))
-            }
-        }
+        let old = match old {
+            Some(GitError::NotRemoved { path, why }) => Some(not_removed_text(&path, &why)),
+            _ => None,
+        };
+        joined(Some(text), old)
     }
 
     /// What [`Switched::left`] says when nobody can tell which commit the switch went to. Such
@@ -1001,6 +1043,15 @@ impl Ends {
             )),
         }
     }
+}
+
+/// Git's `paths` as the user reads them, in one line.
+fn shown_list(paths: &[Vec<u8>]) -> String {
+    let shown = |path: &Vec<u8>| match settle::rel_path(path) {
+        Ok(rel) => settle::shown(&rel),
+        Err(_) => String::from_utf8_lossy(path).into_owned(),
+    };
+    path_list(&paths.iter().map(shown).collect::<Vec<_>>())
 }
 
 /// Both texts of [`Switched::left`], one after the other.
@@ -1087,7 +1138,27 @@ impl Recorded {
             // Git reads the branch by itself, so it may have gone to a commit nobody checked.
             let landed = ends.landed(&top, earlier.as_deref(), opts);
             // Asked first, since closing the move can take old files away.
-            let missed = ends.missed(&top, &lock, landed.as_deref(), opts);
+            let files = ends.unwritten(&top, &lock, opts);
+            if let Err(e) = &files {
+                tracing::warn!(error = %redact_url(e), "the files of a switch could not be checked");
+            }
+            let files = files.as_deref().ok();
+            // Without the commit that the switch went to nobody knows which files are old.
+            if let Some(there) = landed.as_deref()
+                && files.is_none_or(|files| !files.is_empty())
+            {
+                match settle::turn_round(&top, &lock, &id, (&local, there), files, opts) {
+                    Ok(()) => {
+                        drop(lock);
+                        return Ok(ends.write_rest(&top, files, opts));
+                    }
+                    Err(e) => {
+                        let e = redact_url(&e.to_string());
+                        tracing::warn!(error = %e, "the files of a switch could not be recorded");
+                    }
+                }
+            }
+            let missed = ends.missed(files);
             let _ = match landed {
                 Some(there) if there != target => {
                     settle::moved_elsewhere(&top, &lock, &id, &local, &there, opts)

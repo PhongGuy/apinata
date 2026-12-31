@@ -19,9 +19,9 @@ struct Driver {
 
 impl Driver {
     /// Those of `paths`, which lie in the top folder, that one of the filter's commands names: such
-    /// a file is a script of the repository. With `writing` only the commands that write files count.
-    fn scripts<'p>(&self, paths: &[&'p [u8]], writing: bool) -> Vec<&'p [u8]> {
-        let clean = self.clean.as_ref().filter(|_| !writing);
+    /// a file is a script of the repository. Without `any` only the commands that write files count.
+    fn scripts<'p>(&self, paths: &[&'p [u8]], any: bool) -> Vec<&'p [u8]> {
+        let clean = self.clean.as_ref().filter(|_| any);
         let commands = [clean, self.smudge.as_ref(), self.process.as_ref()];
         let words: Vec<&[u8]> = (commands.into_iter().flatten())
             .flat_map(|command| command.split(|b| b" \t\n\"'`;|&()<>=$".contains(b)))
@@ -71,28 +71,27 @@ impl Filters {
         Ok(Self(drivers))
     }
 
-    /// Whether the filter `name` runs one of `paths`.
-    pub(super) fn runs(&self, name: &[u8], paths: &[&[u8]]) -> bool {
+    /// Whether git runs a command of the filter `name` when it writes a file, or with `any` also
+    /// when it reads one.
+    pub(super) fn has(&self, name: &[u8], any: bool) -> bool {
         let driver = self.0.get(name);
-        driver.is_some_and(|driver| !driver.scripts(paths, false).is_empty())
+        driver.is_some_and(|driver| {
+            let writes = driver.smudge.is_some() || driver.process.is_some();
+            writes || (any && driver.clean.is_some())
+        })
     }
 
-    /// Whether git runs a command of the filter `name` when it writes a file.
-    pub(super) fn writes(&self, name: &[u8]) -> bool {
+    /// Those of `paths` that the filter `name` runs when git writes a file, or with `any` also when
+    /// it reads one.
+    pub(super) fn scripts<'p>(&self, name: &[u8], paths: &[&'p [u8]], any: bool) -> Vec<&'p [u8]> {
         let driver = self.0.get(name);
-        driver.is_some_and(|driver| driver.smudge.is_some() || driver.process.is_some())
-    }
-
-    /// Those of `paths` that the filter `name` runs when git writes a file.
-    pub(super) fn scripts<'p>(&self, name: &[u8], paths: &[&'p [u8]]) -> Vec<&'p [u8]> {
-        let driver = self.0.get(name);
-        driver.map_or_else(Vec::new, |driver| driver.scripts(paths, true))
+        driver.map_or_else(Vec::new, |driver| driver.scripts(paths, any))
     }
 
     /// Those of `paths` that any filter runs when git writes a file.
     pub(super) fn all_scripts<'p>(&self, paths: &[&'p [u8]]) -> HashSet<&'p [u8]> {
         let each = self.0.values();
-        each.flat_map(|driver| driver.scripts(paths, true))
+        each.flat_map(|driver| driver.scripts(paths, false))
             .collect()
     }
 }
