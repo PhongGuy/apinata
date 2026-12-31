@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt as _, Placement};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -296,12 +296,13 @@ pub fn app_menu(
     let disabled = disabled_commands(scratch_only, updates);
     let no_recents = recent.is_empty();
     let recent = recent_entries(recent);
-    Button::new("app-menu")
+    crate::ui::IconButton::new("app-menu")
         .solid_ring(cx)
         .ghost()
         .compact()
         .icon(IconName::Menu)
         .accessibility_label("Application menu")
+        .named(crate::shell::APP_MENU_TIP)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
             // The menu opens under the title bar and may take the rest of the window.
             let top = crate::style::resolve(crate::style::TITLE_BAR_HEIGHT, window);

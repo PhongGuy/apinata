@@ -444,6 +444,7 @@ mod icon_button_names;
 mod icon_names;
 mod icon_names_bars;
 mod icon_names_escape;
+mod icon_names_window;
 mod icon_strip;
 mod image_guard;
 mod ime_refresh;
