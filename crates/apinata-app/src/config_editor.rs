@@ -14,8 +14,8 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, App, Entity, FocusHandle, Focusable, Role, ScrollHandle, SharedString,
-    Subscription, TestSupportExt, Window, actions, div,
+    AnyElement, AnyView, App, Entity, EntityId, FocusHandle, Focusable, Role, ScrollHandle,
+    SharedString, Subscription, TestSupportExt, Window, actions, div,
 };
 
 use crate::app::AppState;
@@ -803,22 +803,47 @@ impl ConfigEditor {
         sent
     }
 
-    /// Whether a box here holds text it has not sent: a secret, or the Contract source.
+    /// Whether a box here holds text it has not sent: a secret, a tag, or the Contract source.
     pub fn holds_unsent(&self, cx: &App) -> bool {
         self.holds_secret_typing(cx)
+            || self.holds_tag(cx)
             || (self.contract.as_ref()).is_some_and(|c| c.read(cx).owed(cx).is_some())
     }
 
     /// Sends what [`Self::holds_unsent`] tells of, as Enter in each box would, for a save to
-    /// follow; true when an edit went out.
+    /// follow; true when an edit went out. Where the folder takes no edits every box keeps its
+    /// text and nothing goes out.
     pub fn commit_unsent(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.keeps_typing(cx) {
+            return false;
+        }
         let mut sent = self.commit_pending_secret(cx);
         let contract = self.contract.clone();
         if let Some(edit) = contract.and_then(|c| c.update(cx, |c, cx| c.take_pending(cx))) {
             self.send(edit, Some(ConfigSection::Contract), cx);
             sent = true;
         }
+        let tags = self.tags.clone();
+        if let Some(tags) = tags.and_then(|t| t.update(cx, |t, cx| t.take_tag(cx))) {
+            self.send(Edit::Tags(tags), None, cx);
+            sent = true;
+        }
         sent
+    }
+
+    // Whether the boxes hold text that has to stay in them, since the folder takes no edits now.
+    fn keeps_typing(&self, cx: &mut Context<Self>) -> bool {
+        self.holds_unsent(cx)
+            && (self.workspace).update(cx, |w, cx| w.refuses_edits(&self.root, cx))
+    }
+
+    /// Whether `view` is the tag field of these settings.
+    pub(crate) fn has(&self, view: EntityId) -> bool {
+        (self.tags.as_ref()).is_some_and(|t| t.entity_id() == view)
+    }
+
+    fn holds_tag(&self, cx: &App) -> bool {
+        (self.tags.as_ref()).is_some_and(|t| t.read(cx).holds_tag())
     }
 
     /// Whether what is shown differs from the saved file, counting text a box still holds back,
@@ -830,7 +855,7 @@ impl ConfigEditor {
         let target = self.target.target();
         let waits = (self.workspace.read(cx).snapshot(&self.root, cx))
             .is_some_and(|s| s.stale.contains_key(&target) || s.secrets_unsaved.contains(&target));
-        if waits || self.holds_secret_typing(cx) {
+        if waits || self.holds_secret_typing(cx) || self.holds_tag(cx) {
             return true;
         }
         // A source on its way to the snapshot counts as shown too, so the mark never blinks.
@@ -1268,7 +1293,7 @@ impl ConfigEditor {
     }
 
     // A Revert of these settings, sent from anywhere, drops what they show but never sent,
-    // typed secrets included, before a blur or save could commit it.
+    // typed secrets and a tag included, before a blur or save could commit it.
     fn reverted(
         &mut self,
         root: &Path,
@@ -1285,6 +1310,9 @@ impl ConfigEditor {
         }
         if let Some(contract) = self.contract.clone() {
             contract.update(cx, |c, cx| c.discard_unsent(window, cx));
+        }
+        if let Some(tags) = self.tags.clone() {
+            tags.update(cx, |t, cx| t.discard_tag(window, cx));
         }
     }
 

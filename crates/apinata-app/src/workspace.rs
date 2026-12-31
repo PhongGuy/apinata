@@ -1573,19 +1573,13 @@ impl Workspace {
                 | Command::Tree(TreeOp::DiscardDraft { .. })
         );
         if held && !drops && self.is_team_read_only(root) {
-            // Autosaves say so once per loop; an action the user picked says so every time.
             let picked = matches!(
                 command,
                 Command::Replace { .. }
                     | Command::ConvertKind { .. }
                     | Command::ImportEnvironment { .. }
             );
-            let team = self.entry_mut(root).and_then(|e| e.team.as_mut())?;
-            if !std::mem::replace(&mut team.told_read_only, true) || picked {
-                cx.emit(WorkspaceEvent::TeamReadOnly {
-                    root: root.to_path_buf(),
-                });
-            }
+            self.tell_read_only(root, picked, cx);
             return None;
         }
         let model = self.entry(root)?.model.clone();
@@ -1659,6 +1653,28 @@ impl Workspace {
         }
         self.check_busy(root, cx);
         Some(id)
+    }
+
+    /// Whether the folder at `root` takes no edits now: a branch switch holds it, or the team
+    /// has it read-only, which is told as for an edit refused there.
+    pub fn refuses_edits(&mut self, root: &Path, cx: &mut Context<Self>) -> bool {
+        let locked = self.is_team_read_only(root);
+        if locked {
+            self.tell_read_only(root, false, cx);
+        }
+        locked || self.is_switching(root)
+    }
+
+    // Autosaves and typing say so once per loop; an action the user `picked` says so every time.
+    fn tell_read_only(&mut self, root: &Path, picked: bool, cx: &mut Context<Self>) {
+        let Some(team) = self.entry_mut(root).and_then(|e| e.team.as_mut()) else {
+            return;
+        };
+        if !std::mem::replace(&mut team.told_read_only, true) || picked {
+            cx.emit(WorkspaceEvent::TeamReadOnly {
+                root: root.to_path_buf(),
+            });
+        }
     }
 
     /// Writes the draft at `draft` of the collection `from` into `target` as the request `name`

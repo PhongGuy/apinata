@@ -8,10 +8,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
+use gpui_kit::{App, Div, Entity, EventEmitter, Subscription, TestSupportExt, Window, div};
 
 use crate::command::Edit;
 use crate::editor_keys::{self, EditorKeys};
+use crate::held_text;
 use crate::hidden_tokens::HiddenTokens as _;
 use crate::section::SectionEdit;
 use crate::sio_messages;
@@ -35,6 +36,9 @@ struct Card {
     title: Entity<InputState>,
     // The title the field was last filled from, so a load leaves a title being typed alone.
     title_shown: String,
+    // The field's text as last put there or sent from it, which can differ from the title
+    // stored; only text that differs from this was typed.
+    title_box: String,
     event: Entity<InputState>,
     args: Entity<EditorState>,
     // The args' key map, so Vim and Emacs keys reach every card as they do other editors.
@@ -119,7 +123,7 @@ impl SioMessagesSection {
         }
         for (card, message) in self.cards.iter_mut().zip(&self.messages) {
             if card.title_shown != message.title {
-                ui::sync_input_text(&card.title, &message.title, window, cx);
+                card.title_box = ui::fill_input(&card.title, &message.title, window, cx);
                 card.title_shown = message.title.clone();
             }
             ui::sync_input_text(&card.event, &message.event, window, cx);
@@ -144,13 +148,13 @@ impl SioMessagesSection {
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus. The event name and args go out per keystroke.
         let subs = [
-            cx.subscribe_in(
+            held_text::watch(
                 &title,
                 window,
-                |this, title, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
-                        && let Some(index) = this.cards.iter().position(|c| c.title == *title)
-                    {
+                cx,
+                Self::holds_titles,
+                |this: &mut Self, title, window, cx| {
+                    if let Some(index) = this.cards.iter().position(|c| c.title == *title) {
                         this.commit_title(index, window, cx);
                     }
                 },
@@ -178,6 +182,7 @@ impl SioMessagesSection {
         Card {
             title,
             title_shown: String::new(),
+            title_box: String::new(),
             event,
             args,
             keys,
@@ -187,35 +192,84 @@ impl SioMessagesSection {
         }
     }
 
-    // Renames the card's event while it still holds the title the field was filled from,
-    // so a commit that lands after the list moved on never retitles it from stale text.
+    /// Whether a card's title field holds text that would retitle its event and is not sent yet.
+    pub fn holds_titles(&self, cx: &App) -> bool {
+        (0..self.cards.len()).any(|index| self.retitled(index, cx).is_some())
+    }
+
+    /// Takes the titles typed as sent and returns the one edit they owe, for the caller to send
+    /// ahead of a save; `None` when no field holds anything new. The fields keep their text.
+    pub fn take_titles(&mut self, cx: &mut Context<Self>) -> Option<Edit> {
+        // Each take builds on the list of the one before, so the last edit carries them all.
+        let mut edit = None;
+        for index in 0..self.cards.len() {
+            edit = self.take_title(index, cx).or(edit);
+        }
+        edit
+    }
+
+    /// Puts each event's title back in its field, dropping text typed but not sent.
+    pub fn discard_titles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for card in &mut self.cards {
+            card.title_box = ui::fill_input(&card.title, &card.title_shown, window, cx);
+        }
+        cx.notify();
+    }
+
+    // The list with the card's event retitled as typed, when that changes anything. The event
+    // must still have the title the field was filled from, so text left over after the list
+    // moved on never retitles it.
+    fn retitled(&self, index: usize, cx: &App) -> Option<Vec<SioMessage>> {
+        let card = self.cards.get(index)?;
+        let text = card.title.read(cx).value();
+        if text.as_ref() == card.title_box || self.messages.get(index)?.title != card.title_shown {
+            return None;
+        }
+        let next = sio_messages::rename(&self.messages, index, &text);
+        (next[index].title != card.title_shown).then_some(next)
+    }
+
+    fn take_title(&mut self, index: usize, cx: &mut Context<Self>) -> Option<Edit> {
+        let next = self.retitled(index, cx)?;
+        let card = &mut self.cards[index];
+        card.title_shown = next[index].title.clone();
+        card.title_box = card.title.read(cx).value().to_string();
+        self.messages = next.clone();
+        cx.notify();
+        Some(Edit::SioMessages(next))
+    }
+
+    // Sends the title typed in the card. A blank one is stored as `message N`, and the field
+    // then shows it as stored.
     fn commit_title(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let card = &self.cards[index];
-        let text = card.title.read(cx).value().to_string();
-        let same = (self.messages.get(index)).is_some_and(|m| m.title == card.title_shown);
-        if same && text != card.title_shown {
-            let next = sio_messages::rename(&self.messages, index, &text);
-            let sent = next[index].title.clone();
-            // A blank title is stored as `message N`; the field shows it now, so it matches the
-            // file and its echo leaves later typing alone.
-            if sent != text {
-                ui::sync_input_text(&self.cards[index].title, &sent, window, cx);
-            }
-            self.cards[index].title_shown = sent;
-            self.send(next, None, cx);
+        let edit = self.take_title(index, cx);
+        let card = &mut self.cards[index];
+        if (self.messages.get(index)).is_some_and(|m| m.title == card.title_shown) {
+            card.title_box = ui::fill_input(&card.title, &card.title_shown, window, cx);
+        }
+        if let Some(edit) = edit {
+            cx.emit(SectionEdit::new(edit));
         }
     }
 
-    // Sends `next` when it differs, keeping it as the list shown until the snapshot echoes it.
-    fn send(&mut self, next: Vec<SioMessage>, typed: Option<(usize, u8)>, cx: &mut Context<Self>) {
-        if next == self.messages {
-            return;
+    // Sends `next` when it differs, keeping it as the list shown until the snapshot echoes it;
+    // false when nothing went out. A click's change is refused here where the folder takes no
+    // edits, or the cards would part from the file and a typed title from its event.
+    fn send(
+        &mut self,
+        next: Vec<SioMessage>,
+        typed: Option<(usize, u8)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if next == self.messages || (typed.is_none() && held_text::refused(cx)) {
+            return false;
         }
         self.messages = next.clone();
         let mut edit = SectionEdit::new(Edit::SioMessages(next));
         edit.typed = typed;
         cx.emit(edit);
         cx.notify();
+        true
     }
 
     fn card(&self, ix: usize, card: &Card, cx: &mut Context<Self>) -> Div {
@@ -274,10 +328,12 @@ impl SioMessagesSection {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if ix < this.cards.len() {
+                    if ix >= this.cards.len() {
+                        return;
+                    }
+                    let next = sio_messages::remove(&this.messages, ix);
+                    if this.send(next, None, cx) {
                         this.cards.remove(ix);
-                        let next = sio_messages::remove(&this.messages, ix);
-                        this.send(next, None, cx);
                     }
                 })),
             );
