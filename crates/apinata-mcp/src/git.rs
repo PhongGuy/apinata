@@ -9,9 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use apinata_core::{
     ApprovalInbox, Branch, CancelFlag, Collection, FileDiff, FileStatus, GitError, GitOptions,
     GitState, PullRange, RemoteHost, RenameStatus, SecretRename, SecretStore, StageState,
-    SyncDirection, TargetState, Upstream, branches, collection_status_with, commit,
-    conflict_refusal, conflicts_under, file_diff_with, proxy_host, pull, push, remote_host,
-    settle_move, stage, switch_branch, sync_targets,
+    SwitchError, SyncDirection, SyncError, TargetState, Upstream, branches, collection_status_with,
+    commit, conflict_refusal, conflicts_under, failure_advice, file_diff_with, proxy_host, pull,
+    push, remote_host, settle_move, stage, switch_branch, sync_targets,
 };
 use schemars::JsonSchema;
 
@@ -395,7 +395,7 @@ pub(crate) fn switch(
         }
         _ => return Err(format!("{wanted} is ambiguous; use <remote>/<name>")),
     };
-    let done = switch_branch(root, row, options).map_err(|e| e.to_string())?;
+    let done = switch_branch(root, row, options).map_err(|e| switch_error(&e))?;
     let (upstream, tracks) = match done.upstream {
         Upstream::Created => ("created", None),
         Upstream::Kept => ("kept", None),
@@ -493,13 +493,36 @@ pub(crate) fn check_targets(
     Ok(())
 }
 
+/// The text of a failed switch, with core's advice when git's words have one.
+fn switch_error(e: &SwitchError) -> String {
+    match e {
+        SwitchError::Failed { stderr } => advised(e.to_string(), stderr),
+        _ => e.to_string(),
+    }
+}
+
+/// The text of a failed pull or push, with core's advice when git's words have one.
+fn sync_error(e: &SyncError) -> String {
+    match e {
+        SyncError::Failed { stderr } => advised(e.to_string(), stderr),
+        _ => e.to_string(),
+    }
+}
+
+fn advised(text: String, stderr: &str) -> String {
+    match failure_advice(stderr) {
+        Some(advice) => format!("{}\n{}", text.trim_end(), advice.text()),
+        None => text,
+    }
+}
+
 /// Fast-forward the current branch to its upstream, as core does.
 pub(crate) fn pull_branch(
     root: &Path,
     cancel: &CancelFlag,
     options: &GitOptions,
 ) -> Result<PulledDoc, String> {
-    let done = pull(root, cancel, options).map_err(|e| e.to_string())?;
+    let done = pull(root, cancel, options).map_err(|e| sync_error(&e))?;
     Ok(PulledDoc {
         branch: done.branch,
         upstream: done.upstream,
@@ -516,7 +539,7 @@ pub(crate) fn push_branch(
     cancel: &CancelFlag,
     options: &GitOptions,
 ) -> Result<PushedDoc, String> {
-    let done = push(root, None, cancel, options).map_err(|e| e.to_string())?;
+    let done = push(root, None, cancel, options).map_err(|e| sync_error(&e))?;
     Ok(PushedDoc {
         branch: done.branch,
         upstream: done.upstream,
