@@ -3987,6 +3987,11 @@ impl RenderOnce for Checkbox {
         };
         let labelled = label.is_some();
         let lock = self.lock.then(|| lock_look(checked, self.disabled, cx));
+        // Only the lock is an icon without words, so only it shows a name to the keyboard.
+        let card = (self.lock)
+            .then(|| self.tooltip.clone().or_else(|| a11y_label.clone()))
+            .flatten()
+            .map(|words| (self.id.clone(), icon_button::Card::new(words)));
         let indicator = CheckboxIndicator::new()
             .checked(checked)
             .disabled(self.disabled)
@@ -4113,7 +4118,13 @@ impl RenderOnce for Checkbox {
                     on_click(&!checked, window, cx);
                 })
             });
-        control_frame(base, parts, fg, window, cx).into_any_element()
+        let control = control_frame(base, parts, fg, window, cx);
+        match card {
+            Some((id, card)) => {
+                icon_button::named(id, control, &focus, Some(card), window, cx).into_any_element()
+            }
+            None => control.into_any_element(),
+        }
     }
 }
 

@@ -60,7 +60,6 @@ impl IconButton {
     }
 
     /// The icon it shows.
-    // The one caller of the kit's own that clippy lets through.
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the button the rule points to"
@@ -149,12 +148,12 @@ impl IconButton {
     }
 
     // The popup this button would show, or `None` when it has words of its own or no name.
-    fn card(&self) -> Option<Card> {
+    fn card(&mut self) -> Option<Card> {
         let words = self.tip.clone().or_else(|| self.name.clone())?;
         (!self.worded).then(|| Card {
-            id: tip_id(&self.id),
             words,
             placement: self.placement,
+            shortcut: self.shortcut.take(),
         })
     }
 }
@@ -310,58 +309,85 @@ impl RenderOnce for IconButton {
                 .read(cx)
                 .clone()
         });
-        let tip = window.use_keyed_state(self.id.clone(), cx, |_, _| Tip {
-            focus: focus.clone(),
-            quiet: false,
-        });
-        let focused = focus.is_focused(window);
-        tip.update(cx, |tip, _| {
-            tip.quiet &= focused;
-            tip.focus = focus.clone();
-        });
         let card = self.card();
-        let button = (self.button)
-            .track_focus(&focus)
-            // The button under the pointer is about to show the pointer's own popup.
-            .on_mouse_move(|_, window, cx| {
-                hush_tip(window, cx);
-            })
-            .into_any_element();
-        Named {
-            button,
-            card,
-            shortcut: self.shortcut,
-            tip,
+        let button = self.button.track_focus(&focus);
+        named(self.id, button, &focus, card, window, cx)
+    }
+}
+
+/// `control`, with id `id` and `focus` as its focus handle, showing `card` beside it while the
+/// keyboard's focus is on it.
+pub(super) fn named(
+    id: ElementId,
+    control: impl InteractiveElement + IntoElement,
+    focus: &FocusHandle,
+    card: Option<Card>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Named {
+    let tip = window.use_keyed_state(id.clone(), cx, |_, _| Tip {
+        focus: focus.clone(),
+        quiet: false,
+    });
+    let focused = focus.is_focused(window);
+    tip.update(cx, |tip, _| {
+        tip.quiet &= focused;
+        tip.focus = focus.clone();
+    });
+    let button = control
+        // The button under the pointer is about to show the pointer's own popup.
+        .on_mouse_move(|_, window, cx| {
+            hush_tip(window, cx);
+        })
+        .into_any_element();
+    Named {
+        id,
+        button,
+        card,
+        tip,
+    }
+}
+
+/// What a popup shows, and on which side.
+pub(super) struct Card {
+    words: SharedString,
+    placement: Option<Placement>,
+    shortcut: Option<Dress>,
+}
+
+impl Card {
+    /// A popup of `words` alone, on the side with room.
+    pub(super) fn new(words: SharedString) -> Self {
+        Self {
+            words,
+            placement: None,
+            shortcut: None,
         }
     }
 }
 
-struct Card {
+/// The button as it lays itself out, with its popup drawn from where this frame puts it.
+pub(super) struct Named {
     id: ElementId,
-    words: SharedString,
-    placement: Option<Placement>,
-}
-
-// The button as it lays itself out, with its popup drawn from where this frame puts it.
-struct Named {
     button: AnyElement,
     card: Option<Card>,
-    shortcut: Option<Dress>,
     tip: gpui_kit::Entity<Tip>,
 }
 
 impl Named {
     // Laid out on its own and deferred, so no scroll area cuts it off and the button, which the
     // kit sizes by its children, never changes with it.
-    fn draw_card(&mut self, card: Card, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn draw_card(&self, card: Card, at: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let Card {
-            id,
             words,
             placement,
+            shortcut,
         } = card;
+        // Made here, so only the one button that shows its name formats an id.
+        let id = tip_id(&self.id);
         let view =
             Tooltip::element(move |_, _| div().id(id.clone()).test_support().child(words.clone()))
-                .when_some(self.shortcut.take(), |card, dress| dress(card))
+                .when_some(shortcut, |card, dress| dress(card))
                 .build(window, cx);
         let mut popup = TooltipPositioner::new(at)
             .when_some(placement, |p, side| p.placement(side))
