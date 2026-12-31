@@ -1939,21 +1939,14 @@ pub fn face_button(
     tooltip: &str,
     action: Option<&dyn Action>,
     cx: &App,
-) -> Button {
+) -> IconButton {
     debug_assert!(!tooltip.trim().is_empty(), "the button needs a name");
-    let button = Button::new(id)
+    let button = IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
         .accessibility_label(tooltip.to_string());
-    let Some(action) = action else {
-        return button.tooltip(tooltip.to_string());
-    };
-    LAST_TIP_CONTEXT.with(|c| c.set(Some(ICON_TIP_CONTEXT)));
-    let owned = action.boxed_clone();
-    button
-        .tooltip_with_action(tooltip.to_string(), action, ICON_TIP_CONTEXT)
-        .on_click(move |_, window, cx| window.dispatch_action(owned.boxed_clone(), cx))
+    tipped(button, tooltip, action)
 }
 
 // `button` with `tooltip`; with an action, the tooltip shows its key and a click runs it.
