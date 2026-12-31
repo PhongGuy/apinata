@@ -2788,10 +2788,10 @@ When a file that changed on disk is reloaded while you type in it, the app holds
 those edits back and shows a banner with Apply mine and Discard. Saving does not
 answer it: the edits stay until you choose. A dot on a tab or a sidebar row means
 something there is not saved yet: an edit, edits held back, or a secret that has not
-reached the keychain or `.env`. Closing asks about edits, and about secrets of
-requests and settings. A secret typed in an environment is stored first; if that
-fails, the close stops once and says why, or the question for other unsaved work
-mentions it. A new request you never saved is kept for next time when you close the
+reached the keychain or `.env`. Closing asks about edits, about secrets of requests
+and settings, and about text still typed in a message title, a tag or a method. A
+secret typed in an environment is stored first; if that fails, the close stops once
+and says why, or the question for other unsaved work mentions it. A new request you never saved is kept for next time when you close the
 window, unless it has a secret that is not stored. Save all saves what it can and
 keeps the window open when edits are still held back or a secret could not be stored;
 an environment's secret keeps it open once.
