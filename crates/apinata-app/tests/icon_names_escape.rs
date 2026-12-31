@@ -111,6 +111,23 @@ fn an_escape_held_on_never_closes_the_dialog(cx: &mut TestAppContext) {
     }
 }
 
+// A modifier tapped meanwhile is on one repeat only. That one is no Escape, and the bare ones
+// after it are still the rest of the press that hid the name.
+#[gpui_kit::test]
+fn super_tapped_on_a_held_escape_never_closes_the_dialog(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    on_copy(cx, &s);
+    let presses = ["escape", "escape", "super-escape", "escape"];
+    for (ix, press) in presses.into_iter().enumerate() {
+        key_down(cx, s.win, press, false);
+        assert!(dialog_open(cx, s.win), "after press {ix}, {press}");
+    }
+    assert_eq!(popup(cx, s.win, "generate-code-copy"), None);
+    key_up(cx, s.win, "escape");
+    key_down(cx, s.win, "escape", false);
+    assert!(!dialog_open(cx, s.win), "a fresh press closes");
+}
+
 // With no popup up, Escape does at once what it always did.
 #[gpui_kit::test]
 fn without_a_name_showing_one_escape_closes(cx: &mut TestAppContext) {

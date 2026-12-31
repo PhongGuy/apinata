@@ -120,9 +120,11 @@ fn hides_name(
     cx: &mut App,
 ) -> bool {
     let rest = |h: &&mut Held| h.key == "escape" && !h.let_go(now);
-    if !press.modifiers.platform
-        && let Some(h) = held.as_mut().filter(rest)
-    {
+    if let Some(h) = held.as_mut().filter(rest) {
+        // Super held for one repeat makes it another key, and the bare ones after it still count.
+        if press.modifiers.platform {
+            return false;
+        }
         h.at = now;
         return true;
     }
