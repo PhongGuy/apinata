@@ -397,7 +397,11 @@ pub(super) fn finish(
         )),
     };
     let recorded = differing(top, &["diff-tree", "-r"], &[local, target], options)?;
-    let staged = differing(top, &["diff-index", "--cached"], &[local], options)?;
+    // Without an index git calls every file staged for deletion, which nobody asked for.
+    let staged = match has_index(top, options) {
+        true => differing(top, &["diff-index", "--cached"], &[local], options)?,
+        false => HashSet::new(),
+    };
     if !stands(top, local, options)? {
         return gone_on(new.is_some());
     }
@@ -427,6 +431,13 @@ pub(super) fn finish(
     drop((old, new));
     name_foreign(top, &work.changes);
     Ok(())
+}
+
+/// Whether the repository at `top` has its index file. `false` also when nobody can tell, since the
+/// undo then resets all of the index and leaves no deletion in it.
+fn has_index(top: &Path, options: &GitOptions) -> bool {
+    let named = run::git_paths(top, options, &["index"]);
+    matches!(named.as_deref(), Some([index]) if matches!(index.try_exists(), Ok(true)))
 }
 
 /// Git's paths that the comparison `call` of `ends` names. All of them, also submodules and what
@@ -470,7 +481,7 @@ fn stands(top: &Path, local: &str, options: &GitOptions) -> Result<bool, GitErro
         Ok(Some(held)) => return Err(locked(&held)),
         Err(why) => return Err(cannot(&why)),
     }
-    // The undo would clear the index and with it what the merge brought. Only aborting is offered:
+    // The undo would take back what the merge brought to the pull's files. Only aborting is offered:
     // a finished merge moves HEAD, and then what the pull left half written stays as an edit.
     match open_work(top, options)? {
         None => Ok(true),
@@ -4074,28 +4085,69 @@ mod tests {
 
     #[test]
     fn an_undo_leaves_what_is_staged_elsewhere() {
-        let bed = Bed::new();
-        // The team hides this submodule from every comparison that does not ask for it.
-        let hidden = "[submodule \"sub\"]\n\tpath = sub\n\turl = ./x\n\tignore = all\n";
-        fs::create_dir(bed.root.join("sub")).unwrap();
-        let point = |digit: &str| {
-            let entry = format!("160000,{},sub", digit.repeat(40));
-            bed.git(&["update-index", "--add", "--cacheinfo", &entry]);
-        };
-        point("1");
-        let texts = [("a.txt", Some("old text\n")), ("own.txt", Some("own\n"))];
-        let local = bed.commit(&[&texts[..], &[(".gitmodules", Some(hidden))]].concat());
-        point("2");
-        let target = bed.commit(&[("a.txt", Some("new text\n"))]);
-        started(&bed, &local, &target);
-        bed.write("a.txt", "new text\n");
-        bed.write("own.txt", "mine\n");
-        bed.git(&["add", "a.txt", "own.txt"]);
-        point("2");
-        settle_move(&bed.root, &bed.opts).unwrap();
-        assert_eq!(bed.status(), "M  own.txt\n");
-        assert_eq!(bed.read("a.txt"), "old text\n");
-        let sub = bed.git(&["ls-files", "-s", "sub"]);
-        assert!(sub.contains(&"1".repeat(40)), "{sub}");
+        // Git writes the index last, so most often it holds nothing of the pull yet.
+        for index_written in [true, false] {
+            let bed = Bed::new();
+            // The team hides this submodule from every comparison that does not ask for it.
+            let hidden = "[submodule \"sub\"]\n\tpath = sub\n\turl = ./x\n\tignore = all\n";
+            fs::create_dir(bed.root.join("sub")).unwrap();
+            let point = |digit: &str| {
+                let entry = format!("160000,{},sub", digit.repeat(40));
+                bed.git(&["update-index", "--add", "--cacheinfo", &entry]);
+            };
+            point("1");
+            let texts = [("a.txt", Some("old text\n")), ("own.txt", Some("own\n"))];
+            let local = bed.commit(&[&texts[..], &[(".gitmodules", Some(hidden))]].concat());
+            point("2");
+            let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+            started(&bed, &local, &target);
+            bed.write("a.txt", "new text\n");
+            bed.write("own.txt", "mine\n");
+            bed.git(&["add", "own.txt"]);
+            if index_written {
+                bed.git(&["add", "a.txt"]);
+                point("2");
+            }
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.status(), "M  own.txt\n", "{index_written}");
+            assert_eq!(bed.read("a.txt"), "old text\n");
+            let sub = bed.git(&["ls-files", "-s", "sub"]);
+            assert!(sub.contains(&"1".repeat(40)), "{sub}");
+        }
+    }
+
+    // `add -A` does not take an ignored file back in, so a commit would delete it for everybody.
+    #[test]
+    fn an_undo_without_an_index_leaves_no_file_staged_for_deletion() {
+        for linked in [false, true] {
+            let bed = Bed::new();
+            bed.write(".gitignore", "*.log\n");
+            bed.write("kept.log", "kept\n");
+            bed.git(&["add", "-f", "kept.log"]);
+            let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+            let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+            let side = bed.dir().join("side");
+            let at = if linked { &side } else { &bed.root };
+            if linked {
+                let add = [
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    side.to_str().unwrap(),
+                    &local,
+                ];
+                bed.git(&add);
+            } else {
+                bed.git(&["reset", "-q", "--hard", &local]);
+            }
+            make_ref(at, &local, &target, &bed.opts).unwrap();
+            fs::write(at.join("a.txt"), "new text\n").unwrap();
+            fs::remove_file(git_dir(at, &bed.opts).unwrap().join("index")).unwrap();
+            settle_move(at, &bed.opts).unwrap();
+            let status = bed.git(&["-C", at.to_str().unwrap(), "status", "--porcelain"]);
+            assert_eq!(status, "", "linked: {linked}");
+            assert_eq!(fs::read_to_string(at.join("a.txt")).unwrap(), "old text\n");
+        }
     }
 }
