@@ -2606,7 +2606,7 @@ impl Shell {
 
     // Manage environments, locked with a tip saying why while no collection is open, as the
     // collection's environment select beside it is.
-    fn environments_button(&self, cx: &App) -> Button {
+    fn environments_button(&self, cx: &App) -> ui::IconButton {
         if self.workspace.read(cx).current_root().is_some() {
             return icon_button(
                 "environments",

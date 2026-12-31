@@ -3662,7 +3662,7 @@ impl ResponsePane {
                                     })
                                 };
                             // The slot and height give the button's focus ring room on every side.
-                            let room = |id: &'static str, b: Button| {
+                            let room = |id: &'static str, b: ui::IconButton| {
                                 Followed::new(
                                     id,
                                     &follow,
@@ -6866,7 +6866,11 @@ fn har_button(blocked: Option<&str>, cx: &App) -> AnyElement {
 
 // Save response as example: enabled for a whole response under the size limit of a request that
 // can hold examples, otherwise disabled with a tooltip saying why (`blocked` first).
-fn save_example_button(response: &Response, blocked: Option<&'static str>, cx: &App) -> Button {
+fn save_example_button(
+    response: &Response,
+    blocked: Option<&'static str>,
+    cx: &App,
+) -> ui::IconButton {
     let id = "response-save-example";
     if blocked.is_none() && save_example::can_save(Some(response)) {
         return ui::icon_button(

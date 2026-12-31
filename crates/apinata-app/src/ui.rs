@@ -1928,7 +1928,7 @@ pub fn icon_button(
     tooltip: &str,
     action: Option<&dyn Action>,
     cx: &App,
-) -> Button {
+) -> IconButton {
     tipped(icon_base(id, icon, tooltip, cx), tooltip, action)
 }
 
@@ -1946,11 +1946,18 @@ pub fn face_button(
         .ghost()
         .compact()
         .accessibility_label(tooltip.to_string());
-    tipped(button, tooltip, action)
+    let Some(action) = action else {
+        return button.tooltip(tooltip.to_string());
+    };
+    LAST_TIP_CONTEXT.with(|c| c.set(Some(ICON_TIP_CONTEXT)));
+    let owned = action.boxed_clone();
+    button
+        .tooltip_with_action(tooltip.to_string(), action, ICON_TIP_CONTEXT)
+        .on_click(move |_, window, cx| window.dispatch_action(owned.boxed_clone(), cx))
 }
 
 // `button` with `tooltip`; with an action, the tooltip shows its key and a click runs it.
-fn tipped(button: Button, tooltip: &str, action: Option<&dyn Action>) -> Button {
+fn tipped(button: IconButton, tooltip: &str, action: Option<&dyn Action>) -> IconButton {
     match action {
         Some(action) => {
             let owned = action.boxed_clone();
@@ -1965,13 +1972,13 @@ fn tipped(button: Button, tooltip: &str, action: Option<&dyn Action>) -> Button 
 }
 
 // An icon button with no tooltip yet, named by its tooltip's words.
-fn icon_base(id: impl Into<ElementId>, icon: IconName, tooltip: &str, cx: &App) -> Button {
+fn icon_base(id: impl Into<ElementId>, icon: IconName, tooltip: &str, cx: &App) -> IconButton {
     // The kit names a button from its label or `accessibility_label`, never its tooltip, so
     // an icon-only button would be nameless without this.
     debug_assert!(!tooltip.trim().is_empty(), "an icon button needs a tooltip");
     // Square by its height, so an out-of-flow child, which sizes it as a labelled button, and
     // the ring's reserved border leave it as wide as it is tall.
-    Button::new(id)
+    IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -1989,7 +1996,7 @@ pub fn swap_icon_button(
     icon: IconName,
     tooltip: &str,
     cx: &App,
-) -> Button {
+) -> IconButton {
     // An icon-only button sizes itself square only without children; the compact padding
     // around the one icon comes to the same square.
     icon_button(id, icon, tooltip, None, cx).child(
@@ -2084,7 +2091,12 @@ impl KeyTooltip for Button {
 
 /// An [`icon_button`] whose tooltip is `tip`, for an action bound in a context the kit's
 /// tooltip lookup cannot name. It dispatches nothing; the caller handles the click.
-pub fn key_icon_button(id: impl Into<ElementId>, icon: IconName, tip: KeyTip, cx: &App) -> Button {
+pub fn key_icon_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    tip: KeyTip,
+    cx: &App,
+) -> IconButton {
     icon_base(id, icon, &tip.label, cx).key_tooltip(tip)
 }
 
@@ -2369,7 +2381,7 @@ pub fn strip_overflow(
     cx: &App,
 ) -> impl IntoElement {
     let on_pick = Rc::new(on_pick);
-    let chevron = Button::new(id)
+    let chevron = IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -2399,12 +2411,12 @@ pub fn strip_overflow(
 
 /// `button` as a square with sides of `side`. A locked button is laid out as one with a label,
 /// whose own least width and padding must go too.
-pub(crate) fn square_button(button: Button, side: Rems) -> Button {
+pub(crate) fn square_button(button: IconButton, side: Rems) -> IconButton {
     button.size(side).min_w(side).p_0()
 }
 
 /// `button` as the square a table row holds at the chosen density.
-pub(crate) fn table_button(button: Button, cx: &App) -> Button {
+pub(crate) fn table_button(button: IconButton, cx: &App) -> IconButton {
     square_button(button, crate::style::table_button(cx))
 }
 

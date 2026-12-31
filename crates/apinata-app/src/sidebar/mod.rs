@@ -4836,7 +4836,7 @@ fn run_button(
     entry: MenuEntry,
     n: &Node,
     view: &WeakEntity<Sidebar>,
-) -> Button {
+) -> ui::IconButton {
     let (view, node) = (view.clone(), n.clone());
     // Off the Tab order so a big tree is one stop; Shift+Enter runs the selected row instead.
     let button = ui::key_icon_button(id, IconName::Play, run_tooltip(command, cx), cx);
@@ -4851,7 +4851,7 @@ fn run_button(
 }
 
 /// `button` as a square that leaves 1 px of its sidebar row free above and below.
-fn row_sized(button: Button, cx: &App) -> Button {
+fn row_sized(button: ui::IconButton, cx: &App) -> ui::IconButton {
     ui::square_button(button, style::sidebar_row(cx) - style::SPACE_0)
 }
 

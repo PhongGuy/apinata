@@ -442,6 +442,7 @@ mod http_version_display;
 mod http_version_prefs;
 mod icon_button_names;
 mod icon_names;
+mod icon_names_bars;
 mod icon_strip;
 mod image_guard;
 mod ime_refresh;
