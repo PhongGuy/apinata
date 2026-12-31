@@ -298,7 +298,7 @@ pub(crate) fn active_tab_commands(tabs: &Tabs) -> TabCommands {
 }
 
 /// A save sent on close: the tab closes once the snapshot acknowledging `command`, the last
-/// of its saves, shows every target of the tab clean.
+/// of its saves, shows every target of the tab clean and no box in it holds new text.
 struct PendingSave {
     tab: TabId,
     root: PathBuf,
@@ -1040,10 +1040,10 @@ impl TabArea {
     }
 
     // Each workspace change settles the saves it acknowledged (a still dirty target is a
-    // failed save, so its tab stays) and drops the editors of tabs that are gone. A settings
-    // or runner view whose folder was renamed is dropped too and rebuilt on the new path;
-    // request editors follow their tab by id and are kept. Runner views are made at once, so
-    // a run can start before the tab is first drawn.
+    // failed save, and text typed since is not in it, so its tab stays) and drops the editors
+    // of tabs that are gone. A settings or runner view whose folder was renamed is dropped too
+    // and rebuilt on the new path; request editors follow their tab by id and are kept. Runner
+    // views are made at once, so a run can start before the tab is first drawn.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ws = self.workspace.read(cx);
         // Runs on every notify, so it is one id compare and acts only on a real switch: the
@@ -1060,18 +1060,20 @@ impl TabArea {
         }
         let ws = self.workspace.read(cx);
         let mut close = Vec::new();
-        self.pending.retain(|p| {
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain(|p| {
             let Some(entry) = ws.tabs().get(p.tab) else {
                 return false;
             };
             let acked = ws
                 .snapshot(&p.root, cx)
                 .is_some_and(|s| s.acked >= p.command);
-            if acked && dirty_targets(ws, entry, cx).is_empty() {
+            if acked && dirty_targets(ws, entry, cx).is_empty() && !self.holds_unsent(p.tab, cx) {
                 close.push(p.tab);
             }
             !acked
         });
+        self.pending = pending;
         // A tab that turned between a request and a broken file gets the other view.
         let dropped = self.editors.extract_if(|id, (kind, view)| {
             !ws.tabs().get(*id).is_some_and(|e| {
@@ -2721,9 +2723,8 @@ impl TabArea {
             .filter(|e| !e.pinned && !self.is_dirty(e, cx))
             .map(|e| e.id)
             .collect();
-        // A tab whose pending OAuth secret just became an edit is no longer saved.
-        let owed = self.store_pending_secrets(&clean, false, cx);
-        let clean: Vec<TabId> = clean.into_iter().filter(|id| !owed.contains(id)).collect();
+        // Only typing in an environment is left here: text any other box holds keeps its tab out.
+        self.store_pending_secrets(&clean, false, cx);
         self.close_stored(clean, window, cx);
     }
 

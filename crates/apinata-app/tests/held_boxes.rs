@@ -8,9 +8,10 @@ use apinata_app::config_editor::ConfigSection;
 use apinata_app::keymap::{DiscardChanges, SaveActive};
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_app::snapshot::Waiting;
-use apinata_app::tab_area::{CloseTab, SaveAll};
+use apinata_app::tab_area::{CloseSavedTabs, CloseTab, SaveAll};
 use apinata_app::tabs::TabKind;
 use gpui_kit::component::input::InputEvent;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Context, ElementId, Entity, TestAppContext, Window};
 use support::*;
 
@@ -417,4 +418,58 @@ fn a_tag_and_a_method_are_both_saved(cx: &mut TestAppContext) {
     let text = file(&s, method);
     assert!(text.contains(method.written), "{text}");
     assert!(text.contains(tag.written), "{text}");
+}
+
+#[gpui_kit::test]
+fn closing_the_saved_tabs_leaves_the_text_in_its_box(cx: &mut TestAppContext) {
+    for held in boxes() {
+        let (_col, s) = app(cx);
+        let other = if held.file == "a.yml" {
+            "echo.yml"
+        } else {
+            "a.yml"
+        };
+        open_tab(cx, &s.ws, &s.root, other);
+        type_in(cx, &s, &held);
+        assert_eq!(tabs(cx, &s), 2, "{}", held.id);
+        act(cx, &s, CloseSavedTabs);
+        assert_eq!(tab_names(cx, &s.ws), [held.file], "{}", held.id);
+        assert!(holding(cx, &s) && !edited(cx, &s), "{}: sent", held.id);
+        assert_eq!(drawn_text(cx, s.win, held.id.clone()), held.typed);
+    }
+}
+
+// The save is on its way while the text is typed: the tab may not close on its answer.
+#[gpui_kit::test]
+fn text_typed_while_a_closing_tab_is_saved_keeps_it_open(cx: &mut TestAppContext) {
+    let boxes = boxes();
+    let held = &boxes[0];
+    let (_col, s) = typed(cx, held);
+    act(cx, &s, CloseTab);
+    let win = confirm_window(cx).expect("no question asked");
+    cx.update_window(win, |_, w, cx| w.click("confirm-save", cx))
+        .unwrap();
+    let sending = |cx: &mut TestAppContext| {
+        s.ws.read_with(cx, |w, cx| {
+            w.unsaved(Some(&s.root), cx).iter().any(|u| u.pending > 0)
+        })
+    };
+    while !sending(cx) {
+        assert!(cx.executor().tick(), "the save is sent");
+    }
+    replace_input(cx, s.win, None, held.id.clone(), "later");
+    assert!(sending(cx), "typed before the save is answered");
+    settle(cx);
+    let text = file(&s, held);
+    assert!(text.contains(held.written), "{text}");
+    assert_eq!(tabs(cx, &s), 1, "the tab closed over the new text");
+    assert!(holding(cx, &s));
+    act(cx, &s, SaveActive);
+    settle(cx);
+    let text = file(&s, held);
+    assert!(text.contains("title: later\n"), "{text}");
+    assert_eq!(tabs(cx, &s), 1, "a later save closes nothing");
+    act(cx, &s, CloseTab);
+    assert!(!confirm_open(cx), "nothing is unsaved");
+    assert_eq!(tabs(cx, &s), 0, "a later close goes through");
 }
