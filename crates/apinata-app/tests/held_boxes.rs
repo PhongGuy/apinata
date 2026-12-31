@@ -3,7 +3,8 @@
 
 use crate::support;
 
-use apinata_app::command::Target;
+use apinata_app::actor::Faults;
+use apinata_app::command::{Command, Target};
 use apinata_app::config_editor::ConfigSection;
 use apinata_app::keymap::{DiscardChanges, SaveActive};
 use apinata_app::request_editor::{RequestEditor, Section};
@@ -439,6 +440,20 @@ fn closing_the_saved_tabs_leaves_the_text_in_its_box(cx: &mut TestAppContext) {
     }
 }
 
+/// Whether a command is on its way, unanswered.
+fn sending(cx: &mut TestAppContext, s: &Started) -> bool {
+    s.ws.read_with(cx, |w, cx| {
+        w.unsaved(Some(&s.root), cx).iter().any(|u| u.pending > 0)
+    })
+}
+
+/// Runs the app just until a command is on its way.
+fn until_sending(cx: &mut TestAppContext, s: &Started) {
+    while !sending(cx, s) {
+        assert!(cx.executor().tick(), "nothing is sent");
+    }
+}
+
 // The save is on its way while the text is typed: the tab may not close on its answer.
 #[gpui_kit::test]
 fn text_typed_while_a_closing_tab_is_saved_keeps_it_open(cx: &mut TestAppContext) {
@@ -449,16 +464,9 @@ fn text_typed_while_a_closing_tab_is_saved_keeps_it_open(cx: &mut TestAppContext
     let win = confirm_window(cx).expect("no question asked");
     cx.update_window(win, |_, w, cx| w.click("confirm-save", cx))
         .unwrap();
-    let sending = |cx: &mut TestAppContext| {
-        s.ws.read_with(cx, |w, cx| {
-            w.unsaved(Some(&s.root), cx).iter().any(|u| u.pending > 0)
-        })
-    };
-    while !sending(cx) {
-        assert!(cx.executor().tick(), "the save is sent");
-    }
+    until_sending(cx, &s);
     replace_input(cx, s.win, None, held.id.clone(), "later");
-    assert!(sending(cx), "typed before the save is answered");
+    assert!(sending(cx, &s), "typed before the save is answered");
     settle(cx);
     let text = file(&s, held);
     assert!(text.contains(held.written), "{text}");
@@ -472,4 +480,138 @@ fn text_typed_while_a_closing_tab_is_saved_keeps_it_open(cx: &mut TestAppContext
     act(cx, &s, CloseTab);
     assert!(!confirm_open(cx), "nothing is unsaved");
     assert_eq!(tabs(cx, &s), 0, "a later close goes through");
+}
+
+/// Writes `text` to the file of `held`, as a pull would, and has the app read it.
+fn change_outside(cx: &mut TestAppContext, s: &Started, held: &Held, text: &str) {
+    let path = s.root.join(held.file);
+    std::fs::write(&path, text).unwrap();
+    s.ws.update(cx, |w, cx| w.send(&s.root, Command::Reload(vec![path]), cx));
+    cx.run_until_parked();
+    frame(cx, s.win);
+}
+
+fn method_of(cx: &mut TestAppContext, s: &Started) -> String {
+    view_of(cx, &s.ws, &s.root, "a.yml").method.clone()
+}
+
+/// `typed` for the method box, saved, and the file's method then set to PATCH from outside.
+fn patched_after_a_save(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
+    let held = &boxes()[5];
+    let (col, s) = typed(cx, held);
+    act(cx, &s, SaveActive);
+    let saved = file(&s, held);
+    assert!(saved.contains(held.written), "{saved}");
+    let patched = saved.replace(held.written, "method: PATCH\n");
+    change_outside(cx, &s, held, &patched);
+    assert_eq!(method_of(cx, &s), "PATCH");
+    (col, s)
+}
+
+#[gpui_kit::test]
+fn a_saved_method_is_not_held_again_when_the_file_gets_another(cx: &mut TestAppContext) {
+    let (_col, s) = patched_after_a_save(cx);
+    assert_eq!(drawn_text(cx, s.win, "custom-method"), "purge");
+    assert!(!holding(cx, &s), "the text was sent already");
+    act(cx, &s, SaveActive);
+    assert_eq!(method_of(cx, &s), "PATCH");
+}
+
+#[gpui_kit::test]
+fn leaving_the_field_of_a_saved_method_does_not_send_it_again(cx: &mut TestAppContext) {
+    let (_col, s) = patched_after_a_save(cx);
+    press_key(cx, s.win, "enter");
+    assert!(!present(cx, s.win, "custom-method"), "Enter closes it");
+    assert_eq!(method_of(cx, &s), "PATCH");
+    assert!(!edited(cx, &s));
+}
+
+#[gpui_kit::test]
+fn a_saved_method_typed_over_with_the_same_text_is_held(cx: &mut TestAppContext) {
+    let held = &boxes()[5];
+    let (_col, s) = patched_after_a_save(cx);
+    // In two goes, as keys arrive: one go over the text would show the box no change at all.
+    for text in ["p", held.typed] {
+        replace_input(cx, s.win, None, held.id.clone(), text);
+    }
+    assert!(holding(cx, &s));
+    act(cx, &s, SaveActive);
+    let text = file(&s, held);
+    assert!(text.contains(held.written), "{text}");
+}
+
+// The first method is still on its way when the second is typed.
+#[gpui_kit::test]
+fn a_method_typed_while_another_is_on_its_way_is_held(cx: &mut TestAppContext) {
+    let held = &boxes()[5];
+    // The second text is the method the file still has, which the first is about to replace.
+    for (second, written) in [("patch", "method: PATCH\n"), ("get", "method: GET\n")] {
+        for save in [false, true] {
+            let (_col, s) = typed(cx, held);
+            cx.update_window(s.win, |_, w, cx| {
+                w.dispatch_action(Box::new(SaveActive), cx)
+            })
+            .unwrap();
+            until_sending(cx, &s);
+            replace_input(cx, s.win, None, held.id.clone(), second);
+            assert!(sending(cx, &s), "{second}: typed before the answer");
+            assert!(holding(cx, &s), "{second}: not held");
+            match save {
+                true => act(cx, &s, SaveActive),
+                false => act(cx, &s, CloseSavedTabs),
+            }
+            assert_eq!(tabs(cx, &s), 1, "{second}: closed over the text");
+            assert_eq!(holding(cx, &s), !save, "{second}");
+            let text = file(&s, held);
+            assert_eq!(text.contains(written), save, "{second}: {text}");
+        }
+    }
+}
+
+// Core refuses a method on such a request, and then every save of it.
+#[gpui_kit::test]
+fn a_method_is_not_held_on_a_kind_that_has_none(cx: &mut TestAppContext) {
+    let held = &boxes()[5];
+    let (_col, s) = typed(cx, held);
+    let http = file(&s, held);
+    let socket = ws_item("ws://127.0.0.1:1");
+    change_outside(cx, &s, held, &socket);
+    assert!(!holding(cx, &s), "a WebSocket request has no method");
+    act(cx, &s, SaveActive);
+    assert!(!edited(cx, &s), "nothing was sent");
+    assert_eq!(file(&s, held), socket);
+    change_outside(cx, &s, held, &http);
+    assert_eq!(drawn_text(cx, s.win, "custom-method"), held.typed);
+    assert!(holding(cx, &s), "the text is still there");
+}
+
+thread_local! {
+    static STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[gpui_kit::test]
+fn a_method_whose_edit_never_arrived_is_held_again(cx: &mut TestAppContext) {
+    let held = &boxes()[5];
+    let (_col, s) = app(cx);
+    let root = s.root.clone();
+    STOP.set(false);
+    s.ws.update(cx, |w, cx| {
+        w.close(&root, cx);
+        w.set_open_faults(Faults {
+            publish: Some(|_| assert!(!STOP.get(), "publish exploded")),
+            ..Faults::default()
+        });
+        w.open(root.clone(), cx);
+    });
+    cx.run_until_parked();
+    type_in(cx, &s, held);
+    STOP.set(true);
+    act(cx, &s, SaveActive);
+    assert_eq!(drawn_text(cx, s.win, "custom-method"), held.typed);
+    assert!(
+        holding(cx, &s),
+        "the edit was lost, so its text still counts"
+    );
+    act(cx, &s, CloseTab);
+    assert!(confirm_open(cx), "no question asked");
 }

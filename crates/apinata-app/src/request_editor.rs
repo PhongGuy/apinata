@@ -395,6 +395,8 @@ pub struct RequestEditor {
     custom_error: Option<SharedString>,
     // The draft text the refusal was raised for.
     custom_error_for: Option<SharedString>,
+    // The text of the open custom method field that a save sent, until it is typed over.
+    custom_sent: Option<SentMethod>,
     params: Entity<KvTable>,
     headers: Entity<KvTable>,
     default_headers: Entity<DefaultHeadersSection>,
@@ -832,13 +834,16 @@ impl RequestEditor {
                 &custom_method,
                 window,
                 |this, input, event: &InputEvent, _, cx| {
-                    // An edit of the draft retires the refusal shown for the old one. Enter
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    // An edit of the draft retires what is known of the old one. Enter
                     // re-emits Change with the text unchanged, which must not.
-                    if matches!(event, InputEvent::Change)
-                        && this.custom_error_for.as_deref() != Some(input.read(cx).value().as_ref())
-                    {
+                    let text = input.read(cx).value();
+                    if this.custom_error_for.as_ref() != Some(&text) {
                         this.custom_error = None;
                     }
+                    this.custom_sent.take_if(|sent| sent.text != text);
                 },
             ),
             held_text::watch(
@@ -864,8 +869,7 @@ impl RequestEditor {
                             return;
                         }
                         // A user pick supersedes any draft; undo refreshes leave it alone.
-                        this.custom_method
-                            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                        this.empty_custom_method(window, cx);
                         this.set_method(method, window, cx);
                     }
                 },
@@ -1143,6 +1147,7 @@ impl RequestEditor {
             custom_open: false,
             custom_error: None,
             custom_error_for: None,
+            custom_sent: None,
             params,
             headers,
             default_headers,
@@ -2064,12 +2069,18 @@ impl RequestEditor {
 
     /// Closes the custom method field without changing the method (Escape).
     pub fn cancel_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.custom_method
-            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
-        self.custom_error = None;
+        self.empty_custom_method(window, cx);
         self.custom_open = false;
         self.method_focus(cx).focus(window, cx);
         cx.notify();
+    }
+
+    // Empties the custom method field and forgets what was refused or sent of its text.
+    fn empty_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.custom_method
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.custom_error = None;
+        self.custom_sent = None;
     }
 
     // Rebuilds the picker's rows around `method` and selects it; the select's setters do not
@@ -2098,9 +2109,13 @@ impl RequestEditor {
     }
 
     /// Commits the custom method input (Enter and blur): a valid verb becomes the request's
-    /// method and the field closes, as an empty one does; one the request has already is not
-    /// sent again. An invalid one shows an error, changes nothing and keeps the field open.
+    /// method and the field closes, as an empty one does; one a save sent, or the request has,
+    /// is not sent again. An invalid one shows an error, changes nothing and keeps the field
+    /// open. On a kind of request without a method the field is not drawn and keeps its text.
     pub fn commit_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind(cx).is_session() {
+            return;
+        }
         let text = self.custom_method.read(cx).value().to_string();
         if text.is_empty() {
             self.custom_error = None;
@@ -2109,12 +2124,11 @@ impl RequestEditor {
             return;
         }
         match apinata_core::normalize_method(&text) {
-            Ok(method) => {
-                self.custom_method
-                    .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+            Ok(_) => {
+                let owed = self.owed_method(cx);
+                self.empty_custom_method(window, cx);
                 self.custom_open = false;
-                self.custom_error = None;
-                if !self.has_method(&method, cx) {
+                if let Some(method) = owed {
                     self.set_method(&method, window, cx);
                 }
             }
@@ -2126,20 +2140,35 @@ impl RequestEditor {
         cx.notify();
     }
 
-    // Whether `method` is the request's, with no other on its way.
-    fn has_method(&self, method: &str, cx: &App) -> bool {
-        !self.busy(Field::Method, cx) && self.view(cx).is_some_and(|v| v.method == method)
+    // The method typed in the open field that would change the request's.
+    fn held_method(&self, cx: &App) -> Option<String> {
+        self.owed_method(cx).filter(|_| self.custom_open)
     }
 
-    // The method typed in the open field that would change the request's; none while an edit of
-    // the method is on its way, or for text that is no method.
-    fn held_method(&self, cx: &App) -> Option<String> {
-        if !self.custom_open || self.busy(Field::Method, cx) {
+    // The method the custom field's text still has to send: none for text that is no method or
+    // was sent as it stands, or on a kind of request without one. While another method is on its
+    // way the request's own says nothing, so any other text is owed.
+    fn owed_method(&self, cx: &App) -> Option<String> {
+        let text = self.custom_method.read(cx).value();
+        if self.kind(cx).is_session() || self.sent_method(&text, cx) {
             return None;
         }
-        let text = self.custom_method.read(cx).value();
         let method = apinata_core::normalize_method(&text).ok()?;
-        (!self.has_method(&method, cx)).then_some(method)
+        let has = !self.busy(Field::Method, cx)
+            && self.view(cx).is_some_and(|view| view.method == method);
+        (!has).then_some(method)
+    }
+
+    // Whether a save sent `text`, and its edit is on its way or was answered. One that a stopped
+    // collection never answers was lost, so its text still counts as typed.
+    fn sent_method(&self, text: &SharedString, cx: &App) -> bool {
+        let Some(sent) = self.custom_sent.as_ref().filter(|s| s.text == *text) else {
+            return false;
+        };
+        let answered = self.target(cx).is_some_and(|(root, _)| {
+            (self.workspace.read(cx).snapshot(&root, cx)).is_some_and(|s| s.acked >= sent.command)
+        });
+        answered || self.busy(Field::Method, cx)
     }
 
     /// Sends `rows` as the new contents of `section` and clears its refusal message; a
@@ -2622,10 +2651,15 @@ impl RequestEditor {
             sent = true;
         }
         // The field stays open with its text, so the caret keeps its place.
-        if let Some(method) = self.held_method(cx) {
-            self.custom_error = None;
-            self.send_edit(Edit::Method(method), None, cx);
-            sent = true;
+        if let Some(method) = self.held_method(cx)
+            && let Some((_, item)) = self.target(cx)
+        {
+            let edit = Edit::Method(method);
+            self.track(&edit, None, cx);
+            let text = self.custom_method.read(cx).value();
+            self.custom_sent =
+                (self.dispatch(edit, None, item, cx)).map(|command| SentMethod { command, text });
+            sent |= self.custom_sent.is_some();
         }
         self.commit_held_title(cx) || sent
     }
@@ -2685,8 +2719,7 @@ impl RequestEditor {
             (self.sio_messages).update(cx, |s, cx| s.discard_titles(window, cx));
             (self.grpc_messages).update(cx, |s, cx| s.discard_titles(window, cx));
             (self.mcp_calls).update(cx, |s, cx| s.discard_title(window, cx));
-            (self.custom_method).update(cx, |s, cx| s.set_value(String::new(), window, cx));
-            self.custom_error = None;
+            self.empty_custom_method(window, cx);
             cx.notify();
         }
     }
@@ -3486,6 +3519,14 @@ fn body_typing(before: &Edit, edit: &Edit) -> bool {
     };
     let form = |b: &BodySpec| matches!(b, BodySpec::FormUrlEncoded(_) | BodySpec::Multipart(_));
     std::mem::discriminant(old) == std::mem::discriminant(new) && !form(new)
+}
+
+// What a save sent of the custom method field, which stays open with its text.
+struct SentMethod {
+    // The edit's id.
+    command: u64,
+    // The field's text as it was sent.
+    text: SharedString,
 }
 
 // A move to a secret sent and not yet named by the actor.
