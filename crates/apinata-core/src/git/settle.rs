@@ -1504,6 +1504,22 @@ fn deleted(changes: &[Change]) -> impl Iterator<Item = &Change> {
     changes.iter().filter(gone)
 }
 
+/// The files of `local` that neither HEAD nor the index has and that are still here, as the user
+/// reads them.
+pub(super) fn still_here(
+    top: &Path,
+    local: &str,
+    options: &GitOptions,
+) -> Result<Vec<String>, String> {
+    let head = head_id(top, options).map_err(|e| e.to_string())?;
+    let changes = changes(top, local, &head, options)?;
+    let taken = Taken::read(top, options)?;
+    let rels = deleted(&changes).filter_map(|c| rel_path(&c.path).ok());
+    let here =
+        |rel: &PathBuf| still_there(&top.join(rel)) && !matches!(taken.has(top, rel), Ok(true));
+    Ok(rels.filter(here).map(|rel| shown(&rel)).collect())
+}
+
 /// Whether something that is no folder is still at one of `gone`. One look at the disk each.
 fn any_left(gone: &[PathBuf]) -> bool {
     gone.iter().any(|path| still_there(path))

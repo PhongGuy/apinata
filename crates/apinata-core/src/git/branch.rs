@@ -892,18 +892,66 @@ impl Ends {
         let id = |name: &str| settle::full_id(at, name, opts).map_err(from_git);
         if id("HEAD")? != self.local || current_head(at, opts) != self.before {
             return failed(
-                "Another program switched or committed meanwhile. Nothing was changed. Try again."
+                "Another program switched or committed meanwhile. This switch changed no file. \
+                 Try again."
                     .to_owned(),
             );
         }
         if id(&self.onto)?.as_deref() != Some(self.target.as_str()) {
-            let name = self.onto.strip_prefix("refs/heads/").unwrap_or(&self.onto);
+            let name = self.name();
             return failed(format!(
                 "Another program changed or deleted the branch {name} meanwhile. No file was \
                  changed. Try again."
             ));
         }
         Ok(())
+    }
+
+    /// The name of the branch to switch to.
+    fn name(&self) -> &str {
+        self.onto.strip_prefix("refs/heads/").unwrap_or(&self.onto)
+    }
+
+    /// The commit that this switch took HEAD to, where `earlier` is HEAD's reflog from before it. Not
+    /// HEAD itself, since a hook or another program can commit or switch right after, and a file
+    /// that this takes out of git is no old one. `None` when nobody can tell.
+    fn landed(&self, top: &Path, earlier: Option<&[String]>, opts: &GitOptions) -> Option<String> {
+        let ours = || {
+            let (earlier, now) = (earlier?, reflog(top, opts)?);
+            // The newest come first. The oldest new one is ours if it also says so.
+            let (new, old) = now.split_at_checked(now.len().checked_sub(earlier.len())?)?;
+            let (commit, words) = new.last().filter(|_| old == earlier)?.split_once(' ')?;
+            let from = match &self.before {
+                Some(before) => before.strip_prefix("refs/heads/").unwrap_or(before),
+                None => self.local.as_deref()?,
+            };
+            let said = format!("}} checkout: moving from {from} to {}", self.name());
+            words.ends_with(&said).then(|| commit.to_owned())
+        };
+        let head = || settle::full_id(top, "HEAD", opts).ok().flatten();
+        ours().or_else(|| head().filter(|head| *head == self.target))
+    }
+
+    /// What [`Switched::left`] says when nobody can tell which commit the switch went to. Such
+    /// files are only named: no record holds commits up for them.
+    fn unsure(&self, top: &Path, opts: &GitOptions) -> Option<String> {
+        let (name, files) = (
+            self.name(),
+            settle::still_here(top, self.local.as_deref()?, opts),
+        );
+        match files {
+            Ok(files) if files.is_empty() => None,
+            Ok(files) => Some(format!(
+                "You are on {name} now. Not in its last commit, but still here: {}. Apinata can't \
+                 tell whether that is old or kept on purpose. Look before you commit, and delete \
+                 what is old.",
+                path_list(&files)
+            )),
+            Err(_) => Some(format!(
+                "You are on {name} now, but git could not say whether old files are still here. \
+                 Look at the new files before you commit, and delete what is old."
+            )),
+        }
     }
 }
 
@@ -965,6 +1013,8 @@ impl Recorded {
         let target = ends.target.as_str();
         let id = settle::make_ref(&top, &local, target, opts).map_err(from_git)?;
         let forget = || drop(settle::drop_ref(&top, settle::MOVE_REF, &id, opts));
+        // Before the look at both ends, so that nothing gets in between unseen.
+        let earlier = reflog(&top, opts);
         // The record is of no use to a switch between other commits.
         if let Err(e) = ends.stand(&top, opts) {
             forget();
@@ -979,11 +1029,16 @@ impl Recorded {
         let Err(e) = run.or_else(|e| if there() { Ok(()) } else { Err(e) }) else {
             // Never undone from here on. What this can't close the next settling call does.
             // Git reads the branch by itself, so it may have gone to a commit nobody checked.
-            let _ = match landed(&top, opts) {
+            let _ = match ends.landed(&top, earlier.as_deref(), opts) {
                 Some(there) if there != target => {
                     settle::moved_elsewhere(&top, &lock, &id, &local, &there, opts)
                 }
-                _ => settle::moved(&top, &lock, &id, (&local, target), &gone, opts),
+                Some(_) => settle::moved(&top, &lock, &id, (&local, target), &gone, opts),
+                // A record of the wrong commit could remove a file that somebody keeps.
+                None => {
+                    forget();
+                    return Ok(ends.unsure(&top, opts));
+                }
             };
             drop(lock);
             return Ok(match settle_move(&top, opts) {
@@ -1161,22 +1216,20 @@ fn current_head(root: &Path, opts: &GitOptions) -> Option<String> {
     })
 }
 
-/// The commit that the last switch took HEAD to. Not HEAD itself, since a hook or another program
-/// can commit right after, and a file that this takes out of git is no old one. `None` without a
-/// reflog.
-fn landed(top: &Path, opts: &GitOptions) -> Option<String> {
+/// HEAD's reflog, the newest entry first: in each line the commit, the time and git's words. Empty
+/// without a reflog, and `None` when git can't read it.
+fn reflog(top: &Path, opts: &GitOptions) -> Option<Vec<String>> {
     let args = [
         "log",
         "--walk-reflogs",
-        "-1",
-        "--grep-reflog=^checkout: ",
-        "--format=%H",
+        "--no-show-signature",
+        "--date=raw",
+        "--format=%H %gd %gs",
         "HEAD",
         "--",
     ];
-    let id = lines(top, &args, opts).ok()?;
-    let id = id.trim();
-    (!id.is_empty()).then(|| id.to_owned())
+    let text = lines(top, &args, opts).ok()?;
+    Some(text.lines().map(str::to_owned).collect())
 }
 
 /// Run one write step: the switch streams, so a long checkout has no time limit, while the

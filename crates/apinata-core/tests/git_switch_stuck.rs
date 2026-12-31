@@ -558,6 +558,106 @@ fn a_file_that_a_hook_takes_out_of_git_stays() {
     assert_eq!(records(&sb, &root), "");
 }
 
+/// A `post-checkout` hook that takes `file` out of git once HEAD is on `feature`, commits that, and
+/// then runs `more`.
+#[cfg(unix)]
+fn untracks(sb: &Sandbox, file: &str, more: &str) {
+    let hook = format!(
+        "#!/bin/sh\n[ \"$(git symbolic-ref HEAD)\" = refs/heads/feature ] || exit 0\n\
+         git rm -q --cached {file} && git commit -q -m hook\n{more}\n"
+    );
+    sb.fake_tool("repo/.git/hooks", "post-checkout", &hook);
+}
+
+// The newest switch in the reflog is the hook's, and its commit lacks the file too.
+#[cfg(unix)]
+#[test]
+fn a_file_taken_out_of_git_before_another_switch_stays() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    untracks(&sb, "ro/keep.yml", "git switch -q -c other");
+    assert_eq!(to_feature(&root, &sb.options()).unwrap().left, None);
+    assert_eq!(branch(&sb, &root), "other");
+    assert_eq!(text(&root, "ro/keep.yml"), "keep\n");
+    assert!(!root.join("ro/x.yml").exists());
+    assert_eq!(records(&sb, &root), "");
+}
+
+// `rebase --exec` and other callers set it, and git then writes it in place of its own words.
+#[cfg(unix)]
+#[test]
+fn a_reflog_word_from_outside_does_not_hide_an_old_file() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    let opts = sb.options().env("GIT_REFLOG_ACTION", "rebase");
+    let held = hold(&root, Stuck::Old, &mut Vec::new());
+    let left = to_feature(&root, &opts).unwrap().left;
+    drop(held);
+    assert!(
+        left.as_deref()
+            .is_some_and(|left| left.starts_with("ro/x.yml ")),
+        "{left:?}"
+    );
+    let words = sb.git(&root, &["log", "-g", "-1", "--format=%gs", "HEAD", "--"]);
+    assert_eq!(words, "checkout: moving from main to feature\n");
+}
+
+// The branch moved to a commit that has the file, and a hook then took it out of git. Without a
+// reflog nothing tells this from an old file, so it is named and stays.
+#[cfg(unix)]
+#[test]
+fn without_a_reflog_a_file_that_may_be_somebodys_stays_and_is_named() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    let checked = rev(&sb, &root, "feature");
+    sb.git(&root, &["switch", "-q", "feature"]);
+    write(&root, "ro/x.yml", "old text\n");
+    sb.commit_all(&root, "newer");
+    let newer = rev(&sb, &root, "HEAD");
+    sb.git(&root, &["switch", "-q", "main"]);
+    sb.git(&root, &["update-ref", "refs/heads/feature", &checked]);
+    fs::remove_file(root.join(".git/logs/HEAD")).unwrap();
+    sb.git(&root, &["config", "core.logAllRefUpdates", "false"]);
+    untracks(&sb, "ro/x.yml", ":");
+    let change = format!(
+        "'{}' update-ref refs/heads/feature {newer}",
+        real_git().display()
+    );
+    let (opts, _) = wrapped(&sb, "moves", "switch", &change, ":");
+    let left = to_feature(&root, &opts).unwrap().left;
+    assert_eq!(text(&root, "ro/x.yml"), "old text\n");
+    let said = "You are on feature now. Not in its last commit, but still here: ro/x.yml. Apinata \
+                can't tell whether that is old or kept on purpose. Look before you commit, and \
+                delete what is old.";
+    assert_eq!(left.as_deref(), Some(said));
+    assert_eq!(records(&sb, &root), "");
+}
+
+// The new branch stays, since the other program is on it, so not everything is as it was.
+#[cfg(unix)]
+#[test]
+fn a_switch_that_another_program_made_first_is_told_as_it_is() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    sb.git(&root, &["remote", "add", "origin", "../none.git"]);
+    let tip = rev(&sb, &root, "feature");
+    sb.git(&root, &["update-ref", "refs/remotes/origin/fresh", &tip]);
+    let change = format!("'{}' switch -q fresh", real_git().display());
+    let (opts, _) = wrapped(&sb, "first", "commit-tree", &change, ":");
+    let rows = branches(&root, &sb.options()).unwrap();
+    let row = rows.iter().find(|b| b.local.is_none()).unwrap();
+    assert_eq!(
+        told(switch_branch(&root, row, &opts)),
+        "Another program switched or committed meanwhile. This switch changed no file. Try again."
+    );
+    let upstream = ["rev-parse", "--abbrev-ref", "fresh@{upstream}"];
+    assert_eq!(sb.git(&root, &upstream), "origin/fresh\n");
+    assert_eq!(
+        (branch(&sb, &root), records(&sb, &root)),
+        ("fresh".into(), String::new())
+    );
+}
+
 /// `repo` with a collection in `col` that only `main` has.
 #[cfg(unix)]
 fn with_collection(sb: &Sandbox) -> PathBuf {
