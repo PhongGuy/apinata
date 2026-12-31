@@ -2388,8 +2388,15 @@ fn forget_sizes(
     if input.is_empty() {
         return Ok(());
     }
-    // An entry made this way has no size, and then git reads the file.
-    let args = ["update-index", "-z", "--index-info"];
+    // An entry made this way has no size, and then git reads the file. `core.ignoreStat` would mark
+    // it as one not to look at, which hides an edit.
+    let args = [
+        "-c",
+        "core.ignoreStat=false",
+        "update-index",
+        "-z",
+        "--index-info",
+    ];
     let out = run::git_write_input(&args, input, top, options)?;
     match out.status.success() {
         true => Ok(()),
@@ -5387,6 +5394,7 @@ mod tests {
     // form of the same text: this app saves plain line ends, whatever git writes.
     #[test]
     fn an_undone_file_is_not_changed_for_the_size_it_had() {
+        let mut wrong = Vec::new();
         for (before, after, saved, back) in [
             ("true", "true", "old text\n", "old text\r\n"),
             // Without a conversion every version of git goes by the size.
@@ -5407,12 +5415,17 @@ mod tests {
                 bed.write("a.txt", now);
                 settle_move(&bed.root, &bed.opts).unwrap();
                 assert_eq!(bed.read("a.txt"), back, "{what}");
-                assert_eq!(bed.status(), "", "{what}");
                 assert!(!marked(&bed));
+                let status = bed.status();
+                if !status.is_empty() {
+                    wrong.push(format!("{what}: {status:?}"));
+                    continue;
+                }
                 // Git refuses to switch over a file that it calls changed.
                 bed.git(&["switch", "-q", "--detach", &target]);
             }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     // Somebody told git not to look at it, and without that mark a commit would take the edit in.
@@ -5433,6 +5446,23 @@ mod tests {
         );
         assert_eq!(bed.git(&["ls-files", "-v"]), "H a.txt\nh b.txt\n");
         assert_eq!(bed.status(), "");
+    }
+
+    // With this setting git marks each entry that it makes, and then it shows no edit there.
+    #[test]
+    fn an_undo_hides_no_edit_where_git_ignores_file_times() {
+        let bed = Bed::new();
+        let texts = [("a.txt", Some("old text\n")), ("b.txt", Some("old\n"))];
+        let local = bed.commit(&texts);
+        let target = bed.commit(&[("a.txt", Some("new text\n")), ("b.txt", Some("new\n"))]);
+        started(&bed, &local, &target);
+        bed.git(&["config", "core.ignoreStat", "true"]);
+        bed.write("a.txt", "new te");
+        bed.write("b.txt", "mine\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("a.txt"), "old text\n");
+        assert_eq!(bed.read("b.txt"), "mine\n");
+        assert_eq!(bed.status(), " M b.txt\n");
     }
 
     // `add -A` does not take an ignored file back in, so a commit would delete it for everybody.
