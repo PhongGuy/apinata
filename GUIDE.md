@@ -2791,10 +2791,11 @@ something there is not saved yet: an edit, edits held back, or a secret that has
 reached the keychain or `.env`. Closing asks about edits, about secrets of requests
 and settings, and about text still typed in a message title, a tag or a method. A
 secret typed in an environment is stored first; if that fails, the close stops once
-and says why, or the question for other unsaved work mentions it. A new request you never saved is kept for next time when you close the
-window, unless it has a secret that is not stored. Save all saves what it can and
-keeps the window open when edits are still held back or a secret could not be stored;
-an environment's secret keeps it open once.
+and says why, or the question for other unsaved work mentions it. A new request you
+never saved is kept for next time when you close the window, unless it has a secret
+that is not stored. Save all saves what it can and keeps the window open when edits
+are still held back or a secret could not be stored; an environment's secret keeps it
+open once.
 
 Drag requests and folders in the sidebar to arrange them. A line or a filled row
 shows where the item lands. Near the top or bottom edge of the list, hold the drag
