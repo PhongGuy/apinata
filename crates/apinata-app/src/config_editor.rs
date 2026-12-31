@@ -803,9 +803,10 @@ impl ConfigEditor {
         sent
     }
 
-    /// Whether a box here holds text it has not sent: a secret, or the Contract source.
+    /// Whether a box here holds text it has not sent: a secret, a tag, or the Contract source.
     pub fn holds_unsent(&self, cx: &App) -> bool {
         self.holds_secret_typing(cx)
+            || self.holds_tag(cx)
             || (self.contract.as_ref()).is_some_and(|c| c.read(cx).owed(cx).is_some())
     }
 
@@ -818,7 +819,16 @@ impl ConfigEditor {
             self.send(edit, Some(ConfigSection::Contract), cx);
             sent = true;
         }
+        let tags = self.tags.clone();
+        if let Some(tags) = tags.and_then(|t| t.update(cx, |t, cx| t.take_tag(cx))) {
+            self.send(Edit::Tags(tags), None, cx);
+            sent = true;
+        }
         sent
+    }
+
+    fn holds_tag(&self, cx: &App) -> bool {
+        (self.tags.as_ref()).is_some_and(|t| t.read(cx).holds_tag())
     }
 
     /// Whether what is shown differs from the saved file, counting text a box still holds back,
@@ -830,7 +840,7 @@ impl ConfigEditor {
         let target = self.target.target();
         let waits = (self.workspace.read(cx).snapshot(&self.root, cx))
             .is_some_and(|s| s.stale.contains_key(&target) || s.secrets_unsaved.contains(&target));
-        if waits || self.holds_secret_typing(cx) {
+        if waits || self.holds_secret_typing(cx) || self.holds_tag(cx) {
             return true;
         }
         // A source on its way to the snapshot counts as shown too, so the mark never blinks.
@@ -1268,7 +1278,7 @@ impl ConfigEditor {
     }
 
     // A Revert of these settings, sent from anywhere, drops what they show but never sent,
-    // typed secrets included, before a blur or save could commit it.
+    // typed secrets and a tag included, before a blur or save could commit it.
     fn reverted(
         &mut self,
         root: &Path,
@@ -1285,6 +1295,9 @@ impl ConfigEditor {
         }
         if let Some(contract) = self.contract.clone() {
             contract.update(cx, |c, cx| c.discard_unsent(window, cx));
+        }
+        if let Some(tags) = self.tags.clone() {
+            tags.update(cx, |t, cx| t.discard_tag(window, cx));
         }
     }
 

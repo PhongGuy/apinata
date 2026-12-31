@@ -53,6 +53,7 @@ use crate::grpc_log_view::GrpcLogView;
 use crate::grpc_messages_section::{GrpcMessagesSection, GrpcSendMessage};
 use crate::grpc_method_section::{GrpcMethodEvent, GrpcMethodSection};
 use crate::grpc_model::{GrpcModel, SchemaInputs};
+use crate::held_text;
 use crate::hidden_tokens::{self, HiddenTokens as _};
 use crate::history_key::history_key;
 use crate::inherited_headers_section::{InheritedHeadersSection, OpenSource};
@@ -830,28 +831,26 @@ impl RequestEditor {
             cx.subscribe_in(
                 &custom_method,
                 window,
-                |this, _, event: &InputEvent, window, cx| {
-                    match event {
-                        // An edit of the draft retires the refusal shown for the old one. Enter
-                        // re-emits Change with the text unchanged, which must not.
-                        InputEvent::Change => {
-                            let text = this.custom_method.read(cx).value();
-                            if this.custom_error_for.as_deref() != Some(text.as_ref())
-                                && this.custom_error.take().is_some()
-                            {
-                                cx.notify();
-                            }
-                        }
-                        // Enter hands the keyboard back to the picker; a blur leaves focus
-                        // where the user moved it.
-                        InputEvent::PressEnter { .. } => {
-                            this.commit_custom_method(window, cx);
-                            if !this.custom_open {
-                                this.method_focus(cx).focus(window, cx);
-                            }
-                        }
-                        InputEvent::Blur => this.commit_custom_method(window, cx),
-                        _ => {}
+                |this, input, event: &InputEvent, _, cx| {
+                    // An edit of the draft retires the refusal shown for the old one. Enter
+                    // re-emits Change with the text unchanged, which must not.
+                    if matches!(event, InputEvent::Change)
+                        && this.custom_error_for.as_deref() != Some(input.read(cx).value().as_ref())
+                    {
+                        this.custom_error = None;
+                    }
+                },
+            ),
+            held_text::watch(
+                &custom_method,
+                window,
+                cx,
+                |this: &mut Self, _, window, cx| {
+                    this.commit_custom_method(window, cx);
+                    // Enter hands the keyboard back to the picker; a blur leaves focus where the
+                    // user moved it.
+                    if !this.custom_open && this.custom_method_focus(cx).is_focused(window) {
+                        this.method_focus(cx).focus(window, cx);
                     }
                 },
             ),
@@ -2099,8 +2098,8 @@ impl RequestEditor {
     }
 
     /// Commits the custom method input (Enter and blur): a valid verb becomes the request's
-    /// method and the field closes, as an empty one does; an invalid one shows an error,
-    /// changes nothing and keeps the field open to fix.
+    /// method and the field closes, as an empty one does; one the request has already is not
+    /// sent again. An invalid one shows an error, changes nothing and keeps the field open.
     pub fn commit_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.custom_method.read(cx).value().to_string();
         if text.is_empty() {
@@ -2114,7 +2113,10 @@ impl RequestEditor {
                 self.custom_method
                     .update(cx, |s, cx| s.set_value(String::new(), window, cx));
                 self.custom_open = false;
-                self.set_method(&method, window, cx);
+                self.custom_error = None;
+                if !self.has_method(&method, cx) {
+                    self.set_method(&method, window, cx);
+                }
             }
             Err(e) => {
                 self.custom_error = Some(e.to_string().into());
@@ -2122,6 +2124,22 @@ impl RequestEditor {
             }
         }
         cx.notify();
+    }
+
+    // Whether `method` is the request's, with no other on its way.
+    fn has_method(&self, method: &str, cx: &App) -> bool {
+        !self.busy(Field::Method, cx) && self.view(cx).is_some_and(|v| v.method == method)
+    }
+
+    // The method typed in the open field that would change the request's; none while an edit of
+    // the method is on its way, or for text that is no method.
+    fn held_method(&self, cx: &App) -> Option<String> {
+        if !self.custom_open || self.busy(Field::Method, cx) {
+            return None;
+        }
+        let text = self.custom_method.read(cx).value();
+        let method = apinata_core::normalize_method(&text).ok()?;
+        (!self.has_method(&method, cx)).then_some(method)
     }
 
     /// Sends `rows` as the new contents of `section` and clears its refusal message; a
@@ -2579,9 +2597,12 @@ impl RequestEditor {
         true
     }
 
-    /// Whether a box here holds text it has not sent: a secret, or a message or call title.
+    /// Whether a box here holds text it has not sent: a secret, a tag, a valid custom method, or
+    /// a message or call title.
     pub fn holds_unsent(&self, cx: &App) -> bool {
         self.holds_secret_typing(cx)
+            || self.settings.read(cx).tags().read(cx).holds_tag()
+            || self.held_method(cx).is_some()
             || match self.kind(cx) {
                 RequestKind::Websocket => self.ws_messages.read(cx).holds_title(cx),
                 RequestKind::SocketIo => self.sio_messages.read(cx).holds_titles(cx),
@@ -2594,7 +2615,23 @@ impl RequestEditor {
     /// Sends what [`Self::holds_unsent`] tells of, as Enter in each box would, for a save to
     /// follow; true when an edit went out.
     pub fn commit_unsent(&mut self, cx: &mut Context<Self>) -> bool {
-        let sent = self.commit_pending_secret(cx);
+        let mut sent = self.commit_pending_secret(cx);
+        let tags = self.settings.read(cx).tags().clone();
+        if let Some(tags) = tags.update(cx, |t, cx| t.take_tag(cx)) {
+            self.send_edit(Edit::Tags(tags), None, cx);
+            sent = true;
+        }
+        // The field stays open with its text, so the caret keeps its place.
+        if let Some(method) = self.held_method(cx) {
+            self.custom_error = None;
+            self.send_edit(Edit::Method(method), None, cx);
+            sent = true;
+        }
+        self.commit_held_title(cx) || sent
+    }
+
+    // Sends the title still typed in a message or call, if any; true when an edit went out.
+    fn commit_held_title(&mut self, cx: &mut Context<Self>) -> bool {
         let edit = match self.kind(cx) {
             RequestKind::Websocket => (self.ws_messages).update(cx, |s, cx| s.take_title(cx)),
             RequestKind::SocketIo => (self.sio_messages).update(cx, |s, cx| s.take_titles(cx)),
@@ -2602,7 +2639,7 @@ impl RequestEditor {
             RequestKind::Mcp => {
                 let Some((index, title)) = self.mcp_calls.update(cx, |s, cx| s.take_title(cx))
                 else {
-                    return sent;
+                    return false;
                 };
                 self.rename_mcp_call(index, &title, cx);
                 return true;
@@ -2610,7 +2647,7 @@ impl RequestEditor {
             _ => None,
         };
         let Some(edit) = edit else {
-            return sent;
+            return false;
         };
         self.send_edit(edit, None, cx);
         true
@@ -2629,7 +2666,8 @@ impl RequestEditor {
     }
 
     // A Revert of this request, sent from anywhere, drops what the pane shows but never sent,
-    // typed secrets and titles included, before a blur, save or send could commit it.
+    // typed secrets, titles, a tag and a method included, before a blur, save or send could
+    // commit it.
     fn reverted(
         &mut self,
         root: &Path,
@@ -2647,6 +2685,9 @@ impl RequestEditor {
             (self.sio_messages).update(cx, |s, cx| s.discard_titles(window, cx));
             (self.grpc_messages).update(cx, |s, cx| s.discard_titles(window, cx));
             (self.mcp_calls).update(cx, |s, cx| s.discard_title(window, cx));
+            (self.custom_method).update(cx, |s, cx| s.set_value(String::new(), window, cx));
+            self.custom_error = None;
+            cx.notify();
         }
     }
 

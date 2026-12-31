@@ -4,11 +4,14 @@
 use crate::support;
 
 use apinata_app::command::Target;
+use apinata_app::config_editor::ConfigSection;
 use apinata_app::keymap::{DiscardChanges, SaveActive};
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_app::snapshot::Waiting;
 use apinata_app::tab_area::{CloseTab, SaveAll};
-use gpui_kit::{AppContext as _, Context, ElementId, TestAppContext, Window};
+use apinata_app::tabs::TabKind;
+use gpui_kit::component::input::InputEvent;
+use gpui_kit::{AppContext as _, Context, ElementId, Entity, TestAppContext, Window};
 use support::*;
 
 type Show = fn(&mut RequestEditor, &mut Window, &mut Context<RequestEditor>);
@@ -43,6 +46,20 @@ pub(crate) fn boxes() -> Vec<Held> {
         title("chat.yml", messages, ("sio-message-title", 0usize)),
         title("call.yml", messages, ("grpc-message-title", 0usize)),
         title("tools.yml", calls, "mcp-call-title"),
+        Held {
+            file: "a.yml",
+            show: |e, _, cx| e.show(Section::Settings, cx),
+            id: "tag-text".into(),
+            typed: "slow",
+            written: "- slow\n",
+        },
+        Held {
+            file: "a.yml",
+            show: |e, w, cx| e.open_custom_method(w, cx),
+            id: "custom-method".into(),
+            typed: "purge",
+            written: "method: PURGE\n",
+        },
     ]
 }
 
@@ -55,6 +72,7 @@ pub(crate) fn collection() -> tempfile::TempDir {
     write_tree(&[
         ("opencollection.yml", ROOT),
         ("a.yml", &request("a", "http://x/0")),
+        ("sub/folder.yml", &folder("sub")),
         ("echo.yml", &ws_item("ws://127.0.0.1:1")),
         ("chat.yml", &sio_item(nowhere)),
         (
@@ -244,4 +262,159 @@ fn a_stored_title_a_rename_would_change_is_not_held_until_typed_over(cx: &mut Te
         replace_input(cx, s.win, None, held.id.clone(), held.typed);
         assert!(holding(cx, &s), "{name}: typed text is not held");
     }
+}
+
+/// `app` with the settings of the folder `sub` open on Tags and `slow` typed.
+pub(crate) fn folder_tag(cx: &mut TestAppContext) -> (tempfile::TempDir, Started) {
+    let (col, s) = app(cx);
+    type_folder_tag(cx, &s);
+    (col, s)
+}
+
+/// Opens the settings of the folder `sub` on Tags and types `slow`.
+pub(crate) fn type_folder_tag(cx: &mut TestAppContext, s: &Started) {
+    let tab = (s.ws).update(cx, |w, cx| {
+        w.open_settings(&s.root, TabKind::Folder(ip("sub")), cx)
+    });
+    frame(cx, s.win);
+    let area = s.shell.read_with(cx, |sh, _| sh.tab_area().clone());
+    let ed = area
+        .read_with(cx, |a, _| a.config_editor(tab?).cloned())
+        .expect("the folder's settings");
+    ed.update(cx, |e, cx| e.set_section(ConfigSection::Tags, cx));
+    frame(cx, s.win);
+    replace_input(cx, s.win, None, "tag-text", "slow");
+    frame(cx, s.win);
+}
+
+fn folder_file(s: &Started) -> String {
+    std::fs::read_to_string(s.root.join("sub/folder.yml")).unwrap()
+}
+
+#[gpui_kit::test]
+fn a_folder_tag_still_typed_is_saved_with_the_settings(cx: &mut TestAppContext) {
+    let (_col, s) = folder_tag(cx);
+    act(cx, &s, SaveActive);
+    let text = folder_file(&s);
+    assert!(text.contains("- slow\n"), "{text}");
+    assert_eq!(drawn_text(cx, s.win, "tag-text"), "", "the box is emptied");
+}
+
+#[gpui_kit::test]
+fn a_folder_tag_still_typed_is_asked_about_and_dropped(cx: &mut TestAppContext) {
+    let (_col, s) = folder_tag(cx);
+    let before = folder_file(&s);
+    act(cx, &s, CloseTab);
+    assert!(confirm_open(cx), "no question asked");
+    answer_confirm(cx, "confirm-cancel");
+    act(cx, &s, DiscardChanges);
+    assert!(confirm_open(cx), "no question asked");
+    answer_confirm(cx, "confirm-discard");
+    frame(cx, s.win);
+    assert!(!holding(cx, &s));
+    act(cx, &s, SaveActive);
+    assert_eq!(folder_file(&s), before);
+}
+
+#[gpui_kit::test]
+fn a_tag_the_request_has_and_a_method_that_is_not_valid_are_not_held(cx: &mut TestAppContext) {
+    let boxes = boxes();
+    let (_col, s) = typed(cx, &boxes[4]);
+    act(cx, &s, SaveActive);
+    type_at_end(cx, s.win, None, "tag-text", " slow ");
+    frame(cx, s.win);
+    assert!(!holding(cx, &s), "the request has that tag");
+    let (_col, s) = typed(cx, &boxes[5]);
+    for text in ["b@d", "get"] {
+        replace_input(cx, s.win, None, "custom-method", text);
+        assert!(!holding(cx, &s), "{text}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_saved_method_keeps_its_field_and_the_caret(cx: &mut TestAppContext) {
+    let (_col, s) = typed(cx, &boxes()[5]);
+    act(cx, &s, SaveActive);
+    assert!(holds_focus(cx, s.win, "custom-method"));
+    press_key(cx, s.win, "enter");
+    assert!(!present(cx, s.win, "custom-method"), "Enter closes it");
+    assert!(!edited(cx, &s), "and sends nothing more");
+}
+
+// Saving a draft asks for its name first, and that dialog takes the caret out of the box.
+#[gpui_kit::test]
+fn a_draft_being_saved_takes_in_the_method_still_typed(cx: &mut TestAppContext) {
+    let (_col, s) = app(cx);
+    let (draft, _) = new_draft_at(cx, &s, apinata_core::ItemPath::root());
+    frame(cx, s.win);
+    let tab =
+        s.ws.read_with(cx, |w, _| w.tabs().active().expect("a tab").id);
+    let ed = editor_of(cx, &s, tab);
+    cx.update_window(s.win, |_, w, cx| {
+        ed.update(cx, |e, cx| e.open_custom_method(w, cx))
+    })
+    .unwrap();
+    frame(cx, s.win);
+    replace_input(cx, s.win, None, "custom-method", "purge");
+    frame(cx, s.win);
+    act(cx, &s, SaveActive);
+    assert_eq!(view_of(cx, &s.ws, &s.root, &draft).method, "PURGE");
+}
+
+/// The request editor of the active tab.
+fn active_editor(cx: &mut TestAppContext, s: &Started) -> Entity<RequestEditor> {
+    let tab =
+        s.ws.read_with(cx, |w, _| w.tabs().active().expect("a tab").id);
+    editor_of(cx, s, tab)
+}
+
+/// Puts `slow` in the tag box of the active request without moving the caret there, which would
+/// send the text of the box it leaves.
+fn put_tag(cx: &mut TestAppContext, s: &Started) {
+    let ed = active_editor(cx, s);
+    let input = ed.read_with(cx, |e, cx| {
+        e.settings().read(cx).tags().read(cx).input().clone()
+    });
+    cx.update_window(s.win, |_, w, cx| {
+        input.update(cx, |i, cx| {
+            i.set_value("slow", w, cx);
+            cx.emit(InputEvent::Change);
+        })
+    })
+    .unwrap();
+    frame(cx, s.win);
+}
+
+// A WebSocket or an MCP request shows no tag box, but its editor has one, and a request whose
+// file turns into another kind keeps the text in it.
+#[gpui_kit::test]
+fn a_tag_is_saved_on_a_kind_whose_title_is_held_too(cx: &mut TestAppContext) {
+    let boxes = boxes();
+    for held in [&boxes[0], &boxes[3]] {
+        for titled in [false, true] {
+            let (_col, s) = app(cx);
+            match titled {
+                true => type_in(cx, &s, held),
+                false => show(cx, &s, held),
+            }
+            put_tag(cx, &s);
+            act(cx, &s, SaveActive);
+            let text = file(&s, held);
+            assert!(text.contains("- slow\n"), "{}, {titled}: {text}", held.id);
+            assert_eq!(text.contains(held.written), titled, "{}: {text}", held.id);
+            assert!(!holding(cx, &s) && !edited(cx, &s), "{}: saved", held.id);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_tag_and_a_method_are_both_saved(cx: &mut TestAppContext) {
+    let boxes = boxes();
+    let (tag, method) = (&boxes[4], &boxes[5]);
+    let (_col, s) = typed(cx, method);
+    put_tag(cx, &s);
+    act(cx, &s, SaveActive);
+    let text = file(&s, method);
+    assert!(text.contains(method.written), "{text}");
+    assert!(text.contains(tag.written), "{text}");
 }
