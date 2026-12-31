@@ -114,6 +114,7 @@ pub fn install(
 // The window's close button: true when the platform may close now, false when a prompt or a
 // run's stop flow took over.
 fn request_window_close(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> bool {
+    take_in_drafts(&CloseScope::Window, window, cx);
     // Drafts written now are kept for after restart, so they need no prompt.
     draft_store::flush_now(None, cx);
     if prompting(window, cx) {
@@ -401,6 +402,7 @@ pub fn confirm_close_or_keep(
     cx: &mut App,
     kept: impl FnOnce(&mut App) + 'static,
 ) {
+    take_in_drafts(&scope, window, cx);
     if !prompting(window, cx) && actor_behind(&workspace, only(&scope), cx) {
         let (w, s) = (workspace.clone(), scope.clone());
         settle_then(workspace, scope, window, cx, move |window, cx| {
@@ -495,7 +497,7 @@ fn ask_to_close(
         proceed(&workspace, &scope, window, cx, &kept);
         return;
     }
-    let listed = listed_drafts(&workspace, &unsaved, cx);
+    let listed = listed_drafts(&workspace, &unsaved, window, cx);
     let mut detail = unsaved_detail(workspace.read(cx), &unsaved, &scope, cx);
     if let Some(note) = note {
         detail = format!("{detail} {note}");
@@ -615,17 +617,37 @@ fn draft_texts(
         .unwrap_or_default()
 }
 
-// The drafts among `unsaved`, as `(root, item, key)`.
+// Puts the text typed in the boxes of the drafts in `scope` into the drafts, so their store keeps
+// it with the rest. A prompt already open is about what was typed when it opened.
+fn take_in_drafts(scope: &CloseScope, window: &Window, cx: &mut App) {
+    if prompting(window, cx) {
+        return;
+    }
+    if let Some(area) = tab_area(window, cx) {
+        area.update(cx, |a, cx| a.take_in_drafts(only(scope), cx));
+    }
+}
+
+// The drafts among `unsaved` that go when they are not saved, as `(root, item, key)`. One the
+// store keeps is there only for text its box could not send, and stays without that text; a
+// typed secret still takes its draft with it.
 fn listed_drafts(
     workspace: &Entity<Workspace>,
     unsaved: &[Unsaved],
+    window: &Window,
     cx: &App,
 ) -> Vec<(PathBuf, ItemPath, ItemPath)> {
     let w = workspace.read(cx);
+    let unkept = w.unsaved(None, cx);
+    let area = tab_area(window, cx);
+    let goes = |root: &PathBuf, target: &Target| {
+        (unkept.iter()).any(|u| u.root == *root && u.targets.contains(target))
+            || (area.as_ref()).is_some_and(|a| a.read(cx).types_secret(root, target, cx))
+    };
     (unsaved.iter())
         .flat_map(|u| u.targets.iter().map(move |t| (&u.root, t)))
         .filter_map(|(root, target)| match target {
-            Target::Request(item) if item.is_draft() => {
+            Target::Request(item) if item.is_draft() && goes(root, target) => {
                 Some((root.clone(), item.clone(), w.draft_key(root, item)?))
             }
             _ => None,

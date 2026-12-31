@@ -948,6 +948,7 @@ mod toast_announce;
 mod token_panel;
 mod tooltip_dismiss;
 mod trusted_hosts;
+mod typing_drafts;
 mod typing_keys;
 mod typing_read_only;
 mod ui_checkbox;

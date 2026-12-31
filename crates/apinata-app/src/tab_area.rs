@@ -2416,6 +2416,31 @@ impl TabArea {
         self.store_pending_secrets(&ids, false, cx);
     }
 
+    /// Sends the titles, tags and methods typed in the drafts of `root`, or of every collection,
+    /// into them. A typed secret stays in its box.
+    pub(crate) fn take_in_drafts(&self, root: Option<&Path>, cx: &mut Context<Self>) {
+        let drafts: Vec<_> = (self.workspace.read(cx).tabs().entries().iter())
+            .filter(|e| root.is_none_or(|root| e.root == root) && draft_of(e).is_some())
+            .filter_map(|e| match self.editors.get(&e.id) {
+                Some((_, TabView::Request(editor))) => Some(editor.clone()),
+                _ => None,
+            })
+            .collect();
+        for editor in drafts {
+            editor.update(cx, |e, cx| e.commit_typed(cx));
+        }
+    }
+
+    /// Whether the request tab of `target` in `root` has a secret typed and not yet sent.
+    pub(crate) fn types_secret(&self, root: &Path, target: &Target, cx: &App) -> bool {
+        (self.workspace.read(cx).tabs().entries().iter())
+            .filter(|e| e.root == root && own_target(&e.kind).as_ref() == Some(target))
+            .any(|e| match self.editors.get(&e.id) {
+                Some((_, TabView::Request(editor))) => editor.read(cx).holds_secret_typing(cx),
+                _ => false,
+            })
+    }
+
     /// Sends the edits that boxes still being typed in, in the tab `id`, owe, as a blur would.
     pub fn commit_typing(&self, id: TabId, cx: &mut Context<Self>) {
         self.store_pending_secrets(&[id], false, cx);

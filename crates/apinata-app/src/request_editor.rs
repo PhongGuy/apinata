@@ -2630,8 +2630,12 @@ impl RequestEditor {
     /// Whether a box here holds text it has not sent: a secret, a tag, a valid custom method, or
     /// a message or call title.
     pub fn holds_unsent(&self, cx: &App) -> bool {
-        self.holds_secret_typing(cx)
-            || self.settings.read(cx).tags().read(cx).holds_tag()
+        self.holds_secret_typing(cx) || self.holds_typed(cx)
+    }
+
+    // The same without the secret.
+    fn holds_typed(&self, cx: &App) -> bool {
+        self.settings.read(cx).tags().read(cx).holds_tag()
             || self.held_method(cx).is_some()
             || match self.kind(cx) {
                 RequestKind::Websocket => self.ws_messages.read(cx).holds_title(cx),
@@ -2649,7 +2653,16 @@ impl RequestEditor {
         if self.keeps_typing(cx) {
             return false;
         }
-        let mut sent = self.commit_pending_secret(cx);
+        let secret = self.commit_pending_secret(cx);
+        self.commit_typed(cx) || secret
+    }
+
+    /// As [`Self::commit_unsent`], but leaves a typed secret in its box.
+    pub(crate) fn commit_typed(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.holds_typed(cx) || self.keeps_typing(cx) {
+            return false;
+        }
+        let mut sent = false;
         let tags = self.settings.read(cx).tags().clone();
         if let Some(tags) = tags.update(cx, |t, cx| t.take_tag(cx)) {
             self.send_edit(Edit::Tags(tags), None, cx);
