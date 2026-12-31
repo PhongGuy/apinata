@@ -638,10 +638,9 @@ fn listed_drafts(
     cx: &App,
 ) -> Vec<(PathBuf, ItemPath, ItemPath)> {
     let w = workspace.read(cx);
-    let unkept = w.unsaved(None, cx);
     let area = tab_area(window, cx);
     let goes = |root: &PathBuf, target: &Target| {
-        (unkept.iter()).any(|u| u.root == *root && u.targets.contains(target))
+        w.loses_draft(root, target, cx)
             || (area.as_ref()).is_some_and(|a| a.read(cx).types_secret(root, target, cx))
     };
     (unsaved.iter())

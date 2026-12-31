@@ -8,7 +8,7 @@ use crate::support;
 use std::time::Duration;
 
 use apinata_app::closing::{CloseScope, confirm_close_or_keep};
-use apinata_app::command::Edit;
+use apinata_app::command::{Edit, Target};
 use apinata_app::oauth2_editor::OAuth2Field;
 use apinata_app::request_editor::RequestEditor;
 use apinata_core::team::Role;
@@ -157,20 +157,26 @@ fn not_saving_other_work_leaves_the_draft_with_its_text(cx: &mut TestAppContext)
 }
 
 // The team made the folder read-only after the draft was made, so its text cannot be taken in.
+// Whether or not the snapshot counts that text, it alone never costs the kept draft.
 #[gpui_kit::test]
 fn text_a_draft_cannot_take_is_asked_about_and_goes_alone(cx: &mut TestAppContext) {
-    for scope in SCOPES {
+    for (scope, counted) in SCOPES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
         http_ready(cx);
         let (sb, col) = (Sandbox::new(), collection());
         shared_origin(&sb, col.path());
         let (s, _) = team_started(cx, &sb, &col, |_, _| {});
         start_team_as(cx, &sb, &s, Role::Write, Duration::from_millis(50));
-        let (_, key, _) = draft(cx, &s);
+        let (item, key, _) = draft(cx, &s);
         s.ws.update(cx, |w, cx| w.set_team_role(&s.root, Role::Read, cx));
         wait_for(cx, "the folder to take no edits", |cx| {
             (s.ws).read_with(cx, |w, _| w.is_team_read_only(&s.root))
         });
         type_here(cx, &s, &boxes()[5]);
+        if counted {
+            let typing = vec![(s.root.clone(), Target::Request(ip(&item)))];
+            s.ws.update(cx, |w, cx| w.set_typing(typing, cx));
+            cx.run_until_parked();
+        }
         close(cx, &s, scope);
         assert!(confirm_open(cx), "{scope:?}: no question asked");
         answer_confirm(cx, "confirm-discard");

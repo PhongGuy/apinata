@@ -92,7 +92,8 @@ impl Autosave {
     }
 
     // Saves every unsaved target that still matches its file, as a manual save would; a draft
-    // has no file, and a target whose disk differs or that has edits held back waits for the user.
+    // has no file, and a target whose disk differs, that has edits held back or that is only being
+    // typed in waits for the user.
     // Nothing is sent again unedited while its last save has no answer or its secret was refused:
     // a locked keychain would prompt every time.
     fn pass(&mut self, cx: &mut Context<Self>) {
@@ -110,6 +111,7 @@ impl Autosave {
             for target in u.targets {
                 let draft = matches!(&target, Target::Request(item) if item.is_draft());
                 let held = snapshot.stale.contains_key(&target);
+                let typing = snapshot.waiting(&target) == Some(Waiting::Typing);
                 let present = disk_of(&snapshot.content, &target) == Some(DiskState::Present);
                 let key = (u.root.clone(), target);
                 let tried = self.sent.get(&key).is_some_and(|&(edited, id)| {
@@ -117,7 +119,7 @@ impl Autosave {
                         && (snapshot.acked < id
                             || snapshot.waiting(&key.1) == Some(Waiting::Secret))
                 });
-                if !draft && !held && present && !tried {
+                if !draft && !held && !typing && present && !tried {
                     saves.push(key);
                 }
             }

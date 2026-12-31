@@ -2226,7 +2226,8 @@ impl Workspace {
 
     /// The unsaved work of every open collection, or only of the one at `only`, in open
     /// order: the unsaved targets of its latest snapshot and commands not yet applied. A draft
-    /// kept whole for after restart is left out, and so is a collection with neither.
+    /// kept whole for after restart is left out unless text is being typed in it, which its store
+    /// does not have, and so is a collection with neither.
     pub fn unsaved(&self, only: Option<&Path>, cx: &App) -> Vec<Unsaved> {
         let only = only.map(absolute);
         self.collections
@@ -2236,7 +2237,7 @@ impl Workspace {
                 let model = c.model.read(cx);
                 let targets = model.snapshot().map_or_else(Vec::new, |s| {
                     let mut targets = s.unsaved_targets();
-                    targets.retain(|t| !self.kept_draft(&c.root, s, t, cx));
+                    targets.retain(|t| s.typing.contains(t) || !self.kept_draft(&c.root, s, t, cx));
                     targets
                 });
                 let pending = model.pending();
@@ -2265,8 +2266,9 @@ impl Workspace {
     }
 
     /// What keeps the collection at `root` from being switched or pulled, with the item and its
-    /// name. A changed document or a command not applied yet comes before the other two, but a
-    /// draft with a held secret counts as `Secret`. A command alone names the collection.
+    /// name. A changed document or a command not applied yet comes first and text still being
+    /// typed last, but a draft with a held secret counts as `Secret`. A command alone names the
+    /// collection.
     pub fn waiting(&self, root: &Path, cx: &App) -> Option<(Waiting, Target, String)> {
         let unsaved = self.unsaved(Some(root), cx).pop()?;
         let snapshot = self.snapshot(root, cx);
@@ -2282,7 +2284,7 @@ impl Workspace {
         };
         let (why, target) = (unsaved.targets.into_iter())
             .filter_map(|t| Some((why(&t)?, t)))
-            .min_by_key(|(why, _)| *why != Waiting::Edits)
+            .min_by_key(|(why, _)| (*why != Waiting::Edits, *why == Waiting::Typing))
             .filter(|(why, _)| *why == Waiting::Edits || unsaved.pending == 0)
             .unwrap_or((Waiting::Edits, Target::Collection));
         let name = target_name(&unsaved.root, snapshot.as_deref(), &target);
@@ -2321,6 +2323,13 @@ impl Workspace {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// Whether the draft `target` of the collection at `root` is unsaved and its store lacks part
+    /// of it, text still typed in a box aside; false when no snapshot shows it.
+    pub(crate) fn loses_draft(&self, root: &Path, target: &Target, cx: &App) -> bool {
+        self.snapshot(root, cx)
+            .is_some_and(|s| s.is_unsaved(target) && !self.kept_draft(root, &s, target, cx))
     }
 
     // Whether the draft store keeps all of the draft `target`. It never keeps a typed secret, not
@@ -2998,6 +3007,23 @@ impl Workspace {
         self.entry(root).map_or_else(Vec::new, |c| {
             c.model.read(cx).targets_in_flight().cloned().collect()
         })
+    }
+
+    /// Takes every target whose boxes hold text now, over all open collections, in place of the
+    /// ones before. Readers are told only of a collection whose snapshot changed with it.
+    pub fn set_typing(&mut self, typing: Vec<(PathBuf, Target)>, cx: &mut Context<Self>) {
+        let mut by_root: HashMap<PathBuf, HashSet<Target>> = HashMap::new();
+        for (root, target) in typing {
+            by_root.entry(absolute(&root)).or_default().insert(target);
+        }
+        for entry in &self.collections {
+            let typing = by_root.remove(&entry.root).unwrap_or_default();
+            entry.model.update(cx, |m, cx| {
+                if m.set_typing(typing) {
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// Sets how collections are watched and restarts every watcher with it; `None` stops

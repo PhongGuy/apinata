@@ -333,8 +333,8 @@ impl BranchPicker {
         matches!(self.activity, Activity::Idle | Activity::Listing)
     }
 
-    // Why unsaved work in the app refuses a switch or a pull. Held edits and secrets show no
-    // unsaved edit in a tab, so their text names the item and the way out.
+    // Why unsaved work in the app refuses a switch or a pull. Held edits, secrets and text still
+    // typed are no unsaved edit in a tab, so their text names the item and the way out.
     fn refusal(&self, cx: &App) -> Option<Notice> {
         let (why, target, name) = self.workspace.read(cx).waiting(&self.root, cx)?;
         let draft = matches!(&target, Target::Request(item) if item.is_draft());
@@ -351,6 +351,9 @@ impl BranchPicker {
             Waiting::Secret => Notice::Waiting(format!(
                 "\"{name}\" has a secret that is not stored yet; save it or discard its changes \
                  first"
+            )),
+            Waiting::Typing => Notice::Waiting(format!(
+                "\"{name}\" has text still being typed; press Enter in its box or save it first"
             )),
         })
     }

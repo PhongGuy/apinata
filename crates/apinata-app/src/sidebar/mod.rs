@@ -5085,10 +5085,13 @@ fn git_change<'a>(git: &'a HashMap<PathBuf, Arc<GitChanges>>, n: &Node) -> Optio
         .get(&git_status::item_file(&n.path, folder))
 }
 
-// Marks `node` and the rows under it whose edits are held back or whose secret is not stored
-// yet; their documents read as saved, so the built rows do not show it.
+// Marks `node` and the rows under it whose edits are held back, whose secret is not stored yet
+// or that are being typed in; their documents read as saved, so the built rows do not show it.
 fn mark_waiting(node: &mut Node, snapshot: &CollectionSnapshot) {
-    if snapshot.stale.is_empty() && snapshot.secrets_unsaved.is_empty() {
+    if snapshot.stale.is_empty()
+        && snapshot.secrets_unsaved.is_empty()
+        && snapshot.typing.is_empty()
+    {
         return;
     }
     let target = match node.kind {
