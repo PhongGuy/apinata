@@ -2403,7 +2403,8 @@ YAML files; a collection's proxy password or certificate passphrase goes to its
 git-ignored `.env`. Check for updates looks for a newer release.
 
 The icon strip along the left edge has Requests, Search, Environments, History,
-Cookies, Preferences and Theme. Point at an icon to see its name and shortcut.
+Cookies, Preferences and Theme. Point at an icon, or move to it with the keyboard,
+to see its name and shortcut; Escape hides them.
 Requests hides and shows the request list, and Environments opens the current
 collection's environments; each is lit while what it opens is on screen. Theme
 switches between System, Light and Dark, and its tooltip says which is on. Search

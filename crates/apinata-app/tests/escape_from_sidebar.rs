@@ -30,8 +30,8 @@ fn escape(cx: &mut TestAppContext, s: &Started) {
     frame(cx, s.win);
 }
 
-// A slow HTTP request in the active tab, sent and seen arriving at the server.
-fn http_running(
+/// A slow HTTP request in the active tab, sent and seen arriving at the server.
+pub fn http_running(
     cx: &mut TestAppContext,
 ) -> (
     wiremock::MockServer,
