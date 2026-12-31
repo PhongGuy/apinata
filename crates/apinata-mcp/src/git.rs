@@ -358,6 +358,10 @@ pub(crate) struct SwitchedDoc {
     /// The branch it tracks instead, when `upstream` is `other`.
     #[serde(skip_serializing_if = "Option::is_none")]
     tracks: Option<String>,
+    /// Names files that could not be removed or written here yet and says what to do; absent when
+    /// there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<String>,
 }
 
 /// Switch to `args.branch`: a local branch by exact name wins, then a remote branch nothing
@@ -408,6 +412,7 @@ pub(crate) fn switch(
         branch: done.branch,
         upstream,
         tracks,
+        left: done.left,
     })
 }
 

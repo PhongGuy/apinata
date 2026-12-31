@@ -303,3 +303,76 @@ fn a_pull_names_a_file_it_could_not_remove() {
         assert!(!col.join("ro").exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_switch_names_what_it_could_not_remove_or_write() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    advance(&sb, "ro/gone.txt");
+    cli(&sb, &col).args(["git", "pull"]).assert().code(0);
+    let closed = |rel: &str, args: &[&str]| {
+        let mode = |m| {
+            let mode = std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(col.join(rel), mode).unwrap();
+        };
+        mode(0o555);
+        let out = cli(&sb, &col).args(args).assert();
+        mode(0o755);
+        out
+    };
+    // `b.txt` is new on the other branch, and the top folder takes no new file.
+    let out = closed("", &["git", "switch", "origin/feature"]);
+    let (said, noted) = (out_text(&out), err_text(&out));
+    out.code(0);
+    assert_eq!(said, "Switched to feature\n");
+    let note = "note: The switch to feature is done, but not every file could be written here yet: b.txt. ";
+    assert!(noted.contains(note), "{noted}");
+    let out = closed("", &["git", "pull"]);
+    let said = err_text(&out);
+    out.code(3);
+    let waits = "error: The last branch switch is done, but not every file could be written here yet: b.txt. ";
+    assert!(said.contains(waits), "{said}");
+    cli(&sb, &col)
+        .args(["git", "switch", "main"])
+        .assert()
+        .code(0);
+    assert_eq!(sb.git(&col, &["status", "--porcelain"]), "");
+
+    let out = closed("ro", &["git", "switch", "feature"]);
+    let (said, noted) = (out_text(&out), err_text(&out));
+    out.code(0);
+    assert_eq!(said, "Switched to feature\n");
+    let note = "note: ro/gone.txt is not in the version you have checked out, but the old file";
+    assert!(noted.contains(note), "{noted}");
+}
+
+// The hook does what a full disk does: the old file is gone and the new one can't be made.
+#[cfg(unix)]
+#[test]
+fn a_switch_does_not_say_that_the_branch_lacks_a_file_it_could_not_write() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    let seed = sb.path().join("seed");
+    let text = "opencollection: \"1.0.0\"\ninfo:\n  name: other\n";
+    sb.git(&seed, &["switch", "-q", "feature"]);
+    write(&seed, "opencollection.yml", text);
+    sb.commit_all(&seed, "name");
+    sb.git(&seed, &["push", "-q", "origin", "feature"]);
+    sb.git(&col, &["fetch", "-q"]);
+    let hook = "#!/bin/sh\nrm opencollection.yml\nchmod 555 .\n";
+    sb.fake_tool("col/.git/hooks", "post-checkout", hook);
+    let out = cli(&sb, &col).args(["git", "switch", "feature"]).assert();
+    std::fs::set_permissions(&col, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let noted = err_text(&out);
+    out.code(0);
+    assert!(!noted.contains("feature has no"), "{noted}");
+    let gone = "note: there is no opencollection.yml at the collection root now.\n";
+    assert!(noted.contains(gone), "{noted}");
+    assert!(
+        noted.contains("could be written here yet: opencollection.yml. "),
+        "{noted}"
+    );
+}

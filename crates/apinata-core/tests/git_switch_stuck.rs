@@ -1,6 +1,8 @@
 //! Switching branch while a file cannot be removed, changed or created here: its folder is closed
 //! on Unix, and on Windows another program holds the file or the folder takes no new one.
 
+#[cfg(unix)]
+use crate::common::ModeGuard;
 use crate::git_support::{SCRUBBED, Sandbox, write};
 #[cfg(unix)]
 use crate::git_support::{path_with, real_git};
@@ -1214,6 +1216,147 @@ fn a_file_that_only_git_reads_as_old_is_named_with_its_own_way_out() {
     fs::remove_file(root.join("ro/x.yml")).unwrap();
     finishes(&sb, &root);
     assert_eq!(text(&root, "ro/x.yml"), "new text\n");
+}
+
+// The second time everything is staged, the stuck file with its old text included.
+#[test]
+fn what_is_done_elsewhere_during_the_wait_stays() {
+    for all_staged in [false, true] {
+        let sb = Sandbox::new();
+        let root = repo(&sb, Stuck::Changed);
+        write(&root, "gone.yml", "gone\n");
+        sb.commit_all(&root, "only on main");
+        let held = hold(&root, Stuck::Changed, &mut Vec::new());
+        left(&root, &sb.options());
+        fs::remove_file(root.join("z.yml")).unwrap();
+        write(&root, "a/a.txt", "main\n");
+        write(&root, "gone.yml", "gone\n");
+        write(&root, "own.yml", "mine\n");
+        sb.git(&root, &["add", if all_staged { "-A" } else { "own.yml" }]);
+        held_up(&sb, &root);
+        drop(held);
+        settle_move(&root, &sb.options()).unwrap();
+        let want = match all_staged {
+            true => "M  a/a.txt\nA  gone.yml\nA  own.yml\nD  z.yml\n",
+            false => " M a/a.txt\nA  own.yml\n D z.yml\n?? gone.yml\n",
+        };
+        assert_eq!(sb.git(&root, &["status", "--porcelain"]), want);
+        assert_eq!(text(&root, "a/a.txt"), "main\n");
+        assert_eq!(text(&root, "ro/x.yml"), "new text\n");
+        assert_eq!(records(&sb, &root), "");
+    }
+}
+
+#[test]
+fn an_edit_ends_the_wait() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Changed);
+    let held = hold(&root, Stuck::Changed, &mut Vec::new());
+    left(&root, &sb.options());
+    write(&root, "ro/x.yml", "mine\n");
+    commit_all(&root, "m", &sb.options()).unwrap().unwrap();
+    drop(held);
+    let names = sb.git(&root, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(names, "ro/x.yml\n");
+    assert_eq!(text(&root, "ro/x.yml"), "mine\n");
+    assert_eq!(records(&sb, &root), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_and_a_new_file_that_are_stuck_both_come_right() {
+    for old_first in [true, false] {
+        let sb = Sandbox::new();
+        let root = repo(&sb, Stuck::Old);
+        write(&root, "rn/keep.yml", "keep\n");
+        sb.commit_all(&root, "rn");
+        sb.git(&root, &["switch", "-q", "feature"]);
+        write(&root, "rn/keep.yml", "keep\n");
+        write(&root, "rn/n.yml", "new\n");
+        sb.commit_all(&root, "rn");
+        sb.git(&root, &["switch", "-q", "main"]);
+        let old = ModeGuard::set(root.join("ro"), 0o555);
+        let new = ModeGuard::set(root.join("rn"), 0o555);
+        let said = left(&root, &sb.options());
+        assert!(said.starts_with(&format!("{WAITS}rn/n.yml. ")), "{said}");
+        assert_eq!(records(&sb, &root), format!("{LEFT}{MOVING}"));
+        let (first, second, waits_for, record) = match old_first {
+            true => (&old, &new, "rn/n.yml", MOVING),
+            false => (&new, &old, "ro/x.yml", LEFT),
+        };
+        first.restore();
+        let why = held_up(&sb, &root);
+        assert!(why.contains(waits_for), "{why}");
+        assert_eq!(records(&sb, &root), record);
+        second.restore();
+        finishes(&sb, &root);
+        assert_eq!(text(&root, "rn/n.yml"), "new\n");
+        assert!(!root.join("ro/x.yml").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_lock_after_a_switch_holds_commits_up() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    sb.fake_tool(
+        "repo/.git/hooks",
+        "post-checkout",
+        "#!/bin/sh\n: > .git/index.lock\n",
+    );
+    let held = hold(&root, Stuck::New, &mut Vec::new());
+    let said = left(&root, &sb.options());
+    drop(held);
+    assert!(said.starts_with(WAITS), "{said}");
+    let why = held_up(&sb, &root);
+    assert!(why.contains("index.lock"), "{why}");
+    fs::remove_file(root.join(".git/index.lock")).unwrap();
+    finishes(&sb, &root);
+    assert_eq!(text(&root, "ro/x.yml"), "new text\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_that_deletes_a_file_does_not_stop_a_switch() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    sb.fake_tool(
+        "repo/.git/hooks",
+        "post-checkout",
+        "#!/bin/sh\nrm a/a.txt\n",
+    );
+    assert_eq!(to_feature(&root, &sb.options()).unwrap().left, None);
+    assert_eq!(text(&root, "a/a.txt"), "feature\n");
+    finishes(&sb, &root);
+}
+
+// The hook brings the old file back. It goes again, but its record can't be deleted.
+#[cfg(unix)]
+#[test]
+fn a_clean_up_that_failed_does_not_blame_a_file() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    let hook = "#!/bin/sh\nrm a/a.txt\necho 'old text' > ro/x.yml\n";
+    sb.fake_tool("repo/.git/hooks", "post-checkout", hook);
+    let on = "-d refs/worktree/apinata-left";
+    let (opts, _) = wrapped(&sb, "keeps", on, "echo broken >&2; exit 1", ":");
+    let said = left(&root, &opts);
+    let start = "The switch to feature is done, and every file of it is written. ";
+    assert!(said.starts_with(start) && said.contains("broken"), "{said}");
+    assert!(!said.contains("could not be written"), "{said}");
+    assert_eq!(text(&root, "a/a.txt"), "feature\n");
+    finishes(&sb, &root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_nobody_can_check_is_finished_too() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    let opts = fails_after(&sb, "--untracked-files=no");
+    assert_eq!(to_feature(&root, &opts).unwrap().left, None);
+    finishes(&sb, &root);
 }
 
 // Measures what the check before a switch costs where starting git is slow.

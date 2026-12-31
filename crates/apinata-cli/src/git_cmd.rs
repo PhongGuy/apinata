@@ -388,7 +388,11 @@ fn switch(wanted: &str, collection: Option<&Path>) -> ExitCode {
                 _ => {}
             }
             if !root.join("opencollection.yml").is_file() {
-                eprintln!("note: {shown} has no opencollection.yml at the collection root.");
+                // The branch may well have the file, if it could not be written.
+                eprintln!("note: there is no opencollection.yml at the collection root now.");
+            }
+            if let Some(left) = &switched.left {
+                eprintln!("note: {left}");
             }
             ExitCode::SUCCESS
         }
