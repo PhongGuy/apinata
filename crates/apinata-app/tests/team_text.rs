@@ -734,3 +734,26 @@ fn a_file_that_could_not_be_removed_shows_its_own_text() {
         )
     );
 }
+
+#[test]
+fn a_switch_that_waits_shows_its_own_text() {
+    let block = Block::NotWritten {
+        message: "The last branch switch is done, but a.yml waits.".into(),
+    };
+    assert_eq!(
+        problem_toast("api", &block),
+        "Sync of api stopped: a branch switch is not finished here."
+    );
+    let status = TeamStatus::new(TeamState::Blocked(block), 0, vec![]);
+    assert_eq!(
+        problem_lines(&status, 0, 0),
+        ["The last branch switch is done, but a.yml waits."]
+    );
+    assert_eq!(
+        sync_status(&status, false, 0, 0),
+        (
+            SyncKind::Problem,
+            "problem: a branch switch is not finished".to_owned()
+        )
+    );
+}

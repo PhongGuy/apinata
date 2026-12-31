@@ -1049,3 +1049,62 @@ fn files_that_go_one_by_one_are_one_problem_event(cx: &mut TestAppContext) {
     assert_eq!(problems(&seen), 1);
     two.restore();
 }
+
+// Both files wait for one switch, so one notice tells of it however often sync tries.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_switch_that_waits_is_one_problem_event_and_sync_goes_on(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    for rel in ["one/a.yml", "two/b.yml"] {
+        write(col.path(), rel, &request("old", "http://x/old"));
+    }
+    let bare = shared_origin(&sb, col.path());
+    sb.git(col.path(), &["switch", "-q", "-c", "side"]);
+    for rel in ["one/a.yml", "two/b.yml"] {
+        write(col.path(), rel, &request("new", "http://x/new"));
+    }
+    sb.commit_all(col.path(), "new");
+    sb.git(col.path(), &["push", "-q", "-u", "origin", "side"]);
+    let tip = sb.git(col.path(), &["rev-parse", "HEAD"]);
+    sb.git(col.path(), &["switch", "-q", "main"]);
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let seen = events(cx, &s.ws);
+    let one = ModeGuard::set(col.path().join("one"), 0o555);
+    let two = ModeGuard::set(col.path().join("two"), 0o555);
+    let rows = apinata_core::branches(&s.root, &sb.options()).unwrap();
+    let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+    apinata_core::switch_branch(&s.root, side.unwrap(), &sb.options()).unwrap();
+    let named = |cx: &mut TestAppContext, files: &str| {
+        s.ws.read_with(cx, |w, _| match w.team_status(&s.root).map(|t| t.state) {
+            Some(TeamState::Blocked(Block::NotWritten { message })) => {
+                message.contains(&format!("yet: {files}. "))
+            }
+            _ => false,
+        })
+    };
+    write(col.path(), "own.yml", &request("own", "http://x/own"));
+    wait_for(cx, "both files", |cx| named(cx, "one/a.yml, two/b.yml"));
+    write(col.path(), "late.yml", &request("late", "http://x/late"));
+    settle(cx);
+    assert!(named(cx, "one/a.yml, two/b.yml"));
+    one.restore();
+    write(col.path(), "third.yml", &request("third", "http://x/third"));
+    wait_for(cx, "the other file", |cx| named(cx, "two/b.yml"));
+    settle(cx);
+    assert_eq!(problems(&seen), 1);
+    assert_eq!(sb.git(col.path(), &["rev-parse", "HEAD"]), tip);
+    two.restore();
+    // Another window or the command line finishes it, and nobody presses Retry.
+    apinata_core::settle_move(&s.root, &sb.options()).unwrap();
+    wait_for(cx, "rest", |cx| {
+        s.ws.read_with(cx, |w, _| {
+            (w.team_status(&s.root)).is_some_and(|t| t.state == TeamState::Idle && t.unpushed == 0)
+        })
+    });
+    settle(cx);
+    let range = format!("{}..side", tip.trim());
+    let sent = sb.git(&bare, &["diff", "--name-only", &range]);
+    assert_eq!(sent, "late.yml\nown.yml\nthird.yml\n");
+    assert_eq!(problems(&seen), 1);
+}

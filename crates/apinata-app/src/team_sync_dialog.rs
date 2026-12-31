@@ -279,6 +279,7 @@ impl Render for SyncView {
                     | Block::Held { .. }
                     | Block::InTheWay { .. }
                     | Block::NotRemoved { .. }
+                    | Block::NotWritten { .. }
                     | Block::Failed { .. }
             ))
         )
@@ -288,11 +289,12 @@ impl Render for SyncView {
                 .label("Retry")
                 .on_click(cx.listener(|this, _, _, cx| this.with_sync(cx, TeamSync::retry)))
         });
-        // The file must be moved or deleted by hand, so the dialog leads to the collection's folder.
+        // The file must be moved, deleted or set free by hand, so the dialog leads to the
+        // collection's folder.
         let show_files = matches!(
             state,
             Some(TeamState::Blocked(
-                Block::InTheWay { .. } | Block::NotRemoved { .. }
+                Block::InTheWay { .. } | Block::NotRemoved { .. } | Block::NotWritten { .. }
             ))
         )
         .then(|| {

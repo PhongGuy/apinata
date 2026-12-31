@@ -1177,9 +1177,10 @@ impl Workspace {
         if self.entry(&root).is_some() {
             return;
         }
-        let model = CollectionModel::open_with_faults(
+        let model = CollectionModel::open_with_git(
             root.clone(),
             Arc::clone(&self.store),
+            self.git_options.clone(),
             self.open_faults.clone(),
             cx,
         );
@@ -5983,15 +5984,16 @@ fn carry_clashes(
 
 // Whether `next` is the block `last` already announced. A commit hook's output may change on
 // every retry (a timestamp, a counter), so any two hook refusals are one problem, and so are two
-// holds, two files in the way or two that could not be removed, since files are resolved one by
-// one; the other blocks compare whole, since a secret refusal's findings are parsed fields, not
-// raw output.
+// holds, two files in the way, two that could not be removed or two switches that wait, since
+// files are resolved one by one; the other blocks compare whole, since a secret refusal's findings
+// are parsed fields, not raw output.
 fn same_problem(last: &Block, next: &Block) -> bool {
     match (last, next) {
         (Block::Hook { .. }, Block::Hook { .. })
         | (Block::Held { .. }, Block::Held { .. })
         | (Block::InTheWay { .. }, Block::InTheWay { .. })
-        | (Block::NotRemoved { .. }, Block::NotRemoved { .. }) => true,
+        | (Block::NotRemoved { .. }, Block::NotRemoved { .. })
+        | (Block::NotWritten { .. }, Block::NotWritten { .. }) => true,
         _ => last == next,
     }
 }

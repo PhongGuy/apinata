@@ -2754,6 +2754,11 @@ The same dialog has Pull, which fetches and fast-forwards the current branch,
 and Push, which pushes it to its upstream; the command palette has them as Pull
 from remote and Push to remote. A branch that is not on the remote yet offers
 Publish to followed by the remote's name instead.
+If a switch can't write or remove a file here, for example because another program
+has it open, the app shows the new branch and a notice that names the file and stays
+until you close it. The next commit, pull or switch then writes or removes the file
+first. If the file is `opencollection.yml` itself and it is missing now, the
+collection closes; opening it again finishes the switch.
 
 Switch and Pull wait until your unsaved work is saved or discarded. When it is a
 secret in a request or settings that is not stored yet, or edits held back because a
@@ -3285,6 +3290,12 @@ to the workspace, rename it or change something in it: then it counts as yours,
 and automatic sync sends it to your team as a new file. With read-only access,
 move it out of the collection folder instead: a renamed or changed file pauses
 sync, and Discard deletes it.
+
+After a branch switch that could not write a file here, automatic sync commits,
+sends and fetches nothing until the file is written, so its old text never goes to
+your team. The Team sync dialog names the file. Make its folder writable or close
+the program that uses it, then choose Retry; the next change to a file of the
+collection starts sync again too.
 
 If you can write to the workspace, automatic sync sends and fetches nothing
 while a file has a conflict from a merge, rebase, cherry-pick or stash of your

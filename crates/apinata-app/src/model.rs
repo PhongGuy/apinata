@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use apinata_core::{EnvOverlay, RuntimeVars, SecretStore};
+use apinata_core::{EnvOverlay, GitOptions, RuntimeVars, SecretStore};
 use async_channel::Sender;
 use gpui_kit::{App, AppContext, Context, Entity, Task};
 
@@ -77,6 +77,19 @@ impl CollectionModel {
         faults: Faults,
         cx: &mut App,
     ) -> Entity<Self> {
+        Self::open_with_git(root, store, None, faults, cx)
+    }
+
+    /// `open_with_faults`, where git runs with `git` to finish a branch switch that could not
+    /// write the collection's own file.
+    #[doc(hidden)]
+    pub fn open_with_git(
+        root: PathBuf,
+        store: Arc<dyn SecretStore>,
+        git: Option<GitOptions>,
+        faults: Faults,
+        cx: &mut App,
+    ) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             let (sender, commands) = async_channel::unbounded();
             let (updates, inbox) = async_channel::unbounded();
@@ -94,6 +107,7 @@ impl CollectionModel {
                 env_overlay.clone(),
                 tokens,
                 network_ack,
+                git,
             ));
             // Take every update that has queued in one entity update, so a backlog costs one
             // notify; applying them in order keeps every notice and ends on the newest snapshot.

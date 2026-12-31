@@ -1374,9 +1374,12 @@ impl Shell {
                 window.push_toast(toast, cx);
             }
             // The dialog closes on landing, so a note about the branch's upstream becomes a toast.
-            PickerEvent::Switched { .. } => {
+            PickerEvent::Switched { left, .. } => {
                 if let Some(Notice::OtherUpstream(text)) = picker.read(cx).notice() {
                     window.push_toast(ui::info_toast(text.clone()), cx);
+                }
+                if let Some(left) = left {
+                    window.push_toast(ui::info_toast(left.clone()).autohide(false), cx);
                 }
             }
             PickerEvent::Synced { message, stays } => {

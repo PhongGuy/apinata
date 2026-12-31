@@ -1019,3 +1019,42 @@ fn a_file_that_could_not_be_removed_is_named_and_retry_goes_on(cx: &mut TestAppC
 fn a_reader_can_retry_a_file_that_could_not_be_removed(cx: &mut TestAppContext) {
     a_stuck_file_goes_on_at_retry(cx, Role::Read, TeamState::ReadOnly { paused: false });
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_switch_that_waits_can_be_retried_in_the_dialog(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    write(col.path(), "ro/x.yml", &request("old", "http://x/old"));
+    shared_origin(&sb, col.path());
+    sb.git(col.path(), &["switch", "-q", "-c", "side"]);
+    write(col.path(), "ro/x.yml", &request("new", "http://x/new"));
+    sb.commit_all(col.path(), "new");
+    sb.git(col.path(), &["push", "-q", "-u", "origin", "side"]);
+    sb.git(col.path(), &["switch", "-q", "main"]);
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let guard = ModeGuard::set(col.path().join("ro"), 0o555);
+    let rows = apinata_core::branches(&s.root, &sb.options()).unwrap();
+    let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+    apinata_core::switch_branch(&s.root, side.unwrap(), &sb.options()).unwrap();
+    write(col.path(), "own.yml", &request("own", "http://x/own"));
+    wait_for(cx, "the wait", |cx| {
+        matches!(
+            state(cx, &s),
+            Some(TeamState::Blocked(Block::NotWritten { .. }))
+        )
+    });
+    settle(cx);
+    let view = open(cx, &s);
+    let text = lines(cx, &view);
+    let start = "The last branch switch is done, but not every file could be written here yet: \
+                 ro/x.yml. ";
+    assert!(text[0].starts_with(start), "{text:?}");
+    assert!(shown(cx, s.win, "team-retry"));
+    assert!(shown(cx, s.win, "team-show-files"));
+    guard.restore();
+    click(cx, &s, "team-retry");
+    wait_for(cx, "rest", |cx| state(cx, &s) == Some(TeamState::Idle));
+    let now = std::fs::read_to_string(col.path().join("ro/x.yml")).unwrap();
+    assert_eq!(now, request("new", "http://x/new"));
+}

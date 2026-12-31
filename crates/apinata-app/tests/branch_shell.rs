@@ -574,3 +574,79 @@ fn the_branch_name_and_chevron_say_they_switch_branch(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_notice_about_an_old_file_stays(cx: &mut TestAppContext) {
+    use crate::git_support::write;
+    let sb = Sandbox::new();
+    let (dir, s) = app(cx, &sb, |sb| {
+        let seed = sb.path().join("seed");
+        sb.git(&seed, &["switch", "-q", "main"]);
+        write(&seed, "ro/gone.txt", "g\n");
+        sb.commit_all(&seed, "gone");
+        sb.git(&seed, &["push", "-q", "origin", "main"]);
+    });
+    let _guard = ModeGuard::set(dir.path().join("ro"), 0o555);
+    open_picker(cx, &s);
+    click_row(cx, &s, "feature");
+    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    assert_eq!(toasts(cx, &s), 1);
+    for _ in 0..3 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(10));
+        frame(cx, s.win);
+    }
+    assert_eq!(toasts(cx, &s), 1);
+}
+
+// The file core writes later comes in like any change on disk, beside the person's own edit.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_file_written_after_the_switch_reaches_its_open_tab(cx: &mut TestAppContext) {
+    use crate::git_support::write;
+    use apinata_app::command::{Command, Edit, Target};
+    let sb = Sandbox::new();
+    let (dir, s) = app(cx, &sb, |sb| {
+        let seed = sb.path().join("seed");
+        write(&seed, "ro/r.yml", &request("r", "http://feature/"));
+        sb.commit_all(&seed, "r on feature");
+        sb.git(&seed, &["push", "-q", "origin", "feature"]);
+        sb.git(&seed, &["switch", "-q", "main"]);
+        write(&seed, "ro/r.yml", &request("r", "http://main/"));
+        sb.commit_all(&seed, "r on main");
+        sb.git(&seed, &["push", "-q", "origin", "main"]);
+    });
+    let root = s.root.clone();
+    let first = ws_snap(cx, &s.ws, &root).seq;
+    s.ws.update(cx, |w, cx| {
+        w.set_watch_factory(Some(apinata_app::watch::set::notify_factory()), cx);
+        w.open_item(&root, ip("ro/r.yml"), false, cx);
+    });
+    wait_for(cx, "the watcher's first reload", |cx| {
+        ws_snap(cx, &s.ws, &root).seq > first
+    });
+    let url = |cx: &mut TestAppContext| {
+        s.ws.read_with(cx, |w, cx| {
+            w.request(&root, &ip("ro/r.yml"), cx).map(|v| v.url.clone())
+        })
+    };
+    let guard = ModeGuard::set(dir.path().join("ro"), 0o555);
+    open_picker(cx, &s);
+    click_row(cx, &s, "feature");
+    wait_for(cx, "the dialog to close", |cx| !dialog_open(cx, &s));
+    assert_eq!(url(cx).as_deref(), Some("http://main/"));
+    let edit = Command::Edit {
+        target: Target::Collection,
+        edit: Edit::Docs("mine".into()),
+    };
+    s.ws.update(cx, |w, cx| w.send(&root, edit, cx));
+    cx.run_until_parked();
+    guard.restore();
+    apinata_core::settle_move(&root, &sb.options()).unwrap();
+    wait_for(cx, "the tab to show the file", |cx| {
+        url(cx).as_deref() == Some("http://feature/")
+    });
+    let unsaved = s.ws.read_with(cx, |w, cx| w.unsaved(Some(&root), cx));
+    assert_eq!(unsaved.len(), 1, "the edit stays");
+}
