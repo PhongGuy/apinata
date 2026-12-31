@@ -539,6 +539,10 @@ fn hidden_caret_style(id: gpui_kit::EntityId, cx: &App) -> InputEditorStyle {
 
 // A copy of the style gpui-component's `Input` projects onto its state (src/input/input.rs,
 // its render), with the app's fold icon; re-diff it against that file on each gpui-kit bump.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the kit draws the fold icon and gives it no name to show"
+)]
 pub(crate) fn kit_editor_style(cx: &App) -> InputEditorStyle {
     let theme = cx.theme();
     // The fold icon is drawn by the kit without an `App`, so its folded look is read here.

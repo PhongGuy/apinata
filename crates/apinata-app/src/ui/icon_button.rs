@@ -60,6 +60,11 @@ impl IconButton {
     }
 
     /// The icon it shows.
+    // The one caller of the kit's own that clippy lets through.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this is the button the rule points to"
+    )]
     pub fn icon(self, icon: impl Into<Icon>) -> Self {
         let icon: Icon = icon.into();
         self.with(|b| b.icon(icon))
