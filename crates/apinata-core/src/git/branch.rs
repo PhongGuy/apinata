@@ -711,8 +711,8 @@ pub enum SwitchError {
         /// The lock file, such as `.git/HEAD.lock`.
         lock: PathBuf,
     },
-    /// A pull is done, but a file that the team deleted or renamed could not be
-    /// removed here; nothing was changed.
+    /// A pull or a branch switch is done, but an old file could not be removed here; nothing was
+    /// changed.
     #[error("{}", not_removed_text(path, why))]
     NotRemoved {
         /// The file, relative to the repository's top folder.

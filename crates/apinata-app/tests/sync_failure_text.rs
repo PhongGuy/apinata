@@ -22,7 +22,7 @@ fn a_file_that_could_not_be_removed_keeps_the_case_of_its_name() {
     };
     let text = failure(&error, Direction::Pull);
     assert!(
-        text.starts_with("get user.yml was deleted or renamed by your team"),
+        text.starts_with("get user.yml is not in the version you have checked out"),
         "{text}"
     );
 }

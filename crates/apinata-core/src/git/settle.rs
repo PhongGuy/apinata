@@ -31,8 +31,7 @@ const LEFT_REF: &str = "refs/worktree/apinata-left";
 const LOCK: &str = "apinata-move.lock";
 /// How the names of the folders in the git dir start that an end is written to.
 pub(super) const FOLDER: &str = "apinata-move-";
-pub(super) const BUSY: &str =
-    "Another Apinata window or command is finishing a pull here. Try again in a moment.";
+pub(super) const BUSY: &str = "Another Apinata window or command is finishing a pull or a branch switch here. Try again in a moment.";
 
 /// The call that lists where two commits differ, with modes and ids.
 const RAW_DIFF: [&str; 6] = [
@@ -392,7 +391,7 @@ pub(super) fn finish(
     let gone_on = |touched: bool| match touched {
         false => drop_ref(top, MOVE_REF, id, options),
         true => Err(unfinished(
-            "another program switched or committed while its files were put back",
+            "another program switched or committed while its files were written",
             "Compare the changed files with the last commit",
         )),
     };
@@ -1538,8 +1537,8 @@ fn clear_left(
         }
     }
     let error = GitError::Unfinished(
-        "Files your team deleted may still be here, since git's ignore rules changed while they \
-         were removed. Nothing is lost. Try again."
+        "Old files may still be here, since git's ignore rules changed while they were removed. \
+         Nothing is lost. Try again."
             .to_owned(),
     );
     Err(error.into())
@@ -1966,7 +1965,7 @@ fn move_commit(
         "-p",
         target,
         "-m",
-        "A pull moves the files between these two commits",
+        "The files move between these two commits",
         &tree,
     ];
     own_commit(&args, cwd, opts)
@@ -2029,7 +2028,8 @@ pub(super) fn shown(rel: &Path) -> String {
 fn unfinished(what: &str, advice: &str) -> GitError {
     let what = what.trim().trim_end_matches('.');
     GitError::Unfinished(format!(
-        "A pull was interrupted, and {what}. Nothing is lost. {advice}, then try again."
+        "A pull or a branch switch was interrupted, and {what}. Nothing is lost. {advice}, then try \
+         again."
     ))
 }
 
@@ -2054,8 +2054,8 @@ fn not_closed(e: GitError) -> GitError {
         other => (redact_url(other.to_string().trim()), "Fix this"),
     };
     GitError::Unfinished(format!(
-        "A pull is done, but Apinata could not clean up after it: {}. Nothing is lost. {advice}, \
-         then try again.",
+        "A pull or a branch switch is done, but Apinata could not clean up after it: {}. Nothing \
+         is lost. {advice}, then try again.",
         what.trim_end_matches('.')
     ))
 }
@@ -2078,12 +2078,12 @@ fn broken_file(root: &Path, name: &str, options: &GitOptions) -> GitError {
 fn no_record(name: &str, way_out: &str) -> GitError {
     let (what, look) = match name {
         LEFT_REF => (
-            "A pull is done, but git cannot read its record, so a file your team deleted may still \
-             be here",
+            "A pull or a branch switch is done, but git cannot read its record, so an old file may \
+             still be here",
             "Look for such a file among the changed files",
         ),
         _ => (
-            "A pull may be half done here, and git cannot read its record",
+            "A pull or a branch switch may be half done here, and git cannot read its record",
             "Compare the changed files with the last commit",
         ),
     };
@@ -2095,7 +2095,10 @@ fn no_record(name: &str, way_out: &str) -> GitError {
 /// Git, or the repository, does not allow the undo; `why` is git's text.
 fn cannot(why: &str) -> GitError {
     unfinished(
-        &format!("it could not be undone: {}", redact_url(why.trim())),
+        &format!(
+            "it could not be finished or undone: {}",
+            redact_url(why.trim())
+        ),
         "Fix this",
     )
 }
@@ -2111,8 +2114,8 @@ fn locked(lock: &Path) -> GitError {
 /// Another git holds `lock` once a pull is done, so nothing was interrupted.
 fn locked_after(lock: &Path) -> GitError {
     GitError::Unfinished(format!(
-        "git's lock {} is still there, so a file your team deleted could not be removed here yet. \
-         Nothing is lost. Delete the lock if no git process is running, then try again.",
+        "git's lock {} is still there, so an old file could not be removed here yet. Nothing \
+         is lost. Delete the lock if no git process is running, then try again.",
         lock.display()
     ))
 }
@@ -2121,8 +2124,8 @@ fn locked_after(lock: &Path) -> GitError {
 fn unlisted(why: &str) -> GitError {
     let why = redact_url(why.trim());
     GitError::Unfinished(format!(
-        "git could not list the files your team deleted: {}. Nothing is lost. Fix this, then try \
-         again.",
+        "git could not list the old files that have to go: {}. Nothing is lost. Fix this, then \
+         try again.",
         why.trim_end_matches('.')
     ))
 }
@@ -2154,7 +2157,7 @@ fn not_compared(why: &str) -> String {
 /// The file at `rel` cannot be read, removed or written.
 fn stuck(rel: &Path, why: &io::Error) -> GitError {
     unfinished(
-        &format!("{} could not be put back: {why}", shown(rel)),
+        &format!("{} could not be written or removed: {why}", shown(rel)),
         "Close programs that use it and check the free space",
     )
 }
@@ -2174,7 +2177,7 @@ fn unsaved(rel: &Path, why: &io::Error) -> GitError {
 /// The user's own file, link or folder at `rel` is where a file of my end must return.
 fn in_the_way(rel: &Path) -> GitError {
     unfinished(
-        &format!("{} is in the way of a file that must come back", shown(rel)),
+        &format!("{} is in the way of a file that belongs there", shown(rel)),
         "Move it away",
     )
 }
@@ -2286,7 +2289,7 @@ mod tests {
         bed.write(".git/index.lock", "");
         let text = unfinished(settle_move(&bed.root, &bed.opts));
         assert!(
-            text.starts_with("A pull was interrupted, and git's lock "),
+            text.starts_with("A pull or a branch switch was interrupted, and git's lock "),
             "{text}"
         );
         let end = "index.lock is still there. Nothing is lost. \
@@ -2725,7 +2728,7 @@ mod tests {
             bed.write(save, "saved\n");
             let text = unfinished(settle_move(&bed.root, &bed.opts));
             assert!(
-                text.contains("is in the way of a file that must come back"),
+                text.contains("is in the way of a file that belongs there"),
                 "{text}"
             );
             assert_eq!(bed.read(save), "saved\n");
@@ -2935,7 +2938,10 @@ mod tests {
             .open(bed.root.join("a.txt"));
         let holder = open.unwrap();
         let text = unfinished(settle_move(&bed.root, &bed.opts));
-        assert!(text.contains("a.txt could not be put back: "), "{text}");
+        assert!(
+            text.contains("a.txt could not be written or removed: "),
+            "{text}"
+        );
         assert!(marked(&bed));
         drop(holder);
         settle_move(&bed.root, &bed.opts).unwrap();
@@ -3711,7 +3717,10 @@ mod tests {
             bed.write("gone.yml", "theirs\n");
             lose_commit(&bed, LEFT_REF, empty);
             let text = unfinished(settle_move(&bed.root, &bed.opts));
-            assert!(text.starts_with("A pull is done, but "), "{text}");
+            assert!(
+                text.starts_with("A pull or a branch switch is done, but "),
+                "{text}"
+            );
             let way_out = format!("git update-ref -d {LEFT_REF}");
             assert!(text.contains(&way_out), "{text}");
             assert_eq!(bed.status(), " M a.txt\n?? gone.yml\n");
@@ -3768,7 +3777,10 @@ mod tests {
             bed.write("a.txt", "new\n");
             break_ref(&bed.root.join(".git"), LEFT_REF, bytes);
             let text = unfinished(settle_move(&bed.root, &bed.opts));
-            assert!(text.starts_with("A pull is done, but "), "{text}");
+            assert!(
+                text.starts_with("A pull or a branch switch is done, but "),
+                "{text}"
+            );
             assert!(!text.contains("update-ref"), "{text}");
             assert_eq!(bed.status(), " M a.txt\n");
             assert!(marked(&bed));
@@ -4177,5 +4189,47 @@ mod tests {
         assert!(!marked(&bed));
         assert_eq!(bed.status(), "M  own.txt\n");
         assert_eq!(bed.read("a.txt"), "old text\n");
+    }
+
+    #[test]
+    fn texts_that_can_come_after_a_switch_name_no_team() {
+        let path = Path::new("x");
+        let errors = [
+            not_closed(GitError::Timeout),
+            no_record(LEFT_REF, "do this"),
+            no_record(MOVE_REF, "do this"),
+            cannot("x"),
+            locked(path),
+            locked_after(path),
+            unlisted("x"),
+            super::not_removed(path, "held", 0),
+        ];
+        let texts: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        for text in &texts {
+            assert!(!text.contains("team"), "{text}");
+        }
+        for text in texts[..5].iter().map(String::as_str).chain([BUSY]) {
+            assert!(
+                text.contains(" a pull or a branch switch ")
+                    || text.starts_with("A pull or a branch switch "),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_text_right_after_a_pull_names_the_team() {
+        assert_eq!(
+            super::super::not_removed_text("a.yml", "it is open."),
+            "a.yml is not in the version you have checked out, but the old file could not be \
+             removed here: it is open. Close programs that use it or delete it yourself, then try \
+             again. Commits, pulls and switches wait until it is gone."
+        );
+        assert_eq!(
+            super::super::left_text("a.yml", "it is open."),
+            "a.yml was deleted or renamed by your team but could not be removed here: it is open. \
+             Close programs that use it or delete it yourself, then try again. Everything else is \
+             up to date."
+        );
     }
 }

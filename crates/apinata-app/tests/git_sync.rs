@@ -757,7 +757,7 @@ fn a_discard_stopped_by_a_left_file_keeps_the_case_of_its_name(cx: &mut TestAppC
     let done = cx.foreground_executor().block_test(task.unwrap());
     assert!(
         matches!(&done, GitWriteDone::Failed(text)
-            if text.starts_with("my folder/gone.txt was deleted or renamed by your team")),
+            if text.starts_with("my folder/gone.txt is not in the version you have checked out")),
         "{done:?}"
     );
 }

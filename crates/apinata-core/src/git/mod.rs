@@ -293,7 +293,7 @@ pub enum GitError {
     /// are one file here; the text says what to do.
     #[error("{0}")]
     Unfinished(String),
-    /// A pull is done, but a file that the team deleted or renamed could not be removed here.
+    /// A pull or a branch switch is done, but an old file could not be removed here.
     #[error("{}", not_removed_text(path, why))]
     NotRemoved {
         /// The file, relative to the repository's top folder.
@@ -306,23 +306,25 @@ pub enum GitError {
     Io(#[from] io::Error),
 }
 
-/// The text of every error about a file that a finished pull could not remove.
+/// The text of every error about an old file that a finished pull or switch could not remove.
 pub(crate) fn not_removed_text(path: &str, why: &str) -> String {
-    let stuck = stuck_text(path, why);
+    let what = "is not in the version you have checked out, but the old file";
+    let stuck = stuck_text(path, what, why);
     format!("{stuck} Commits, pulls and switches wait until it is gone.")
 }
 
 /// The text of a pull that just finished and could not remove a file.
 pub(crate) fn left_text(path: &str, why: &str) -> String {
-    let stuck = stuck_text(path, why);
+    let stuck = stuck_text(path, "was deleted or renamed by your team but", why);
     format!("{stuck} Everything else is up to date.")
 }
 
-fn stuck_text(path: &str, why: &str) -> String {
+/// What both texts share; `what` says why the file at `path` has to go.
+fn stuck_text(path: &str, what: &str, why: &str) -> String {
     let why = why.trim().trim_end_matches('.');
     format!(
-        "{path} was deleted or renamed by your team but could not be removed here: {why}. Close \
-         programs that use it or delete it yourself, then try again."
+        "{path} {what} could not be removed here: {why}. Close programs that use it or delete it \
+         yourself, then try again."
     )
 }
 

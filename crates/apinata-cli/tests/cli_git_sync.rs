@@ -293,7 +293,8 @@ fn a_pull_names_a_file_it_could_not_remove() {
         // While the file is there, the next pull stops and says that it waits.
         let again = err_text(&refused);
         refused.code(3);
-        assert!(again.contains(&format!("error: {told}")), "{again}");
+        let waits = "ro/gone.txt is not in the version you have checked out, but the old file could not be removed here: ";
+        assert!(again.contains(&format!("error: {waits}")), "{again}");
         assert!(
             again.contains(" wait until it is gone.") && !again.contains(done),
             "{again}"

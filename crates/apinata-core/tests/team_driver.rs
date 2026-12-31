@@ -1216,10 +1216,14 @@ fn a_save_after_a_stopped_squash_is_kept() {
 /// Whether sync waits for `ro/gone.yml` to go, with a text that ends in `end`.
 #[cfg(unix)]
 fn stuck(sync: &TeamSync, end: &str) -> bool {
+    // Only the text right after the pull names the team.
+    let start = match end {
+        DONE => "ro/gone.yml was deleted or renamed by your team",
+        _ => "ro/gone.yml is not in the version you have checked out",
+    };
     match sync.status().state {
         TeamState::Blocked(Block::NotRemoved { message }) => {
-            message.starts_with("ro/gone.yml was deleted or renamed by your team")
-                && message.ends_with(end)
+            message.starts_with(start) && message.ends_with(end)
         }
         _ => false,
     }

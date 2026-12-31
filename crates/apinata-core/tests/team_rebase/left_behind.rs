@@ -288,7 +288,10 @@ fn a_squash_stops_when_another_window_pulled_meanwhile() {
 
 /// What every gate says while `ro/gone.yml` is stuck, up to the system's reason.
 #[cfg(unix)]
-const STUCK: &str =
+const STUCK: &str = "ro/gone.yml is not in the version you have checked out, but the old file could not be removed here: ";
+/// What the pull that left it says instead, before [`DONE`].
+#[cfg(unix)]
+const TEAM: &str =
     "ro/gone.yml was deleted or renamed by your team but could not be removed here: ";
 #[cfg(unix)]
 const WAITS: &str =
@@ -370,7 +373,7 @@ fn a_pull_by_hand_says_what_it_left() {
     let done = by_hand().unwrap();
     assert_eq!(done.to, rev(&sb, &col, "origin/main"));
     let left = done.left.unwrap();
-    assert!(left.starts_with(STUCK), "{left}");
+    assert!(left.starts_with(TEAM), "{left}");
     assert!(left.ends_with(DONE), "{left}");
     assert!(
         left.contains("; 1 more file is stuck too. Close "),
@@ -450,7 +453,7 @@ fn a_pull_that_takes_the_collections_folder_along_still_names_the_stuck_file() {
     assert!(!api.exists());
     assert_eq!((&done.to, &rev(&sb, &col, "HEAD")), (&tip, &tip));
     let told = done.left.expect("the stuck file is named");
-    assert!(told.starts_with(STUCK) && told.ends_with(DONE), "{told}");
+    assert!(told.starts_with(TEAM) && told.ends_with(DONE), "{told}");
     // A later pull finds a replaced history by this note.
     let note = [
         "for-each-ref",

@@ -613,8 +613,9 @@ async fn git_pull_names_a_file_it_could_not_remove() {
     let left = got["left"].as_str().expect("left");
     assert!(left.starts_with(told), "{left}");
     assert!(left.ends_with(" Everything else is up to date."), "{left}");
+    let waits = "ro/gone.txt is not in the version you have checked out, but the old file could not be removed here: ";
     assert!(
-        err.contains(told) && err.contains(" wait until it is gone."),
+        err.contains(waits) && err.contains(" wait until it is gone."),
         "{err}"
     );
 }

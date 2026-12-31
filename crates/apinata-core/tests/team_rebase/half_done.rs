@@ -272,7 +272,7 @@ fn a_users_link_is_not_written_through() {
     };
     assert_eq!(
         told,
-        "A pull was interrupted, and f is in the way of a file that must come back. \
+        "A pull or a branch switch was interrupted, and f is in the way of a file that belongs there. \
          Nothing is lost. Move it away, then try again."
     );
     assert_eq!(text(&outside, "r.yml"), "new te");
@@ -292,7 +292,10 @@ fn a_cut_short_undo_is_repeated() {
     let Err(GitError::Unfinished(told)) = settle_move(&h.col, &sb.options()) else {
         panic!("the folder is read-only");
     };
-    assert!(told.contains("f/r.yml could not be put back: "), "{told}");
+    assert!(
+        told.contains("f/r.yml could not be written or removed: "),
+        "{told}"
+    );
     guard.restore();
     settle_move(&h.col, &sb.options()).unwrap();
     assert_eq!(text(&h.col, "f/r.yml"), OLD);
@@ -311,7 +314,7 @@ fn a_live_move_is_not_undone() {
     };
     assert_eq!(
         told,
-        "Another Apinata window or command is finishing a pull here. Try again in a moment."
+        "Another Apinata window or command is finishing a pull or a branch switch here. Try again in a moment."
     );
     assert_eq!(text(&h.col, "f/r.yml"), "new te");
     assert!(marked(&sb, &h.col));
@@ -671,7 +674,8 @@ fn a_failed_undo_commits_nothing() {
     let Err(CommitError::Git(GitError::Unfinished(told))) = got else {
         panic!("git cannot write the file: {got:?}");
     };
-    let start = "A pull was interrupted, and it could not be undone: ";
+    let start =
+        "A pull or a branch switch was interrupted, and it could not be finished or undone: ";
     assert!(told.starts_with(start), "{told}");
     assert!(
         told.ends_with(" Nothing is lost. Fix this, then try again."),
@@ -764,7 +768,7 @@ fn an_undo_waits_until_my_merge_is_aborted() {
     sb.git(&h.col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
     assert_eq!(
         told(settle_move(&h.col, &sb.options())),
-        "A pull was interrupted, and a merge is still open here. Nothing is lost. \
+        "A pull or a branch switch was interrupted, and a merge is still open here. Nothing is lost. \
          Abort the merge instead of committing it, then try again."
     );
     assert!(commit_all(&h.col, "m", &sb.options()).is_err());
@@ -799,7 +803,7 @@ fn an_undo_waits_until_my_conflicts_are_resolved() {
     write(&h.col, "gone.yml", "mine\n");
     assert_eq!(
         told(settle_move(&h.col, &sb.options())),
-        "A pull was interrupted, and some files still have conflicts from git. Nothing is \
+        "A pull or a branch switch was interrupted, and some files still have conflicts from git. Nothing is \
          lost. Resolve them, then try again."
     );
     assert!(!sb.git(&h.col, &["ls-files", "-u"]).is_empty());

@@ -991,7 +991,7 @@ fn a_stuck_file_goes_on_at_retry(cx: &mut TestAppContext, role: Role, rest: Team
     let view = open(cx, &s);
     let text = lines(cx, &view);
     assert!(
-        text[0].starts_with("ro/gone.yml was deleted or renamed by your team"),
+        text[0].starts_with("ro/gone.yml ") && text[0].contains(" could not be removed here: "),
         "{text:?}"
     );
     assert!(shown(cx, s.win, "team-retry"));

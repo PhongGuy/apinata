@@ -393,7 +393,7 @@ pub fn problem_toast(name: &str, block: &Block) -> String {
         Block::Failed { .. } => "git failed",
         Block::Held { .. } => "something in git is waiting for you",
         Block::InTheWay { .. } => "your file is in the way",
-        Block::NotRemoved { .. } => "a file your team deleted could not be removed here",
+        Block::NotRemoved { .. } => "an old file could not be removed here",
         _ => "it needs you",
     };
     format!("Sync of {name} stopped: {reason}.")
