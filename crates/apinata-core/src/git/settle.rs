@@ -251,6 +251,24 @@ pub(super) fn moved(
     clear_record(top, lock, id, ends, options)
 }
 
+/// [`moved`] for the move `id` from `local` that ended at `head`, another commit than its record
+/// names. The record is made anew first, so that it names the files this move deletes.
+pub(super) fn moved_elsewhere(
+    top: &Path,
+    lock: &MoveLock,
+    id: &str,
+    local: &str,
+    head: &str,
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    let new = move_commit(top, local, head, options)?;
+    let args = ["update-ref", "--no-deref", MOVE_REF, &new, id];
+    write(&args, top, options)?;
+    let changes = changes(top, local, head, options).map_err(|e| unlisted(&e))?;
+    let gone = gone_paths(top, &changes);
+    moved(top, lock, &new, (local, head), &gone, options)
+}
+
 /// Remove what the recorded move `id` left behind, then the record. An error keeps the record, cut
 /// down to the files that still have to be watched.
 fn clear_record(

@@ -1172,7 +1172,11 @@ pub(super) fn refused(line: &str) -> bool {
         "fatal: invalid reference: ",
     ];
     REFUSALS.iter().any(|start| line.starts_with(start))
-        || line.starts_with("fatal: '") && line.contains("' is already used by worktree at '")
+        || line.starts_with("fatal: '")
+            // The second is how git before 2.43 says it.
+            && ["' is already used by worktree at '", "' is already checked out at '"]
+                .iter()
+                .any(|held| line.contains(held))
         || refused_signature(line)
 }
 
@@ -2066,6 +2070,7 @@ mod move_tests {
             "fatal: cannot switch branch while merging",
             "fatal: invalid reference: topic",
             "fatal: 'topic' is already used by worktree at '/tmp/other'",
+            "fatal: 'topic' is already checked out at '/tmp/other'",
         ];
         for line in refusals {
             assert!(refused(line), "{line}");

@@ -1,9 +1,9 @@
 //! Switching branch while a file cannot be removed, changed or created here: its folder is closed
 //! on Unix, and on Windows another program holds the file or the folder takes no new one.
 
-#[cfg(unix)]
-use crate::git_support::real_git;
 use crate::git_support::{SCRUBBED, Sandbox, write};
+#[cfg(unix)]
+use crate::git_support::{path_with, real_git};
 #[cfg(unix)]
 use crate::git_sync::wrapped;
 use crate::git_sync::{clean, rev};
@@ -441,6 +441,172 @@ fn a_commit_made_while_the_switch_is_recorded_stops_it() {
         ("main".into(), String::new())
     );
     assert!(clean(&sb, &root));
+}
+
+/// A commit on top of `feature` without `ro/x.yml`, which `feature` itself has.
+#[cfg(unix)]
+fn newer(sb: &Sandbox, root: &Path) -> String {
+    let checked = rev(sb, root, "feature");
+    sb.git(root, &["switch", "-q", "feature"]);
+    fs::remove_file(root.join("ro/x.yml")).unwrap();
+    sb.commit_all(root, "newer");
+    let newer = rev(sb, root, "HEAD");
+    sb.git(root, &["switch", "-q", "main"]);
+    sb.git(root, &["update-ref", "refs/heads/feature", &checked]);
+    newer
+}
+
+#[cfg(unix)]
+#[test]
+fn a_branch_that_moves_during_the_check_stops_the_switch() {
+    let moved = "Another program changed or deleted the branch feature meanwhile. No file was \
+                 changed. Try again.";
+    for deleted in [false, true] {
+        let sb = Sandbox::new();
+        let root = repo(&sb, Stuck::Changed);
+        let newer = newer(&sb, &root);
+        let change = match deleted {
+            true => "-d refs/heads/feature".to_owned(),
+            false => format!("refs/heads/feature {newer}"),
+        };
+        let change = format!("'{}' update-ref {change}", real_git().display());
+        let (opts, _) = wrapped(&sb, "moves", "checkout-index", &change, ":");
+        assert_eq!(told(to_feature(&root, &opts)), moved);
+        assert_eq!(
+            (branch(&sb, &root), records(&sb, &root)),
+            ("main".into(), String::new())
+        );
+        assert_eq!(text(&root, "ro/x.yml"), "old text\n");
+        assert!(clean(&sb, &root));
+    }
+}
+
+// Both branches start at one commit, so nothing is recorded, and no file may move either.
+#[cfg(unix)]
+#[test]
+fn a_branch_that_moves_away_from_heads_commit_stops_the_switch() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    let newer = rev(&sb, &root, "feature");
+    sb.git(&root, &["branch", "-q", "-f", "feature", "main"]);
+    // It moves right after the look at its commit.
+    let body = format!(
+        "#!/bin/sh\n'{real}' \"$@\"\ncode=$?\ncase \"$*\" in *\"refs/heads/feature^{{commit}}\") \
+         '{real}' update-ref refs/heads/feature {newer} ;; esac\nexit $code\n",
+        real = real_git().display()
+    );
+    let bin = sb.fake_git("moves", &body);
+    let opts = sb.options().env("PATH", path_with(&bin));
+    let said = told(to_feature(&root, &opts));
+    assert!(said.contains("the branch feature meanwhile"), "{said}");
+    assert_eq!(branch(&sb, &root), "main");
+    assert_eq!(text(&root, "a/a.txt"), "main\n");
+    assert!(clean(&sb, &root));
+}
+
+// The branch moves after the last look, so git takes the files to a commit nobody checked.
+#[cfg(unix)]
+#[test]
+fn an_old_file_is_named_also_when_the_branch_moved_as_git_switched() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Changed);
+    let newer = newer(&sb, &root);
+    let change = format!(
+        "'{}' update-ref refs/heads/feature {newer}",
+        real_git().display()
+    );
+    let (opts, _) = wrapped(&sb, "moves", "switch", &change, ":");
+    let held = hold(&root, Stuck::Changed, &mut Vec::new());
+    let left = to_feature(&root, &opts).unwrap().left;
+    assert_eq!(rev(&sb, &root, "HEAD"), newer);
+    assert!(
+        left.as_deref()
+            .is_some_and(|left| left.starts_with("ro/x.yml ")),
+        "{left:?}"
+    );
+    write(&root, "own.yml", "mine\n");
+    let got = commit_all(&root, "m", &sb.options());
+    assert!(
+        matches!(&got, Err(CommitError::Git(GitError::NotRemoved { path, .. })) if path == "ro/x.yml"),
+        "{got:?}"
+    );
+    drop(held);
+    commit_all(&root, "m", &sb.options()).unwrap().unwrap();
+    let names = sb.git(&root, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(names, "own.yml\n");
+    assert!(!root.join("ro/x.yml").exists());
+    assert_eq!(records(&sb, &root), "");
+}
+
+// The hook's commit is on top of the branch, so HEAD is not where the switch went either.
+#[cfg(unix)]
+#[test]
+fn a_file_that_a_hook_takes_out_of_git_stays() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    let hook = root.join(".git/hooks/post-checkout");
+    write(
+        &root,
+        ".git/hooks/post-checkout",
+        "#!/bin/sh\ngit rm -q --cached ro/keep.yml && git commit -q -m hook\n",
+    );
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(to_feature(&root, &sb.options()).unwrap().left, None);
+    assert_eq!(sb.git(&root, &["log", "-1", "--format=%s"]), "hook\n");
+    assert_eq!(text(&root, "ro/keep.yml"), "keep\n");
+    assert_eq!(records(&sb, &root), "");
+}
+
+/// `repo` with a collection in `col` that only `main` has.
+#[cfg(unix)]
+fn with_collection(sb: &Sandbox) -> PathBuf {
+    let root = repo(sb, Stuck::Old);
+    write(&root, "col/r.yml", "request\n");
+    sb.commit_all(&root, "collection");
+    root
+}
+
+// A git before 2.35 also takes away the folder it runs in, which the fake one does here.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_a_branch_without_the_collection_names_an_old_file() {
+    let sb = Sandbox::new();
+    let root = with_collection(&sb);
+    let (opts, _) = wrapped(&sb, "gone", "switch", ":", "rmdir \"$PWD\"");
+    let held = hold(&root, Stuck::Old, &mut Vec::new());
+    let left = to_feature(&root.join("col"), &opts).unwrap().left;
+    assert!(
+        left.as_deref()
+            .is_some_and(|left| left.starts_with("ro/x.yml ")),
+        "{left:?}"
+    );
+    assert!(!root.join("col").exists());
+    assert_eq!(branch(&sb, &root), "feature");
+    assert_eq!(records(&sb, &root), "refs/worktree/apinata-left\n");
+    drop(held);
+    assert!(commit_all(&root, "m", &sb.options()).unwrap().is_none());
+    assert!(clean(&sb, &root));
+    assert_eq!(records(&sb, &root), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_that_stops_after_the_collection_went_is_put_back_at_once() {
+    let sb = Sandbox::new();
+    let root = with_collection(&sb);
+    let half = format!(
+        "'{}' read-tree -m -u feature; rmdir \"$PWD\"; echo 'fatal: stopped' >&2; exit 1",
+        real_git().display()
+    );
+    let (opts, _) = wrapped(&sb, "half", "switch", &half, ":");
+    let said = told(to_feature(&root.join("col"), &opts));
+    assert!(said.contains("stopped"), "{said}");
+    assert_eq!(branch(&sb, &root), "main");
+    assert_eq!(text(&root, "col/r.yml"), "request\n");
+    assert_eq!(text(&root, "ro/x.yml"), "old text\n");
+    assert!(clean(&sb, &root));
+    assert_eq!(records(&sb, &root), "");
 }
 
 // Measures what the check before a switch costs where starting git is slow.
