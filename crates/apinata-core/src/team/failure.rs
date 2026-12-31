@@ -1,6 +1,6 @@
 //! Reading a failed sync's git output as the reason a team sync stopped.
 
-use crate::{Advice, SyncError, failure_advice, redact_url};
+use crate::{Advice, SyncError, advised, failure_advice, redact_url};
 
 use super::redact_token;
 
@@ -156,11 +156,10 @@ pub fn classify(err: &SyncError) -> SyncFailure {
         SyncError::Failed { stderr } => failure_advice(stderr),
         _ => None,
     };
-    let message = match advice {
-        Some(advice @ Advice::LocalFile) => format!("{}\n{}", message(), advice.text()),
-        _ => message(),
-    };
-    SyncFailure::Other { message }
+    let advice = advice.filter(|advice| *advice == Advice::LocalFile);
+    SyncFailure::Other {
+        message: advised(message(), advice),
+    }
 }
 
 /// The hook's `remote: potluck-reject <code> <ref> <path> <rule>` lines and the count from its

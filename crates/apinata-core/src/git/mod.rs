@@ -4,7 +4,7 @@
 //! `core.sshCommand`, and no call writes config.
 
 mod advice;
-pub use advice::{Advice, failure_advice};
+pub use advice::{Advice, advised, failure_advice};
 mod autosync;
 pub use autosync::{
     commit_all, discard_changes, is_dirty, remote_tip, squash_unpushed, tracking_tip, unpushed,

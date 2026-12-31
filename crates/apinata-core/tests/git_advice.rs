@@ -5,9 +5,12 @@ use apinata_core::{Advice, failure_advice};
 
 #[track_caller]
 fn check(cases: &[&str], want: Option<Advice>) {
-    for stderr in cases {
-        assert_eq!(failure_advice(stderr), want, "{stderr}");
-    }
+    let wrong: Vec<_> = cases
+        .iter()
+        .map(|stderr| (failure_advice(stderr), *stderr))
+        .filter(|(got, _)| *got != want)
+        .collect();
+    assert!(wrong.is_empty(), "wanted {want:?}, got {wrong:#?}");
 }
 
 #[test]
@@ -32,6 +35,15 @@ fn a_local_file_or_folder_that_refuses_gets_the_file_advice() {
             "error: cannot open '.git/FETCH_HEAD': Permission denied",
             "error: unable to create temporary object directory in .git/objects: Permission denied\n\
              fatal: failed to start object transaction\nfatal: unpack-objects failed",
+            // the same from an older git, which names the file without quotes
+            "error: cannot open .git/FETCH_HEAD: Permission denied",
+            // git switch, with a log of HEAD without write access
+            "error: cannot update the ref 'HEAD': unable to append to '.git/logs/HEAD': Permission \
+             denied\nfatal: unable to update HEAD",
+            // git config, with a .git folder without write access
+            "error: could not lock config file .git/config: Permission denied",
+            // git status, with an index it may not open
+            "fatal: .git/index: index file open failed: Permission denied",
             "error: insufficient permission for adding an object to repository database .git/objects",
             // git clone into a folder without write access: a new, a nested and an empty one
             "fatal: could not create work tree dir '/srv/x': Permission denied",
@@ -40,6 +52,7 @@ fn a_local_file_or_folder_that_refuses_gets_the_file_advice() {
             // git merge on a file with the immutable flag, and on a disk mounted read-only
             "error: unable to unlink old 'a.yml': Operation not permitted",
             "error: unable to unlink old 'a.yml': Read-only file system",
+            "error: unable to create symlink ro/link: Read-only file system",
             // git merge over a mount point, in the words of Linux and macOS
             "error: unable to unlink old 'a.yml': Device or resource busy",
             "error: unable to unlink old 'a.yml': Resource busy",
@@ -74,6 +87,9 @@ fn a_refused_sign_in_gets_the_sign_in_advice() {
             "Permission denied (publickey,gssapi-keyex,gssapi-with-mic,password).",
             "Permission denied, please try again.",
             "Authentication failed.",
+            // ssh with more keys in its agent than the server lets it try (auth.c, packet.c)
+            "Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures\r\n\
+             Disconnected from 192.0.2.1 port 22",
             // ssh with a key file it may not read, then no other key
             "Load key \"/home/a/.ssh/id_ed25519\": Permission denied\r\n\
              git@example.com: Permission denied (publickey).",
@@ -81,6 +97,12 @@ fn a_refused_sign_in_gets_the_sign_in_advice() {
             "remote: Invalid username or password.\n\
              fatal: Authentication failed for 'https://example.com/a.git/'",
             "fatal: could not read Username for 'https://example.com': terminal prompts disabled",
+            // git clone, where a server answers 401 to a wrong password with words of its own
+            "remote: Host key verification failed.\n\
+             fatal: Authentication failed for 'http://127.0.0.1:35833/a.git/'",
+            // git with a lock file it could not remove (wrapper.c), then a refused sign-in
+            "warning: unable to unlink '.git/index.lock': Permission denied\n\
+             fatal: Authentication failed for 'https://example.com/a.git/'",
             "fatal: could not read Password for 'https://a@example.com': terminal prompts disabled",
             "fatal: could not read Username for 'https://example.com': No such device or address",
             "fatal: could not read Password for 'https://a@example.com': No such device or address",
@@ -90,17 +112,37 @@ fn a_refused_sign_in_gets_the_sign_in_advice() {
 }
 
 #[test]
-fn an_unknown_or_changed_host_key_gets_the_host_key_advice() {
+fn an_unknown_host_key_gets_the_host_key_advice() {
     check(
         &[
-            // ssh -o BatchMode=yes to a host it has not met, and to one whose key changed
+            // ssh -o BatchMode=yes to a host it has not met
             "Host key verification failed.\r\nfatal: Could not read from remote repository.",
             "No ED25519 host key is known for example.com and you have requested strict checking.\
              \r\nHost key verification failed.\r\n",
-            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n\
-             Host key verification failed.\r\n",
         ],
         Some(Advice::HostKey),
+    );
+}
+
+#[test]
+fn a_changed_host_key_is_never_told_to_be_accepted() {
+    check(
+        &[
+            // ssh -o BatchMode=yes to a host whose key is not the known one (sshconnect.c)
+            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n\
+             @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n\
+             @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n\
+             IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\r\n\
+             Host key for example.com has changed and you have requested strict checking.\r\n\
+             Host key verification failed.\r\nfatal: Could not read from remote repository.",
+            // the same with StrictHostKeyChecking=no, which goes on to the sign-in
+            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n\
+             git@example.com: Permission denied (publickey).",
+            // plink -batch to a host whose key is not the cached one (ssh/common.c)
+            "WARNING - POTENTIAL SECURITY BREACH!\r\nThe host key does not match the one Plink \
+             has cached for\r\nthis server:\r\n  example.com (port 22)\r\nConnection abandoned.",
+        ],
+        Some(Advice::ChangedHostKey),
     );
 }
 
@@ -149,6 +191,9 @@ fn a_full_disk_or_a_name_the_disk_refuses_gets_no_advice() {
             // git switch on Windows, for a name with a colon, and for one that is too long
             "error: unable to create file a:b.yml: Invalid argument",
             "error: unable to create file a.yml: Filename too long",
+            // git switch on a disk or a Windows account that cannot make symbolic links
+            "error: unable to create symlink link: Operation not permitted",
+            "error: unable to create symlink link: Device or resource busy",
         ],
         None,
     );
@@ -175,6 +220,16 @@ fn a_failure_with_another_cause_gets_no_advice() {
             "remote: error: insufficient permission for adding an object to repository database \
              ./objects\nremote: fatal: failed to write object",
             "remote: fatal: Unable to create '/srv/a.git/x.lock': Permission denied",
+            // git clone, where a server answers 403 with words of its own, also as core quotes it
+            "remote: Permission denied (publickey).\nfatal: unable to access \
+             'http://127.0.0.1:39707/a.git/': The requested URL returned error: 403",
+            "remote: REMOTE HOST IDENTIFICATION HAS CHANGED\nremote: Authentication failed\n\
+             fatal: the remote end hung up unexpectedly",
+            "git fetch origin failed: remote: Host key verification failed.",
+            // git with files it only warns about (wrapper.c), also as core quotes it
+            "warning: unable to unlink '.git/index.lock': Permission denied",
+            "warning: unable to rmdir 'Permission denied (publickey)': Directory not empty",
+            "git switch two failed: warning: unable to unlink '.git/a.lock': Permission denied",
             // core, about a file it looks up itself
             "a.yml cannot be looked up: Permission denied (os error 13)",
         ],
@@ -192,6 +247,11 @@ fn each_advice_names_the_next_step() {
     assert_eq!(
         text(Advice::HostKey),
         "Connect once with ssh to accept the host key, then try again."
+    );
+    assert_eq!(
+        text(Advice::ChangedHostKey),
+        "The server's host key is not the one you accepted before. Ask whoever runs the server \
+         whether it was changed before you connect again."
     );
     assert_eq!(
         text(Advice::LocalFile),
