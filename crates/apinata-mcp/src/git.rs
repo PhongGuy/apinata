@@ -9,9 +9,10 @@ use std::path::{Component, Path, PathBuf};
 use apinata_core::{
     ApprovalInbox, Branch, CancelFlag, Collection, FileDiff, FileStatus, GitError, GitOptions,
     GitState, PullRange, RemoteHost, RenameStatus, SecretRename, SecretStore, StageState,
-    SwitchError, SyncDirection, SyncError, TargetState, Upstream, branches, collection_status_with,
-    commit, conflict_refusal, conflicts_under, failure_advice, file_diff_with, proxy_host, pull,
-    push, remote_host, settle_move, stage, switch_branch, sync_targets,
+    SwitchError, SyncDirection, SyncError, TargetState, Upstream, advised, branches,
+    collection_status_with, commit, conflict_refusal, conflicts_under, failure_advice,
+    file_diff_with, proxy_host, pull, push, remote_host, settle_move, stage, switch_branch,
+    sync_targets,
 };
 use schemars::JsonSchema;
 
@@ -496,7 +497,7 @@ pub(crate) fn check_targets(
 /// The text of a failed switch, with core's advice when git's words have one.
 fn switch_error(e: &SwitchError) -> String {
     match e {
-        SwitchError::Failed { stderr } => advised(e.to_string(), stderr),
+        SwitchError::Failed { stderr } => advised(e.to_string(), failure_advice(stderr)),
         _ => e.to_string(),
     }
 }
@@ -504,15 +505,8 @@ fn switch_error(e: &SwitchError) -> String {
 /// The text of a failed pull or push, with core's advice when git's words have one.
 fn sync_error(e: &SyncError) -> String {
     match e {
-        SyncError::Failed { stderr } => advised(e.to_string(), stderr),
+        SyncError::Failed { stderr } => advised(e.to_string(), failure_advice(stderr)),
         _ => e.to_string(),
-    }
-}
-
-fn advised(text: String, stderr: &str) -> String {
-    match failure_advice(stderr) {
-        Some(advice) => format!("{}\n{}", text.trim_end(), advice.text()),
-        None => text,
     }
 }
 

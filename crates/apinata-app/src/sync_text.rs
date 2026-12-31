@@ -2,7 +2,7 @@
 //! command names, since here the user clicked a button.
 
 use crate::sentence_case::sentence_case;
-use apinata_core::{Pulled, Pushed, SwitchError, SyncError, failure_advice};
+use apinata_core::{Pulled, Pushed, SwitchError, SyncError, advised, failure_advice};
 
 /// Which way a sync went, for the wording of its errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +76,7 @@ pub fn failure(error: &SyncError, direction: Direction) -> String {
         SyncError::Partial { .. } => {
             format!("{text}. Restore a clean tree in a terminal, then pull again.")
         }
-        SyncError::Failed { stderr } => advised(text, stderr),
+        SyncError::Failed { stderr } => advised(text, failure_advice(stderr)),
         SyncError::NoIdentity => format!("{text}. Commit once from Changes to set them."),
         SyncError::Cancelled if direction == Direction::Push => {
             "Cancelled; the push may already have reached the remote".to_owned()
@@ -89,16 +89,8 @@ pub fn failure(error: &SyncError, direction: Direction) -> String {
 pub fn switch_failure(error: &SwitchError) -> String {
     let text = error.to_string();
     match error {
-        SwitchError::Failed { stderr } => advised(text, stderr),
+        SwitchError::Failed { stderr } => advised(text, failure_advice(stderr)),
         _ => text,
-    }
-}
-
-/// `text` with core's advice about git's `stderr` on a line of its own, if there is any.
-pub(crate) fn advised(text: String, stderr: &str) -> String {
-    match failure_advice(stderr) {
-        Some(advice) => format!("{}\n{}", text.trim_end(), advice.text()),
-        None => text,
     }
 }
 

@@ -5,10 +5,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::sync_text::advised;
 use apinata_core::{
-    CloneError, CloneRequest, default_folder_name, redact_url, validate_clone_url,
-    validate_folder_name,
+    CloneError, CloneRequest, advised, default_folder_name, failure_advice, redact_url,
+    validate_clone_url, validate_folder_name,
 };
 
 /// The folder under the home directory that clones go into until the user picks another.
@@ -101,7 +100,7 @@ pub fn clone_error_text(e: &CloneError) -> Option<String> {
             if stderr.is_empty() {
                 return Some("Git failed without saying why.".to_owned());
             }
-            Some(advised(stderr.to_owned(), stderr))
+            Some(advised(stderr.to_owned(), failure_advice(stderr)))
         }
         CloneError::GitMissing => Some("Git was not found. Install git and try again.".to_owned()),
         CloneError::Exists(_) => Some("That folder already exists".to_owned()),
