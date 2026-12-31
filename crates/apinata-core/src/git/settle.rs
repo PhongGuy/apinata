@@ -411,7 +411,7 @@ pub(super) fn finish(
     let scripts = moved_scripts(top, lock, local, &work.changes, options)?;
     if !scripts.is_empty() {
         // Where the target has no script for its filter, only the one of `local` can write its files.
-        let new = target_end(top, lock, target, &side(true), options)
+        let new = target_end(top, lock, target, &side(true), &|_, _| true, options)
             .or_else(|_| written_now(top, lock, target, &side(true), options))
             .map_err(|e| cannot(&e))?;
         early = Some(doubts(top, lock, target, &side(true), options));
@@ -430,7 +430,8 @@ pub(super) fn finish(
     let mut touched = !news.is_empty();
     // An end git cannot write must not block when the move never touched a file.
     if !all_at_local(top, &work, &old, modes)? {
-        news.push(target_end(top, lock, target, &side(true), options).map_err(|e| cannot(&e))?);
+        let new = target_end(top, lock, target, &side(true), &|_, _| true, options);
+        news.push(new.map_err(|e| cannot(&e))?);
         // Filters ran for as long as they liked, and HEAD may have moved meanwhile.
         if !stands(top, local, options)? {
             return gone_on(touched);
@@ -440,7 +441,8 @@ pub(super) fn finish(
         written.extend(done.written);
         let ends = (local, target);
         if let Some((rel, why)) = doubtful(top, lock, ends, &done.kept, early, options)? {
-            return Err(open_file(&rel, &why));
+            let add = add_settles(top, &rel, ends, options);
+            return Err(open_file(&rel, &why, add));
         }
     }
     let recorded = differing(top, &["diff-tree", "-r"], &[local, target], options)?;
@@ -503,8 +505,12 @@ fn moved_scripts<'c>(
             }
         }
     }
-    let other = first_unlike(top, lock, local, &old, options).map_err(|e| cannot(&e))?;
-    Ok(other.map_or_else(HashSet::new, |_| scripts))
+    let other = unlike(top, lock, local, &old, options).map_err(|e| cannot(&e))?;
+    Ok(if other.is_empty() {
+        HashSet::new()
+    } else {
+        scripts
+    })
 }
 
 /// The first of `kept` that may be a file of the move all the same, since a filter that git writes
@@ -548,6 +554,22 @@ fn doubtful(
         (!own).then(|| (k.rel.clone(), why.clone()))
     };
     Ok(kept.iter().find_map(why))
+}
+
+/// Whether `git add` of the file at `rel` would stage a text that neither of `ends` has there, which
+/// is what [`doubtful`] takes for the person's own.
+fn add_settles(top: &Path, rel: &Path, ends: (&str, &str), options: &GitOptions) -> bool {
+    let args = [OsString::from("hash-object"), "--".into(), rel.into()];
+    let Ok(out) = run::git(&args, top, options) else {
+        return false;
+    };
+    let added = String::from_utf8_lossy(&out.stdout);
+    let other = |end: &str| {
+        let held = full_id(top, &format!("{end}:{}", shown(rel)), options);
+        held.is_ok_and(|held| held.as_deref() != Some(added.trim()))
+    };
+    // It fails where a filter fails that git needs for `git add` too.
+    out.status.success() && other(ends.0) && other(ends.1)
 }
 
 /// Whether the repository at `top` has its index file. An error when nobody can tell, since the undo
@@ -1096,12 +1118,14 @@ struct New {
 }
 
 /// [`write_end`] for the target of a move. A filter whose script comes with the target fails before
-/// git has written that script, which says nothing about the move itself.
+/// git has written that script, which says nothing about the move itself. `leave` says which of these
+/// files may stay open.
 fn target_end(
     top: &Path,
     lock: &MoveLock,
     target: &str,
     paths: &[&[u8]],
+    leave: &dyn Fn(&[u8], &Stale) -> bool,
     options: &GitOptions,
 ) -> Result<New, String> {
     let error = match write_end(top, lock, target, paths, options) {
@@ -1111,11 +1135,14 @@ fn target_end(
         }
         Err(e) => e,
     };
-    let open = match filtered(top, lock, target, paths, options) {
-        Ok(filtered) if !filtered.changed.is_empty() => filtered.changed,
-        _ => return Err(error),
+    let Ok(filtered) = filtered(top, lock, target, paths, options) else {
+        return Err(error);
     };
-    let open: HashSet<Vec<u8>> = open.into_keys().collect();
+    let open = (filtered.changed.into_iter()).filter(|(path, stale)| leave(path, stale));
+    let open: HashSet<Vec<u8>> = open.map(|(path, _)| path).collect();
+    if open.is_empty() {
+        return Err(error);
+    }
     let rest = paths.iter().copied().filter(|path| !open.contains(*path));
     let end = write_end(top, lock, target, &rest.collect::<Vec<_>>(), options)?;
     Ok(New { end, open })
@@ -1138,9 +1165,16 @@ fn written_now(
 
 /// Those of an end's files that a filter writes.
 struct Filtered<'p> {
-    /// The filter runs a script that is not on disk as the end has it; with the reason as a text.
-    changed: BTreeMap<Vec<u8>, String>,
+    /// The filter runs a script that is not on disk as the end has it.
+    changed: BTreeMap<Vec<u8>, Stale>,
     others: Vec<&'p [u8]>,
+}
+
+/// Why a filter does not run as an end has it.
+struct Stale {
+    /// The scripts that are not on disk as the end has them, as git's paths.
+    scripts: Vec<Vec<u8>>,
+    why: String,
 }
 
 /// Those of `paths` of `tree` that a filter writes. A script counts when the filter's command names
@@ -1169,37 +1203,39 @@ fn filtered<'p>(
         for (path, name) in &named {
             if !other.contains_key(name) {
                 let scripts = filters.scripts(name, &all);
-                let script = first_unlike(top, lock, tree, &scripts, options)?;
-                other.insert(name, script);
+                let scripts = unlike(top, lock, tree, &scripts, options)?;
+                other.insert(name, scripts);
             }
-            match other.get(name).copied().flatten() {
-                Some(script) => {
+            match other.get(name).map(Vec::as_slice) {
+                Some(scripts @ [first, ..]) => {
                     let why = format!(
                         "its filter {} runs {}, which is missing or changed here",
                         String::from_utf8_lossy(name),
-                        String::from_utf8_lossy(script)
+                        String::from_utf8_lossy(first)
                     );
-                    changed.insert(path.to_vec(), why);
+                    let scripts = scripts.iter().map(|script| script.to_vec()).collect();
+                    changed.insert(path.to_vec(), Stale { scripts, why });
                 }
-                None => others.push(**path),
+                _ => others.push(**path),
             }
         }
     }
     Ok(Filtered { changed, others })
 }
 
-/// The first of `paths` that is not on disk as `tree` has it, in any form that git takes for it.
-fn first_unlike<'p>(
+/// Those of `paths` that are not on disk as `tree` has them, in any form that git takes for them.
+fn unlike<'p>(
     top: &Path,
     lock: &MoveLock,
     tree: &str,
     paths: &[&'p [u8]],
     options: &GitOptions,
-) -> Result<Option<&'p [u8]>, String> {
+) -> Result<Vec<&'p [u8]>, String> {
     if paths.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let end = write_end(top, lock, tree, paths, options)?;
+    let mut unlike = Vec::new();
     for &path in paths {
         let rel = rel_path(path).map_err(|e| e.to_string())?;
         let now = look_outside(top, &rel).map_err(|e| e.to_string())?;
@@ -1207,10 +1243,10 @@ fn first_unlike<'p>(
             || (matches!(now, Found::File { .. })
                 && end.unchanged(top, &[(path, &now)], options)?.contains(path));
         if !alike {
-            return Ok(Some(path));
+            unlike.push(path);
         }
     }
-    Ok(None)
+    Ok(unlike)
 }
 
 /// Those of `paths`, files of `tree`, that git may not write now as it did when the disk was last at
@@ -1225,20 +1261,22 @@ fn doubts(
     options: &GitOptions,
 ) -> BTreeMap<Vec<u8>, String> {
     let find = || -> Result<BTreeMap<Vec<u8>, String>, String> {
-        let mut found = filtered(top, lock, tree, paths, options)?;
+        let found = filtered(top, lock, tree, paths, options)?;
+        let changed = found.changed.into_iter();
+        let mut open: BTreeMap<_, _> = changed.map(|(path, stale)| (path, stale.why)).collect();
         if found.others.is_empty() {
-            return Ok(found.changed);
+            return Ok(open);
         }
         let options = &filters::strict(top, options)?;
         // Git ends at the first file it can't write, so then each gets a call of its own.
         if write_end(top, lock, tree, &found.others, options).is_err() {
             for path in found.others {
                 if let Err(why) = write_end(top, lock, tree, &[path], options) {
-                    found.changed.insert(path.to_vec(), why);
+                    open.insert(path.to_vec(), why);
                 }
             }
         }
-        Ok(found.changed)
+        Ok(open)
     };
     if paths.is_empty() {
         return BTreeMap::new();
@@ -1859,8 +1897,8 @@ fn read_tree_reset(top: &Path, local: &str, options: &GitOptions) -> Result<(), 
     write(&args, top, options)
 }
 
-/// Write the target's end once, so a commit git cannot check out fails before anything moves. What
-/// needs a script that comes with the target is left to git's own move.
+/// Write the target's end once, so a commit git cannot check out fails before anything moves. A file
+/// whose filter needs a script that git writes before it is left to git's own move.
 /// Returns where the files and links lie that the target no longer has.
 pub(super) fn prove(
     root: &Path,
@@ -1876,7 +1914,13 @@ pub(super) fn prove(
         .filter(|c| matches!(c.new, Side::File | Side::Link))
         .map(|c| c.path.as_slice())
         .collect();
-    target_end(top, lock, target, &paths, opts)?;
+    let written: HashSet<&[u8]> = paths.iter().copied().collect();
+    // Git writes in the order of the names, by their bytes.
+    let in_time = |path: &[u8], stale: &Stale| {
+        let mut scripts = stale.scripts.iter().map(Vec::as_slice);
+        scripts.all(|script| script < path && written.contains(script))
+    };
+    target_end(top, lock, target, &paths, &in_time, opts)?;
     Ok(gone_paths(top, &changes))
 }
 
@@ -2714,8 +2758,8 @@ fn cannot(why: &str) -> GitError {
 }
 
 /// Nobody can tell whether the file at `rel` is the move's or the person's; `why` says what is
-/// missing for that.
-fn open_file(rel: &Path, why: &str) -> GitError {
+/// missing for that. `add` says whether `git add` is a way out.
+fn open_file(rel: &Path, why: &str, add: bool) -> GitError {
     let why = redact_url(why.trim());
     let name = shown(rel);
     unfinished(
@@ -2723,7 +2767,12 @@ fn open_file(rel: &Path, why: &str) -> GitError {
             "nobody can say whether you changed {name}: {}",
             why.trim_end_matches('.')
         ),
-        &format!("Delete {name} if you did not, or else keep it with git add or move it elsewhere"),
+        &match add {
+            true => format!(
+                "Delete {name} if you did not, or else keep it with git add or move it elsewhere"
+            ),
+            false => format!("Delete {name} if you did not, or else move it elsewhere"),
+        },
     )
 }
 
@@ -5441,6 +5490,66 @@ mod tests {
             settle_move(&bed.root, &bed.opts).unwrap();
             assert_eq!(bed.read("z.txt"), "old text\n");
             assert_eq!(bed.status(), "", "{brought}, {text:?}");
+        }
+    }
+
+    // Git writes in the order of the names, and would stop with half of its files moved.
+    #[cfg(unix)]
+    #[test]
+    fn a_required_filter_whose_script_comes_too_late_stops_the_proof() {
+        for (smudge, fits) in [
+            ("./a/one.sh", true),
+            ("./tools/two.sh", false),
+            ("./a/one.sh | ./tools/two.sh", false),
+        ] {
+            let bed = Bed::new();
+            let local = bed.commit(&[("m.txt", Some("old text\n"))]);
+            for name in ["a/one.sh", "tools/two.sh"] {
+                script(&bed, name, "#!/bin/sh\nsed 's/^/SM:/'\n");
+            }
+            let target = bed.commit(&[
+                (".gitattributes", Some("m.txt filter=f\n")),
+                ("m.txt", Some("new text\n")),
+            ]);
+            bed.git(&["reset", "-q", "--hard", &local]);
+            bed.git(&["config", "filter.f.smudge", smudge]);
+            bed.git(&["config", "filter.f.required", "true"]);
+            let lock = take_lock(bed.root.join(".git")).unwrap();
+            let got = prove(&bed.root, &lock, &local, &target, &bed.opts);
+            assert_eq!(got.is_ok(), fits, "{smudge}: {got:?}");
+            if let Err(text) = got {
+                assert!(text.contains("external filter"), "{text}");
+            }
+        }
+    }
+
+    // Git takes the file for the target's own, so staging it leaves the question open.
+    #[cfg(unix)]
+    #[test]
+    fn git_add_is_only_offered_where_it_settles_the_question() {
+        let settles = "or else keep it with git add or move it elsewhere";
+        for (clean, text, offered) in [
+            ("sed 's/^S[M2]://'", "S2:new text\n", false),
+            ("sed 's/^S[M2]://'", "S2:mine\n", true),
+            ("exit 1", "S2:mine\n", false),
+        ] {
+            let (bed, _) = cut_with_its_filter(Some(OTHER), true);
+            bed.git(&["config", "filter.f=1.clean", clean]);
+            bed.write("a.txt", text);
+            let told = unfinished(settle_move(&bed.root, &bed.opts));
+            assert!(
+                told.contains("Delete a.txt if you did not, or else "),
+                "{told}"
+            );
+            assert_eq!(told.contains(settles), offered, "{clean}: {told}");
+            assert_eq!(told.contains("git add"), offered, "{clean}: {told}");
+            if clean != "exit 1" {
+                bed.git(&["add", "a.txt"]);
+                assert_eq!(settle_move(&bed.root, &bed.opts).is_ok(), offered);
+            }
+            fs::rename(bed.root.join("a.txt"), bed.root.join("b.txt")).unwrap();
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("b.txt"), text);
         }
     }
 
