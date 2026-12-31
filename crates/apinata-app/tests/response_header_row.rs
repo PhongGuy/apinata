@@ -1,8 +1,10 @@
 //! The wide response header stays one row: the address gives way first, and once the whole
 //! tabs and the facts no longer fit side by side the pane goes compact, so no tab hides.
 
+use crate::icon_names::{key_to, popup};
 use crate::support;
 
+use apinata_app::history_palette::OpenHistoryEntry;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, ElementId, Pixels, SharedString, TestAppContext,
@@ -388,6 +390,49 @@ fn a_locked_export_har_tooltip_names_the_action(cx: &mut TestAppContext) {
             apinata_app::har_export::NO_REQUEST
         ))
     );
+}
+
+// Tab skips a locked button, but one that locks under the focus keeps it. Its popup then gives the
+// reason too, so it is as wide as the mouse tooltip, which holds the same words.
+#[gpui_kit::test]
+fn a_locked_export_har_gives_the_keyboard_its_reason_too(cx: &mut TestAppContext) {
+    const ID: &str = "response-export-har";
+    let (s, _server) = redirected(cx, 1600.);
+    cx.update_window(s.win, |_, w, cx| {
+        w.activate_window();
+        w.click("send", cx)
+    })
+    .unwrap();
+    let tab = open_tab(cx, &s.ws, &s.root, "a.yml");
+    let pane = editor_of(cx, &s, tab).read_with(cx, |e, _| e.response().clone());
+    wait_real(cx, |cx| {
+        pane.read_with(cx, |p, _| p.history().len() == 2)
+            && !present(cx, s.win, "response-cancel")
+            && present(cx, s.win, ID)
+    });
+    settle(cx, s.win);
+    key_to(cx, s.win, ID);
+    let unlocked = popup(cx, s.win, ID).expect("the name of the unlocked button");
+
+    let older = OpenHistoryEntry {
+        root: s.root.clone(),
+        path: ip("a.yml"),
+        seq: 0,
+    };
+    cx.update_window(s.win, |_, w, cx| w.dispatch_action(Box::new(older), cx))
+        .unwrap();
+    wait_real(cx, |cx| present(cx, s.win, "response-saved"));
+    settle(cx, s.win);
+    assert!(ring_on(cx, s.win, ID), "the focus stays");
+    let locked = popup(cx, s.win, ID).expect("the locked button's popup");
+
+    cx.update_window(s.win, |_, w, cx| w.hover(ID, cx)).unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(800));
+    frame(cx, s.win);
+    let mouse = bounds(cx, s.win, "response-export-har-tooltip");
+    assert!(unlocked.size.width < mouse.size.width);
+    assert_eq!(locked.size, mouse.size);
 }
 
 // The icon controls of the header and the body bar that `ui::glyph` saw and that show.

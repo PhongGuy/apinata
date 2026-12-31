@@ -5095,13 +5095,11 @@ impl ResponsePane {
     fn live_history_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
         self.key.as_ref()?;
         let id = "response-history";
-        let button =
-            icon_dropdown(id, AssetIcon::RotateCcwClock, "Previous runs", cx).lock(true, cx);
-        Some(tipped(
-            id,
-            "Previous runs: Available when the stream ends".into(),
-            button,
-        ))
+        let tip = "Previous runs: Available when the stream ends";
+        let button = icon_dropdown(id, AssetIcon::RotateCcwClock, "Previous runs", cx)
+            .named(tip)
+            .lock(true, cx);
+        Some(tipped(id, tip.into(), button))
     }
 
     // The Compare dropdown as the finished line will offer it, locked until the result exists.
@@ -5110,12 +5108,11 @@ impl ResponsePane {
             return None;
         }
         let id = "response-compare";
-        let button = icon_dropdown(id, COMPARE_ICON, "Compare", cx).lock(true, cx);
-        Some(tipped(
-            id,
-            "Compare: Available when the stream ends".into(),
-            button,
-        ))
+        let tip = "Compare: Available when the stream ends";
+        let button = icon_dropdown(id, COMPARE_ICON, "Compare", cx)
+            .named(tip)
+            .lock(true, cx);
+        Some(tipped(id, tip.into(), button))
     }
 
     // Reveals or masks both sides of one header row of the comparison.
@@ -6863,8 +6860,8 @@ fn har_button(blocked: Option<&str>, cx: &App) -> AnyElement {
     div()
         .id("response-export-har-tip")
         .flex_none()
-        .tooltip(ui::text_tooltip("response-export-har-tooltip", tip))
-        .child(button)
+        .tooltip(ui::text_tooltip("response-export-har-tooltip", tip.clone()))
+        .child(button.named(tip))
         .into_any_element()
 }
 
