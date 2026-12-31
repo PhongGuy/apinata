@@ -62,7 +62,7 @@ type Held = crate::common::ModeGuard;
 
 /// Keep git from touching `ro/x.yml` until the result is dropped.
 #[cfg(unix)]
-fn hold(root: &Path, _: Stuck) -> Held {
+fn hold(root: &Path, _: Stuck, _: &mut Vec<String>) -> Held {
     crate::common::ModeGuard::set(root.join("ro"), 0o555)
 }
 
@@ -74,26 +74,44 @@ struct Held {
 
 /// Everyone, in every language of Windows.
 #[cfg(windows)]
-const EVERYONE: &str = "*S-1-1-0";
+const EVERYONE: &str = "S-1-1-0";
+
+/// Denies everyone the right to make a file in the folder `$env:CLOSED`, and prints the rules.
+/// `icacls /deny` can also deny SYNCHRONIZE, which listing the folder needs; .NET leaves it out.
+#[cfg(windows)]
+const CLOSE: &str = "$ErrorActionPreference = 'Stop'
+$folder = [System.IO.DirectoryInfo]::new($env:CLOSED)
+$rules = $folder.GetAccessControl('Access')
+$who = [System.Security.Principal.SecurityIdentifier]::new($env:WHO)
+$rules.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($who, 'CreateFiles', 'Deny'))
+$folder.SetAccessControl($rules)
+$folder.GetAccessControl('Access').GetSecurityDescriptorSddlForm('Access')";
 
 /// A program that lets others read and write the file but not delete it, or a folder in which
-/// nobody may make a file.
+/// nobody may make a file. Adds what it did to `log`.
 #[cfg(windows)]
-fn hold(root: &Path, stuck: Stuck) -> Held {
+fn hold(root: &Path, stuck: Stuck, log: &mut Vec<String>) -> Held {
     use std::os::windows::fs::OpenOptionsExt as _;
     if stuck == Stuck::New {
         let folder = root.join("ro");
-        let rule = format!("{EVERYONE}:(WD)");
-        let out = Command::new("icacls")
-            .arg(&folder)
-            .args(["/deny", &rule])
+        // Windows PowerShell, whose .NET has these methods on the folder itself. No cmdlets: a
+        // PSModulePath inherited from a newer PowerShell can keep it from loading them.
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", CLOSE])
+            .env("CLOSED", &folder)
+            .env("WHO", EVERYONE)
             .output()
             .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        return Held {
+        // Made before the check, so that a rule that was set in spite of an error goes too.
+        let held = Held {
             _file: None,
-            folder: Some(folder),
+            folder: Some(folder.clone()),
         };
+        log.push(heard("deny making files in ro", &out));
+        let shown = Command::new("icacls").arg(&folder).output().unwrap();
+        log.push(heard("icacls ro", &shown));
+        assert!(out.status.success(), "the folder could not be closed");
+        return held;
     }
     // 3 is FILE_SHARE_READ and FILE_SHARE_WRITE.
     let mut options = fs::OpenOptions::new();
@@ -110,7 +128,7 @@ impl Drop for Held {
         if let Some(folder) = &self.folder {
             let _ = Command::new("icacls")
                 .arg(folder)
-                .args(["/remove:d", EVERYONE])
+                .args(["/remove:d", &format!("*{EVERYONE}")])
                 .output();
         }
     }
@@ -123,40 +141,107 @@ fn tell(line: &str) {
         .unwrap();
 }
 
-/// Run git without requiring success, and add its exit code and words to `log`.
-fn measured(sb: &Sandbox, root: &Path, args: &[&str], log: &mut Vec<String>) -> Output {
+/// One line with the exit code and the words of a finished program.
+fn heard(what: &str, out: &Output) -> String {
+    format!(
+        "{what}: exit {:?}, stdout {:?}, stderr {:?}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// Run git without requiring success, add what it said to `log`, and return its exit code and
+/// stdout.
+fn measured(
+    sb: &Sandbox,
+    root: &Path,
+    args: &[&str],
+    log: &mut Vec<String>,
+) -> (Option<i32>, String) {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(root).envs(sb.env());
     for name in SCRUBBED {
         cmd.env_remove(name);
     }
     let out = cmd.output().unwrap();
-    log.push(format!(
-        "git {}: exit {:?}, stdout {:?}, stderr {:?}",
-        args.join(" "),
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    ));
-    out
+    log.push(heard(&format!("git {}", args.join(" ")), &out));
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    (out.status.code(), said)
 }
 
 /// Every file in `ro` with its text, named as the disk names it.
-fn on_disk(root: &Path) -> String {
-    let mut files: Vec<String> = fs::read_dir(root.join("ro"))
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            let text = fs::read_to_string(&path);
-            format!("{:?} {text:?}", path.file_name().unwrap())
-        })
-        .collect();
+fn on_disk(root: &Path) -> std::io::Result<String> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root.join("ro"))? {
+        let path = entry?.path();
+        let text = fs::read_to_string(&path);
+        files.push(format!("{:?} {text:?}", path.file_name().unwrap()));
+    }
     files.sort();
-    files.join(", ")
+    Ok(files.join(", "))
+}
+
+/// Require that the closed folder takes no new file and can still be listed. Otherwise the
+/// row would measure something else.
+fn check_closed(root: &Path, log: &mut Vec<String>) {
+    let probe = root.join("ro/probe");
+    let made = fs::File::create_new(&probe).map(drop);
+    let listed = on_disk(root);
+    log.push(format!("closed ro: new file {made:?}, listing {listed:?}"));
+    if made.is_ok() {
+        fs::remove_file(&probe).unwrap();
+    }
+    assert!(made.is_err(), "the closed folder still takes a new file");
+    assert!(listed.is_ok(), "the closed folder cannot be listed");
+}
+
+/// Switch with `stuck` in the way, and compare the status after it and what a commit of everything
+/// would then hold. Adds each step to `log`; `Err` is a different result, a panic none at all.
+fn measure(stuck: Stuck, shown: &str, staged: &str, log: &mut Vec<String>) -> Result<(), String> {
+    let sb = Sandbox::new();
+    let root = repo(&sb, stuck);
+    assert!(
+        stuck != Stuck::Case || ignores_case(&root),
+        "this disk tells upper from lower case"
+    );
+    log.push(format!("before, in ro: {:?}", on_disk(&root)));
+    let held = hold(&root, stuck, log);
+    if stuck == Stuck::New {
+        check_closed(&root, log);
+    }
+    let mut git = |args: &[&str]| measured(&sb, &root, args, log);
+    git(&["--version"]);
+    let (code, _) = git(&["switch", "-q", "feature"]);
+    let (_, head) = git(&["symbolic-ref", "--short", "HEAD"]);
+    let (_, status) = git(&["status", "--porcelain"]);
+    git(&["ls-files", "--stage"]);
+    git(&["diff", "--cached", "--name-status"]);
+    git(&["add", "-A"]);
+    let (_, index) = git(&["diff", "--cached", "--name-status"]);
+    drop(held);
+    let got = (code, head.as_str(), status.as_str(), index.as_str());
+    let expected = (Some(0), "feature\n", shown, staged);
+    log.push(format!("(exit, HEAD, status, staged): {got:?}"));
+    log.push(format!("expected: {expected:?}"));
+    let files = on_disk(&root);
+    log.push(format!("after, in ro: {files:?}"));
+    if got != expected {
+        return Err(format!("{got:?}"));
+    }
+    files.expect("ro can be listed after the switch");
+    Ok(())
+}
+
+/// The words of a caught panic.
+fn reason(panic: &(dyn std::any::Any + Send)) -> &str {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    text.or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("a panic without words")
 }
 
 // What the recorded switch rests on: git says that it switched, and the next commit of everything
-// would send the old state to the new branch.
+// would send the old state to the new branch. A row that cannot be measured does not stop the others.
 #[test]
 fn git_says_it_switched_although_a_file_is_stuck() {
     let rows = [
@@ -167,44 +252,24 @@ fn git_says_it_switched_although_a_file_is_stuck() {
     ];
     let mut wrong = Vec::new();
     for (stuck, shown, staged) in rows {
-        let sb = Sandbox::new();
-        let root = repo(&sb, stuck);
-        if stuck == Stuck::Case && !ignores_case(&root) {
-            tell("stuck file, Case: NOT MEASURED, this disk tells upper from lower case");
-            continue;
-        }
-        let mut log = vec![format!("before the switch, in ro: {}", on_disk(&root))];
-        let held = hold(&root, stuck);
-        let mut git = |args: &[&str]| {
-            let out = measured(&sb, &root, args, &mut log);
-            (
-                out.status.code(),
-                String::from_utf8_lossy(&out.stdout).into_owned(),
-            )
+        let mut log = Vec::new();
+        let row = std::panic::AssertUnwindSafe(|| measure(stuck, shown, staged, &mut log));
+        let (verdict, fine) = match std::panic::catch_unwind(row) {
+            Ok(Ok(())) => ("as expected".to_owned(), true),
+            Ok(Err(got)) => (format!("DIFFERENT: {got}"), false),
+            Err(panic) => {
+                // Only a disk outside Windows may tell upper from lower case.
+                let sandbox = Sandbox::new();
+                let may =
+                    stuck == Stuck::Case && !cfg!(windows) && !ignores_case(&sandbox.repo("plain"));
+                (format!("NOT MEASURED: {}", reason(&*panic)), may)
+            }
         };
-        git(&["--version"]);
-        let (code, _) = git(&["switch", "-q", "feature"]);
-        let (_, head) = git(&["symbolic-ref", "--short", "HEAD"]);
-        let (_, status) = git(&["status", "--porcelain"]);
-        git(&["ls-files", "--stage"]);
-        git(&["diff", "--cached", "--name-status"]);
-        git(&["add", "-A"]);
-        let (_, index) = git(&["diff", "--cached", "--name-status"]);
-        log.push(format!("after the switch, in ro: {}", on_disk(&root)));
-        drop(held);
-        let got = (code, head.as_str(), status.as_str(), index.as_str());
-        let expected = (Some(0), "feature\n", shown, staged);
-        let verdict = if got == expected {
-            "as expected"
-        } else {
-            "DIFFERENT"
-        };
-        log.push(format!("(exit, HEAD, status, staged): {got:?}"));
-        log.push(format!("{verdict}, expected: {expected:?}"));
+        log.push(verdict.clone());
         let begin = format!("stuck file, {stuck:?}: ");
         tell(&format!("{begin}{}", log.join(&format!("\n{begin}"))));
-        if got != expected {
-            wrong.push(format!("{stuck:?}: {got:?}"));
+        if !fine {
+            wrong.push(format!("{stuck:?}: {verdict}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
