@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ObservedElement, SelectableText};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -371,7 +370,11 @@ struct ActionSlot {
 
 /// `button` on a focus handle this element keeps under `id`, so a reload can move keyboard
 /// focus onto it; it takes focus on this draw when `take_focus`.
-pub fn button_focusing(id: impl Into<ElementId>, button: Button, take_focus: bool) -> AnyElement {
+pub fn button_focusing(
+    id: impl Into<ElementId>,
+    button: ui::IconButton,
+    take_focus: bool,
+) -> AnyElement {
     FocusingButton {
         id: id.into(),
         button,
@@ -383,7 +386,7 @@ pub fn button_focusing(id: impl Into<ElementId>, button: Button, take_focus: boo
 #[derive(IntoElement)]
 struct FocusingButton {
     id: ElementId,
-    button: Button,
+    button: ui::IconButton,
     take_focus: bool,
 }
 

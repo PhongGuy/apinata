@@ -2185,7 +2185,7 @@ fn swatch(
     fill: Option<&str>,
     chosen: bool,
     cx: &App,
-) -> Button {
+) -> ui::IconButton {
     let theme = cx.theme();
     let dot = div()
         .id("env-swatch-dot")
@@ -2211,7 +2211,7 @@ fn swatch(
             .border_2()
             .border_color(theme.foreground)
     });
-    Button::new(id)
+    ui::IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -2254,7 +2254,7 @@ pub(crate) fn more_button(
     menu: impl Fn(PopupMenu) -> PopupMenu + 'static,
     cx: &App,
 ) -> impl IntoElement {
-    Button::new(id)
+    ui::IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()

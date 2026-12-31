@@ -1,6 +1,7 @@
 //! Keeps a held Enter or Space to the dialog it was pressed in: once a dialog opens or closes
 //! under the key, its repeats do nothing until it is let go. Bindings run on every repeat and
-//! X11 reports each as a fresh press, so the press is judged at the window's root.
+//! X11 reports each as a fresh press, so the press is judged at the window's root. An Escape that
+//! hides an icon button's name is used up the same way.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,7 +22,7 @@ pub fn install(cx: &mut App) {
     Root::register_plugin::<KeyHold>(cx, KeyHold::new);
 }
 
-// The Enter or Space that is down, as far as this window has seen.
+// The Enter or Space that is down, or the Escape that hid a name, as far as this window has seen.
 struct Held {
     key: &'static str,
     // The dialog on top when it was pressed.
@@ -31,6 +32,13 @@ struct Held {
     // Nothing held focus at some point since, so its release may have been missed.
     unseen: bool,
     at: Instant,
+}
+
+impl Held {
+    // Whether it counts as let go by `now`, though no release was reported.
+    fn let_go(&self, now: Instant) -> bool {
+        self.unseen && now - self.at >= SILENCE
+    }
 }
 
 type Slot = Rc<RefCell<Option<Held>>>;
@@ -60,16 +68,19 @@ impl KeyHold {
     }
 }
 
-// Takes note of a press and says whether it is the rest of one a dialog already ended.
-fn spent(slot: &Slot, press: &Keystroke, window: &Window, cx: &App) -> bool {
+// Takes note of a press and says whether it is used up: the rest of one a dialog already ended,
+// or an Escape that hides a name.
+fn spent(slot: &Slot, press: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
     // A modifier tapped meanwhile does not stop the held key from repeating.
     if press.is_modifier_key() {
         return false;
     }
     let mut held = slot.borrow_mut();
+    let now = cx.background_executor().now();
     let key = match press.key.as_str() {
         "enter" => "enter",
         "space" => "space",
+        "escape" => return hides_name(&mut held, press, now, window, cx),
         _ => {
             *held = None;
             return false;
@@ -80,9 +91,8 @@ fn spent(slot: &Slot, press: &Keystroke, window: &Window, cx: &App) -> bool {
         return false;
     }
     let dialog = active_focus_trap(window, cx).map(|trap| trap.downgrade());
-    let now = cx.background_executor().now();
     match held.as_mut() {
-        Some(h) if h.key == key && !(h.unseen && now - h.at >= SILENCE) => {
+        Some(h) if h.key == key && !h.let_go(now) => {
             h.spent |= h.dialog != dialog;
             h.at = now;
             h.spent
@@ -98,6 +108,35 @@ fn spent(slot: &Slot, press: &Keystroke, window: &Window, cx: &App) -> bool {
             false
         }
     }
+}
+
+// Whether an Escape hides an icon button's name or is the rest of one that did. Any other Escape
+// is never remembered, so it does all it did without names, held on too.
+fn hides_name(
+    held: &mut Option<Held>,
+    press: &Keystroke,
+    now: Instant,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let rest = |h: &&mut Held| h.key == "escape" && !h.let_go(now);
+    if let Some(h) = held.as_mut().filter(rest) {
+        // Super held for one repeat makes it another key, and the bare ones after it still count.
+        if press.modifiers.platform {
+            return false;
+        }
+        h.at = now;
+        return true;
+    }
+    let hid = !press.modifiers.modified() && crate::ui::hush_tip(window, cx);
+    *held = hid.then_some(Held {
+        key: "escape",
+        dialog: None,
+        spent: true,
+        unseen: false,
+        at: now,
+    });
+    hid
 }
 
 impl RootPlugin for KeyHold {

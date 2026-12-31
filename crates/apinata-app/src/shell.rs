@@ -2462,7 +2462,7 @@ impl Shell {
                                 shell.update(cx, |s, cx| s.reveal_collection(&root, window, cx));
                                 state.dismiss(window, cx);
                             }));
-                    let gear = Button::new(("switcher-settings", ix))
+                    let gear = ui::IconButton::new(("switcher-settings", ix))
                         .solid_ring(cx)
                         .ghost()
                         .compact()
@@ -2606,7 +2606,7 @@ impl Shell {
 
     // Manage environments, locked with a tip saying why while no collection is open, as the
     // collection's environment select beside it is.
-    fn environments_button(&self, cx: &App) -> Button {
+    fn environments_button(&self, cx: &App) -> ui::IconButton {
         if self.workspace.read(cx).current_root().is_some() {
             return icon_button(
                 "environments",
@@ -2964,8 +2964,8 @@ impl Shell {
     }
 
     // The chevron that opens the branch dialog, the one git control every repository keeps.
-    fn branch_chevron(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("git-branch-chevron")
+    fn branch_chevron(&self, cx: &mut Context<Self>) -> ui::IconButton {
+        ui::IconButton::new("git-branch-chevron")
             .solid_ring(cx)
             .ghost()
             .small()

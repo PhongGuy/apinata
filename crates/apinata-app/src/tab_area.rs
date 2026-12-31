@@ -9,7 +9,7 @@ use std::sync::Arc;
 use apinata_core::{ItemPath, NetworkEntry, RequestKind, RequestResult, SendSource};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -3254,7 +3254,7 @@ impl TabArea {
     ) -> impl IntoElement + use<> {
         let workspace = self.workspace.clone();
         let reveal = self.reveal.clone();
-        let chevron = Button::new("tab-overflow")
+        let chevron = ui::IconButton::new("tab-overflow")
             .solid_ring(cx)
             .ghost()
             .compact()

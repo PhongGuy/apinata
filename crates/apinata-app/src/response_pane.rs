@@ -2739,7 +2739,7 @@ impl ResponsePane {
             };
             // A ghost button like the row's other actions, so Tab reaches it; the slot around it
             // is what shrinks.
-            let button = Button::new("response-redirects")
+            let button = ui::IconButton::new("response-redirects")
                 .solid_ring(cx)
                 .ghost()
                 .compact()
@@ -3052,7 +3052,10 @@ impl ResponsePane {
                     cx.notify();
                 }));
             let text = message.clone();
-            let copy = error_action("response-error-details-copy", cx)
+            let copy = ui::IconButton::new("response-error-details-copy")
+                .solid_ring(cx)
+                .border_1()
+                .border_color(cx.theme().input)
                 .small()
                 .icon(IconName::Copy)
                 .label("Copy")
@@ -3310,7 +3313,7 @@ impl ResponsePane {
         let viewing = self.send.read(cx).viewing().is_some();
         let choices = self.compare_menu_choices(cx);
         let pane = cx.entity().downgrade();
-        Button::new("response-more")
+        ui::IconButton::new("response-more")
             .solid_ring(cx)
             .ghost()
             .compact()
@@ -3662,7 +3665,7 @@ impl ResponsePane {
                                     })
                                 };
                             // The slot and height give the button's focus ring room on every side.
-                            let room = |id: &'static str, b: Button| {
+                            let room = |id: &'static str, b: ui::IconButton| {
                                 Followed::new(
                                     id,
                                     &follow,
@@ -5048,7 +5051,8 @@ impl ResponsePane {
         let tip = label.clone();
         let button = match icon {
             Some(icon) => icon_dropdown(id, icon, label, cx),
-            None => Button::new(id)
+            None => ui::IconButton::new(id)
+                .worded(true)
                 .solid_ring(cx)
                 .ghost()
                 .compact()
@@ -5091,13 +5095,11 @@ impl ResponsePane {
     fn live_history_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
         self.key.as_ref()?;
         let id = "response-history";
-        let button =
-            icon_dropdown(id, AssetIcon::RotateCcwClock, "Previous runs", cx).lock(true, cx);
-        Some(tipped(
-            id,
-            "Previous runs: Available when the stream ends".into(),
-            button,
-        ))
+        let tip = "Previous runs: Available when the stream ends";
+        let button = icon_dropdown(id, AssetIcon::RotateCcwClock, "Previous runs", cx)
+            .named(tip)
+            .lock(true, cx);
+        Some(tipped(id, tip.into(), button))
     }
 
     // The Compare dropdown as the finished line will offer it, locked until the result exists.
@@ -5106,12 +5108,11 @@ impl ResponsePane {
             return None;
         }
         let id = "response-compare";
-        let button = icon_dropdown(id, COMPARE_ICON, "Compare", cx).lock(true, cx);
-        Some(tipped(
-            id,
-            "Compare: Available when the stream ends".into(),
-            button,
-        ))
+        let tip = "Compare: Available when the stream ends";
+        let button = icon_dropdown(id, COMPARE_ICON, "Compare", cx)
+            .named(tip)
+            .lock(true, cx);
+        Some(tipped(id, tip.into(), button))
     }
 
     // Reveals or masks both sides of one header row of the comparison.
@@ -6015,7 +6016,7 @@ impl ResponsePane {
                     .relative()
                     .flex_none()
                     .child(
-                        Button::new("compare-close")
+                        ui::IconButton::new("compare-close")
                             .solid_ring(cx)
                             .ghost()
                             .compact()
@@ -6791,8 +6792,8 @@ fn icon_dropdown(
     icon: AssetIcon,
     label: impl Into<SharedString>,
     cx: &App,
-) -> Button {
-    Button::new(id)
+) -> ui::IconButton {
+    ui::IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -6834,7 +6835,7 @@ fn export_har_button(response: &Response, cx: &App) -> AnyElement {
 // Export as HAR, locked with `blocked` as its reason when there is nothing to export yet.
 fn har_button(blocked: Option<&str>, cx: &App) -> AnyElement {
     // Square like an icon button: a locked one carries a child, which would size it by padding.
-    let button = Button::new("response-export-har")
+    let button = ui::IconButton::new("response-export-har")
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -6859,14 +6860,18 @@ fn har_button(blocked: Option<&str>, cx: &App) -> AnyElement {
     div()
         .id("response-export-har-tip")
         .flex_none()
-        .tooltip(ui::text_tooltip("response-export-har-tooltip", tip))
-        .child(button)
+        .tooltip(ui::text_tooltip("response-export-har-tooltip", tip.clone()))
+        .child(button.named(tip))
         .into_any_element()
 }
 
 // Save response as example: enabled for a whole response under the size limit of a request that
 // can hold examples, otherwise disabled with a tooltip saying why (`blocked` first).
-fn save_example_button(response: &Response, blocked: Option<&'static str>, cx: &App) -> Button {
+fn save_example_button(
+    response: &Response,
+    blocked: Option<&'static str>,
+    cx: &App,
+) -> ui::IconButton {
     let id = "response-save-example";
     if blocked.is_none() && save_example::can_save(Some(response)) {
         return ui::icon_button(

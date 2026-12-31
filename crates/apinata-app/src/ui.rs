@@ -61,6 +61,10 @@ use crate::style::{
 use crate::theme::{self, SelectedStyle, Status, selected_look};
 use crate::zoom;
 
+mod icon_button;
+
+pub use icon_button::{IconButton, hush_tip, tip_id};
+
 /// The four-character-or-shorter label for an HTTP method, case-insensitive. Known
 /// methods get their usual abbreviation; anything else keeps its first four characters, with
 /// hidden characters marked.
@@ -535,6 +539,10 @@ fn hidden_caret_style(id: gpui_kit::EntityId, cx: &App) -> InputEditorStyle {
 
 // A copy of the style gpui-component's `Input` projects onto its state (src/input/input.rs,
 // its render), with the app's fold icon; re-diff it against that file on each gpui-kit bump.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the kit draws the fold icon and gives it no name to show"
+)]
 pub(crate) fn kit_editor_style(cx: &App) -> InputEditorStyle {
     let theme = cx.theme();
     // The fold icon is drawn by the kit without an `App`, so its folded look is read here.
@@ -1670,11 +1678,14 @@ fn count_dialog_open(window: &Window, cx: &mut App) {
 }
 
 /// The tooltip `build` makes, hidden while a dialog opened after it was shown lies over the
-/// window. Every element tooltip goes through this; a kit button's tooltip needs none.
+/// window. It takes the place of the popup the keyboard brought up, see [`hush_tip`]. Every
+/// element tooltip goes through this; a kit button's tooltip needs none.
 pub fn tooltip(
     build: impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static,
 ) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
     move |window, cx| {
+        // This tooltip replaces the popup the keyboard brought up.
+        hush_tip(window, cx);
         let tip = build(window, cx);
         let opens_at_show = dialog_opens(window, cx);
         cx.new(|_| CoverableTip { tip, opens_at_show }).into()
@@ -1921,7 +1932,7 @@ pub fn icon_button(
     tooltip: &str,
     action: Option<&dyn Action>,
     cx: &App,
-) -> Button {
+) -> IconButton {
     tipped(icon_base(id, icon, tooltip, cx), tooltip, action)
 }
 
@@ -1932,9 +1943,9 @@ pub fn face_button(
     tooltip: &str,
     action: Option<&dyn Action>,
     cx: &App,
-) -> Button {
+) -> IconButton {
     debug_assert!(!tooltip.trim().is_empty(), "the button needs a name");
-    let button = Button::new(id)
+    let button = IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -1943,7 +1954,7 @@ pub fn face_button(
 }
 
 // `button` with `tooltip`; with an action, the tooltip shows its key and a click runs it.
-fn tipped(button: Button, tooltip: &str, action: Option<&dyn Action>) -> Button {
+fn tipped(button: IconButton, tooltip: &str, action: Option<&dyn Action>) -> IconButton {
     match action {
         Some(action) => {
             let owned = action.boxed_clone();
@@ -1958,13 +1969,13 @@ fn tipped(button: Button, tooltip: &str, action: Option<&dyn Action>) -> Button 
 }
 
 // An icon button with no tooltip yet, named by its tooltip's words.
-fn icon_base(id: impl Into<ElementId>, icon: IconName, tooltip: &str, cx: &App) -> Button {
+fn icon_base(id: impl Into<ElementId>, icon: IconName, tooltip: &str, cx: &App) -> IconButton {
     // The kit names a button from its label or `accessibility_label`, never its tooltip, so
     // an icon-only button would be nameless without this.
     debug_assert!(!tooltip.trim().is_empty(), "an icon button needs a tooltip");
     // Square by its height, so an out-of-flow child, which sizes it as a labelled button, and
     // the ring's reserved border leave it as wide as it is tall.
-    Button::new(id)
+    IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -1982,7 +1993,7 @@ pub fn swap_icon_button(
     icon: IconName,
     tooltip: &str,
     cx: &App,
-) -> Button {
+) -> IconButton {
     // An icon-only button sizes itself square only without children; the compact padding
     // around the one icon comes to the same square.
     icon_button(id, icon, tooltip, None, cx).child(
@@ -2077,7 +2088,12 @@ impl KeyTooltip for Button {
 
 /// An [`icon_button`] whose tooltip is `tip`, for an action bound in a context the kit's
 /// tooltip lookup cannot name. It dispatches nothing; the caller handles the click.
-pub fn key_icon_button(id: impl Into<ElementId>, icon: IconName, tip: KeyTip, cx: &App) -> Button {
+pub fn key_icon_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    tip: KeyTip,
+    cx: &App,
+) -> IconButton {
     icon_base(id, icon, &tip.label, cx).key_tooltip(tip)
 }
 
@@ -2362,7 +2378,7 @@ pub fn strip_overflow(
     cx: &App,
 ) -> impl IntoElement {
     let on_pick = Rc::new(on_pick);
-    let chevron = Button::new(id)
+    let chevron = IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -2392,12 +2408,12 @@ pub fn strip_overflow(
 
 /// `button` as a square with sides of `side`. A locked button is laid out as one with a label,
 /// whose own least width and padding must go too.
-pub(crate) fn square_button(button: Button, side: Rems) -> Button {
+pub(crate) fn square_button(button: IconButton, side: Rems) -> IconButton {
     button.size(side).min_w(side).p_0()
 }
 
 /// `button` as the square a table row holds at the chosen density.
-pub(crate) fn table_button(button: Button, cx: &App) -> Button {
+pub(crate) fn table_button(button: IconButton, cx: &App) -> IconButton {
     square_button(button, crate::style::table_button(cx))
 }
 
@@ -3971,6 +3987,11 @@ impl RenderOnce for Checkbox {
         };
         let labelled = label.is_some();
         let lock = self.lock.then(|| lock_look(checked, self.disabled, cx));
+        // Only the lock is an icon without words, so only it shows a name to the keyboard.
+        let card = (self.lock)
+            .then(|| self.tooltip.clone().or_else(|| a11y_label.clone()))
+            .flatten()
+            .map(|words| (self.id.clone(), icon_button::Card::new(words)));
         let indicator = CheckboxIndicator::new()
             .checked(checked)
             .disabled(self.disabled)
@@ -4097,7 +4118,13 @@ impl RenderOnce for Checkbox {
                     on_click(&!checked, window, cx);
                 })
             });
-        control_frame(base, parts, fg, window, cx).into_any_element()
+        let control = control_frame(base, parts, fg, window, cx);
+        match card {
+            Some((id, card)) => {
+                icon_button::named(id, control, &focus, Some(card), window, cx).into_any_element()
+            }
+            None => control.into_any_element(),
+        }
     }
 }
 
@@ -4230,7 +4257,7 @@ impl RenderOnce for DialogX {
             .right(-DIALOG_CLOSE_INSET)
             .child(div().absolute().size_0().track_focus(&anchor))
             .child(
-                Button::new("close")
+                IconButton::new("close")
                     .solid_ring(cx)
                     .small()
                     .ghost()

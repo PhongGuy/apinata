@@ -2334,7 +2334,7 @@ impl BodyView {
             Rc::clone(&self.value_menu_open),
         );
         let menu_view = view.clone();
-        let button = Button::new(VALUE_ACTIONS)
+        let button = ui::IconButton::new(VALUE_ACTIONS)
             .ghost()
             .compact()
             .icon(IconName::Ellipsis)
@@ -4147,7 +4147,7 @@ impl Render for BodyView {
                 "Edit a copy; the response stays as received"
             };
             // The tooltip sits on a wrapper, as the view's tests and the pilot find it there.
-            let button = Button::new("body-edit-button")
+            let button = ui::IconButton::new("body-edit-button")
                 .solid_ring(cx)
                 .ghost()
                 .compact()

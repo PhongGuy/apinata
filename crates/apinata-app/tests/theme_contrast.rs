@@ -1052,8 +1052,9 @@ fn a_disabled_button_draws_the_override_label_in_high_contrast(cx: &mut gpui_kit
 }
 
 /// Every `Button::disabled` call needs the kit's `Disableable` trait in scope, and only `ui.rs`
-/// (which wraps it as `LockButton::lock`) may import it. A view that disables a button
-/// directly would draw the kit's half-alpha label, which fails 4.5:1 in high contrast.
+/// (which wraps it as `LockButton::lock`) and `ui/icon_button.rs` (which forwards it) may import
+/// it. A view that disables a button directly would draw the kit's half-alpha label, which fails
+/// 4.5:1 in high contrast.
 #[test]
 fn only_ui_rs_imports_the_kits_disableable_trait() {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1074,7 +1075,7 @@ fn only_ui_rs_imports_the_kits_disableable_trait() {
     assert!(files.len() > 50, "found the sources");
     let bad: Vec<_> = files
         .iter()
-        .filter(|p| p.file_name().unwrap() != "ui.rs")
+        .filter(|p| !p.ends_with("ui.rs") && !p.ends_with("ui/icon_button.rs"))
         .filter(|p| names_disableable(&std::fs::read_to_string(p).unwrap()))
         .collect();
     assert!(
@@ -1576,8 +1577,9 @@ fn the_selectable_import_matcher_sees_braced_and_multiline_imports() {
     }
 }
 
-/// Only `ui.rs` may import the kit's `Selectable` trait, so a view marks a button selected
-/// through `ui::ChooseButton` and what it draws is what the contrast test measures.
+/// Only `ui.rs` and `ui/icon_button.rs`, which forwards it, may import the kit's `Selectable`
+/// trait, so a view marks a button selected through `ui::ChooseButton` and what it draws is what
+/// the contrast test measures.
 #[test]
 fn only_ui_rs_imports_the_kits_selectable_trait() {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1598,7 +1600,7 @@ fn only_ui_rs_imports_the_kits_selectable_trait() {
     assert!(files.len() > 50, "found the sources");
     let bad: Vec<_> = files
         .iter()
-        .filter(|p| p.file_name().unwrap() != "ui.rs")
+        .filter(|p| !p.ends_with("ui.rs") && !p.ends_with("ui/icon_button.rs"))
         .filter(|p| imports_selectable(&std::fs::read_to_string(p).unwrap()))
         .collect();
     assert!(
