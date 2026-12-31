@@ -878,7 +878,8 @@ fn a_file_git_always_calls_changed_does_not_stop_a_switch() {
     sb.git(&root, &["switch", "-q", "feature"]);
     write(&root, "e.txt", "one\r\ntwo\n");
     sb.commit_all(&root, "line ends");
-    write(&root, ".gitattributes", "e.txt text\n");
+    // With `text` alone git writes the line ends of the system.
+    write(&root, ".gitattributes", "e.txt text eol=lf\n");
     sb.git(&root, &["add", ".gitattributes"]);
     sb.git(&root, &["commit", "-q", "-m", "rule"]);
     sb.git(&root, &["switch", "-q", "-f", "main"]);
