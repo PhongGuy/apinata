@@ -451,6 +451,24 @@ impl EnvEditor {
         });
     }
 
+    /// Selects the first of the environments `unsaved`, asking as [`Self::choose`] does. The
+    /// selection stays when it is one of them, or when a value typed in it is not stored.
+    pub fn show_unsaved(
+        &mut self,
+        unsaved: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.selected.as_ref();
+        // The table is the only place a refused value is left, and a switch empties it.
+        let stays = selected.is_some_and(|s| {
+            unsaved.contains(s) || self.unstored.iter().any(|lost| lost.env == *s)
+        });
+        if let (false, Some(name)) = (stays, unsaved.first()) {
+            self.choose(name, window, cx);
+        }
+    }
+
     fn select_chosen(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         self.select(name, window, cx);
@@ -810,7 +828,7 @@ impl EnvEditor {
     /// Asks, then returns the selected environment to its saved file, as the changed-on-disk
     /// banner's Reload does. A clean environment has nothing to discard, so nothing is asked.
     pub fn discard_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(name), true) = (self.selected.clone(), self.is_locked(cx)) else {
+        let (Some(name), true) = (self.selected.clone(), self.discardable(cx)) else {
             return;
         };
         let title = format!("Discard changes to \"{name}\"?");
@@ -936,6 +954,16 @@ impl EnvEditor {
                 .any(|f| self.busy(f, cx))
     }
 
+    // Whether the selected environment has edits, held ones included, or a secret not stored yet.
+    fn is_unsaved(&self, cx: &App) -> bool {
+        (self.selected.clone().zip(self.snapshot(cx)))
+            .is_some_and(|(name, s)| s.is_unsaved(&Target::Environment(name)))
+    }
+
+    fn discardable(&self, cx: &App) -> bool {
+        self.is_locked(cx) || self.is_unsaved(cx)
+    }
+
     fn send(&mut self, command: Command, sent: Sent, cx: &mut Context<Self>) -> Option<u64> {
         let root = self.root.clone();
         // An edit carries the snapshot its field last loaded, so the actor holds it back when
@@ -1058,6 +1086,27 @@ impl EnvEditor {
         }
     }
 
+    /// Whether [`Self::store_pending_secrets`] would send anything without a Save.
+    pub fn has_pending_secrets(&self, cx: &App) -> bool {
+        self.table.read(cx).has_pending_secrets(cx)
+    }
+
+    /// Whether some of that typing was never sent: a refused or unanswered value has an entry
+    /// in `unstored`, and text typed since the store took the last one has none.
+    pub fn has_newer_typing(&self, cx: &App) -> bool {
+        let Some(env) = &self.selected else {
+            return false;
+        };
+        let names = self.table.read(cx).pending_secret_names(cx);
+        (names.iter()).any(|n| !self.unstored.iter().any(|l| l.env == *env && l.var == *n))
+    }
+
+    /// Whether an answer to a close can still store or drop a typed value: one no close stopped
+    /// for yet, one still in its box, or one the store has not answered for.
+    pub fn lacks_stored_value(&self, cx: &App) -> bool {
+        self.has_unstored() || self.has_pending_secrets(cx) || self.awaits_store()
+    }
+
     /// Whether a value sent to the store has no answer yet.
     pub fn awaits_store(&self) -> bool {
         (self.sent.values()).any(|sent| matches!(sent, Sent::Value { .. }))
@@ -1105,8 +1154,24 @@ impl EnvEditor {
             var: var.clone(),
             value: value.clone(),
         };
-        let op = EnvOp::SetSecretValue { env, var, value };
-        self.send(Command::Env(op), sent, cx);
+        let op = EnvOp::SetSecretValue {
+            env: env.clone(),
+            var: var.clone(),
+            value: value.clone(),
+        };
+        // The workspace refuses while a switch or pull holds the collection, or a team does. The
+        // text is typing again then, so the next Save or close sends it once more.
+        if self.send(Command::Env(op), sent, cx).is_none() {
+            if self.selected.as_ref() == Some(&env) {
+                self.table
+                    .update(cx, |t, cx| t.refuse_typing(&var, &value, cx));
+            }
+            if let Some(lost) = self.unstored_of(&env, &var) {
+                lost.message = format!(
+                    "The value of {var} was not stored: the collection is read-only right now"
+                );
+            }
+        }
     }
 
     fn table_event(&mut self, event: &EnvTableEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2031,7 +2096,7 @@ impl EnvEditor {
     // changes and Save at the right, live only while there are edits to drop or save.
     fn header(&self, locked: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = self.selected.clone().unwrap_or_default();
-        let dirty = self.view(cx).is_some_and(|v| v.dirty);
+        let unsaved = self.is_unsaved(cx);
         let this = cx.entity();
         let dir = environment_dir(&self.root, self.selected.as_deref());
         let followed = |id: &'static str, button: Button| Followed::new(id, &self.follow, button);
@@ -2061,12 +2126,12 @@ impl EnvEditor {
             .child(Followed::new("env-more-follow", &self.follow, more))
             .child(followed(
                 "env-discard-follow",
-                discard_button("env-discard", locked, cx)
+                discard_button("env-discard", self.discardable(cx), cx)
                     .on_click(cx.listener(|e, _, window, cx| e.discard_asking(window, cx))),
             ))
             .child(followed(
                 "env-save-follow",
-                save_button("env-save", dirty, cx)
+                save_button("env-save", unsaved, cx)
                     .on_click(cx.listener(|e, _, window, cx| e.save_asking(window, cx))),
             ))
     }

@@ -16,8 +16,8 @@ use crate::runner_model::RunnerModel;
 use crate::shell::Shell;
 use crate::snapshot::{CollectionSnapshot, Content};
 use crate::tab_area::TabArea;
-use crate::tabs::TabEntry;
-use crate::workspace::{Workspace, WorkspaceEvent, display_name};
+use crate::tabs::{TabEntry, TabKind};
+use crate::workspace::{Workspace, WorkspaceEvent, label_or_dir};
 use crate::{confirm, dialog_guard, draft_store, save_draft, ui};
 
 /// The unsaved work of one open collection.
@@ -26,10 +26,13 @@ use crate::{confirm, dialog_guard, draft_store, save_draft, ui};
 pub struct Unsaved {
     /// The collection's root.
     pub root: PathBuf,
-    /// Its dirty documents, in `dirty_targets` order.
+    /// Its unsaved targets, in `dirty_targets` order.
     pub targets: Vec<Target>,
     /// Commands sent to it and not yet applied.
     pub pending: u64,
+    /// Its targets with held edits whose file is gone or no longer loads. Only the close flow
+    /// fills it: no save can write them and no banner shows them.
+    pub gone: Vec<Target>,
 }
 
 impl Unsaved {
@@ -39,9 +42,17 @@ impl Unsaved {
             root,
             targets,
             pending,
+            gone: Vec::new(),
         }
     }
 }
+
+/// What a close says about held edits, which no save writes.
+pub const HELD_NOTE: &str =
+    "Edits held back from a changed file stay open for you to apply or discard.";
+
+/// What a close says about a value typed in an environment that the store has not taken.
+pub const UNSTORED_NOTE: &str = "A secret typed in an environment is not stored yet.";
 
 /// What a close removes.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,7 +125,10 @@ fn request_window_close(workspace: &Entity<Workspace>, window: &mut Window, cx: 
         ask_for_dialog(guard, workspace, window, cx);
         return false;
     }
-    if actor_behind(workspace, None, cx) || holding(&CloseScope::Window, window, cx).is_some() {
+    if actor_behind(workspace, None, cx)
+        || holding(&CloseScope::Window, window, cx).is_some()
+        || pending_secrets(&CloseScope::Window, window, cx).is_some()
+    {
         confirm_close(workspace.clone(), CloseScope::Window, window, cx);
         return false;
     }
@@ -390,17 +404,29 @@ pub fn confirm_close_or_keep(
     if !prompting(window, cx) && actor_behind(&workspace, only(&scope), cx) {
         let (w, s) = (workspace.clone(), scope.clone());
         settle_then(workspace, scope, window, cx, move |window, cx| {
-            ask_to_close(w, s, window, cx, kept)
+            ask_to_close(w, s, Typed::Unsent, window, cx, kept)
         });
         return;
     }
-    ask_to_close(workspace, scope, window, cx, kept);
+    ask_to_close(workspace, scope, Typed::Unsent, window, cx, kept);
+}
+
+// Whether one close flow has sent the typing in environment rows to the store. A refused value
+// counts as typing again, so after the first time only typing never sent makes it send.
+#[derive(Clone, Copy, PartialEq)]
+enum Typed {
+    Unsent,
+    /// `known`: a value had been refused before this flow, so the flow still has to stop for it.
+    Sent {
+        known: bool,
+    },
 }
 
 // The close flow proper, on the published state after the actor has had its say.
 fn ask_to_close(
     workspace: Entity<Workspace>,
     scope: CloseScope,
+    typed: Typed,
     window: &mut Window,
     cx: &mut App,
     kept: impl FnOnce(&mut App) + 'static,
@@ -431,11 +457,35 @@ fn ask_to_close(
         });
         return;
     }
-    if stop_for_unstored(&scope, window, cx) {
-        call_kept(&kept, cx);
+    // Typing in a saved row is no edit, so no question covers it: it is stored, and the flow
+    // goes on once the store has answered, or stops below.
+    if let Some(area) = pending_secrets(&scope, window, cx)
+        && (typed == Typed::Unsent || newer_typing(&scope, window, cx))
+    {
+        let known = match typed {
+            Typed::Unsent => area.read(cx).has_unstored_in(only(&scope), cx),
+            Typed::Sent { known } => known,
+        };
+        area.update(cx, |a, cx| a.store_pending_secrets_in(only(&scope), cx));
+        let (w, s) = (workspace.clone(), scope.clone());
+        settle_then(workspace, scope, window, cx, move |window, cx| {
+            // Boxed, since this flow instantiates itself.
+            let kept: Box<dyn FnOnce(&mut App)> = Box::new(move |cx| call_kept(&kept, cx));
+            ask_to_close(w, s, Typed::Sent { known }, window, cx, kept)
+        });
         return;
     }
     let unsaved = unsaved_in(&workspace, &scope, window, cx);
+    // A value refused just now goes with the question when there is one to ask, whose answer is
+    // then the last word. Commands still pending alone are no question about it.
+    let asks = unsaved
+        .iter()
+        .any(|u| !u.targets.is_empty() || !u.gone.is_empty());
+    let in_question = asks && typed == Typed::Sent { known: false };
+    if !in_question && stop_for_unstored(&scope, window, cx) {
+        call_kept(&kept, cx);
+        return;
+    }
     let note = kept_drafts_note(workspace.read(cx), &scope, cx);
     if unsaved.is_empty() {
         // Nothing is lost, but a closing collection still says its drafts come back with it.
@@ -449,6 +499,11 @@ fn ask_to_close(
     let mut detail = unsaved_detail(workspace.read(cx), &unsaved, &scope, cx);
     if let Some(note) = note {
         detail = format!("{detail} {note}");
+    }
+    // Also for a value that stopped a close already, since this question can drop it too.
+    let unstored = |a: Entity<TabArea>| a.read(cx).lacks_stored_value_in(only(&scope), cx);
+    if tab_area(window, cx).is_some_and(unstored) {
+        detail = format!("{detail} {UNSTORED_NOTE}");
     }
     let id = window.window_handle().window_id();
     cx.default_global::<Prompting>().0.insert(id);
@@ -660,9 +715,29 @@ fn tab_area(window: &Window, cx: &App) -> Option<Entity<TabArea>> {
     cx.try_global::<TabAreas>()?.0.get(&id)?.upgrade()
 }
 
+/// Sends the edits that the boxes of `tab` still hold back, as a blur would.
+pub(crate) fn commit_typing(tab: crate::tabs::TabId, cx: &mut App) {
+    let areas: Vec<_> = (cx.try_global::<TabAreas>().into_iter())
+        .flat_map(|areas| areas.0.values().filter_map(WeakEntity::upgrade))
+        .collect();
+    for area in areas {
+        area.update(cx, |a, cx| a.commit_typing(tab, cx));
+    }
+}
+
 // The tab area when `scope` has variable typing only the table holds.
 fn holding(scope: &CloseScope, window: &Window, cx: &App) -> Option<Entity<TabArea>> {
     tab_area(window, cx).filter(|a| a.read(cx).holds_typing_in(only(scope), cx))
+}
+
+// The tab area when an environment tab in `scope` has secret typing the store can take now.
+fn pending_secrets(scope: &CloseScope, window: &Window, cx: &App) -> Option<Entity<TabArea>> {
+    tab_area(window, cx).filter(|a| a.read(cx).has_pending_secrets_in(only(scope), cx))
+}
+
+// Whether an environment tab in `scope` has secret typing no close or save has sent yet.
+fn newer_typing(scope: &CloseScope, window: &Window, cx: &App) -> bool {
+    tab_area(window, cx).is_some_and(|a| a.read(cx).has_newer_typing_in(only(scope), cx))
 }
 
 // Whether an environment tab in `scope` stops the close for a typed value that was not stored.
@@ -673,7 +748,8 @@ fn stop_for_unstored(scope: &CloseScope, window: &Window, cx: &mut App) -> bool 
 }
 
 // The unsaved work in scope, counting text a tab's box holds back, not yet sent, as its tab's
-// target, so the prompt asks about it while the typing stays out of the store.
+// target, so the prompt asks about it while the typing stays out of the store. Whether a close
+// asks and whether Save all is done both read this, or a close could ask again and again.
 fn unsaved_in(
     workspace: &Entity<Workspace>,
     scope: &CloseScope,
@@ -689,6 +765,15 @@ fn unsaved_in(
             Some(u) if u.targets.contains(&target) => {}
             Some(u) => u.targets.push(target),
             None => unsaved.push(Unsaved::new(root, vec![target], 0)),
+        }
+    }
+    for (root, gone) in workspace.read(cx).held_for_gone(only(scope), cx) {
+        match unsaved.iter_mut().find(|u| u.root == root) {
+            Some(u) => u.gone = gone,
+            None => unsaved.push(Unsaved {
+                gone,
+                ..Unsaved::new(root, Vec::new(), 0)
+            }),
         }
     }
     unsaved
@@ -733,7 +818,8 @@ fn ask_to_stop_runs(
 
 /// The close prompt's detail line for `unsaved` when closing `scope`: the changed documents by
 /// name, then where they are, naming the scratch pad as itself and one closing collection as
-/// this one.
+/// this one. Ends with `HELD_NOTE` when one of them has held edits a banner still shows, which
+/// those of a file that is gone have not.
 pub fn unsaved_detail(
     workspace: &Workspace,
     unsaved: &[Unsaved],
@@ -743,24 +829,71 @@ pub fn unsaved_detail(
     let names: Vec<String> = (unsaved.iter())
         .flat_map(|u| {
             let snapshot = workspace.snapshot(&u.root, cx);
-            (u.targets.iter()).map(move |t| target_name(&u.root, snapshot.as_deref(), t))
+            (u.targets.iter())
+                .map(move |t| target_name(&u.root, snapshot.as_deref(), t))
+                .chain(u.gone.iter().map(gone_name))
         })
         .collect();
+    let held = unsaved.iter().any(|u| {
+        (workspace.snapshot(&u.root, cx))
+            .is_some_and(|s| u.targets.iter().any(|t| s.stale.contains_key(t)))
+    });
     if let CloseScope::Collection(root) = scope
         && !workspace.is_scratch(root)
     {
-        return detail_in(&names, Some("this collection"));
+        return with_held_note(detail_in(&names, Some("this collection")), held);
     }
     let scratch = unsaved.iter().any(|u| workspace.is_scratch(&u.root));
     let collections = unsaved
         .iter()
         .filter(|u| !workspace.is_scratch(&u.root))
         .count();
-    close_detail(&names, collections, scratch)
+    with_held_note(close_detail(&names, collections, scratch), held)
+}
+
+/// `detail`, followed by `HELD_NOTE` when `held`.
+pub(crate) fn with_held_note(detail: String, held: bool) -> String {
+    match held {
+        true => format!("{detail} {HELD_NOTE}"),
+        false => detail,
+    }
+}
+
+// The file of a target the app has no item for any more: a request or folder by its path in
+// the collection, an environment by its file's name.
+fn gone_name(target: &Target) -> String {
+    match target {
+        Target::Request(item) => item.as_str().to_owned(),
+        Target::Folder(item) => format!("{}/folder.yml", item.as_str()),
+        Target::Collection => "opencollection.yml".to_owned(),
+        Target::Environment(name) => format!("{name}.yml"),
+    }
+}
+
+/// The sentence for a collection that closed without asking: the held edits of `gone`, whose
+/// files are gone or broken, went with it. `None` without any.
+pub(crate) fn dropped_note(gone: &[Target]) -> Option<String> {
+    let names: Vec<String> = gone.iter().map(gone_name).collect();
+    let (files, one) = (joined(&names)?, names.len() == 1);
+    let why = gone_reason(one);
+    Some(format!(
+        "Edits held back for {files} were dropped, because {why}."
+    ))
+}
+
+fn gone_reason(one: bool) -> &'static str {
+    match one {
+        true => "the file is gone or no longer loads",
+        false => "the files are gone or no longer load",
+    }
 }
 
 // The name a close prompt shows for `target`: its own name, else its file or folder name.
-fn target_name(root: &Path, snapshot: Option<&CollectionSnapshot>, target: &Target) -> String {
+pub(crate) fn target_name(
+    root: &Path,
+    snapshot: Option<&CollectionSnapshot>,
+    target: &Target,
+) -> String {
     let content = snapshot.map(|s| &s.content);
     let last = |item: &ItemPath| {
         item.as_str()
@@ -775,8 +908,10 @@ fn target_name(root: &Path, snapshot: Option<&CollectionSnapshot>, target: &Targ
         Target::Folder(item) => {
             (content.and_then(|c| c.folders.get(item)?.name.clone())).unwrap_or_else(|| last(item))
         }
-        Target::Collection => (content.and_then(|c| c.collection.name.clone()))
-            .unwrap_or_else(|| display_name(root).to_string()),
+        Target::Collection => {
+            let name = content.and_then(|c| c.collection.name.as_deref());
+            label_or_dir(name, root).to_string()
+        }
         Target::Environment(name) => name.clone(),
     }
 }
@@ -817,13 +952,19 @@ fn detail_in(names: &[String], places: Option<&str>) -> String {
     }
 }
 
-// `names` quoted for a sentence: one or two in full, past that the first and a count.
+// `names` quoted for a sentence, as `joined` lists them.
 fn name_list(names: &[String]) -> Option<String> {
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    joined(&quoted)
+}
+
+// `names` for a sentence: one or two in full, past that the first and a count.
+fn joined(names: &[String]) -> Option<String> {
     match names {
         [] => None,
-        [one] => Some(format!("\"{one}\"")),
-        [a, b] => Some(format!("\"{a}\" and \"{b}\"")),
-        [first, rest @ ..] => Some(format!("\"{first}\" and {} others", rest.len())),
+        [one] => Some(one.clone()),
+        [a, b] => Some(format!("{a} and {b}")),
+        [first, rest @ ..] => Some(format!("{first} and {} others", rest.len())),
     }
 }
 
@@ -870,8 +1011,9 @@ async fn check_before_save(scope: &CloseScope, cx: &mut AsyncWindowContext) -> b
 // Saves every dirty file in scope, then names each dirty draft in its Save dialog over its own
 // tab, one at a time; a cancelled dialog keeps everything open. Then closes once nothing in
 // scope is unsaved. It gives up, leaving everything open, on a Failed notice for one of its
-// saves, or when nothing is pending any more and something is still dirty, as after a save
-// conflict.
+// saves, or when nothing is pending any more and something is still unsaved, as after a save
+// conflict or with held edits; that item then comes to the front. It also stops once for a draft
+// whose secret nothing refers to, as only a notice in this window tells of it.
 async fn save_all(
     workspace: Entity<Workspace>,
     scope: CloseScope,
@@ -880,6 +1022,8 @@ async fn save_all(
 ) {
     let (tx, rx) = async_channel::unbounded::<bool>();
     let ids = Rc::new(RefCell::new(HashSet::new()));
+    // The requests that drafts became, by their collection.
+    let named = Rc::new(RefCell::new(Vec::new()));
     let started = cx.update(|window, cx| {
         // Text the boxes hold back becomes edits now, each ahead of the save that writes it.
         let unsaved = unsaved_in(&workspace, &scope, window, cx);
@@ -912,7 +1056,15 @@ async fn save_all(
         });
         let failed = tx.clone();
         let watched = Rc::clone(&ids);
+        let saved_as = Rc::clone(&named);
         let notices = cx.subscribe(&workspace, move |_, e: &WorkspaceEvent, _| {
+            if let WorkspaceEvent::Notices { root, notices, .. } = e {
+                let to = notices.iter().filter_map(|n| match &n.kind {
+                    NoticeKind::Moved { from, to } if from.is_draft() => Some(to),
+                    _ => None,
+                });
+                (saved_as.borrow_mut()).extend(to.map(|to| (root.clone(), to.clone())));
+            }
             if let WorkspaceEvent::Notices { root, notices, .. } = e
                 && notices.iter().any(|n| {
                     matches!(n.kind, NoticeKind::Failed { .. })
@@ -927,6 +1079,7 @@ async fn save_all(
     let Ok((_subscriptions, drafts)) = started else {
         return;
     };
+    let mut left_behind = false;
     for (root, draft) in drafts {
         let asked = cx.update(|window, cx| {
             workspace.update(cx, |w, cx| w.open_item(&root, draft.clone(), false, cx));
@@ -939,6 +1092,12 @@ async fn save_all(
             return;
         };
         let sent = cx.update(|window, cx| {
+            // A save in the same collection keeps the secret and tells of it itself.
+            if save_as.target.is_some() && holds_only_unused_secrets(&workspace, &root, &draft, cx)
+            {
+                left_behind = true;
+                window.push_toast(ui::warning_toast(left_behind_text(&save_as.name)), cx);
+            }
             let texts = draft_texts(window, &root, &draft, cx);
             let id = save_draft::send_with(&workspace, &root, draft, save_as, texts.clone(), cx);
             workspace.update(cx, |w, _| w.approve_when_saved(&root, id, None, texts));
@@ -957,11 +1116,25 @@ async fn save_all(
             return;
         }
         let verdict = cx.update(|window, cx| {
-            let unsaved = workspace.read(cx).unsaved(only(&scope), cx);
+            let unsaved = unsaved_in(&workspace, &scope, window, cx);
             if unsaved.iter().any(|u| u.pending > 0) {
                 return false;
             }
-            if !stop_for_unstored(&scope, window, cx) && unsaved.is_empty() {
+            if stop_for_unstored(&scope, window, cx) {
+                return true;
+            }
+            // The window takes keys while the saves run, and no save covers a secret typed then,
+            // so the close starts over for it.
+            let typed = newer_typing(&scope, window, cx) || holding(&scope, window, cx).is_some();
+            if !unsaved.is_empty() {
+                show_unsaved(&workspace, &unsaved, window, cx);
+            } else if left_behind || still_held(&workspace, &named.borrow(), cx) {
+                // Nothing is unsaved any more, so the next close goes through.
+            } else if typed {
+                let kept = Rc::clone(&kept);
+                let kept = move |cx: &mut App| call_kept(&kept, cx);
+                confirm_close_or_keep(workspace.clone(), scope.clone(), window, cx, kept);
+            } else {
                 proceed(&workspace, &scope, window, cx, &kept);
             }
             true
@@ -970,4 +1143,81 @@ async fn save_all(
             return;
         }
     }
+}
+
+// Whether one of the requests `named`, just saved from a draft, has a secret still held for it.
+fn still_held(workspace: &Entity<Workspace>, named: &[(PathBuf, ItemPath)], cx: &App) -> bool {
+    named.iter().any(|(root, item)| {
+        (workspace.read(cx).snapshot(root, cx))
+            .is_some_and(|s| s.holds_any_secret(&Target::Request(item.clone())))
+    })
+}
+
+// Whether the app holds a secret for `draft` and nothing in the draft refers to one.
+fn holds_only_unused_secrets(
+    workspace: &Entity<Workspace>,
+    root: &Path,
+    draft: &ItemPath,
+    cx: &App,
+) -> bool {
+    let target = Target::Request(draft.clone());
+    (workspace.read(cx).snapshot(root, cx))
+        .is_some_and(|s| s.holds_any_secret(&target) && !s.secrets_unsaved.contains(&target))
+}
+
+fn left_behind_text(name: &str) -> String {
+    format!(
+        "A secret typed in the draft of \"{name}\" is not stored and does not move along, because \
+         nothing in it refers to the secret. Enter it in the saved request if you still need it."
+    )
+}
+
+// Brings the first item Save all left unsaved to the front, where its banner or its mark tells
+// what to do. Edits of a file that is gone have no tab, so a notice says how to go on.
+fn show_unsaved(
+    workspace: &Entity<Workspace>,
+    unsaved: &[Unsaved],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let first = (unsaved.iter()).find_map(|u| Some((u, u.targets.first()?)));
+    if let Some((Unsaved { root, targets, .. }, target)) = first {
+        let tab = workspace.update(cx, |w, cx| match target.clone() {
+            Target::Request(item) => w.open_item(root, item, false, cx),
+            Target::Folder(item) => w.open_settings(root, TabKind::Folder(item), cx),
+            Target::Collection => w.open_settings(root, TabKind::Collection, cx),
+            Target::Environment(_) => w.open_settings(root, TabKind::Environments, cx),
+        });
+        // One tab holds every environment and marks none of them, so it also has to select one.
+        if let (Target::Environment(_), Some(tab), Some(area)) = (target, tab, tab_area(window, cx))
+        {
+            let names: Vec<String> = (targets.iter())
+                .filter_map(|t| match t {
+                    Target::Environment(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            area.update(cx, |a, cx| {
+                a.show_unsaved_environment(tab, &names, window, cx)
+            });
+        }
+        return;
+    }
+    let names: Vec<String> = (unsaved.iter())
+        .flat_map(|u| u.gone.iter().map(gone_name))
+        .collect();
+    let Some(files) = name_list(&names) else {
+        return;
+    };
+    let one = names.len() == 1;
+    let why = gone_reason(one);
+    let back = match one {
+        true => "Bring it back to keep them",
+        false => "Bring them back to keep the edits",
+    };
+    let text = format!(
+        "Edits to {files} can't be saved, because {why}. {back}, or close again and choose \
+         Don't save."
+    );
+    window.push_toast(ui::warning_toast(text), cx);
 }

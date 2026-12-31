@@ -36,7 +36,7 @@ fn tree() -> TempDir {
 
 /// Whether a name leads to the same entry in any case in `dir`. Tests about such names have
 /// nothing to do elsewhere, but on Windows they must run.
-fn ignores_case(dir: &TempDir) -> bool {
+pub(crate) fn ignores_case(dir: &TempDir) -> bool {
     let found = dir.path().join("OPENCOLLECTION.YML").exists();
     assert!(found || !cfg!(windows), "names ignore case on Windows");
     found
@@ -342,7 +342,8 @@ fn a_held_secret_of_a_respelled_environment_is_not_stored_and_says_so(cx: &mut T
     let [NoticeKind::Warnings(told)] = found.as_slice() else {
         panic!("{found:?}")
     };
-    let text = "The secret x_token was not kept in the dev environment; enter its value there";
+    let text = "The secret x_token was not kept in the dev environment; save again to retry, or \
+                enter its value there and discard the changes here";
     assert_eq!(told.as_slice(), [text]);
     assert_eq!(stored(&dir, &store, "dev", "x_token"), None);
     assert_eq!(listing(&dir.path().join("environments")), before);

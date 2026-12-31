@@ -620,20 +620,41 @@ impl EnvVarTable {
     /// event. Rows not yet saved are included only when `unsaved` is set, for a Save of the
     /// file; otherwise their typing stays pending, so a discard never reaches the store.
     pub fn take_pending_secrets(&mut self, unsaved: bool, cx: &App) -> Vec<(String, String)> {
-        let mut pending = Vec::new();
-        // A twin's typing never leaves: it would land on the value both names share.
-        let twins: Vec<bool> = (0..self.rows.len())
-            .map(|ix| self.has_twin(ix, cx))
+        let ready: Vec<(usize, String)> = (0..self.rows.len())
+            .filter_map(|ix| Some((ix, self.pending_secret(ix, unsaved, cx)?)))
             .collect();
-        let rows = self.rows.iter_mut().zip(twins).filter(|(_, twin)| !twin);
-        for (row, _) in rows.filter(|(row, _)| row.meta.secret && (unsaved || !row.meta.unsaved)) {
-            let text = row.value.read(cx).value().to_string();
-            if text != row.committed && row.releases(&text, cx) {
-                row.released(text.clone());
-                pending.push((row.name.read(cx).value().to_string(), text));
-            }
+        let mut pending = Vec::new();
+        for (ix, text) in ready {
+            let row = &mut self.rows[ix];
+            row.released(text.clone());
+            pending.push((row.name.read(cx).value().to_string(), text));
         }
         pending
+    }
+
+    /// Whether [`Self::take_pending_secrets`] would return anything without a Save of the file.
+    pub fn has_pending_secrets(&self, cx: &App) -> bool {
+        (0..self.rows.len()).any(|ix| self.pending_secret(ix, false, cx).is_some())
+    }
+
+    /// The names of the rows [`Self::has_pending_secrets`] speaks of.
+    pub fn pending_secret_names(&self, cx: &App) -> Vec<String> {
+        (0..self.rows.len())
+            .filter(|&ix| self.pending_secret(ix, false, cx).is_some())
+            .map(|ix| self.rows[ix].name.read(cx).value().to_string())
+            .collect()
+    }
+
+    // The typing row `ix` would let go of now. Taking and asking share it, since a close that
+    // is told of typing nothing takes would never get past it.
+    fn pending_secret(&self, ix: usize, unsaved: bool, cx: &App) -> Option<String> {
+        let row = self.rows.get(ix).filter(|row| row.meta.secret)?;
+        // A twin's typing never leaves: it would land on the value both names share.
+        if (row.meta.unsaved && !unsaved) || self.has_twin(ix, cx) {
+            return None;
+        }
+        let text = row.value.read(cx).value().to_string();
+        (text != row.committed && row.releases(&text, cx)).then_some(text)
     }
 
     /// Marks secret row `name` as not committed again while it still shows the `value` that was

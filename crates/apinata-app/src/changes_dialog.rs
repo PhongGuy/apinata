@@ -34,6 +34,7 @@ use crate::diff_rows::{DiffPalette, diff_row};
 use crate::form_drafts;
 use crate::git_status::{GitChange, GitChanges, GitStage, QUIET_NOTE, commit_label};
 use crate::sentence_case::sentence_case;
+use crate::snapshot::Waiting;
 use crate::style;
 use crate::ui::{self, LockButton as _, RingRoom as _, RingSides};
 use crate::workspace::{GitWrite, GitWriteDone, Workspace};
@@ -533,8 +534,9 @@ impl ChangesView {
         .detach();
     }
 
-    // Why the file at `path` is not discarded: unsaved edits in a tab on it or on a rename's old
-    // path, a conflict, or a file the last commit lacks with no trash to keep it in.
+    // Why the file at `path` is not discarded: unsaved edits, held edits or a secret not stored
+    // yet in a tab on it or on a rename's old path, a conflict, or a file the last commit lacks
+    // with no trash to keep it in.
     fn discard_refusal(
         &self,
         path: &Path,
@@ -547,14 +549,28 @@ impl ChangesView {
             Some(GitChange::Renamed { from }) => Some(from.as_path()),
             _ => None,
         };
-        let unsaved = self.workspace.read(cx).unsaved(Some(&self.root), cx);
-        let dirty = (unsaved.iter())
+        let workspace = self.workspace.read(cx);
+        let snapshot = workspace.snapshot(&self.root, cx);
+        let waiting = (workspace.unsaved(Some(&self.root), cx).iter())
             .flat_map(|u| &u.targets)
-            .any(|t| target_is(t, path) || from.is_some_and(|f| target_is(t, f)));
-        if dirty {
-            return Some(format!(
-                "{shown} has unsaved edits in a tab; save or revert them before discarding"
-            ));
+            .find(|t| target_is(t, path) || from.is_some_and(|f| target_is(t, f)))
+            .and_then(|t| snapshot.as_ref()?.waiting(t));
+        if let Some(why) = waiting {
+            return Some(match why {
+                Waiting::Edits => {
+                    format!(
+                        "{shown} has unsaved edits in a tab; save or revert them before discarding"
+                    )
+                }
+                Waiting::Held => format!(
+                    "{shown} has edits held back because it changed on disk; open it and choose \
+                     Apply mine or Discard first"
+                ),
+                Waiting::Secret => format!(
+                    "{shown} has a secret that is not stored yet; save it or discard its changes \
+                     in its tab first"
+                ),
+            });
         }
         match change? {
             GitChange::Conflicted => Some(format!(
@@ -1661,17 +1677,20 @@ impl ChangesView {
                     .child(text)
                     .into_any_element()
             }
-            Notice::Failed(text) => div()
-                .id("changes-notice")
-                .test_support()
-                .aria_label(text.clone())
-                .max_h(notice_cap)
-                .overflow_y_scroll()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(style::TEXT_SMALL)
-                .text_color(theme.warning)
-                .child(text.clone())
-                .into_any_element(),
+            Notice::Failed(text) => {
+                let text = ui::display_safe(text.clone());
+                div()
+                    .id("changes-notice")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .max_h(notice_cap)
+                    .overflow_y_scroll()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(style::TEXT_SMALL)
+                    .text_color(theme.warning)
+                    .child(text)
+                    .into_any_element()
+            }
             Notice::LeftOut(files) => {
                 let text = ui::display_safe(left_out_text(files));
                 let row = style::resolve(style::ROW_HEIGHT, window);

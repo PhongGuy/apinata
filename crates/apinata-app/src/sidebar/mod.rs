@@ -46,7 +46,7 @@ use gpui_kit::{
 
 use crate::app::AppState;
 use crate::app_menu::{IMPORT_COMMANDS, NEW_REQUEST_COMMANDS, command_rows};
-use crate::command::{Command, NoticeKind, TreeOp};
+use crate::command::{Command, NoticeKind, Target, TreeOp};
 use crate::commands::label;
 use crate::export::ExportFormat;
 use crate::git_status::{self, GitChange, GitChanges};
@@ -2830,11 +2830,12 @@ impl Sidebar {
                         .as_ref()
                         .map_or_else(|| path.file_name().to_owned(), |v| v.name.clone()),
                     method: view.as_ref().map(|v| v.method.clone()).unwrap_or_default(),
-                    dirty: view.is_some_and(|v| v.dirty),
+                    dirty: (workspace.snapshot(&tab.root, cx))
+                        .is_some_and(|s| s.is_unsaved(&Target::Request(path.clone()))),
                 })
             })
             .collect();
-        let nodes = model::build(
+        let mut nodes = model::build(
             &inputs,
             &drafts,
             &self.shown_expanded(),
@@ -2843,6 +2844,11 @@ impl Sidebar {
                 .map(|(root, _)| root.as_path())
                 .find(|root| workspace.is_scratch(root)),
         );
+        for node in &mut nodes {
+            if let Some(snapshot) = &open[node.collection].1 {
+                mark_waiting(node, snapshot);
+            }
+        }
         // Computed before any early-out so a closed root empties the set.
         self.live_keys = open
             .iter()
@@ -5077,6 +5083,24 @@ fn git_change<'a>(git: &'a HashMap<PathBuf, Arc<GitChanges>>, n: &Node) -> Optio
     };
     git.get(&n.root)?
         .get(&git_status::item_file(&n.path, folder))
+}
+
+// Marks `node` and the rows under it whose edits are held back or whose secret is not stored
+// yet; their documents read as saved, so the built rows do not show it.
+fn mark_waiting(node: &mut Node, snapshot: &CollectionSnapshot) {
+    if snapshot.stale.is_empty() && snapshot.secrets_unsaved.is_empty() {
+        return;
+    }
+    let target = match node.kind {
+        NodeKind::Request => Some(Target::Request(node.path.clone())),
+        NodeKind::Folder => Some(Target::Folder(node.path.clone())),
+        NodeKind::Collection => Some(Target::Collection),
+        _ => None,
+    };
+    node.dirty |= target.is_some_and(|t| snapshot.is_unsaved(&t));
+    for child in &mut node.children {
+        mark_waiting(child, snapshot);
+    }
 }
 
 /// The ids of the folder and collection rows with a changed or unsaved request or folder

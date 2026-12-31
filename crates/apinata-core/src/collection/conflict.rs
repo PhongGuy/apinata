@@ -85,6 +85,11 @@ impl Collection {
         })
     }
 
+    /// The `draft` of [`Collection::file_texts`] alone, without reading the disk.
+    pub fn draft_text(&self, path: &Path) -> Option<String> {
+        (self.document_at(path)).map(|doc| to_bruno_yaml(doc.mapping()))
+    }
+
     // Read-only twin of `document_at_mut`, resolving the same paths.
     pub(super) fn document_at(&self, path: &Path) -> Option<&Document> {
         let rel = self.item_path(path)?;

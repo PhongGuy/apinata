@@ -577,6 +577,21 @@ impl TabArea {
         }
     }
 
+    /// Shows one of the environments `unsaved` in environments tab `tab`, building its editor
+    /// now when the tab has not been shown yet; does nothing for any other tab.
+    pub fn show_unsaved_environment(
+        &mut self,
+        tab: TabId,
+        unsaved: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_view(tab, window, cx);
+        if let Some(editor) = self.env_editor(tab).cloned() {
+            editor.update(cx, |e, cx| e.show_unsaved(unsaved, window, cx));
+        }
+    }
+
     /// Shows settings tab `tab`'s script section for `phase` with `range` selected, building
     /// the editor now when the tab has not been shown yet; nothing for a non-settings tab.
     pub fn show_config_script(
@@ -829,7 +844,8 @@ impl TabArea {
             roots.dedup();
             let scratch = roots.iter().any(|r| ws.is_scratch(r));
             let collections = roots.iter().filter(|r| !ws.is_scratch(r)).count();
-            closing::close_detail(&names, collections, scratch)
+            let held = dirty.iter().any(|e| holds_edits(ws, e, cx));
+            closing::with_held_note(closing::close_detail(&names, collections, scratch), held)
         };
         closing::hold(window, cx);
         let answer = confirm::ask(
@@ -892,8 +908,10 @@ impl TabArea {
         cx: &mut Context<Self>,
     ) {
         for entry in dirty {
-            // The store may answer too late for a tab to close on it.
-            let waits = (self.env_editor(entry.id)).is_some_and(|e| e.read(cx).awaits_store());
+            // The store may answer too late for a tab to close on it. No save clears held edits,
+            // so a tab that has any stays whatever the store says.
+            let waits = (self.env_editor(entry.id)).is_some_and(|e| e.read(cx).awaits_store())
+                && !holds_edits(self.workspace.read(cx), &entry, cx);
             match self.send_owed(&entry, Command::Save, owed.contains(&entry.id), cx) {
                 Some(_) if waits => clean.push(entry.id),
                 Some(command) => self.pending.push(PendingSave {
@@ -2302,6 +2320,55 @@ impl TabArea {
         });
     }
 
+    /// Whether an environment tab of `root`, or of any collection, has secret typing the store
+    /// can take now; see [`EnvEditor::has_pending_secrets`].
+    pub fn has_pending_secrets_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        !self.pending_env_tabs(root, cx).is_empty()
+    }
+
+    /// Sends that typing to the store. A row its file does not have yet keeps its own.
+    pub fn store_pending_secrets_in(&self, root: Option<&Path>, cx: &mut Context<Self>) {
+        let ids = self.pending_env_tabs(root, cx);
+        self.store_pending_secrets(&ids, false, cx);
+    }
+
+    /// Whether an environment tab of `root`, or of any collection, still has to stop a close;
+    /// see [`EnvEditor::has_unstored`].
+    pub fn has_unstored_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        self.any_env_editor(root, cx, EnvEditor::has_unstored)
+    }
+
+    /// The same for a typed value the store does not have; see [`EnvEditor::lacks_stored_value`].
+    pub fn lacks_stored_value_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        self.any_env_editor(root, cx, |e| e.lacks_stored_value(cx))
+    }
+
+    /// The same for typing never sent to the store; see [`EnvEditor::has_newer_typing`].
+    pub fn has_newer_typing_in(&self, root: Option<&Path>, cx: &App) -> bool {
+        self.any_env_editor(root, cx, |e| e.has_newer_typing(cx))
+    }
+
+    fn any_env_editor(
+        &self,
+        root: Option<&Path>,
+        cx: &App,
+        test: impl Fn(&EnvEditor) -> bool,
+    ) -> bool {
+        (self.workspace.read(cx).tabs().entries().iter())
+            .filter(|e| root.is_none_or(|root| e.root == root))
+            .any(|e| (self.env_editor(e.id)).is_some_and(|editor| test(editor.read(cx))))
+    }
+
+    fn pending_env_tabs(&self, root: Option<&Path>, cx: &App) -> Vec<TabId> {
+        (self.workspace.read(cx).tabs().entries().iter())
+            .filter(|e| root.is_none_or(|root| e.root == root))
+            .filter(|e| {
+                (self.env_editor(e.id)).is_some_and(|ed| ed.read(cx).has_pending_secrets(cx))
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
     /// The targets of the request and settings tabs of `root`, or of every collection, with
     /// text a box holds back, not yet sent, as `(root, target)`.
     pub fn unsent_targets(&self, root: Option<&Path>, cx: &App) -> Vec<(PathBuf, Target)> {
@@ -2333,6 +2400,11 @@ impl TabArea {
             .map(|e| e.id)
             .collect();
         self.store_pending_secrets(&ids, false, cx);
+    }
+
+    /// Sends the edits that boxes still being typed in, in the tab `id`, owe, as a blur would.
+    pub fn commit_typing(&self, id: TabId, cx: &mut Context<Self>) {
+        self.store_pending_secrets(&[id], false, cx);
     }
 
     /// Readies the environment tabs of `root`, or of every collection, for a Save sent from
@@ -3301,36 +3373,33 @@ fn own_target(kind: &TabKind) -> Option<Target> {
     }
 }
 
-/// The targets of `entry` with unsaved edits: its request, its folder's or the collection's
-/// settings, or every dirty environment for an environments tab.
+/// The unsaved targets of `entry`: its request, its folder's or the collection's settings, or
+/// every unsaved environment for an environments tab. Held edits and unstored secrets count.
 fn dirty_targets(ws: &Workspace, entry: &TabEntry, cx: &App) -> Vec<Target> {
     let Some(snapshot) = ws.snapshot(&entry.root, cx) else {
         return Vec::new();
     };
-    let content = &snapshot.content;
-    let one = |dirty: bool, target: Target| Vec::from_iter(dirty.then_some(target));
-    match &entry.kind {
-        TabKind::Request(item) => one(
-            content.requests.get(item).is_some_and(|v| v.dirty),
-            Target::Request(item.clone()),
-        ),
-        TabKind::Folder(path) => one(
-            content.folders.get(path).is_some_and(|v| v.dirty),
-            Target::Folder(path.clone()),
-        ),
-        TabKind::Collection => one(content.collection.dirty, Target::Collection),
+    let mut targets = match &entry.kind {
+        TabKind::Request(item) => vec![Target::Request(item.clone())],
+        TabKind::Folder(path) => vec![Target::Folder(path.clone())],
+        TabKind::Collection => vec![Target::Collection],
         TabKind::Runner(_)
         | TabKind::RunSelection(_)
         | TabKind::Example { .. }
         | TabKind::Broken(_)
         | TabKind::Capture => Vec::new(),
-        TabKind::Environments => content
-            .environments
-            .iter()
-            .filter(|e| e.dirty)
+        TabKind::Environments => (snapshot.content.environments.iter())
             .map(|e| Target::Environment(e.name.clone()))
             .collect(),
-    }
+    };
+    targets.retain(|t| snapshot.is_unsaved(t));
+    targets
+}
+
+// Whether `entry` has edits held back from a changed file, which only its banner can answer.
+fn holds_edits(ws: &Workspace, entry: &TabEntry, cx: &App) -> bool {
+    let targets = dirty_targets(ws, entry, cx);
+    (ws.snapshot(&entry.root, cx)).is_some_and(|s| targets.iter().any(|t| s.stale.contains_key(t)))
 }
 
 impl Focusable for TabArea {

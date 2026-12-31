@@ -25,7 +25,7 @@ use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Sub
 use crate::actor::Faults;
 use crate::applog::{self, Area};
 use crate::busy::{BusyState, BusyTracker};
-use crate::closing::{Unsaved, dirty_targets};
+use crate::closing::{Unsaved, dirty_targets, target_name};
 use crate::command::{Command, Field, Notice, NoticeKind, Target, TreeOp};
 use crate::draft_store;
 use crate::git_status::{
@@ -42,6 +42,7 @@ use crate::session::{
 };
 use crate::snapshot::{
     CollectionSnapshot, ConfigView, Content, DiskState, LoadErrorKind, RequestView, RowKind,
+    Waiting,
 };
 use crate::tabs::{TabEntry, TabId, TabKind, Tabs};
 use crate::team_renames::RenameRows;
@@ -725,6 +726,15 @@ impl apinata_core::Trash for NoTrash {
     }
 }
 
+// A draft of `from`, shown in `tab`, that the collection at `target` wrote as `saved`.
+struct CrossWritten {
+    from: PathBuf,
+    draft: ItemPath,
+    tab: TabId,
+    target: PathBuf,
+    saved: ItemPath,
+}
+
 /// The window's open collections and its session.
 pub struct Workspace {
     store: Arc<dyn SecretStore>,
@@ -755,6 +765,8 @@ pub struct Workspace {
     // Saves of a draft into another collection, by target root and command id, to the source
     // root, draft and tab; the target's `Created` notice finishes the move.
     cross_saves: HashMap<(PathBuf, u64), (PathBuf, ItemPath, TabId)>,
+    /// Cross saves that were written, until the source has applied what was still sent to it.
+    cross_written: Vec<CrossWritten>,
     // Per open run-selection tab, the members already missing after the last prune, so a
     // close only weighs the members that leave in its own delivery.
     selection_gone: HashMap<TabId, HashSet<ItemPath>>,
@@ -815,6 +827,8 @@ pub struct Workspace {
     // Counts the commands that change a document's content, so autosave can tell an edit
     // from a save, reload or conflict.
     edit_generation: u64,
+    // The edit generation of the last edit sent for each target, by absolute root.
+    edited: HashMap<(PathBuf, Target), u64>,
     // How git runs for status, `None` while git is off.
     git_options: Option<GitOptions>,
     // Roots a branch switch or pull holds read-only: edits and writes to them are refused.
@@ -857,6 +871,7 @@ impl Workspace {
             draft_keys: HashMap::new(),
             saved_drafts: HashMap::new(),
             cross_saves: HashMap::new(),
+            cross_written: Vec::new(),
             selection_gone: HashMap::new(),
             runner_members: HashMap::new(),
             run_unchecked: HashMap::new(),
@@ -883,6 +898,7 @@ impl Workspace {
             global_watch: None,
             reference: None,
             edit_generation: 0,
+            edited: HashMap::new(),
             git_options: None,
             switching: BTreeMap::new(),
             generations: 0,
@@ -1224,12 +1240,15 @@ impl Workspace {
         if self.tabs.chosen_root() == Some(root.as_path()) {
             self.tabs.choose_root(None);
         }
+        self.edited.retain(|(r, _), _| *r != root);
         self.drafts.retain(|(r, _)| *r != root);
         self.draft_keys.retain(|(r, _), _| *r != root);
         self.saved_drafts.retain(|(r, _), _| *r != root);
         self.awaiting.retain(|a| a.root != root);
         self.cross_saves
             .retain(|(target, _), (from, _, _)| *target != root && *from != root);
+        self.cross_written
+            .retain(|w| w.from != root && w.target != root);
         self.draft_imports.retain(|(r, _), _| *r != root);
         self.env_intents.remove(&root);
         self.script_sides.retain(|(r, _), _| *r != root);
@@ -1563,14 +1582,23 @@ impl Workspace {
         }
         let model = self.entry(root)?.model.clone();
         let changes_env = matches!(command, Command::SelectEnvironment(_) | Command::Env(_));
+        // Discarding held edits counts, so autosave looks again at the target it had skipped.
         let edits = matches!(
             command,
-            Command::Edit { .. } | Command::Env(_) | Command::ApplyImport { .. }
+            Command::Edit { .. }
+                | Command::Env(_)
+                | Command::ApplyImport { .. }
+                | Command::DiscardStale(_)
         );
         let writes = matches!(
             command,
             Command::Save(_) | Command::Overwrite(_) | Command::Tree(_)
         );
+        let edited = match &command {
+            Command::Edit { target, .. } => Some(target.clone()),
+            Command::ApplyImport { item, .. } => Some(Target::Request(item.clone())),
+            _ => None,
+        };
         let reverts = match &command {
             Command::Revert(target) => Some(target.clone()),
             _ => None,
@@ -1604,6 +1632,10 @@ impl Workspace {
         }
         if edits {
             self.edit_generation += 1;
+            if let Some(target) = edited {
+                let at = (absolute(root), target);
+                self.edited.insert(at, self.edit_generation);
+            }
             cx.notify();
         }
         if let Some(target) = reverts {
@@ -1623,8 +1655,9 @@ impl Workspace {
 
     /// Writes the draft at `draft` of the collection `from` into `target` as the request `name`
     /// in `parent`, then discards the draft and closes its tab once `target` confirms; a failed
-    /// write keeps the draft. Returns the command id in `target`, or `None` when the draft,
-    /// its tab or the target is gone.
+    /// write keeps the draft. A draft that refers to a secret only the app holds is refused with a
+    /// notice, since the file would refer to a value `target` does not have. Returns the command
+    /// id in `target`, or `None` when it was refused or the draft, its tab or the target is gone.
     #[allow(clippy::too_many_arguments)]
     pub fn save_draft_into(
         &mut self,
@@ -1641,6 +1674,17 @@ impl Workspace {
         let tab = (self.tabs.entries().iter())
             .find(|e| e.root == from && e.kind == kind)?
             .id;
+        if self.holds_secret(from, &draft, cx) {
+            self.update_tabs(cx, |t| {
+                t.activate(tab);
+            });
+            cx.emit(WorkspaceEvent::FolderNotice(format!(
+                "\"{name}\" was not saved: it has a secret that is not stored yet, which can't \
+                 move to another collection. Take the secret out of the draft, save it, then \
+                 enter the secret in the saved request."
+            )));
+            return None;
+        }
         let op = TreeOp::SaveSnapshot {
             parent,
             name,
@@ -1654,15 +1698,49 @@ impl Workspace {
         Some(id)
     }
 
-    // The target wrote the snapshot: the source draft and its tab have served.
-    fn finish_cross_save(
-        &mut self,
-        from: &Path,
-        draft: ItemPath,
-        tab: TabId,
-        cx: &mut Context<Self>,
-    ) {
-        self.send(from, Command::Tree(TreeOp::DiscardDraft { draft }), cx);
+    // Whether the draft at `draft` refers to a secret only the app holds.
+    fn holds_secret(&self, root: &Path, draft: &ItemPath, cx: &App) -> bool {
+        let target = Target::Request(draft.clone());
+        (self.snapshot(root, cx)).is_some_and(|s| s.secrets_unsaved.contains(&target))
+    }
+
+    // Finishes the written cross saves whose source has applied every command sent to it, so its
+    // snapshot shows a secret typed while the target was writing.
+    fn finish_cross_saves(&mut self, cx: &mut Context<Self>) {
+        let written = std::mem::take(&mut self.cross_written);
+        let (ready, rest): (Vec<_>, Vec<_>) = written.into_iter().partition(|w| {
+            (self.entry(&w.from)).is_none_or(|entry| entry.model.read(cx).pending() == 0)
+        });
+        self.cross_written = rest;
+        for written in ready {
+            self.finish_cross_save(written, cx);
+        }
+    }
+
+    // The target wrote the snapshot: the source draft and its tab have served, unless the draft
+    // holds a secret by now, which discarding it would lose.
+    fn finish_cross_save(&mut self, written: CrossWritten, cx: &mut Context<Self>) {
+        let CrossWritten {
+            from,
+            draft,
+            tab,
+            target,
+            saved,
+        } = written;
+        if self.holds_secret(&from, &draft, cx) {
+            let snapshot = self.snapshot(&target, cx);
+            let name = target_name(&target, snapshot.as_deref(), &Target::Request(saved));
+            self.update_tabs(cx, |t| {
+                t.activate(tab);
+            });
+            cx.emit(WorkspaceEvent::FolderNotice(format!(
+                "\"{name}\" was saved, but its draft stays open: a secret typed since is not \
+                 stored yet. Enter the secret in the saved request, then close the draft and \
+                 choose Don't save."
+            )));
+            return;
+        }
+        self.send(&from, Command::Tree(TreeOp::DiscardDraft { draft }), cx);
         let key = self.tabs.history_key(tab).cloned();
         self.update_tabs(cx, |t| {
             t.close(tab);
@@ -1672,6 +1750,8 @@ impl Workspace {
         {
             draft_store::discard(&key, cx);
         }
+        // The draft's tab closed with the save, so show the request it became.
+        self.open_item(&target, saved, false, cx);
     }
 
     /// Approves `texts`, typed in the app, once the write `command` asked for is confirmed
@@ -1729,10 +1809,17 @@ impl Workspace {
         }
     }
 
-    /// Rises by one for each `Command::Edit`, `Command::Env` or `Command::ApplyImport` sent;
-    /// nothing else moves it.
+    /// Rises by one for each `Command::Edit`, `Command::Env`, `Command::ApplyImport` or
+    /// `Command::DiscardStale` sent; nothing else moves it.
     pub fn edit_generation(&self) -> u64 {
         self.edit_generation
+    }
+
+    /// The edit generation of the last `Command::Edit` or `Command::ApplyImport` sent for
+    /// `target` of the collection at `root`, 0 for none since it was opened.
+    pub fn edited_at(&self, root: &Path, target: &Target) -> u64 {
+        let key = (absolute(root), target.clone());
+        self.edited.get(&key).copied().unwrap_or(0)
     }
 
     /// Makes `name` the active environment of the collection at `root`, or clears it with
@@ -2122,8 +2209,8 @@ impl Workspace {
     }
 
     /// The unsaved work of every open collection, or only of the one at `only`, in open
-    /// order: dirty documents of its latest snapshot and commands not yet applied. A draft
-    /// kept for after restart is left out, and so is a collection with neither.
+    /// order: the unsaved targets of its latest snapshot and commands not yet applied. A draft
+    /// kept whole for after restart is left out, and so is a collection with neither.
     pub fn unsaved(&self, only: Option<&Path>, cx: &App) -> Vec<Unsaved> {
         let only = only.map(absolute);
         self.collections
@@ -2132,8 +2219,8 @@ impl Workspace {
             .filter_map(|c| {
                 let model = c.model.read(cx);
                 let targets = model.snapshot().map_or_else(Vec::new, |s| {
-                    let mut targets = dirty_targets(&s.content);
-                    targets.retain(|t| !self.kept_draft(&c.root, &s.content, t, cx));
+                    let mut targets = s.unsaved_targets();
+                    targets.retain(|t| !self.kept_draft(&c.root, s, t, cx));
                     targets
                 });
                 let pending = model.pending();
@@ -2141,9 +2228,64 @@ impl Workspace {
                     root: c.root.clone(),
                     targets,
                     pending,
+                    gone: Vec::new(),
                 })
             })
             .collect()
+    }
+
+    /// The targets with held edits whose file is gone or no longer loads, for every open
+    /// collection that has any, or only for the one at `only`. [`Self::unsaved`] leaves them
+    /// out, since nobody can apply or save them; only a close loses them.
+    pub fn held_for_gone(&self, only: Option<&Path>, cx: &App) -> Vec<(PathBuf, Vec<Target>)> {
+        let only = only.map(absolute);
+        (self.collections.iter())
+            .filter(|c| only.as_ref().is_none_or(|o| *o == c.root))
+            .filter_map(|c| {
+                let gone = c.model.read(cx).snapshot()?.held_for_gone();
+                (!gone.is_empty()).then(|| (c.root.clone(), gone))
+            })
+            .collect()
+    }
+
+    /// What keeps the collection at `root` from being switched or pulled, with the item and its
+    /// name. A changed document or a command not applied yet comes before the other two, but a
+    /// draft with a held secret counts as `Secret`. A command alone names the collection.
+    pub fn waiting(&self, root: &Path, cx: &App) -> Option<(Waiting, Target, String)> {
+        let unsaved = self.unsaved(Some(root), cx).pop()?;
+        let snapshot = self.snapshot(root, cx);
+        // A draft always reads as changed, so its secret has to be looked for first.
+        let why = |target: &Target| {
+            let s = snapshot.as_deref()?;
+            let draft = matches!(target, Target::Request(item) if item.is_draft());
+            if draft && s.holds_any_secret(target) {
+                Some(Waiting::Secret)
+            } else {
+                s.waiting(target)
+            }
+        };
+        let (why, target) = (unsaved.targets.into_iter())
+            .filter_map(|t| Some((why(&t)?, t)))
+            .min_by_key(|(why, _)| *why != Waiting::Edits)
+            .filter(|(why, _)| *why == Waiting::Edits || unsaved.pending == 0)
+            .unwrap_or((Waiting::Edits, Target::Collection));
+        let name = target_name(&unsaved.root, snapshot.as_deref(), &target);
+        Some((why, target, name))
+    }
+
+    /// Whether a document of the collection at `root` has unsaved edits, kept drafts aside, or
+    /// a command is not applied yet. Held edits and unstored secrets do not count, so only a
+    /// step that keeps both, the update from a link, may ask this instead of [`Self::unsaved`].
+    pub fn has_unsaved_files(&self, root: &Path, cx: &App) -> bool {
+        let Some(entry) = self.entry(root) else {
+            return false;
+        };
+        let model = entry.model.read(cx);
+        model.pending() > 0
+            || model.snapshot().is_some_and(|s| {
+                (dirty_targets(&s.content).iter())
+                    .any(|t| !self.stored_draft(&entry.root, &s.content, t, cx))
+            })
     }
 
     /// The names of the dirty drafts in every open collection, or only in `only`, that the
@@ -2155,7 +2297,7 @@ impl Workspace {
             .filter_map(|c| Some((c, c.model.read(cx).snapshot()?)))
             .flat_map(|(c, s)| {
                 (dirty_targets(&s.content).into_iter())
-                    .filter(|t| self.kept_draft(&c.root, &s.content, t, cx))
+                    .filter(|t| self.kept_draft(&c.root, s, t, cx))
                     .filter_map(|t| match t {
                         Target::Request(item) => Some(s.content.requests.get(&item)?.name.clone()),
                         _ => None,
@@ -2165,8 +2307,22 @@ impl Workspace {
             .collect()
     }
 
+    // Whether the draft store keeps all of the draft `target`. It never keeps a typed secret, not
+    // even one that nothing refers to now, or edits held back; a close loses those.
+    fn kept_draft(
+        &self,
+        root: &Path,
+        snapshot: &CollectionSnapshot,
+        target: &Target,
+        cx: &App,
+    ) -> bool {
+        !snapshot.stale.contains_key(target)
+            && !snapshot.holds_any_secret(target)
+            && self.stored_draft(root, &snapshot.content, target, cx)
+    }
+
     // Whether `target` is a draft of `root` whose current content the draft store keeps.
-    fn kept_draft(&self, root: &Path, content: &Content, target: &Target, cx: &App) -> bool {
+    fn stored_draft(&self, root: &Path, content: &Content, target: &Target, cx: &App) -> bool {
         let Target::Request(item) = target else {
             return false;
         };
@@ -4221,6 +4377,7 @@ impl Workspace {
         self.settle_approvals(root, &notices, cx);
         self.remember_saved_links(root, &notices, cx);
         self.prune_tabs(root, &notices, cx);
+        self.finish_cross_saves(cx);
         if !notices.is_empty() {
             cx.emit(WorkspaceEvent::Notices {
                 root: root.to_path_buf(),
@@ -4684,9 +4841,23 @@ impl Workspace {
                 }
                 NoticeKind::Created(saved) if self.cross_saves.contains_key(&key) => {
                     if let Some((from, draft, tab)) = self.cross_saves.remove(&key) {
-                        self.finish_cross_save(&from, draft, tab, cx);
-                        // The draft's tab closed with the save, so show the request it became.
-                        self.open_item(root, saved.clone(), false, cx);
+                        let written = CrossWritten {
+                            from,
+                            draft,
+                            tab,
+                            target: root.to_path_buf(),
+                            saved: saved.clone(),
+                        };
+                        // A secret still in its box becomes an edit first, ahead of the discard.
+                        // The box reads the workspace, so this waits for the update to end.
+                        let this = cx.entity();
+                        cx.defer(move |cx| {
+                            crate::closing::commit_typing(tab, cx);
+                            this.update(cx, |w, cx| {
+                                w.cross_written.push(written);
+                                w.finish_cross_saves(cx);
+                            });
+                        });
                     }
                 }
                 NoticeKind::Created(item) if item.is_draft() && self.drafts.remove(&key) => {

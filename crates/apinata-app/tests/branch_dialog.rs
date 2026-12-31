@@ -1032,3 +1032,26 @@ fn the_new_branch_name_marks_hidden_characters(cx: &mut TestAppContext) {
     click(cx, &r, "branch-new");
     assert_marks_hidden(cx, r.win, "branch-new-name");
 }
+
+// The name comes from a cloned file, and a direction override would turn the way out around.
+#[gpui_kit::test]
+fn a_refusal_marks_hidden_characters_in_the_name(cx: &mut TestAppContext) {
+    use apinata_app::command::{Command, Target};
+
+    let sb = Sandbox::new();
+    let r = rig(cx, &sb, |_| {});
+    let root = r.dir.path().to_path_buf();
+    let text = "opencollection: 1.0.0\ninfo:\n  name: \"c\\u202Ed\"\n";
+    write(&root, "opencollection.yml", text);
+    let file = root.join("opencollection.yml");
+    crate::unsaved_state::apply(cx, &r.ws, &root, Command::Reload(vec![file]));
+    crate::unsaved_state::replace_secret(cx, &r.ws, &root, &Target::Collection);
+    open_dialog(cx, &r);
+    let ix = row_of(cx, "feature");
+    click(cx, &r, ("branch-row", ix));
+    wait_for(cx, "the refusal", |cx| present(cx, r.win, "branch-notice"));
+    assert_eq!(
+        label_of(cx, &r, "branch-notice"),
+        "\"c\u{fffd}d\" has a secret that is not stored yet; save it or discard its changes first"
+    );
+}

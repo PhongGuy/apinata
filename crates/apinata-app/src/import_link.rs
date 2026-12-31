@@ -455,7 +455,7 @@ impl ImportLinkDialog {
         let root = &self.targets.get(self.selected?)?.root;
         let shell = self.shell.upgrade()?;
         let ws = shell.read(cx).workspace().read(cx);
-        (!ws.unsaved(Some(root), cx).is_empty()).then(|| UNSAVED.to_owned())
+        ws.has_unsaved_files(root, cx).then(|| UNSAVED.to_owned())
     }
 
     /// Why the primary button is off before the preview: no collection chosen, or `blocked`.

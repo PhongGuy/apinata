@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use anyhow::{bail, ensure};
 use apinata_core::{
     Collection, CollectionNetwork, CollectionProxy, DotenvMoves, dotenv_quotable,
-    dotenv_reference_name, dotenv_tracked_by_git, is_template,
+    dotenv_references, dotenv_tracked_by_git, is_template,
 };
 
 /// An empty plan for an edit from `before` to `after`. As in the app, literals `before`
@@ -22,7 +22,7 @@ pub(crate) fn moves(
         .map(str::to_owned)
         .collect();
     let referenced: BTreeSet<String> = secrets(after)
-        .filter_map(dotenv_reference_name)
+        .flat_map(dotenv_references)
         .map(str::to_owned)
         .collect();
     let mut taken = c
