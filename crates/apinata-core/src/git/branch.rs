@@ -962,16 +962,17 @@ impl Ends {
             Ok(files) => {
                 let files: Vec<String> = files.iter().map(shown).collect();
                 Some(format!(
-                    "You are on {name} now, but git could not write {} here. Don't commit yet, or \
-                     the old state of what is missing goes to {name}. Close programs that use the \
-                     file and check that the disk has space, then run git restore on it.",
+                    "The switch to {name} is done, but git could not write {} here. Don't commit yet, \
+                     or its old state goes into the version you have checked out. Close programs \
+                     that use the file, and check that its folder is writable and that the disk has \
+                     space. Then run git restore on it.",
                     path_list(&files)
                 ))
             }
             Err(e) => {
                 tracing::warn!(error = %redact_url(&e), "the files of a switch could not be checked");
                 Some(format!(
-                    "You are on {name} now, but git could not say whether it wrote every file \
+                    "The switch to {name} is done, but git could not say whether it wrote every file \
                      here. Don't commit yet. Compare the changed files with the last commit first."
                 ))
             }
