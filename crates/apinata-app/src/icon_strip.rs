@@ -2,14 +2,11 @@
 //! app. Its buttons run registry commands; the strip owns no behaviour of its own.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Placement, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, Anchor, App, Context, Entity, FocusHandle, KeyDownEvent, Orientation, Role,
-    ScrollHandle, SharedString, Subscription, TestSupportExt as _, Window, actions, anchored,
-    deferred, div, relative,
+    Action, App, Context, Entity, FocusHandle, KeyDownEvent, Orientation, Role, ScrollHandle,
+    SharedString, Subscription, TestSupportExt as _, Window, div,
 };
 
 use crate::app::AppState;
@@ -24,18 +21,7 @@ use crate::sidebar::{Sidebar, selection_edge_color};
 use crate::tabs::TabKind;
 use crate::ui::{ChooseButton as _, LockButton as _};
 use crate::workspace::Workspace;
-use crate::{commands, focus_mode, settings, style, ui};
-
-actions!(
-    icon_strip,
-    [
-        /// Hides the popup beside the focused icon; with none showing, Escape goes on its way.
-        HideStripTip
-    ]
-);
-
-/// The key context of the strip.
-pub const KEY_CONTEXT: &str = "IconStrip";
+use crate::{commands, settings, style, ui};
 
 /// The tooltip of the locked Search button.
 pub const SEARCH_LOCKED_TIP: &str = "Open a collection to search it";
@@ -150,19 +136,6 @@ impl Entry {
         }
     }
 
-    // The id of the words in the popup the keyboard brings up.
-    fn tip_id(self) -> &'static str {
-        match self {
-            Entry::Requests => "strip-requests-tip",
-            Entry::Search => "strip-search-tip",
-            Entry::Environments => "strip-environments-tip",
-            Entry::History => "strip-history-tip",
-            Entry::Cookies => "strip-cookies-tip",
-            Entry::Preferences => "strip-preferences-tip",
-            Entry::Theme => "strip-theme-tip",
-        }
-    }
-
     // The word under the icon and the id it is drawn with. The button's announced name contains
     // it, so voice control finds the button by what is on screen.
     fn name(self) -> (&'static str, &'static str) {
@@ -250,8 +223,6 @@ pub struct IconStrip {
     buttons: [FocusHandle; BUTTONS],
     // The button the arrow keys last reached, where Tab comes back to.
     last: usize,
-    // The button whose popup Escape or the pointer hid; it stays hidden until the focus leaves.
-    quiet: Option<usize>,
     scroll: ScrollHandle,
     scroll_follow: FocusFollow,
     renders: usize,
@@ -282,7 +253,6 @@ impl IconStrip {
             shown,
             buttons: std::array::from_fn(|_| cx.focus_handle()),
             last: 0,
-            quiet: None,
             scroll: ScrollHandle::new(),
             scroll_follow: FocusFollow::default(),
             renders: 0,
@@ -318,34 +288,8 @@ impl IconStrip {
         }
     }
 
-    // The button the keyboard's popup stands beside now. It shows with the focus ring, except
-    // where the names are on screen anyway.
-    fn tipped(&self, window: &Window, cx: &App) -> Option<usize> {
-        if self.shown.names || !focus_mode::is_keyboard(cx) || !window.is_window_active() {
-            return None;
-        }
-        self.focused(window).filter(|ix| self.quiet != Some(*ix))
-    }
-
     fn focused(&self, window: &Window) -> Option<usize> {
         self.buttons.iter().position(|b| b.is_focused(window))
-    }
-
-    // Hides the keyboard's popup and says whether one showed; without one nothing is redrawn.
-    fn hush(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let tipped = self.tipped(window, cx);
-        if tipped.is_some() {
-            self.quiet = tipped;
-            cx.notify();
-        }
-        tipped.is_some()
-    }
-
-    // Escape is also the key that cancels a request, so it is taken only while a popup shows.
-    fn hide_tip(&mut self, _: &HideStripTip, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.hush(window, cx) {
-            cx.propagate();
-        }
     }
 
     // Up and Down step from the focused button and wrap, Home and End go to the first and last;
@@ -375,13 +319,8 @@ impl IconStrip {
 }
 
 impl Render for IconStrip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        if self.quiet != self.focused(window) {
-            self.quiet = None;
-        }
-        // Read from the live focus here, since a redraw asked for by a focus listener comes late.
-        let tipped = self.tipped(window, cx);
         // A lock moves the one Tab stop on to the next button that works.
         let stop = self.shown.next_open(self.last, 1);
         let mut column = v_flex()
@@ -409,20 +348,12 @@ impl Render for IconStrip {
             let held = div()
                 .relative()
                 .on_any_mouse_down(|_, window, _| window.prevent_default())
-                // The button under the pointer is about to show the pointer's own popup.
-                .on_mouse_move(cx.listener(|this, _, window, cx| {
-                    this.hush(window, cx);
-                }))
                 .child(button)
-                .children(lit_edge(entry, self.shown, cx))
-                .when(tipped == Some(ix), |held| {
-                    held.child(key_tip(entry, self.shown, window, cx))
-                });
+                .children(lit_edge(entry, self.shown, cx));
             column = column.child(Followed::new(entry.ids().1, &self.scroll_follow, held));
         }
         v_flex()
             .id("icon-strip")
-            .key_context(KEY_CONTEXT)
             .role(Role::Toolbar)
             .aria_orientation(Orientation::Vertical)
             .aria_label("App tools")
@@ -435,10 +366,12 @@ impl Render for IconStrip {
             .border_color(cx.theme().sidebar_border)
             // A click in the strip leaves the focus where the user is working.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .on_action(cx.listener(Self::hide_tip))
             .on_key_down(cx.listener(Self::walk))
+            // Only the strip's own buttons move under their names.
             .on_scroll(cx.listener(|this, _, window, cx| {
-                this.hush(window, cx);
+                if this.focused(window).is_some() {
+                    ui::hush_tip(window, cx);
+                }
             }))
             .child(column)
             .child(self.scroll_follow.watch(&self.scroll))
@@ -462,31 +395,9 @@ fn lit_edge(entry: Entry, shown: Shown, cx: &App) -> Option<impl IntoElement> {
     )
 }
 
-// The popup beside the focused button, the same card the pointer brings up. Deferred, so the
-// strip's scroll area cannot cut it off, and placed by this frame's layout.
-fn key_tip(entry: Entry, shown: Shown, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let (words, action) = entry.popup(shown);
-    let card =
-        Tooltip::element(move |_, _| div().id(entry.tip_id()).test_support().child(words.clone()))
-            .when_some(action, |card, action| {
-                card.action(action.as_ref(), ui::ICON_TIP_CONTEXT)
-            })
-            .build(window, cx);
-    let margin = style::resolve(style::SPACE_1, window);
-    div().absolute().left_full().top(relative(0.5)).child(
-        deferred(
-            anchored()
-                .anchor(Anchor::LeftCenter)
-                .snap_to_window_with_margin(margin)
-                .child(card),
-        )
-        .with_priority(gpui_kit::base::POPUP_PRIORITY),
-    )
-}
-
 // The button of `entry`, with its name when names show, locked for the reason its tooltip then
 // gives. The tooltip opens beside the strip instead of over the next button.
-fn strip_button(entry: Entry, shown: Shown, cx: &App) -> Button {
+fn strip_button(entry: Entry, shown: Shown, cx: &App) -> ui::IconButton {
     let (id, name) = (entry.ids().0, entry.tip(shown.theme));
     let (words, action) = entry.popup(shown);
     let button = match action {
@@ -509,6 +420,7 @@ fn strip_button(entry: Entry, shown: Shown, cx: &App) -> Button {
         .p_0()
         .tooltip_placement(Placement::Right)
         .child(face(entry, shown))
+        .worded(shown.names)
 }
 
 // What a button shows: its icon, and under it its name, cut with an ellipsis only by an

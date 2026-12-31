@@ -13,7 +13,7 @@ use apinata_core::standalone_hidden;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InlineToken, Input, InputContent, InputState, InputToken};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -247,7 +247,7 @@ fn mask_eye(state: &Entity<InputState>, cx: &App) -> AnyElement {
         false => (IconName::EyeOff, "Hide password"),
     };
     let state = state.clone();
-    Button::new("toggle-mask")
+    ui::IconButton::new("toggle-mask")
         .icon(icon)
         .accessibility_label(words)
         .xsmall()

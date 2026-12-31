@@ -2409,7 +2409,10 @@ git-ignored `.env`. Check for updates looks for a newer release.
 
 The icon strip along the left edge has Requests, Search, Environments, History,
 Cookies, Preferences and Theme. Point at an icon, or move to it with the keyboard,
-to see its name and shortcut; Escape hides them.
+to see its name and shortcut; Escape hides them. Other buttons that show only
+an icon also show their name when you move to them with the keyboard. The buttons
+an editor draws itself, such as its fold arrows and its find bar, and the button
+that closes a notice do not.
 Requests hides and shows the request list, and Environments opens the current
 collection's environments; each is lit while what it opens is on screen. Theme
 switches between System, Light and Dark, and its tooltip says which is on. Search

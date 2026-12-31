@@ -1058,13 +1058,13 @@ fn enter_on_requests_hides_and_shows_with_the_focus_unmoved(cx: &mut TestAppCont
 
 // Each button's popup for the keyboard, by the id of its words.
 const TIPS: [(&str, &str); 7] = [
-    ("strip-requests", "strip-requests-tip"),
-    ("strip-search", "strip-search-tip"),
-    ("strip-environments", "strip-environments-tip"),
-    ("strip-history", "strip-history-tip"),
-    ("strip-cookies", "strip-cookies-tip"),
-    ("strip-preferences", "strip-preferences-tip"),
-    ("strip-theme", "strip-theme-tip"),
+    ("strip-requests", "strip-requests-focus-tip"),
+    ("strip-search", "strip-search-focus-tip"),
+    ("strip-environments", "strip-environments-focus-tip"),
+    ("strip-history", "strip-history-focus-tip"),
+    ("strip-cookies", "strip-cookies-focus-tip"),
+    ("strip-preferences", "strip-preferences-focus-tip"),
+    ("strip-theme", "strip-theme-focus-tip"),
 ];
 
 // The buttons whose keyboard popup the last drawn frame shows. Nothing here draws a frame of
@@ -1227,6 +1227,21 @@ fn escape_hides_the_popup_before_it_cancels_a_request(cx: &mut TestAppContext) {
     assert_eq!(finished(cx, &model).outcome, Outcome::Cancelled);
 }
 
+// Held on, the Escape that hid the popup never goes on to cancel the request.
+#[gpui_kit::test]
+fn an_escape_held_on_the_strip_cancels_nothing(cx: &mut TestAppContext) {
+    let (_server, _col, s, ed) = http_running(cx);
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    room(cx, &s, 1280., 800., 1.);
+    key_into_strip(cx, &s);
+    for held in [false, true, false, true] {
+        crate::notices_dialog::key_down(cx, s.win, "escape", held);
+    }
+    assert_eq!(tips(cx, &s), Vec::<&str>::new());
+    assert!(ed.read_with(cx, |e, cx| e.send_model().read(cx).is_sending()));
+}
+
 #[gpui_kit::test]
 fn a_click_hides_the_popup(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
@@ -1260,6 +1275,34 @@ fn a_scroll_over_the_strip_hides_the_popup(cx: &mut TestAppContext) {
     cx.run_until_parked();
     next_frame(cx, s.win);
     assert_eq!(tips(cx, &s), Vec::<&str>::new());
+}
+
+// The strip's wheel moves nothing outside it, so a name shown elsewhere stays.
+#[gpui_kit::test]
+fn a_scroll_over_the_strip_leaves_a_name_outside_it(cx: &mut TestAppContext) {
+    use crate::icon_names::{key_to, popup};
+    use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent};
+    let (_col, s) = ready(cx);
+    room(cx, &s, 1440., 480., 2.);
+    key_to(cx, s.win, "toggle-console");
+    assert!(popup(cx, s.win, "toggle-console").is_some());
+    let before = stood(cx, &s, "strip-requests");
+    let wheel = ScrollEvent {
+        position: stood(cx, &s, "icon-strip").center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        ..Default::default()
+    };
+    cx.update_window(s.win, |_, w, cx| {
+        w.dispatch_event(wheel.to_platform_input(), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    assert!(
+        stood(cx, &s, "strip-requests").top() < before.top(),
+        "the strip scrolled"
+    );
+    assert!(popup(cx, s.win, "toggle-console").is_some());
 }
 
 #[gpui_kit::test]

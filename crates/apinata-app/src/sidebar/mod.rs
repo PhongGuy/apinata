@@ -27,7 +27,7 @@ use apinata_core::{DropTarget, ItemPath, RequestKind};
 use gpui_kit::Role;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{Cancel, SelectDown, SelectUp};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -3346,7 +3346,7 @@ impl Sidebar {
         let stand_in = host.as_ref().map(|(_, stand_in)| Rc::clone(stand_in));
         let shows = Rc::clone(&self.top_menu_open);
         let named = !self.actions_cramped.get();
-        Button::new(id)
+        ui::IconButton::new(id)
             .solid_ring(cx)
             .ghost()
             .compact()
@@ -3393,7 +3393,7 @@ impl Sidebar {
     fn actions_row(&self, idle: bool, cx: &mut Context<Self>) -> impl IntoElement {
         // Mouse shortcuts: the palette commands are the keyboard path, so Tab passes over them.
         let fold = |id: &'static str, icon, command, action: &dyn gpui_kit::Action| {
-            Button::new(id)
+            ui::IconButton::new(id)
                 .lock(idle, cx)
                 .tab_stop(false)
                 .ghost()
@@ -4836,7 +4836,7 @@ fn run_button(
     entry: MenuEntry,
     n: &Node,
     view: &WeakEntity<Sidebar>,
-) -> Button {
+) -> ui::IconButton {
     let (view, node) = (view.clone(), n.clone());
     // Off the Tab order so a big tree is one stop; Shift+Enter runs the selected row instead.
     let button = ui::key_icon_button(id, IconName::Play, run_tooltip(command, cx), cx);
@@ -4851,7 +4851,7 @@ fn run_button(
 }
 
 /// `button` as a square that leaves 1 px of its sidebar row free above and below.
-fn row_sized(button: Button, cx: &App) -> Button {
+fn row_sized(button: ui::IconButton, cx: &App) -> ui::IconButton {
     ui::square_button(button, style::sidebar_row(cx) - style::SPACE_0)
 }
 
