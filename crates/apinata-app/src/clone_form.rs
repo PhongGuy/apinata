@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::sync_text::advised;
 use apinata_core::{
     CloneError, CloneRequest, default_folder_name, redact_url, validate_clone_url,
     validate_folder_name,
@@ -91,23 +92,6 @@ pub fn shown_url(url: &str) -> String {
     redact_url(url)
 }
 
-/// A one-line next step for the failures users can fix themselves.
-pub fn auth_hint(stderr: &str) -> Option<&'static str> {
-    const AUTH: [&str; 4] = [
-        "Authentication failed",
-        "could not read Username",
-        "Permission denied",
-        "terminal prompts disabled",
-    ];
-    if AUTH.iter().any(|m| stderr.contains(m)) {
-        Some("Set up a credential helper or ssh-agent, then retry.")
-    } else if stderr.contains("Host key verification failed") {
-        Some("Connect once with ssh to accept the host key, then retry.")
-    } else {
-        None
-    }
-}
-
 /// What to tell the user about a failed clone; `None` for a cancel, which is not an error.
 pub fn clone_error_text(e: &CloneError) -> Option<String> {
     match e {
@@ -117,10 +101,7 @@ pub fn clone_error_text(e: &CloneError) -> Option<String> {
             if stderr.is_empty() {
                 return Some("Git failed without saying why.".to_owned());
             }
-            Some(match auth_hint(stderr) {
-                Some(hint) => format!("{stderr}\n{hint}"),
-                None => stderr.to_owned(),
-            })
+            Some(advised(stderr.to_owned(), stderr))
         }
         CloneError::GitMissing => Some("Git was not found. Install git and try again.".to_owned()),
         CloneError::Exists(_) => Some("That folder already exists".to_owned()),

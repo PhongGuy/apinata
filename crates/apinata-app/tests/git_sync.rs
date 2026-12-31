@@ -642,6 +642,37 @@ fn a_pull_names_a_file_it_could_not_remove(cx: &mut TestAppContext) {
 
 #[cfg(unix)]
 #[gpui_kit::test]
+fn a_pull_or_switch_that_cannot_replace_a_file_says_to_make_it_writable(cx: &mut TestAppContext) {
+    let r = rig(cx, Sandbox::new(), |sb| {
+        advance(sb, "ro/list.txt", "old\n");
+    });
+    // Git only gives up a switch over a folder it cannot make; an old file alone does not stop it.
+    write(&r.seed(), "ro/sub/new.txt", "new\n");
+    advance(&r.sb, "ro/list.txt", "new\n");
+    r.sb.git(&r.seed(), &["push", "-q", "origin", "main:other"]);
+    let _guard = ModeGuard::set(r.root().join("ro"), 0o555);
+    pull(cx, &r);
+    let pulled = notice_text(cx, &r);
+    let branch = r.picker.read_with(cx, |p, _| {
+        (p.branches().iter())
+            .find(|b| b.upstream.as_ref().is_some_and(|u| u.name == "other"))
+            .cloned()
+            .unwrap()
+    });
+    r.picker.update(cx, |p, cx| p.switch(branch, cx));
+    idle(cx, &r);
+    for text in [pulled, notice_text(cx, &r)] {
+        assert!(
+            text.contains("unable to unlink old 'ro/list.txt'"),
+            "{text}"
+        );
+        assert!(text.contains("\nMake the folder writable"), "{text}");
+        assert!(!text.contains("credential"), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
 fn a_pull_that_closes_the_collection_still_names_the_file_it_left(cx: &mut TestAppContext) {
     let r = rig(cx, Sandbox::new(), |sb| {
         advance(sb, "ro/gone.txt", "g\n");
