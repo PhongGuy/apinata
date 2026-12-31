@@ -667,8 +667,54 @@ async fn git_pull_names_a_file_it_could_not_remove() {
     let left = got["left"].as_str().expect("left");
     assert!(left.starts_with(told), "{left}");
     assert!(left.ends_with(" Everything else is up to date."), "{left}");
+    let waits = "ro/gone.txt is not in the version you have checked out, but the old file could not be removed here: ";
     assert!(
-        err.contains(told) && err.contains(" wait until it is gone."),
+        err.contains(waits) && err.contains(" wait until it is gone."),
         "{err}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_switch_branch_names_what_it_could_not_remove_or_write() {
+    let sb = Sandbox::new();
+    let (server, _) = tracking(&sb).await;
+    let root = server.root();
+    server.write("ro/keep.txt", "k\n");
+    sb.commit_all(root, "keep");
+    sb.git(root, &["branch", "other"]);
+    server.write("ro/x.txt", "x\n");
+    sb.commit_all(root, "x");
+
+    let guard = common::ModeGuard::set(root.join("ro"), 0o555);
+    let args = json!({"branch": "other"});
+    let got = server.ok("git_switch_branch", args.clone()).await;
+    guard.restore();
+    let left = got["left"].as_str().expect("left");
+    assert!(
+        left.starts_with("ro/x.txt is not in the version you have checked out"),
+        "{left}"
+    );
+    assert_eq!(sb.git(root, &["branch", "--show-current"]).trim(), "other");
+
+    // Open again, the old file goes with the next call; then `main` has a file that `other` lacks.
+    let guard = {
+        server.ok("git_switch_branch", args).await;
+        common::ModeGuard::set(root.join("ro"), 0o555)
+    };
+    let args = json!({"branch": "main"});
+    let got = server.ok("git_switch_branch", args.clone()).await;
+    guard.restore();
+    let left = got["left"].as_str().expect("left");
+    let start =
+        "The switch to main is done, but not every file could be written here yet: ro/x.txt. ";
+    assert!(left.starts_with(start), "{left}");
+    // The next call writes it.
+    let got = server.ok("git_switch_branch", args).await;
+    assert!(got.get("left").is_none(), "{got}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("ro/x.txt")).unwrap(),
+        "x\n"
+    );
+    assert_eq!(sb.git(root, &["status", "--porcelain"]), "");
 }

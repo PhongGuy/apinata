@@ -301,9 +301,10 @@ fn block_lines(block: &Block, lines: &mut Vec<String>) {
             lines.push("Sync failed:".into());
             lines.push(message.trim().into());
         }
-        Block::Held { message } | Block::InTheWay { message } | Block::NotRemoved { message } => {
-            lines.push(message.trim().into());
-        }
+        Block::Held { message }
+        | Block::InTheWay { message }
+        | Block::NotRemoved { message }
+        | Block::NotWritten { message } => lines.push(message.trim().into()),
         _ => lines.push("Sync stopped.".into()),
     }
 }
@@ -365,6 +366,7 @@ pub fn sync_status(
             Block::Held { .. } => "waiting for you",
             Block::InTheWay { .. } => "your file is in the way",
             Block::NotRemoved { .. } => "a file could not be removed",
+            Block::NotWritten { .. } => "a branch switch is not finished",
             _ => "sync stopped",
         }),
         TeamState::ReadOnly { paused: true } => problem("outside edits"),
@@ -393,7 +395,8 @@ pub fn problem_toast(name: &str, block: &Block) -> String {
         Block::Failed { .. } => "git failed",
         Block::Held { .. } => "something in git is waiting for you",
         Block::InTheWay { .. } => "your file is in the way",
-        Block::NotRemoved { .. } => "a file your team deleted could not be removed here",
+        Block::NotRemoved { .. } => "an old file could not be removed here",
+        Block::NotWritten { .. } => "a branch switch is not finished here",
         _ => "it needs you",
     };
     format!("Sync of {name} stopped: {reason}.")

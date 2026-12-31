@@ -2438,14 +2438,14 @@ pub fn sleeper_pid(bin: &std::path::Path) -> u32 {
         .unwrap()
 }
 
-/// A git whose `switch` and `checkout` block until the file `release` appears in the returned
+/// A git whose `switch` blocks until the file `release` appears in the returned
 /// directory, so a test holds a switch open and ends it by calling `release_git`; `reached`
 /// appears once git is waiting.
 pub fn latched_git(sb: &crate::git_support::Sandbox) -> std::path::PathBuf {
     const BODY: &str = r#"#!/bin/sh
 dir=${0%/*}
 case "$*" in
-*switch*|*checkout*)
+*" switch "*)
   : > "$dir/reached"
   while [ ! -e "$dir/release" ]; do sleep 0.02; done ;;
 esac

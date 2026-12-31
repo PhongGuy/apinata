@@ -115,19 +115,47 @@ pub fn rebase_pull(
     cancel: &CancelFlag,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
+    pull_or_stop(root, copies, cancel, opts).map_err(|stop| stop.error)
+}
+
+/// Why a pull stopped.
+pub(crate) struct PullStop {
+    pub(crate) error: SyncError,
+    /// The fetch failed, so the error says nothing of what is here.
+    pub(crate) fetch: bool,
+}
+
+impl From<SyncError> for PullStop {
+    fn from(error: SyncError) -> Self {
+        let fetch = false;
+        Self { error, fetch }
+    }
+}
+
+/// [`rebase_pull`] with an error that tells a failed fetch from everything else.
+pub(crate) fn pull_or_stop(
+    root: &Path,
+    copies: &Path,
+    cancel: &CancelFlag,
+    opts: &GitOptions,
+) -> Result<RebasePulled, PullStop> {
     for _ in 0..2 {
         match pull_once(root, copies, cancel, opts) {
             // Dirty with a clean tree: HEAD moved, for one because another window finished the
             // same pull first. That is no edit of the user's.
-            Err(SyncError::Dirty) => {
+            Err(PullStop {
+                error: SyncError::Dirty,
+                ..
+            }) => {
                 branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
             }
             done => return done,
         }
     }
-    Err(failed(
-        "Another program keeps moving this branch. Try again in a moment.".to_owned(),
-    ))
+    Err(
+        failed("Another program keeps moving this branch. Try again in a moment.".to_owned())
+            .into(),
+    )
 }
 
 fn pull_once(
@@ -135,12 +163,12 @@ fn pull_once(
     copies: &Path,
     cancel: &CancelFlag,
     opts: &GitOptions,
-) -> Result<RebasePulled, SyncError> {
+) -> Result<RebasePulled, PullStop> {
     check_root(root).map_err(from_git)?;
     let branch = current_branch(root, opts)?;
     let full = format!("refs/heads/{branch}");
     let Some(local) = verify(root, &full, opts)? else {
-        return Err(failed(format!("{branch} has no commits yet; commit first")));
+        return Err(failed(format!("{branch} has no commits yet; commit first")).into());
     };
     let UpstreamRef {
         remote,
@@ -151,19 +179,20 @@ fn pull_once(
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     write_step(&["update-ref", PRE_SYNC, &local], root, opts)?;
     team_tips::remember_last(root, &local, &remote, &tracking, opts);
-    branch::fetch_only(root, &remote, cancel, opts).map_err(from_fetch)?;
+    branch::fetch_only(root, &remote, cancel, opts).map_err(|e| PullStop {
+        error: from_fetch(e),
+        fetch: true,
+    })?;
     if cancel.is_cancelled() {
-        return Err(SyncError::Cancelled);
+        return Err(SyncError::Cancelled.into());
     }
     team_tips::fetched(root, &remote, opts);
     // A save can land while the fetch runs; it reads as a dirty tree the caller retries, not a
     // failure git's own refusal would report.
     branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
     let Some(tip) = verify(root, &format!("{tracking}^{{commit}}"), opts)? else {
-        return Err(SyncError::NoUpstream {
-            branch,
-            gone: Some(upstream),
-        });
+        let gone = Some(upstream);
+        return Err(SyncError::NoUpstream { branch, gone }.into());
     };
     let team = team_tips::team(root, &remote, tracking, tip.clone(), opts)?;
     // Before the counts: a server that went back gives nothing to pull there.
@@ -179,7 +208,8 @@ fn pull_once(
                 &branch,
                 &local,
                 opts,
-            ));
+            )
+            .into());
         };
         team_tips::keep(root, dropped_by, base, &local, opts)?;
         let done = follow(root, &branch, &local, base, &tip, copies, opts)?;
@@ -210,7 +240,8 @@ fn pull_once(
                     &local,
                     &tip,
                     opts,
-                ));
+                )
+                .into());
             }
             replay_onto(root, &branch, &local, &tip, copies, Fold::IfNeeded, opts)?
         }
@@ -1148,10 +1179,11 @@ pub(super) fn stands(
     Err(failed(text.to_owned()))
 }
 
-/// Whether `line` says that `reset --keep` or `merge --ff-only` refused, which both do before they
-/// change anything: over the user's work or, for a merge, over a signature.
-fn refused(line: &str) -> bool {
-    const REFUSALS: [&str; 11] = [
+/// Whether `line` says that `reset --keep`, `merge --ff-only` or `switch` refused, which all do
+/// before they change a file: over the user's work, for a merge over a signature, and for a switch
+/// over its branch.
+pub(super) fn refused(line: &str) -> bool {
+    const REFUSALS: [&str; 17] = [
         "error: Entry '",
         "error: Untracked working tree file '",
         "error: Updating '",
@@ -1163,8 +1195,20 @@ fn refused(line: &str) -> bool {
         "error: Merging is not possible because you have unmerged files.",
         "fatal: You have not concluded your merge",
         "fatal: You have not concluded your cherry-pick",
+        "error: Your local changes to the following files would be overwritten by checkout:",
+        "error: The following untracked working tree files would be overwritten by checkout:",
+        "error: The following untracked working tree files would be removed by checkout:",
+        "error: you need to resolve your current index first",
+        "fatal: cannot switch branch while ",
+        "fatal: invalid reference: ",
     ];
-    REFUSALS.iter().any(|start| line.starts_with(start)) || refused_signature(line)
+    REFUSALS.iter().any(|start| line.starts_with(start))
+        || line.starts_with("fatal: '")
+            // The second is how git before 2.43 says it.
+            && ["' is already used by worktree at '", "' is already checked out at '"]
+                .iter()
+                .any(|held| line.contains(held))
+        || refused_signature(line)
 }
 
 /// Whether `line` is git's refusal of a commit for its signature. A hook may start its own words
@@ -2044,6 +2088,32 @@ mod move_tests {
     fn nothing_left(bed: &Bed) {
         assert_eq!(bed.git(&["for-each-ref", MOVE, LEFT]), "");
         assert_eq!(bed.left("apinata-move-"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_what_git_says_before_it_touches_a_file_is_a_refusal() {
+        let refusals = [
+            "error: Your local changes to the following files would be overwritten by checkout:",
+            "error: The following untracked working tree files would be overwritten by checkout:",
+            "error: The following untracked working tree files would be removed by checkout:",
+            "error: Updating the following directories would lose untracked files in them:",
+            "error: you need to resolve your current index first",
+            "fatal: cannot switch branch while merging",
+            "fatal: invalid reference: topic",
+            "fatal: 'topic' is already used by worktree at '/tmp/other'",
+            "fatal: 'topic' is already checked out at '/tmp/other'",
+        ];
+        for line in refusals {
+            assert!(refused(line), "{line}");
+        }
+        for line in [
+            "fatal: Unable to create '/repo/.git/HEAD.lock': File exists.",
+            "error: unable to create file ro/x.yml: Permission denied",
+            "fatal: 'topic' could not be written",
+            "note: 'topic' is already used by worktree at '/tmp/other'",
+        ] {
+            assert!(!refused(line), "{line}");
+        }
     }
 
     #[test]

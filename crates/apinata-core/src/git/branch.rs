@@ -8,9 +8,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::own_files::{named, path_list, refuse_switch};
+use super::rebase::refused;
 use super::redact_url;
+use super::repo_lock::git_dir;
+use super::settle::{self, MoveLock, Waiting};
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::team_tips;
+use super::write::write_timeout;
 use super::{
     GitError, GitOptions, busy_message, check_root, head_paths, not_removed_text, run, settle_move,
 };
@@ -330,6 +334,8 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
 /// or a branch gone since the listing refuse the switch before git writes anything, and so does an
 /// untracked file, ignored or not, that the branch would replace: [`SwitchError::WouldOverwrite`].
+/// A switch that stops halfway is undone, by the next call if need be, and a file that could not
+/// be removed or written is told in [`Switched::left`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -353,13 +359,14 @@ pub fn switch_branch(
     if let Some(lock) = held_lock(root, opts, local, &Mode::Existing) {
         return Err(SwitchError::Busy { lock });
     }
-    refuse_switch(root, &full, opts)?;
     let done = Switched {
         branch: local.clone(),
         upstream: Upstream::Unchanged,
+        left: None,
     };
     let switch = strings(&[SWITCH, KEEP_IGNORED, "--", local]);
-    run_steps(root, opts, &Mode::Existing, None, vec![switch], done)
+    let to = Some(full.as_str());
+    run_steps(root, opts, &Mode::Existing, None, to, vec![switch], done)
 }
 
 /// The full name of the local branch `local`, which must be there.
@@ -413,9 +420,11 @@ pub fn create_branch(root: &Path, name: &str, opts: &GitOptions) -> Result<Switc
     let done = Switched {
         branch: name.to_owned(),
         upstream: Upstream::Unchanged,
+        left: None,
     };
     let switch = strings(&["switch", "-c", name]);
-    run_steps(root, opts, &Mode::Existing, None, vec![switch], done)
+    // HEAD's commit stays the same, so no file moves.
+    run_steps(root, opts, &Mode::Existing, None, None, vec![switch], done)
 }
 
 /// A local branch [`delete_branch`] removed: enough to put it back with [`restore_branch`].
@@ -711,8 +720,8 @@ pub enum SwitchError {
         /// The lock file, such as `.git/HEAD.lock`.
         lock: PathBuf,
     },
-    /// A pull is done, but a file that the team deleted or renamed could not be
-    /// removed here; nothing was changed.
+    /// A pull or a branch switch is done, but an old file could not be removed here; nothing was
+    /// changed.
     #[error("{}", not_removed_text(path, why))]
     NotRemoved {
         /// The file, relative to the repository's top folder.
@@ -771,6 +780,8 @@ pub struct Switched {
     pub branch: String,
     /// How that branch relates to the picked remote branch.
     pub upstream: Upstream,
+    /// Names files that could not be removed or written here and says what to do.
+    pub left: Option<String>,
 }
 
 /// What a switch did to the upstream of the local branch it landed on.
@@ -826,26 +837,24 @@ pub fn switch_to_remote(
         }
         _ => None,
     };
-    // Before any step, so that a refusal leaves no branch or upstream behind.
     let to = match (&mode, &tip) {
         (Mode::Create, Some(tip)) => tip.trim().to_owned(),
         _ => format!("refs/heads/{local}"),
     };
-    refuse_switch(root, &to, opts)?;
     let switch = strings(&[SWITCH, KEEP_IGNORED, "--", &local]);
+    let set_upstream = vec![
+        "branch".to_owned(),
+        format!("--set-upstream-to={target}"),
+        "--".to_owned(),
+        local.clone(),
+    ];
     let steps = match mode {
         Mode::Existing | Mode::Other(_) => vec![switch],
-        Mode::SetUpstream => vec![
-            vec![
-                "branch".to_owned(),
-                format!("--set-upstream-to={target}"),
-                "--".to_owned(),
-                local.clone(),
-            ],
-            switch,
-        ],
+        Mode::SetUpstream => vec![set_upstream, switch],
+        // Made at the commit that is checked: by its name the remote branch may be newer by then.
         Mode::Create => vec![
-            strings(&["branch", "--track", "--", &local, &target]),
+            strings(&["branch", "--no-track", "--", &local, &to]),
+            set_upstream,
             switch,
         ],
     };
@@ -860,31 +869,377 @@ pub fn switch_to_remote(
     let done = Switched {
         branch: local,
         upstream,
+        left: None,
     };
-    run_steps(root, opts, &mode, tip.as_deref(), steps, done)
+    run_steps(root, opts, &mode, tip.as_deref(), Some(&to), steps, done)
+}
+
+/// What a switch starts from and goes to, as it was when it was checked.
+struct Ends {
+    /// The branch HEAD is on; `None` when it is detached.
+    before: Option<String>,
+    /// HEAD's commit; `None` before the first one.
+    local: Option<String>,
+    /// The full name of the branch to switch to, and its commit.
+    onto: String,
+    target: String,
+}
+
+impl Ends {
+    /// An error when HEAD or the branch to switch to is not where it was.
+    fn stand(&self, at: &Path, opts: &GitOptions) -> Result<(), SwitchError> {
+        let failed = |stderr: String| Err(SwitchError::Failed { stderr });
+        let id = |name: &str| settle::full_id(at, name, opts).map_err(from_git);
+        if id("HEAD")? != self.local || current_head(at, opts) != self.before {
+            return failed(
+                "Another program switched or committed meanwhile. This switch changed no file. \
+                 Try again."
+                    .to_owned(),
+            );
+        }
+        if id(&self.onto)?.as_deref() != Some(self.target.as_str()) {
+            let name = self.name();
+            return failed(format!(
+                "Another program changed or deleted the branch {name} meanwhile. No file was \
+                 changed. Try again."
+            ));
+        }
+        Ok(())
+    }
+
+    /// The name of the branch to switch to.
+    fn name(&self) -> &str {
+        self.onto.strip_prefix("refs/heads/").unwrap_or(&self.onto)
+    }
+
+    /// The commit that this switch took HEAD to, where `earlier` is HEAD's reflog from before it. Not
+    /// HEAD itself, since a hook or another program can commit or switch right after, and a file
+    /// that this takes out of git is no old one. `None` when nobody can tell.
+    fn landed(&self, top: &Path, earlier: Option<&[String]>, opts: &GitOptions) -> Option<String> {
+        let now = reflog(top, opts);
+        let (Some(earlier), Some(now)) = (earlier, now.filter(|now| Some(&now[..]) != earlier))
+        else {
+            // Nothing is written down, so all that is left is that HEAD is where it should be.
+            let head = settle::full_id(top, "HEAD", opts).ok().flatten();
+            return head.filter(|head| *head == self.target);
+        };
+        // The newest come first. The oldest new one is ours if it also says so.
+        let (new, old) = now.split_at_checked(now.len().checked_sub(earlier.len())?)?;
+        let (commit, words) = new.last().filter(|_| old == earlier)?.split_once(' ')?;
+        let from = match &self.before {
+            Some(before) => before.strip_prefix("refs/heads/").unwrap_or(before),
+            None => self.local.as_deref()?,
+        };
+        let said = format!("}} checkout: moving from {from} to {}", self.name());
+        words.ends_with(&said).then(|| commit.to_owned())
+    }
+
+    /// The files that git did not write, as git's paths. By HEAD's own commit: a hook may have gone
+    /// on, and a commit would change what is there now.
+    fn unwritten(
+        &self,
+        top: &Path,
+        lock: &MoveLock,
+        opts: &GitOptions,
+    ) -> Result<Vec<Vec<u8>>, String> {
+        match (settle::full_id(top, "HEAD", opts), &self.local) {
+            (Ok(Some(head)), Some(local)) => settle::unwritten(top, lock, local, &head, opts),
+            _ => Err("git finds no commit at HEAD".to_owned()),
+        }
+    }
+
+    /// What [`Switched::left`] says about the files of [`Ends::unwritten`] when no record holds
+    /// commits up for them, so the text has to. `None` as `files` means that git could not say.
+    fn missed(&self, files: Option<&[Vec<u8>]>) -> Option<String> {
+        let name = self.name();
+        match files {
+            Some([]) => None,
+            Some(files) => Some(format!(
+                "The switch to {name} is done, but git could not write {} here. Don't commit yet, \
+                 or its old state goes into the version you have checked out. Close programs \
+                 that use the file, and check that its folder is writable and that the disk has \
+                 space. Then run git restore on it.",
+                settle::shown_list(files)
+            )),
+            None => Some(format!(
+                "The switch to {name} is done, but git could not say whether it wrote every file \
+                 here. Don't commit yet. Compare the changed files with the last commit first."
+            )),
+        }
+    }
+
+    /// Write the files of [`Ends::unwritten`] now that they are on record, and return what
+    /// [`Switched::left`] says about those that still wait.
+    fn write_rest(
+        &self,
+        top: &Path,
+        files: Option<&[Vec<u8>]>,
+        opts: &GitOptions,
+    ) -> Option<String> {
+        let name = self.name();
+        let (moving, old) = match settle::settle_each(top, opts) {
+            Ok(waits) => (waits.moving, waits.old),
+            Err(e) => (Some(Waiting::unseen(e, files.map(<[_]>::to_vec))), None),
+        };
+        let Some(waiting) = moving else {
+            return old.map(|e| match e {
+                GitError::NotRemoved { path, why } => not_removed_text(&path, &why),
+                e => format!(
+                    "The switch to {name} is done, and every file of it is written. Apinata still \
+                     has to clear away old files, and commits, pulls and switches wait until that is \
+                     done. {}",
+                    redact_url(&e.to_string())
+                ),
+            });
+        };
+        let (state, until) = match waiting.files.as_deref() {
+            Some([]) => (
+                "Apinata still has to finish it here".to_owned(),
+                "that is done",
+            ),
+            Some(files) => (
+                format!("{}: {}", settle::NOT_WRITTEN, settle::shown_list(files)),
+                "that is done",
+            ),
+            None => (
+                "git could not say whether every file was written here".to_owned(),
+                "Apinata has checked",
+            ),
+        };
+        let text = format!(
+            "The switch to {name} is done, but {state}. Commits, pulls and switches wait until \
+             {until}. {}",
+            waiting.reason()
+        );
+        let old = match old {
+            Some(GitError::NotRemoved { path, why }) => Some(not_removed_text(&path, &why)),
+            _ => None,
+        };
+        joined(Some(text), old)
+    }
+
+    /// What [`Switched::left`] says when nobody can tell which commit the switch went to. Such
+    /// files are only named: no record holds commits up for them.
+    fn unsure(&self, top: &Path, opts: &GitOptions) -> Option<String> {
+        let (name, files) = (
+            self.name(),
+            settle::still_here(top, self.local.as_deref()?, opts),
+        );
+        match files {
+            Ok(files) if files.is_empty() => None,
+            Ok(files) => Some(format!(
+                "The switch to {name} is done. Not in the version you have checked out, but still \
+                 here: {}. Apinata can't tell whether that is old or kept on purpose. Look before \
+                 you commit, and delete what is old.",
+                path_list(&files)
+            )),
+            Err(_) => Some(format!(
+                "The switch to {name} is done, but git could not say whether old files are still \
+                 here. \
+                 Look at the new files before you commit, and delete what is old."
+            )),
+        }
+    }
+}
+
+/// Both texts of [`Switched::left`], one after the other.
+fn joined(missed: Option<String>, old: Option<String>) -> Option<String> {
+    match (missed, old) {
+        (Some(missed), Some(old)) => Some(format!("{missed} {old}")),
+        (missed, old) => missed.or(old),
+    }
+}
+
+/// A switch whose files move, checked and holding the lock of every move, but not recorded yet.
+struct Recorded {
+    lock: MoveLock,
+    /// Where git runs once files move, since the new branch may lack the folder of the collection.
+    top: PathBuf,
+    /// HEAD's commit before the switch.
+    local: String,
+    /// Where the files lie that the new branch does not have.
+    gone: Vec<PathBuf>,
+}
+
+impl Recorded {
+    /// Check the switch between `ends` without changing anything. `None` when there is nothing to
+    /// record: before the first commit, or when HEAD is at the target already.
+    fn begin(root: &Path, ends: &Ends, opts: &GitOptions) -> Result<Option<Self>, SwitchError> {
+        let failed = |stderr: String| SwitchError::Failed { stderr };
+        let target = ends.target.as_str();
+        let Some(local) = ends.local.clone().filter(|local| local != target) else {
+            return Ok(None);
+        };
+        let dir =
+            git_dir(root, opts).ok_or_else(|| failed("git did not name its folder".to_owned()))?;
+        let lock = settle::take_lock(dir).map_err(failed)?;
+        // The caller has settled, so this record is another window's.
+        if settle::waiting(root, opts).map_err(from_git)? {
+            return Err(failed(settle::BUSY.to_owned()));
+        }
+        let top = settle::top_folder(root, opts).map_err(from_git)?;
+        let gone = settle::prove(root, &lock, &local, target, opts);
+        let gone = gone.map_err(|e| failed(redact_url(&e)))?;
+        // After the slow check, since git replaces some of these files without a word.
+        refuse_switch(root, target, opts)?;
+        Ok(Some(Self {
+            lock,
+            top,
+            local,
+            gone,
+        }))
+    }
+
+    /// Record the move, run the switch `step` between `ends`, and close or undo the move. Returns
+    /// what [`Switched::left`] says; after an error HEAD did not come to the new branch.
+    fn switch(
+        self,
+        root: &Path,
+        step: &[String],
+        ends: &Ends,
+        opts: &GitOptions,
+    ) -> Result<Option<String>, SwitchError> {
+        let Self {
+            lock,
+            top,
+            local,
+            gone,
+        } = self;
+        let target = ends.target.as_str();
+        let id = settle::make_ref(&top, &local, target, opts).map_err(from_git)?;
+        let forget = || drop(settle::drop_ref(&top, settle::MOVE_REF, &id, opts));
+        // Before the look at both ends, so that nothing gets in between unseen.
+        let earlier = reflog(&top, opts);
+        // The record is of no use to a switch between other commits.
+        if let Err(e) = ends.stand(&top, opts) {
+            forget();
+            return Err(e);
+        }
+        // Each line is looked at as it comes, since only the last ones are kept.
+        let mut refusal = false;
+        let run = write_step(root, step, opts, &mut |line| refusal |= refused(line));
+        // Asked before the refusal: a hook, which can print anything, runs once HEAD has moved.
+        let onto = Some(&ends.onto);
+        let there = || ends.before.as_ref() != onto && current_head(&top, opts).as_ref() == onto;
+        let Err(e) = run.or_else(|e| if there() { Ok(()) } else { Err(e) }) else {
+            // Never undone from here on. What this can't close the next settling call does.
+            // Git reads the branch by itself, so it may have gone to a commit nobody checked.
+            let landed = ends.landed(&top, earlier.as_deref(), opts);
+            // Asked first, since closing the move can take old files away.
+            let files = ends.unwritten(&top, &lock, opts);
+            if let Err(e) = &files {
+                tracing::warn!(error = %redact_url(e), "the files of a switch could not be checked");
+            }
+            let files = files.as_deref().ok();
+            if files.is_none_or(|files| !files.is_empty()) {
+                let moved = (local.as_str(), landed.as_deref());
+                match settle::turn_round(&top, &lock, &id, moved, files, opts) {
+                    Ok(()) => {
+                        drop(lock);
+                        let rest = ends.write_rest(&top, files, opts);
+                        // Without the commit that the switch went to nobody knows what is old.
+                        let old = match landed {
+                            Some(_) => None,
+                            None => ends.unsure(&top, opts),
+                        };
+                        return Ok(joined(rest, old));
+                    }
+                    Err(e) => {
+                        let e = redact_url(&e.to_string());
+                        tracing::warn!(error = %e, "the files of a switch could not be recorded");
+                    }
+                }
+            }
+            let missed = ends.missed(files);
+            let _ = match landed {
+                Some(there) if there != target => {
+                    settle::moved_elsewhere(&top, &lock, &id, &local, &there, opts)
+                }
+                Some(_) => settle::moved(&top, &lock, &id, (&local, target), &gone, opts),
+                // A record of the wrong commit could remove a file that somebody keeps.
+                None => {
+                    forget();
+                    return Ok(joined(missed, ends.unsure(&top, opts)));
+                }
+            };
+            drop(lock);
+            let old = match settle_move(&top, opts) {
+                Err(GitError::NotRemoved { path, why }) => Some(not_removed_text(&path, &why)),
+                _ => None,
+            };
+            return Ok(joined(missed, old));
+        };
+        if refusal {
+            // No file was touched, so one that looks half written is the person's own.
+            forget();
+        } else {
+            // An undo that fails keeps the ref, and the next call repeats it; git's error says why.
+            let _ = settle::finish(&top, &lock, &id, &local, target, opts);
+        }
+        Err(e)
+    }
 }
 
 /// Run the planned write steps in order and report `done` once they all succeed. A failing step
 /// that still left HEAD on the new branch counts as switched; otherwise what this call made is
-/// undone (see [`roll_back`]) and the step's error is returned.
+/// undone (see [`roll_back`]) and the step's error is returned. `to` is the full ref or commit that
+/// the switch goes to, and makes it a recorded move; without it no file may move.
 fn run_steps(
     root: &Path,
     opts: &GitOptions,
     mode: &Mode,
     tip: Option<&str>,
+    to: Option<&str>,
     steps: Vec<Vec<String>>,
-    done: Switched,
+    mut done: Switched,
 ) -> Result<Switched, SwitchError> {
+    let opts = &opts.clone().timeout(write_timeout(opts.timeout));
     let local = done.branch.as_str();
+    let onto = format!("refs/heads/{local}");
     let before = current_head(root, opts);
+    let ends = match to {
+        Some(to) => {
+            let commit = format!("{to}^{{commit}}");
+            let id = lines(root, &["rev-parse", "--verify", &commit], opts).map_err(from_git)?;
+            Some(Ends {
+                before: before.clone(),
+                local: settle::full_id(root, "HEAD", opts).map_err(from_git)?,
+                onto: onto.clone(),
+                target: id.trim().to_owned(),
+            })
+        }
+        None => None,
+    };
+    let mut moving = match &ends {
+        Some(ends) => Recorded::begin(root, ends, opts)?,
+        None => None,
+    };
+    let recorded = moving.is_some();
+    let top = moving.as_ref().map(|moving| moving.top.clone());
+    let at = top.as_deref().unwrap_or(root);
     for step in steps {
-        let Err(e) = write_step(root, &step, opts) else {
-            continue;
+        let ends = ends.as_ref().filter(|_| step[0] == SWITCH);
+        let stepped = match (ends, moving.take_if(|_| ends.is_some())) {
+            (Some(ends), Some(moving)) => moving.switch(root, &step, ends, opts),
+            // Without a record no file may move, so both ends must still be the same commit.
+            (Some(ends), None) => ends
+                .stand(root, opts)
+                .and_then(|()| write_step(root, &step, opts, &mut |_| {}))
+                .map(|()| None),
+            (None, _) => write_step(root, &step, opts, &mut |_| {}).map(|()| None),
         };
-        // A git that moved HEAD and then failed (a post-checkout hook, say) did switch.
-        let head = current_head(root, opts);
-        let on_local = head.as_deref() == Some(format!("refs/heads/{local}").as_str());
-        if on_local && head != before {
+        let e = match stepped {
+            Ok(left) => {
+                done.left = left;
+                continue;
+            }
+            Err(e) => e,
+        };
+        // A git that moved HEAD and then failed (a post-checkout hook, say) did switch. A recorded
+        // switch has looked at that itself.
+        let head = current_head(at, opts);
+        let on_local = head.as_deref() == Some(onto.as_str());
+        if !recorded && on_local && head != before {
             return Ok(done);
         }
         // A branch step refused because the branch exists means another process made it
@@ -892,7 +1247,7 @@ fn run_steps(
         let theirs = step[0] == "branch"
             && matches!(&e, SwitchError::Failed { stderr } if stderr.contains("already exists"));
         if !on_local && !theirs {
-            roll_back(root, opts, mode, local, tip);
+            roll_back(at, opts, mode, local, tip);
         }
         return Err(e);
     }
@@ -984,23 +1339,45 @@ fn current_head(root: &Path, opts: &GitOptions) -> Option<String> {
     })
 }
 
+/// HEAD's reflog, the newest entry first: in each line the commit, the time and git's words. Empty
+/// without a reflog, and `None` when git can't read it.
+fn reflog(top: &Path, opts: &GitOptions) -> Option<Vec<String>> {
+    let args = [
+        "log",
+        "--walk-reflogs",
+        "--no-show-signature",
+        "--date=raw",
+        "--format=%H %gd %gs",
+        "HEAD",
+        "--",
+    ];
+    let text = lines(top, &args, opts).ok()?;
+    Some(text.lines().map(str::to_owned).collect())
+}
+
 /// Run one write step: the switch streams, so a long checkout has no time limit, while the
-/// branch edits are short calls. A refusal naming a lock is `Busy`.
-fn write_step(root: &Path, args: &[String], opts: &GitOptions) -> Result<(), SwitchError> {
-    let refused = |stderr: &str| match run::refused_lock(stderr, root) {
+/// branch edits are short calls. A refusal naming a lock is `Busy`. `on_line` gets each line of the
+/// switch's error output.
+fn write_step(
+    root: &Path,
+    args: &[String],
+    opts: &GitOptions,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<(), SwitchError> {
+    let error = |stderr: &str| match run::refused_lock(stderr, root) {
         Some(lock) => SwitchError::Busy { lock },
         None => SwitchError::Failed {
             stderr: redact_url(stderr.trim()),
         },
     };
     if args.first().is_some_and(|a| a == SWITCH) {
-        return match git_stream(args, root, opts, &CancelFlag::new(), &mut |_| {}) {
+        return match git_stream(args, root, opts, &CancelFlag::new(), on_line) {
             Ok(done) if done.success => Ok(()),
             Ok(done) => Err(match overwritten(&done.stderr) {
                 Some(paths) => SwitchError::WouldOverwrite {
                     paths: named(root, paths, opts),
                 },
-                None => refused(&done.stderr),
+                None => error(&done.stderr),
             }),
             Err(StreamError::Io(e)) => Err(SwitchError::Io(e)),
             // The flag is never set, so a cancel cannot happen; report it as a failure anyway.
@@ -1013,7 +1390,7 @@ fn write_step(root: &Path, args: &[String], opts: &GitOptions) -> Result<(), Swi
     if out.status.success() {
         Ok(())
     } else {
-        Err(refused(&String::from_utf8_lossy(&out.stderr)))
+        Err(error(&String::from_utf8_lossy(&out.stderr)))
     }
 }
 

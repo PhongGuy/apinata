@@ -8,6 +8,7 @@ use apinata_app::app::{AppState, start_with_trash};
 use apinata_app::persist::{Paths, save_json};
 use apinata_app::session::Session;
 use apinata_app::watch::set::notify_factory;
+use apinata_app::workspace::StartGit;
 use apinata_core::{GitOptions, SecretStore};
 use gpui_kit::{AnyWindowHandle, App, AssetSource, Task};
 use gpui_pilot_host::{Launch, PilotApp};
@@ -56,6 +57,7 @@ pub fn open_app(
     };
     // Deletes go to a folder in the data dir, so Undo works without the platform trash.
     let trash = Arc::new(folder_trash::FolderTrash::new(data_dir.join("pilot-trash")));
+    cx.set_global(StartGit(GitOptions::new()));
     let started = start_with_trash(&paths, secrets, Vec::new(), trash, cx);
     let data_dir = data_dir.to_owned();
     cx.spawn(async move |cx| {

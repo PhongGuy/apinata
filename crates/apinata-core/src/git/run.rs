@@ -20,8 +20,9 @@ pub(super) const PREFIX: [&str; 5] = [
     "protocol.ext.allow=never",
 ];
 
-/// Variables that would point discovery away from the collection root, and the team token.
-pub(super) const SCRUBBED: [&str; 9] = [
+/// Variables that would point discovery away from the collection root or replace git's own words in
+/// the reflog, and the team token.
+pub(super) const SCRUBBED: [&str; 10] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -30,6 +31,7 @@ pub(super) const SCRUBBED: [&str; 9] = [
     "GIT_COMMON_DIR",
     "GIT_NAMESPACE",
     "GIT_PREFIX",
+    "GIT_REFLOG_ACTION",
     crate::team::TEAM_TOKEN_VAR,
 ];
 

@@ -1,24 +1,27 @@
 //! The team sync loop's driver: one thread owns the machine, reads inputs in order and runs each
 //! action's git calls to completion before reading the next, so git never runs twice at once.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use crate::git::{keep_unsent, left_text, not_removed_text, pre_sync_tip};
+use crate::git::{
+    PullStop, is_locked_out, keep_unsent, left_text, not_removed_text, pre_sync_tip, pull_or_stop,
+    switch_waits,
+};
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
-    SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, rebase_pull,
-    redact_url, remote_tip, settle_move, squash_unpushed, tracking_tip, unpushed,
+    SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, redact_url, remote_tip,
+    settle_move, squash_unpushed, switch_files, tracking_tip, unpushed,
 };
 
 use super::{
-    Identity, Role, SyncFailure, TeamAction, TeamAuth, TeamEvent, TeamMachine, TeamState, classify,
-    redact_token, team_options,
+    Block, Identity, Role, SyncFailure, TeamAction, TeamAuth, TeamEvent, TeamMachine, TeamState,
+    classify, redact_token, team_options,
 };
 
 const COMMIT_MESSAGE: &str = "Save changes";
@@ -29,6 +32,9 @@ const DEBOUNCE_DEFAULT: Duration = Duration::from_secs(4);
 const DIRTY_RETRIES: u32 = 3;
 /// How often a reader's check waits for git before a pull names what is in the way.
 const CHECK_RETRIES: u32 = 3;
+/// For how many debounces sync waits for a pull or a switch elsewhere before it names it: about two
+/// minutes or more. A switch or pull itself has no time limit, so a slower hook still gets named.
+const LOCKED_DEBOUNCES: u32 = 40;
 
 /// Where a team collection lives, who syncs it, and how long a change settles before it commits.
 #[derive(Debug, Clone)]
@@ -150,6 +156,7 @@ impl TeamStatus {
 
 enum Input {
     Event(TeamEvent),
+    ChangedAt(Vec<PathBuf>),
     RemoteMoved(Option<String>),
     Poll,
     SignedIn(TeamAuth, Identity),
@@ -345,6 +352,9 @@ impl TeamSync {
             replaced,
             settled: false,
             unclear: 0,
+            tried: HashMap::new(),
+            locked_since: None,
+            again: None,
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -353,6 +363,12 @@ impl TeamSync {
     /// Files in the collection changed.
     pub fn changed(&self) {
         self.event(TeamEvent::Changed);
+    }
+
+    /// The files at `paths` below the collection root changed. While a branch switch waits for
+    /// files, what the sync's own last try did to them is no change.
+    pub fn changed_at(&self, paths: Vec<PathBuf>) {
+        self.send(Input::ChangedAt(paths));
     }
 
     /// Commit now and push; true once the machine settled within `wait`.
@@ -483,6 +499,53 @@ struct Driver {
     settled: bool,
     /// A reader's checks in a row that could not tell a file a pull left from an outside edit.
     unclear: u32,
+    /// The files that a branch switch waits for, as the last try to write them left them.
+    /// The folders above them are here too.
+    tried: HashMap<PathBuf, Option<Stamp>>,
+    /// Since when a pull or a switch elsewhere has held up every try.
+    locked_since: Option<Instant>,
+    /// What to run again after the debounce, and the state of the machine that waits for it.
+    again: Option<(TeamAction, TeamState)>,
+}
+
+/// What a commit or a pull came to.
+struct Outcome {
+    event: TeamEvent,
+    /// Another window or command is moving files here, and `event` says so.
+    locked: bool,
+}
+
+impl From<TeamEvent> for Outcome {
+    fn from(event: TeamEvent) -> Self {
+        let locked = false;
+        Self { event, locked }
+    }
+}
+
+/// What tells one state of a file on disk from the next.
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: Option<SystemTime>,
+    /// Unix only: the inode, and the time of its last change of any kind.
+    node: (u64, i64, i64),
+}
+
+/// The state of the file at `path`; `None` when there is none.
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = path.symlink_metadata().ok()?;
+    #[cfg(unix)]
+    let node = {
+        use std::os::unix::fs::MetadataExt as _;
+        (meta.ino(), meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let node = (0, 0, 0);
+    Some(Stamp {
+        size: meta.len(),
+        modified: meta.modified().ok(),
+        node,
+    })
 }
 
 impl Driver {
@@ -521,7 +584,7 @@ impl Driver {
                 Some(input) => self.input(input),
                 None => {
                     self.deadline = None;
-                    Some(TeamEvent::DebounceElapsed)
+                    self.elapsed()
                 }
             };
             if let Some(event) = event {
@@ -532,10 +595,24 @@ impl Driver {
         }
     }
 
+    /// The end of the debounce: runs what a pull or a switch elsewhere held up, unless the machine
+    /// went on without it.
+    fn elapsed(&mut self) -> Option<TeamEvent> {
+        if let Some((action, state)) = self.again.take() {
+            if *self.machine.state() == state {
+                self.run_all([action].into());
+                return None;
+            }
+            self.locked_since = None;
+        }
+        Some(TeamEvent::DebounceElapsed)
+    }
+
     /// Turns an input into the machine event it stands for, if any.
     fn input(&mut self, input: Input) -> Option<TeamEvent> {
         match input {
             Input::Event(event) => Some(event),
+            Input::ChangedAt(paths) => (!self.wrote(&paths)).then_some(TeamEvent::Changed),
             Input::RemoteMoved(Some(sha)) => {
                 let known = tracking_tip(&self.config.root, &self.opts).ok().flatten();
                 (known.as_deref() != Some(sha.as_str())).then_some(TeamEvent::RemoteMoved)
@@ -559,16 +636,44 @@ impl Driver {
         }
     }
 
+    /// Whether the last try for a waiting branch switch is all that happened at `paths`. On a full
+    /// disk each try replaces such a file, and that must not start the next one.
+    fn wrote(&self, paths: &[PathBuf]) -> bool {
+        let waits = matches!(
+            self.machine.state(),
+            TeamState::Blocked(Block::NotWritten { .. })
+        );
+        let as_left = |path: &PathBuf| {
+            self.tried
+                .get(path)
+                .is_some_and(|left| *left == stamp(path))
+        };
+        waits && !paths.is_empty() && paths.iter().all(as_left)
+    }
+
     /// Feeds `event` to the machine and runs the actions it returns, and those their results
     /// return, in order and one at a time.
     fn handle(&mut self, event: TeamEvent) {
-        let mut actions: VecDeque<TeamAction> = self.machine.handle(event).into();
+        let actions = self.machine.handle(event).into();
         self.publish(false);
+        self.run_all(actions);
+    }
+
+    fn run_all(&mut self, mut actions: VecDeque<TeamAction>) {
         while let Some(action) = actions.pop_front() {
             if self.cancel.is_cancelled() {
                 return;
             }
             if let Some(back) = self.act(action) {
+                if matches!(back, TeamEvent::NotWritten { .. }) {
+                    let root = &self.config.root;
+                    let files = switch_files(root, &self.opts).unwrap_or_default();
+                    // Some systems also name the folder of a file that changed.
+                    let paths = files
+                        .iter()
+                        .flat_map(|file| file.ancestors().take_while(|at| at.starts_with(root)));
+                    self.tried = paths.map(|at| (at.to_path_buf(), stamp(at))).collect();
+                }
                 actions.extend(self.machine.handle(back));
             }
             self.publish(true);
@@ -587,13 +692,16 @@ impl Driver {
                 None
             }
             // A commit that found nothing, with nothing unpushed either, has nothing to push.
-            TeamAction::Commit => Some(match self.commit() {
-                Err(refused) => refused,
-                Ok(false) if unpushed(&root, &self.opts).is_ok_and(|n| n == 0) => {
-                    TeamEvent::NothingCommitted
-                }
-                Ok(_) => TeamEvent::Committed,
-            }),
+            TeamAction::Commit => {
+                let done = match self.commit() {
+                    Err(refused) => refused,
+                    Ok(false) if unpushed(&root, &self.opts).is_ok_and(|n| n == 0) => {
+                        TeamEvent::NothingCommitted.into()
+                    }
+                    Ok(_) => TeamEvent::Committed.into(),
+                };
+                self.unless_locked(action, done)
+            }
             TeamAction::Push => {
                 let sent = push(&root, None, &self.cancel, &self.opts);
                 self.note(&sent);
@@ -602,7 +710,10 @@ impl Driver {
                     Err(e) => TeamEvent::PushFailed(classify(&e)),
                 })
             }
-            TeamAction::Pull | TeamAction::Squash => Some(self.pull(action == TeamAction::Pull)),
+            TeamAction::Pull | TeamAction::Squash => {
+                let done = self.pull(action == TeamAction::Pull);
+                self.unless_locked(action, done)
+            }
             TeamAction::CheckDirty => self.check(),
             TeamAction::DiscardChanges => discard_changes(&root, &self.opts).err().map(|e| {
                 TeamEvent::PullFailed(SyncFailure::Other {
@@ -610,6 +721,28 @@ impl Driver {
                 })
             }),
         }
+    }
+
+    /// The event of `done`; none while a pull or a switch elsewhere holds `action` up, which runs
+    /// again after the debounce. When that takes too long, the event says what is in the way.
+    fn unless_locked(&mut self, action: TeamAction, done: Outcome) -> Option<TeamEvent> {
+        self.again = None;
+        if !done.locked {
+            self.locked_since = None;
+            return Some(done.event);
+        }
+        let since = *self.locked_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= self.config.debounce * LOCKED_DEBOUNCES {
+            self.locked_since = None;
+            return Some(done.event);
+        }
+        // A machine at rest or blocked commits or pulls by itself when the debounce ends.
+        let state = self.machine.state();
+        if busy(state) {
+            self.again = Some((action, state.clone()));
+        }
+        self.deadline = Some(Instant::now() + self.config.debounce);
+        None
     }
 
     /// Whether a reader has outside edits. A file that a pull left here is none, so that is settled
@@ -649,10 +782,11 @@ impl Driver {
 
     /// Commits the whole tree: whether a commit was made, `CommitRefused` when git refused,
     /// `CommitFailed` when a cut-off pull or a new `.env` is in the way or HEAD holds two names
-    /// that are one file here, `NotRemoved` while a file the team removed is stuck here, or
-    /// `CommitHeld` while git waits for the person.
-    fn commit(&self) -> Result<bool, TeamEvent> {
-        match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
+    /// that are one file here, `NotRemoved` while a file the team removed is stuck here,
+    /// `NotWritten` while a branch switch waits for files, or `CommitHeld` while git waits for the
+    /// person.
+    fn commit(&self) -> Result<bool, Outcome> {
+        let event = match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok(made) => {
                 // The named command would take this commit out with nothing pointing at it.
                 if made.is_some()
@@ -661,31 +795,37 @@ impl Driver {
                 {
                     tracing::warn!("could not keep what was saved while sync waits: {e}");
                 }
-                Ok(made.is_some())
+                return Ok(made.is_some());
             }
-            Err(CommitError::Failed { output }) => Err(TeamEvent::CommitRefused { output }),
+            Err(CommitError::Failed { output }) => TeamEvent::CommitRefused { output },
             // No hook refused: a cut-off pull could not be undone, or a new `.env` could not be
             // kept out, and the text says why.
             Err(CommitError::Git(GitError::Unfinished(message))) => {
-                Err(TeamEvent::CommitFailed { message })
+                let locked = is_locked_out(&message);
+                let event = match switch_waits(&self.config.root, &self.opts) {
+                    true => TeamEvent::NotWritten { message },
+                    false => TeamEvent::CommitFailed { message },
+                };
+                return Err(Outcome { event, locked });
             }
-            Err(CommitError::Git(e @ GitError::NotRemoved { .. })) => Err(TeamEvent::NotRemoved {
+            Err(CommitError::Git(e @ GitError::NotRemoved { .. })) => TeamEvent::NotRemoved {
                 message: e.to_string(),
-            }),
-            Err(e @ CommitError::Twins { .. }) => Err(TeamEvent::CommitFailed {
+            },
+            Err(e @ CommitError::Twins { .. }) => TeamEvent::CommitFailed {
                 message: e.to_string(),
-            }),
-            Err(CommitError::Held(message)) => Err(TeamEvent::CommitHeld { message }),
-            Err(e) => Err(TeamEvent::CommitRefused {
+            },
+            Err(CommitError::Held(message)) => TeamEvent::CommitHeld { message },
+            Err(e) => TeamEvent::CommitRefused {
                 output: e.to_string(),
-            }),
-        }
+            },
+        };
+        Err(event.into())
     }
 
     /// A pull (`rebase`) or a squash. A write role flushes first, so a pull never meets edits
     /// still in their debounce; a save landing between that commit and the pull's clean-tree
     /// check is committed and the pull tried again, a few times before it counts as a failure.
-    fn pull(&mut self, rebase: bool) -> TeamEvent {
+    fn pull(&mut self, rebase: bool) -> Outcome {
         let writes = self.machine.role() != Role::Read;
         let (root, copies) = (&self.config.root, &self.config.copies);
         let mut tries = 0;
@@ -694,26 +834,38 @@ impl Driver {
                 return refused;
             }
             let result = if rebase {
-                rebase_pull(root, copies, &self.cancel, &self.opts)
+                pull_or_stop(root, copies, &self.cancel, &self.opts)
             } else {
                 squash_unpushed(root, COMMIT_MESSAGE, copies, &self.cancel, &self.opts)
+                    .map_err(PullStop::from)
+            };
+            let (result, fetch) = match result {
+                Ok(done) => (Ok(done), false),
+                Err(stop) => (Err(stop.error), stop.fetch),
             };
             match result {
                 Err(SyncError::Dirty) if writes && tries < DIRTY_RETRIES => tries += 1,
                 Err(SyncError::Dirty) if writes => {
                     return TeamEvent::PullFailed(SyncFailure::Other {
                         message: "Files kept changing during the sync.".into(),
-                    });
+                    })
+                    .into();
                 }
-                result => return self.pulled(result),
+                result => {
+                    let locked = matches!(&result, Err(SyncError::Failed { stderr })
+                        if is_locked_out(stderr));
+                    let event = self.pulled(result, fetch);
+                    return Outcome { event, locked };
+                }
             }
         }
     }
 
     /// The event a pull or squash result stands for; it also records the pull's conflicts and a
     /// replaced history, and widens the pending rename range when HEAD moved. A file that the pull
-    /// had to leave here is `NotRemoved`, told only once all of that is recorded.
-    fn pulled(&mut self, result: Result<RebasePulled, SyncError>) -> TeamEvent {
+    /// had to leave here is `NotRemoved`, told only once all of that is recorded. `fetch` says that
+    /// the error is the fetch's.
+    fn pulled(&mut self, result: Result<RebasePulled, SyncError>, fetch: bool) -> TeamEvent {
         self.note(&result);
         let moved_to = match &result {
             Ok(
@@ -752,6 +904,13 @@ impl Driver {
                 return TeamEvent::NotRemoved {
                     message: e.to_string(),
                 };
+            }
+            // The same for a switch, which a writer meets too when it came during the fetch. It is
+            // settled before anything else can fail this way.
+            Err(SyncError::Failed { stderr })
+                if !fetch && switch_waits(&self.config.root, &self.opts) =>
+            {
+                return TeamEvent::NotWritten { message: stderr };
             }
             // A reader's own rename is never sent, so only a teammate can part the names.
             Err(SyncError::Twins { name, other, .. }) if self.machine.role() == Role::Read => {

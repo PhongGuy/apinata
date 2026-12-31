@@ -6,11 +6,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use apinata_core::{
     CancelFlag, CloneError, CloneProgress, CloneRequest, DeleteError, FetchError, FileDiff,
-    FileStatus, GitOptions, GitState, InitError, LineKind, RemoteBranch, RepoStatus, SwitchError,
-    SyncError, Upstream,
+    FileStatus, GitError, GitOptions, GitState, InitError, LineKind, RemoteBranch, RepoStatus,
+    SwitchError, SyncError, Upstream,
 };
 use serde::Serialize;
 
@@ -346,10 +346,7 @@ fn branches(path: Option<&Path>, flag: Option<&Path>, fetch: bool, json: bool) -
 }
 
 fn switch(wanted: &str, collection: Option<&Path>) -> ExitCode {
-    let root = match collection_arg::with_hint(
-        trust::collection_root(collection),
-        "pass the collection with --collection <DIR>",
-    ) {
+    let root = match settled_root(collection) {
         Ok(root) => root,
         Err(e) => return usage(&e),
     };
@@ -388,7 +385,11 @@ fn switch(wanted: &str, collection: Option<&Path>) -> ExitCode {
                 _ => {}
             }
             if !root.join("opencollection.yml").is_file() {
-                eprintln!("note: {shown} has no opencollection.yml at the collection root.");
+                // The branch may well have the file, if it could not be written.
+                eprintln!("note: there is no opencollection.yml at the collection root now.");
+            }
+            if let Some(left) = &switched.left {
+                eprintln!("note: {left}");
             }
             ExitCode::SUCCESS
         }
@@ -533,6 +534,36 @@ fn explain(error: &SyncError, kind: Sync, cancelled: bool) {
     }
 }
 
+/// The collection's root for a command that finishes a waiting switch before its own work. The
+/// file that marks the root may be one the switch could not write, so unless the start folder is
+/// the root, core settles what waits there first, and a collection further up is not taken for the
+/// one meant. Its error is returned only if something waits.
+fn settled_root(collection: Option<&Path>) -> anyhow::Result<PathBuf> {
+    let found = sync_root(collection);
+    let Some(start) = start_folder(collection.unwrap_or(Path::new("."))) else {
+        return found;
+    };
+    if found.as_ref().is_ok_and(|root| *root == start) {
+        return found;
+    }
+    match apinata_core::settle_move(&start, &GitOptions::new()) {
+        Ok(()) => sync_root(collection),
+        Err(e @ (GitError::Unfinished(_) | GitError::NotRemoved { .. })) => Err(anyhow!("{e}")),
+        // Without git or a repository nothing waits.
+        Err(_) => found,
+    }
+}
+
+/// The folder at `path`, or the nearest one above it: `path` may be a file, or gone with what a
+/// switch could not write.
+fn start_folder(path: &Path) -> Option<PathBuf> {
+    let path = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .ok()?;
+    let folder = path.ancestors().find(|p| p.is_dir())?;
+    std::fs::canonicalize(folder).ok()
+}
+
 fn sync_root(collection: Option<&Path>) -> Result<PathBuf, anyhow::Error> {
     collection_arg::with_hint(
         trust::collection_root(collection),
@@ -541,7 +572,7 @@ fn sync_root(collection: Option<&Path>) -> Result<PathBuf, anyhow::Error> {
 }
 
 fn pull(collection: Option<&Path>, json: bool) -> ExitCode {
-    let root = match sync_root(collection) {
+    let root = match settled_root(collection) {
         Ok(root) => root,
         Err(e) => return usage(&e),
     };
@@ -640,10 +671,7 @@ fn commit(
         eprintln!("error: the commit message is empty");
         return ExitCode::from(EXIT_USAGE);
     }
-    let root = match collection_arg::with_hint(
-        trust::collection_root(collection),
-        "pass the collection with --collection <DIR>",
-    ) {
+    let root = match settled_root(collection) {
         Ok(root) => root,
         Err(e) => return usage(&e),
     };

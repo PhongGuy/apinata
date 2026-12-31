@@ -16,6 +16,7 @@ mod diff;
 mod discard;
 pub use discard::{DiscardError, Discarded, discard, undo_discard};
 mod dotenv;
+mod filters;
 mod init;
 pub(crate) use diff::hunks_within;
 pub use diff::text_hunks;
@@ -31,11 +32,13 @@ pub(crate) use renames::{
 };
 pub use repo_lock::{REPO_LOCK_WAIT, RepoBusy, RepoLock, repo_lock};
 mod rebase;
-pub(crate) use rebase::deleted_marks;
 pub use rebase::{ConflictKind, ConflictPath, RebasePulled, rebase_pull};
+pub(crate) use rebase::{PullStop, deleted_marks, pull_or_stop};
 mod run;
 mod settle;
 pub use settle::settle_move;
+pub use settle::switch_files;
+pub(crate) use settle::{is_locked_out, switch_waits};
 mod stream;
 pub use branch::{
     Branch, DeleteError, Deleted, FetchError, RemoteBranch, SwitchError, Switched, Upstream,
@@ -290,12 +293,13 @@ pub enum GitError {
     /// Git's output could not be understood.
     #[error("{0}")]
     Malformed(String),
-    /// A pull was cut off and could not be undone yet, a new `.env` could not be kept out of
-    /// an automatic commit, a Discard stopped because it could lose one, or two names in the index
-    /// are one file here; the text says what to do.
+    /// A pull or a branch switch was cut off and could not be undone yet, or is done and could not
+    /// be cleaned up after, a new `.env` could not be kept out of an automatic commit, a Discard
+    /// stopped because it could lose one, or two names in the index are one file here; the text
+    /// says what to do.
     #[error("{0}")]
     Unfinished(String),
-    /// A pull is done, but a file that the team deleted or renamed could not be removed here.
+    /// A pull or a branch switch is done, but an old file could not be removed here.
     #[error("{}", not_removed_text(path, why))]
     NotRemoved {
         /// The file, relative to the repository's top folder.
@@ -308,23 +312,25 @@ pub enum GitError {
     Io(#[from] io::Error),
 }
 
-/// The text of every error about a file that a finished pull could not remove.
+/// The text of every error about an old file that a finished pull or switch could not remove.
 pub(crate) fn not_removed_text(path: &str, why: &str) -> String {
-    let stuck = stuck_text(path, why);
+    let what = "is not in the version you have checked out, but the old file";
+    let stuck = stuck_text(path, what, why);
     format!("{stuck} Commits, pulls and switches wait until it is gone.")
 }
 
 /// The text of a pull that just finished and could not remove a file.
 pub(crate) fn left_text(path: &str, why: &str) -> String {
-    let stuck = stuck_text(path, why);
+    let stuck = stuck_text(path, "was deleted or renamed by your team but", why);
     format!("{stuck} Everything else is up to date.")
 }
 
-fn stuck_text(path: &str, why: &str) -> String {
+/// What both texts share; `what` says why the file at `path` has to go.
+fn stuck_text(path: &str, what: &str, why: &str) -> String {
     let why = why.trim().trim_end_matches('.');
     format!(
-        "{path} was deleted or renamed by your team but could not be removed here: {why}. Close \
-         programs that use it or delete it yourself, then try again."
+        "{path} {what} could not be removed here: {why}. Close programs that use it or delete it \
+         yourself, then try again."
     )
 }
 

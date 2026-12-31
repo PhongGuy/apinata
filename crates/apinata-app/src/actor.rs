@@ -19,13 +19,14 @@ use apinata_core::import::{
 use apinata_core::team::ConflictCopies;
 use apinata_core::{
     AuthSpec, Change, ChangeKind, Collection, CopyReceipt, DiskState, DropTarget, EnvError,
-    EnvOverlay, FileAccess, IgnorePolicy, ItemKind, ItemPath, OpenError, OpenOptions, PlanOptions,
-    RuntimeVars, SaveError, SecretError, SecretKey, SecretName, SecretStore, TokenCache, Trash,
-    Trashed, TreeError, VarContext, VariableSet, restore_blocker,
+    EnvOverlay, FileAccess, GitError, GitOptions, IgnorePolicy, ItemKind, ItemPath, OpenError,
+    OpenOptions, PlanOptions, RuntimeVars, SaveError, SecretError, SecretKey, SecretName,
+    SecretStore, TokenCache, Trash, Trashed, TreeError, VarContext, VariableSet, restore_blocker,
 };
 use async_channel::{Receiver, Sender};
 
 use crate::auth_secrets;
+use crate::blocking::off_thread;
 use crate::command::{
     Command, Edit, EnvOp, Envelope, Field, GrpcPrepared, HeldSecret, MOVE_SLOT, McpPrepared,
     NetworkOp, Notice, NoticeKind, PlanError, Planned, SecretRef, Target, TreeOp, WsPrepared,
@@ -57,6 +58,8 @@ pub enum Update {
     LegacyFormat(String),
     /// The root is an empty folder, one a new collection could fill; the actor has stopped.
     EmptyFolder(String),
+    /// A finished branch switch still has to write the collection's file; the actor has stopped.
+    Unwritten(String),
     /// A panic stopped the actor; it applies nothing more.
     Stopped,
 }
@@ -81,7 +84,8 @@ pub struct Faults {
 
 /// Open the collection at `root`, publish it, then apply `commands` until the channel closes
 /// or nobody listens on `updates`. A panic ends the actor with `OpenFailed` while opening and
-/// `Stopped` afterwards.
+/// `Stopped` afterwards. Where the collection's file is missing, a branch switch that could not
+/// write it is finished first, with `git`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each is a distinct shared handle or channel"
@@ -96,18 +100,45 @@ pub async fn run_actor(
     overlay: EnvOverlay,
     tokens: TokenCache,
     network_ack: Option<PathBuf>,
+    git: Option<GitOptions>,
 ) {
     // gpui's pool threads run tasks with no unwind guard, so every synchronous step is caught
     // here. The payload is never reported: it may quote file content.
     let options = OpenOptions::new().ignore(IgnorePolicy::BrunoApp);
-    let opened = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(hook) = faults.open {
-            hook();
+    let open = || {
+        catch_unwind(AssertUnwindSafe(|| {
+            if let Some(hook) = faults.open {
+                hook();
+            }
+            Collection::open_with(&root, &options)
+        }))
+    };
+    let mut opened = open();
+    if lacks_file(&opened)
+        && let Some(git) = git
+    {
+        let at = root.clone();
+        let settled = off_thread(move || {
+            let settled = apinata_core::settle_move(&at, &git);
+            (settled, apinata_core::switch_files(&at, &git))
+        });
+        let settled = settled.recv().await;
+        opened = open();
+        // The folder is no other kind of folder while its own file still waits to be written.
+        if lacks_file(&opened)
+            && let Ok((Err(GitError::Unfinished(why)), files)) = settled
+            && files.is_some_and(|files| files.contains(&root.join("opencollection.yml")))
+        {
+            let _ = updates.send(Update::Unwritten(why)).await;
+            return;
         }
-        Collection::open_with(&root, &options)
-            .map(|c| Actor::new(c, store, runtime, overlay, tokens))
-    }));
-    let mut actor = match opened {
+    }
+    let made = opened.and_then(|opened| {
+        catch_unwind(AssertUnwindSafe(|| {
+            opened.map(|c| Actor::new(c, store, runtime, overlay, tokens))
+        }))
+    });
+    let mut actor = match made {
         Ok(Ok(mut actor)) => {
             actor.refuse_draft_from = faults.refuse_draft_from.clone();
             actor.network_ack = network_ack;
@@ -167,6 +198,16 @@ pub async fn run_actor(
             break;
         }
     }
+}
+
+/// Whether the open failed because the folder has no `opencollection.yml`.
+fn lacks_file(opened: &std::thread::Result<Result<Collection, OpenError>>) -> bool {
+    matches!(
+        opened,
+        Ok(Err(
+            OpenError::NotACollection { .. } | OpenError::LegacyFormat { .. }
+        ))
+    )
 }
 
 /// Publish under an unwind guard; `None` means the publish panicked.

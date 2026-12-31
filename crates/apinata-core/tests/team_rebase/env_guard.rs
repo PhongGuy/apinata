@@ -174,7 +174,7 @@ fn an_ignore_file_that_is_a_link_is_never_written() {
     write(&h.col, ".env", SECRET);
 
     let undo = refusal(commit_all(&h.col, "m", &sb.options()));
-    let start = "A pull was interrupted, and .env may hold secrets, git does not ignore it";
+    let start = "A pull or a branch switch was interrupted, and .env may hold secrets, git does not ignore it";
     assert!(undo.starts_with(start), "{undo}");
     let end = " Nothing is lost. Move that file out of the collection, then try again.";
     assert!(undo.ends_with(end), "{undo}");
@@ -453,7 +453,7 @@ fn an_undo_that_cannot_hide_env_ends_once_the_file_is_away() {
     );
     write(&h.col, ".gitignore", "a/\n!.env\n.env\n");
     write(&h.col, ".env", SECRET);
-    let told = "A pull was interrupted, and git would still take in .env, which may hold \
+    let told = "A pull or a branch switch was interrupted, and git would still take in .env, which may hold \
                 secrets, because a rule that starts with ! brings it back. Nothing is lost. Move \
                 that file out of the collection, then try again.";
     assert_eq!(refusal(commit_all(&h.col, "m", &sb.options())), told);

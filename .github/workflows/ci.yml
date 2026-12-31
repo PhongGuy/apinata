@@ -203,9 +203,9 @@ jobs:
   # The git stop, script file access, the script engine's stack switch, file locks, replacing open
   # files, MCP child processes (job object, env allowlist), the Recycle Bin, the link check before a
   # delete, the end of a cut (read-only and lingering folders), moving and undoing the files of a
-  # team pull, following a replaced history, and secret names in the Credential Manager rest on
-  # Windows path, handle, fiber, lock, process, shell and credential rules, which only a real
-  # Windows machine can prove.
+  # team pull, following a replaced history, switching branch past a stuck file, and secret names in
+  # the Credential Manager rest on Windows path, handle, fiber, lock, process, shell and credential
+  # rules, which only a real Windows machine can prove.
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -257,6 +257,7 @@ jobs:
       - run: "cargo test -p apinata-core --locked --test integration team_clash::"
       - run: "cargo test -p apinata-core --locked --test integration team_rebase::"
       - run: "cargo test -p apinata-core --locked --test integration rewritten_history::"
+      - run: "cargo test -p apinata-core --locked --test integration git_switch_stuck::"
       - run: "cargo test -p apinata-core --locked --lib git::dotenv::"
       - run: "cargo test -p apinata-core --locked --lib git::rebase::"
       - run: "cargo test -p apinata-core --locked --lib git::settle::"

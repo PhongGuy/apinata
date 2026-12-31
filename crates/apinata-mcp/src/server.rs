@@ -2200,7 +2200,8 @@ impl ApinataServer {
                        while a tracked file has uncommitted changes. Untracked files, \
                        ignored ones included, are carried over, and the switch is refused \
                        with their names when the branch holds one of them; nothing is stashed \
-                       or forced.",
+                       or forced. `left` in the answer names files that could not be removed \
+                       or written here yet; commits, pulls and switches wait for them.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn git_switch_branch(

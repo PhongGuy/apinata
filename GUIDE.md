@@ -144,8 +144,12 @@ replaced, both can stop with exit code 3 and name
 [the command to go on](#when-a-team-replaces-its-history). A pull that would
 replace your own file stops with exit code 3: it names one that git ignores, and a
 new one counts as an uncommitted change. A switch stops too and names both kinds.
-If a pull could not remove a file that your team deleted, it says so and exits with
-0; the next pull, commit or switch tries again and stops while the file is still there.
+If a switch can't write a file, for example because another program has it open, it
+says so and exits with 0. The next pull, commit or switch writes the file first and
+stops while that still fails. If a pull could not remove a file that your team
+deleted, or a switch one that the other branch doesn't have, it also says so and exits
+with 0; the next pull, commit or switch tries again and stops while the file is still
+there.
 
 A new branch with no upstream yet takes `--set-upstream <REMOTE>`, which
 publishes it under its own name on that remote and tracks it from then on:
@@ -2753,6 +2757,11 @@ The same dialog has Pull, which fetches and fast-forwards the current branch,
 and Push, which pushes it to its upstream; the command palette has them as Pull
 from remote and Push to remote. A branch that is not on the remote yet offers
 Publish to followed by the remote's name instead.
+If a switch can't write or remove a file here, for example because another program
+has it open, the app shows the new branch and a notice that names the file and stays
+until you close it. The next commit, pull or switch then writes or removes the file
+first. If the file is `opencollection.yml` itself and it is missing now, the
+collection closes; opening it again finishes the switch.
 
 Switch and Pull wait until your unsaved work is saved or discarded. When it is a
 secret in a request or settings that is not stored yet, or edits held back because a
@@ -3285,6 +3294,12 @@ and automatic sync sends it to your team as a new file. With read-only access,
 move it out of the collection folder instead: a renamed or changed file pauses
 sync, and Discard deletes it.
 
+After a branch switch that could not write a file here, automatic sync commits,
+sends and fetches nothing until the file is written, so its old text never goes to
+your team. The Team sync dialog names the file. Make its folder writable or close
+the program that uses it, then choose Retry; the next change to a file of the
+collection starts sync again too.
+
 If you can write to the workspace, automatic sync sends and fetches nothing
 while a file has a conflict from a merge, rebase, cherry-pick or stash of your
 own, or no branch is checked out, and the Team sync dialog says what it waits
@@ -3783,8 +3798,10 @@ Untracked files are carried over, unless the branch holds one of them; then the
 switch is refused with the files named. `git_pull`
 fast-forwards the current branch to its upstream, and `git_push` pushes it to
 its existing upstream, never forced and never setting a new upstream. Both stop
-when the team replaced the history of the branch. `left` in the answer
-of `git_pull` names a file that could not be removed here. Pull and push follow the same
+when the team replaced the history of the branch. `left` in the answer of
+`git_pull` and `git_switch_branch` names files that could not be removed or
+written here yet and says what to do. Commits, pulls and switches wait until that
+is done. Pull and push follow the same
 trust rule as sends: a remote on a host other than a local path, a `file://` URL,
 `localhost` or a loopback address needs that host trusted for the collection, and
 an untrusted one is refused before git runs and waits for your approval in the

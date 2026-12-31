@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use apinata_core::{EnvOverlay, RuntimeVars, SecretStore};
+use apinata_core::{EnvOverlay, GitOptions, RuntimeVars, SecretStore};
 use async_channel::Sender;
 use gpui_kit::{App, AppContext, Context, Entity, Task};
 
@@ -43,6 +43,8 @@ pub struct CollectionModel {
     legacy: bool,
     /// The open failed because the root is an empty folder.
     empty_folder: bool,
+    /// The open failed because a branch switch still has to write the collection's file.
+    unwritten: bool,
     /// A panic stopped the actor.
     stopped: bool,
     received: u64,
@@ -77,6 +79,19 @@ impl CollectionModel {
         faults: Faults,
         cx: &mut App,
     ) -> Entity<Self> {
+        Self::open_with_git(root, store, None, faults, cx)
+    }
+
+    /// `open_with_faults`, where git runs with `git` to finish a branch switch that could not
+    /// write the collection's own file.
+    #[doc(hidden)]
+    pub fn open_with_git(
+        root: PathBuf,
+        store: Arc<dyn SecretStore>,
+        git: Option<GitOptions>,
+        faults: Faults,
+        cx: &mut App,
+    ) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             let (sender, commands) = async_channel::unbounded();
             let (updates, inbox) = async_channel::unbounded();
@@ -94,6 +109,7 @@ impl CollectionModel {
                 env_overlay.clone(),
                 tokens,
                 network_ack,
+                git,
             ));
             // Take every update that has queued in one entity update, so a backlog costs one
             // notify; applying them in order keeps every notice and ends on the newest snapshot.
@@ -119,6 +135,7 @@ impl CollectionModel {
                 open_error: None,
                 legacy: false,
                 empty_folder: false,
+                unwritten: false,
                 stopped: false,
                 received: 0,
                 notices: Vec::new(),
@@ -250,6 +267,11 @@ impl CollectionModel {
         self.empty_folder
     }
 
+    /// Whether the open failed because a branch switch still has to write the collection's file.
+    pub fn is_unwritten(&self) -> bool {
+        self.unwritten
+    }
+
     /// Whether a panic stopped the actor.
     pub fn stopped(&self) -> bool {
         self.stopped
@@ -320,6 +342,10 @@ impl CollectionModel {
             }
             Update::EmptyFolder(e) => {
                 self.empty_folder = true;
+                self.refuse(e);
+            }
+            Update::Unwritten(e) => {
+                self.unwritten = true;
                 self.refuse(e);
             }
             Update::Stopped => {

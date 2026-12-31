@@ -427,7 +427,7 @@ async fn git_commit_says_when_a_team_pull_cannot_be_undone() {
     let args = json!({"message": "m", "paths": ["other.yml"]});
     let err = server.err("git_commit", args).await;
     assert!(
-        err.contains("A pull was interrupted, and git's lock "),
+        err.contains("A pull or a branch switch was interrupted, and git's lock "),
         "{err}"
     );
     assert_eq!(head_subject(&sb, server.root()), "base");
@@ -510,7 +510,7 @@ async fn git_commit_names_a_file_the_team_removed_that_is_stuck() {
     let args = json!({"message": "m", "paths": ["other.yml"]});
     let err = server.err("git_commit", args.clone()).await;
     guard.restore();
-    let told = "users/get.yml was deleted or renamed by your team but could not be removed here: ";
+    let told = "users/get.yml is not in the version you have checked out, but the old file could not be removed here: ";
     assert!(
         err.contains(told) && err.contains(" wait until it is gone."),
         "{err}"

@@ -6,6 +6,8 @@
 use crate::common;
 use crate::git_branch::cloned;
 use crate::git_support::{Sandbox, real_git, write};
+#[cfg(unix)]
+use crate::git_support::{rerun_on_a_full_disk, write_big};
 use crate::git_sync::{local_commit, logged, rev, wrapped};
 use crate::rewritten_history::{
     KINDS, SECRET as PURGED, disagree, kept, my_reused, push_to_topic, reused, rewrite, run_named,
@@ -1216,10 +1218,14 @@ fn a_save_after_a_stopped_squash_is_kept() {
 /// Whether sync waits for `ro/gone.yml` to go, with a text that ends in `end`.
 #[cfg(unix)]
 fn stuck(sync: &TeamSync, end: &str) -> bool {
+    // Only the text right after the pull names the team.
+    let start = match end {
+        DONE => "ro/gone.yml was deleted or renamed by your team",
+        _ => "ro/gone.yml is not in the version you have checked out",
+    };
     match sync.status().state {
         TeamState::Blocked(Block::NotRemoved { message }) => {
-            message.starts_with("ro/gone.yml was deleted or renamed by your team")
-                && message.ends_with(end)
+            message.starts_with(start) && message.ends_with(end)
         }
         _ => false,
     }
@@ -1434,4 +1440,332 @@ fn a_lock_right_after_a_readers_own_pull_hides_no_stuck_file() {
     wait("the wait", || stuck(&sync, WAITS));
     assert!(!*paused.lock().unwrap());
     guard.restore();
+}
+
+/// A collection on `main` that switched to `side`, which changes `ro/x.yml` and adds `ro/n.yml`,
+/// while the folder `ro` was closed, and the commit of `side`.
+#[cfg(unix)]
+fn waits_for_a_switch(sb: &Sandbox) -> (PathBuf, common::ModeGuard, String) {
+    let col = base_with(sb, &[("ro/x.yml", Some("old text\n"))]);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    write(&col, "ro/x.yml", "new text\n");
+    write(&col, "ro/n.yml", "new\n");
+    sb.commit_all(&col, "side");
+    sb.git(&col, &["push", "-q", "-u", "origin", "side"]);
+    let tip = rev(sb, &col, "HEAD");
+    sb.git(&col, &["switch", "-q", "main"]);
+    let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+    let rows = apinata_core::branches(&col, &sb.options()).unwrap();
+    let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+    let done = apinata_core::switch_branch(&col, side.unwrap(), &sb.options()).unwrap();
+    assert!(done.left.is_some());
+    (col, guard, tip)
+}
+
+#[cfg(unix)]
+fn says_that_a_switch_waits(sync: &TeamSync) -> bool {
+    matches!(sync.status().state, TeamState::Blocked(Block::NotWritten { message })
+        if message.starts_with("The last branch switch is done, but not every file could be \
+                                written here yet: ro/")
+            && message.contains(" could not be written or removed: "))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_a_switch_could_not_write_is_never_sent_as_it_is_here() {
+    let sb = Sandbox::new();
+    let (col, guard, tip) = waits_for_a_switch(&sb);
+    let sync = start(config(&sb, &col, Role::Write));
+    for name in ["own.txt", "late.txt"] {
+        write(&col, name, "mine\n");
+        sync.changed();
+        std::thread::sleep(Duration::from_millis(300));
+        wait("the wait", || says_that_a_switch_waits(&sync));
+        assert_eq!(rev(&sb, &col, "HEAD"), tip, "nothing was committed");
+    }
+    guard.restore();
+    // Any change on disk will do, so nobody has to press Retry.
+    sync.changed();
+    wait("my files", || {
+        origin(&sb, &["show", "side:late.txt"]).as_deref() == Some("mine\n")
+    });
+    wait("rest", || settled(&sync));
+    let sent = origin(&sb, &["diff", "--name-only", &tip, "side"]);
+    assert_eq!(sent.as_deref(), Some("late.txt\nown.txt\n"));
+    assert_eq!(text(&col, "ro/x.yml"), "new text\n");
+    assert_eq!(text(&col, "ro/n.yml"), "new\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_goes_on_after_a_switch_that_waited() {
+    let sb = Sandbox::new();
+    let (col, guard, _) = waits_for_a_switch(&sb);
+    let sync = start(config(&sb, &col, Role::Read));
+    wait("the wait", || says_that_a_switch_waits(&sync));
+    guard.restore();
+    sync.changed();
+    wait("rest", || at_rest(&sync));
+    assert_eq!(text(&col, "ro/x.yml"), "new text\n");
+    assert_eq!(text(&col, "ro/n.yml"), "new\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_try_on_a_full_disk_does_not_wake_the_sync() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    if rerun_on_a_full_disk() {
+        return;
+    }
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("ro/x.yml", Some("old text\n"))]);
+        sb.git(&col, &["switch", "-q", "-c", "side"]);
+        write_big(&col, "ro/x.yml", &"a line of the new text\n".repeat(9000));
+        sb.commit_all(&col, "side");
+        sb.git(&col, &["push", "-q", "-u", "origin", "side"]);
+        sb.git(&col, &["switch", "-q", "main"]);
+        let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+        let rows = apinata_core::branches(&col, &sb.options()).unwrap();
+        let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+        apinata_core::switch_branch(&col, side.unwrap(), &sb.options()).unwrap();
+        guard.restore();
+
+        let pulls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&pulls);
+        let seen = move |status: &apinata_core::team::TeamStatus| {
+            if status.state == TeamState::Pulling {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let sync = TeamSync::start(config(&sb, &col, role), Box::new(seen));
+        wait("the wait", || says_that_a_switch_waits(&sync));
+        let file = col.join("ro/x.yml");
+        let size = std::fs::metadata(&file).unwrap().len();
+        assert!((1..200_000).contains(&size), "the try wrote {size} bytes");
+        let before = pulls.load(Ordering::SeqCst);
+        // What a watcher reports once the try is over.
+        sync.changed_at(vec![file.clone()]);
+        // Longer than several debounces, so a loop would show.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}");
+        assert!(says_that_a_switch_waits(&sync), "{role:?}");
+
+        // Some systems also name the folder of a file that changed.
+        sync.changed_at(vec![col.join("ro"), file.clone()]);
+        sync.changed_at(vec![col.join("ro")]);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}: the folder");
+
+        // Another file with it, or the person's own change to this one, is no write of the try.
+        write(&col, "own.txt", "mine\n");
+        sync.changed_at(vec![file.clone(), col.join("own.txt")]);
+        wait("the next try", || pulls.load(Ordering::SeqCst) > before);
+        wait("the wait", || says_that_a_switch_waits(&sync));
+        let before = pulls.load(Ordering::SeqCst);
+        std::fs::remove_file(&file).unwrap();
+        sync.changed_at(vec![file]);
+        wait("another try", || pulls.load(Ordering::SeqCst) > before);
+        wait("the wait", || says_that_a_switch_waits(&sync));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_during_the_fetch_of_a_pull_is_told_as_one_that_waits() {
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[("ro/x.yml", Some("old text\n"))]);
+        sb.git(&col, &["switch", "-q", "-c", "side"]);
+        write(&col, "ro/x.yml", "new text\n");
+        sb.commit_all(&col, "side");
+        sb.git(&col, &["push", "-q", "-u", "origin", "side"]);
+        sb.git(&col, &["switch", "-q", "main"]);
+        // The fetch stands still until the switch is done.
+        let hold = ": > \"$dir/in\"; while [ ! -e \"$dir/go\" ]; do sleep 0.05; done";
+        let (opts, log) = wrapped(&sb, "slow", "fetch", hold, "");
+        let bin = log.parent().unwrap().to_path_buf();
+        let sync = start(config(&sb, &col, role).base_options(opts));
+        wait("the fetch", || bin.join("in").exists());
+        let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+        let rows = apinata_core::branches(&col, &sb.options()).unwrap();
+        let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+        let done = apinata_core::switch_branch(&col, side.unwrap(), &sb.options()).unwrap();
+        assert!(done.left.is_some());
+        std::fs::write(bin.join("go"), "").unwrap();
+        let stopped = || matches!(sync.status().state, TeamState::Blocked(_));
+        wait("the stop", stopped);
+        let state = sync.status().state;
+        assert!(says_that_a_switch_waits(&sync), "{role:?}: {state:?}");
+        guard.restore();
+        sync.changed();
+        wait("rest", || at_rest(&sync));
+        assert_eq!(text(&col, "ro/x.yml"), "new text\n");
+    }
+}
+
+// The switch may explain why files wait, but not why the server can't be reached.
+#[cfg(unix)]
+#[test]
+fn a_fetch_that_fails_while_a_switch_waits_keeps_its_own_error() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[("ro/x.yml", Some("old text\n"))]);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    write(&col, "ro/x.yml", "new text\n");
+    sb.commit_all(&col, "side");
+    sb.git(&col, &["push", "-q", "-u", "origin", "side"]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    let fails = ": > \"$dir/in\"; while [ ! -e \"$dir/go\" ]; do sleep 0.05; done; \
+                 [ -e \"$dir/up\" ] || { echo 'fatal: Could not resolve host: x' >&2; exit 128; }";
+    let (opts, log) = wrapped(&sb, "down", "fetch", fails, "");
+    let bin = log.parent().unwrap().to_path_buf();
+    let sync = start(config(&sb, &col, Role::Write).base_options(opts));
+    wait("the fetch", || bin.join("in").exists());
+    let guard = common::ModeGuard::set(col.join("ro"), 0o555);
+    let rows = apinata_core::branches(&col, &sb.options()).unwrap();
+    let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+    let done = apinata_core::switch_branch(&col, side.unwrap(), &sb.options()).unwrap();
+    assert!(done.left.is_some());
+    std::fs::write(bin.join("go"), "").unwrap();
+    wait("the end of the pull", || {
+        !matches!(sync.status().state, TeamState::Pulling)
+    });
+    assert_eq!(sync.status().state, TeamState::Offline);
+    std::fs::write(bin.join("up"), "").unwrap();
+    sync.reachable();
+    wait("the wait", || says_that_a_switch_waits(&sync));
+    guard.restore();
+    sync.changed();
+    wait("rest", || settled(&sync));
+}
+
+/// A clone on `main` whose switch to `side`, run by the returned thread, hangs in a slow hook until
+/// the file `go` is there. The server has a newer `side` with `theirs.txt`.
+#[cfg(unix)]
+fn slow_hook(
+    sb: &Sandbox,
+) -> (
+    PathBuf,
+    PathBuf,
+    impl FnOnce() -> std::thread::JoinHandle<()>,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let col = base_with(sb, &[("x.yml", Some("old text\n"))]);
+    sb.git(&col, &["switch", "-q", "-c", "side"]);
+    write(&col, "x.yml", "new text\n");
+    sb.commit_all(&col, "side");
+    sb.git(&col, &["push", "-q", "-u", "origin", "side"]);
+    sb.git(&col, &["switch", "-q", "main"]);
+    let mate = clone(sb, "mate");
+    sb.git(&mate, &["switch", "-q", "side"]);
+    write(&mate, "theirs.txt", "theirs\n");
+    sb.commit_all(&mate, "theirs");
+    sb.git(&mate, &["push", "-q"]);
+    let marks = sb.path().join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let hooks = col.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    let text = format!(
+        "#!/bin/sh\n: > '{0}/in'\nwhile [ ! -e '{0}/go' ]; do sleep 0.05; done\n",
+        marks.display()
+    );
+    std::fs::write(&hook, text).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (at, opts, seen) = (col.clone(), sb.options(), marks.join("in"));
+    let switch = move || {
+        let thread = std::thread::spawn(move || {
+            let rows = apinata_core::branches(&at, &opts).unwrap();
+            let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+            let done = apinata_core::switch_branch(&at, side.unwrap(), &opts).unwrap();
+            assert!(done.left.is_none(), "{:?}", done.left);
+        });
+        wait("the hook", || seen.exists());
+        thread
+    };
+    (col, marks.join("go"), switch)
+}
+
+#[cfg(unix)]
+type Blocks = std::sync::Arc<std::sync::Mutex<Vec<Block>>>;
+
+/// Sync with a debounce of `quiet` milliseconds, and every block it told.
+#[cfg(unix)]
+fn told(config: TeamConfig, quiet: u64) -> (TeamSync, Blocks) {
+    let blocks = Blocks::default();
+    let seen = Blocks::clone(&blocks);
+    let sync = TeamSync::start(
+        config.debounce_unclamped(Duration::from_millis(quiet)),
+        Box::new(move |status| {
+            if let TeamState::Blocked(block) = &status.state {
+                seen.lock().unwrap().push(block.clone());
+            }
+        }),
+    );
+    (sync, blocks)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_during_a_slow_hook_is_sent_once_the_switch_is_done() {
+    let sb = Sandbox::new();
+    let (col, go, switch) = slow_hook(&sb);
+    let (sync, blocks) = told(config(&sb, &col, Role::Write), 400);
+    wait("the start pull", || settled(&sync));
+    let hook = switch();
+    let tip = rev(&sb, &col, "HEAD");
+    write(&col, "own.txt", "mine\n");
+    sync.changed();
+    // Two tries at least: each waits 2 s for the lock.
+    std::thread::sleep(Duration::from_millis(5500));
+    assert_eq!(*blocks.lock().unwrap(), [], "nothing to tell yet");
+    assert_eq!(rev(&sb, &col, "HEAD"), tip, "nothing was committed");
+    std::fs::write(go, "").unwrap();
+    hook.join().unwrap();
+    wait("my file", || {
+        origin(&sb, &["show", "side:own.txt"]).as_deref() == Some("mine\n")
+    });
+    wait("rest", || settled(&sync));
+    assert_eq!(*blocks.lock().unwrap(), []);
+    assert_eq!(text(&col, "theirs.txt"), "theirs\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pull_during_a_slow_hook_runs_once_the_switch_is_done() {
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let (col, go, switch) = slow_hook(&sb);
+        let (sync, blocks) = told(config(&sb, &col, role), 400);
+        wait("the start pull", || at_rest(&sync));
+        let hook = switch();
+        sync.remote_moved(None);
+        std::thread::sleep(Duration::from_millis(5500));
+        assert_eq!(*blocks.lock().unwrap(), [], "{role:?}: nothing to tell yet");
+        std::fs::write(go, "").unwrap();
+        hook.join().unwrap();
+        wait("their file", || col.join("theirs.txt").exists());
+        wait("rest", || at_rest(&sync));
+        assert_eq!(*blocks.lock().unwrap(), [], "{role:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn signing_out_during_a_slow_hook_ends_the_tries() {
+    let sb = Sandbox::new();
+    let (col, go, switch) = slow_hook(&sb);
+    let (sync, _) = told(config(&sb, &col, Role::Write), 2000);
+    wait("the start pull", || settled(&sync));
+    let hook = switch();
+    sync.remote_moved(None);
+    // Past the 2 s that the first try waits for the lock, and before the next one.
+    std::thread::sleep(Duration::from_secs(3));
+    sync.signed_out();
+    std::fs::write(go, "").unwrap();
+    hook.join().unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(sync.status().state, TeamState::Blocked(Block::SignedOut));
+    assert!(!col.join("theirs.txt").exists(), "nothing was pulled");
 }

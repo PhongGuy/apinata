@@ -268,18 +268,19 @@ fn a_held_ref_lock_never_refuses_a_switch_to_an_existing_branch() {
     assert_eq!(head(&sb, &root), "feature");
 }
 
-/// `git branch --track` can make the ref and then fail; the ref and its two tracking keys go,
+/// Git can make the ref or set the upstream and then fail; the ref and its two tracking keys go,
 /// while a key of the user's own in the same section stays.
 #[cfg(unix)]
 #[test]
 fn a_branch_made_by_a_failed_track_is_rolled_back_but_user_keys_stay() {
-    for description in [false, true] {
+    let steps = [" branch --no-track ", " branch --set-upstream-to="];
+    for (step, description) in steps.into_iter().flat_map(|s| [(s, false), (s, true)]) {
         let sb = Sandbox::new();
         let root = cloned(&sb);
         if description {
             sb.git(&root, &["config", "branch.feature.description", "mine"]);
         }
-        let opts = wrapped(&sb, " branch --track ", "\"$REAL\" \"$@\"; exit 1");
+        let opts = wrapped(&sb, step, "\"$REAL\" \"$@\"; exit 1");
         let r = switch_to_remote(&root, &find(&sb, &root, "feature"), &opts);
         assert!(matches!(r, Err(SwitchError::Failed { .. })), "{r:?}");
         assert!(!has_branch(&sb, &root, "feature"));
@@ -301,7 +302,7 @@ fn a_branch_made_meanwhile_by_another_process_is_never_rolled_back() {
     let root = cloned(&sb);
     let action = "\"$REAL\" update-ref refs/heads/feature refs/remotes/origin/feature; \
                   exec \"$REAL\" \"$@\"";
-    let opts = wrapped(&sb, " branch --track ", action);
+    let opts = wrapped(&sb, " branch --no-track ", action);
     let r = switch_to_remote(&root, &find(&sb, &root, "feature"), &opts);
     assert!(matches!(r, Err(SwitchError::Failed { .. })), "{r:?}");
     assert!(has_branch(&sb, &root, "feature"));
@@ -310,6 +311,30 @@ fn a_branch_made_meanwhile_by_another_process_is_never_rolled_back() {
         tip(&sb, &root, "origin/feature")
     );
     assert_eq!(head(&sb, &root), "main");
+}
+
+// The files are checked against the commit the remote branch had before the fetch.
+#[cfg(unix)]
+#[test]
+fn a_fetch_during_the_check_does_not_change_what_a_new_branch_gets() {
+    let sb = Sandbox::new();
+    let root = cloned(&sb);
+    let feature = find(&sb, &root, "feature");
+    let checked = tip(&sb, &root, "origin/feature");
+    let commit = ["commit-tree", "-p", &checked, "-m", "newer", "HEAD^{tree}"];
+    let newer = sb.git(&root, &commit).trim().to_owned();
+    let to = format!("{newer}:refs/heads/feature");
+    sb.git(&root, &["push", "-q", "origin", &to]);
+    let tracking = "refs/remotes/origin/feature";
+    sb.git(&root, &["update-ref", tracking, &checked]);
+    let fetch = "\"$REAL\" fetch -q origin; exec \"$REAL\" \"$@\"";
+    let done = switch_to_remote(&root, &feature, &wrapped(&sb, " checkout-index ", fetch)).unwrap();
+    assert_eq!(done.upstream, Upstream::Created);
+    assert_eq!(tip(&sb, &root, tracking), newer);
+    assert_eq!(tip(&sb, &root, "refs/heads/feature"), checked);
+    assert_eq!(head(&sb, &root), "feature");
+    assert_eq!(upstream(&sb, &root, "feature"), "origin/feature");
+    assert_eq!(sb.git(&root, &["status", "--porcelain"]), "");
 }
 
 #[cfg(unix)]

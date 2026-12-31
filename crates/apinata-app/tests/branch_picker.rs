@@ -9,7 +9,7 @@ use std::rc::Rc;
 use apinata_app::branch_picker::{Activity, BranchPicker, Notice, PickerEvent};
 use apinata_app::command::{Command, Edit, Target};
 use apinata_app::session::Session;
-use apinata_app::workspace::Workspace;
+use apinata_app::workspace::{Workspace, WorkspaceEvent};
 use apinata_core::Branch;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
@@ -206,7 +206,8 @@ fn switching_creates_a_tracking_branch_and_reports_it(cx: &mut TestAppContext) {
     assert_eq!(
         *r.events.borrow(),
         [PickerEvent::Switched {
-            branch: "feature".into()
+            branch: "feature".into(),
+            left: None,
         }]
     );
     assert_eq!(
@@ -240,7 +241,8 @@ fn a_local_branch_tracking_another_branch_switches_and_says_so(cx: &mut TestAppC
     assert_eq!(
         *r.events.borrow(),
         [PickerEvent::Switched {
-            branch: "feature".into()
+            branch: "feature".into(),
+            left: None,
         }]
     );
     let notice = r.picker.read_with(cx, |p, _| p.notice().cloned());
@@ -661,7 +663,8 @@ fn a_local_only_branch_is_listed_and_switches_without_touching_its_upstream(
     assert_eq!(
         *r.events.borrow(),
         [PickerEvent::Switched {
-            branch: "topic".into()
+            branch: "topic".into(),
+            left: None,
         }]
     );
     let config = r.sb.git(r.dir.path(), &["config", "--local", "--list"]);
@@ -904,4 +907,363 @@ fn closing_for_a_branch_names_the_edits_it_drops(cx: &mut TestAppContext) {
     let dropped = "Edits held back for late.yml were dropped, because the file is gone or no \
                    longer loads.";
     assert!(message.ends_with(dropped), "{message}");
+}
+
+/// Adds `ro/gone.txt` to origin's `main`, so no branch made before has it.
+#[cfg(unix)]
+fn add_gone(sb: &Sandbox) {
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "main"]);
+    write(&seed, "ro/gone.txt", "g\n");
+    sb.commit_all(&seed, "gone");
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+}
+
+#[cfg(unix)]
+const LEFT: &str = "ro/gone.txt is not in the version you have checked out";
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_switch_names_the_old_file_it_could_not_remove(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, add_gone);
+    let _guard = ModeGuard::set(r.dir.path().join("ro"), 0o555);
+    let feature = find(cx, &r, "feature");
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    idle(cx, &r);
+    let events = r.events.borrow();
+    assert!(
+        matches!(events.as_slice(), [PickerEvent::Switched { branch, left: Some(left) }]
+            if branch == "feature" && left.starts_with(LEFT)),
+        "{events:?}"
+    );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_switch_that_closes_the_collection_still_names_the_old_file(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |sb| {
+        push_branch(sb, "nocol", true);
+        add_gone(sb);
+    });
+    let _guard = ModeGuard::set(r.dir.path().join("ro"), 0o555);
+    let nocol = find(cx, &r, "nocol");
+    r.picker.update(cx, |p, cx| p.switch(nocol, cx));
+    idle(cx, &r);
+    let events = r.events.borrow();
+    assert!(
+        matches!(events.as_slice(), [PickerEvent::CollectionClosed { message, stays: true, .. }]
+            if message.contains(LEFT)),
+        "{events:?}"
+    );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_kept_open_switch_still_names_the_old_file(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let bin = latched_git(&sb);
+    let options = sb.options().env("PATH", path_with(&bin));
+    let r = rig(cx, sb, options, add_gone);
+    let _guard = ModeGuard::set(r.dir.path().join("ro"), 0o555);
+    start_held_switch(cx, &r, &bin, "feature");
+    let root = r.dir.path().to_path_buf();
+    // A restored draft is no edit of an open tab, so it lands during the switch.
+    let snapshot = apinata_core::DraftSnapshot::from_json(
+        r#"{"info":{"name":"Late","type":"http"},"http":{}}"#,
+    )
+    .unwrap();
+    let draft = apinata_app::command::TreeOp::CreateDraftFrom {
+        parent: apinata_core::ItemPath::root(),
+        snapshot,
+        unsaved: true,
+    };
+    r.ws.update(cx, |w, cx| w.send(&root, Command::Tree(draft), cx));
+    cx.run_until_parked();
+    release_git(&bin);
+    idle(cx, &r);
+    let notice = r.picker.read_with(cx, |p, _| p.notice().cloned());
+    let text = notice.as_ref().map(Notice::text).unwrap_or_default();
+    assert!(
+        text.starts_with("The branch switched, but the open tabs were not reloaded"),
+        "{text}"
+    );
+    assert!(text.contains(LEFT), "{text}");
+    assert!(r.events.borrow().is_empty());
+    let unsaved = r.ws.read_with(cx, |w, cx| w.unsaved(Some(&root), cx));
+    assert!(!unsaved.is_empty(), "the draft stays");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_switch_whose_reload_never_answers_still_names_the_old_file(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let bin = latched_git(&sb);
+    let options = sb.options().env("PATH", path_with(&bin));
+    let stall = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let faults = apinata_app::actor::Faults {
+        stall: Some(stall.clone()),
+        ..Default::default()
+    };
+    let r = rig_with(cx, sb, options, faults, add_gone);
+    let _guard = ModeGuard::set(r.dir.path().join("ro"), 0o555);
+    start_held_switch(cx, &r, &bin, "feature");
+    stall.store(true, std::sync::atomic::Ordering::SeqCst);
+    release_git(&bin);
+    wait_for(cx, "git to finish", |cx| {
+        r.picker
+            .read_with(cx, |p, _| p.current() == Some("feature"))
+    });
+    cx.executor()
+        .advance_clock(apinata_app::branch_picker::RELOAD_BOUND * 2);
+    idle(cx, &r);
+    let notice = r.picker.read_with(cx, |p, _| p.notice().cloned());
+    let text = notice.as_ref().map(Notice::text).unwrap_or_default();
+    assert!(text.contains("not reloaded"), "{text}");
+    assert!(text.contains(LEFT), "{text}");
+    stall.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_switch_that_could_not_write_a_file_is_done_and_names_it(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let feature = find(cx, &r, "feature");
+    let _guard = ModeGuard::set(r.dir.path(), 0o555);
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    idle(cx, &r);
+    let start =
+        "The switch to feature is done, but not every file could be written here yet: b.txt. ";
+    let events = r.events.borrow();
+    assert!(
+        matches!(events.as_slice(), [PickerEvent::Switched { branch, left: Some(left) }]
+            if branch == "feature" && left.starts_with(start)),
+        "{events:?}"
+    );
+    let shown = r
+        .picker
+        .read_with(cx, |p, _| p.current().map(str::to_owned));
+    assert_eq!(shown.as_deref(), Some("feature"));
+    assert!(!r.ws.read_with(cx, |w, _| w.is_switching(r.dir.path())));
+}
+
+#[cfg(unix)]
+const OTHER: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: other\n";
+
+/// A switch to `feature` that lost `opencollection.yml` and could not write the new one, and the
+/// guard of the closed folder. A hook does what a full disk does: the old file is gone and the new
+/// one can't be made.
+#[cfg(unix)]
+fn lost_collection(cx: &mut TestAppContext) -> (Rig, ModeGuard) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |sb| {
+        let seed = sb.path().join("seed");
+        write(&seed, "opencollection.yml", OTHER);
+        sb.commit_all(&seed, "name");
+        sb.git(&seed, &["push", "-q", "origin", "feature"]);
+    });
+    let guard = ModeGuard::set(r.dir.path(), 0o755);
+    let hooks = r.dir.path().join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nrm opencollection.yml\nchmod 555 .\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let feature = find(cx, &r, "feature");
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    idle(cx, &r);
+    std::fs::remove_file(&hook).unwrap();
+    assert!(!r.dir.path().join("opencollection.yml").exists());
+    (r, guard)
+}
+
+/// Opens the folder of `r` as the person would and returns what the workspace says.
+#[cfg(unix)]
+fn open_again(cx: &mut TestAppContext, r: &Rig) -> WorkspaceEvent {
+    open_at(cx, r, r.dir.path().to_path_buf())
+}
+
+#[cfg(unix)]
+fn open_at(cx: &mut TestAppContext, r: &Rig, root: std::path::PathBuf) -> WorkspaceEvent {
+    let seen = events(cx, &r.ws);
+    r.ws.update(cx, |w, cx| w.open_revealed(root, cx));
+    let answer = |e: &WorkspaceEvent| {
+        matches!(
+            e,
+            WorkspaceEvent::Opened(_)
+                | WorkspaceEvent::OpenFailed { .. }
+                | WorkspaceEvent::LegacyFormat { .. }
+                | WorkspaceEvent::EmptyFolder { .. }
+        )
+    };
+    wait_for(cx, "the folder to open or fail", |_| {
+        seen.borrow().iter().any(answer)
+    });
+    let seen = seen.borrow();
+    seen.iter().find(|e| answer(e)).cloned().unwrap()
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_switch_does_not_say_that_the_branch_lacks_an_unwritten_collection(cx: &mut TestAppContext) {
+    let (r, _guard) = lost_collection(cx);
+    let events = r.events.borrow();
+    let [
+        PickerEvent::CollectionClosed {
+            message,
+            stays: true,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}")
+    };
+    let start = "Closed the collection: there is no opencollection.yml at its root now. If feature \
+                 has one, open the collection again once the file can be written. The switch to \
+                 feature is done, but not every file could be written here yet: \
+                 opencollection.yml. ";
+    assert!(message.starts_with(start), "{message}");
+}
+
+/// Opens the collection that a switch lost, first while its file still can't be written.
+#[cfg(unix)]
+fn opens_once_it_can_be_written(cx: &mut TestAppContext, r: &Rig, guard: &ModeGuard) {
+    let root = r.dir.path().to_path_buf();
+    let waits = "The last branch switch is done, but not every file could be written here yet: \
+                 opencollection.yml. ";
+    match open_again(cx, r) {
+        WorkspaceEvent::OpenFailed { message, .. } => {
+            assert!(message.starts_with(waits), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(r.ws.read_with(cx, |w, _| w.collections().is_empty()));
+    guard.restore();
+    assert_eq!(open_again(cx, r), WorkspaceEvent::Opened(root.clone()));
+    let text = std::fs::read_to_string(root.join("opencollection.yml")).unwrap();
+    assert_eq!(text, OTHER);
+    let status = r.sb.git(&root, &["status", "--porcelain", "-uno"]);
+    assert_eq!(status, "");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn opening_the_collection_again_finishes_the_switch(cx: &mut TestAppContext) {
+    let (r, guard) = lost_collection(cx);
+    opens_once_it_can_be_written(cx, &r, &guard);
+}
+
+// Converting the folder would write a second version of the file that waits.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_unwritten_collection_beside_an_old_format_is_not_offered_for_conversion(
+    cx: &mut TestAppContext,
+) {
+    let (r, guard) = lost_collection(cx);
+    guard.restore();
+    let old = "{\"version\": \"1\", \"name\": \"old\", \"type\": \"collection\"}\n";
+    write(r.dir.path(), "bruno.json", old);
+    let _closed = ModeGuard::set(r.dir.path(), 0o555);
+    opens_once_it_can_be_written(cx, &r, &guard);
+}
+
+// Somebody deleted the file themselves, so nothing brings it back.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn opening_a_folder_where_no_switch_waits_changes_nothing(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let root = r.dir.path().to_path_buf();
+    r.ws.update(cx, |w, cx| w.close(&root, cx));
+    std::fs::remove_file(root.join("opencollection.yml")).unwrap();
+    match open_again(cx, &r) {
+        WorkspaceEvent::OpenFailed { message, .. } => {
+            assert!(
+                message.ends_with("is not a collection: no opencollection.yml"),
+                "{message}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    let status = r.sb.git(&root, &["status", "--porcelain"]);
+    assert_eq!(status, " D opencollection.yml\n");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_empty_folder_can_get_a_collection_while_the_switch_waits_for_another_file(
+    cx: &mut TestAppContext,
+) {
+    let (r, guard) = lost_collection(cx);
+    let fresh = r.dir.path().join("fresh");
+    guard.restore();
+    std::fs::create_dir(&fresh).unwrap();
+    let _closed = ModeGuard::set(r.dir.path(), 0o555);
+    let empty = WorkspaceEvent::EmptyFolder {
+        root: fresh.clone(),
+    };
+    assert_eq!(open_at(cx, &r, fresh), empty);
+}
+
+// Here git keeps an old file of a finished switch on record, and another window holds the lock.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_empty_folder_can_get_a_collection_while_an_old_file_can_not_be_cleared(
+    cx: &mut TestAppContext,
+) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, add_gone);
+    let _guard = ModeGuard::set(r.dir.path().join("ro"), 0o555);
+    let feature = find(cx, &r, "feature");
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    idle(cx, &r);
+    let lock = std::fs::File::create(r.dir.path().join(".git/apinata-move.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let fresh = r.dir.path().join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    let empty = WorkspaceEvent::EmptyFolder {
+        root: fresh.clone(),
+    };
+    assert_eq!(open_at(cx, &r, fresh), empty);
+}
+
+// Git is switched on after the saved collections open, so the start names its own.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_collection_that_waits_at_the_start_stays_in_the_session(cx: &mut TestAppContext) {
+    let (mut r, guard) = lost_collection(cx);
+    let root = r.dir.path().to_path_buf();
+    let git = r.sb.options();
+    cx.update(|cx| cx.set_global(apinata_app::workspace::StartGit(git)));
+    let state = tempfile::tempdir().unwrap();
+    let saved = Session {
+        open: vec![root.clone()],
+        ..Default::default()
+    };
+    let session = session_at(cx, &state, saved);
+    r.ws = workspace(cx, &session);
+    let seen = events(cx, &r.ws);
+    r.ws.update(cx, |w, cx| w.restore(cx));
+    wait_for(cx, "the answer", |_| !seen.borrow().is_empty());
+    let waits = "The last branch switch is done, but not every file could be written here yet: \
+                 opencollection.yml. ";
+    assert!(
+        matches!(seen.borrow().as_slice(), [WorkspaceEvent::OpenFailed { message, .. }]
+            if message.starts_with(waits)),
+        "{:?}",
+        seen.borrow()
+    );
+    let open = |cx: &mut TestAppContext| session.read_with(cx, |p, _| p.get().open.clone());
+    assert_eq!(open(cx), std::slice::from_ref(&root));
+    guard.restore();
+    assert_eq!(open_again(cx, &r), WorkspaceEvent::Opened(root.clone()));
+    assert_eq!(open(cx), [root]);
 }
