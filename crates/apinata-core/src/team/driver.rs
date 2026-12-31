@@ -32,8 +32,8 @@ const DEBOUNCE_DEFAULT: Duration = Duration::from_secs(4);
 const DIRTY_RETRIES: u32 = 3;
 /// How often a reader's check waits for git before a pull names what is in the way.
 const CHECK_RETRIES: u32 = 3;
-/// For how many debounces sync waits for a pull or a switch elsewhere before it names it. No less
-/// than the time a hook gets before git is stopped.
+/// For how many debounces sync waits for a pull or a switch elsewhere before it names it: about two
+/// minutes or more. A switch or pull itself has no time limit, so a slower hook still gets named.
 const LOCKED_DEBOUNCES: u32 = 40;
 
 /// Where a team collection lives, who syncs it, and how long a change settles before it commits.
