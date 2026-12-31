@@ -375,8 +375,13 @@ const OTHER: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: other\n";
 
 #[cfg(unix)]
 fn open_folder(folder: &Path) {
+    set_mode(folder, 0o755);
+}
+
+#[cfg(unix)]
+fn set_mode(folder: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 #[cfg(unix)]
@@ -436,6 +441,108 @@ fn a_switch_that_could_not_write_the_collection_file_is_finished_by_the_next_cal
             assert_eq!(names, "own.txt\n");
         }
     }
+}
+
+// A folder further up is a collection too, in a repository of its own.
+#[cfg(unix)]
+#[test]
+fn a_waiting_switch_never_sends_a_command_to_the_collection_around_it() {
+    let calls: [&[&str]; 3] = [
+        &["git", "pull"],
+        &["git", "commit", "--all", "-m", "mine"],
+        &["git", "switch", "main"],
+    ];
+    for args in calls {
+        let sb = Sandbox::new();
+        let (col, _) = lost_collection(&sb);
+        sb.git(sb.path(), &["clone", "-q", "origin.git", "outer"]);
+        let outer = sb.path().join("outer");
+        sb.git(&outer, &["switch", "-q", "feature"]);
+        write(&outer, ".git/info/exclude", "/inner/\n");
+        // A commit would take this file, but it would also stop a pull or a switch by itself.
+        let own = if args[1] == "commit" {
+            "own.txt"
+        } else {
+            ".git/own"
+        };
+        write(&outer, own, "mine\n");
+        let before = |rev: &str| sb.git(&outer, &["rev-parse", rev]);
+        let state = || {
+            let status = sb.git(&outer, &["status", "--porcelain", "--branch"]);
+            (before("HEAD"), before("@{upstream}"), status)
+        };
+        let was = state();
+        let inner = outer.join("inner");
+        open_folder(&col);
+        std::fs::rename(&col, &inner).unwrap();
+        set_mode(&inner, 0o555);
+
+        let out = cli(&sb, &inner).args(args).assert();
+        open_folder(&inner);
+        assert_eq!(state(), was, "{args:?}");
+        let said = err_text(&out);
+        out.code(3);
+        let waits = "error: The last branch switch is done, but not every file could be written \
+                     here yet: opencollection.yml. ";
+        assert!(said.starts_with(waits), "{args:?}: {said}");
+
+        write(
+            &inner,
+            if args[1] == "commit" {
+                "in.txt"
+            } else {
+                ".git/in"
+            },
+            "in\n",
+        );
+        cli(&sb, &inner).args(args).assert().code(0);
+        assert_eq!(state(), was, "{args:?}");
+        assert_eq!(
+            sb.git(&inner, &["show", "feature:opencollection.yml"]),
+            OTHER
+        );
+        assert_eq!(sb.git(&inner, &["status", "--porcelain"]), "", "{args:?}");
+    }
+}
+
+// The folder of the collection that the person names is gone too. Git itself refuses a switch that
+// can't make a folder, so a hook takes it away.
+#[cfg(unix)]
+#[test]
+fn a_waiting_switch_is_finished_from_a_folder_that_is_gone() {
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    let seed = sb.path().join("seed");
+    sb.git(&seed, &["switch", "-q", "feature"]);
+    write(&seed, "teams/api/opencollection.yml", OTHER);
+    sb.commit_all(&seed, "api");
+    sb.git(&seed, &["push", "-q", "origin", "feature"]);
+    sb.git(&col, &["fetch", "-q"]);
+    let pull = ["git", "pull", "--collection", "col/teams/api"];
+
+    // Nothing waits yet, so the folder is only missing.
+    let said = fails(&sb, sb.path(), &pull);
+    assert!(said.starts_with("error: cannot open "), "{said}");
+
+    let hook = "#!/bin/sh\nrm -r teams\nchmod 555 .\n";
+    sb.fake_tool("col/.git/hooks", "post-checkout", hook);
+    let switched = cli(&sb, &col).args(["git", "switch", "feature"]).assert();
+    std::fs::remove_file(col.join(".git/hooks/post-checkout")).unwrap();
+    let waiting = cli(&sb, sb.path()).args(pull).assert();
+    open_folder(&col);
+    switched.code(0);
+    let said = err_text(&waiting);
+    waiting.code(3);
+    assert!(
+        said.starts_with("error: The last branch switch is done, "),
+        "{said}"
+    );
+    assert!(said.contains("teams/api/opencollection.yml"), "{said}");
+
+    cli(&sb, sb.path()).args(pull).assert().code(0);
+    let now = std::fs::read_to_string(col.join("teams/api/opencollection.yml")).unwrap();
+    assert_eq!(now, OTHER);
+    assert_eq!(sb.git(&col, &["status", "--porcelain"]), "");
 }
 
 // Somebody deleted the file themselves, so nothing brings it back.

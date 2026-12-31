@@ -535,26 +535,33 @@ fn explain(error: &SyncError, kind: Sync, cancelled: bool) {
 }
 
 /// The collection's root for a command that finishes a waiting switch before its own work. The
-/// file that marks the root may be one the switch could not write, so when no root is found, core
-/// settles what waits at the start folder first. Its error is returned only if something waits.
+/// file that marks the root may be one the switch could not write, so unless the start folder is
+/// the root, core settles what waits there first, and a collection further up is not taken for the
+/// one meant. Its error is returned only if something waits.
 fn settled_root(collection: Option<&Path>) -> anyhow::Result<PathBuf> {
     let found = sync_root(collection);
-    if found.is_ok() {
+    let Some(start) = start_folder(collection.unwrap_or(Path::new("."))) else {
+        return found;
+    };
+    if found.as_ref().is_ok_and(|root| *root == start) {
         return found;
     }
-    let Ok(start) = std::fs::canonicalize(collection.unwrap_or(Path::new("."))) else {
-        return found;
-    };
-    let folder = match start.parent() {
-        Some(parent) if start.is_file() => parent,
-        _ => &start,
-    };
-    match apinata_core::settle_move(folder, &GitOptions::new()) {
+    match apinata_core::settle_move(&start, &GitOptions::new()) {
         Ok(()) => sync_root(collection),
         Err(e @ (GitError::Unfinished(_) | GitError::NotRemoved { .. })) => Err(anyhow!("{e}")),
         // Without git or a repository nothing waits.
         Err(_) => found,
     }
+}
+
+/// The folder at `path`, or the nearest one above it: `path` may be a file, or gone with what a
+/// switch could not write.
+fn start_folder(path: &Path) -> Option<PathBuf> {
+    let path = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .ok()?;
+    let folder = path.ancestors().find(|p| p.is_dir())?;
+    std::fs::canonicalize(folder).ok()
 }
 
 fn sync_root(collection: Option<&Path>) -> Result<PathBuf, anyhow::Error> {
