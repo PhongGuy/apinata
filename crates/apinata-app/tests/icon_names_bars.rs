@@ -103,8 +103,10 @@ fn the_menus_of_tab_strips_that_overflow_show_their_name(cx: &mut TestAppContext
     for _ in 0..4 {
         frame(cx, s.win);
     }
-    key_to(cx, s.win, "section-overflow");
-    assert!(popup(cx, s.win, "section-overflow").is_some());
+    for id in ["tab-overflow", "section-overflow"] {
+        key_to(cx, s.win, id);
+        assert!(popup(cx, s.win, id).is_some(), "{id}");
+    }
 }
 
 #[gpui_kit::test]
