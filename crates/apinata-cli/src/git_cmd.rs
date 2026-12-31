@@ -257,7 +257,7 @@ fn clone(url: &str, dir: Option<&Path>) -> ExitCode {
             } else {
                 eprintln!("error: {}", unseen.join("\n"));
             }
-            auth_hint(&stderr);
+            advice_hint(&stderr);
             ExitCode::from(EXIT_USAGE)
         }
         Err(e) => {
@@ -267,21 +267,11 @@ fn clone(url: &str, dir: Option<&Path>) -> ExitCode {
     }
 }
 
-/// Git texts that mean the credentials or the host key were refused.
-const AUTH_MARKERS: [&str; 5] = [
-    "Authentication failed",
-    "could not read Username",
-    "terminal prompts disabled",
-    "Permission denied",
-    "Host key verification failed",
-];
-
-/// Print the credential hint when git's `stderr` shows a refused login or host key.
-fn auth_hint(stderr: &str) {
-    if AUTH_MARKERS.iter().any(|m| stderr.contains(m)) {
-        eprintln!(
-            "hint: set up a credential helper or ssh-agent, then retry; to accept a new host key, connect once with ssh."
-        );
+/// Print core's advice about git's `stderr`, if it has any, as a hint.
+fn advice_hint(stderr: &str) {
+    if let Some(advice) = apinata_core::failure_advice(stderr) {
+        let (first, rest) = advice.text().split_at(1);
+        eprintln!("hint: {}{rest}", first.to_lowercase());
     }
 }
 
@@ -408,6 +398,7 @@ fn switch(wanted: &str, collection: Option<&Path>) -> ExitCode {
         }
         Err(SwitchError::Failed { stderr }) => {
             eprintln!("error: {}", stderr.trim_end());
+            advice_hint(&stderr);
             ExitCode::from(EXIT_USAGE)
         }
         Err(e) => {
@@ -534,7 +525,7 @@ fn explain(error: &SyncError, kind: Sync, cancelled: bool) {
         SyncError::Partial { upstream, .. } => eprintln!(
             "note: the files hold {upstream}, but the branch did not move; run git reset --merge HEAD to restore a clean tree, then apinata git pull again"
         ),
-        SyncError::Failed { stderr } => auth_hint(stderr),
+        SyncError::Failed { stderr } => advice_hint(stderr),
         SyncError::Busy { .. } if cancelled && kind == Sync::Push => {
             eprintln!("note: {MAY_HAVE_PUSHED}");
         }
