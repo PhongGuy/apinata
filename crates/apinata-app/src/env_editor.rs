@@ -1149,21 +1149,28 @@ impl EnvEditor {
             }),
         }
         let env = env.to_owned();
-        let held = (env.clone(), var.clone());
         let sent = Sent::Value {
             env: env.clone(),
             var: var.clone(),
             value: value.clone(),
         };
-        let op = EnvOp::SetSecretValue { env, var, value };
-        // The workspace refuses while a switch or pull holds the collection, or a team does.
-        if self.send(Command::Env(op), sent, cx).is_none()
-            && let Some(lost) = self.unstored_of(&held.0, &held.1)
-        {
-            lost.message = format!(
-                "The value of {} was not stored: the collection is read-only right now",
-                lost.var
-            );
+        let op = EnvOp::SetSecretValue {
+            env: env.clone(),
+            var: var.clone(),
+            value: value.clone(),
+        };
+        // The workspace refuses while a switch or pull holds the collection, or a team does. The
+        // text is typing again then, so the next Save or close sends it once more.
+        if self.send(Command::Env(op), sent, cx).is_none() {
+            if self.selected.as_ref() == Some(&env) {
+                self.table
+                    .update(cx, |t, cx| t.refuse_typing(&var, &value, cx));
+            }
+            if let Some(lost) = self.unstored_of(&env, &var) {
+                lost.message = format!(
+                    "The value of {var} was not stored: the collection is read-only right now"
+                );
+            }
         }
     }
 

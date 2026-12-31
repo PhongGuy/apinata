@@ -278,3 +278,22 @@ fn a_close_during_a_branch_switch_does_not_blame_the_keychain(cx: &mut TestAppCo
     );
     assert!(!is_stored(&col, &store, "token"), "nothing is stored");
 }
+
+#[gpui_kit::test]
+fn a_value_refused_during_a_switch_is_sent_again_after_it(cx: &mut TestAppContext) {
+    for save in [false, true] {
+        let (col, store, s) = typing(cx);
+        s.ws.update(cx, |w, cx| w.begin_switch(&s.root, cx));
+        assert!(!close_window(cx, &s));
+        s.ws.update(cx, |w, cx| w.end_switch(&s.root, cx));
+        cx.run_until_parked();
+        assert!(!is_stored(&col, &store, "token"), "nothing is stored yet");
+        if save {
+            cx.dispatch_action(s.win, apinata_app::keymap::SaveActive);
+            cx.run_until_parked();
+            assert!(is_stored(&col, &store, "token"), "Save stores it");
+        }
+        assert!(close_window(cx, &s), "saved first: {save}");
+        assert!(is_stored(&col, &store, "token"), "the close stores it");
+    }
+}
