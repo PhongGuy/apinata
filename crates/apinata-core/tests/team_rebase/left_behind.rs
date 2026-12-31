@@ -461,10 +461,10 @@ fn a_pull_that_takes_the_collections_folder_along_still_names_the_stuck_file() {
     guard.restore();
 }
 
-// No commit can take an ignored file, so the person may keep what the team no longer tracks.
+// The pull removed both, so whoever puts one back wants it, whether the team ignores it now or not.
 #[cfg(unix)]
 #[test]
-fn a_file_put_back_that_the_team_ignores_now_stays_while_another_is_stuck() {
+fn a_file_put_back_stays_while_another_is_stuck() {
     for by_hand in [false, true] {
         let sb = Sandbox::new();
         let names = ["ro/x.yml", "y.yml", "z.yml"];
@@ -474,7 +474,7 @@ fn a_file_put_back_that_the_team_ignores_now_stays_while_another_is_stuck() {
         teammate(&sb, &edits);
         let guard = common::ModeGuard::set(col.join("ro"), 0o555);
         go(&sb, &col, by_hand);
-        assert!(!col.join("y.yml").exists());
+        assert!(!col.join("y.yml").exists() && !col.join("z.yml").exists());
         for name in ["y.yml", "z.yml"] {
             write(&col, name, "theirs\n");
         }
@@ -492,11 +492,14 @@ fn a_file_put_back_that_the_team_ignores_now_stays_while_another_is_stuck() {
             matches!(&got, Err(CommitError::Git(GitError::NotRemoved { path, .. })) if path == "ro/x.yml"),
             "{got:?}"
         );
-        assert_eq!(text(&col, "y.yml"), "theirs\n", "by hand: {by_hand}");
-        // Without a rule the next commit would bring it back for everybody.
-        assert!(!col.join("z.yml").exists());
+        for name in ["y.yml", "z.yml"] {
+            assert_eq!(text(&col, name), "theirs\n", "by hand: {by_hand}");
+        }
         guard.restore();
-        assert!(commit_all(&col, "m", &sb.options()).unwrap().is_none());
+        // The stuck file goes and is not committed; the one put back is the person's own by now.
+        commit_all(&col, "m", &sb.options()).unwrap().unwrap();
+        let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+        assert_eq!(names, "z.yml\n");
         assert_eq!(text(&col, "y.yml"), "theirs\n");
         assert!(!col.join("ro").exists());
         assert!(clean(&sb, &col) && !marked(&sb, &col));
