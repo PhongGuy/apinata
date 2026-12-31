@@ -6,11 +6,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use apinata_core::{
     CancelFlag, CloneError, CloneProgress, CloneRequest, DeleteError, FetchError, FileDiff,
-    FileStatus, GitOptions, GitState, InitError, LineKind, RemoteBranch, RepoStatus, SwitchError,
-    SyncError, Upstream,
+    FileStatus, GitError, GitOptions, GitState, InitError, LineKind, RemoteBranch, RepoStatus,
+    SwitchError, SyncError, Upstream,
 };
 use serde::Serialize;
 
@@ -346,10 +346,7 @@ fn branches(path: Option<&Path>, flag: Option<&Path>, fetch: bool, json: bool) -
 }
 
 fn switch(wanted: &str, collection: Option<&Path>) -> ExitCode {
-    let root = match collection_arg::with_hint(
-        trust::collection_root(collection),
-        "pass the collection with --collection <DIR>",
-    ) {
+    let root = match settled_root(collection) {
         Ok(root) => root,
         Err(e) => return usage(&e),
     };
@@ -537,6 +534,29 @@ fn explain(error: &SyncError, kind: Sync, cancelled: bool) {
     }
 }
 
+/// The collection's root for a command that finishes a waiting switch before its own work. The
+/// file that marks the root may be one the switch could not write, so when no root is found, core
+/// settles what waits at the start folder first. Its error is returned only if something waits.
+fn settled_root(collection: Option<&Path>) -> anyhow::Result<PathBuf> {
+    let found = sync_root(collection);
+    if found.is_ok() {
+        return found;
+    }
+    let Ok(start) = std::fs::canonicalize(collection.unwrap_or(Path::new("."))) else {
+        return found;
+    };
+    let folder = match start.parent() {
+        Some(parent) if start.is_file() => parent,
+        _ => &start,
+    };
+    match apinata_core::settle_move(folder, &GitOptions::new()) {
+        Ok(()) => sync_root(collection),
+        Err(e @ (GitError::Unfinished(_) | GitError::NotRemoved { .. })) => Err(anyhow!("{e}")),
+        // Without git or a repository nothing waits.
+        Err(_) => found,
+    }
+}
+
 fn sync_root(collection: Option<&Path>) -> Result<PathBuf, anyhow::Error> {
     collection_arg::with_hint(
         trust::collection_root(collection),
@@ -545,7 +565,7 @@ fn sync_root(collection: Option<&Path>) -> Result<PathBuf, anyhow::Error> {
 }
 
 fn pull(collection: Option<&Path>, json: bool) -> ExitCode {
-    let root = match sync_root(collection) {
+    let root = match settled_root(collection) {
         Ok(root) => root,
         Err(e) => return usage(&e),
     };
@@ -644,10 +664,7 @@ fn commit(
         eprintln!("error: the commit message is empty");
         return ExitCode::from(EXIT_USAGE);
     }
-    let root = match collection_arg::with_hint(
-        trust::collection_root(collection),
-        "pass the collection with --collection <DIR>",
-    ) {
+    let root = match settled_root(collection) {
         Ok(root) => root,
         Err(e) => return usage(&e),
     };

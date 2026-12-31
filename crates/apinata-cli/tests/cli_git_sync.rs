@@ -1,7 +1,7 @@
 use crate::cli_git_clone::{cli, cloned, err_text, out_text};
 use crate::git_support::{Sandbox, write};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Commit `file` on origin's `main` from the seed work tree and return the new tip.
 pub fn advance(sb: &Sandbox, file: &str) -> String {
@@ -348,26 +348,43 @@ fn a_switch_names_what_it_could_not_remove_or_write() {
     assert!(noted.contains(note), "{noted}");
 }
 
-// The hook does what a full disk does: the old file is gone and the new one can't be made.
+/// A clone whose switch to `feature` lost `opencollection.yml` and could not write the new one, and
+/// what that switch said. The folder is still closed. A hook does what a full disk does: the old
+/// file is gone and the new one can't be made.
 #[cfg(unix)]
-#[test]
-fn a_switch_does_not_say_that_the_branch_lacks_a_file_it_could_not_write() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let sb = Sandbox::new();
-    let col = cloned(&sb);
+fn lost_collection(sb: &Sandbox) -> (PathBuf, String) {
+    let col = cloned(sb);
     let seed = sb.path().join("seed");
-    let text = "opencollection: \"1.0.0\"\ninfo:\n  name: other\n";
     sb.git(&seed, &["switch", "-q", "feature"]);
-    write(&seed, "opencollection.yml", text);
+    write(&seed, "opencollection.yml", OTHER);
     sb.commit_all(&seed, "name");
     sb.git(&seed, &["push", "-q", "origin", "feature"]);
     sb.git(&col, &["fetch", "-q"]);
     let hook = "#!/bin/sh\nrm opencollection.yml\nchmod 555 .\n";
     sb.fake_tool("col/.git/hooks", "post-checkout", hook);
-    let out = cli(&sb, &col).args(["git", "switch", "feature"]).assert();
-    std::fs::set_permissions(&col, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = cli(sb, &col).args(["git", "switch", "feature"]).assert();
+    std::fs::remove_file(col.join(".git/hooks/post-checkout")).unwrap();
     let noted = err_text(&out);
     out.code(0);
+    assert!(!col.join("opencollection.yml").exists());
+    (col, noted)
+}
+
+#[cfg(unix)]
+const OTHER: &str = "opencollection: \"1.0.0\"\ninfo:\n  name: other\n";
+
+#[cfg(unix)]
+fn open_folder(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_does_not_say_that_the_branch_lacks_a_file_it_could_not_write() {
+    let sb = Sandbox::new();
+    let (col, noted) = lost_collection(&sb);
+    open_folder(&col);
     assert!(!noted.contains("feature has no"), "{noted}");
     let gone = "note: there is no opencollection.yml at the collection root now.\n";
     assert!(noted.contains(gone), "{noted}");
@@ -375,4 +392,72 @@ fn a_switch_does_not_say_that_the_branch_lacks_a_file_it_could_not_write() {
         noted.contains("could be written here yet: opencollection.yml. "),
         "{noted}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_that_could_not_write_the_collection_file_is_finished_by_the_next_call() {
+    let calls: [&[&str]; 3] = [
+        &["git", "pull"],
+        &["git", "commit", "--all", "-m", "mine"],
+        &["git", "switch", "main"],
+    ];
+    for (args, by_flag) in calls.iter().flat_map(|args| [(args, false), (args, true)]) {
+        let sb = Sandbox::new();
+        let (col, _) = lost_collection(&sb);
+        let run = || {
+            let mut cmd = cli(&sb, if by_flag { sb.path() } else { &col });
+            cmd.args(*args);
+            if by_flag {
+                cmd.args(["--collection", "col"]);
+            }
+            cmd.assert()
+        };
+        let out = run();
+        open_folder(&col);
+        let said = err_text(&out);
+        out.code(3);
+        let waits = "error: The last branch switch is done, but not every file could be written \
+                     here yet: opencollection.yml. ";
+        assert!(said.starts_with(waits), "{args:?}: {said}");
+        assert!(!said.contains("--collection"), "{args:?}: {said}");
+
+        let commits = args[1] == "commit";
+        if commits {
+            write(&col, "own.txt", "mine\n");
+        }
+        run().code(0);
+        let shown = |rev: &str| sb.git(&col, &["show", &format!("{rev}:opencollection.yml")]);
+        assert_eq!(shown("feature"), OTHER, "{args:?}");
+        let now = std::fs::read_to_string(col.join("opencollection.yml")).unwrap();
+        assert_eq!(now, shown("HEAD"), "{args:?}");
+        if commits {
+            let names = sb.git(&col, &["show", "--name-only", "--format=", "HEAD"]);
+            assert_eq!(names, "own.txt\n");
+        }
+    }
+}
+
+// Somebody deleted the file themselves, so nothing brings it back.
+#[test]
+fn a_missing_collection_file_is_only_named_when_no_switch_waits() {
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    std::fs::remove_file(col.join("opencollection.yml")).unwrap();
+    let calls: [&[&str]; 3] = [
+        &["git", "pull"],
+        &["git", "commit", "--all", "-m", "mine"],
+        &["git", "switch", "feature"],
+    ];
+    for args in calls {
+        let said = fails(&sb, &col, args);
+        assert!(
+            said.starts_with("error: no opencollection.yml in "),
+            "{said}"
+        );
+        let hint = "; pass the collection with --collection <DIR>\n";
+        assert!(said.ends_with(hint), "{said}");
+        let status = sb.git(&col, &["status", "--porcelain"]);
+        assert_eq!(status, " D opencollection.yml\n");
+    }
 }

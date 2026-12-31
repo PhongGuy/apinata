@@ -3786,7 +3786,8 @@ fast-forwards the current branch to its upstream, and `git_push` pushes it to
 its existing upstream, never forced and never setting a new upstream. Both stop
 when the team replaced the history of the branch. `left` in the answer of
 `git_pull` and `git_switch_branch` names files that could not be removed or
-written here yet. Pull and push follow the same
+written here yet and says what to do. Commits, pulls and switches wait until that
+is done. Pull and push follow the same
 trust rule as sends: a remote on a host other than a local path, a `file://` URL,
 `localhost` or a loopback address needs that host trusted for the collection, and
 an untrusted one is refused before git runs and waits for your approval in the
