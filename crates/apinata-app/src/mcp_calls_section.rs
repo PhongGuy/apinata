@@ -56,9 +56,15 @@ impl McpCallsSection {
         // the field loses focus, never per keystroke.
         let subs = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            held_text::watch(&title, window, cx, |this: &mut Self, _, _, cx| {
-                this.commit_title(cx)
-            }),
+            held_text::watch(
+                &title,
+                window,
+                cx,
+                Self::holds_title,
+                |this: &mut Self, _, _, cx| {
+                    this.commit_title(cx);
+                },
+            ),
         ];
         McpCallsSection {
             model,
@@ -121,10 +127,16 @@ impl McpCallsSection {
         (next[*index].title != *title).then_some((*index, next))
     }
 
-    fn commit_title(&mut self, cx: &mut Context<Self>) {
+    // Sends the title typed. False when the folder takes no edits and the field keeps the title:
+    // the caller must then not show another call in its place.
+    fn commit_title(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.holds_title(cx) && held_text::refused(cx) {
+            return false;
+        }
         if let Some((index, text)) = self.take_title(cx) {
             cx.emit(McpCallsEvent::Rename(index, text));
         }
+        true
     }
 
     // Save arguments as call, enabled once a tool is picked.
@@ -141,7 +153,9 @@ impl McpCallsSection {
             })
             .lock(!picked, cx)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.commit_title(cx);
+                if !this.commit_title(cx) {
+                    return;
+                }
                 cx.emit(McpCallsEvent::Save);
             }))
     }
@@ -174,7 +188,9 @@ impl McpCallsSection {
             .small()
             .label("Delete")
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.commit_title(cx);
+                if !this.commit_title(cx) {
+                    return;
+                }
                 cx.emit(McpCallsEvent::Delete(index));
             }));
         v_flex()
@@ -236,7 +252,9 @@ impl Render for McpCallsSection {
                     &c.title,
                     selected == Some(ix),
                     cx.listener(move |this, _, _, cx| {
-                        this.commit_title(cx);
+                        if !this.commit_title(cx) {
+                            return;
+                        }
                         cx.emit(McpCallsEvent::Select(ix));
                     }),
                     cx,

@@ -54,13 +54,18 @@ impl TagChips {
         changed
     }
 
-    /// Enter: the pending text becomes a chip.
-    pub fn enter(&mut self) -> bool {
-        let text = std::mem::take(&mut self.pending);
-        self.commit(&text)
+    /// Keeps the input's whole text pending, commas included.
+    pub fn hold(&mut self, text: String) {
+        self.pending = text;
     }
 
-    /// The input lost focus: the pending text becomes a chip.
+    /// Enter: the pending text becomes a chip, or one for each part between commas.
+    pub fn enter(&mut self) -> bool {
+        let text = std::mem::take(&mut self.pending);
+        self.type_text(&format!("{text},"))
+    }
+
+    /// The input lost focus: as [`Self::enter`].
     pub fn blur(&mut self) -> bool {
         self.enter()
     }
@@ -117,6 +122,13 @@ impl TagField {
                     return;
                 }
                 let text = state.read(cx).value().to_string();
+                // A comma sends what is before it, so where nothing can be sent the text stays whole.
+                let sends = text.contains(',') && this.model.clone().type_text(&text);
+                if sends && held_text::refused(cx) {
+                    this.model.hold(text);
+                    cx.notify();
+                    return;
+                }
                 let changed = this.model.type_text(&text);
                 // Only a comma moved text into a chip; the input keeps the remainder.
                 if text.contains(',') {
@@ -126,13 +138,19 @@ impl TagField {
                     cx.emit(TagsChanged(this.model.chips().to_vec()));
                 }
             }),
-            held_text::watch(&input, window, cx, |this: &mut Self, _, window, cx| {
-                let changed = this.model.enter();
-                this.show_pending(window, cx);
-                if changed {
-                    cx.emit(TagsChanged(this.model.chips().to_vec()));
-                }
-            }),
+            held_text::watch(
+                &input,
+                window,
+                cx,
+                |t: &Self, _| t.holds_tag(),
+                |this: &mut Self, _, window, cx| {
+                    let changed = this.model.enter();
+                    this.show_pending(window, cx);
+                    if changed {
+                        cx.emit(TagsChanged(this.model.chips().to_vec()));
+                    }
+                },
+            ),
         ];
         TagField {
             model: TagChips::default(),

@@ -14,8 +14,8 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, AnyView, App, Entity, FocusHandle, Focusable, Role, ScrollHandle, SharedString,
-    Subscription, TestSupportExt, Window, actions, div,
+    AnyElement, AnyView, App, Entity, EntityId, FocusHandle, Focusable, Role, ScrollHandle,
+    SharedString, Subscription, TestSupportExt, Window, actions, div,
 };
 
 use crate::app::AppState;
@@ -811,8 +811,12 @@ impl ConfigEditor {
     }
 
     /// Sends what [`Self::holds_unsent`] tells of, as Enter in each box would, for a save to
-    /// follow; true when an edit went out.
+    /// follow; true when an edit went out. Where the folder takes no edits every box keeps its
+    /// text and nothing goes out.
     pub fn commit_unsent(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.keeps_typing(cx) {
+            return false;
+        }
         let mut sent = self.commit_pending_secret(cx);
         let contract = self.contract.clone();
         if let Some(edit) = contract.and_then(|c| c.update(cx, |c, cx| c.take_pending(cx))) {
@@ -825,6 +829,17 @@ impl ConfigEditor {
             sent = true;
         }
         sent
+    }
+
+    // Whether the boxes hold text that has to stay in them, since the folder takes no edits now.
+    fn keeps_typing(&self, cx: &mut Context<Self>) -> bool {
+        self.holds_unsent(cx)
+            && (self.workspace).update(cx, |w, cx| w.refuses_edits(&self.root, cx))
+    }
+
+    /// Whether `view` is the tag field of these settings.
+    pub(crate) fn has(&self, view: EntityId) -> bool {
+        (self.tags.as_ref()).is_some_and(|t| t.entity_id() == view)
     }
 
     fn holds_tag(&self, cx: &App) -> bool {

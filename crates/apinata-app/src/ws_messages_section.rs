@@ -95,9 +95,15 @@ impl WsMessagesSection {
         // Core trims titles, so a title goes out only once typing is done: on Enter or when
         // the field loses focus, never per keystroke.
         subs.extend([
-            held_text::watch(&title, window, cx, |this: &mut Self, _, window, cx| {
-                this.commit_title(window, cx)
-            }),
+            held_text::watch(
+                &title,
+                window,
+                cx,
+                Self::holds_title,
+                |this: &mut Self, _, window, cx| {
+                    this.commit_title(window, cx);
+                },
+            ),
             cx.subscribe_in(
                 &type_select,
                 window,
@@ -296,8 +302,12 @@ impl WsMessagesSection {
     }
 
     // Sends the title typed. It is stored trimmed, or as `message N` when blank, and the field
-    // then shows it as stored.
-    fn commit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    // then shows it as stored. False when the folder takes no edits and the field keeps the
+    // title: the caller must then not show another message in its place.
+    fn commit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.holds_title(cx) && held_text::refused(cx) {
+            return false;
+        }
         let edit = self.take_title(cx);
         let stored = (self.title_shown.as_ref())
             .filter(|(index, title)| self.messages.get(*index).is_some_and(|m| m.title == *title));
@@ -307,6 +317,7 @@ impl WsMessagesSection {
         if let Some(edit) = edit {
             cx.emit(SectionEdit::new(edit));
         }
+        true
     }
 
     // Sends `next` when it differs, keeping it as the list shown until the snapshot echoes it.
@@ -338,7 +349,9 @@ impl WsMessagesSection {
 
     // Moves the shown message by `step` places, staying inside the list.
     fn shift(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_title(window, cx);
+        if !self.commit_title(window, cx) {
+            return;
+        }
         let Some((index, _)) = self.current() else {
             return;
         };
@@ -378,7 +391,9 @@ impl WsMessagesSection {
                         .child(message.title.clone()),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.commit_title(window, cx);
+                    if !this.commit_title(window, cx) {
+                        return;
+                    }
                     let next = ws_messages::select(&this.messages, ix);
                     this.send(next, cx);
                 })),
@@ -442,7 +457,9 @@ fn type_rows(current: &str) -> Vec<IdItem> {
 impl Render for WsMessagesSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let add = cx.listener(|this, _, window, cx| {
-            this.commit_title(window, cx);
+            if !this.commit_title(window, cx) {
+                return;
+            }
             let (next, _) = ws_messages::add(&this.messages);
             this.send(next, cx);
         });

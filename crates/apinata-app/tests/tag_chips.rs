@@ -80,3 +80,13 @@ fn loading_normalises_and_leaves_pending_text_alone() {
     assert_eq!(c.chips(), ["x", "y"]);
     assert_eq!(c.pending(), "typing");
 }
+
+#[test]
+fn text_kept_whole_becomes_one_chip_for_each_part_on_enter() {
+    let mut c = chips(&["old"]);
+    c.hold("a, b,old".into());
+    assert_eq!((c.chips().len(), c.pending()), (1, "a, b,old"));
+    assert!(c.enter());
+    assert_eq!(c.chips(), ["old", "a", "b"]);
+    assert_eq!(c.pending(), "");
+}

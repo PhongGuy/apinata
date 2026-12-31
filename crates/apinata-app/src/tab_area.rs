@@ -16,9 +16,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Action, Anchor, AnyElement, AnyView, App, Bounds, DragMoveEvent, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, MouseButton, Pixels, Role, ScrollHandle, SharedString, StyleRefinement,
-    Subscription, TestSupportExt, Window, actions, div, relative, rems,
+    Action, Anchor, AnyElement, AnyView, App, Bounds, DragMoveEvent, Empty, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, MouseButton, Pixels, Role, ScrollHandle, SharedString,
+    StyleRefinement, Subscription, TestSupportExt, Window, actions, div, relative, rems,
 };
 
 use crate::broken_view::BrokenView;
@@ -2384,6 +2384,22 @@ impl TabArea {
             Some(TabView::Config(editor)) => editor.read(cx).holds_unsent(cx),
             _ => false,
         }
+    }
+
+    /// Whether text typed in a box of `view`, an editor or a part of one, has to stay there
+    /// because its folder takes no edits now; see [`Workspace::refuses_edits`].
+    pub(crate) fn refuses_typing(&self, view: EntityId, cx: &mut Context<Self>) -> bool {
+        // `view` asks while it is being updated, so only its id is looked at.
+        let root = (self.workspace.read(cx).tabs().entries().iter())
+            .find(|e| {
+                (self.editors.get(&e.id)).is_some_and(|(_, tab)| match tab {
+                    TabView::Request(ed) => ed.entity_id() == view || ed.read(cx).has(view, cx),
+                    TabView::Config(ed) => ed.read(cx).has(view),
+                    _ => false,
+                })
+            })
+            .map(|e| e.root.clone());
+        root.is_some_and(|root| (self.workspace).update(cx, |w, cx| w.refuses_edits(&root, cx)))
     }
 
     /// Sends the edits that boxes still being typed in, in the request and settings tabs of

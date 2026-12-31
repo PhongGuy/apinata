@@ -31,9 +31,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyView, App, Bounds, ClickEvent, ClipboardItem, Div, ElementId, Empty, Entity,
-    FocusHandle, Focusable, Global, HighlightStyle, Pixels, Point, Rems, Role, ScrollHandle,
-    SharedString, Stateful, StyleRefinement, StyledText, Subscription, Task, TestSupportExt,
-    WeakFocusHandle, Window, actions, canvas, div, relative, rems,
+    EntityId, FocusHandle, Focusable, Global, HighlightStyle, Pixels, Point, Rems, Role,
+    ScrollHandle, SharedString, Stateful, StyleRefinement, StyledText, Subscription, Task,
+    TestSupportExt, WeakFocusHandle, Window, actions, canvas, div, relative, rems,
 };
 
 use crate::app::AppState;
@@ -850,6 +850,7 @@ impl RequestEditor {
                 &custom_method,
                 window,
                 cx,
+                |this: &Self, cx: &App| this.held_method(cx).is_some(),
                 |this: &mut Self, _, window, cx| {
                     this.commit_custom_method(window, cx);
                     // Enter hands the keyboard back to the picker; a blur leaves focus where the
@@ -2642,8 +2643,12 @@ impl RequestEditor {
     }
 
     /// Sends what [`Self::holds_unsent`] tells of, as Enter in each box would, for a save to
-    /// follow; true when an edit went out.
+    /// follow; true when an edit went out. Where the folder takes no edits every box keeps its
+    /// text and nothing goes out.
     pub fn commit_unsent(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.keeps_typing(cx) {
+            return false;
+        }
         let mut sent = self.commit_pending_secret(cx);
         let tags = self.settings.read(cx).tags().clone();
         if let Some(tags) = tags.update(cx, |t, cx| t.take_tag(cx)) {
@@ -2662,6 +2667,26 @@ impl RequestEditor {
             sent |= self.custom_sent.is_some();
         }
         self.commit_held_title(cx) || sent
+    }
+
+    // Whether the boxes hold text that has to stay in them, since the folder takes no edits now.
+    fn keeps_typing(&self, cx: &mut Context<Self>) -> bool {
+        let Some((root, _)) = self.target(cx) else {
+            return false;
+        };
+        self.holds_unsent(cx) && (self.workspace).update(cx, |w, cx| w.refuses_edits(&root, cx))
+    }
+
+    /// Whether `view` is a part of this editor with a box that holds its text back.
+    pub(crate) fn has(&self, view: EntityId, cx: &App) -> bool {
+        [
+            self.settings.read(cx).tags().entity_id(),
+            self.ws_messages.entity_id(),
+            self.sio_messages.entity_id(),
+            self.grpc_messages.entity_id(),
+            self.mcp_calls.entity_id(),
+        ]
+        .contains(&view)
     }
 
     // Sends the title still typed in a message or call, if any; true when an edit went out.

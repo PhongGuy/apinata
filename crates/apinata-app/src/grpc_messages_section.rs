@@ -163,11 +163,17 @@ impl GrpcMessagesSection {
         // Core keeps titles as typed, so a title goes out only once typing is done: on Enter
         // or when the field loses focus, never per keystroke.
         let subs = [
-            held_text::watch(&title, window, cx, |this: &mut Self, title, window, cx| {
-                if let Some(index) = this.cards.iter().position(|c| c.title == *title) {
-                    this.commit_title(index, window, cx);
-                }
-            }),
+            held_text::watch(
+                &title,
+                window,
+                cx,
+                Self::holds_titles,
+                |this: &mut Self, title, window, cx| {
+                    if let Some(index) = this.cards.iter().position(|c| c.title == *title) {
+                        this.commit_title(index, window, cx);
+                    }
+                },
+            ),
             cx.subscribe(&body, |this, body, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Some(index) = this.cards.iter().position(|c| c.body == body)
