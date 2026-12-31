@@ -500,6 +500,7 @@ struct Driver {
     /// A reader's checks in a row that could not tell a file a pull left from an outside edit.
     unclear: u32,
     /// The files that a branch switch waits for, as the last try to write them left them.
+    /// The folders above them are here too.
     tried: HashMap<PathBuf, Option<Stamp>>,
     /// Since when a pull or a switch elsewhere has held up every try.
     locked_since: Option<Instant>,
@@ -665,12 +666,13 @@ impl Driver {
             }
             if let Some(back) = self.act(action) {
                 if matches!(back, TeamEvent::NotWritten { .. }) {
-                    let files = switch_files(&self.config.root, &self.opts).unwrap_or_default();
-                    let left = files.into_iter().map(|file| {
-                        let now = stamp(&file);
-                        (file, now)
-                    });
-                    self.tried = left.collect();
+                    let root = &self.config.root;
+                    let files = switch_files(root, &self.opts).unwrap_or_default();
+                    // Some systems also name the folder of a file that changed.
+                    let paths = files
+                        .iter()
+                        .flat_map(|file| file.ancestors().take_while(|at| at.starts_with(root)));
+                    self.tried = paths.map(|at| (at.to_path_buf(), stamp(at))).collect();
                 }
                 actions.extend(self.machine.handle(back));
             }

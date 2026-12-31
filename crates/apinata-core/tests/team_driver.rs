@@ -1552,6 +1552,12 @@ fn a_try_on_a_full_disk_does_not_wake_the_sync() {
         assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}");
         assert!(says_that_a_switch_waits(&sync), "{role:?}");
 
+        // Some systems also name the folder of a file that changed.
+        sync.changed_at(vec![col.join("ro"), file.clone()]);
+        sync.changed_at(vec![col.join("ro")]);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}: the folder");
+
         // Another file with it, or the person's own change to this one, is no write of the try.
         write(&col, "own.txt", "mine\n");
         sync.changed_at(vec![file.clone(), col.join("own.txt")]);
