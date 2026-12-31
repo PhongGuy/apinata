@@ -288,7 +288,8 @@ fn a_squash_stops_when_another_window_pulled_meanwhile() {
 
 /// What every gate says while `ro/gone.yml` is stuck, up to the system's reason.
 #[cfg(unix)]
-const STUCK: &str = "ro/gone.yml is not in the version you have checked out, but the old file could not be removed here: ";
+const STUCK: &str = "ro/gone.yml is not in the version you have checked out, but the old file could not be \
+     removed here: ";
 /// What the pull that left it says instead, before [`DONE`].
 #[cfg(unix)]
 const TEAM: &str =

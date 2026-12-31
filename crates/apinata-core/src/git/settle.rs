@@ -31,7 +31,8 @@ const LEFT_REF: &str = "refs/worktree/apinata-left";
 const LOCK: &str = "apinata-move.lock";
 /// How the names of the folders in the git dir start that an end is written to.
 pub(super) const FOLDER: &str = "apinata-move-";
-pub(super) const BUSY: &str = "Another Apinata window or command is finishing a pull or a branch switch here. Try again in a moment.";
+pub(super) const BUSY: &str = "Another Apinata window or command is finishing a pull or a branch switch here. \
+     Try again in a moment.";
 
 /// The call that lists where two commits differ, with modes and ids.
 const RAW_DIFF: [&str; 6] = [

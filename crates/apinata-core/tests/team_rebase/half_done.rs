@@ -272,8 +272,8 @@ fn a_users_link_is_not_written_through() {
     };
     assert_eq!(
         told,
-        "A pull or a branch switch was interrupted, and f is in the way of a file that belongs there. \
-         Nothing is lost. Move it away, then try again."
+        "A pull or a branch switch was interrupted, and f is in the way of a file that belongs \
+         there. Nothing is lost. Move it away, then try again."
     );
     assert_eq!(text(&outside, "r.yml"), "new te");
     assert!(marked(&sb, &h.col));
@@ -314,7 +314,8 @@ fn a_live_move_is_not_undone() {
     };
     assert_eq!(
         told,
-        "Another Apinata window or command is finishing a pull or a branch switch here. Try again in a moment."
+        "Another Apinata window or command is finishing a pull or a branch switch here. \
+         Try again in a moment."
     );
     assert_eq!(text(&h.col, "f/r.yml"), "new te");
     assert!(marked(&sb, &h.col));
@@ -768,8 +769,8 @@ fn an_undo_waits_until_my_merge_is_aborted() {
     sb.git(&h.col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
     assert_eq!(
         told(settle_move(&h.col, &sb.options())),
-        "A pull or a branch switch was interrupted, and a merge is still open here. Nothing is lost. \
-         Abort the merge instead of committing it, then try again."
+        "A pull or a branch switch was interrupted, and a merge is still open here. Nothing \
+         is lost. Abort the merge instead of committing it, then try again."
     );
     assert!(commit_all(&h.col, "m", &sb.options()).is_err());
     assert!(h.col.join(".git/MERGE_HEAD").exists() && marked(&sb, &h.col));
@@ -803,8 +804,8 @@ fn an_undo_waits_until_my_conflicts_are_resolved() {
     write(&h.col, "gone.yml", "mine\n");
     assert_eq!(
         told(settle_move(&h.col, &sb.options())),
-        "A pull or a branch switch was interrupted, and some files still have conflicts from git. Nothing is \
-         lost. Resolve them, then try again."
+        "A pull or a branch switch was interrupted, and some files still have conflicts from \
+         git. Nothing is lost. Resolve them, then try again."
     );
     assert!(!sb.git(&h.col, &["ls-files", "-u"]).is_empty());
     sb.git(&h.col, &["add", "gone.yml"]);
