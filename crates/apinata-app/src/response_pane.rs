@@ -2739,7 +2739,7 @@ impl ResponsePane {
             };
             // A ghost button like the row's other actions, so Tab reaches it; the slot around it
             // is what shrinks.
-            let button = Button::new("response-redirects")
+            let button = ui::IconButton::new("response-redirects")
                 .solid_ring(cx)
                 .ghost()
                 .compact()
@@ -3052,7 +3052,10 @@ impl ResponsePane {
                     cx.notify();
                 }));
             let text = message.clone();
-            let copy = error_action("response-error-details-copy", cx)
+            let copy = ui::IconButton::new("response-error-details-copy")
+                .solid_ring(cx)
+                .border_1()
+                .border_color(cx.theme().input)
                 .small()
                 .icon(IconName::Copy)
                 .label("Copy")
@@ -3310,7 +3313,7 @@ impl ResponsePane {
         let viewing = self.send.read(cx).viewing().is_some();
         let choices = self.compare_menu_choices(cx);
         let pane = cx.entity().downgrade();
-        Button::new("response-more")
+        ui::IconButton::new("response-more")
             .solid_ring(cx)
             .ghost()
             .compact()
@@ -5048,7 +5051,8 @@ impl ResponsePane {
         let tip = label.clone();
         let button = match icon {
             Some(icon) => icon_dropdown(id, icon, label, cx),
-            None => Button::new(id)
+            None => ui::IconButton::new(id)
+                .worded(true)
                 .solid_ring(cx)
                 .ghost()
                 .compact()
@@ -6015,7 +6019,7 @@ impl ResponsePane {
                     .relative()
                     .flex_none()
                     .child(
-                        Button::new("compare-close")
+                        ui::IconButton::new("compare-close")
                             .solid_ring(cx)
                             .ghost()
                             .compact()
@@ -6791,8 +6795,8 @@ fn icon_dropdown(
     icon: AssetIcon,
     label: impl Into<SharedString>,
     cx: &App,
-) -> Button {
-    Button::new(id)
+) -> ui::IconButton {
+    ui::IconButton::new(id)
         .solid_ring(cx)
         .ghost()
         .compact()
@@ -6834,7 +6838,7 @@ fn export_har_button(response: &Response, cx: &App) -> AnyElement {
 // Export as HAR, locked with `blocked` as its reason when there is nothing to export yet.
 fn har_button(blocked: Option<&str>, cx: &App) -> AnyElement {
     // Square like an icon button: a locked one carries a child, which would size it by padding.
-    let button = Button::new("response-export-har")
+    let button = ui::IconButton::new("response-export-har")
         .solid_ring(cx)
         .ghost()
         .compact()

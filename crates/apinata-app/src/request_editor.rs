@@ -4649,7 +4649,7 @@ impl RequestEditor {
 
     // Opens Generate code on this editor's own request, which need not be the active tab.
     fn generate_code_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let button = Button::new("generate-code-button")
+        let button = ui::IconButton::new("generate-code-button")
             .solid_ring(cx)
             .ghost()
             .compact()
@@ -4690,7 +4690,7 @@ impl RequestEditor {
         }
         let label =
             "Certificate checks are off for this request. Cookies are shared with checked sends.";
-        let button = Button::new("tls-unverified-button")
+        let button = ui::IconButton::new("tls-unverified-button")
             .solid_ring(cx)
             .ghost()
             .xsmall()
@@ -5678,7 +5678,7 @@ fn undefined_badge(names: &[SharedString], cx: &App) -> Option<AnyElement> {
     let label = undefined_label(names);
     // The container carries the spoken label and the tooltip; the button inside is the
     // keyboard stop, so Tab reaches it and Enter opens the Variables tab as a click does.
-    let button = Button::new("undefined-variables-button")
+    let button = ui::IconButton::new("undefined-variables-button")
         .solid_ring(cx)
         .ghost()
         .xsmall()

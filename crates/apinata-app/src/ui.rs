@@ -4242,7 +4242,7 @@ impl RenderOnce for DialogX {
             .right(-DIALOG_CLOSE_INSET)
             .child(div().absolute().size_0().track_focus(&anchor))
             .child(
-                Button::new("close")
+                IconButton::new("close")
                     .solid_ring(cx)
                     .small()
                     .ghost()
