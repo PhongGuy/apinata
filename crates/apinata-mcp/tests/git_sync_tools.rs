@@ -589,6 +589,60 @@ async fn a_replaced_history_is_neither_pulled_nor_pushed() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_file_git_cannot_replace_gets_no_word_about_credentials() {
+    let sb = Sandbox::new();
+    let (server, bare) = tracking(&sb).await;
+    let root = server.root();
+    server.write("ro/list.txt", "old\n");
+    sb.commit_all(root, "ro");
+    sb.git(root, &["push", "-q"]);
+    let mate = sb.path().join("mate");
+    let url = bare.to_str().expect("utf-8");
+    sb.git(sb.path(), &["clone", "-q", url, "mate"]);
+    write(&mate, "ro/list.txt", "new\n");
+    // Git only gives up a switch over a folder it cannot make; an old file alone does not stop it.
+    write(&mate, "ro/sub/new.txt", "new\n");
+    sb.commit_all(&mate, "change");
+    sb.git(&mate, &["push", "-q", "origin", "main", "main:other"]);
+    sb.git(root, &["fetch", "-q"]);
+    let guard = common::ModeGuard::set(root.join("ro"), 0o555);
+    let pulled = server.err("git_pull", json!({})).await;
+    let switched = server
+        .err("git_switch_branch", json!({"branch": "origin/other"}))
+        .await;
+    guard.restore();
+    for err in [pulled, switched] {
+        assert!(
+            err.contains("unable to unlink old 'ro/list.txt': Permission denied"),
+            "{err}"
+        );
+        assert!(
+            err.contains("\nMake the folder writable or close the program"),
+            "{err}"
+        );
+        assert!(!err.contains("credential"), "{err}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_key_still_gets_the_sign_in_advice() {
+    let sb = Sandbox::new();
+    let body = "#!/bin/sh\necho 'git@localhost: Permission denied (publickey).' >&2\nexit 255\n";
+    let ssh = sb.fake_tool("refusing", "ssh", body).join("ssh");
+    let env = [("GIT_SSH_COMMAND", ssh.to_str().expect("utf-8"))];
+    let server = tracking_url_with(&sb, "git@localhost:r.git", &env).await;
+    for tool in ["git_pull", "git_push"] {
+        let err = server.err(tool, json!({})).await;
+        assert!(
+            err.contains("Set up a credential helper or ssh-agent"),
+            "{tool}: {err}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn git_pull_names_a_file_it_could_not_remove() {
     let sb = Sandbox::new();
     let (server, bare) = tracking(&sb).await;

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use apinata_app::clone_form::{
-    FormError, Opened, auth_hint, check, classify, clone_error_text, default_parent, ensure_parent,
+    FormError, Opened, check, classify, clone_error_text, default_parent, ensure_parent,
     is_unencrypted, no_collection_text, shown_url, suggested_name,
 };
 use apinata_app::persist::{load_json, save_json};
@@ -133,7 +133,13 @@ fn failures_read_as_git_said_plus_one_hint() {
         clone_error_text(&failed("fatal: repository not found")).unwrap(),
         "fatal: repository not found"
     );
-    assert_eq!(auth_hint("all fine"), None);
+    let local = "fatal: could not create work tree dir '/srv/x': Permission denied";
+    assert_eq!(
+        clone_error_text(&failed(local)).unwrap(),
+        format!(
+            "{local}\nMake the folder writable or close the program that uses the file, then try again."
+        )
+    );
     assert_eq!(clone_error_text(&CloneError::Cancelled), None);
     assert!(
         clone_error_text(&CloneError::GitMissing)

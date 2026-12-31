@@ -107,6 +107,46 @@ fn clone_rejects_a_transport_url() {
 
 #[cfg(unix)]
 #[test]
+fn a_clone_into_an_unwritable_folder_names_the_folder_advice() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let origin = sb.origin();
+    let ro = sb.path().join("ro");
+    fs::create_dir(&ro).unwrap();
+    let mode = |mode| fs::set_permissions(&ro, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let out = cli(&sb, sb.path())
+        .args(["git", "clone"])
+        .arg(origin)
+        .arg("ro/col")
+        .assert();
+    mode(0o755);
+    let err = err_text(&out.code(3));
+    assert!(err.contains("Permission denied"), "{err}");
+    assert!(err.contains("hint: make the folder writable"), "{err}");
+    assert!(!err.contains("credential"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unknown_host_key_gets_the_host_key_hint() {
+    let sb = Sandbox::new();
+    let body = "#!/bin/sh\necho 'Host key verification failed.' >&2\nexit 255\n";
+    let bin = sb.fake_tool("sshbin", "ssh", body);
+    let out = cli(&sb, sb.path())
+        .env("PATH", path_with(&bin))
+        .args(["git", "clone", "ssh://git@example.invalid/x.git", "col"])
+        .assert()
+        .code(3);
+    let err = err_text(&out);
+    assert!(
+        err.contains("hint: connect once with ssh to accept the host key, then try again."),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn an_auth_failure_shows_the_hint_and_never_prints_the_password() {
     let sb = Sandbox::new();
     let bin = sb.fake_tool("sshbin", "ssh", "#!/bin/sh\ndir=${0%/*}\nprintf '%s\\n' \"$@\" > \"$dir/ssh-args\"\necho 'Permission denied (publickey).' >&2\nexit 255\n");

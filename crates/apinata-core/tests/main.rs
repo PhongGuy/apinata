@@ -242,6 +242,7 @@ mod failed_send_timeline;
 mod file_replace;
 mod fileless_secrets;
 mod fixtures_vendored;
+mod git_advice;
 mod git_branch;
 mod git_clone;
 mod git_clone_env;

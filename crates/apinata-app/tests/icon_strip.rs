@@ -1,6 +1,7 @@
 //! The icon strip along the window's left edge: where it stands, whose width it takes, what
 //! its buttons run and how the keyboard walks them.
 
+use crate::escape_from_sidebar::http_running;
 use crate::support;
 
 use apinata_app::command::{Command, TreeOp};
@@ -9,7 +10,7 @@ use apinata_app::request_editor::TabAreaRoom;
 use apinata_app::settings::ThemeChoice;
 use apinata_app::style::{SideRoom, side_room};
 use apinata_app::theme::next_theme;
-use apinata_core::ItemPath;
+use apinata_core::{ItemPath, Outcome};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -830,9 +831,15 @@ fn a_remembered_button_that_gets_locked_is_no_tab_stop(cx: &mut TestAppContext) 
 
 // The boxes painted in the raised fill, a tooltip's among them.
 fn raised(cx: &mut TestAppContext, s: &Started) -> Vec<Bounds<Pixels>> {
+    cx.update_window(s.win, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    raised_now(cx, s)
+}
+
+// The same boxes in the last drawn frame, whatever has changed since.
+fn raised_now(cx: &mut TestAppContext, s: &Started) -> Vec<Bounds<Pixels>> {
     use gpui_kit::component::ActiveTheme as _;
     cx.update_window(s.win, |_, w, cx| {
-        w.render_frame(cx);
         let fill: gpui_kit::Background = cx.theme().popover.into();
         let scale = w.scale_factor();
         whole_quads(w)
@@ -1047,4 +1054,337 @@ fn enter_on_requests_hides_and_shows_with_the_focus_unmoved(cx: &mut TestAppCont
         assert_eq!(shows(cx), want);
         assert_eq!(at(cx, &s), Some("strip-requests"), "sidebar {want}");
     }
+}
+
+// Each button's popup for the keyboard, by the id of its words.
+const TIPS: [(&str, &str); 7] = [
+    ("strip-requests", "strip-requests-tip"),
+    ("strip-search", "strip-search-tip"),
+    ("strip-environments", "strip-environments-tip"),
+    ("strip-history", "strip-history-tip"),
+    ("strip-cookies", "strip-cookies-tip"),
+    ("strip-preferences", "strip-preferences-tip"),
+    ("strip-theme", "strip-theme-tip"),
+];
+
+// The buttons whose keyboard popup the last drawn frame shows. Nothing here draws a frame of
+// its own, so a popup the app asked no redraw for is missing.
+fn tips(cx: &mut TestAppContext, s: &Started) -> Vec<&'static str> {
+    cx.update_window(s.win, |_, w, _| {
+        TIPS.into_iter()
+            .filter(|(_, tip)| w.try_find(*tip).is_some())
+            .map(|(id, _)| id)
+            .collect()
+    })
+    .unwrap()
+}
+
+// Where `id` stood in the last drawn frame.
+fn stood(cx: &mut TestAppContext, s: &Started, id: &'static str) -> Bounds<Pixels> {
+    cx.update_window(s.win, |_, w, _| w.find(id).bounds())
+        .unwrap()
+}
+
+// The focused strip button in the last drawn frame.
+fn ringed(cx: &mut TestAppContext, s: &Started) -> Option<&'static str> {
+    STRIP.iter().copied().find(|id| ring_on(cx, s.win, *id))
+}
+
+// A key as the platform sends it, then the one frame that follows if the app asked for it.
+fn step(cx: &mut TestAppContext, s: &Started, k: &str) {
+    platform_press(cx, s.win, k);
+    next_frame(cx, s.win);
+}
+
+// Tabs into the strip from the title bar with real presses, as a keyboard user arrives.
+fn key_into_strip(cx: &mut TestAppContext, s: &Started) -> &'static str {
+    tab_to(cx, s.win, "app-menu");
+    for _ in 0..40 {
+        step(cx, s, "tab");
+        if let Some(id) = ringed(cx, s) {
+            return id;
+        }
+    }
+    panic!("Tab never reached the strip");
+}
+
+// Lets `ms` pass a little at a time, drawing only the frames the app asks for.
+fn pass(cx: &mut TestAppContext, s: &Started, ms: u64) {
+    for _ in 0..ms.div_ceil(100) {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        next_frame(cx, s.win);
+    }
+}
+
+fn point_at(cx: &mut TestAppContext, s: &Started, to: Point<Pixels>) {
+    VisualTestContext::from_window(s.win, cx).simulate_mouse_move(to, None, Modifiers::default());
+    next_frame(cx, s.win);
+}
+
+// The raised box around the words of `id`'s keyboard popup.
+fn card_of(cx: &mut TestAppContext, s: &Started, id: &'static str) -> Bounds<Pixels> {
+    let tip = TIPS.into_iter().find(|(b, _)| *b == id).unwrap().1;
+    let words = stood(cx, s, tip);
+    raised_now(cx, s)
+        .into_iter()
+        .filter(|b| b.contains(&words.origin) && b.contains(&words.center()))
+        .min_by(|a, b| f32::from(a.size.width).total_cmp(&f32::from(b.size.width)))
+        .unwrap_or_else(|| panic!("no card around {words:?}"))
+}
+
+#[gpui_kit::test]
+fn the_focused_icon_shows_its_name_without_a_forced_redraw(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    assert_eq!(tips(cx, &s), Vec::<&str>::new());
+    assert_eq!(key_into_strip(cx, &s), "strip-requests");
+    assert_eq!(tips(cx, &s), ["strip-requests"], "Tab shows the first");
+    for want in &STRIP[1..] {
+        step(cx, &s, "down");
+        assert_eq!(tips(cx, &s), [*want], "Down swaps it for the next");
+    }
+    step(cx, &s, "tab");
+    assert_eq!(ringed(cx, &s), None);
+    assert_eq!(tips(cx, &s), Vec::<&str>::new(), "Tab out takes it away");
+}
+
+// At 200% the last buttons are below the fold, so the popup has to follow a scroll.
+#[gpui_kit::test]
+fn the_keyboard_popup_stands_beside_its_icon_in_a_short_window(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    room(cx, &s, 1440., 480., 2.);
+    key_into_strip(cx, &s);
+    for (k, id) in [("end", "strip-theme"), ("home", "strip-requests")] {
+        step(cx, &s, k);
+        // The strip scrolls to the button in the frame after the one that saw the focus.
+        next_frame(cx, s.win);
+        assert_eq!(tips(cx, &s), [id]);
+        let (button, card) = (stood(cx, &s, id), card_of(cx, &s, id));
+        let strip = stood(cx, &s, "icon-strip");
+        assert!(
+            button.top() >= strip.top() - px(0.5) && button.bottom() <= strip.bottom() + px(0.5),
+            "{id} is in view: {button:?} {strip:?}"
+        );
+        assert!(card.left() >= button.right(), "{id}: {card:?} {button:?}");
+        assert!(
+            (card.center().y - button.center().y).abs() < px(2.),
+            "{id}: {card:?} {button:?}"
+        );
+        assert!(
+            card.top() >= px(0.) && card.bottom() <= px(480.) && card.right() <= px(1440.),
+            "{id}: {card:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_popup_shows_the_shortcut(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    // What the card has beside its words: half a rem of padding and a 1 px border on either
+    // side, and the key when the entry has one.
+    let beside = |cx: &mut TestAppContext, id: &'static str| {
+        let tip = TIPS.into_iter().find(|(b, _)| *b == id).unwrap().1;
+        card_of(cx, &s, id).size.width - stood(cx, &s, tip).size.width
+    };
+    assert_eq!(key_into_strip(cx, &s), "strip-requests");
+    let with_key = beside(cx, "strip-requests");
+    step(cx, &s, "end");
+    let without = beside(cx, "strip-theme");
+    let padding = cx
+        .update_window(s.win, |_, w, _| rems(1.).to_pixels(w.rem_size()))
+        .unwrap();
+    assert!(
+        near(without, f32::from(padding) + 2.),
+        "Theme has no key: {without:?}, padding {padding:?}"
+    );
+    assert!(with_key > without + px(16.), "{with_key:?} {without:?}");
+}
+
+#[gpui_kit::test]
+fn escape_hides_the_popup_before_it_cancels_a_request(cx: &mut TestAppContext) {
+    let (_server, _col, s, ed) = http_running(cx);
+    cx.update_window(s.win, |_, w, _| w.activate_window())
+        .unwrap();
+    room(cx, &s, 1280., 800., 1.);
+    let sending =
+        |cx: &mut TestAppContext| ed.read_with(cx, |e, cx| e.send_model().read(cx).is_sending());
+    let id = key_into_strip(cx, &s);
+    assert_eq!(tips(cx, &s), [id]);
+    step(cx, &s, "escape");
+    assert_eq!(tips(cx, &s), Vec::<&str>::new(), "Escape hides it");
+    assert_eq!(ringed(cx, &s), Some(id), "the focus stays");
+    assert!(sending(cx), "the request runs on");
+    step(cx, &s, "down");
+    step(cx, &s, "up");
+    assert_eq!(tips(cx, &s), [id], "coming back shows it again");
+    step(cx, &s, "escape");
+    assert_eq!(tips(cx, &s), Vec::<&str>::new());
+    assert!(sending(cx));
+    step(cx, &s, "escape");
+    assert_eq!(ringed(cx, &s), Some(id));
+    let model = ed.read_with(cx, |e, _| e.send_model().clone());
+    assert_eq!(finished(cx, &model).outcome, Outcome::Cancelled);
+}
+
+#[gpui_kit::test]
+fn a_click_hides_the_popup(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    for on in ["url", "strip-theme"] {
+        let id = key_into_strip(cx, &s);
+        assert_eq!(tips(cx, &s), [id], "before the click on {on}");
+        platform_click(cx, s.win, on);
+        next_frame(cx, s.win);
+        assert_eq!(tips(cx, &s), Vec::<&str>::new(), "after a click on {on}");
+    }
+}
+
+// The wheel moves the icon away from under its popup in a low window.
+#[gpui_kit::test]
+fn a_scroll_over_the_strip_hides_the_popup(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent};
+    let (_col, s) = ready(cx);
+    room(cx, &s, 1440., 480., 2.);
+    let id = key_into_strip(cx, &s);
+    next_frame(cx, s.win);
+    assert_eq!(tips(cx, &s), [id]);
+    let wheel = ScrollEvent {
+        position: stood(cx, &s, "icon-strip").center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        ..Default::default()
+    };
+    cx.update_window(s.win, |_, w, cx| {
+        w.dispatch_event(wheel.to_platform_input(), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    assert_eq!(tips(cx, &s), Vec::<&str>::new());
+}
+
+#[gpui_kit::test]
+fn focus_given_back_after_a_mouse_close_shows_no_popup(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    key_into_strip(cx, &s);
+    step(cx, &s, "end");
+    step(cx, &s, "up");
+    let open = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    };
+    assert_eq!(tips(cx, &s), ["strip-preferences"]);
+    for (by_mouse, after) in [(true, &[][..]), (false, &["strip-preferences"][..])] {
+        step(cx, &s, "enter");
+        pass(cx, &s, 400);
+        assert!(open(cx), "Enter opens Preferences");
+        assert_eq!(tips(cx, &s), Vec::<&str>::new(), "the dialog hides it");
+        match by_mouse {
+            true => platform_click(cx, s.win, "close"),
+            false => platform_press(cx, s.win, "escape"),
+        }
+        pass(cx, &s, 800);
+        assert!(!open(cx), "closed, by mouse: {by_mouse}");
+        assert_eq!(ringed(cx, &s), Some("strip-preferences"), "{by_mouse}");
+        assert_eq!(tips(cx, &s), after, "closed by mouse: {by_mouse}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_mouse_and_the_keyboard_never_leave_two_popups(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let before = raised_now(cx, &s);
+    let new = |cx: &mut TestAppContext| {
+        let mut now = raised_now(cx, &s);
+        now.retain(|b| !before.contains(b));
+        now.len()
+    };
+    key_into_strip(cx, &s);
+    assert_eq!((tips(cx, &s), new(cx)), (vec!["strip-requests"], 1));
+    let history = stood(cx, &s, "strip-history").center();
+    point_at(cx, &s, history);
+    assert_eq!(tips(cx, &s), Vec::<&str>::new(), "the pointer takes over");
+    pass(cx, &s, 1000);
+    assert_eq!((tips(cx, &s).len(), new(cx)), (0, 1), "the pointer's own");
+    step(cx, &s, "down");
+    assert_eq!(tips(cx, &s), ["strip-search"], "the keyboard takes over");
+    pass(cx, &s, 1000);
+    assert_eq!((tips(cx, &s), new(cx)), (vec!["strip-search"], 1));
+}
+
+#[gpui_kit::test]
+fn names_in_the_strip_mean_no_popup(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let id = key_into_strip(cx, &s);
+    assert_eq!(tips(cx, &s), [id]);
+    set_prefs(cx, |p| p.show_strip_names = true);
+    next_frame(cx, s.win);
+    assert_eq!(tips(cx, &s), Vec::<&str>::new());
+    step(cx, &s, "down");
+    assert_eq!(ringed(cx, &s), Some("strip-search"));
+    assert_eq!(tips(cx, &s), Vec::<&str>::new());
+    set_prefs(cx, |p| p.show_strip_names = false);
+    next_frame(cx, s.win);
+    assert_eq!(tips(cx, &s), ["strip-search"]);
+}
+
+#[gpui_kit::test]
+fn an_inactive_window_shows_no_popup(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    let id = key_into_strip(cx, &s);
+    assert_eq!(tips(cx, &s), [id]);
+    let away_and_back = |cx: &mut TestAppContext| {
+        VisualTestContext::from_window(s.win, cx).deactivate_window();
+        next_frame(cx, s.win);
+        let away = tips(cx, &s);
+        cx.update_window(s.win, |_, w, _| w.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        next_frame(cx, s.win);
+        (away.len(), tips(cx, &s))
+    };
+    assert_eq!(away_and_back(cx), (0, vec![id]));
+    step(cx, &s, "escape");
+    assert_eq!(away_and_back(cx), (0, vec![]), "dismissed stays dismissed");
+}
+
+#[gpui_kit::test]
+fn the_popup_changes_nothing_a_screen_reader_hears(cx: &mut TestAppContext) {
+    let (_col, s) = ready(cx);
+    VisualTestContext::from_window(s.win, cx).simulate_accessibility_activation();
+    key_into_strip(cx, &s);
+    step(cx, &s, "down");
+    // The Search button as announced, and how many nodes carry its name.
+    let heard = |cx: &mut TestAppContext| {
+        let json = cx
+            .update_window(s.win, |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+                w.debug_a11y_tree_json()
+            })
+            .unwrap()
+            .expect("a tree was sent");
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let named: Vec<_> = (tree["nodes"].as_object().unwrap().values())
+            .filter(|n| n["aria"]["label"] == "Search collection…")
+            .map(|n| n["aria"].clone())
+            .collect();
+        let about = cx
+            .update_window(s.win, |_, w, _| {
+                let button = w.find("strip-search");
+                (
+                    button.label().map(str::to_owned),
+                    button.description().map(str::to_owned),
+                )
+            })
+            .unwrap();
+        (named, about)
+    };
+    assert_eq!(tips(cx, &s), ["strip-search"]);
+    let with = heard(cx);
+    assert_eq!(tips(cx, &s), ["strip-search"]);
+    assert_eq!(with.0.len(), 1, "only the button has the name: {with:?}");
+    step(cx, &s, "escape");
+    assert_eq!(tips(cx, &s), Vec::<&str>::new());
+    assert_eq!(heard(cx), with);
 }

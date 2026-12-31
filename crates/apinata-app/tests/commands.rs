@@ -459,6 +459,7 @@ fn today() -> Vec<Triple> {
         ),
         ("escape".into(), "sidebar::ClearFilter", "Sidebar"),
         ("escape".into(), "zed::NoAction", "SidebarActions"),
+        ("escape".into(), "icon_strip::HideStripTip", "IconStrip"),
         ("down".into(), "sidebar::EnterTree", "SidebarFilter > Input"),
         ("shift-up".into(), "sidebar::ExtendUp", "Sidebar > Tree"),
         ("shift-down".into(), "sidebar::ExtendDown", "Sidebar > Tree"),

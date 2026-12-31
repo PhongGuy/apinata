@@ -294,6 +294,28 @@ fn a_hook_refusal_without_findings_is_another_failure() {
 }
 
 #[test]
+fn a_file_git_cannot_replace_tells_the_team_member_what_to_do() {
+    let stderr = "error: unable to unlink old 'a.yml': Permission denied";
+    let got = classify(&failed(stderr));
+    let SyncFailure::Other { message } = got else {
+        panic!("{got:?}")
+    };
+    assert_eq!(
+        message,
+        format!(
+            "{stderr}\nMake the folder writable or close the program that uses the file, then try again."
+        )
+    );
+}
+
+#[test]
+fn a_team_member_hears_nothing_of_credential_helpers() {
+    let stderr = "fatal: Authentication failed for 'http://127.0.0.1:8080/git/t/w.git/'";
+    let message = stderr.to_owned();
+    assert_eq!(classify(&failed(stderr)), SyncFailure::Other { message });
+}
+
+#[test]
 fn messages_never_carry_a_token() {
     let got = classify(&failed(&format!("fatal: boom for Bearer {TOKEN}")));
     let SyncFailure::Other { message } = got else {
