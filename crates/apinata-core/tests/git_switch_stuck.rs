@@ -607,29 +607,52 @@ fn a_reflog_word_from_outside_does_not_hide_an_old_file() {
 #[cfg(unix)]
 #[test]
 fn without_a_reflog_a_file_that_may_be_somebodys_stays_and_is_named() {
+    for (more, ends_on) in [(":", "feature"), ("git switch -q -c other", "other")] {
+        let sb = Sandbox::new();
+        let root = repo(&sb, Stuck::Old);
+        let checked = rev(&sb, &root, "feature");
+        sb.git(&root, &["switch", "-q", "feature"]);
+        write(&root, "ro/x.yml", "old text\n");
+        sb.commit_all(&root, "newer");
+        let newer = rev(&sb, &root, "HEAD");
+        sb.git(&root, &["switch", "-q", "main"]);
+        sb.git(&root, &["update-ref", "refs/heads/feature", &checked]);
+        fs::remove_file(root.join(".git/logs/HEAD")).unwrap();
+        sb.git(&root, &["config", "core.logAllRefUpdates", "false"]);
+        untracks(&sb, "ro/x.yml", more);
+        let change = format!(
+            "'{}' update-ref refs/heads/feature {newer}",
+            real_git().display()
+        );
+        let (opts, _) = wrapped(&sb, "moves", "switch", &change, ":");
+        let left = to_feature(&root, &opts).unwrap().left;
+        assert_eq!(branch(&sb, &root), ends_on);
+        assert_eq!(text(&root, "ro/x.yml"), "old text\n");
+        assert_eq!(left.as_deref(), Some(UNSURE));
+        assert_eq!(records(&sb, &root), "");
+    }
+}
+
+#[cfg(unix)]
+const UNSURE: &str = "The switch to feature is done. Not in the version you have checked out, but \
+                      still here: ro/x.yml. Apinata can't tell whether that is old or kept on \
+                      purpose. Look before you commit, and delete what is old.";
+
+// HEAD ends at the commit that was checked, but the switch did not start where it was checked.
+#[cfg(unix)]
+#[test]
+fn a_file_taken_out_of_git_right_before_the_switch_stays_and_is_named() {
     let sb = Sandbox::new();
     let root = repo(&sb, Stuck::Old);
+    let real = real_git();
+    let real = real.display();
+    let change = format!("'{real}' rm -q --cached ro/x.yml; '{real}' commit -q -m taken");
+    let (opts, _) = wrapped(&sb, "takes", "switch", &change, ":");
     let checked = rev(&sb, &root, "feature");
-    sb.git(&root, &["switch", "-q", "feature"]);
-    write(&root, "ro/x.yml", "old text\n");
-    sb.commit_all(&root, "newer");
-    let newer = rev(&sb, &root, "HEAD");
-    sb.git(&root, &["switch", "-q", "main"]);
-    sb.git(&root, &["update-ref", "refs/heads/feature", &checked]);
-    fs::remove_file(root.join(".git/logs/HEAD")).unwrap();
-    sb.git(&root, &["config", "core.logAllRefUpdates", "false"]);
-    untracks(&sb, "ro/x.yml", ":");
-    let change = format!(
-        "'{}' update-ref refs/heads/feature {newer}",
-        real_git().display()
-    );
-    let (opts, _) = wrapped(&sb, "moves", "switch", &change, ":");
     let left = to_feature(&root, &opts).unwrap().left;
+    assert_eq!(rev(&sb, &root, "HEAD"), checked);
     assert_eq!(text(&root, "ro/x.yml"), "old text\n");
-    let said = "You are on feature now. Not in its last commit, but still here: ro/x.yml. Apinata \
-                can't tell whether that is old or kept on purpose. Look before you commit, and \
-                delete what is old.";
-    assert_eq!(left.as_deref(), Some(said));
+    assert_eq!(left.as_deref(), Some(UNSURE));
     assert_eq!(records(&sb, &root), "");
 }
 

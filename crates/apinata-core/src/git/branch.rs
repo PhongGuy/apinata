@@ -916,20 +916,22 @@ impl Ends {
     /// HEAD itself, since a hook or another program can commit or switch right after, and a file
     /// that this takes out of git is no old one. `None` when nobody can tell.
     fn landed(&self, top: &Path, earlier: Option<&[String]>, opts: &GitOptions) -> Option<String> {
-        let ours = || {
-            let (earlier, now) = (earlier?, reflog(top, opts)?);
-            // The newest come first. The oldest new one is ours if it also says so.
-            let (new, old) = now.split_at_checked(now.len().checked_sub(earlier.len())?)?;
-            let (commit, words) = new.last().filter(|_| old == earlier)?.split_once(' ')?;
-            let from = match &self.before {
-                Some(before) => before.strip_prefix("refs/heads/").unwrap_or(before),
-                None => self.local.as_deref()?,
-            };
-            let said = format!("}} checkout: moving from {from} to {}", self.name());
-            words.ends_with(&said).then(|| commit.to_owned())
+        let now = reflog(top, opts);
+        let (Some(earlier), Some(now)) = (earlier, now.filter(|now| Some(&now[..]) != earlier))
+        else {
+            // Nothing is written down, so all that is left is that HEAD is where it should be.
+            let head = settle::full_id(top, "HEAD", opts).ok().flatten();
+            return head.filter(|head| *head == self.target);
         };
-        let head = || settle::full_id(top, "HEAD", opts).ok().flatten();
-        ours().or_else(|| head().filter(|head| *head == self.target))
+        // The newest come first. The oldest new one is ours if it also says so.
+        let (new, old) = now.split_at_checked(now.len().checked_sub(earlier.len())?)?;
+        let (commit, words) = new.last().filter(|_| old == earlier)?.split_once(' ')?;
+        let from = match &self.before {
+            Some(before) => before.strip_prefix("refs/heads/").unwrap_or(before),
+            None => self.local.as_deref()?,
+        };
+        let said = format!("}} checkout: moving from {from} to {}", self.name());
+        words.ends_with(&said).then(|| commit.to_owned())
     }
 
     /// What [`Switched::left`] says about files that git did not write when it took HEAD to the
@@ -986,13 +988,14 @@ impl Ends {
         match files {
             Ok(files) if files.is_empty() => None,
             Ok(files) => Some(format!(
-                "You are on {name} now. Not in its last commit, but still here: {}. Apinata can't \
-                 tell whether that is old or kept on purpose. Look before you commit, and delete \
-                 what is old.",
+                "The switch to {name} is done. Not in the version you have checked out, but still \
+                 here: {}. Apinata can't tell whether that is old or kept on purpose. Look before \
+                 you commit, and delete what is old.",
                 path_list(&files)
             )),
             Err(_) => Some(format!(
-                "You are on {name} now, but git could not say whether old files are still here. \
+                "The switch to {name} is done, but git could not say whether old files are still \
+                 here. \
                  Look at the new files before you commit, and delete what is old."
             )),
         }
