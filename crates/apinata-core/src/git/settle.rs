@@ -398,7 +398,7 @@ pub(super) fn finish(
     };
     let recorded = differing(top, &["diff-tree", "-r"], &[local, target], options)?;
     // Without an index git calls every file staged for deletion, which nobody asked for.
-    let staged = match has_index(top, options) {
+    let staged = match has_index(top, options)? {
         true => differing(top, &["diff-index", "--cached"], &[local], options)?,
         false => HashSet::new(),
     };
@@ -433,11 +433,14 @@ pub(super) fn finish(
     Ok(())
 }
 
-/// Whether the repository at `top` has its index file. `false` also when nobody can tell, since the
-/// undo then resets all of the index and leaves no deletion in it.
-fn has_index(top: &Path, options: &GitOptions) -> bool {
+/// Whether the repository at `top` has its index file. An error when nobody can tell, since the undo
+/// resets all of the index when there is none, and that would unstage the user's own files.
+fn has_index(top: &Path, options: &GitOptions) -> Result<bool, GitError> {
     let named = run::git_paths(top, options, &["index"]);
-    matches!(named.as_deref(), Some([index]) if matches!(index.try_exists(), Ok(true)))
+    let Some([index]) = named.as_deref() else {
+        return Err(cannot("git did not say where its index is"));
+    };
+    index.try_exists().map_err(|e| cannot(&e.to_string()))
 }
 
 /// Git's paths that the comparison `call` of `ends` names. All of them, also submodules and what
@@ -4149,5 +4152,30 @@ mod tests {
             assert_eq!(status, "", "linked: {linked}");
             assert_eq!(fs::read_to_string(at.join("a.txt")).unwrap(), "old text\n");
         }
+    }
+
+    // The undo must not take a failed question for a missing index and unstage everything.
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_that_cannot_find_the_index_waits_and_keeps_what_is_staged() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("a.txt", Some("old text\n")), ("own.txt", Some("own\n"))]);
+        let target = bed.commit(&[("a.txt", Some("new text\n"))]);
+        started(&bed, &local, &target);
+        bed.write("a.txt", "new text\n");
+        bed.write("own.txt", "mine\n");
+        bed.git(&["add", "own.txt"]);
+        let opts = bed.with_git("case \"$*\" in *\"--git-path index\") exit 128 ;; esac");
+        let text = unfinished(settle_move(&bed.root, &opts));
+        assert!(
+            text.contains("git did not say where its index is"),
+            "{text}"
+        );
+        assert!(marked(&bed));
+        assert_eq!(bed.status(), "M  own.txt\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(!marked(&bed));
+        assert_eq!(bed.status(), "M  own.txt\n");
+        assert_eq!(bed.read("a.txt"), "old text\n");
     }
 }
