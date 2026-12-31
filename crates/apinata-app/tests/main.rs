@@ -403,6 +403,7 @@ mod har_export;
 mod harness;
 mod header_complete;
 mod header_hints;
+mod held_boxes;
 mod held_edits_save;
 mod hidden_chars_display;
 mod hidden_chars_editors;

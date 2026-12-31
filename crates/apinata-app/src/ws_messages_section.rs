@@ -10,12 +10,13 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Div, Entity, EventEmitter, SharedString, Subscription, TestSupportExt, Window, div, px,
+    App, Div, Entity, EventEmitter, SharedString, Subscription, TestSupportExt, Window, div, px,
 };
 
 use crate::body_text::{beautify_json, beautify_xml};
 use crate::command::Edit;
 use crate::editor_keys::EditorKeys;
+use crate::held_text;
 use crate::hidden_tokens::HiddenTokens as _;
 use crate::request_editor::{KEY_CONTEXT, SendRequest};
 use crate::section::SectionEdit;
@@ -29,6 +30,9 @@ pub struct WsMessagesSection {
     title: Entity<InputState>,
     // The message index and title the title field was last filled from.
     title_shown: Option<(usize, String)>,
+    // The field's text as last put there or sent from it, which can differ from the title
+    // stored; only text that differs from this was typed.
+    title_box: String,
     type_select: Entity<IdSelect>,
     data: Entity<EditorState>,
     // Whether the data editor wraps long lines, following the Preferences default.
@@ -91,10 +95,8 @@ impl WsMessagesSection {
         // Core trims titles, so a title goes out only once typing is done: on Enter or when
         // the field loses focus, never per keystroke.
         subs.extend([
-            cx.subscribe_in(&title, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.commit_title(window, cx);
-                }
+            held_text::watch(&title, window, cx, |this: &mut Self, _, window, cx| {
+                this.commit_title(window, cx)
             }),
             cx.subscribe_in(
                 &type_select,
@@ -117,6 +119,7 @@ impl WsMessagesSection {
             messages: Vec::new(),
             title,
             title_shown: None,
+            title_box: String::new(),
             type_select,
             data,
             wrap,
@@ -152,7 +155,7 @@ impl WsMessagesSection {
         let message_type = message.message_type.clone();
         let data = message.data.clone();
         if self.title_shown.as_ref() != Some(&shown) {
-            ui::sync_input_text(&self.title, &shown.1, window, cx);
+            self.title_box = ui::fill_input(&self.title, &shown.1, window, cx);
             self.title_shown = Some(shown);
         }
         self.show_type(&message_type, window, cx);
@@ -255,24 +258,54 @@ impl WsMessagesSection {
         self.send_typed(next, Some((index, DATA_COLUMN)), cx);
     }
 
-    // Renames the message the field was filled from, while it still holds that title, so a
-    // commit that lands after the list moved on never retitles another message.
+    /// Whether the title field holds text that would retitle its message and is not sent yet.
+    pub fn holds_title(&self, cx: &App) -> bool {
+        self.retitled(cx).is_some()
+    }
+
+    /// Takes the title typed as sent and returns the edit it owes, for the caller to send ahead
+    /// of a save; `None` when the field holds nothing new. The field keeps its text and caret.
+    pub fn take_title(&mut self, cx: &mut Context<Self>) -> Option<Edit> {
+        let (index, next) = self.retitled(cx)?;
+        self.title_shown = Some((index, next[index].title.clone()));
+        self.title_box = self.title.read(cx).value().to_string();
+        self.messages = next.clone();
+        cx.notify();
+        Some(Edit::WsMessages(next))
+    }
+
+    /// Puts the message's title back in the field, dropping text typed but not sent.
+    pub fn discard_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, title)) = &self.title_shown {
+            self.title_box = ui::fill_input(&self.title, title, window, cx);
+            cx.notify();
+        }
+    }
+
+    // The message the field was filled from and the list with it retitled as typed, when that
+    // changes anything. It must still have the title it had then, so text left over after the
+    // list moved on never retitles another message.
+    fn retitled(&self, cx: &App) -> Option<(usize, Vec<WsMessage>)> {
+        let (index, title) = self.title_shown.as_ref()?;
+        let text = self.title.read(cx).value();
+        if text.as_ref() == self.title_box || self.messages.get(*index)?.title != *title {
+            return None;
+        }
+        let next = ws_messages::rename(&self.messages, *index, &text);
+        (next[*index].title != *title).then_some((*index, next))
+    }
+
+    // Sends the title typed. It is stored trimmed, or as `message N` when blank, and the field
+    // then shows it as stored.
     fn commit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, title)) = self.title_shown.clone() else {
-            return;
-        };
-        let text = self.title.read(cx).value().to_string();
-        let same = self.messages.get(index).is_some_and(|m| m.title == title);
-        if same && text != title {
-            let next = ws_messages::rename(&self.messages, index, &text);
-            let sent = next[index].title.clone();
-            // The title is stored trimmed, or as `message N` when blank; the field shows it
-            // now, so it matches the file and its echo leaves later typing alone.
-            if sent != text {
-                ui::sync_input_text(&self.title, &sent, window, cx);
-            }
-            self.title_shown = Some((index, sent));
-            self.send(next, cx);
+        let edit = self.take_title(cx);
+        let stored = (self.title_shown.as_ref())
+            .filter(|(index, title)| self.messages.get(*index).is_some_and(|m| m.title == *title));
+        if let Some((_, title)) = stored {
+            self.title_box = ui::fill_input(&self.title, title, window, cx);
+        }
+        if let Some(edit) = edit {
+            cx.emit(SectionEdit::new(edit));
         }
     }
 

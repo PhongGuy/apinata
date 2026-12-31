@@ -2541,7 +2541,7 @@ impl RequestEditor {
     /// Writes the request to its file; a draft goes to the shell's save instead, which asks
     /// for its name and folder.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_pending_secret(cx);
+        self.commit_unsent(cx);
         if let Some((root, item)) = self.target(cx) {
             if item.is_draft() {
                 window.dispatch_action(Box::new(SaveActive), cx);
@@ -2579,6 +2579,43 @@ impl RequestEditor {
         true
     }
 
+    /// Whether a box here holds text it has not sent: a secret, or a message or call title.
+    pub fn holds_unsent(&self, cx: &App) -> bool {
+        self.holds_secret_typing(cx)
+            || match self.kind(cx) {
+                RequestKind::Websocket => self.ws_messages.read(cx).holds_title(cx),
+                RequestKind::SocketIo => self.sio_messages.read(cx).holds_titles(cx),
+                RequestKind::Grpc => self.grpc_messages.read(cx).holds_titles(cx),
+                RequestKind::Mcp => self.mcp_calls.read(cx).holds_title(cx),
+                _ => false,
+            }
+    }
+
+    /// Sends what [`Self::holds_unsent`] tells of, as Enter in each box would, for a save to
+    /// follow; true when an edit went out.
+    pub fn commit_unsent(&mut self, cx: &mut Context<Self>) -> bool {
+        let sent = self.commit_pending_secret(cx);
+        let edit = match self.kind(cx) {
+            RequestKind::Websocket => (self.ws_messages).update(cx, |s, cx| s.take_title(cx)),
+            RequestKind::SocketIo => (self.sio_messages).update(cx, |s, cx| s.take_titles(cx)),
+            RequestKind::Grpc => (self.grpc_messages).update(cx, |s, cx| s.take_titles(cx)),
+            RequestKind::Mcp => {
+                let Some((index, title)) = self.mcp_calls.update(cx, |s, cx| s.take_title(cx))
+                else {
+                    return sent;
+                };
+                self.rename_mcp_call(index, &title, cx);
+                return true;
+            }
+            _ => None,
+        };
+        let Some(edit) = edit else {
+            return sent;
+        };
+        self.send_edit(edit, None, cx);
+        true
+    }
+
     /// Whether `side` is read-only because the other side has an edit in flight.
     pub fn locked(&self, side: Side, cx: &App) -> bool {
         self.unit.locked(side, self.in_flight(cx))
@@ -2592,7 +2629,7 @@ impl RequestEditor {
     }
 
     // A Revert of this request, sent from anywhere, drops what the pane shows but never sent,
-    // typed secrets included, before a blur, save or send could commit it.
+    // typed secrets and titles included, before a blur, save or send could commit it.
     fn reverted(
         &mut self,
         root: &Path,
@@ -2606,6 +2643,10 @@ impl RequestEditor {
         if ours {
             (self.settings).update(cx, |s, cx| s.discard_unsent(window, cx));
             self.auth.update(cx, |a, cx| a.drop_pending(window, cx));
+            (self.ws_messages).update(cx, |s, cx| s.discard_title(window, cx));
+            (self.sio_messages).update(cx, |s, cx| s.discard_titles(window, cx));
+            (self.grpc_messages).update(cx, |s, cx| s.discard_titles(window, cx));
+            (self.mcp_calls).update(cx, |s, cx| s.discard_title(window, cx));
         }
     }
 

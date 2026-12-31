@@ -987,7 +987,10 @@ impl TabArea {
     // A draft has nothing on disk to revert to; `close_now` discards it.
     fn revert_and_close(&mut self, ids: Vec<TabId>, dirty: Vec<TabEntry>, cx: &mut Context<Self>) {
         for entry in dirty.iter().filter(|e| draft_of(e).is_none()) {
-            self.send_each(entry, Command::Revert, cx);
+            // Text still in a box has no unsaved edit, but without a revert the blur of the
+            // closing tab would send it.
+            let typed = self.holds_unsent(entry.id, cx);
+            self.send_owed(entry, Command::Revert, typed, cx);
         }
         self.close_now(&ids, cx);
     }
@@ -1783,6 +1786,8 @@ impl TabArea {
             return;
         };
         if let Some(draft) = draft_of(&entry).cloned() {
+            // Text still in a box goes into the draft before the dialog asks about it.
+            self.store_pending_secrets(&[entry.id], false, cx);
             let Some(answer) =
                 save_draft::ask_for(&self.workspace, &entry.root, draft.clone(), window, cx)
             else {
@@ -1840,7 +1845,7 @@ impl TabArea {
             return;
         }
         // Text still in a box has no unsaved edit to revert yet, but goes all the same.
-        let typed = self.settings_unsent(&entry, cx);
+        let typed = self.holds_unsent(entry.id, cx);
         let title = format!("Discard changes to \"{}\"?", self.tab_label(&entry, cx));
         closing::hold(window, cx);
         let answer = confirm::ask(confirm::discard_ask(title), window, cx);
@@ -2196,7 +2201,8 @@ impl TabArea {
     // Secret typing lives only in its editor until it blurs, and the snapshot's dirty flag
     // cannot see it, so it is stored before a save; a close prompt holds an OAuth secret until
     // Save. An OAuth secret becomes an edit, and its tab is returned: it is owed a save before
-    // the snapshot shows it dirty. The Contract source, held back the same way, goes with them.
+    // the snapshot shows it dirty. The Contract source and the titles of messages and calls,
+    // held back the same way, go with them.
     fn store_pending_secrets(
         &self,
         ids: &[TabId],
@@ -2211,7 +2217,7 @@ impl TabArea {
                     false
                 }
                 Some((_, TabView::Request(editor))) => {
-                    editor.update(cx, |e, cx| e.commit_pending_secret(cx))
+                    editor.update(cx, |e, cx| e.commit_unsent(cx))
                 }
                 Some((_, TabView::Config(editor))) => {
                     editor.update(cx, |e, cx| e.commit_unsent(cx))
@@ -2226,18 +2232,8 @@ impl TabArea {
     }
 
     // Sends `command` for every dirty target of the tab, in target order, and returns the
-    // last command's id: its acknowledgement covers them all.
-    fn send_each(
-        &self,
-        entry: &TabEntry,
-        command: fn(Target) -> Command,
-        cx: &mut Context<Self>,
-    ) -> Option<u64> {
-        self.send_owed(entry, command, false, cx)
-    }
-
-    // `send_each`, plus the tab's own target when `owed`: an edit just sent for it that the
-    // snapshot does not show yet.
+    // last command's id: its acknowledgement covers them all. With `owed` the tab's own target
+    // is one of them, for an edit or typing the snapshot does not show yet.
     fn send_owed(
         &self,
         entry: &TabEntry,
@@ -2382,7 +2378,7 @@ impl TabArea {
     // Whether tab `id`'s request or settings editor holds text it has not sent.
     fn holds_unsent(&self, id: TabId, cx: &App) -> bool {
         match self.editors.get(&id).map(|(_, view)| view) {
-            Some(TabView::Request(editor)) => editor.read(cx).holds_secret_typing(cx),
+            Some(TabView::Request(editor)) => editor.read(cx).holds_unsent(cx),
             Some(TabView::Config(editor)) => editor.read(cx).holds_unsent(cx),
             _ => false,
         }
@@ -2434,7 +2430,7 @@ impl TabArea {
     fn is_dirty(&self, entry: &TabEntry, cx: &App) -> bool {
         !dirty_targets(self.workspace.read(cx), entry, cx).is_empty()
             || self.holds_typing(entry, cx)
-            || self.settings_unsent(entry, cx)
+            || self.holds_unsent(entry.id, cx)
     }
 
     // Whether the tab is marked as changed: settings by what they show, which may be the saved
@@ -2446,16 +2442,12 @@ impl TabArea {
         }
     }
 
-    fn settings_unsent(&self, entry: &TabEntry, cx: &App) -> bool {
-        (self.config_editor(entry.id)).is_some_and(|e| e.read(cx).holds_unsent(cx))
-    }
-
     // Whether Discard changes has a saved file to revert to: the tab holds edits and is no draft.
     // The tab menu's greyed-out item and the discard itself share this one rule.
     fn discardable(&self, entry: &TabEntry, cx: &App) -> bool {
         draft_of(entry).is_none()
             && (!dirty_targets(self.workspace.read(cx), entry, cx).is_empty()
-                || self.settings_unsent(entry, cx))
+                || self.holds_unsent(entry.id, cx))
     }
 
     // Each tab's muted hint, by the shared rule over every open tab's label and place. A tab
