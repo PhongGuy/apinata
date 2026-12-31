@@ -252,16 +252,24 @@ impl SioMessagesSection {
         }
     }
 
-    // Sends `next` when it differs, keeping it as the list shown until the snapshot echoes it.
-    fn send(&mut self, next: Vec<SioMessage>, typed: Option<(usize, u8)>, cx: &mut Context<Self>) {
-        if next == self.messages {
-            return;
+    // Sends `next` when it differs, keeping it as the list shown until the snapshot echoes it;
+    // false when nothing went out. A click's change is refused here where the folder takes no
+    // edits, or the cards would part from the file and a typed title from its event.
+    fn send(
+        &mut self,
+        next: Vec<SioMessage>,
+        typed: Option<(usize, u8)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if next == self.messages || (typed.is_none() && held_text::refused(cx)) {
+            return false;
         }
         self.messages = next.clone();
         let mut edit = SectionEdit::new(Edit::SioMessages(next));
         edit.typed = typed;
         cx.emit(edit);
         cx.notify();
+        true
     }
 
     fn card(&self, ix: usize, card: &Card, cx: &mut Context<Self>) -> Div {
@@ -320,10 +328,12 @@ impl SioMessagesSection {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if ix < this.cards.len() {
+                    if ix >= this.cards.len() {
+                        return;
+                    }
+                    let next = sio_messages::remove(&this.messages, ix);
+                    if this.send(next, None, cx) {
                         this.cards.remove(ix);
-                        let next = sio_messages::remove(&this.messages, ix);
-                        this.send(next, None, cx);
                     }
                 })),
             );

@@ -197,8 +197,8 @@ impl WsMessagesSection {
                 self.beautify_error = None;
                 // The list goes out first, as one untyped edit, so the editor's change event
                 // finds it already sent; `replace_all` keeps the editor's own undo and caret.
-                if laid_out != text {
-                    self.send(ws_messages::set_data(&self.messages, index, &laid_out), cx);
+                let next = ws_messages::set_data(&self.messages, index, &laid_out);
+                if self.send(next, cx) {
                     (self.data).update(cx, |c, cx| c.replace_all(laid_out, window, cx));
                 }
             }
@@ -217,11 +217,11 @@ impl WsMessagesSection {
         let Some((index, _)) = self.current() else {
             return;
         };
-        self.show_type(message_type, window, cx);
-        self.send(
-            ws_messages::set_type(&self.messages, index, message_type),
-            cx,
-        );
+        // The picker already shows the pick, so a refused one goes back to the message's own type.
+        let next = ws_messages::set_type(&self.messages, index, message_type);
+        self.send(next, cx);
+        let shown = self.messages[index].message_type.clone();
+        self.show_type(&shown, window, cx);
     }
 
     /// Whether `edit`, which this section sent, was built from a list a load has since
@@ -320,12 +320,18 @@ impl WsMessagesSection {
         true
     }
 
-    // Sends `next` when it differs, keeping it as the list shown until the snapshot echoes it.
-    fn send(&mut self, next: Vec<WsMessage>, cx: &mut Context<Self>) {
+    // Sends `next` when it differs, keeping it as the list shown until the snapshot echoes it;
+    // false when nothing went out. A click's change is refused here where the folder takes no
+    // edits, or the list would part from the file and a typed title from its message.
+    fn send(&mut self, next: Vec<WsMessage>, cx: &mut Context<Self>) -> bool {
+        if next == self.messages || held_text::refused(cx) {
+            return false;
+        }
         self.send_typed(next, None, cx);
+        true
     }
 
-    // [`Self::send`] for an edit a keystroke in the cell `typed` caused.
+    // Sends `next` when it differs, for an edit a keystroke in the cell `typed` caused.
     fn send_typed(
         &mut self,
         next: Vec<WsMessage>,
@@ -530,7 +536,7 @@ impl Render for WsMessagesSection {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some((index, _)) = this.current() {
-                        this.send(ws_messages::remove(&this.messages, index), cx)
+                        this.send(ws_messages::remove(&this.messages, index), cx);
                     }
                 })),
             );

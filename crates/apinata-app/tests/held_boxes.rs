@@ -10,7 +10,7 @@ use apinata_app::keymap::{DiscardChanges, SaveActive};
 use apinata_app::request_editor::{RequestEditor, Section};
 use apinata_app::snapshot::Waiting;
 use apinata_app::tab_area::{CloseSavedTabs, CloseTab, SaveAll};
-use apinata_app::tabs::TabKind;
+use apinata_app::tabs::{TabId, TabKind};
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Context, ElementId, Entity, TestAppContext, Window};
@@ -111,8 +111,13 @@ pub(crate) fn type_in(cx: &mut TestAppContext, s: &Started, held: &Held) {
 }
 
 /// Opens the tab of `held` and shows its box.
-fn show(cx: &mut TestAppContext, s: &Started, held: &Held) {
+pub(crate) fn show(cx: &mut TestAppContext, s: &Started, held: &Held) {
     let tab = open_tab(cx, &s.ws, &s.root, held.file);
+    show_in(cx, s, held, tab);
+}
+
+/// Shows the box of `held` in the open tab `tab`.
+pub(crate) fn show_in(cx: &mut TestAppContext, s: &Started, held: &Held, tab: TabId) {
     frame(cx, s.win);
     let ed = editor_of(cx, s, tab);
     cx.update_window(s.win, |_, w, cx| {
