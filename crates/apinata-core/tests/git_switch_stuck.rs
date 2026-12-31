@@ -1310,6 +1310,7 @@ fn a_held_lock_after_a_switch_holds_commits_up() {
     drop(held);
     assert!(said.starts_with(WAITS), "{said}");
     let why = held_up(&sb, &root);
+    assert!(why.starts_with("The last branch switch is done, "), "{why}");
     assert!(why.contains("index.lock"), "{why}");
     fs::remove_file(root.join(".git/index.lock")).unwrap();
     finishes(&sb, &root);
@@ -1324,9 +1325,10 @@ fn a_hook_that_deletes_a_file_does_not_stop_a_switch() {
     sb.fake_tool(
         "repo/.git/hooks",
         "post-checkout",
-        "#!/bin/sh\nrm a/a.txt\n",
+        "#!/bin/sh\nrm a/a.txt && : > .git/deleted\n",
     );
     assert_eq!(to_feature(&root, &sb.options()).unwrap().left, None);
+    assert!(root.join(".git/deleted").exists(), "the hook did not run");
     assert_eq!(text(&root, "a/a.txt"), "feature\n");
     finishes(&sb, &root);
 }
