@@ -4593,7 +4593,11 @@ impl RequestEditor {
     }
 
     fn save_shown(&self, cx: &App) -> bool {
-        self.save_possible(cx) && self.view(cx).is_some_and(|v| v.dirty)
+        self.save_possible(cx)
+            && self.target(cx).is_some_and(|(root, item)| {
+                (self.workspace.read(cx).snapshot(&root, cx))
+                    .is_some_and(|s| s.is_unsaved(&Target::Request(item)))
+            })
     }
 
     // A clean request keeps Save's slot, invisible, inert and unnamed to screen readers, so

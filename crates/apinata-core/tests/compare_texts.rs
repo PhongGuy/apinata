@@ -15,6 +15,8 @@ fn a_changed_request_gives_the_disk_text_and_the_serialized_draft() {
     assert_eq!(texts.disk.as_deref(), Some(changed_url("a", 1).as_str()));
     assert!(texts.draft.contains("POST"), "{}", texts.draft);
     assert!(!texts.draft.contains("changed"), "{}", texts.draft);
+    let draft = c.draft_text(&dir.path().join("a.yml"));
+    assert_eq!(draft.as_deref(), Some(texts.draft.as_str()));
 }
 
 #[test]
@@ -32,6 +34,7 @@ fn a_removed_file_has_no_disk_text() {
 fn an_unknown_path_has_no_texts() {
     let (dir, c) = open(&[("opencollection.yml", ROOT)]);
     assert!(c.file_texts(&dir.path().join("nope.yml")).is_none());
+    assert!(c.draft_text(&dir.path().join("nope.yml")).is_none());
 }
 
 #[test]

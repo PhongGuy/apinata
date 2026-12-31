@@ -396,6 +396,8 @@ impl Render for BranchView {
                 true => cx.theme().foreground,
                 false => cx.theme().danger,
             };
+            // The text can hold a name from a file, so its hidden characters are marked.
+            let text = ui::display_safe(n.text().to_owned());
             // Restore rides at the right end of the notice's own line.
             let line = h_flex()
                 .w_full()
@@ -406,9 +408,9 @@ impl Render for BranchView {
                         .id("branch-notice")
                         .test_support()
                         .min_w_0()
-                        .aria_label(n.text().to_owned())
+                        .aria_label(text.clone())
                         .text_color(color)
-                        .child(n.text().to_owned()),
+                        .child(text),
                 )
                 .children(restore);
             v_flex().gap(SPACE_2).child(line).children(publish)

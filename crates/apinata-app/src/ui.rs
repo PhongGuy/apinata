@@ -1504,18 +1504,23 @@ impl RenderOnce for StatusPill {
 /// The unsaved-changes dot: a filled circle in the theme foreground.
 pub fn dirty_dot(id: impl Into<ElementId>) -> Stateful<Div> {
     // The builder has no `App`, so the theme is read when the canvas paints.
-    div().id(id).size(DOT).flex_none().child(
-        canvas(
-            |_, _, _| {},
-            |bounds, _, window, cx| {
-                let color = cx.theme().foreground;
-                window.paint_quad(
-                    fill(bounds, color).corner_radii(Corners::all(resolve(DOT, window) / 2.)),
-                );
-            },
+    div()
+        .id(id)
+        .size(DOT)
+        .flex_none()
+        .aria_label("Unsaved changes")
+        .child(
+            canvas(
+                |_, _, _| {},
+                |bounds, _, window, cx| {
+                    let color = cx.theme().foreground;
+                    window.paint_quad(
+                        fill(bounds, color).corner_radii(Corners::all(resolve(DOT, window) / 2.)),
+                    );
+                },
+            )
+            .size_full(),
         )
-        .size_full(),
-    )
 }
 
 /// The roll-up mark of a collapsed folder: a muted dot, quieter than [`dirty_dot`], naming in

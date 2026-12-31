@@ -1,9 +1,15 @@
 //! Saving a scratch draft into a collection.
 
 use crate::support;
+use crate::unsaved_state::{NEW, apply, typed_secret};
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use apinata_app::command::{Command, Edit, EnvOp, MOVE_SLOT, Target};
 use apinata_app::save_draft::SaveDraftForm;
-use apinata_core::ItemPath;
+use apinata_app::workspace::WorkspaceEvent;
+use apinata_core::{AuthSpec, ItemPath, KeyValue};
 use gpui_kit::{AppContext as _, TestAppContext};
 use support::*;
 
@@ -348,4 +354,322 @@ fn a_refused_name_keeps_a_scratch_drafts_dialog_open(cx: &mut TestAppContext) {
     press(cx, " list");
     assert!(!present(cx, s.win, "save-draft-dialog"));
     wait_real(cx, |_| target.join("folder list.yml").exists());
+}
+
+const NAME: &str = "APINATA_OAUTH2_CLIENT_SECRET";
+const THEIRS: &str = "APINATA_OAUTH2_CLIENT_SECRET='theirs'\n";
+
+type Seen = Rc<RefCell<Vec<WorkspaceEvent>>>;
+
+/// A scratch draft and an open collection that has its own secret of the standard name.
+struct Crossing {
+    s: Started,
+    col: tempfile::TempDir,
+    from: std::path::PathBuf,
+    draft: ItemPath,
+    seen: Seen,
+}
+
+impl Crossing {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let s = started_blank(cx, blank_data_dir());
+        let col = collection();
+        std::fs::write(col.path().join(".env"), THEIRS).expect("writes");
+        s.ws.update(cx, |w, cx| w.open(col.path().to_path_buf(), cx));
+        cx.run_until_parked();
+        let (from, draft) = scratch_draft(cx, &s);
+        let seen = events(cx, &s.ws);
+        Crossing {
+            s,
+            col,
+            from,
+            draft,
+            seen,
+        }
+    }
+
+    fn target(&self) -> Target {
+        Target::Request(self.draft.clone())
+    }
+
+    fn apply(&self, cx: &mut TestAppContext, command: Command) {
+        apply(cx, &self.s.ws, &self.from, command);
+    }
+
+    fn edit(&self, cx: &mut TestAppContext, edit: Edit) {
+        let target = self.target();
+        self.apply(cx, Command::Edit { target, edit });
+    }
+
+    // Asks for the save without waiting for it.
+    fn ask(&self, cx: &mut TestAppContext) -> Option<u64> {
+        self.s.ws.update(cx, |w, cx| {
+            w.save_draft_into(
+                &self.from,
+                self.draft.clone(),
+                self.col.path(),
+                ItemPath::root(),
+                "Echo".into(),
+                Vec::new(),
+                cx,
+            )
+        })
+    }
+
+    fn save(&self, cx: &mut TestAppContext) {
+        self.ask(cx);
+        cx.run_until_parked();
+    }
+
+    fn written(&self) -> usize {
+        let files = std::fs::read_dir(self.col.path()).expect("lists");
+        files
+            .filter(|e| {
+                let name = e.as_ref().expect("an entry").file_name();
+                name.to_string_lossy().starts_with("Echo")
+            })
+            .count()
+    }
+
+    fn env_is_theirs(&self) -> bool {
+        std::fs::read_to_string(self.col.path().join(".env")).expect("reads") == THEIRS
+    }
+
+    fn is_open(&self, cx: &mut TestAppContext) -> bool {
+        self.s.ws.read_with(cx, |w, cx| {
+            w.request(&self.from, &self.draft, cx).is_some()
+                && (w.tabs().entries().iter()).any(|e| e.item() == Some(&self.draft))
+        })
+    }
+
+    fn is_in_front(&self, cx: &mut TestAppContext) -> bool {
+        (self.s.ws).read_with(cx, |w, _| {
+            w.tabs().active().and_then(|e| e.item()) == Some(&self.draft)
+        })
+    }
+
+    // The notices since the last call.
+    fn told(&self) -> Vec<String> {
+        (self.seen.take().into_iter())
+            .filter_map(|e| match e {
+                WorkspaceEvent::FolderNotice(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer_dialog(&self, cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        frame(cx, self.s.win);
+        assert!(present(cx, self.s.win, "save-draft-dialog"), "asks a name");
+        cx.update_window(self.s.win, |_, w, cx| {
+            w.input("Echo", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        frame(cx, self.s.win);
+    }
+
+    fn assert_refused(&self, cx: &mut TestAppContext) {
+        let refused = "\"Echo\" was not saved: it has a secret that is not stored yet, which can't \
+             move to another collection. Take the secret out of the draft, save it, then enter \
+             the secret in the saved request.";
+        assert_eq!(self.told(), [refused]);
+        assert_eq!(self.written(), 0, "nothing is written");
+        assert!(self.env_is_theirs(), "their secret is untouched");
+        assert!(self.is_open(cx), "the draft stays");
+        assert!(self.is_in_front(cx), "its tab is in front");
+    }
+}
+
+#[gpui_kit::test]
+fn a_draft_with_a_typed_secret_is_not_saved_until_it_is_taken_out(cx: &mut TestAppContext) {
+    let c = Crossing::new(cx);
+    c.apply(cx, typed_secret(c.target(), NEW));
+    for _ in 0..2 {
+        c.save(cx);
+        c.assert_refused(cx);
+    }
+    c.apply(cx, typed_secret(c.target(), ""));
+    c.save(cx);
+    assert_eq!(c.told(), [""; 0]);
+    assert_eq!(c.written(), 1);
+    assert!(c.env_is_theirs() && !c.is_open(cx));
+}
+
+// The draft can refer to a held secret from anywhere, not only from where it was typed.
+#[gpui_kit::test]
+fn a_secret_only_a_header_refers_to_keeps_the_draft_too(cx: &mut TestAppContext) {
+    let c = Crossing::new(cx);
+    c.apply(cx, typed_secret(c.target(), NEW));
+    let header = KeyValue::new("X-Key", format!("{{{{process.env.{NAME}}}}}"));
+    c.edit(cx, Edit::Headers(vec![header]));
+    c.edit(cx, Edit::Auth(AuthSpec::None));
+    c.save(cx);
+    c.assert_refused(cx);
+}
+
+#[gpui_kit::test]
+fn a_draft_with_an_environment_secret_is_saved_once_it_is_taken_out(cx: &mut TestAppContext) {
+    let c = Crossing::new(cx);
+    let name = String::from("dev");
+    c.apply(cx, Command::Env(EnvOp::Create { name: name.clone() }));
+    c.apply(cx, Command::SelectEnvironment(Some(name)));
+    let bearer = |token: &str| AuthSpec::Bearer {
+        token: token.into(),
+    };
+    c.edit(cx, Edit::Auth(bearer(NEW)));
+    c.edit(
+        cx,
+        Edit::MoveToSecret {
+            slotted: Box::new(bearer(MOVE_SLOT)),
+            pinned: None,
+        },
+    );
+    c.save(cx);
+    c.assert_refused(cx);
+    c.edit(cx, Edit::Auth(AuthSpec::None));
+    c.save(cx);
+    assert_eq!(c.told(), [""; 0]);
+    assert_eq!(c.written(), 1);
+}
+
+#[gpui_kit::test]
+fn the_save_key_and_a_tab_closed_with_save_keep_a_draft_with_a_secret(cx: &mut TestAppContext) {
+    for close in [false, true] {
+        let c = Crossing::new(cx);
+        c.apply(cx, typed_secret(c.target(), NEW));
+        frame(cx, c.s.win);
+        if close {
+            cx.dispatch_action(c.s.win, apinata_app::tab_area::CloseTab);
+            cx.run_until_parked();
+            answer_confirm(cx, "confirm-save");
+            cx.run_until_parked();
+        } else {
+            open_dialog(cx, &c.s);
+        }
+        c.answer_dialog(cx);
+        c.assert_refused(cx);
+        cx.dispatch_action(c.s.win, apinata_app::tab_area::CloseTab);
+        cx.run_until_parked();
+        answer_confirm(cx, "confirm-discard");
+        cx.run_until_parked();
+        assert!(!c.is_open(cx), "Don't save closes it");
+        cx.update_window(c.s.win, |_, w, _| w.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn save_all_keeps_the_window_open_for_a_draft_with_a_secret(cx: &mut TestAppContext) {
+    let windows = |cx: &mut TestAppContext| cx.update(|cx| cx.windows().len());
+    let c = Crossing::new(cx);
+    c.apply(cx, typed_secret(c.target(), NEW));
+    // Another tab is in front, so the draft has to come forward.
+    s_open(cx, &c);
+    let close = |cx: &mut TestAppContext| {
+        gpui_kit::VisualTestContext::from_window(c.s.win, cx).simulate_close();
+        cx.run_until_parked();
+        assert!(confirm_open(cx), "asks first");
+    };
+    close(cx);
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    c.answer_dialog(cx);
+    c.assert_refused(cx);
+    assert_eq!(windows(cx), 1, "the window stays and asks nothing more");
+    close(cx);
+    answer_confirm(cx, "confirm-discard");
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 0);
+}
+
+fn s_open(cx: &mut TestAppContext, c: &Crossing) {
+    let first = {
+        let snap =
+            c.s.ws
+                .read_with(cx, |w, cx| w.snapshot(c.col.path(), cx))
+                .expect("open");
+        snap.content.requests.keys().next().cloned().expect("one")
+    };
+    (c.s.ws).update(cx, |w, cx| w.open_item(c.col.path(), first, false, cx));
+    cx.run_until_parked();
+    assert!(!c.is_in_front(cx));
+}
+
+fn assert_kept_late(cx: &mut TestAppContext, c: &Crossing) {
+    assert_eq!(c.written(), 1);
+    assert!(c.is_open(cx), "the draft stays");
+    assert!(c.is_in_front(cx), "its tab is in front");
+    let held = ws_snap(cx, &c.s.ws, &c.from).secrets_unsaved.clone();
+    assert!(held.contains(&c.target()), "the secret is held");
+    let kept = "\"Echo\" was saved, but its draft stays open: a secret typed since is not stored \
+                yet. Enter the secret in the saved request, then close the draft and choose \
+                Don't save.";
+    assert_eq!(c.told(), [kept]);
+    assert!(c.env_is_theirs());
+    c.save(cx);
+    assert_eq!(c.written(), 1, "no second copy");
+}
+
+#[gpui_kit::test]
+fn a_secret_sent_while_the_draft_is_saved_keeps_the_draft(cx: &mut TestAppContext) {
+    let c = Crossing::new(cx);
+    assert!(c.ask(cx).is_some());
+    c.apply(cx, typed_secret(c.target(), NEW));
+    assert_kept_late(cx, &c);
+}
+
+// The box sends a secret only when it loses focus, so the typing has to be asked for.
+#[gpui_kit::test]
+fn a_secret_still_in_its_box_when_the_draft_is_saved_keeps_the_draft(cx: &mut TestAppContext) {
+    use apinata_app::oauth2_editor::OAuth2Field;
+    use apinata_app::request_editor::Section;
+    use gpui_kit::test::TestWindowExt as _;
+    let c = Crossing::new(cx);
+    c.apply(cx, typed_secret(c.target(), ""));
+    frame(cx, c.s.win);
+    cx.update_window(c.s.win, |_, w, cx| {
+        w.activate_window();
+        w.click(("section", Section::Auth as usize), cx);
+        w.render_frame(cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, c.s.win);
+    let secret = OAuth2Field::ClientSecret.id();
+    type_at_end(cx, c.s.win, Some("auth"), secret, NEW);
+    let held = ws_snap(cx, &c.s.ws, &c.from).secrets_unsaved.clone();
+    assert!(held.is_empty(), "only the box has it");
+    c.save(cx);
+    assert_kept_late(cx, &c);
+}
+
+// The value can't move along, so Save all says so and leaves the window open for once.
+#[gpui_kit::test]
+fn save_all_tells_of_a_secret_that_does_not_move_along(cx: &mut TestAppContext) {
+    let c = Crossing::new(cx);
+    c.apply(cx, typed_secret(c.target(), NEW));
+    c.edit(cx, Edit::Auth(AuthSpec::None));
+    wait_save(cx);
+    let close = |cx: &mut TestAppContext| {
+        let at_once = gpui_kit::VisualTestContext::from_window(c.s.win, cx).simulate_close();
+        cx.run_until_parked();
+        at_once
+    };
+    assert!(!close(cx));
+    assert!(confirm_open(cx), "asks first");
+    answer_confirm(cx, "confirm-save");
+    cx.run_until_parked();
+    c.answer_dialog(cx);
+    assert_eq!(c.written(), 1);
+    assert!(c.env_is_theirs() && !c.is_open(cx));
+    let text = "A secret typed in the draft of \"Echo\" is not stored and does not move along, \
+                because nothing in it refers to the secret. Enter it in the saved request if you \
+                still need it.";
+    assert!(crate::sidebar_delete_for_good::logged(cx, text));
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1, "it has to be seen");
+    assert!(close(cx), "asks nothing more");
 }

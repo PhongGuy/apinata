@@ -211,8 +211,11 @@ struct Actor {
     /// Secrets moved out of unsaved drafts, by the target whose draft holds the reference and
     /// the `.env` name. Written to `.env` when that target is saved, dropped when discarded.
     held_dotenv: HashMap<(Target, String), String>,
+    /// The held `.env` secrets a save has already said it left out, so each is told once.
+    left_out: HashSet<(Target, String)>,
     /// Secrets kept out of unsaved drafts for an environment, by the target whose draft refers
-    /// to them and the variable name. Stored when that target is saved, dropped when discarded.
+    /// to them and the variable name. A save of that target stores those its file refers to; the
+    /// others, and one the store refused, stay for a later save. Dropped when discarded.
     held_env: HashMap<(Target, String), HeldEnv>,
     /// Environments whose name changed on disk under a typed secret: what the user is told, and
     /// the first snapshot that tells it. What was sent before that did not know.
@@ -291,6 +294,7 @@ impl Actor {
             dotenv_seq: 0,
             save_seq: 0,
             held_dotenv: HashMap::new(),
+            left_out: HashSet::new(),
             held_env: HashMap::new(),
             unstored: HashMap::new(),
             dotenv_stored: Arc::default(),
@@ -327,6 +331,11 @@ impl Actor {
         );
         let source = self.collection.file().contract().source;
         let unstored = self.unstored_before(&command, seen);
+        // Core can find a file gone while it carries the command out.
+        let waiting = match finds_nothing(&command) {
+            true => Vec::new(),
+            false => self.waiting_named(),
+        };
         let outcome = match command {
             // Either would take the typed text out of its field, which holds the only copy.
             Command::Save(target) | Command::Overwrite(target) if unstored.is_some() => {
@@ -485,18 +494,9 @@ impl Actor {
                 let _ = reply.try_send(self.import_capture(&har, &into));
                 Ok(())
             }
-            Command::Save(target) => {
-                self.discard_stale(&target);
-                self.save(id, &target)
-            }
-            Command::Revert(target) => {
-                self.discard_stale(&target);
-                self.revert(&target)
-            }
-            Command::Overwrite(target) => {
-                self.discard_stale(&target);
-                self.overwrite(id, &target)
-            }
+            Command::Save(target) => self.save(id, &target),
+            Command::Revert(target) => self.revert(&target),
+            Command::Overwrite(target) => self.overwrite(id, &target),
             Command::DiscardStale(target) => {
                 self.discard_stale(&target);
                 Ok(())
@@ -520,14 +520,12 @@ impl Actor {
                     self.contracts.touched(path);
                 }
                 // One pass, since opening a collection reports every entry it holds at once.
-                let changes = self.collection.reload_paths(&paths);
-                self.absorb(&changes);
+                self.reload(id, |c| c.reload_paths(&paths));
                 Ok(())
             }
             Command::ReloadAll => {
                 self.contracts.forget();
-                let changes = self.collection.reload();
-                self.absorb(&changes);
+                self.reload(id, Collection::reload);
                 Ok(())
             }
             Command::Tree(op) => self.tree(id, op).map(|done| {
@@ -779,7 +777,7 @@ impl Actor {
         // have settled the paths, so it holds the edits queued behind this command.
         let found = self.collection.take_changes();
         if !found.is_empty() {
-            self.absorb(&found);
+            self.take_in(id, &found, waiting);
         }
         // A source any other command left in the setting (a reload, a discarded edit) came
         // from a file, whoever wrote it.
@@ -1405,11 +1403,11 @@ impl Actor {
                 let from = Target::Request(draft.clone());
                 let written = self.write_held(&from)?;
                 let to = self.collection.save_draft(&draft, &parent, &name);
-                self.finish_held(id, &from, written, to.is_ok());
+                self.finish_held(id, &from, &name, written, to.is_ok());
                 let saved = to.as_ref().ok().map(|path| Target::Request(path.clone()));
                 let moved = self.moved_to(from, to);
                 if let Some(saved) = saved {
-                    self.keep_held_env(id, &saved);
+                    self.keep_held_env(id, &saved, &name);
                 }
                 moved
             }
@@ -1606,23 +1604,11 @@ impl Actor {
     /// move for commands sent before the next snapshot shows it.
     fn record_move(&mut self, from: Target, to: Target) {
         let rekey = |t: Target| moved(&t, &from, &to).unwrap_or(t);
-        self.held_dotenv = mem::take(&mut self.held_dotenv)
-            .into_iter()
-            .map(|((t, name), value)| ((rekey(t), name), value))
-            .collect();
-        self.held_env = mem::take(&mut self.held_env)
-            .into_iter()
-            .map(|((t, name), held)| ((rekey(t), name), held))
-            .collect();
+        self.rekey_held(rekey);
         self.changed = mem::take(&mut self.changed)
             .into_iter()
             .map(rekey)
             .collect();
-        if self.stale.keys().any(|k| moved(k, &from, &to).is_some()) {
-            let held = mem::take(Arc::make_mut(&mut self.stale));
-            *Arc::make_mut(&mut self.stale) =
-                held.into_iter().map(|(k, v)| (rekey(k), v)).collect();
-        }
         // An adopted copy moves with its request on disk too, so settling or a restart finds it
         // there; one that cannot move keeps its old path and is still deleted once settled.
         self.copies = mem::take(&mut self.copies)
@@ -1641,6 +1627,25 @@ impl Actor {
             })
             .collect();
         self.ledger.record_move(from, to, self.seq + 1);
+    }
+
+    // Moves the held secrets and the edits held back to the targets `rekey` names. Two rows can
+    // become one: then its own secret wins a name both hold.
+    fn rekey_held(&mut self, rekey: impl Fn(Target) -> Target) {
+        let named = |(t, name): (Target, String)| (rekey(t), name);
+        self.held_dotenv = own_last(mem::take(&mut self.held_dotenv), named).collect();
+        self.left_out = mem::take(&mut self.left_out)
+            .into_iter()
+            .map(|(t, name)| (rekey(t), name))
+            .collect();
+        self.held_env = own_last(mem::take(&mut self.held_env), named).collect();
+        if !self.stale.is_empty() {
+            let stale = Arc::make_mut(&mut self.stale);
+            // One row keeps the edits of both, and its own win a field that both changed.
+            for (target, edits) in own_last(mem::take(stale), &rekey) {
+                stale.entry(target).or_default().extend(edits);
+            }
+        }
     }
 
     /// Drop the changed-on-disk flags and held edits of deleted targets, so an item created
@@ -1689,6 +1694,11 @@ impl Actor {
                 self.context.rename_environment(&from, &to);
                 if self.selected.as_deref() == Some(from.as_str()) {
                     self.selected = Some(to.clone());
+                }
+                for held in self.held_env.values_mut() {
+                    if held.environment == from {
+                        held.environment = to.clone();
+                    }
                 }
                 self.record_move(target, Target::Environment(to));
                 warnings
@@ -2100,31 +2110,65 @@ impl Actor {
         by
     }
 
-    // The targets whose next save would store a held secret. A `.env` one counts only while the
-    // draft refers to it, as in `write_held`, and an environment one as in `keep_held_env`.
+    // The targets whose next save would store a held secret.
     fn secrets_unsaved(&self) -> HashSet<Target> {
-        let for_dotenv = self.held_by_target().into_iter().filter(|(target, held)| {
-            !network_secrets::referenced_names(&self.collection, target).is_disjoint(held)
-        });
-        let for_env = (self.held_env.keys()).filter(|(target, name)| self.may_keep(target, name));
-        (for_dotenv.map(|(target, _)| target))
-            .chain(for_env.map(|(target, _)| target.clone()))
-            .collect()
+        self.waiting().into_iter().map(|(t, _)| t).collect()
     }
 
-    // Whether a save of `target` may keep its held environment secret `name`. An unsaved draft
-    // always counts; a clean one is its file, and a file that can't be read counts too.
+    // The held secrets the next save of their target would store. A `.env` one counts only while
+    // the draft refers to it, as in `write_held`, and an environment one as in `keep_held_env`.
+    // One whose file is gone waits for it without counting, as nobody could save or discard it.
+    fn waiting(&self) -> Vec<(Target, SecretRef)> {
+        let mut found = Vec::new();
+        for (target, held) in self.held_by_target() {
+            let used = network_secrets::referenced_names(&self.collection, &target);
+            let names = held.intersection(&used).cloned().map(SecretRef::Dotenv);
+            found.extend(names.map(|name| (target.clone(), name)));
+        }
+        for ((target, name), held) in &self.held_env {
+            if !self.is_gone(target) && self.may_keep(target, name) {
+                let (env, name) = (held.environment.clone(), name.clone());
+                found.push((target.clone(), SecretRef::Environment { env, name }));
+            }
+        }
+        found
+    }
+
+    // Whether the collection has no document for `target` any more that the app can show.
+    fn is_gone(&self, target: &Target) -> bool {
+        match target {
+            Target::Request(path) => {
+                (self.collection.request(path)).is_none_or(|r| unopenable(r).is_some())
+            }
+            Target::Folder(path) => {
+                (self.collection.folder(path)).is_none_or(|f| f.file().is_none())
+            }
+            _ => self.file_path(target).is_err(),
+        }
+    }
+
+    // Whether a save of `target` may keep its held environment secret `name`: the text it would
+    // write refers to it. That is the draft and not the disk, which may hold a newer text that no
+    // reload has read yet. A text that can't be read counts too.
     fn may_keep(&self, target: &Target, name: &str) -> bool {
+        let draft = || {
+            let text = self.collection.draft_text(&self.file_path(target).ok()?);
+            text.or_else(|| self.saved_text(target))
+        };
+        draft().is_none_or(|text| refers_to(&text, name))
+    }
+
+    // Whether the draft of `target` differs from its file as last read or written.
+    fn is_dirty(&self, target: &Target) -> bool {
         let c = &self.collection;
-        let dirty = match target {
+        match target {
             Target::Request(path) => c.request(path).is_some_and(|r| r.is_dirty()),
             Target::Folder(path) => {
                 (c.folder(path).and_then(|f| f.file())).is_some_and(|f| f.is_dirty())
             }
             Target::Collection => c.file().is_dirty(),
-            Target::Environment(_) => false,
-        };
-        dirty || (self.saved_text(target)).is_none_or(|text| refers_to(&text, name))
+            Target::Environment(name) => c.environment(name).is_some_and(|e| e.is_dirty()),
+        }
     }
 
     fn saved_text(&self, target: &Target) -> Option<String> {
@@ -2149,6 +2193,7 @@ impl Actor {
             save_seq: self.save_seq,
             dotenv_stored: self.dotenv_stored(),
             dotenv_held: Arc::new(self.held_by_target()),
+            env_held: Arc::new(self.held_env.keys().map(|(t, _)| t.clone()).collect()),
             secrets_unsaved: Arc::new(self.secrets_unsaved()),
             network_notice: self.network_notice(),
             network_own: self.network_own.clone(),
@@ -2188,7 +2233,9 @@ impl Actor {
             return;
         }
         for (name, value) in moved {
-            self.held_dotenv.insert((target.clone(), name), value);
+            let key = (target.clone(), name);
+            self.left_out.remove(&key);
+            self.held_dotenv.insert(key, value);
         }
         self.context.invalidate();
     }
@@ -2197,6 +2244,7 @@ impl Actor {
     fn release(&mut self, gone: impl Fn(&Target) -> bool) {
         let before = self.held_dotenv.len() + self.held_env.len();
         self.held_dotenv.retain(|(t, _), _| !gone(t));
+        self.left_out.retain(|(t, _)| !gone(t));
         self.held_env.retain(|(t, _), _| !gone(t));
         if self.held_dotenv.len() + self.held_env.len() != before {
             self.context.invalidate();
@@ -2258,6 +2306,7 @@ impl Actor {
         let c = &mut self.collection;
         match network_secrets::write(c, &planned, &mut backup, &mut written) {
             Ok(warnings) => Ok(Some(HeldWrite {
+                names: planned.into_iter().map(|(name, _)| name).collect(),
                 backup,
                 written,
                 warnings,
@@ -2272,33 +2321,65 @@ impl Actor {
         }
     }
 
-    /// After the save `write_held` went before: on success the held secrets of `target` are
-    /// done and its warnings become a notice for command `id`; on failure `.env` and
-    /// `.gitignore` go back as they were, so nothing is left that no file refers to, unless
-    /// something else changed them since the write: then they stay, with a warning.
-    fn finish_held(&mut self, id: u64, target: &Target, written: Option<HeldWrite>, saved: bool) {
-        let Some(written) = written else {
-            return;
-        };
-        self.dotenv_stored_stale = true;
-        self.context.invalidate();
-        let warnings = if saved {
-            // Only the `.env` holds are done: the target's environment secrets are kept after.
-            self.held_dotenv.retain(|(t, _), _| t != target);
-            written.warnings
-        } else {
-            match (self.collection).undo_dotenv(&written.backup, &written.written) {
-                Ok(true) => Vec::new(),
-                Ok(false) => vec![
-                    ".env changed while saving, so it was kept as it is; check its values".into(),
-                ],
-                Err(e) => vec![format!("Could not undo the .env change: {e}")],
+    /// After the save `write_held` went before. On success the secrets it wrote are done, and
+    /// one notice for command `id` holds its warnings and the held secrets nothing in `target`,
+    /// shown as `shown`, refers to. On failure `.env` and `.gitignore` go back as they were,
+    /// unless something else changed them since the write: then they stay, with a warning.
+    fn finish_held(
+        &mut self,
+        id: u64,
+        target: &Target,
+        shown: &str,
+        written: Option<HeldWrite>,
+        saved: bool,
+    ) {
+        let mut warnings = Vec::new();
+        if let Some(written) = written {
+            self.dotenv_stored_stale = true;
+            self.context.invalidate();
+            if saved {
+                (self.held_dotenv).retain(|(t, n), _| t != target || !written.names.contains(n));
+                (self.left_out).retain(|(t, n)| t != target || !written.names.contains(n));
+                warnings = written.warnings;
+            } else {
+                match (self.collection).undo_dotenv(&written.backup, &written.written) {
+                    Ok(true) => {}
+                    Ok(false) => warnings.push(
+                        ".env changed while saving, so it was kept as it is; check its values"
+                            .into(),
+                    ),
+                    Err(e) => warnings.push(format!("Could not undo the .env change: {e}")),
+                }
             }
-        };
+        }
+        if saved {
+            warnings.extend(self.tell_left_out(target, shown));
+        }
         if !warnings.is_empty() {
             let kind = NoticeKind::Warnings(warnings);
             self.notices.push(Notice { command: id, kind });
         }
+    }
+
+    // A save writes every held secret the draft refers to, so what is still held after it is
+    // what nothing refers to. One text per name not told before, sorted, without the value.
+    fn tell_left_out(&mut self, target: &Target, shown: &str) -> Vec<String> {
+        let mut left: Vec<(Target, String)> = (self.held_dotenv.keys())
+            .filter(|key| key.0 == *target && !self.left_out.contains(key))
+            .cloned()
+            .collect();
+        left.sort_by(|a, b| a.1.cmp(&b.1));
+        let texts = (left.iter())
+            .map(|(_, name)| {
+                format!(
+                    "The secret for {name} was not stored, because nothing in \"{shown}\" refers \
+                     to it. The app holds it until you refer to it as {{{{process.env.{name}}}}} \
+                     and save. Discarding later changes there, or closing the collection, drops it."
+                )
+            })
+            .collect();
+        self.left_out.extend(left);
+        texts
     }
 
     /// Apply an OAuth 2.0 auth edit, holding a typed secret for `.env` until the target is
@@ -2354,6 +2435,8 @@ impl Actor {
                     environment: env.clone(),
                     value: secret.value.clone(),
                     source: secret.source.clone(),
+                    tried: false,
+                    told: false,
                 };
                 self.held_env
                     .insert((target.clone(), secret.name.clone()), held);
@@ -2368,9 +2451,10 @@ impl Actor {
         replies
     }
 
-    /// After `target` was saved, keep its held environment secrets that the saved file refers
-    /// to; any that could not be kept become one warning for command `id`.
-    fn keep_held_env(&mut self, id: u64, target: &Target) {
+    /// After `target`, shown as `shown`, was saved, store its held environment secrets that the
+    /// saved file refers to. The others, and any that could not be stored, stay held and become
+    /// one warning for command `id`; one that nothing refers to is told once.
+    fn keep_held_env(&mut self, id: u64, target: &Target, shown: &str) {
         let mine: Vec<(String, HeldEnv)> = (self.held_env.iter())
             .filter(|((t, _), _)| t == target)
             .map(|((_, name), held)| (name.clone(), held.clone()))
@@ -2378,12 +2462,25 @@ impl Actor {
         if mine.is_empty() {
             return;
         }
-        self.held_env.retain(|(t, _), _| t != target);
         self.context.invalidate();
-        let text = self.saved_text(target).unwrap_or_default();
+        let text = self.saved_text(target);
         let mut warnings = Vec::new();
         for (name, held) in mine {
-            if !refers_to(&text, &name) {
+            let key = (target.clone(), name.clone());
+            // A file that can't be read may still refer to the secret, so it leaves nothing out.
+            if (text.as_deref()).is_some_and(|text| !refers_to(text, &name)) {
+                if !held.told {
+                    let env = &held.environment;
+                    warnings.push(format!(
+                        "The secret {name} was not kept in the {env} environment, because nothing \
+                         in \"{shown}\" refers to it. The app holds it until you refer to it as \
+                         {{{{{name}}}}} and save. Discarding later changes there, or closing the \
+                         collection, drops it."
+                    ));
+                }
+                if let Some(kept) = self.held_env.get_mut(&key) {
+                    kept.told = true;
+                }
                 continue;
             }
             let mut request = ImportedRequest::new("GET", "");
@@ -2396,12 +2493,27 @@ impl Actor {
                 &*self.store,
                 &mut notes,
             );
-            if !notes.is_empty() {
-                warnings.push(format!(
-                    "The secret {name} was not kept in the {} environment; enter its value there",
-                    held.environment
-                ));
+            if notes.is_empty() {
+                self.held_env.remove(&key);
+                continue;
             }
+            if let Some(kept) = self.held_env.get_mut(&key) {
+                kept.tried = true;
+                kept.told = false;
+            }
+            let env = &held.environment;
+            warnings.push(if self.collection.environment(env).is_none() {
+                format!(
+                    "The secret {name} was not kept, because the environment {env} is gone. Add \
+                     {env} again and save, or enter the value in another environment and discard \
+                     the changes here."
+                )
+            } else {
+                format!(
+                    "The secret {name} was not kept in the {env} environment; save again to \
+                     retry, or enter its value there and discard the changes here"
+                )
+            });
         }
         self.cache.touch_all();
         if !warnings.is_empty() {
@@ -2486,6 +2598,8 @@ impl Actor {
                     environment: env,
                     value,
                     source: String::new(),
+                    tried: false,
+                    told: false,
                 };
                 self.held_env.insert((target.clone(), name), held);
                 self.context.invalidate();
@@ -2516,8 +2630,9 @@ impl Actor {
     }
 
     /// Undo a move to a secret: `target`'s auth goes back to `auth` and the value held for
-    /// `reference` is dropped. Once that move was saved nothing is held, so it is refused and
-    /// the literal never returns to a draft whose value is already stored.
+    /// `reference` is dropped. Once a save tried to store the value it is refused, so the literal
+    /// never returns to a draft whose file already holds the reference; the refusal calls the
+    /// value saved only when it is stored.
     fn return_from_secret(
         &mut self,
         target: &Target,
@@ -2530,14 +2645,33 @@ impl Actor {
             row: None,
         };
         let key = |name: &String| (target.clone(), name.clone());
+        let stored = self.is_stored(target, reference);
+        let not_held = || {
+            refused(match stored {
+                true => "The secret was saved already, so undo keeps it",
+                false => "The app no longer holds the secret, so undo can't bring it back",
+            })
+        };
         let held = match reference {
-            SecretRef::Environment { env, name } => {
-                (self.held_env.get(&key(name))).is_some_and(|held| held.environment == *env)
+            SecretRef::Environment { name, .. } => {
+                let held = self.held_env.get(&key(name));
+                if held.is_some_and(|held| held.tried) {
+                    let item = match target {
+                        Target::Request(_) => "request",
+                        Target::Folder(_) => "folder",
+                        Target::Collection => "collection",
+                        Target::Environment(_) => "environment",
+                    };
+                    return Err(refused(&format!(
+                        "The {item} was saved with the reference already, so undo keeps it"
+                    )));
+                }
+                held.is_some()
             }
             SecretRef::Dotenv(name) => self.held_dotenv.contains_key(&key(name)),
         };
         if !held {
-            return Err(refused("The secret was saved already, so undo keeps it"));
+            return Err(not_held());
         }
         // Only the moved field may differ: the draft must be `auth` with that one literal
         // swapped for the reference, so no other literal comes back with it.
@@ -2546,6 +2680,13 @@ impl Actor {
         let template = reference.template();
         let slot = (auth_secret_fields(&current).iter()).position(|(_, text)| *text == template);
         let literal = slot.and_then(|at| auth_secret_fields(&auth).get(at).map(|f| f.1.clone()));
+        // The environment may have been renamed since the move, so the value tells whether what
+        // is held came from it.
+        if let (SecretRef::Environment { name, .. }, Some(literal)) = (reference, &literal)
+            && (self.held_env.get(&key(name))).is_none_or(|held| held.value != *literal)
+        {
+            return Err(not_held());
+        }
         let restored = literal.map(|literal| {
             let mut back = current.clone();
             replace_auth_secret(&mut back, &template, &literal);
@@ -2557,10 +2698,26 @@ impl Actor {
         self.edit(target, Edit::Auth(auth))?;
         match reference {
             SecretRef::Environment { name, .. } => _ = self.held_env.remove(&key(name)),
-            SecretRef::Dotenv(name) => _ = self.held_dotenv.remove(&key(name)),
+            SecretRef::Dotenv(name) => {
+                self.held_dotenv.remove(&key(name));
+                self.left_out.remove(&key(name));
+            }
         }
         self.context.invalidate();
         Ok(())
+    }
+
+    // Whether the store or `.env` has a value for `reference` that `target` does not still hold.
+    fn is_stored(&mut self, target: &Target, reference: &SecretRef) -> bool {
+        match reference {
+            // The store is asked only once nothing is held, as it may prompt the person.
+            SecretRef::Environment { env, name } => {
+                !(self.held_env).contains_key(&(target.clone(), name.clone()))
+                    && (self.store.get(&self.collection.secret_key(env, name)))
+                        .is_ok_and(|value| value.is_some())
+            }
+            SecretRef::Dotenv(name) => self.dotenv_stored().contains(name),
+        }
     }
 
     /// The name of `target`'s item, or of the collection, which a moved secret is named after.
@@ -2572,6 +2729,15 @@ impl Actor {
             _ => c.file().name().map(str::to_owned),
         }
         .unwrap_or_default()
+    }
+
+    /// The name a notice shows for `target`; a collection without one goes by its folder.
+    fn shown_name(&self, target: &Target) -> String {
+        match target {
+            Target::Collection => self.collection.name().to_owned(),
+            Target::Environment(name) => name.clone(),
+            Target::Request(_) | Target::Folder(_) => self.target_name(target),
+        }
     }
 
     fn edit(&mut self, target: &Target, edit: Edit) -> Result<(), NoticeKind> {
@@ -2727,7 +2893,12 @@ impl Actor {
             (c.check_environment_extends(name, env.extends().as_deref()))
                 .map_err(|e| failed(target, e))?;
         }
+        let name = self.shown_name(target);
+        // A folder whose file is gone gets a new one.
+        let anew = matches!(target, Target::Folder(_)) && self.is_gone(target);
+        let dirty = self.is_dirty(target);
         let written = self.write_held(target)?;
+        let wrote = anew || dirty || written.is_some();
         let c = &mut self.collection;
         let result = match target {
             Target::Request(path) => c.request_mut(path).ok_or_else(not_found)?.save(),
@@ -2738,13 +2909,14 @@ impl Actor {
         // A file changed under the draft marks the target changed on disk, after the
         // settle step, so the editor offers its banner instead of a failure notice.
         self.settled(target, result.is_ok());
-        self.finish_held(id, target, written, result.is_ok());
+        self.finish_held(id, target, &name, written, result.is_ok());
         self.note_saved_link(id, target, result.is_ok());
         if result.is_ok() {
             self.drop_orphaned_secrets(id, target, &before);
             self.acknowledge_network_save(own_network);
-            self.keep_held_env(id, target);
-            self.settle_kept(kept);
+            self.keep_held_env(id, target, &name);
+            self.note_still_held(id, target, &name, wrote);
+            self.settle_kept(id, kept);
         }
         match result {
             Err(SaveError::Conflict { .. }) => {
@@ -2843,9 +3015,11 @@ impl Actor {
         let path = self.file_path(target)?;
         let result = self.collection.revert(&path);
         self.settled(target, result.is_ok());
-        // A discarded edit takes its unsaved secrets with it; a failed revert keeps both.
+        // A discarded edit takes its unsaved secrets and held edits with it; a failed revert
+        // keeps them all.
         if result.is_ok() {
             self.release(|t| t == target);
+            self.discard_stale(target);
         }
         result.map_err(|e| failed(target, e))
     }
@@ -2855,17 +3029,40 @@ impl Actor {
         let path = self.file_path(target)?;
         let before = self.saved_secrets(target);
         let kept = self.is_kept(target);
+        let name = self.shown_name(target);
         let written = self.write_held(target)?;
         let result = self.collection.save_overwrite(&path);
         self.settled(target, result.is_ok());
-        self.finish_held(id, target, written, result.is_ok());
+        self.finish_held(id, target, &name, written, result.is_ok());
         self.note_saved_link(id, target, result.is_ok());
         if result.is_ok() {
             self.drop_orphaned_secrets(id, target, &before);
-            self.keep_held_env(id, target);
-            self.settle_kept(kept);
+            self.keep_held_env(id, target, &name);
+            self.note_still_held(id, target, &name, true);
+            self.settle_kept(id, kept);
         }
         result.map_err(|e| self.save_failed(target, &e))
+    }
+
+    // After a save that worked: says that edits held back for `target` still need an answer.
+    // It comes before `settle_kept`, which can move the edits to another row.
+    fn note_still_held(&mut self, id: u64, target: &Target, name: &str, wrote: bool) {
+        if !self.stale.contains_key(target) {
+            return;
+        }
+        let text = if wrote {
+            format!(
+                "\"{name}\" was saved, but edits held back when its file changed on disk are \
+                 still waiting. Choose Apply mine or Discard."
+            )
+        } else {
+            format!(
+                "Edits to \"{name}\" held back when its file changed on disk are still waiting. \
+                 Choose Apply mine or Discard."
+            )
+        };
+        let kind = NoticeKind::Warnings(vec![text]);
+        self.notices.push(Notice { command: id, kind });
     }
 
     // Whether only the edits of `target` are left, as no file has its name any more.
@@ -2875,12 +3072,129 @@ impl Actor {
 
     // Edits kept under an old name may now be in a file listed under another case, so a reload
     // drops the old row. It comes last, as held secrets are read back through that row.
-    fn settle_kept(&mut self, kept: bool) {
+    fn settle_kept(&mut self, id: u64, kept: bool) {
         if kept {
             // The reload can read a file that this command did not write.
             self.context.invalidate();
-            let changes = self.collection.reload();
-            self.absorb(&changes);
+            self.reload(id, Collection::reload);
+        }
+    }
+
+    // Reads the disk again with `read` for command `id`. What is held for a row that comes back
+    // under another spelling goes to the new row; secrets whose file went are told once.
+    fn reload(&mut self, id: u64, read: impl FnOnce(&mut Collection) -> Vec<Change>) {
+        let waiting = self.waiting_named();
+        let changes = read(&mut self.collection);
+        self.take_in(id, &changes, waiting);
+    }
+
+    // Records what was read from the disk. `waiting` is `waiting_named` from before the read.
+    fn take_in(&mut self, id: u64, changes: &[Change], waiting: Vec<(String, Target, SecretRef)>) {
+        self.absorb(changes);
+        self.follow_respelled();
+        self.tell_lost(id, waiting);
+    }
+
+    // `waiting` with the shown name of each item, which goes with its row.
+    fn waiting_named(&self) -> Vec<(String, Target, SecretRef)> {
+        (self.waiting().into_iter())
+            .map(|(target, secret)| (self.shown_name(&target), target, secret))
+            .collect()
+    }
+
+    fn follow_respelled(&mut self) {
+        let held: HashSet<&Target> = (self.held_env.keys().map(|(t, _)| t))
+            .chain(self.held_dotenv.keys().map(|(t, _)| t))
+            .chain(self.stale.keys())
+            .collect();
+        let moves: HashMap<Target, Target> = (held.into_iter())
+            .filter_map(|old| Some((old.clone(), self.respelled(old)?)))
+            .collect();
+        if !moves.is_empty() {
+            self.rekey_held(|t| moves.get(&t).cloned().unwrap_or(t));
+            self.context.invalidate();
+        }
+    }
+
+    // The row that has the file of `target`, which has no row itself, under another case. Only
+    // where the old name still leads to that file: elsewhere it is another file.
+    fn respelled(&self, target: &Target) -> Option<Target> {
+        if !self.is_gone(target) {
+            return None;
+        }
+        let root = self.collection.root();
+        let old = self.place(target);
+        let real = old.canonicalize().ok()?;
+        let real = real.strip_prefix(root.canonicalize().ok()?).ok()?;
+        let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+        if lower(real) != lower(old.strip_prefix(root).ok()?) {
+            return None;
+        }
+        let item = self.collection.item_path(&root.join(real))?;
+        let new = match target {
+            Target::Request(_) => Target::Request(item),
+            Target::Folder(_) => Target::Folder(item.parent()?),
+            Target::Environment(_) => Target::Environment(file_stem(real)?),
+            Target::Collection => return None,
+        };
+        (!self.is_gone(&new)).then_some(new)
+    }
+
+    // Where the file of `target` is by its name, whether or not the collection has it.
+    fn place(&self, target: &Target) -> PathBuf {
+        let root = self.collection.root();
+        match target {
+            Target::Request(path) => path.to_path(root),
+            Target::Folder(path) => path.to_path(root).join("folder.yml"),
+            Target::Collection => self.collection.file().path().to_path_buf(),
+            Target::Environment(name) => root.join("environments").join(format!("{name}.yml")),
+        }
+    }
+
+    // One warning for the secrets in `waiting`, each with the shown name of its item, that a
+    // reload left without a file to save.
+    fn tell_lost(&mut self, id: u64, waiting: Vec<(String, Target, SecretRef)>) {
+        let mut texts = Vec::new();
+        for (item, target, secret) in waiting {
+            let held = match &secret {
+                SecretRef::Environment { name, .. } => {
+                    (self.held_env).contains_key(&(target.clone(), name.clone()))
+                }
+                SecretRef::Dotenv(name) => {
+                    (self.held_dotenv).contains_key(&(target.clone(), name.clone()))
+                }
+            };
+            if !held || !self.is_gone(&target) {
+                continue;
+            }
+            // A request of a kind the app does not open still loads.
+            let loads = matches!(target, Target::Request(_)) && self.file_path(&target).is_ok();
+            let why = match self.place(&target).exists() {
+                _ if loads => "is no longer a request the app can open",
+                true => "no longer loads",
+                false => "is gone",
+            };
+            texts.push(match secret {
+                SecretRef::Environment { env, name } => {
+                    let place = match self.collection.environment(&env) {
+                        Some(_) => env.as_str(),
+                        None => "another environment",
+                    };
+                    format!(
+                        "The secret {name} was not kept in the {env} environment, and the file of \
+                         \"{item}\" {why}. Enter the value in {place} to keep it."
+                    )
+                }
+                SecretRef::Dotenv(name) => format!(
+                    "The secret for {name} was not stored in .env, and the file of \"{item}\" \
+                     {why}. Enter {name} in .env to keep it."
+                ),
+            });
+        }
+        if !texts.is_empty() {
+            texts.sort();
+            let kind = NoticeKind::Warnings(texts);
+            self.notices.push(Notice { command: id, kind });
         }
     }
 
@@ -3105,6 +3419,21 @@ impl Actor {
     }
 }
 
+// The entries of `map` under the keys `rekey` gives, those that keep theirs last.
+fn own_last<K: Clone + PartialEq, V>(
+    map: HashMap<K, V>,
+    rekey: impl Fn(K) -> K,
+) -> impl Iterator<Item = (K, V)> {
+    let mut entries: Vec<(bool, K, V)> = (map.into_iter())
+        .map(|(old, value)| {
+            let new = rekey(old.clone());
+            (new == old, new, value)
+        })
+        .collect();
+    entries.sort_by_key(|(own, ..)| *own);
+    entries.into_iter().map(|(_, key, value)| (key, value))
+}
+
 // Whether `text` holds `{{name}}`.
 fn refers_to(text: &str, name: &str) -> bool {
     text.contains(&format!("{{{{{name}}}}}"))
@@ -3116,10 +3445,16 @@ struct HeldEnv {
     environment: String,
     value: String,
     source: String,
+    /// Whether a save already tried to store it, after which undo no longer returns it.
+    tried: bool,
+    /// Whether a save has already said that nothing refers to it.
+    told: bool,
 }
 
-/// A `.env` write done ahead of a save: the files before it, and its warnings.
+/// A `.env` write done ahead of a save: the names it wrote, the files before it, and its
+/// warnings.
 struct HeldWrite {
+    names: BTreeSet<String>,
     backup: apinata_core::DotenvBackup,
     written: apinata_core::DotenvBackup,
     warnings: Vec<String>,
@@ -3207,6 +3542,42 @@ fn shapes_context(command: &Command) -> bool {
         | Command::ApplyImport { .. } => false,
         _ => true,
     }
+}
+
+/// Whether core reports no change of the files it holds after `command`: an edit, a plain
+/// question, or a reload, which tells of the secrets it loses itself.
+fn finds_nothing(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Edit { .. }
+            | Command::Reload(_)
+            | Command::ReloadAll
+            | Command::Plan { .. }
+            | Command::WsPrepare { .. }
+            | Command::SioPrepare { .. }
+            | Command::McpPrepare { .. }
+            | Command::GrpcPrepare { .. }
+            | Command::PlanSaved { .. }
+            | Command::PlanSavedItems { .. }
+            | Command::Variables { .. }
+            | Command::UndefinedVariables { .. }
+            | Command::SecretValues { .. }
+            | Command::MockSource { .. }
+            | Command::FileTexts { .. }
+            | Command::ReadRaw { .. }
+            | Command::Search { .. }
+            | Command::CopyOut { .. }
+            | Command::ConvertPreview { .. }
+            | Command::UpdateInfo { .. }
+            | Command::RecordedSpec { .. }
+            | Command::UpdateFolders { .. }
+            | Command::Contract { .. }
+            | Command::RevealSecret { .. }
+            | Command::StoredSecret { .. }
+            | Command::OrphanedSecrets { .. }
+            | Command::FilelessSecrets { .. }
+            | Command::FindSecretRenames { .. }
+    )
 }
 
 const NOT_TRIED: &str = "not tried: the secret store is unavailable";

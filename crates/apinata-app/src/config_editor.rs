@@ -821,12 +821,16 @@ impl ConfigEditor {
         sent
     }
 
-    /// Whether what is shown differs from the saved file, counting text a box still holds back.
+    /// Whether what is shown differs from the saved file, counting text a box still holds back,
+    /// edits held back from a changed file, and a secret not stored yet.
     pub fn shows_changes(&self, cx: &App) -> bool {
         let Some(view) = self.view(cx) else {
             return false;
         };
-        if self.holds_secret_typing(cx) {
+        let target = self.target.target();
+        let waits = (self.workspace.read(cx).snapshot(&self.root, cx))
+            .is_some_and(|s| s.stale.contains_key(&target) || s.secrets_unsaved.contains(&target));
+        if waits || self.holds_secret_typing(cx) {
             return true;
         }
         // A source on its way to the snapshot counts as shown too, so the mark never blinks.
