@@ -704,7 +704,7 @@ impl BranchPicker {
                 }
             }
             Err(SwitchError::Dirty) => self.notice = Some(Notice::Dirty),
-            Err(e) => self.notice = Some(Notice::Failed(e.to_string())),
+            Err(e) => self.notice = Some(Notice::Failed(sync_text::switch_failure(&e))),
         }
         self.release(true, cx);
     }

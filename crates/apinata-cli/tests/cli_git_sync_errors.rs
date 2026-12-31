@@ -3,7 +3,7 @@
 use crate::cli_git_clone::{cli, cloned, err_text};
 use crate::cli_git_sync::{advance, fails, head, local_commit};
 use crate::common;
-use crate::git_support::{SCRUBBED, Sandbox, path_with, real_git};
+use crate::git_support::{SCRUBBED, Sandbox, path_with, real_git, write};
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -173,6 +173,50 @@ fn an_auth_failure_gets_the_credential_hint() {
             "{cmd}: {}",
             err_text(&out)
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_git_cannot_replace_gets_no_word_about_credentials() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sb = Sandbox::new();
+    let col = cloned(&sb);
+    advance(&sb, "ro/list.txt");
+    cli(&sb, &col).args(["git", "pull"]).assert().code(0);
+    let seed = sb.path().join("seed");
+    write(&seed, "ro/list.txt", "new\n");
+    // Git only gives up a switch over a folder it cannot make; an old file alone does not stop it.
+    write(&seed, "ro/sub/new.txt", "new\n");
+    sb.commit_all(&seed, "change");
+    sb.git(&seed, &["push", "-q", "origin", "main", "main:other"]);
+    cli(&sb, &col)
+        .args(["git", "branches", "--fetch"])
+        .assert()
+        .code(0);
+
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(col.join("ro"), mode).unwrap();
+    };
+    mode(0o555);
+    let runs = [["git", "pull", "--json"], ["git", "switch", "other"]]
+        .map(|args| cli(&sb, &col).args(args).assert());
+    mode(0o755);
+    for out in runs {
+        let err = err_text(&out.code(3));
+        assert!(
+            err.contains("unable to unlink old 'ro/list.txt': Permission denied"),
+            "{err}"
+        );
+        assert!(
+            err.contains(
+                "hint: make the folder writable or close the program that uses the file, then \
+                 try again."
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("credential"), "{err}");
     }
 }
 

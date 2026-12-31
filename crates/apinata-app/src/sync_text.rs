@@ -2,16 +2,7 @@
 //! command names, since here the user clicked a button.
 
 use crate::sentence_case::sentence_case;
-use apinata_core::{Pulled, Pushed, SyncError};
-
-/// Git texts that mean the credentials or the host key were refused.
-const AUTH_MARKERS: [&str; 5] = [
-    "Authentication failed",
-    "could not read Username",
-    "terminal prompts disabled",
-    "Permission denied",
-    "Host key verification failed",
-];
+use apinata_core::{Pulled, Pushed, SwitchError, SyncError, advised, failure_advice};
 
 /// Which way a sync went, for the wording of its errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,13 +76,20 @@ pub fn failure(error: &SyncError, direction: Direction) -> String {
         SyncError::Partial { .. } => {
             format!("{text}. Restore a clean tree in a terminal, then pull again.")
         }
-        SyncError::Failed { stderr } if AUTH_MARKERS.iter().any(|m| stderr.contains(m)) => {
-            format!("{text}\nSet up a credential helper or ssh-agent, then try again.")
-        }
+        SyncError::Failed { stderr } => advised(text, failure_advice(stderr)),
         SyncError::NoIdentity => format!("{text}. Commit once from Changes to set them."),
         SyncError::Cancelled if direction == Direction::Push => {
             "Cancelled; the push may already have reached the remote".to_owned()
         }
+        _ => text,
+    }
+}
+
+/// The notice for a switch that failed, with what to do next where there is a next step.
+pub fn switch_failure(error: &SwitchError) -> String {
+    let text = error.to_string();
+    match error {
+        SwitchError::Failed { stderr } => advised(text, failure_advice(stderr)),
         _ => text,
     }
 }

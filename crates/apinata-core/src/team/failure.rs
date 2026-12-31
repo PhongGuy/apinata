@@ -1,6 +1,6 @@
 //! Reading a failed sync's git output as the reason a team sync stopped.
 
-use crate::{SyncError, redact_url};
+use crate::{Advice, SyncError, advised, failure_advice, redact_url};
 
 use super::redact_token;
 
@@ -108,7 +108,7 @@ const OFFLINE_SIGNS: &[&str] = &[
 
 /// The failure `err` stands for. Git's text is matched against what git prints for each HTTP
 /// refusal and for an unreachable host, before a push rejection's reason is read; every message
-/// kept has URL userinfo and tokens masked.
+/// kept has URL userinfo and tokens masked. One about a local file ends with what to do.
 pub fn classify(err: &SyncError) -> SyncFailure {
     if let SyncError::InTheWay { paths } = err {
         let paths = paths.clone();
@@ -151,7 +151,15 @@ pub fn classify(err: &SyncError) -> SyncFailure {
             return SyncFailure::Refused { findings, more };
         }
     }
-    SyncFailure::Other { message: message() }
+    // Only the advice about files fits here: Apinata signs in to a team server itself.
+    let advice = match err {
+        SyncError::Failed { stderr } => failure_advice(stderr),
+        _ => None,
+    };
+    let advice = advice.filter(|advice| *advice == Advice::LocalFile);
+    SyncFailure::Other {
+        message: advised(message(), advice),
+    }
 }
 
 /// The hook's `remote: potluck-reject <code> <ref> <path> <rule>` lines and the count from its
