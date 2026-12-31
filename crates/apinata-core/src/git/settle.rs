@@ -770,6 +770,8 @@ fn finish_ends(
         return gone_on(touched);
     }
     reset_index(top, local, &recorded, &staged, options)?;
+    let own: HashSet<&Vec<u8>> = staged.difference(&recorded).collect();
+    forget_sizes(top, &work.changes, &own, options)?;
     // Slow, so only now: until the index is reset another program can still get in between.
     keep(top, &work, &written)?;
     // The rule that kept a `.env` out may have been the target's, and it is gone again now.
@@ -2350,6 +2352,51 @@ fn reset_index(
     }
 }
 
+/// Have git compare the text of the files that the move or its undo may have written. It takes a
+/// file for changed by its size alone, and the index can hold the size of the same text with other
+/// line ends. What is staged stays, `own` is not touched, nor is an entry that git was told not to
+/// look at.
+fn forget_sizes(
+    top: &Path,
+    changes: &[Change],
+    own: &HashSet<&Vec<u8>>,
+    options: &GitOptions,
+) -> Result<(), GitError> {
+    let files = changes
+        .iter()
+        .filter(|c| matches!(c.old, Side::File | Side::Link) && !own.contains(&c.path));
+    let files: HashSet<&[u8]> = files.map(|c| c.path.as_slice()).collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let listed = printed(&["ls-files", "-v", "-s", "-z"], top, options).map_err(|e| cannot(&e))?;
+    let mut input = Vec::new();
+    for entry in listed.split(|&b| b == 0) {
+        // `H <mode> <id> <stage>`, a tab, then the path. Marked entries have another letter.
+        let Some(entry) = entry.strip_prefix(b"H ") else {
+            continue;
+        };
+        let mut halves = entry.splitn(2, |&b| b == b'\t');
+        if let (Some(meta), Some(path)) = (halves.next(), halves.next())
+            && meta.ends_with(b" 0")
+            && files.contains(path)
+        {
+            input.extend_from_slice(entry);
+            input.push(0);
+        }
+    }
+    if input.is_empty() {
+        return Ok(());
+    }
+    // An entry made this way has no size, and then git reads the file.
+    let args = ["update-index", "-z", "--index-info"];
+    let out = run::git_write_input(&args, input, top, options)?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(out.failed(&args)),
+    }
+}
+
 /// Point the index at `local` again; no file is written, and sparse marks stay.
 fn read_tree_reset(top: &Path, local: &str, options: &GitOptions) -> Result<(), GitError> {
     let args = [
@@ -3388,6 +3435,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::io;
+    use std::time::SystemTime;
 
     /// `main` at the first commit, and the ref a started move to `target` leaves.
     fn started(bed: &Bed, local: &str, target: &str) {
@@ -5335,6 +5383,58 @@ mod tests {
         }
     }
 
+    // Git can call a file changed by the size in its index alone, and that can be the size of another
+    // form of the same text: this app saves plain line ends, whatever git writes.
+    #[test]
+    fn an_undone_file_is_not_changed_for_the_size_it_had() {
+        for (before, after, saved, back) in [
+            ("true", "true", "old text\n", "old text\r\n"),
+            // Without a conversion every version of git goes by the size.
+            ("input", "false", "old text\r\n", "old text\n"),
+        ] {
+            // An undo can also be killed right after it wrote the file.
+            for now in ["else", back] {
+                let what = format!("{before}, {after}, {now:?}");
+                let bed = Bed::new();
+                bed.git(&["config", "core.autocrlf", before]);
+                let local = bed.commit(&[("a.txt", Some("old text\n"))]);
+                let target = bed.commit(&[("a.txt", Some("else, and longer\n"))]);
+                started(&bed, &local, &target);
+                bed.write("a.txt", saved);
+                bed.git(&["add", "a.txt"]);
+                assert_eq!(bed.status(), "", "{what}");
+                bed.git(&["config", "core.autocrlf", after]);
+                bed.write("a.txt", now);
+                settle_move(&bed.root, &bed.opts).unwrap();
+                assert_eq!(bed.read("a.txt"), back, "{what}");
+                assert_eq!(bed.status(), "", "{what}");
+                assert!(!marked(&bed));
+                // Git refuses to switch over a file that it calls changed.
+                bed.git(&["switch", "-q", "--detach", &target]);
+            }
+        }
+    }
+
+    // Somebody told git not to look at it, and without that mark a commit would take the edit in.
+    #[test]
+    fn an_undo_keeps_the_mark_that_hides_an_edit() {
+        let bed = Bed::new();
+        let texts = [("a.txt", Some("old text\n")), ("b.txt", Some("old\n"))];
+        let local = bed.commit(&texts);
+        let target = bed.commit(&[("a.txt", Some("new text\n")), ("b.txt", Some("new\n"))]);
+        started(&bed, &local, &target);
+        bed.git(&["update-index", "--assume-unchanged", "b.txt"]);
+        bed.write("a.txt", "new te");
+        bed.write("b.txt", "mine\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(
+            (bed.read("a.txt"), bed.read("b.txt")),
+            ("old text\n".into(), "mine\n".into())
+        );
+        assert_eq!(bed.git(&["ls-files", "-v"]), "H a.txt\nh b.txt\n");
+        assert_eq!(bed.status(), "");
+    }
+
     // `add -A` does not take an ignored file back in, so a commit would delete it for everybody.
     #[test]
     fn an_undo_without_an_index_leaves_no_file_staged_for_deletion() {
@@ -6249,15 +6349,17 @@ mod tests {
             (rule, None, "old\n", "new\n"),
         ] {
             let bed = Bed::new();
-            let with = |text, rule: Option<&'static str>, had: bool| {
-                let mut edits = vec![("x.txt", Some(text))];
-                if had || rule.is_some() {
-                    edits.push((".gitattributes", rule));
-                }
-                bed.commit(&edits)
+            let with = |text, rule: Option<&'static str>, had: bool, hours: u64| {
+                bed.write("x.txt", text);
+                // Git compares the text of a file as new as its index, and the size of an older one.
+                let file = File::options().write(true).open(bed.root.join("x.txt"));
+                let old = SystemTime::now() - Duration::from_secs(hours * 3600);
+                file.unwrap().set_modified(old).unwrap();
+                let edits = (had || rule.is_some()).then_some((".gitattributes", rule));
+                bed.commit(edits.as_slice())
             };
-            let local = with("old\n", before, false);
-            with("new\n", after, before.is_some());
+            let local = with("old\n", before, false, 2);
+            with("new\n", after, before.is_some(), 1);
             bed.write("x.txt", disk);
             turn(&bed, &local, &["x.txt"]);
             settle_move(&bed.root, &bed.opts).unwrap();
