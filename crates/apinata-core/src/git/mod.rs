@@ -16,6 +16,7 @@ mod diff;
 mod discard;
 pub use discard::{DiscardError, Discarded, discard, undo_discard};
 mod dotenv;
+mod filters;
 mod init;
 pub(crate) use diff::hunks_within;
 pub use diff::text_hunks;

@@ -781,6 +781,33 @@ fn fails_after(sb: &Sandbox, on: &str) -> GitOptions {
     wrapped(sb, "fails", on, &fails, ":").0
 }
 
+/// A filter `f` for `file` in `root`, as a script in the folder that git's own switch runs it from.
+#[cfg(unix)]
+pub fn own_filter(sb: &Sandbox, root: &Path, file: &str) {
+    let folder = root.strip_prefix(sb.path()).unwrap().join("tools");
+    sb.fake_tool(
+        folder.to_str().unwrap(),
+        "smudge.sh",
+        "#!/bin/sh\nsed 's/^/SM:/'\n",
+    );
+    write(root, ".git/info/exclude", "/tools/\n");
+    write(root, ".git/info/attributes", &format!("{file} filter=f\n"));
+    sb.git(root, &["config", "filter.f.smudge", "./tools/smudge.sh"]);
+    sb.git(root, &["config", "filter.f.clean", "sed 's/^SM://'"]);
+    sb.git(root, &["config", "filter.f.required", "true"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_required_filter_in_the_repository_does_not_stop_a_switch() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    own_filter(&sb, &root, "ro/x.yml");
+    assert_eq!(to_feature(&root, &sb.options()).unwrap().left, None);
+    assert_eq!(text(&root, "ro/x.yml"), "SM:new text\n");
+    assert!(clean(&sb, &root));
+}
+
 // Git can't make a second record here, so nothing would hold a commit up.
 #[cfg(unix)]
 #[test]

@@ -12,6 +12,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 use super::dotenv::{hide_dotenv, in_git};
+use super::filters::{self, Filters};
 use super::rebase::clear_folders;
 use super::repo_lock::{FileLock, Polled, REPO_LOCK_WAIT, git_dir, poll_lock};
 use super::run::{self, Place};
@@ -940,8 +941,8 @@ fn side_of(mode: &[u8]) -> Result<Side, String> {
     }
 }
 
-/// Have git write `paths` of `tree` into a new folder in the git dir, with its filters and line
-/// endings, so the disk can be compared byte by byte.
+/// Have git write `paths` of `tree` into a new folder in the git dir, with its line endings and its
+/// filters, which run at `top`, so the disk can be compared byte by byte.
 fn write_end(
     top: &Path,
     lock: &MoveLock,
@@ -955,6 +956,7 @@ fn write_end(
         .map_err(|e| e.to_string())?;
     let index = folder.path().join("index");
     let layers = twins::layers(paths);
+    let opts = &filters::at_top(top, opts)?;
     // The folder makes every path longer, which could pass the old limit on Windows.
     let flags = ["-c", "submodule.recurse=false", "-c", "core.longpaths=true"];
     let git = |number: usize, args: &[&str], input: Option<Vec<u8>>| -> Result<(), String> {
@@ -1010,6 +1012,33 @@ impl End {
         }
     }
 
+    /// The names of the filters that this end's rules give to `paths`.
+    fn filters_of(
+        &self,
+        top: &Path,
+        paths: &[&[u8]],
+        options: &GitOptions,
+    ) -> Result<HashSet<Vec<u8>>, String> {
+        let (index, files) = (
+            self.folder.path().join("index"),
+            self.folder.path().join("0"),
+        );
+        let place = Place {
+            index: Some(&index),
+            work_tree: Some(&files),
+        };
+        let input = paths.iter().flat_map(|path| [*path, b"\0"].concat());
+        let args = ["check-attr", "--cached", "-z", "--stdin", "filter"];
+        let out = run::git_at(&args, &place, Some(input.collect()), top, options);
+        let out = out.map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(out.failed(&args).to_string());
+        }
+        // Three fields for each: the path, the word `filter` and its value.
+        let fields = out.stdout.split(|&b| b == 0);
+        Ok(fields.skip(2).step_by(3).map(<[u8]>::to_vec).collect())
+    }
+
     /// Those of `files`, each a path that git wrote for this end and a file to take its place, that
     /// git calls unchanged there. It goes by this end's own rules for line ends and filters, which
     /// take several forms of a text for one.
@@ -1019,6 +1048,7 @@ impl End {
         files: &[(&[u8], &Found)],
         options: &GitOptions,
     ) -> Result<HashSet<Vec<u8>>, String> {
+        let options = &filters::at_top(top, options)?;
         let index = self.folder.path().join("index");
         let mut asked: BTreeMap<usize, HashSet<&[u8]>> = BTreeMap::new();
         for (path, now) in files {
@@ -1541,7 +1571,8 @@ pub(super) fn prove(
 /// The files of `target`, where a switch from `local` has just put HEAD, that git did not write:
 /// it says that the file differs from the index, both versions differ there, and the disk holds the
 /// old file, nothing, or a cut-off piece of the new one. For a new name the old file is one that
-/// `target` lacks and that is the same file on this disk. As git's paths, from the top folder.
+/// `target` lacks and that is the same file on this disk. As git's paths, from the top folder. An
+/// error when a filter that fails, or that the switch itself changed, leaves it open.
 pub(super) fn unwritten(
     top: &Path,
     lock: &MoveLock,
@@ -1602,6 +1633,8 @@ pub(super) fn unwritten(
         doubts.push((change, now, old));
     }
     if !doubts.is_empty() {
+        let plain = options;
+        let options = &filters::strict(top, options)?;
         let on = |side| matches!(side, Side::File | Side::Link);
         let new = doubts.iter().filter(|(c, ..)| on(c.new));
         let new: Vec<&[u8]> = new.map(|(c, ..)| c.path.as_slice()).collect();
@@ -1615,6 +1648,8 @@ pub(super) fn unwritten(
         let old = write_end(top, lock, local, &old, options)?;
         // Saved in another form than git writes, so git has to say whether it is the old file.
         let mut unlike = Vec::new();
+        // What neither end explains, by its path there.
+        let (mut open_new, mut open_old) = (Vec::new(), Vec::new());
         for (change, now, before) in &doubts {
             let theirs = new.found(change.new, &change.path).map_err(text)?;
             if same(now, &theirs, modes) {
@@ -1625,6 +1660,7 @@ pub(super) fn unwritten(
                 continue;
             }
             let Some(before) = before else {
+                open_new.push(change.path.as_slice());
                 continue;
             };
             let mine = old.found(before.old, &before.path).map_err(text)?;
@@ -1632,6 +1668,8 @@ pub(super) fn unwritten(
                 missed.insert(change.path.as_slice());
             } else if matches!((now, &mine), (Found::File { .. }, Found::File { .. })) {
                 unlike.push((before.path.as_slice(), now, change.path.as_slice()));
+            } else {
+                open_new.push(change.path.as_slice());
             }
         }
         // A rules file goes last: it would change the rules for the files beside it.
@@ -1640,8 +1678,26 @@ pub(super) fn unwritten(
             asked.partition(|(at, _)| at.ends_with(b".gitattributes"));
         let mut unchanged = old.unchanged(top, &others, options)?;
         unchanged.extend(old.unchanged(top, &rules, options)?);
-        let unlike = unlike.iter().filter(|(at, ..)| unchanged.contains(*at));
-        missed.extend(unlike.map(|(.., path)| *path));
+        for (at, _, path) in unlike {
+            if unchanged.contains(at) {
+                missed.insert(path);
+            } else {
+                open_new.push(path);
+                open_old.push(at);
+            }
+        }
+        let filters = Filters::read(top, plain)?;
+        let moved: Vec<&[u8]> = changes.iter().map(|c| c.path.as_slice()).collect();
+        for (end, open) in [(&new, open_new), (&old, open_old)] {
+            if open.is_empty() {
+                continue;
+            }
+            let names = end.filters_of(top, &open, plain)?;
+            if let Some(name) = names.iter().find(|name| filters.runs(name, &moved)) {
+                let name = String::from_utf8_lossy(name);
+                return Err(format!("the switch changed what the filter {name} runs"));
+            }
+        }
     }
     let paths = changes.iter().map(|c| &c.path);
     Ok(paths
@@ -4672,5 +4728,102 @@ mod tests {
         assert!(missed(&bed, &local, &target).is_empty());
         bed.write("a.txt", "mine\n# note\n");
         assert!(missed(&bed, &local, &target).is_empty());
+    }
+
+    /// A filter `f` for `a.txt`, whose scripts are in the repository: on disk each line starts with
+    /// `SM:`, and lines with a `#` are left out of git.
+    #[cfg(unix)]
+    fn own_filter(bed: &Bed, required: bool) {
+        use std::os::unix::fs::PermissionsExt as _;
+        bed.write("tools/clean.sh", "#!/bin/sh\nsed -e '/#/d' -e 's/^SM://'\n");
+        bed.write("tools/smudge.sh", "#!/bin/sh\nsed 's/^/SM:/'\n");
+        for name in ["tools/clean.sh", "tools/smudge.sh"] {
+            fs::set_permissions(bed.root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        bed.commit(&[(".gitattributes", Some("a.txt filter=f=1\n"))]);
+        bed.git(&["config", "filter.f=1.clean", "./tools/clean.sh %f"]);
+        bed.git(&["config", "filter.f=1.smudge", "./tools/smudge.sh"]);
+        bed.git(&["config", "filter.f=1.required", &required.to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_in_the_repository_does_not_hide_an_unwritten_file() {
+        for required in [false, true] {
+            let bed = Bed::new();
+            own_filter(&bed, required);
+            let (local, target) = switched(&bed);
+            let rows = [
+                ("SM:old text\n", true),
+                ("SM:old text\nSM:# note\n", true),
+                ("SM:new te", true),
+                ("SM:new text\n", false),
+                ("SM:mine\n", false),
+            ];
+            for (now, counts) in rows {
+                bed.write("a.txt", now);
+                let want: &[&str] = if counts { &["a.txt"] } else { &[] };
+                assert_eq!(missed(&bed, &local, &target), want, "{required}: {now:?}");
+            }
+        }
+    }
+
+    // Git goes on without a filter that fails, and one that changed may read the old file wrongly.
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_that_went_or_changed_leaves_it_open_what_was_written() {
+        for script in [None, Some("#!/bin/sh\nsed 's/^/other /'\n")] {
+            let bed = Bed::new();
+            own_filter(&bed, false);
+            let (local, _) = switched(&bed);
+            let target = bed.commit(&[("tools/clean.sh", script)]);
+            bed.write("a.txt", "SM:old text\nSM:# note\n");
+            let lock = take_lock(bed.root.join(".git")).unwrap();
+            let got = unwritten(&bed.root, &lock, &local, &target, &bed.opts);
+            assert!(got.is_err(), "{script:?}: {got:?}");
+        }
+    }
+
+    // As git's own switch would run it, but no git in it reaches the person's index.
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_runs_at_the_top_and_cannot_change_the_index() {
+        let bed = Bed::new();
+        let odd = bed.dir().join("50% it's");
+        fs::rename(&bed.root, &odd).unwrap();
+        let bed = bed.moved_to(odd);
+        own_filter(&bed, true);
+        let (local, target) = switched(&bed);
+        bed.git(&["switch", "-q", "--detach", &local]);
+        let seen = bed.dir().join("seen");
+        let smudge = format!(
+            "echo \"$PWD|$GIT_DIR|$GIT_WORK_TREE|$GIT_CONFIG_COUNT\" >> '{}'; \
+             git rm -q --cached same.txt; ./tools/smudge.sh",
+            seen.display()
+        );
+        bed.git(&["config", "filter.f=1.smudge", &smudge]);
+        let lock = take_lock(bed.root.join(".git")).unwrap();
+        prove(&bed.root, &lock, &local, &target, &bed.opts).unwrap();
+        let top = fs::canonicalize(&bed.root).unwrap();
+        let seen = fs::read_to_string(seen).unwrap();
+        assert_eq!(seen, format!("{}|||\n", top.display()));
+        assert_eq!(bed.status(), "");
+        assert_eq!(bed.read("a.txt"), "SM:old text\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_writes_what_a_filter_in_the_repository_makes() {
+        for required in [false, true] {
+            let bed = Bed::new();
+            own_filter(&bed, required);
+            let (local, target) = switched(&bed);
+            started(&bed, &local, &target);
+            bed.write("a.txt", "SM:new te");
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("a.txt"), "SM:old text\n", "{required}");
+            assert_eq!(bed.status(), "");
+            assert!(!marked(&bed));
+        }
     }
 }
