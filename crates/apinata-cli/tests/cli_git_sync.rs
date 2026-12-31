@@ -1,7 +1,7 @@
 use crate::cli_git_clone::{cli, cloned, err_text, out_text};
 use crate::git_support::{Sandbox, write};
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Commit `file` on origin's `main` from the seed work tree and return the new tip.
 pub fn advance(sb: &Sandbox, file: &str) -> String {
@@ -352,7 +352,7 @@ fn a_switch_names_what_it_could_not_remove_or_write() {
 /// what that switch said. The folder is still closed. A hook does what a full disk does: the old
 /// file is gone and the new one can't be made.
 #[cfg(unix)]
-fn lost_collection(sb: &Sandbox) -> (PathBuf, String) {
+fn lost_collection(sb: &Sandbox) -> (std::path::PathBuf, String) {
     let col = cloned(sb);
     let seed = sb.path().join("seed");
     sb.git(&seed, &["switch", "-q", "feature"]);
