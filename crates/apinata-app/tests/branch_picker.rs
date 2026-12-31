@@ -1086,8 +1086,12 @@ fn lost_collection(cx: &mut TestAppContext) -> (Rig, ModeGuard) {
 /// Opens the folder of `r` as the person would and returns what the workspace says.
 #[cfg(unix)]
 fn open_again(cx: &mut TestAppContext, r: &Rig) -> WorkspaceEvent {
+    open_at(cx, r, r.dir.path().to_path_buf())
+}
+
+#[cfg(unix)]
+fn open_at(cx: &mut TestAppContext, r: &Rig, root: std::path::PathBuf) -> WorkspaceEvent {
     let seen = events(cx, &r.ws);
-    let root = r.dir.path().to_path_buf();
     r.ws.update(cx, |w, cx| w.open_revealed(root, cx));
     let answer = |e: &WorkspaceEvent| {
         matches!(
@@ -1190,4 +1194,53 @@ fn opening_a_folder_where_no_switch_waits_changes_nothing(cx: &mut TestAppContex
     }
     let status = r.sb.git(&root, &["status", "--porcelain"]);
     assert_eq!(status, " D opencollection.yml\n");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_empty_folder_can_get_a_collection_while_the_switch_waits_for_another_file(
+    cx: &mut TestAppContext,
+) {
+    let (r, guard) = lost_collection(cx);
+    let fresh = r.dir.path().join("fresh");
+    guard.restore();
+    std::fs::create_dir(&fresh).unwrap();
+    let _closed = ModeGuard::set(r.dir.path(), 0o555);
+    let empty = WorkspaceEvent::EmptyFolder {
+        root: fresh.clone(),
+    };
+    assert_eq!(open_at(cx, &r, fresh), empty);
+}
+
+// Git is switched on after the saved collections open, so the start names its own.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_collection_that_waits_at_the_start_stays_in_the_session(cx: &mut TestAppContext) {
+    let (mut r, guard) = lost_collection(cx);
+    let root = r.dir.path().to_path_buf();
+    let git = r.sb.options();
+    cx.update(|cx| cx.set_global(apinata_app::workspace::StartGit(git)));
+    let state = tempfile::tempdir().unwrap();
+    let saved = Session {
+        open: vec![root.clone()],
+        ..Default::default()
+    };
+    let session = session_at(cx, &state, saved);
+    r.ws = workspace(cx, &session);
+    let seen = events(cx, &r.ws);
+    r.ws.update(cx, |w, cx| w.restore(cx));
+    wait_for(cx, "the answer", |_| !seen.borrow().is_empty());
+    let waits = "The last branch switch is done, but not every file could be written here yet: \
+                 opencollection.yml. ";
+    assert!(
+        matches!(seen.borrow().as_slice(), [WorkspaceEvent::OpenFailed { message, .. }]
+            if message.starts_with(waits)),
+        "{:?}",
+        seen.borrow()
+    );
+    let open = |cx: &mut TestAppContext| session.read_with(cx, |p, _| p.get().open.clone());
+    assert_eq!(open(cx), std::slice::from_ref(&root));
+    guard.restore();
+    assert_eq!(open_again(cx, &r), WorkspaceEvent::Opened(root.clone()));
+    assert_eq!(open(cx), [root]);
 }

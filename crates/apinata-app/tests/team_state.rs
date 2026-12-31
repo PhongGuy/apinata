@@ -1,6 +1,8 @@
 //! The workspace's team state: the read-only gate, clashes the editor cannot open, and problem events.
 
 use crate::git_support::{Sandbox, write};
+#[cfg(unix)]
+use crate::git_support::{rerun_on_a_full_disk, write_big};
 use crate::support::fake_trash::FakeTrash;
 use crate::support::team::*;
 use crate::support::*;
@@ -1087,7 +1089,10 @@ fn a_switch_that_waits_is_one_problem_event_and_sync_goes_on(cx: &mut TestAppCon
     wait_for(cx, "both files", |cx| named(cx, "one/a.yml, two/b.yml"));
     write(col.path(), "late.yml", &request("late", "http://x/late"));
     settle(cx);
-    assert!(named(cx, "one/a.yml, two/b.yml"));
+    // On a busy machine the try that the last file woke can still run.
+    wait_for(cx, "both files again", |cx| {
+        named(cx, "one/a.yml, two/b.yml")
+    });
     one.restore();
     write(col.path(), "third.yml", &request("third", "http://x/third"));
     wait_for(cx, "the other file", |cx| named(cx, "two/b.yml"));
@@ -1107,4 +1112,51 @@ fn a_switch_that_waits_is_one_problem_event_and_sync_goes_on(cx: &mut TestAppCon
     let sent = sb.git(&bare, &["diff", "--name-only", &range]);
     assert_eq!(sent, "late.yml\nown.yml\nthird.yml\n");
     assert_eq!(problems(&seen), 1);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_try_on_a_full_disk_leaves_the_sync_at_rest(cx: &mut TestAppContext) {
+    if rerun_on_a_full_disk() {
+        return;
+    }
+    let (sb, col) = (Sandbox::new(), collection());
+    write(col.path(), "ro/x.yml", &request("old", "http://x/old"));
+    shared_origin(&sb, col.path());
+    sb.git(col.path(), &["switch", "-q", "-c", "side"]);
+    let long = "# a comment that makes this file long\n".repeat(5000);
+    let new = request("new", "http://x/new") + &long;
+    write_big(col.path(), "ro/x.yml", &new);
+    sb.commit_all(col.path(), "new");
+    sb.git(col.path(), &["push", "-q", "-u", "origin", "side"]);
+    sb.git(col.path(), &["switch", "-q", "main"]);
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    let guard = ModeGuard::set(col.path().join("ro"), 0o555);
+    let rows = apinata_core::branches(&s.root, &sb.options()).unwrap();
+    let side = rows.iter().find(|b| b.local.as_deref() == Some("side"));
+    apinata_core::switch_branch(&s.root, side.unwrap(), &sb.options()).unwrap();
+    guard.restore();
+    let sync = s.ws.read_with(cx, |w, _| w.team_sync(&s.root)).unwrap();
+    sync.retry();
+    write(col.path(), "own.yml", &request("own", "http://x/own"));
+    let waits =
+        |cx: &mut TestAppContext| blocked(cx, &s, |b| matches!(b, Block::NotWritten { .. }));
+    wait_for(cx, "the wait", waits);
+    settle(cx);
+    // Each try makes the file anew, so a file that stays as it is means that nothing tries.
+    let file = col.path().join("ro/x.yml");
+    let written = || std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert!(std::fs::metadata(&file).unwrap().len() < new.len() as u64);
+    // The change of `own.yml` can wake one more try.
+    wait_for(cx, "rest", |cx| {
+        let before = written();
+        settle(cx);
+        waits(cx) && written() == before
+    });
+    let before = written();
+    settle(cx);
+    settle(cx);
+    assert_eq!(written(), before, "the sync woke itself");
+    assert!(waits(cx));
 }

@@ -58,6 +58,8 @@ pub enum Update {
     LegacyFormat(String),
     /// The root is an empty folder, one a new collection could fill; the actor has stopped.
     EmptyFolder(String),
+    /// A finished branch switch still has to write the collection's file; the actor has stopped.
+    Unwritten(String),
     /// A panic stopped the actor; it applies nothing more.
     Stopped,
 }
@@ -116,14 +118,18 @@ pub async fn run_actor(
         && let Some(git) = git
     {
         let at = root.clone();
-        let settled = off_thread(move || apinata_core::settle_move(&at, &git));
+        let settled = off_thread(move || {
+            let settled = apinata_core::settle_move(&at, &git);
+            (settled, apinata_core::switch_files(&at, &git))
+        });
         let settled = settled.recv().await;
         opened = open();
-        // The folder is no other kind of folder while its file still waits to be written.
+        // The folder is no other kind of folder while its own file still waits to be written.
         if lacks_file(&opened)
-            && let Ok(Err(GitError::Unfinished(why))) = settled
+            && let Ok((Err(GitError::Unfinished(why)), files)) = settled
+            && files.is_none_or(|files| files.contains(&root.join("opencollection.yml")))
         {
-            let _ = updates.send(Update::OpenFailed(why)).await;
+            let _ = updates.send(Update::Unwritten(why)).await;
             return;
         }
     }

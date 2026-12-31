@@ -43,6 +43,8 @@ pub struct CollectionModel {
     legacy: bool,
     /// The open failed because the root is an empty folder.
     empty_folder: bool,
+    /// The open failed because a branch switch still has to write the collection's file.
+    unwritten: bool,
     /// A panic stopped the actor.
     stopped: bool,
     received: u64,
@@ -133,6 +135,7 @@ impl CollectionModel {
                 open_error: None,
                 legacy: false,
                 empty_folder: false,
+                unwritten: false,
                 stopped: false,
                 received: 0,
                 notices: Vec::new(),
@@ -264,6 +267,11 @@ impl CollectionModel {
         self.empty_folder
     }
 
+    /// Whether the open failed because a branch switch still has to write the collection's file.
+    pub fn is_unwritten(&self) -> bool {
+        self.unwritten
+    }
+
     /// Whether a panic stopped the actor.
     pub fn stopped(&self) -> bool {
         self.stopped
@@ -334,6 +342,10 @@ impl CollectionModel {
             }
             Update::EmptyFolder(e) => {
                 self.empty_folder = true;
+                self.refuse(e);
+            }
+            Update::Unwritten(e) => {
+                self.unwritten = true;
                 self.refuse(e);
             }
             Update::Stopped => {
