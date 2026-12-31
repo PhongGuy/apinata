@@ -54,7 +54,7 @@ fn a_file_in_use_on_windows_gets_the_file_advice() {
         &[
             // git merge while a program has the file open (compat/mingw.c: sharing violation)
             "error: unable to unlink old 'a.yml': Permission denied\r\nUpdating e915a76..f1287e0\r\n",
-            // the same while a program has it mapped into memory
+            // the same, when git's last try was to remove it as a folder
             "error: unable to unlink old 'a.dll': Invalid argument",
             // the same on a locked drive
             "error: unable to unlink old 'a.yml': Resource device",

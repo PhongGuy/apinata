@@ -101,10 +101,10 @@ fn local_failure(line: &str) -> Option<bool> {
     let end = said.strip_suffix('.').unwrap_or(said);
     let subject = REFUSED.iter().find_map(|reason| end.strip_suffix(reason));
     if LOCAL.iter().any(|start| said.starts_with(start)) {
-        // Windows calls removing a file that is mapped into memory an invalid argument; for a
-        // file being created the same words mean a bad name.
-        let mapped = said.starts_with(UNLINK) && end.ends_with(": Invalid argument");
-        return Some(subject.is_some() || mapped || said.starts_with(NO_OBJECTS));
+        // Git for Windows may call removing a file in use an invalid argument; for a file being
+        // created the same words mean a bad name.
+        let in_use = said.starts_with(UNLINK) && end.ends_with(": Invalid argument");
+        return Some(subject.is_some() || in_use || said.starts_with(NO_OBJECTS));
     }
     let own = subject.is_some_and(|subject| OWN_FILES.iter().any(|file| subject.ends_with(file)));
     own.then_some(true)
