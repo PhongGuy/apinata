@@ -23,9 +23,6 @@ use crate::ui::{ChooseButton as _, LockButton as _};
 use crate::workspace::Workspace;
 use crate::{commands, settings, style, ui};
 
-/// The key context of the strip.
-pub const KEY_CONTEXT: &str = "IconStrip";
-
 /// The tooltip of the locked Search button.
 pub const SEARCH_LOCKED_TIP: &str = "Open a collection to search it";
 /// The tooltip of the locked History button.
@@ -357,7 +354,6 @@ impl Render for IconStrip {
         }
         v_flex()
             .id("icon-strip")
-            .key_context(KEY_CONTEXT)
             .role(Role::Toolbar)
             .aria_orientation(Orientation::Vertical)
             .aria_label("App tools")
@@ -371,9 +367,12 @@ impl Render for IconStrip {
             // A click in the strip leaves the focus where the user is working.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .on_key_down(cx.listener(Self::walk))
-            .on_scroll(|_, window, cx| {
-                ui::hush_tip(window, cx);
-            })
+            // Only the strip's own buttons move under their names.
+            .on_scroll(cx.listener(|this, _, window, cx| {
+                if this.focused(window).is_some() {
+                    ui::hush_tip(window, cx);
+                }
+            }))
             .child(column)
             .child(self.scroll_follow.watch(&self.scroll))
     }

@@ -1277,6 +1277,34 @@ fn a_scroll_over_the_strip_hides_the_popup(cx: &mut TestAppContext) {
     assert_eq!(tips(cx, &s), Vec::<&str>::new());
 }
 
+// The strip's wheel moves nothing outside it, so a name shown elsewhere stays.
+#[gpui_kit::test]
+fn a_scroll_over_the_strip_leaves_a_name_outside_it(cx: &mut TestAppContext) {
+    use crate::icon_names::{key_to, popup};
+    use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent};
+    let (_col, s) = ready(cx);
+    room(cx, &s, 1440., 480., 2.);
+    key_to(cx, s.win, "toggle-console");
+    assert!(popup(cx, s.win, "toggle-console").is_some());
+    let before = stood(cx, &s, "strip-requests");
+    let wheel = ScrollEvent {
+        position: stood(cx, &s, "icon-strip").center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        ..Default::default()
+    };
+    cx.update_window(s.win, |_, w, cx| {
+        w.dispatch_event(wheel.to_platform_input(), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    next_frame(cx, s.win);
+    assert!(
+        stood(cx, &s, "strip-requests").top() < before.top(),
+        "the strip scrolled"
+    );
+    assert!(popup(cx, s.win, "toggle-console").is_some());
+}
+
 #[gpui_kit::test]
 fn focus_given_back_after_a_mouse_close_shows_no_popup(cx: &mut TestAppContext) {
     let (_col, s) = ready(cx);
