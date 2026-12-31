@@ -70,6 +70,7 @@ const NOT_LISTED: &[&str] = &[
     "list_keys::ListDown",
     "list_keys::ListOpen",
     "list_keys::ListBack",
+    "icon_strip::HideStripTip",
     "vim::EnterNormal",
     "zed::NoAction",
     "input::MoveHome",

@@ -18,6 +18,7 @@ use crate::body_find::{
 use crate::changes_dialog::{CommitChanges, MESSAGE_CONTEXT};
 use crate::commands::registry;
 use crate::graphql_section::GRAPHQL_QUERY_CONTEXT;
+use crate::icon_strip::{HideStripTip, KEY_CONTEXT as ICON_STRIP};
 use crate::list_keys::{KEY_CONTEXT as KEY_LIST, ListBack, ListDown, ListOpen, ListUp};
 use crate::palette::{RECENT_PICKER_CONTEXT, RemoveSelectedRecent};
 use crate::preferences::{
@@ -202,6 +203,8 @@ pub fn fixed_bindings() -> Vec<KeyBinding> {
             NoAction,
             Some("Sidebar > Tree > Input"),
         ),
+        // In the icon strip, Escape hides the focused icon's popup before it cancels a request.
+        KeyBinding::new("escape", HideStripTip, Some(ICON_STRIP)),
         // Redo's extra chord stays with the filter and rename fields, so it never redoes a
         // tree step from there.
         KeyBinding::new(
