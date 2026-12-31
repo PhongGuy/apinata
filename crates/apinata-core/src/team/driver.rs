@@ -1,24 +1,24 @@
 //! The team sync loop's driver: one thread owns the machine, reads inputs in order and runs each
 //! action's git calls to completion before reading the next, so git never runs twice at once.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::git::{keep_unsent, left_text, not_removed_text, pre_sync_tip, switch_waits};
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
     SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, rebase_pull,
-    redact_url, remote_tip, settle_move, squash_unpushed, tracking_tip, unpushed,
+    redact_url, remote_tip, settle_move, squash_unpushed, switch_files, tracking_tip, unpushed,
 };
 
 use super::{
-    Identity, Role, SyncFailure, TeamAction, TeamAuth, TeamEvent, TeamMachine, TeamState, classify,
-    redact_token, team_options,
+    Block, Identity, Role, SyncFailure, TeamAction, TeamAuth, TeamEvent, TeamMachine, TeamState,
+    classify, redact_token, team_options,
 };
 
 const COMMIT_MESSAGE: &str = "Save changes";
@@ -150,6 +150,7 @@ impl TeamStatus {
 
 enum Input {
     Event(TeamEvent),
+    ChangedAt(Vec<PathBuf>),
     RemoteMoved(Option<String>),
     Poll,
     SignedIn(TeamAuth, Identity),
@@ -345,6 +346,7 @@ impl TeamSync {
             replaced,
             settled: false,
             unclear: 0,
+            tried: HashMap::new(),
         };
         std::thread::spawn(move || driver.run(rx));
         sync
@@ -353,6 +355,12 @@ impl TeamSync {
     /// Files in the collection changed.
     pub fn changed(&self) {
         self.event(TeamEvent::Changed);
+    }
+
+    /// The files at `paths` below the collection root changed. While a branch switch waits for
+    /// files, what the sync's own last try did to them is no change.
+    pub fn changed_at(&self, paths: Vec<PathBuf>) {
+        self.send(Input::ChangedAt(paths));
     }
 
     /// Commit now and push; true once the machine settled within `wait`.
@@ -483,6 +491,34 @@ struct Driver {
     settled: bool,
     /// A reader's checks in a row that could not tell a file a pull left from an outside edit.
     unclear: u32,
+    /// The files that a branch switch waits for, as the last try to write them left them.
+    tried: HashMap<PathBuf, Option<Stamp>>,
+}
+
+/// What tells one state of a file on disk from the next.
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    modified: Option<SystemTime>,
+    /// Unix only: the inode, and the time of its last change of any kind.
+    node: (u64, i64, i64),
+}
+
+/// The state of the file at `path`; `None` when there is none.
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = path.symlink_metadata().ok()?;
+    #[cfg(unix)]
+    let node = {
+        use std::os::unix::fs::MetadataExt as _;
+        (meta.ino(), meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let node = (0, 0, 0);
+    Some(Stamp {
+        size: meta.len(),
+        modified: meta.modified().ok(),
+        node,
+    })
 }
 
 impl Driver {
@@ -536,6 +572,7 @@ impl Driver {
     fn input(&mut self, input: Input) -> Option<TeamEvent> {
         match input {
             Input::Event(event) => Some(event),
+            Input::ChangedAt(paths) => (!self.wrote(&paths)).then_some(TeamEvent::Changed),
             Input::RemoteMoved(Some(sha)) => {
                 let known = tracking_tip(&self.config.root, &self.opts).ok().flatten();
                 (known.as_deref() != Some(sha.as_str())).then_some(TeamEvent::RemoteMoved)
@@ -559,6 +596,21 @@ impl Driver {
         }
     }
 
+    /// Whether the last try for a waiting branch switch is all that happened at `paths`. On a full
+    /// disk each try replaces such a file, and that must not start the next one.
+    fn wrote(&self, paths: &[PathBuf]) -> bool {
+        let waits = matches!(
+            self.machine.state(),
+            TeamState::Blocked(Block::NotWritten { .. })
+        );
+        let as_left = |path: &PathBuf| {
+            self.tried
+                .get(path)
+                .is_some_and(|left| *left == stamp(path))
+        };
+        waits && !paths.is_empty() && paths.iter().all(as_left)
+    }
+
     /// Feeds `event` to the machine and runs the actions it returns, and those their results
     /// return, in order and one at a time.
     fn handle(&mut self, event: TeamEvent) {
@@ -569,6 +621,14 @@ impl Driver {
                 return;
             }
             if let Some(back) = self.act(action) {
+                if matches!(back, TeamEvent::NotWritten { .. }) {
+                    let files = switch_files(&self.config.root, &self.opts).unwrap_or_default();
+                    let left = files.into_iter().map(|file| {
+                        let now = stamp(&file);
+                        (file, now)
+                    });
+                    self.tried = left.collect();
+                }
                 actions.extend(self.machine.handle(back));
             }
             self.publish(true);
@@ -757,11 +817,9 @@ impl Driver {
                     message: e.to_string(),
                 };
             }
-            // The same for a switch: it is settled before anything else can fail this way.
-            Err(SyncError::Failed { stderr })
-                if self.machine.role() == Role::Read
-                    && switch_waits(&self.config.root, &self.opts) =>
-            {
+            // The same for a switch, which a writer meets too when it came during the fetch. It is
+            // settled before anything else can fail this way.
+            Err(SyncError::Failed { stderr }) if switch_waits(&self.config.root, &self.opts) => {
                 return TeamEvent::NotWritten { message: stderr };
             }
             // A reader's own rename is never sent, so only a teammate can part the names.

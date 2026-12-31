@@ -418,6 +418,25 @@ pub(crate) fn switch_waits(root: &Path, options: &GitOptions) -> bool {
     records(root, options).is_ok_and(|r| r.moving.is_some_and(|moving| moving.turned))
 }
 
+/// The files below `root`, each joined to it, that a finished branch switch still has to write
+/// here. One that is written by now can be among them. `None` when no switch waits, or when git
+/// can't say.
+pub fn switch_files(root: &Path, options: &GitOptions) -> Option<Vec<PathBuf>> {
+    let moving = records(root, options).ok()?.moving?;
+    let (local, target) = moving.ends().ok().filter(|_| moving.turned)?;
+    let top = top_folder(root, options).ok()?;
+    let prefix = super::show_prefix(root, options).ok()?;
+    let changes = changes(&top, local, target, options).ok()?;
+    let below = changes
+        .iter()
+        .filter_map(|c| c.path.strip_prefix(prefix.as_bytes()));
+    Some(
+        below
+            .filter_map(|path| Some(root.join(rel_path(path).ok()?)))
+            .collect(),
+    )
+}
+
 /// Whether a finished move still waits for files.
 pub(super) fn waiting(root: &Path, options: &GitOptions) -> Result<bool, GitError> {
     Ok(records(root, options)?.left.is_some())

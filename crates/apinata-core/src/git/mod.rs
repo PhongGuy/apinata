@@ -37,6 +37,7 @@ pub use rebase::{ConflictKind, ConflictPath, RebasePulled, rebase_pull};
 mod run;
 mod settle;
 pub use settle::settle_move;
+pub use settle::switch_files;
 pub(crate) use settle::switch_waits;
 mod stream;
 pub use branch::{
