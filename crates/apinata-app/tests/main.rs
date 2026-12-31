@@ -405,6 +405,7 @@ mod header_complete;
 mod header_hints;
 mod held_boxes;
 mod held_edits_save;
+mod held_text_scan;
 mod hidden_chars_display;
 mod hidden_chars_editors;
 mod hidden_chars_inputs;
