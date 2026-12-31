@@ -14,6 +14,7 @@ use tempfile::TempDir;
 
 use super::dotenv::{hide_dotenv, in_git};
 use super::filters::{self, Filters};
+use super::own_files::path_list;
 use super::rebase::clear_folders;
 use super::repo_lock::{FileLock, Polled, REPO_LOCK_WAIT, git_dir, poll_lock};
 use super::run::{self, Place};
@@ -21,7 +22,7 @@ use super::stream::{CancelFlag, StreamError, git_stream_at};
 use super::sync::{current_branch, known_lock};
 use super::twins;
 use super::write::write_timeout;
-use super::{GitError, GitOptions, SyncError, redact_url};
+use super::{Advice, GitError, GitOptions, SyncError, redact_url};
 
 /// The ref that a move holds from before it touches a file until it is done. Git keeps one per
 /// worktree, and its two parents keep both ends from being collected.
@@ -212,9 +213,72 @@ struct Records {
 /// What a settling call could not do, each with the reason.
 pub(super) struct Waits {
     /// The move that is still half done.
-    pub(super) moving: Option<GitError>,
+    pub(super) moving: Option<Waiting>,
     /// The old files of a finished move, or only its record.
     pub(super) old: Option<GitError>,
+}
+
+/// Why a move goes no further.
+pub(super) struct Waiting {
+    /// Whether it is a switch that git finished and [`turn_round`] put on record.
+    turned: bool,
+    /// The files of such a switch that are not written, as git's paths; `None` when not known.
+    pub(super) files: Option<Vec<Vec<u8>>>,
+    error: GitError,
+}
+
+impl Waiting {
+    /// `error` came before anyone could look at the switch, which had not written `files`.
+    pub(super) fn unseen(error: GitError, files: Option<Vec<Vec<u8>>>) -> Self {
+        Self {
+            turned: true,
+            files,
+            error,
+        }
+    }
+
+    /// What is wrong and what to do, for a text that says by itself what waits and which files.
+    pub(super) fn reason(&self) -> String {
+        let text = redact_url(&self.error.to_string());
+        let Some(what) = text.strip_prefix(INTERRUPTED) else {
+            return text;
+        };
+        let way_out = what.rfind(SAFE).filter(|_| what.contains(STUCK));
+        match (way_out, &self.files) {
+            (Some(_), None) => format!("{SAFE}Try again."),
+            // The files are named already.
+            (Some(at), Some(_)) => what[at..].to_owned(),
+            (None, _) => format!("What stopped it: {what}"),
+        }
+    }
+
+    /// The error of a call that has to wait for this move.
+    fn into_error(self) -> GitError {
+        let GitError::Unfinished(text) = &self.error else {
+            return self.error;
+        };
+        let Some(what) = text.strip_prefix(INTERRUPTED).filter(|_| self.turned) else {
+            return self.error;
+        };
+        let state = match self.files.as_deref() {
+            Some([]) => "Apinata still has to finish it here".to_owned(),
+            Some(files) => format!("{NOT_WRITTEN}: {}", shown_list(files)),
+            None => "git could not say whether every file was written here".to_owned(),
+        };
+        GitError::Unfinished(format!(
+            "The last branch switch is done, but {state}. What stopped it: {what} Apinata then \
+             finishes the switch."
+        ))
+    }
+}
+
+/// Git's `paths` as the user reads them, in one line.
+pub(super) fn shown_list(paths: &[Vec<u8>]) -> String {
+    let shown = |path: &Vec<u8>| match rel_path(path) {
+        Ok(rel) => shown(&rel),
+        Err(_) => String::from_utf8_lossy(path).into_owned(),
+    };
+    path_list(&paths.iter().map(shown).collect::<Vec<_>>())
 }
 
 /// Undo a pull or a branch switch that was cut off in the repository holding `root`, so that no mix
@@ -225,6 +289,7 @@ pub(super) struct Waits {
 /// only `Io` and `Timeout` are returned.
 pub fn settle_move(root: &Path, options: &GitOptions) -> Result<(), GitError> {
     let Waits { moving, old } = settle_each(root, options)?;
+    let moving = moving.map(Waiting::into_error);
     moving.or(old).map_or(Ok(()), Err)
 }
 
@@ -259,24 +324,70 @@ pub(super) fn settle_each(root: &Path, options: &GitOptions) -> Result<Waits, Gi
     let top = &top_folder(root, options).map_err(explain)?;
     // The swap makes the record first, so both with one id are a finished move too.
     let closed = matches!((&left, &moving), (Some(left), Some(moving)) if left.id == moving.id);
+    let moving = moving.filter(|_| !closed);
+    let clear = |left: &Record, rules: &[PathBuf]| {
+        let ends = left.ends().map_err(not_closed);
+        let cleared =
+            ends.and_then(|ends| clear_record(top, &lock, &left.id, ends, rules, options));
+        cleared.err()
+    };
     if let Some(left) = &left {
         if closed {
             drop_ref(top, MOVE_REF, &left.id, options).map_err(not_closed)?;
         }
-        let ends = left.ends().map_err(not_closed);
-        let cleared = ends.and_then(|ends| clear_record(top, &lock, &left.id, ends, options));
-        waits.old = cleared.err();
+        let turned = moving.as_ref().filter(|moving| moving.turned);
+        let rules = turned.map_or_else(Vec::new, |turned| old_rules(top, turned, options));
+        waits.old = clear(left, &rules);
     }
-    if let Some(moving) = moving.filter(|_| !closed) {
+    if let Some(moving) = moving {
         // An old file that is stuck must not keep the files of a switch from being written.
         if waits.old.is_some() && !moving.turned {
             return Ok(waits);
         }
-        waits.moving = go_on(top, &lock, &moving, options)
-            .map_err(not_undone)
-            .err();
+        if let Err(e) = go_on(top, &lock, &moving, options) {
+            waits.moving = Some(Waiting {
+                turned: moving.turned,
+                files: still_unwritten(top, &lock, &moving, options),
+                error: not_undone(e),
+            });
+        } else if waits.old.is_some() {
+            // The rules are the new ones by now, and they may show git an old file.
+            let left = records(top, options).map_err(not_closed)?.left;
+            waits.old = left.and_then(|left| clear(&left, &[]));
+        }
     }
     Ok(waits)
+}
+
+/// The folders whose ignore rules the unfinished switch `turned` may still change.
+fn old_rules(top: &Path, turned: &Record, options: &GitOptions) -> Vec<PathBuf> {
+    let changes = turned
+        .ends()
+        .map(|(from, to)| changes(top, from, to, options));
+    let Ok(Ok(changes)) = changes else {
+        // Nobody knows, so any rule may be an old one.
+        return vec![PathBuf::new()];
+    };
+    let rules = changes.iter().filter(|c| holds_rules(&c.path));
+    let rels = rules.filter_map(|c| rel_path(&c.path).ok());
+    rels.filter_map(|rel| rel.parent().map(Path::to_path_buf))
+        .collect()
+}
+
+/// Those files of the unfinished switch `moving` that are not written now, as git's paths. `None`
+/// for any other move, or when git can't say.
+fn still_unwritten(
+    top: &Path,
+    lock: &MoveLock,
+    moving: &Record,
+    options: &GitOptions,
+) -> Option<Vec<Vec<u8>>> {
+    let (local, target) = moving.ends().ok().filter(|_| moving.turned)?;
+    let from = full_id(top, &format!("{target}^"), options).ok()??;
+    let mut files = unwritten(top, lock, &from, local, options).ok()?;
+    let ours = changes(top, local, target, options).ok()?;
+    files.retain(|file| ours.iter().any(|change| change.path == *file));
+    Some(files)
 }
 
 /// Undo or finish the move `moving`, whichever its record asks for.
@@ -321,7 +432,7 @@ pub(super) fn moved(
         return drop_ref(top, MOVE_REF, id, options).map_err(not_closed);
     }
     swap(top, id, options).map_err(not_closed)?;
-    clear_record(top, lock, id, ends, options)
+    clear_record(top, lock, id, ends, &[], options)
 }
 
 /// [`moved`] for the move `id` from `local` that ended at `head`, another commit than its record
@@ -343,15 +454,16 @@ pub(super) fn moved_elsewhere(
 }
 
 /// Remove what the recorded move `id` left behind, then the record. An error keeps the record, cut
-/// down to the files that still have to be watched.
+/// down to the files that still have to be watched. `rules` is what [`old_rules`] says.
 fn clear_record(
     top: &Path,
     lock: &MoveLock,
     id: &str,
     (local, target): (&str, &str),
+    rules: &[PathBuf],
     options: &GitOptions,
 ) -> Result<(), GitError> {
-    let Err(stopped) = clear_left(top, lock, local, target, options) else {
+    let Err(stopped) = clear_left(top, lock, local, target, rules, options) else {
         return drop_ref(top, LEFT_REF, id, options).map_err(not_closed);
     };
     // Whatever goes wrong here, the whole record stays, and the next call tries again.
@@ -386,12 +498,12 @@ fn narrow(
 /// gets HEAD's commit as its start and an end that differs from it only at the files `unwritten`,
 /// or at every changed and new one when that is not known, so [`settle_move`] writes HEAD's text
 /// there. Old files still here that `landed`, the commit the switch went to, does not have get the
-/// record of a finished move. An error changed nothing.
+/// record of a finished move; without that commit nobody knows them. An error changed nothing.
 pub(super) fn turn_round(
     top: &Path,
     lock: &MoveLock,
     id: &str,
-    (local, landed): (&str, &str),
+    (local, landed): (&str, Option<&str>),
     unwritten: Option<&[Vec<u8>]>,
     options: &GitOptions,
 ) -> Result<(), GitError> {
@@ -422,7 +534,8 @@ pub(super) fn turn_round(
     }
     let written: HashSet<&Vec<u8>> = write.iter().collect();
     let mut old = Vec::new();
-    for change in deleted(&listed(landed)?) {
+    let to_landed = landed.map(listed).transpose()?.unwrap_or_default();
+    for change in deleted(&to_landed) {
         if let Ok(rel) = rel_path(&change.path)
             && still_there(&top.join(rel))
             && !written.contains(&change.path)
@@ -433,7 +546,7 @@ pub(super) fn turn_round(
     let end = only_at(top, lock, &head, local, &write, Some(local), options)?;
     let turned = move_commit(top, &head, &end, TURNED, options)?;
     let mut input = String::new();
-    if !old.is_empty() {
+    if let Some(landed) = landed.filter(|_| !old.is_empty()) {
         let end = only_at(top, lock, local, landed, &old, None, options)?;
         let left = move_commit(top, local, &end, MOVE, options)?;
         input = format!("create {LEFT_REF} {left}\n");
@@ -2451,21 +2564,23 @@ impl From<GitError> for Stopped {
 /// the disk holds exactly `local`'s text there, as git writes or as it stores it, and neither HEAD
 /// nor the index has it, wherever HEAD is, and git does not ignore it; all others stay. `Ok` when
 /// none is left over any more, `NotRemoved` for the first that would not go or that git cannot
-/// compare. `Unfinished` once git holds a lock: from then on nothing is removed.
+/// compare. `Unfinished` once git holds a lock: from then on nothing is removed. An ignored file
+/// below one of the folders `rules` is `NotRemoved` too, since their rules may still change.
 fn clear_left(
     top: &Path,
     lock: &MoveLock,
     local: &str,
     target: &str,
+    rules: &[PathBuf],
     options: &GitOptions,
 ) -> Result<(), Stopped> {
     let changes = changes(top, local, target, options).map_err(|e| unlisted(&e))?;
     // A `.gitignore` that goes can show git a file that was let be, so only a pass that finds
     // nothing left ends this. Each one the team deleted may cost a pass, and so may a person's.
-    let rules = deleted(&changes).filter(|c| holds_rules(&c.path)).count();
+    let gone = deleted(&changes).filter(|c| holds_rules(&c.path)).count();
     let mut own = HashSet::new();
-    for _ in 0..rules + 3 {
-        match clear_pass(top, lock, local, &changes, &mut own, options) {
+    for _ in 0..gone + 3 {
+        match clear_pass(top, lock, local, &changes, &mut own, rules, options) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(mut stopped) => {
@@ -2493,6 +2608,7 @@ fn clear_pass(
     local: &str,
     changes: &[Change],
     own: &mut HashSet<PathBuf>,
+    rules: &[PathBuf],
     options: &GitOptions,
 ) -> Result<bool, Stopped> {
     let mut there: Vec<(PathBuf, &Change)> = deleted(changes)
@@ -2522,7 +2638,7 @@ fn clear_pass(
     let (hidden, there): (Vec<_>, Vec<_>) =
         (there.into_iter()).partition(|(rel, _)| kept_out.contains(rel));
     let Some((first, _)) = there.first() else {
-        return Ok(true);
+        return let_be(top, lock, local, &hidden, rules, options).map(|()| true);
     };
     let uncompared = |e: &str| not_removed(first, &not_compared(e), there.len() - 1);
     let modes =
@@ -2572,9 +2688,13 @@ fn clear_pass(
     stuck.extend(unknown);
     let Some((rel, why)) = stuck.first_key_value() else {
         // Git took its time to write the old texts, so the rules count as they are now.
-        let let_be: Vec<&Path> = kept_out.iter().map(PathBuf::as_path).collect();
-        let still = || ignored(&let_be).is_some_and(|still| still == kept_out);
-        return Ok(!tried.found && (kept_out.is_empty() || still()));
+        let asked: Vec<&Path> = kept_out.iter().map(PathBuf::as_path).collect();
+        let still = || ignored(&asked).is_some_and(|still| still == kept_out);
+        let done = !tried.found && (kept_out.is_empty() || still());
+        if done {
+            let_be(top, lock, local, &hidden, rules, options)?;
+        }
+        return Ok(done);
     };
     let error = not_removed(rel, why, stuck.len() - 1);
     // An ignored file stays on record too: the rule may be one of the stuck files.
@@ -2587,6 +2707,34 @@ fn clear_pass(
     Err(Stopped {
         error,
         watch: Some(watch),
+    })
+}
+
+/// Let the files `hidden` be, which git ignores. An error when one may hold `local`'s text and is
+/// below one of the folders `rules`: the new rules there may show it to git.
+fn let_be(
+    top: &Path,
+    lock: &MoveLock,
+    local: &str,
+    hidden: &[(PathBuf, &Change)],
+    rules: &[PathBuf],
+    options: &GitOptions,
+) -> Result<(), Stopped> {
+    let below = |(rel, _): &&(PathBuf, &Change)| rules.iter().any(|folder| rel.starts_with(folder));
+    let hidden: Vec<_> = hidden.iter().filter(below).cloned().collect();
+    let Some((first, _)) = hidden.first() else {
+        return Ok(());
+    };
+    let modes = config_bool(top, "core.fileMode", true, options)
+        .map_err(|e| not_removed(first, &not_compared(&e.to_string()), hidden.len() - 1))?;
+    let old = maybe_old(top, lock, local, &hidden, modes, options);
+    let Some((first, _)) = old.first() else {
+        return Ok(());
+    };
+    let why = "git ignores it, maybe only until the switch is finished";
+    Err(Stopped {
+        error: not_removed(first, why, old.len() - 1),
+        watch: Some(old.iter().map(|(_, change)| change.path.clone()).collect()),
     })
 }
 
@@ -2999,10 +3147,17 @@ pub(super) fn shown(rel: &Path) -> String {
 fn unfinished(what: &str, advice: &str) -> GitError {
     let what = what.trim().trim_end_matches('.');
     GitError::Unfinished(format!(
-        "A pull or a branch switch was interrupted, and {what}. Nothing is lost. {advice}, then try \
-         again."
+        "{INTERRUPTED}{what}. {SAFE}{advice}, then try again."
     ))
 }
+
+/// How [`unfinished`] begins, which [`Waiting`] replaces for a switch that is done.
+const INTERRUPTED: &str = "A pull or a branch switch was interrupted, and ";
+
+const SAFE: &str = "Nothing is lost. ";
+
+/// What the texts say before the files that a finished switch has not written.
+pub(super) const NOT_WRITTEN: &str = "not every file could be written here yet";
 
 /// What `e` means while a move that was cut off is undone.
 fn not_undone(e: GitError) -> GitError {
@@ -3146,17 +3301,21 @@ fn not_compared(why: &str) -> String {
 
 const STUCK: &str = "could not be written or removed: ";
 
-/// Whether a file that cannot be read, removed or written is why a move goes no further.
-pub(super) fn is_stuck(e: &GitError) -> bool {
-    matches!(e, GitError::Unfinished(text) if text.contains(STUCK))
-}
-
 /// The file at `rel` cannot be read, removed or written.
 fn stuck(rel: &Path, why: &io::Error) -> GitError {
-    unfinished(
-        &format!("{} {STUCK}{why}", shown(rel)),
-        "Close programs that use it and check the free space",
-    )
+    let advice = match is_full(why) {
+        true => MAKE_SPACE,
+        false => Advice::LocalFile.text(),
+    };
+    let advice = advice.trim_end_matches(", then try again.");
+    unfinished(&format!("{} {STUCK}{why}", shown(rel)), advice)
+}
+
+const MAKE_SPACE: &str = "Free some space on the disk";
+
+fn is_full(why: &io::Error) -> bool {
+    use io::ErrorKind::{QuotaExceeded, StorageFull};
+    matches!(why.kind(), StorageFull | QuotaExceeded)
 }
 
 /// The disk did not confirm that it keeps `rel`, a file or a folder.
@@ -3165,9 +3324,13 @@ fn unsaved(rel: &Path, why: &io::Error) -> GitError {
         name if name.is_empty() => "the top folder".to_owned(),
         name => name,
     };
+    let advice = match is_full(why) {
+        true => MAKE_SPACE,
+        false => "Check the disk",
+    };
     unfinished(
         &format!("{name} could not be saved to the disk: {why}"),
-        "Check the disk and its free space",
+        advice,
     )
 }
 
@@ -4003,7 +4166,7 @@ mod tests {
     /// What a move from `local` to `target` left behind is removed, or named in the error.
     fn clear(bed: &Bed, local: &str, target: &str) -> Result<(), GitError> {
         let lock = take_lock(bed.root.join(".git")).unwrap();
-        clear_left(&bed.root, &lock, local, target, &bed.opts).map_err(|stopped| stopped.error)
+        clear_left(&bed.root, &lock, local, target, &[], &bed.opts).map_err(|stopped| stopped.error)
     }
 
     /// HEAD at a target that deletes `d/gone.yml`, which is back on disk as git could not remove it.
@@ -5000,6 +5163,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_full_disk_is_a_reason_to_make_space() {
+        for (kind, space) in [
+            (io::ErrorKind::StorageFull, true),
+            (io::ErrorKind::QuotaExceeded, true),
+            (io::ErrorKind::PermissionDenied, false),
+        ] {
+            for text in [stuck, unsaved].map(|e| unfinished(Err(e(Path::new("a"), &kind.into())))) {
+                assert_eq!(text.contains("space"), space, "{text}");
+            }
+            let text = unfinished(Err(stuck(Path::new("a"), &kind.into())));
+            assert_eq!(text.contains("Make the folder writable"), !space, "{text}");
+        }
+    }
+
     // The rules go once the folder is open, and then they no longer hide the other file.
     #[cfg(unix)]
     #[test]
@@ -5917,7 +6095,15 @@ mod tests {
         let lock = take_lock(bed.root.join(".git")).unwrap();
         let files: Vec<_> = files.iter().map(|name| name.as_bytes().to_vec()).collect();
         let known = (!files.is_empty()).then_some(files.as_slice());
-        turn_round(&bed.root, &lock, &id, (local, &head), known, &bed.opts).unwrap();
+        turn_round(
+            &bed.root,
+            &lock,
+            &id,
+            (local, Some(&head)),
+            known,
+            &bed.opts,
+        )
+        .unwrap();
     }
 
     /// The files that differ between both ends of the record `name`.
@@ -6215,7 +6401,7 @@ mod tests {
         let head = bed.head();
         let id = make_ref(&bed.root, &local, &head, &bed.opts).unwrap();
         let lock = take_lock(bed.root.join(".git")).unwrap();
-        let ends = (local.as_str(), head.as_str());
+        let ends = (local.as_str(), Some(head.as_str()));
         let turn = |file: &str| {
             let files = [file.as_bytes().to_vec()];
             turn_round(&bed.root, &lock, &id, ends, Some(&files), &bed.opts)

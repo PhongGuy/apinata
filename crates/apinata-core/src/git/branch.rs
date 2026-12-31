@@ -11,13 +11,12 @@ use super::own_files::{named, path_list, refuse_switch};
 use super::rebase::refused;
 use super::redact_url;
 use super::repo_lock::git_dir;
-use super::settle::{self, MoveLock};
+use super::settle::{self, MoveLock, Waiting};
 use super::stream::{CancelFlag, StreamError, git_stream};
 use super::team_tips;
 use super::write::write_timeout;
 use super::{
-    Advice, GitError, GitOptions, busy_message, check_root, head_paths, not_removed_text, run,
-    settle_move,
+    GitError, GitOptions, busy_message, check_root, head_paths, not_removed_text, run, settle_move,
 };
 
 /// A branch on a remote and the local branch that tracks it, if any.
@@ -960,7 +959,7 @@ impl Ends {
                  or its old state goes into the version you have checked out. Close programs \
                  that use the file, and check that its folder is writable and that the disk has \
                  space. Then run git restore on it.",
-                shown_list(files)
+                settle::shown_list(files)
             )),
             None => Some(format!(
                 "The switch to {name} is done, but git could not say whether it wrote every file \
@@ -980,40 +979,38 @@ impl Ends {
         let name = self.name();
         let (moving, old) = match settle::settle_each(top, opts) {
             Ok(waits) => (waits.moving, waits.old),
-            Err(e) => (Some(e), None),
+            Err(e) => (Some(Waiting::unseen(e, files.map(<[_]>::to_vec))), None),
         };
-        let why = |e: &GitError| redact_url(&e.to_string());
-        let Some(e) = moving else {
+        let Some(waiting) = moving else {
             return old.map(|e| match e {
                 GitError::NotRemoved { path, why } => not_removed_text(&path, &why),
                 e => format!(
                     "The switch to {name} is done, and every file of it is written. Apinata still \
                      has to clear away old files, and commits, pulls and switches wait until that is \
                      done. {}",
-                    why(&e)
+                    redact_url(&e.to_string())
                 ),
             });
         };
-        let stuck = settle::is_stuck(&e);
-        let text = match files {
-            Some(files) => format!(
-                "The switch to {name} is done, but not every file could be written here yet: {}. \
-                 Commits, pulls and switches wait until that is done. {}",
-                shown_list(files),
-                match stuck {
-                    true => format!("Nothing is lost. {}", Advice::LocalFile.text()),
-                    false => why(&e),
-                }
+        let (state, until) = match waiting.files.as_deref() {
+            Some([]) => (
+                "Apinata still has to finish it here".to_owned(),
+                "that is done",
             ),
-            None => format!(
-                "The switch to {name} is done, but git could not say whether every file was written \
-                 here. Commits, pulls and switches wait until Apinata has checked. {}",
-                match stuck {
-                    true => "Nothing is lost. Try again.".to_owned(),
-                    false => why(&e),
-                }
+            Some(files) => (
+                format!("{}: {}", settle::NOT_WRITTEN, settle::shown_list(files)),
+                "that is done",
+            ),
+            None => (
+                "git could not say whether every file was written here".to_owned(),
+                "Apinata has checked",
             ),
         };
+        let text = format!(
+            "The switch to {name} is done, but {state}. Commits, pulls and switches wait until \
+             {until}. {}",
+            waiting.reason()
+        );
         let old = match old {
             Some(GitError::NotRemoved { path, why }) => Some(not_removed_text(&path, &why)),
             _ => None,
@@ -1043,15 +1040,6 @@ impl Ends {
             )),
         }
     }
-}
-
-/// Git's `paths` as the user reads them, in one line.
-fn shown_list(paths: &[Vec<u8>]) -> String {
-    let shown = |path: &Vec<u8>| match settle::rel_path(path) {
-        Ok(rel) => settle::shown(&rel),
-        Err(_) => String::from_utf8_lossy(path).into_owned(),
-    };
-    path_list(&paths.iter().map(shown).collect::<Vec<_>>())
 }
 
 /// Both texts of [`Switched::left`], one after the other.
@@ -1143,14 +1131,18 @@ impl Recorded {
                 tracing::warn!(error = %redact_url(e), "the files of a switch could not be checked");
             }
             let files = files.as_deref().ok();
-            // Without the commit that the switch went to nobody knows which files are old.
-            if let Some(there) = landed.as_deref()
-                && files.is_none_or(|files| !files.is_empty())
-            {
-                match settle::turn_round(&top, &lock, &id, (&local, there), files, opts) {
+            if files.is_none_or(|files| !files.is_empty()) {
+                let moved = (local.as_str(), landed.as_deref());
+                match settle::turn_round(&top, &lock, &id, moved, files, opts) {
                     Ok(()) => {
                         drop(lock);
-                        return Ok(ends.write_rest(&top, files, opts));
+                        let rest = ends.write_rest(&top, files, opts);
+                        // Without the commit that the switch went to nobody knows what is old.
+                        let old = match landed {
+                            Some(_) => None,
+                            None => ends.unsure(&top, opts),
+                        };
+                        return Ok(joined(rest, old));
                     }
                     Err(e) => {
                         let e = redact_url(&e.to_string());

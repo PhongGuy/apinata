@@ -1012,6 +1012,187 @@ fn what_git_could_not_tell_is_not_claimed() {
     assert_eq!(text(&root, "ro/x.yml"), "new text\n");
 }
 
+/// A repository whose `main` has `old`, a file its own rules ignore, and whose `feature` has
+/// neither that file nor the rules: `rules` gives the file with them on both branches.
+#[cfg(unix)]
+fn with_rules(sb: &Sandbox, old: &str, rules: (&str, &str, &str)) -> PathBuf {
+    let (file, before, after) = rules;
+    let root = repo(sb, Stuck::Old);
+    write(&root, old, "log\n");
+    write(&root, "ro/z.log", "log\n");
+    if !before.is_empty() {
+        write(&root, file, before);
+    }
+    sb.git(&root, &["add", "-A", "-f"]);
+    sb.git(&root, &["commit", "-q", "-m", "rules"]);
+    sb.git(&root, &["switch", "-q", "feature"]);
+    write(&root, file, after);
+    sb.commit_all(&root, "no rules");
+    sb.git(&root, &["switch", "-q", "main"]);
+    root
+}
+
+/// The next call that finds the folders open does everything at once.
+#[cfg(unix)]
+#[test]
+fn an_old_file_that_only_old_rules_hide_is_not_committed_later() {
+    let exclude = ".git/info/exclude";
+    for (old, rules, own) in [
+        ("ro/a.log", ("ro/.gitignore", "*.log\n", "# none\n"), ""),
+        ("ro/sub/a.log", ("ro/.gitignore", "*.log\n", "# none\n"), ""),
+        ("ro/a.log", ("ro/.gitignore", "", "!*.log\n"), "*.log\n"),
+    ] {
+        let sb = Sandbox::new();
+        let root = with_rules(&sb, old, rules);
+        write(&root, exclude, own);
+        sb.git(&root, &["rm", "-q", "ro/x.yml"]);
+        sb.git(&root, &["commit", "-q", "-m", "without x"]);
+        let folder = root.join(old).parent().unwrap().to_path_buf();
+        let inner = crate::common::ModeGuard::set(&folder, 0o555);
+        let held = hold(&root, Stuck::Old, &mut Vec::new());
+        let said = left(&root, &sb.options());
+        assert!(
+            said.starts_with(&format!("{WAITS}ro/.gitignore. ")),
+            "{old}: {said}"
+        );
+        let named = " is not in the version you have checked out, but the old file could not be \
+                     removed here: git ignores it, maybe only until the switch is finished";
+        assert!(said.contains(named), "{old}: {said}");
+        assert!(said.contains(old), "{old}: {said}");
+        for _ in 0..2 {
+            held_up(&sb, &root);
+            assert_eq!(records(&sb, &root), format!("{LEFT}{MOVING}"));
+        }
+        // The one is no longer the old file, and the other never was.
+        drop((held, inner));
+        write(&root, "ro/z.log", "log\nmine\n");
+        write(&root, "ro/new.log", "log\n");
+        settle_move(&root, &sb.options()).unwrap();
+        assert_eq!(records(&sb, &root), "");
+        assert!(!root.join(old).exists(), "{old}");
+        assert_eq!(text(&root, "ro/z.log"), "log\nmine\n");
+        assert_eq!(text(&root, "ro/new.log"), "log\n");
+        fs::remove_file(root.join("ro/z.log")).unwrap();
+        fs::remove_file(root.join("ro/new.log")).unwrap();
+        finishes(&sb, &root);
+    }
+}
+
+// The rules of these files come from the user, so the switch can't bring them into a commit.
+#[cfg(unix)]
+#[test]
+fn an_old_file_that_the_users_rules_hide_is_let_be() {
+    let sb = Sandbox::new();
+    let root = with_rules(&sb, "ro/a.log", ("z.txt", "", "z\n"));
+    write(&root, ".git/info/exclude", "*.log\n");
+    sb.git(&root, &["switch", "-q", "feature"]);
+    write(&root, "ro/n.yml", "new text\n");
+    sb.commit_all(&root, "new");
+    sb.git(&root, &["switch", "-q", "main"]);
+    let held = hold(&root, Stuck::Old, &mut Vec::new());
+    let said = left(&root, &sb.options());
+    assert!(said.contains("ro/x.yml is not in the version"), "{said}");
+    assert!(!said.contains(".log"), "{said}");
+    drop(held);
+    finishes(&sb, &root);
+    assert_eq!(text(&root, "ro/a.log"), "log\n");
+    assert_eq!(text(&root, "ro/n.yml"), "new text\n");
+}
+
+// Nobody knows where the switch went, but a commit goes on top of HEAD all the same.
+#[cfg(unix)]
+#[test]
+fn an_unwritten_file_waits_also_when_nobody_knows_where_the_switch_went() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    sb.git(&root, &["switch", "-q", "feature"]);
+    write(&root, "ro/n.yml", "new text\n");
+    sb.commit_all(&root, "new");
+    sb.git(&root, &["switch", "-q", "main"]);
+    let real = real_git();
+    let real = real.display();
+    let change = format!("'{real}' rm -q --cached ro/x.yml; '{real}' commit -q -m taken");
+    let (opts, _) = wrapped(&sb, "takes", "switch", &change, ":");
+    let held = hold(&root, Stuck::Old, &mut Vec::new());
+    let said = left(&root, &opts);
+    assert!(said.starts_with(&format!("{WAITS}ro/n.yml. ")), "{said}");
+    assert!(said.ends_with(UNSURE), "{said}");
+    held_up(&sb, &root);
+    assert_eq!(records(&sb, &root), MOVING);
+    drop(held);
+    settle_move(&root, &sb.options()).unwrap();
+    assert_eq!(text(&root, "ro/n.yml"), "new text\n");
+    assert_eq!(text(&root, "ro/x.yml"), "old text\n");
+    assert_eq!(records(&sb, &root), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_waits_for_a_switch_says_that_it_is_done_and_what_to_do() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    let held = hold(&root, Stuck::New, &mut Vec::new());
+    left(&root, &sb.options());
+    let begin = "The last branch switch is done, but not every file could be written here yet: \
+                 ro/x.yml. What stopped it: ";
+    let stuck = format!(
+        "{begin}ro/x.yml could not be written or removed: Permission denied (os error 13). \
+         Nothing is lost. Make the folder writable or close the program that uses the file, then \
+         try again. Apinata then finishes the switch."
+    );
+    assert_eq!(held_up(&sb, &root), stuck);
+    let rows = branches(&root, &sb.options()).unwrap();
+    let main = rows.iter().find(|b| b.local.as_deref() == Some("main"));
+    let other = switch_branch(&root, main.unwrap(), &sb.options()).unwrap_err();
+    assert!(other.to_string().contains(&stuck), "{other}");
+    drop(held);
+    write(&root, ".git/index.lock", "");
+    let locked = held_up(&sb, &root);
+    fs::remove_file(root.join(".git/index.lock")).unwrap();
+    assert!(!locked.contains("interrupted"), "{locked}");
+    assert!(locked.contains("What stopped it: git's lock "), "{locked}");
+    finishes(&sb, &root);
+}
+
+// One folder is open again by the time the switch is over.
+#[cfg(unix)]
+#[test]
+fn a_file_written_right_after_the_switch_is_not_named() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    write(&root, "b/keep.yml", "keep\n");
+    sb.commit_all(&root, "b");
+    sb.git(&root, &["switch", "-q", "feature"]);
+    write(&root, "b/keep.yml", "keep\n");
+    write(&root, "b/y.yml", "new text\n");
+    sb.commit_all(&root, "b too");
+    sb.git(&root, &["switch", "-q", "main"]);
+    let (opts, _) = wrapped(&sb, "closes", "switch", "chmod 555 b", "chmod 755 b");
+    let held = hold(&root, Stuck::New, &mut Vec::new());
+    let said = left(&root, &opts);
+    assert_eq!(text(&root, "b/y.yml"), "new text\n");
+    assert!(said.starts_with(&format!("{WAITS}ro/x.yml. ")), "{said}");
+    drop(held);
+    finishes(&sb, &root);
+}
+
+// Git can neither check the files nor make a second record.
+#[cfg(unix)]
+#[test]
+fn without_a_record_unchecked_files_are_a_reason_not_to_commit() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    let opts = fails_after(&sb, "--untracked-files=no \"*|*\" commit-tree");
+    let held = hold(&root, Stuck::New, &mut Vec::new());
+    let said = left(&root, &opts);
+    drop(held);
+    assert_eq!(
+        said,
+        "The switch to feature is done, but git could not say whether it wrote every file here. \
+         Don't commit yet. Compare the changed files with the last commit first."
+    );
+}
+
 // The folder can be written to again, so what is left is to say whose text this is.
 #[cfg(unix)]
 #[test]
