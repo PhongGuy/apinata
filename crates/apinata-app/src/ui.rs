@@ -61,6 +61,10 @@ use crate::style::{
 use crate::theme::{self, SelectedStyle, Status, selected_look};
 use crate::zoom;
 
+mod icon_button;
+
+pub use icon_button::{IconButton, hush_tip, tip_id};
+
 /// The four-character-or-shorter label for an HTTP method, case-insensitive. Known
 /// methods get their usual abbreviation; anything else keeps its first four characters, with
 /// hidden characters marked.
@@ -1670,11 +1674,14 @@ fn count_dialog_open(window: &Window, cx: &mut App) {
 }
 
 /// The tooltip `build` makes, hidden while a dialog opened after it was shown lies over the
-/// window. Every element tooltip goes through this; a kit button's tooltip needs none.
+/// window. It takes the place of the popup the keyboard brought up, see [`hush_tip`]. Every
+/// element tooltip goes through this; a kit button's tooltip needs none.
 pub fn tooltip(
     build: impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static,
 ) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
     move |window, cx| {
+        // The pointer and the keyboard never have a popup each.
+        hush_tip(window, cx);
         let tip = build(window, cx);
         let opens_at_show = dialog_opens(window, cx);
         cx.new(|_| CoverableTip { tip, opens_at_show }).into()

@@ -1074,7 +1074,7 @@ fn only_ui_rs_imports_the_kits_disableable_trait() {
     assert!(files.len() > 50, "found the sources");
     let bad: Vec<_> = files
         .iter()
-        .filter(|p| p.file_name().unwrap() != "ui.rs")
+        .filter(|p| !p.ends_with("ui.rs") && !p.ends_with("ui/icon_button.rs"))
         .filter(|p| names_disableable(&std::fs::read_to_string(p).unwrap()))
         .collect();
     assert!(
@@ -1598,7 +1598,7 @@ fn only_ui_rs_imports_the_kits_selectable_trait() {
     assert!(files.len() > 50, "found the sources");
     let bad: Vec<_> = files
         .iter()
-        .filter(|p| p.file_name().unwrap() != "ui.rs")
+        .filter(|p| !p.ends_with("ui.rs") && !p.ends_with("ui/icon_button.rs"))
         .filter(|p| imports_selectable(&std::fs::read_to_string(p).unwrap()))
         .collect();
     assert!(
