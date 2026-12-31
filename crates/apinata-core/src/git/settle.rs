@@ -1,5 +1,5 @@
-//! Undoing a pull that was cut off while git wrote files. A ref names both ends of every
-//! such move, so what git left half written is told apart from what the user saved since.
+//! Undoing a pull or a branch switch that was cut off while git wrote files. A ref names both ends
+//! of every such move, so what git left half written is told apart from what the user saved since.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -182,13 +182,14 @@ struct Records {
     moving: Option<Record>,
 }
 
-/// Undo a pull that was cut off in the repository holding `root`, so that no mix of two versions
-/// is committed, and remove the files a finished one could not. `Ok` means nothing is half done
-/// or left over. A file that would not go is `NotRemoved`. Once a pull is known, every other error
-/// is `Unfinished`, nothing is lost and the next call tries again; before that git's own failures
-/// count as nothing to settle, and only `Io` and `Timeout` are returned.
+/// Undo a pull or a branch switch that was cut off in the repository holding `root`, so that no mix
+/// of two versions is committed, and remove the files a finished one could not. `Ok` means nothing
+/// is half done or left over. A file that would not go is `NotRemoved`. Once a move is known, every
+/// other error is `Unfinished`, nothing is lost and the next call tries again; before that git's
+/// own failures count as nothing to settle, and only `Io` and `Timeout` are returned.
 pub fn settle_move(root: &Path, options: &GitOptions) -> Result<(), GitError> {
-    // Until a ref is known the user may never have pulled here, so errors keep their kind.
+    // Until a ref is known the user may never have pulled or switched here, so errors keep their
+    // kind.
     let explain = match records(root, options)? {
         Records { left: Some(_), .. } => not_closed,
         Records {
@@ -266,7 +267,7 @@ fn clear_record(
     if let Some(watch) = &stopped.watch
         && let Err(e) = narrow(top, lock, id, (local, target), watch, options)
     {
-        tracing::warn!(error = %e, "the record of a finished pull could not be cut down");
+        tracing::warn!(error = %e, "the record of a finished move could not be cut down");
     }
     Err(not_closed(stopped.error))
 }
@@ -484,8 +485,9 @@ fn stands(top: &Path, local: &str, options: &GitOptions) -> Result<bool, GitErro
         Ok(Some(held)) => return Err(locked(&held)),
         Err(why) => return Err(cannot(&why)),
     }
-    // The undo would take back what the merge brought to the pull's files. Only aborting is offered:
-    // a finished merge moves HEAD, and then what the pull left half written stays as an edit.
+    // The undo would take back what the merge brought to the move's files. Only aborting is
+    // offered: a finished merge moves HEAD, and then what the move left half written stays as an
+    // edit.
     match open_work(top, options)? {
         None => Ok(true),
         Some(Open::Merge) => Err(unfinished(
@@ -576,7 +578,7 @@ fn name_foreign(top: &Path, changes: &[Change]) {
         {
             tracing::warn!(
                 path = %shown(&rel),
-                "left alone while a pull was undone: it lies in another repository"
+                "left alone while a move was undone: it lies in another repository"
             );
         }
     }
@@ -2034,7 +2036,7 @@ fn unfinished(what: &str, advice: &str) -> GitError {
     ))
 }
 
-/// What `e` means while a pull that was cut off is undone.
+/// What `e` means while a move that was cut off is undone.
 fn not_undone(e: GitError) -> GitError {
     match e {
         GitError::Unfinished(_) | GitError::NotRemoved { .. } => e,
@@ -2043,7 +2045,7 @@ fn not_undone(e: GitError) -> GitError {
     }
 }
 
-/// What `e` means once a pull is done and only its refs or left files remain. It may come after the
+/// What `e` means once a move is done and only its refs or left files remain. It may come after the
 /// last file went, so it says nothing of files.
 fn not_closed(e: GitError) -> GitError {
     let (what, advice) = match e {
@@ -2075,7 +2077,7 @@ fn broken_file(root: &Path, name: &str, options: &GitOptions) -> GitError {
     no_record(name, &format!("delete the file {file}"))
 }
 
-/// Nobody knows which files the pull behind the ref `name` was about; `way_out` gets rid of it.
+/// Nobody knows which files the move behind the ref `name` was about; `way_out` gets rid of it.
 fn no_record(name: &str, way_out: &str) -> GitError {
     let (what, look) = match name {
         LEFT_REF => (
@@ -2112,7 +2114,7 @@ fn locked(lock: &Path) -> GitError {
     )
 }
 
-/// Another git holds `lock` once a pull is done, so nothing was interrupted.
+/// Another git holds `lock` once a move is done, so nothing was interrupted.
 fn locked_after(lock: &Path) -> GitError {
     GitError::Unfinished(format!(
         "git's lock {} is still there, so an old file could not be removed here yet. Nothing \
@@ -2121,7 +2123,7 @@ fn locked_after(lock: &Path) -> GitError {
     ))
 }
 
-/// The pull is done, but git does not say which files it deleted; `why` is git's text.
+/// The move is done, but git does not say which files it deleted; `why` is git's text.
 fn unlisted(why: &str) -> GitError {
     let why = redact_url(why.trim());
     GitError::Unfinished(format!(
@@ -2131,8 +2133,8 @@ fn unlisted(why: &str) -> GitError {
     ))
 }
 
-/// The file at `rel`, which the team deleted, is still here, and so are `more` others; `why` is the
-/// system's or git's text.
+/// The old file at `rel`, which a finished move should have removed, is still here, and so are
+/// `more` others; `why` is the system's or git's text.
 fn not_removed(rel: &Path, why: &str, more: usize) -> GitError {
     let why = redact_url(why.trim());
     let first = why.trim_end_matches('.');

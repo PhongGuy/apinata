@@ -82,8 +82,8 @@ pub enum Block {
         /// What is in the way and what to do.
         message: String,
     },
-    /// A file the team deleted or renamed could not be removed here. Ends like `InTheWay`: a change
-    /// on disk, a new remote tip, another role and Retry all pull again.
+    /// An old file that a finished pull or branch switch should have removed is stuck here. Ends
+    /// like `InTheWay`: a change on disk, a new remote tip, another role and Retry all pull again.
     NotRemoved {
         /// Which file is stuck, why, and what to do.
         message: String,
@@ -152,7 +152,8 @@ pub enum TeamEvent {
         /// What is waiting and what to do.
         message: String,
     },
-    /// A file the team deleted or renamed could not be removed here; nothing is committed until it is.
+    /// An old file that a finished pull or branch switch should have removed is stuck here; nothing
+    /// is committed until it is gone.
     NotRemoved {
         /// Which file is stuck, why, and what to do.
         message: String,
