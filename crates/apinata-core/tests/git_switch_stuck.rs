@@ -709,6 +709,123 @@ fn a_switch_that_stops_after_the_collection_went_is_put_back_at_once() {
     assert_eq!(records(&sb, &root), "");
 }
 
+/// What a switch to `feature` says it could not do yet.
+fn left(root: &Path, opts: &GitOptions) -> String {
+    to_feature(root, opts).unwrap().left.unwrap()
+}
+
+#[test]
+fn a_switch_names_a_file_that_git_did_not_write() {
+    for stuck in [Stuck::Changed, Stuck::New] {
+        let sb = Sandbox::new();
+        let root = repo(&sb, stuck);
+        let held = hold(&root, stuck, &mut Vec::new());
+        let said = left(&root, &sb.options());
+        drop(held);
+        assert!(
+            said.starts_with("You are on feature now, but "),
+            "{stuck:?}: {said}"
+        );
+        assert!(said.contains("ro/x.yml"), "{stuck:?}: {said}");
+        assert_eq!(branch(&sb, &root), "feature");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hooks_edit_is_not_taken_for_an_unwritten_file() {
+    for code in [0, 1] {
+        let sb = Sandbox::new();
+        let root = repo(&sb, Stuck::New);
+        let hook = format!("#!/bin/sh\necho hook >> a/a.txt\nexit {code}\n");
+        sb.fake_tool("repo/.git/hooks", "post-checkout", &hook);
+        assert_eq!(to_feature(&root, &sb.options()).unwrap().left, None);
+        assert_eq!(branch(&sb, &root), "feature");
+        assert_eq!(text(&root, "a/a.txt"), "feature\nhook\n");
+        assert_eq!(text(&root, "ro/x.yml"), "new text\n");
+        assert_eq!(records(&sb, &root), "");
+    }
+}
+
+/// Options whose git fails at `on` once HEAD is on `feature`.
+#[cfg(unix)]
+fn fails_after(sb: &Sandbox, on: &str) -> GitOptions {
+    let fails = format!(
+        "if [ \"$('{}' symbolic-ref -q HEAD)\" = refs/heads/feature ]; then \
+         echo broken >&2; exit 1; fi",
+        real_git().display()
+    );
+    wrapped(sb, "fails", on, &fails, ":").0
+}
+
+// Git can't make a second record here, so nothing would hold a commit up.
+#[cfg(unix)]
+#[test]
+fn without_a_record_the_text_says_not_to_commit() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    let opts = fails_after(&sb, "commit-tree");
+    let held = hold(&root, Stuck::New, &mut Vec::new());
+    let said = left(&root, &opts);
+    drop(held);
+    let start = "You are on feature now, but git could not write ro/x.yml here. Don't commit yet";
+    assert!(said.starts_with(start), "{said}");
+    assert!(!said.contains(" wait"), "{said}");
+}
+
+// Committed with Windows line ends before the rule came, so git calls it changed from the start.
+#[test]
+fn a_file_git_always_calls_changed_does_not_stop_a_switch() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    sb.git(&root, &["switch", "-q", "feature"]);
+    write(&root, "e.txt", "one\r\ntwo\n");
+    sb.commit_all(&root, "line ends");
+    write(&root, ".gitattributes", "e.txt text\n");
+    sb.git(&root, &["add", ".gitattributes"]);
+    sb.git(&root, &["commit", "-q", "-m", "rule"]);
+    sb.git(&root, &["switch", "-q", "-f", "main"]);
+    assert!(clean(&sb, &root));
+    to_feature(&root, &sb.options()).unwrap();
+    assert_eq!(branch(&sb, &root), "feature");
+    assert_eq!(text(&root, "e.txt"), "one\r\ntwo\n");
+    assert_eq!(records(&sb, &root), "");
+}
+
+// Both can happen at once, and each needs its own words.
+#[cfg(unix)]
+#[test]
+fn a_switch_names_the_unwritten_and_the_old_file() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::Old);
+    sb.git(&root, &["switch", "-q", "feature"]);
+    write(&root, "ro/n.yml", "new text\n");
+    sb.commit_all(&root, "new");
+    sb.git(&root, &["switch", "-q", "main"]);
+    let held = hold(&root, Stuck::Old, &mut Vec::new());
+    let said = left(&root, &sb.options());
+    drop(held);
+    assert!(said.contains("could not write ro/n.yml here"), "{said}");
+    assert!(
+        said.contains(" ro/x.yml is not in the version you have checked out"),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_says_when_git_cannot_tell_what_it_wrote() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    let opts = fails_after(&sb, "--untracked-files=no");
+    assert_eq!(
+        left(&root, &opts),
+        "You are on feature now, but git could not say whether it wrote every file here. Don't \
+         commit yet. Compare the changed files with the last commit first."
+    );
+    assert_eq!(branch(&sb, &root), "feature");
+}
+
 // Measures what the check before a switch costs where starting git is slow.
 #[cfg(windows)]
 #[test]

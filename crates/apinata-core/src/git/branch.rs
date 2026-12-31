@@ -334,8 +334,8 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
 /// or a branch gone since the listing refuse the switch before git writes anything, and so does an
 /// untracked file, ignored or not, that the branch would replace: [`SwitchError::WouldOverwrite`].
-/// A switch that stops halfway is undone, by the next call if need be, and an old file that could
-/// not be removed is told in [`Switched::left`].
+/// A switch that stops halfway is undone, by the next call if need be, and a file that could not
+/// be removed or written is told in [`Switched::left`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -780,7 +780,7 @@ pub struct Switched {
     pub branch: String,
     /// How that branch relates to the picked remote branch.
     pub upstream: Upstream,
-    /// Names an old file that could not be removed here and says what to do.
+    /// Names files that could not be removed or written here and says what to do.
     pub left: Option<String>,
 }
 
@@ -932,6 +932,50 @@ impl Ends {
         ours().or_else(|| head().filter(|head| *head == self.target))
     }
 
+    /// What [`Switched::left`] says about files that git did not write when it took HEAD to the
+    /// commit `landed`, or to HEAD's own when that is not known. No record holds commits up for
+    /// them, so the text has to.
+    fn missed(
+        &self,
+        top: &Path,
+        lock: &MoveLock,
+        landed: Option<&str>,
+        opts: &GitOptions,
+    ) -> Option<String> {
+        let name = self.name();
+        let head = match landed {
+            Some(landed) => Ok(Some(landed.to_owned())),
+            None => settle::full_id(top, "HEAD", opts),
+        };
+        let files = match (head, &self.local) {
+            (Ok(Some(head)), Some(local)) => settle::unwritten(top, lock, local, &head, opts),
+            _ => Err("git finds no commit at HEAD".to_owned()),
+        };
+        let shown = |path: &Vec<u8>| match settle::rel_path(path) {
+            Ok(rel) => settle::shown(&rel),
+            Err(_) => String::from_utf8_lossy(path).into_owned(),
+        };
+        match files {
+            Ok(files) if files.is_empty() => None,
+            Ok(files) => {
+                let files: Vec<String> = files.iter().map(shown).collect();
+                Some(format!(
+                    "You are on {name} now, but git could not write {} here. Don't commit yet, or \
+                     the old state of what is missing goes to {name}. Close programs that use the \
+                     file and check that the disk has space, then run git restore on it.",
+                    path_list(&files)
+                ))
+            }
+            Err(e) => {
+                tracing::warn!(error = %redact_url(&e), "the files of a switch could not be checked");
+                Some(format!(
+                    "You are on {name} now, but git could not say whether it wrote every file \
+                     here. Don't commit yet. Compare the changed files with the last commit first."
+                ))
+            }
+        }
+    }
+
     /// What [`Switched::left`] says when nobody can tell which commit the switch went to. Such
     /// files are only named: no record holds commits up for them.
     fn unsure(&self, top: &Path, opts: &GitOptions) -> Option<String> {
@@ -952,6 +996,14 @@ impl Ends {
                  Look at the new files before you commit, and delete what is old."
             )),
         }
+    }
+}
+
+/// Both texts of [`Switched::left`], one after the other.
+fn joined(missed: Option<String>, old: Option<String>) -> Option<String> {
+    match (missed, old) {
+        (Some(missed), Some(old)) => Some(format!("{missed} {old}")),
+        (missed, old) => missed.or(old),
     }
 }
 
@@ -1029,7 +1081,10 @@ impl Recorded {
         let Err(e) = run.or_else(|e| if there() { Ok(()) } else { Err(e) }) else {
             // Never undone from here on. What this can't close the next settling call does.
             // Git reads the branch by itself, so it may have gone to a commit nobody checked.
-            let _ = match ends.landed(&top, earlier.as_deref(), opts) {
+            let landed = ends.landed(&top, earlier.as_deref(), opts);
+            // Asked first, since closing the move can take old files away.
+            let missed = ends.missed(&top, &lock, landed.as_deref(), opts);
+            let _ = match landed {
                 Some(there) if there != target => {
                     settle::moved_elsewhere(&top, &lock, &id, &local, &there, opts)
                 }
@@ -1037,14 +1092,15 @@ impl Recorded {
                 // A record of the wrong commit could remove a file that somebody keeps.
                 None => {
                     forget();
-                    return Ok(ends.unsure(&top, opts));
+                    return Ok(joined(missed, ends.unsure(&top, opts)));
                 }
             };
             drop(lock);
-            return Ok(match settle_move(&top, opts) {
+            let old = match settle_move(&top, opts) {
                 Err(GitError::NotRemoved { path, why }) => Some(not_removed_text(&path, &why)),
                 _ => None,
-            });
+            };
+            return Ok(joined(missed, old));
         };
         if refusal {
             // No file was touched, so one that looks half written is the person's own.

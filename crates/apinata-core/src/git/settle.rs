@@ -1,7 +1,7 @@
 //! Undoing a pull or a branch switch that was cut off while git wrote files. A ref names both ends
 //! of every such move, so what git left half written is told apart from what the user saved since.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -1009,6 +1009,53 @@ impl End {
             Err(e) => Err(format!("{} cannot be read: {e}", shown(rel))),
         }
     }
+
+    /// Those of `files`, each a path that git wrote for this end and a file to take its place, that
+    /// git calls unchanged there. It goes by this end's own rules for line ends and filters, which
+    /// take several forms of a text for one.
+    fn unchanged(
+        &self,
+        top: &Path,
+        files: &[(&[u8], &Found)],
+        options: &GitOptions,
+    ) -> Result<HashSet<Vec<u8>>, String> {
+        let index = self.folder.path().join("index");
+        let mut asked: BTreeMap<usize, HashSet<&[u8]>> = BTreeMap::new();
+        for (path, now) in files {
+            let rel = rel_path(path).map_err(|e| e.to_string())?;
+            let number = self.layers.get(*path).copied().unwrap_or_default();
+            let at = self.folder.path().join(number.to_string()).join(rel);
+            fs::remove_file(&at)
+                .and_then(|()| put(&at, now))
+                .map_err(|e| e.to_string())?;
+            asked.entry(number).or_default().insert(path);
+        }
+        let mut unchanged = HashSet::new();
+        for (number, paths) in asked {
+            let files = self.folder.path().join(number.to_string());
+            let place = Place {
+                index: Some(&index),
+                work_tree: Some(&files),
+            };
+            // Every path comes with an `H`, and one that differs or is missing also with a `C`.
+            let args = ["ls-files", "-t", "-c", "-m", "-z"];
+            let out = run::git_at(&args, &place, None, top, options).map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(out.failed(&args).to_string());
+            }
+            let (mut known, mut other) = (HashSet::new(), HashSet::new());
+            for entry in out.stdout.split(|&b| b == 0) {
+                match entry {
+                    [b'H', b' ', path @ ..] => known.insert(path),
+                    [_, b' ', path @ ..] => other.insert(path),
+                    _ => false,
+                };
+            }
+            let same = |path: &&[u8]| known.contains(path) && !other.contains(path);
+            unchanged.extend(paths.into_iter().filter(same).map(<[u8]>::to_vec));
+        }
+        Ok(unchanged)
+    }
 }
 
 /// What is on disk at `rel`.
@@ -1489,6 +1536,128 @@ pub(super) fn prove(
         .collect();
     write_end(top, lock, target, &paths, opts)?;
     Ok(gone_paths(top, &changes))
+}
+
+/// The files of `target`, where a switch from `local` has just put HEAD, that git did not write:
+/// it says that the file differs from the index, both versions differ there, and the disk holds the
+/// old file, nothing, or a cut-off piece of the new one. For a new name the old file is one that
+/// `target` lacks and that is the same file on this disk. As git's paths, from the top folder.
+pub(super) fn unwritten(
+    top: &Path,
+    lock: &MoveLock,
+    local: &str,
+    target: &str,
+    options: &GitOptions,
+) -> Result<Vec<Vec<u8>>, String> {
+    let args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=no",
+        "--no-renames",
+        // Shows a missing submodule whatever its settings say, and starts no git inside one.
+        "--ignore-submodules=dirty",
+    ];
+    let status = printed(&args, top, options)?;
+    let differs: HashSet<&[u8]> = status
+        .split(|&b| b == 0)
+        .filter_map(|entry| match entry {
+            [b' ', b'M' | b'D' | b'T', b' ', path @ ..] => Some(path),
+            _ => None,
+        })
+        .collect();
+    if differs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let text = |e: GitError| e.to_string();
+    let modes = config_bool(top, "core.fileMode", true, options).map_err(text)?;
+    let changes = changes(top, local, target, options)?;
+    let mut twins = HashMap::new();
+    for old in deleted(&changes) {
+        // A name this system can't have is no file here.
+        if let Ok(rel) = rel_path(&old.path)
+            && let Some(here) = on_disk(top, &rel).map_err(text)?
+        {
+            twins.insert(here, old);
+        }
+    }
+    let mut missed = HashSet::new();
+    // What is there instead of the new file, and the change that has the old one.
+    let mut doubts = Vec::new();
+    let mine = |c: &&Change| c.new != Side::Absent && differs.contains(c.path.as_slice());
+    for change in changes.iter().filter(mine) {
+        let rel = rel_path(&change.path).map_err(text)?;
+        let now = look(top, &rel).map_err(text)?;
+        if now == Found::Absent {
+            missed.insert(change.path.as_slice());
+            continue;
+        }
+        let old = match change.old {
+            Side::Absent => {
+                let here = on_disk(top, &rel).map_err(text)?;
+                here.and_then(|here| twins.get(&here).copied())
+            }
+            _ => Some(change),
+        };
+        doubts.push((change, now, old));
+    }
+    if !doubts.is_empty() {
+        let on = |side| matches!(side, Side::File | Side::Link);
+        let new = doubts.iter().filter(|(c, ..)| on(c.new));
+        let new: Vec<&[u8]> = new.map(|(c, ..)| c.path.as_slice()).collect();
+        let old = doubts.iter().filter_map(|(.., old)| *old);
+        let old: BTreeSet<&[u8]> = old
+            .filter(|c| on(c.old))
+            .map(|c| c.path.as_slice())
+            .collect();
+        let old: Vec<&[u8]> = old.into_iter().collect();
+        let new = write_end(top, lock, target, &new, options)?;
+        let old = write_end(top, lock, local, &old, options)?;
+        // Saved in another form than git writes, so git has to say whether it is the old file.
+        let mut unlike = Vec::new();
+        for (change, now, before) in &doubts {
+            let theirs = new.found(change.new, &change.path).map_err(text)?;
+            if same(now, &theirs, modes) {
+                continue;
+            }
+            if cut_off(now, &theirs) {
+                missed.insert(change.path.as_slice());
+                continue;
+            }
+            let Some(before) = before else {
+                continue;
+            };
+            let mine = old.found(before.old, &before.path).map_err(text)?;
+            if same(now, &mine, modes) {
+                missed.insert(change.path.as_slice());
+            } else if matches!((now, &mine), (Found::File { .. }, Found::File { .. })) {
+                unlike.push((before.path.as_slice(), now, change.path.as_slice()));
+            }
+        }
+        // A rules file goes last: it would change the rules for the files beside it.
+        let asked = unlike.iter().map(|(at, now, _)| (*at, *now));
+        let (rules, others): (Vec<_>, Vec<_>) =
+            asked.partition(|(at, _)| at.ends_with(b".gitattributes"));
+        let mut unchanged = old.unchanged(top, &others, options)?;
+        unchanged.extend(old.unchanged(top, &rules, options)?);
+        let unlike = unlike.iter().filter(|(at, ..)| unchanged.contains(*at));
+        missed.extend(unlike.map(|(.., path)| *path));
+    }
+    let paths = changes.iter().map(|c| &c.path);
+    Ok(paths
+        .filter(|path| missed.contains(path.as_slice()))
+        .cloned()
+        .collect())
+}
+
+/// Whether `now` is only the beginning of `end`: git stopped while it wrote the file.
+fn cut_off(now: &Found, end: &Found) -> bool {
+    match (now, end) {
+        (Found::File { bytes, .. }, Found::File { bytes: whole, .. }) => {
+            bytes.len() < whole.len() && whole.starts_with(bytes)
+        }
+        _ => false,
+    }
 }
 
 /// Where the files and links lie that a move deletes.
@@ -4268,5 +4437,240 @@ mod tests {
              Close programs that use it or delete it yourself, then try again. Everything else is \
              up to date."
         );
+    }
+
+    /// HEAD on `feature`, which changes `a.txt` and adds `n.yml`. Returns the tip of `main`, then
+    /// that of `feature`.
+    fn switched(bed: &Bed) -> (String, String) {
+        let local = bed.commit(&[("a.txt", Some("old text\n")), ("same.txt", Some("same\n"))]);
+        bed.git(&["switch", "-q", "-c", "feature"]);
+        let target = bed.commit(&[("a.txt", Some("new text\n")), ("n.yml", Some("theirs\n"))]);
+        (local, target)
+    }
+
+    // A hook may change any file right after a switch, and git shows both in the same way.
+    #[test]
+    fn only_what_git_leaves_behind_counts_as_unwritten() {
+        let rows = [
+            ("a.txt", Some("old text\n"), true),
+            ("a.txt", None, true),
+            ("a.txt", Some(""), true),
+            ("a.txt", Some("new te"), true),
+            ("n.yml", None, true),
+            ("n.yml", Some("the"), true),
+            ("a.txt", Some("new text\n"), false),
+            ("a.txt", Some("new text\nhook\n"), false),
+            ("a.txt", Some("old te"), false),
+            ("a.txt", Some("mine\n"), false),
+            ("same.txt", None, false),
+        ];
+        for (name, now, counts) in rows {
+            let bed = Bed::new();
+            let (local, target) = switched(&bed);
+            match now {
+                Some(text) => bed.write(name, text),
+                None => fs::remove_file(bed.root.join(name)).unwrap(),
+            }
+            let lock = take_lock(bed.root.join(".git")).unwrap();
+            let got = unwritten(&bed.root, &lock, &local, &target, &bed.opts).unwrap();
+            let want = if counts {
+                vec![name.as_bytes()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(got, want, "{name}: {now:?}");
+        }
+    }
+
+    /// HEAD at a commit that calls `ro/X.yml` `ro/x.yml` and changes it, with the old file still on
+    /// disk. A disk that keeps both names gets a hard link, which is one file too. Returns both ends.
+    fn renamed_in_case(bed: &Bed) -> (String, String) {
+        let local = bed.commit(&[("ro/X.yml", Some("old text\n"))]);
+        bed.git(&["rm", "-q", "ro/X.yml"]);
+        let target = bed.commit(&[("ro/x.yml", Some("new text\n"))]);
+        fs::remove_file(bed.root.join("ro/x.yml")).unwrap();
+        bed.write("ro/X.yml", "old text\n");
+        if !bed.ignores_case() {
+            fs::hard_link(bed.root.join("ro/X.yml"), bed.root.join("ro/x.yml")).unwrap();
+        }
+        (local, target)
+    }
+
+    #[test]
+    fn an_old_file_under_another_case_counts_as_unwritten() {
+        let bed = Bed::new();
+        let (local, target) = renamed_in_case(&bed);
+        let lock = take_lock(bed.root.join(".git")).unwrap();
+        let got = unwritten(&bed.root, &lock, &local, &target, &bed.opts).unwrap();
+        assert_eq!(got, [b"ro/x.yml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_only_kept_its_old_mode_counts_as_unwritten() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bed = Bed::new();
+        let mode = |m| fs::set_permissions(bed.root.join("run.sh"), fs::Permissions::from_mode(m));
+        let local = bed.commit(&[("run.sh", Some("echo\n"))]);
+        mode(0o755).unwrap();
+        let target = bed.commit(&[]);
+        mode(0o644).unwrap();
+        let lock = take_lock(bed.root.join(".git")).unwrap();
+        let got = unwritten(&bed.root, &lock, &local, &target, &bed.opts).unwrap();
+        assert_eq!(got, [b"run.sh"]);
+    }
+
+    /// What [`unwritten`] names after a move from `local` to `target`, as text.
+    fn missed(bed: &Bed, local: &str, target: &str) -> Vec<String> {
+        let lock = take_lock(bed.root.join(".git")).unwrap();
+        let got = unwritten(&bed.root, &lock, local, target, &bed.opts).unwrap();
+        assert!(bed.left(FOLDER).is_empty());
+        (got.into_iter().map(|path| String::from_utf8(path).unwrap())).collect()
+    }
+
+    // An editor may have saved the old file with other line ends than git writes, and git still
+    // called it unchanged.
+    #[test]
+    fn an_old_file_in_any_form_git_knows_counts_as_unwritten() {
+        let rows = [
+            ("old text\r\n", true),
+            ("old text\n", true),
+            ("new text\r\n", false),
+            ("old text\r\nmine\r\n", false),
+        ];
+        for (now, counts) in rows {
+            let bed = Bed::new();
+            bed.git(&["config", "core.autocrlf", "input"]);
+            let (local, target) = switched(&bed);
+            bed.write("a.txt", now);
+            let want: &[&str] = if counts { &["a.txt"] } else { &[] };
+            assert_eq!(missed(&bed, &local, &target), want, "{now:?}");
+        }
+    }
+
+    // Rules that a hook wrote must not decide what the old file beside them is.
+    #[test]
+    fn a_rules_file_counts_in_any_form_too_and_only_for_itself() {
+        let bed = Bed::new();
+        bed.git(&["config", "core.autocrlf", "input"]);
+        let local = bed.commit(&[
+            (".gitattributes", Some("*.png binary\n")),
+            ("a.txt", Some("old text\n")),
+        ]);
+        let target = bed.commit(&[
+            (".gitattributes", Some("*.jpg binary\n")),
+            ("a.txt", Some("new text\n")),
+        ]);
+        bed.write("a.txt", "old text\r\n");
+        bed.write(".gitattributes", "*.png binary\r\n");
+        assert_eq!(missed(&bed, &local, &target), [".gitattributes", "a.txt"]);
+        bed.write(".gitattributes", "* -text\n");
+        assert_eq!(missed(&bed, &local, &target), ["a.txt"]);
+    }
+
+    // The old file goes by the old rules, and what git wrote by the new ones.
+    #[test]
+    fn rules_that_the_same_switch_changes_do_not_hide_an_old_file() {
+        let bed = Bed::new();
+        let rules = |rule: &str| format!("*.txt {rule}\n");
+        let local = bed.commit(&[
+            (".gitattributes", Some(&rules("text eol=crlf"))),
+            ("a.txt", Some("old text\r\n")),
+            ("b.txt", Some("old text\r\n")),
+            ("c.txt", Some("old text\r\n")),
+        ]);
+        let target = bed.commit(&[
+            (".gitattributes", Some(&rules("-text"))),
+            ("a.txt", Some("new text\n")),
+            ("b.txt", Some("new text\n")),
+            ("c.txt", Some("new text\n")),
+        ]);
+        bed.write("a.txt", "old text\r\n");
+        bed.write("b.txt", "old text\n");
+        bed.write("c.txt", "new text\r\n");
+        assert_eq!(missed(&bed, &local, &target), ["a.txt", "b.txt"]);
+        // Also when the rules themselves are stuck.
+        bed.write(".gitattributes", &rules("text eol=crlf"));
+        assert_eq!(
+            missed(&bed, &local, &target),
+            [".gitattributes", "a.txt", "b.txt"]
+        );
+    }
+
+    #[test]
+    fn a_file_where_a_submodule_belongs_counts_as_unwritten() {
+        let bed = Bed::new();
+        let local = bed.commit(&[("sub", Some("old text\n"))]);
+        bed.git(&["rm", "-q", "sub"]);
+        let entry = format!("160000,{local},sub");
+        bed.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        bed.git(&["commit", "-q", "-m", "submodule"]);
+        let target = bed.head();
+        assert_eq!(missed(&bed, &local, &target), ["sub"]);
+        bed.write("sub", "old text\n");
+        assert_eq!(missed(&bed, &local, &target), ["sub"]);
+        bed.write("sub", "mine\n");
+        assert!(missed(&bed, &local, &target).is_empty());
+        fs::remove_file(bed.root.join("sub")).unwrap();
+        fs::create_dir(bed.root.join("sub")).unwrap();
+        assert!(missed(&bed, &local, &target).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_link_counts_as_unwritten_and_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let bed = Bed::new();
+        bed.write("same.txt", "new text\n");
+        symlink("same.txt", bed.root.join("l")).unwrap();
+        symlink("same.txt", bed.root.join("m")).unwrap();
+        let local = bed.commit(&[("n", Some("old text\n"))]);
+        for name in ["l", "m", "n"] {
+            fs::remove_file(bed.root.join(name)).unwrap();
+        }
+        symlink("same.txt", bed.root.join("n")).unwrap();
+        let target = bed.commit(&[("l", Some("new text\n")), ("m", Some("new text\n"))]);
+        for name in ["l", "m", "n"] {
+            fs::remove_file(bed.root.join(name)).unwrap();
+        }
+        symlink("same.txt", bed.root.join("l")).unwrap();
+        symlink("n", bed.root.join("m")).unwrap();
+        bed.write("n", "old text\n");
+        assert_eq!(missed(&bed, &local, &target), ["l", "n"]);
+        assert_eq!(bed.read("same.txt"), "new text\n");
+    }
+
+    // Git left the first alone on purpose, and a hook took the second out of git or staged it.
+    #[test]
+    fn a_file_outside_the_sparse_checkout_or_changed_in_the_index_does_not_count() {
+        let bed = Bed::new();
+        let (local, target) = switched(&bed);
+        bed.git(&["sparse-checkout", "set", "--no-cone", "/same.txt"]);
+        assert!(!bed.root.join("a.txt").exists());
+        assert!(missed(&bed, &local, &target).is_empty());
+        bed.git(&["sparse-checkout", "disable"]);
+        bed.write("a.txt", "old text\n");
+        assert_eq!(missed(&bed, &local, &target), ["a.txt"]);
+        bed.git(&["add", "a.txt"]);
+        assert!(missed(&bed, &local, &target).is_empty());
+        bed.git(&["rm", "-q", "--cached", "a.txt"]);
+        assert!(missed(&bed, &local, &target).is_empty());
+    }
+
+    // The filter leaves out what a save added, so git had called this old file unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_decides_what_the_old_file_is() {
+        let bed = Bed::new();
+        bed.git(&["config", "filter.notes.clean", "sed '/^#/d'"]);
+        bed.git(&["config", "filter.notes.smudge", "cat"]);
+        bed.commit(&[(".gitattributes", Some("a.txt filter=notes\n"))]);
+        let (local, target) = switched(&bed);
+        bed.write("a.txt", "old text\n# note\n");
+        assert_eq!(missed(&bed, &local, &target), ["a.txt"]);
+        bed.write("a.txt", "new text\n# note\n");
+        assert!(missed(&bed, &local, &target).is_empty());
+        bed.write("a.txt", "mine\n# note\n");
+        assert!(missed(&bed, &local, &target).is_empty());
     }
 }
