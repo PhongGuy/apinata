@@ -396,19 +396,6 @@ pub(super) fn finish(
             .map(|c| c.path.as_slice())
             .collect()
     };
-    let old = write_end(top, lock, local, &side(false), options).map_err(|e| cannot(&e))?;
-    // An end git cannot write must not block when the move never touched a file.
-    let new = if all_at_local(top, &work, &old, modes)? {
-        None
-    } else {
-        let new = write_end(top, lock, target, &side(true), options).map_err(|e| cannot(&e))?;
-        // Filters ran for as long as they liked, and HEAD may have moved meanwhile.
-        if !stands(top, local, options)? {
-            return drop_ref(top, MOVE_REF, id, options);
-        }
-        let written = put_back(top, &work, &old, &new, modes)?;
-        Some((new, written))
-    };
     let gone_on = |touched: bool| match touched {
         false => drop_ref(top, MOVE_REF, id, options),
         true => Err(unfinished(
@@ -416,6 +403,46 @@ pub(super) fn finish(
             "Compare the changed files with the last commit",
         )),
     };
+    let mut news = Vec::new();
+    let mut written = HashSet::new();
+    // A filter's script comes back first: git has to run the one of `local` for `local`'s files.
+    // What the target's script made of the target's files is only known before that.
+    let mut early = None;
+    let scripts = moved_scripts(top, lock, local, &work.changes, options)?;
+    if !scripts.is_empty() {
+        // Where the target has no script for its filter, only the one of `local` can write its files.
+        let new = target_end(top, lock, target, &side(true), options)
+            .or_else(|_| written_now(top, lock, target, &side(true), options))
+            .map_err(|e| cannot(&e))?;
+        early = Some(doubts(top, lock, target, &side(true), options));
+        let held: Vec<&[u8]> = side(false)
+            .into_iter()
+            .filter(|path| scripts.contains(path))
+            .collect();
+        let old = write_end(top, lock, local, &held, options).map_err(|e| cannot(&e))?;
+        if !stands(top, local, options)? {
+            return gone_on(false);
+        }
+        news.push(new);
+        written.extend(put_back(top, &work, &old, &news, modes, Some(&scripts))?.written);
+    }
+    let old = write_end(top, lock, local, &side(false), options).map_err(|e| cannot(&e))?;
+    let mut touched = !news.is_empty();
+    // An end git cannot write must not block when the move never touched a file.
+    if !all_at_local(top, &work, &old, modes)? {
+        news.push(target_end(top, lock, target, &side(true), options).map_err(|e| cannot(&e))?);
+        // Filters ran for as long as they liked, and HEAD may have moved meanwhile.
+        if !stands(top, local, options)? {
+            return gone_on(touched);
+        }
+        touched = true;
+        let done = put_back(top, &work, &old, &news, modes, None)?;
+        written.extend(done.written);
+        let ends = (local, target);
+        if let Some((rel, why)) = doubtful(top, lock, ends, &done.kept, early, options)? {
+            return Err(open_file(&rel, &why));
+        }
+    }
     let recorded = differing(top, &["diff-tree", "-r"], &[local, target], options)?;
     // Without an index git calls every file staged for deletion, which nobody asked for.
     let staged = match has_index(top, options)? {
@@ -423,16 +450,11 @@ pub(super) fn finish(
         false => HashSet::new(),
     };
     if !stands(top, local, options)? {
-        return gone_on(new.is_some());
+        return gone_on(touched);
     }
     reset_index(top, local, &recorded, &staged, options)?;
     // Slow, so only now: until the index is reset another program can still get in between.
-    let none = HashSet::new();
-    keep(
-        top,
-        &work,
-        new.as_ref().map_or(&none, |(_, written)| written),
-    )?;
+    keep(top, &work, &written)?;
     // The rule that kept a `.env` out may have been the target's, and it is gone again now.
     if recorded.iter().any(|path| holds_rules(path)) {
         hide_dotenv(top, options).map_err(|e| {
@@ -444,13 +466,88 @@ pub(super) fn finish(
         })?;
     }
     if head_id(top, options)? != local {
-        return gone_on(new.is_some());
+        return gone_on(touched);
     }
     // The ref goes before the folders, which drop here.
     drop_ref(top, MOVE_REF, id, options)?;
-    drop((old, new));
+    drop((old, news));
     name_foreign(top, &work.changes);
     Ok(())
+}
+
+/// Those of `changes` that a filter runs when git writes a file, when the disk does not have all of
+/// them as `local` does. Empty when it does.
+fn moved_scripts<'c>(
+    top: &Path,
+    lock: &MoveLock,
+    local: &str,
+    changes: &'c [Change],
+    options: &GitOptions,
+) -> Result<HashSet<&'c [u8]>, GitError> {
+    let moved = changes.iter().filter(|c| !c.kept);
+    let paths: Vec<&[u8]> = moved.map(|c| c.path.as_slice()).collect();
+    let filters = Filters::read(top, options).map_err(|e| cannot(&e))?;
+    let scripts = filters.all_scripts(&paths);
+    let mut old = Vec::new();
+    for change in changes
+        .iter()
+        .filter(|c| scripts.contains(c.path.as_slice()))
+    {
+        match change.old {
+            Side::File | Side::Link => old.push(change.path.as_slice()),
+            _ => {
+                let now = look_added(top, &rel_path(&change.path)?)?;
+                if matches!(now, Found::File { .. } | Found::Link(_)) {
+                    return Ok(scripts);
+                }
+            }
+        }
+    }
+    let other = first_unlike(top, lock, local, &old, options).map_err(|e| cannot(&e))?;
+    Ok(other.map_or_else(HashSet::new, |_| scripts))
+}
+
+/// The first of `kept` that may be a file of the move all the same, since a filter that git writes
+/// it with does not run as it did then, and why. Not one that somebody staged with a text of its
+/// own. `early` has the doubts about the target's files from before the scripts came back.
+fn doubtful(
+    top: &Path,
+    lock: &MoveLock,
+    (local, target): (&str, &str),
+    kept: &[Kept],
+    early: Option<BTreeMap<Vec<u8>, String>>,
+    options: &GitOptions,
+) -> Result<Option<(PathBuf, String)>, GitError> {
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let old: Vec<&[u8]> = kept.iter().filter_map(|k| k.old).collect();
+    let new: Vec<&[u8]> = kept.iter().flat_map(|k| k.new.iter().copied()).collect();
+    let old = doubts(top, lock, local, &old, options);
+    let mut new = doubts(top, lock, target, &new, options);
+    if let Some(early) = early {
+        new.retain(|path, _| early.contains_key(path));
+    }
+    if old.is_empty() && new.is_empty() {
+        return Ok(None);
+    }
+    // A move only stages what one of its ends holds.
+    let staged = match has_index(top, options)? {
+        true => {
+            let from = |end| differing(top, &["diff-index", "--cached"], &[end], options);
+            let (mine, theirs) = (from(local)?, from(target)?);
+            mine.intersection(&theirs).cloned().collect()
+        }
+        false => HashSet::new(),
+    };
+    let why = |k: &Kept| {
+        let mine = k.old.and_then(|path| old.get(path));
+        let why = mine.or_else(|| k.new.iter().find_map(|path| new.get(*path)))?;
+        let paths = k.old.iter().chain(&k.new);
+        let own = paths.into_iter().any(|path| staged.contains(*path));
+        (!own).then(|| (k.rel.clone(), why.clone()))
+    };
+    Ok(kept.iter().find_map(why))
 }
 
 /// Whether the repository at `top` has its index file. An error when nobody can tell, since the undo
@@ -956,6 +1053,7 @@ fn write_end(
         .map_err(|e| e.to_string())?;
     let index = folder.path().join("index");
     let layers = twins::layers(paths);
+    let plain = opts;
     let opts = &filters::at_top(top, opts)?;
     // The folder makes every path longer, which could pass the old limit on Windows.
     let flags = ["-c", "submodule.recurse=false", "-c", "core.longpaths=true"];
@@ -971,7 +1069,7 @@ fn write_end(
         let flag = CancelFlag::new();
         match git_stream_at(&args, &place, input, top, opts, &flag, &mut |_| {}) {
             Ok(done) if done.success => Ok(()),
-            Ok(done) => Err(done.text()),
+            Ok(done) => Err(filters::as_written(&done.text(), top, plain)),
             Err(StreamError::Io(e)) => Err(e.to_string()),
             Err(StreamError::Cancelled { .. }) => Err("git was cancelled".to_owned()),
         }
@@ -988,6 +1086,179 @@ fn write_end(
     }
     let layers = paths.iter().map(|path| path.to_vec()).zip(layers).collect();
     Ok(End { folder, layers })
+}
+
+/// What git writes for a move's target, and the files it can't write yet: their filter runs a script
+/// that is not on disk as the target has it.
+struct New {
+    end: End,
+    open: HashSet<Vec<u8>>,
+}
+
+/// [`write_end`] for the target of a move. A filter whose script comes with the target fails before
+/// git has written that script, which says nothing about the move itself.
+fn target_end(
+    top: &Path,
+    lock: &MoveLock,
+    target: &str,
+    paths: &[&[u8]],
+    options: &GitOptions,
+) -> Result<New, String> {
+    let error = match write_end(top, lock, target, paths, options) {
+        Ok(end) => {
+            let open = HashSet::new();
+            return Ok(New { end, open });
+        }
+        Err(e) => e,
+    };
+    let open = match filtered(top, lock, target, paths, options) {
+        Ok(filtered) if !filtered.changed.is_empty() => filtered.changed,
+        _ => return Err(error),
+    };
+    let open: HashSet<Vec<u8>> = open.into_keys().collect();
+    let rest = paths.iter().copied().filter(|path| !open.contains(*path));
+    let end = write_end(top, lock, target, &rest.collect::<Vec<_>>(), options)?;
+    Ok(New { end, open })
+}
+
+/// [`target_end`] with every file left open that git can't write now, for whatever reason.
+fn written_now(
+    top: &Path,
+    lock: &MoveLock,
+    target: &str,
+    paths: &[&[u8]],
+    options: &GitOptions,
+) -> Result<New, String> {
+    let writes = |path: &&[u8]| write_end(top, lock, target, &[path], options).is_ok();
+    let (rest, open): (Vec<&[u8]>, Vec<&[u8]>) = paths.iter().copied().partition(writes);
+    let end = write_end(top, lock, target, &rest, options)?;
+    let open = open.into_iter().map(<[u8]>::to_vec).collect();
+    Ok(New { end, open })
+}
+
+/// Those of an end's files that a filter writes.
+struct Filtered<'p> {
+    /// The filter runs a script that is not on disk as the end has it; with the reason as a text.
+    changed: BTreeMap<Vec<u8>, String>,
+    others: Vec<&'p [u8]>,
+}
+
+/// Those of `paths` of `tree` that a filter writes. A script counts when the filter's command names
+/// it, not when another script starts it.
+fn filtered<'p>(
+    top: &Path,
+    lock: &MoveLock,
+    tree: &str,
+    paths: &[&'p [u8]],
+    options: &GitOptions,
+) -> Result<Filtered<'p>, String> {
+    let (mut changed, mut others) = (BTreeMap::new(), Vec::new());
+    let filters = Filters::read(top, options)?;
+    let end = write_end(top, lock, tree, &[], options)?;
+    let names = end.filters_of(top, paths, options)?;
+    let named = paths.iter().zip(names);
+    let named: Vec<_> = named.filter(|(_, name)| filters.writes(name)).collect();
+    if !named.is_empty() {
+        let args = ["ls-tree", "-r", "-z", "--name-only", tree];
+        let tree_paths = printed(&args, top, options)?;
+        let all: Vec<&[u8]> = tree_paths
+            .split(|&b| b == 0)
+            .filter(|path| !path.is_empty())
+            .collect();
+        let mut other = HashMap::new();
+        for (path, name) in &named {
+            if !other.contains_key(name) {
+                let scripts = filters.scripts(name, &all);
+                let script = first_unlike(top, lock, tree, &scripts, options)?;
+                other.insert(name, script);
+            }
+            match other.get(name).copied().flatten() {
+                Some(script) => {
+                    let why = format!(
+                        "its filter {} runs {}, which is missing or changed here",
+                        String::from_utf8_lossy(name),
+                        String::from_utf8_lossy(script)
+                    );
+                    changed.insert(path.to_vec(), why);
+                }
+                None => others.push(**path),
+            }
+        }
+    }
+    Ok(Filtered { changed, others })
+}
+
+/// The first of `paths` that is not on disk as `tree` has it, in any form that git takes for it.
+fn first_unlike<'p>(
+    top: &Path,
+    lock: &MoveLock,
+    tree: &str,
+    paths: &[&'p [u8]],
+    options: &GitOptions,
+) -> Result<Option<&'p [u8]>, String> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let end = write_end(top, lock, tree, paths, options)?;
+    for &path in paths {
+        let rel = rel_path(path).map_err(|e| e.to_string())?;
+        let now = look_outside(top, &rel).map_err(|e| e.to_string())?;
+        let alike = same(&now, &end.written(path, &rel)?, false)
+            || (matches!(now, Found::File { .. })
+                && end.unchanged(top, &[(path, &now)], options)?.contains(path));
+        if !alike {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// Those of `paths`, files of `tree`, that git may not write now as it did when the disk was last at
+/// `tree`, each with the reason: a filter fails, or a script that it runs is not `tree`'s. A file on
+/// disk that differs from such a text may still be the one that git wrote. All of `paths` when git
+/// can't say.
+fn doubts(
+    top: &Path,
+    lock: &MoveLock,
+    tree: &str,
+    paths: &[&[u8]],
+    options: &GitOptions,
+) -> BTreeMap<Vec<u8>, String> {
+    let find = || -> Result<BTreeMap<Vec<u8>, String>, String> {
+        let mut found = filtered(top, lock, tree, paths, options)?;
+        if found.others.is_empty() {
+            return Ok(found.changed);
+        }
+        let options = &filters::strict(top, options)?;
+        // Git ends at the first file it can't write, so then each gets a call of its own.
+        if write_end(top, lock, tree, &found.others, options).is_err() {
+            for path in found.others {
+                if let Err(why) = write_end(top, lock, tree, &[path], options) {
+                    found.changed.insert(path.to_vec(), why);
+                }
+            }
+        }
+        Ok(found.changed)
+    };
+    if paths.is_empty() {
+        return BTreeMap::new();
+    }
+    find().unwrap_or_else(|e| {
+        paths
+            .iter()
+            .map(|path| (path.to_vec(), e.clone()))
+            .collect()
+    })
+}
+
+impl New {
+    /// Add what the target holds for `change` to `theirs`, unless git can't write that yet.
+    fn add(&self, change: &Change, theirs: &mut Vec<Found>) -> Result<(), GitError> {
+        if !self.open.contains(&change.path) {
+            theirs.push(self.end.found(change.new, &change.path)?);
+        }
+        Ok(())
+    }
 }
 
 impl End {
@@ -1012,13 +1283,13 @@ impl End {
         }
     }
 
-    /// The names of the filters that this end's rules give to `paths`.
+    /// The name of the filter that this end's rules give to each of `paths`, in their order.
     fn filters_of(
         &self,
         top: &Path,
         paths: &[&[u8]],
         options: &GitOptions,
-    ) -> Result<HashSet<Vec<u8>>, String> {
+    ) -> Result<Vec<Vec<u8>>, String> {
         let (index, files) = (
             self.folder.path().join("index"),
             self.folder.path().join("0"),
@@ -1048,6 +1319,7 @@ impl End {
         files: &[(&[u8], &Found)],
         options: &GitOptions,
     ) -> Result<HashSet<Vec<u8>>, String> {
+        let plain = options;
         let options = &filters::at_top(top, options)?;
         let index = self.folder.path().join("index");
         let mut asked: BTreeMap<usize, HashSet<&[u8]>> = BTreeMap::new();
@@ -1071,7 +1343,8 @@ impl End {
             let args = ["ls-files", "-t", "-c", "-m", "-z"];
             let out = run::git_at(&args, &place, None, top, options).map_err(|e| e.to_string())?;
             if !out.status.success() {
-                return Err(out.failed(&args).to_string());
+                let text = out.failed(&args).to_string();
+                return Err(filters::as_written(&text, top, plain));
             }
             let (mut known, mut other) = (HashSet::new(), HashSet::new());
             for entry in out.stdout.split(|&b| b == 0) {
@@ -1249,21 +1522,41 @@ fn judge(now: &Found, rel: &Path, mine: &Found, theirs: &[Found], modes: bool) -
     if undo { Step::Undo } else { Step::Leave }
 }
 
-/// Put every changed path back to what `local` holds there, except where the user saved since.
-/// Returns the paths that were written.
-fn put_back(
+/// A file that an undo let be, since it is neither end's: its path, and git's paths of what `local`
+/// and the target hold there.
+struct Kept<'c> {
+    rel: PathBuf,
+    old: Option<&'c [u8]>,
+    new: Vec<&'c [u8]>,
+}
+
+/// What an undo did.
+struct Undone<'c> {
+    written: HashSet<PathBuf>,
+    kept: Vec<Kept<'c>>,
+}
+
+/// Put every changed path back to what `local` holds there, except where the user saved since. With
+/// `only`, of `local`'s files just those come back. The move may have written any of `news`.
+fn put_back<'c>(
     top: &Path,
-    work: &Work,
+    work: &'c Work,
     old: &End,
-    new: &End,
+    news: &[New],
     modes: bool,
-) -> Result<HashSet<PathBuf>, GitError> {
+    only: Option<&HashSet<&[u8]>>,
+) -> Result<Undone<'c>, GitError> {
     let mut entries = None;
     let mut written = HashSet::new();
+    let mut kept = Vec::new();
+    let is_file = |side| side == Side::File;
     // The target's own paths go first, so the folder or name of a returning file is free.
     for change in work.changes.iter().filter(|c| c.old == Side::Absent) {
         let rel = rel_path(&change.path)?;
-        let theirs = [new.found(change.new, &change.path)?];
+        let mut theirs = Vec::new();
+        for new in news {
+            new.add(change, &mut theirs)?;
+        }
         // Looked at again right here: a save since the first comparison must stay.
         let now = look_added(top, &rel)?;
         // The same file as one of `local`'s is never removed; it is judged as that one, below.
@@ -1278,6 +1571,11 @@ fn put_back(
         }
         match judge(&now, &rel, &Found::Absent, &theirs, modes) {
             Step::Undo => remove(top, &rel)?,
+            Step::Leave if matches!(now, Found::File { .. }) && is_file(change.new) => {
+                let (old, new) = (None, vec![change.path.as_slice()]);
+                kept.push(Kept { rel, old, new });
+                continue;
+            }
             Step::Leave => {}
             // Behind a link, a file or another repository nothing is the move's, and no folder there
             // is ours to remove.
@@ -1285,7 +1583,9 @@ fn put_back(
         }
         remove_empty_parents(top, &rel, &work.submodules);
     }
-    for change in work.changes.iter().filter(|c| c.old != Side::Absent) {
+    let asked = |c: &&Change| only.is_none_or(|only| only.contains(c.path.as_slice()));
+    let back = work.changes.iter().filter(|c| c.old != Side::Absent);
+    for change in back.filter(asked) {
         let rel = rel_path(&change.path)?;
         let mine = old.found(change.old, &change.path)?;
         let twins = work.twins(top, &rel)?;
@@ -1301,13 +1601,24 @@ fn put_back(
             }
         }
         let mut theirs = Vec::new();
-        if !change.kept {
-            theirs.push(new.found(change.new, &change.path)?);
+        let own = (!change.kept).then_some(change);
+        let targets: Vec<&Change> = own.into_iter().chain(twins.iter().copied()).collect();
+        for new in news {
+            for target in &targets {
+                new.add(target, &mut theirs)?;
+            }
         }
-        for twin in &twins {
-            theirs.push(new.found(twin.new, &twin.path)?);
+        let step = judge(&now, &rel, &mine, &theirs, modes);
+        let left = matches!(step, Step::Leave) && !same(&now, &mine, modes);
+        if left && matches!(now, Found::File { .. }) {
+            let targets = targets.iter().filter(|c| is_file(c.new));
+            kept.push(Kept {
+                rel: rel.clone(),
+                old: is_file(change.old).then_some(change.path.as_slice()),
+                new: targets.map(|c| c.path.as_slice()).collect(),
+            });
         }
-        match judge(&now, &rel, &mine, &theirs, modes) {
+        match step {
             Step::Undo => {
                 restore(top, &rel, &mine)?;
                 written.insert(rel);
@@ -1317,7 +1628,7 @@ fn put_back(
             Step::InTheWay(path) => return Err(in_the_way(&path)),
         }
     }
-    Ok(written)
+    Ok(Undone { written, kept })
 }
 
 /// Have the disk keep the files of `local` and the folders of every changed path, so a power cut
@@ -1548,7 +1859,8 @@ fn read_tree_reset(top: &Path, local: &str, options: &GitOptions) -> Result<(), 
     write(&args, top, options)
 }
 
-/// Write the target's end once, so a commit git cannot check out fails before anything moves.
+/// Write the target's end once, so a commit git cannot check out fails before anything moves. What
+/// needs a script that comes with the target is left to git's own move.
 /// Returns where the files and links lie that the target no longer has.
 pub(super) fn prove(
     root: &Path,
@@ -1564,7 +1876,7 @@ pub(super) fn prove(
         .filter(|c| matches!(c.new, Side::File | Side::Link))
         .map(|c| c.path.as_slice())
         .collect();
-    write_end(top, lock, target, &paths, opts)?;
+    target_end(top, lock, target, &paths, opts)?;
     Ok(gone_paths(top, &changes))
 }
 
@@ -1787,8 +2099,9 @@ fn clear_left(
     // A `.gitignore` that goes can show git a file that was let be, so only a pass that finds
     // nothing left ends this. Each one the team deleted may cost a pass, and so may a person's.
     let rules = deleted(&changes).filter(|c| holds_rules(&c.path)).count();
+    let mut own = HashSet::new();
     for _ in 0..rules + 3 {
-        match clear_pass(top, lock, local, &changes, options) {
+        match clear_pass(top, lock, local, &changes, &mut own, options) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(mut stopped) => {
@@ -1808,11 +2121,14 @@ fn clear_left(
 
 /// One pass of [`clear_left`] over all of `changes`, with git's rules as they are now. `true` when
 /// it found nothing left over, `false` when there was something, which is gone or let be by now.
+/// `own` gets the files that are known to hold something else: a pass may remove the script that
+/// the next one would need to see that again.
 fn clear_pass(
     top: &Path,
     lock: &MoveLock,
     local: &str,
     changes: &[Change],
+    own: &mut HashSet<PathBuf>,
     options: &GitOptions,
 ) -> Result<bool, Stopped> {
     let mut there: Vec<(PathBuf, &Change)> = deleted(changes)
@@ -1857,6 +2173,24 @@ fn clear_pass(
             Err(why) => drop(unknown.insert(rel.as_path(), not_compared(&why))),
         }
     }
+    let known: HashMap<&Path, &Vec<Found>> = old.iter().map(|(rel, texts)| (*rel, texts)).collect();
+    let unlike: Vec<(&Path, &[u8])> = (there.iter())
+        .filter(|(rel, _)| !own.contains(rel))
+        .filter(|(rel, _)| {
+            let texts = known.get(rel.as_path());
+            texts.is_some_and(|texts| is_other_file(top, rel, texts, modes))
+        })
+        .map(|(rel, change)| (rel.as_path(), change.path.as_slice()))
+        .collect();
+    let paths: Vec<&[u8]> = unlike.iter().map(|(_, path)| *path).collect();
+    let open = doubts(top, lock, local, &paths, options);
+    for (rel, path) in unlike {
+        match open.get(path) {
+            Some(why) => drop(unknown.insert(rel, not_compared(why))),
+            None => drop(own.insert(rel.to_path_buf())),
+        }
+    }
+    old.retain(|(rel, _)| !unknown.contains_key(rel));
     // A scanner or an editor often holds a file only for a moment.
     let mut tried = clear_once(top, &old, modes, unknown.len(), options)?;
     for _ in 0..2 {
@@ -1914,9 +2248,23 @@ fn maybe_old<'a, 'c>(
         let texts = forms(end.written(&change.path, rel), stored);
         texts.is_ok_and(|texts| matches!(left_over(top, rel, &texts, modes), Ok(false)))
     };
-    let kept = hidden.iter().zip(stored);
-    kept.filter_map(|(file, stored)| (!changed(file, stored)).then_some(file))
-        .collect()
+    let (changed, mut kept): (Vec<_>, Vec<_>) =
+        (hidden.iter().zip(stored)).partition(|(file, stored)| changed(file, stored.clone()));
+    let paths: Vec<&[u8]> = (changed.iter())
+        .map(|((_, change), _)| change.path.as_slice())
+        .collect();
+    let open = doubts(top, lock, local, &paths, options);
+    let open = |((_, change), _): &(&(PathBuf, &Change), _)| open.contains_key(&change.path);
+    kept.extend(changed.into_iter().filter(open));
+    kept.into_iter().map(|(file, _)| file).collect()
+}
+
+/// Whether `rel` is a file that holds none of `texts`, those of an old file.
+fn is_other_file(top: &Path, rel: &Path, texts: &[Found], modes: bool) -> bool {
+    let is_file = |found: &Found| matches!(found, Found::File { .. });
+    texts.iter().any(is_file)
+        && look_outside(top, rel)
+            .is_ok_and(|now| is_file(&now) && !texts.iter().any(|text| same(&now, text, modes)))
 }
 
 /// The forms an old text can have on disk: as git writes it, and as git stores it, since git also
@@ -2365,6 +2713,20 @@ fn cannot(why: &str) -> GitError {
     )
 }
 
+/// Nobody can tell whether the file at `rel` is the move's or the person's; `why` says what is
+/// missing for that.
+fn open_file(rel: &Path, why: &str) -> GitError {
+    let why = redact_url(why.trim());
+    let name = shown(rel);
+    unfinished(
+        &format!(
+            "nobody can say whether you changed {name}: {}",
+            why.trim_end_matches('.')
+        ),
+        &format!("Delete {name} if you did not, or else keep it with git add or move it elsewhere"),
+    )
+}
+
 /// Another git holds `lock`, or a killed one left it.
 fn locked(lock: &Path) -> GitError {
     unfinished(
@@ -2410,8 +2772,8 @@ fn not_removed(rel: &Path, why: &str, more: usize) -> GitError {
 /// The reason when git does not give a file's old text, so nobody knows whether it was changed.
 fn not_compared(why: &str) -> String {
     format!(
-        "it could not be compared with its old version: {}. If you changed the file, keep it \
-         with git add",
+        "it could not be compared with its old version: {}. If you changed the file, move it \
+         elsewhere or keep it with git add",
         redact_url(why.trim()).trim_end_matches('.')
     )
 }
@@ -4824,6 +5186,294 @@ mod tests {
             assert_eq!(bed.read("a.txt"), "SM:old text\n", "{required}");
             assert_eq!(bed.status(), "");
             assert!(!marked(&bed));
+        }
+    }
+
+    /// Write a script of the repository.
+    #[cfg(unix)]
+    fn script(bed: &Bed, name: &str, text: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        bed.write(name, text);
+        fs::set_permissions(bed.root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// What the smudge script of the target puts before each line.
+    #[cfg(unix)]
+    const OTHER: &str = "#!/bin/sh\nsed 's/^/S2:/'\n";
+
+    /// HEAD at a target that deleted `a.txt` and did `other` to the script that writes it; the old
+    /// file is still here, and the move is on record.
+    #[cfg(unix)]
+    fn left_with_its_filter(other: Option<&str>, required: bool) -> (Bed, String) {
+        let bed = Bed::new();
+        own_filter(&bed, required);
+        let (local, _) = switched(&bed);
+        let target = bed.commit(&[("a.txt", None), ("tools/smudge.sh", other)]);
+        // Git writes `a.txt` before the script it needs.
+        bed.git(&["restore", "--source", &local, "tools"]);
+        started(&bed, &local, &target);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        bed.write("a.txt", "SM:old text\n");
+        (bed, local)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_left_file_whose_filter_went_or_changed_is_named_until_somebody_decides() {
+        for other in [None, Some(OTHER)] {
+            for required in [false, true] {
+                for way in ["delete", "restore", "edit", "move"] {
+                    let (bed, local) = left_with_its_filter(other, required);
+                    let what = format!("{other:?}, {required}, {way}");
+                    for _ in 0..2 {
+                        let (path, why) = not_removed(settle_move(&bed.root, &bed.opts));
+                        assert_eq!(path, "a.txt", "{what}");
+                        assert!(!why.contains("unset "), "{why}");
+                        let advice = "move it elsewhere or keep it with git add";
+                        assert!(why.contains(advice), "{why}");
+                        assert_eq!(bed.read("a.txt"), "SM:old text\n", "{what}");
+                        assert_eq!(refs(&bed), (false, true), "{what}");
+                    }
+                    let file = bed.root.join("a.txt");
+                    match way {
+                        "delete" => fs::remove_file(&file).unwrap(),
+                        // The old script says that this is the old file.
+                        "restore" => {
+                            let old = bed.git(&["show", &format!("{local}:tools/smudge.sh")]);
+                            script(&bed, "tools/smudge.sh", &old);
+                        }
+                        "edit" => {
+                            bed.write("a.txt", "SM:mine\n");
+                            bed.git(&["add", "a.txt"]);
+                        }
+                        _ => fs::rename(&file, bed.root.join("b.txt")).unwrap(),
+                    }
+                    settle_move(&bed.root, &bed.opts).unwrap();
+                    assert_eq!(refs(&bed), (false, false), "{what}");
+                    assert_eq!(file.exists(), way == "edit", "{what}");
+                    assert_eq!(bed.root.join("b.txt").exists(), way == "move");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_left_file_whose_filter_fails_is_named() {
+        let bed = Bed::new();
+        own_filter(&bed, false);
+        let (local, _) = switched(&bed);
+        let target = bed.commit(&[("a.txt", None)]);
+        bed.write("a.txt", "SM:mine\n");
+        // It still runs as it did, so this is somebody's file.
+        clear(&bed, &local, &target).unwrap();
+        bed.write("a.txt", "SM:old text\n");
+        bed.git(&["config", "filter.f=1.smudge", "exit 1"]);
+        assert_eq!(not_removed(clear(&bed, &local, &target)).0, "a.txt");
+        assert_eq!(bed.read("a.txt"), "SM:old text\n");
+    }
+
+    // The first pass removes the script, and the second could not tell any more.
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_is_known_after_its_script_is_removed() {
+        let (bed, _) = left_with_its_filter(None, false);
+        bed.write("a.txt", "SM:mine\n");
+        script(&bed, "tools/smudge.sh", "#!/bin/sh\nsed 's/^/SM:/'\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert!(!bed.root.join("tools/smudge.sh").exists());
+        assert_eq!(bed.read("a.txt"), "SM:mine\n");
+        assert_eq!(refs(&bed), (false, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ignored_file_whose_filter_went_stays_on_record() {
+        let bed = Bed::new();
+        own_filter(&bed, false);
+        let rules = "a.txt filter=f=1\n*.bad filter=need\n";
+        bed.commit(&[(".gitattributes", Some(rules))]);
+        let local = bed.commit(&[("a.txt", Some("SM:old text\n")), ("m.bad", Some("old\n"))]);
+        let gone = [("a.txt", None), ("m.bad", None), ("tools/smudge.sh", None)];
+        let target = bed.commit(&gone);
+        started(&bed, &local, &target);
+        bed.git(&["reset", "-q", "--hard", &target]);
+        bed.git(&["config", "filter.need.required", "true"]);
+        bed.git(&["config", "filter.need.smudge", "exit 1"]);
+        bed.write(".git/info/exclude", "a.txt\n");
+        bed.write("a.txt", "SM:old text\n");
+        bed.write("m.bad", "old\n");
+        assert_eq!(not_removed(settle_move(&bed.root, &bed.opts)).0, "m.bad");
+        assert_eq!(recorded(&bed), ["a.txt", "m.bad"]);
+    }
+
+    /// A move from `SM:` to a target whose script is `other`, cut off before the index was written.
+    #[cfg(unix)]
+    fn cut_with_its_filter(other: Option<&str>, required: bool) -> (Bed, String) {
+        let bed = Bed::new();
+        own_filter(&bed, required);
+        let (local, _) = switched(&bed);
+        let target = bed.commit(&[("tools/smudge.sh", other)]);
+        bed.git(&["restore", "--source", &local, "tools"]);
+        started(&bed, &local, &target);
+        (bed, target)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_brings_the_script_of_a_filter_back_first() {
+        for required in [false, true] {
+            // What the move wrote for `a.txt` and `n.yml` with each script.
+            for (other, text) in [
+                (Some(OTHER), "S2:new text\n"),
+                (Some(OTHER), "SM:new text\n"),
+                (Some(OTHER), "S2:new te"),
+                (Some(OTHER), "SM:old text\n"),
+                (None, "SM:new text\n"),
+            ] {
+                let (bed, _) = cut_with_its_filter(other, required);
+                bed.write("a.txt", text);
+                bed.write("n.yml", "theirs\n");
+                match other {
+                    Some(other) => script(&bed, "tools/smudge.sh", other),
+                    None => fs::remove_file(bed.root.join("tools/smudge.sh")).unwrap(),
+                }
+                settle_move(&bed.root, &bed.opts).unwrap();
+                assert_eq!(bed.read("a.txt"), "SM:old text\n", "{required}: {text:?}");
+                assert_eq!(bed.status(), "", "{required}: {text:?}");
+                assert!(!marked(&bed));
+            }
+        }
+    }
+
+    // The scripts are back already, so nobody can tell any more what the target's one wrote.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_an_undo_cannot_compare_is_named_until_somebody_decides() {
+        for required in [false, true] {
+            for way in ["delete", "restore", "edit"] {
+                let (bed, _) = cut_with_its_filter(Some(OTHER), required);
+                bed.write("a.txt", "S2:new text\n");
+                for _ in 0..2 {
+                    let text = unfinished(settle_move(&bed.root, &bed.opts));
+                    assert!(text.contains("whether you changed a.txt"), "{text}");
+                    assert!(text.contains("tools/smudge.sh"), "{text}");
+                    assert!(text.contains("Delete a.txt if you did not"), "{text}");
+                    assert_eq!(bed.read("a.txt"), "S2:new text\n");
+                    assert!(marked(&bed));
+                }
+                match way {
+                    "delete" => fs::remove_file(bed.root.join("a.txt")).unwrap(),
+                    "restore" => drop(bed.git(&["restore", "a.txt"])),
+                    _ => {
+                        bed.write("a.txt", "SM:mine\n");
+                        bed.git(&["add", "a.txt"]);
+                    }
+                }
+                settle_move(&bed.root, &bed.opts).unwrap();
+                assert!(!marked(&bed), "{way}");
+                let want = if way == "edit" {
+                    "SM:mine\n"
+                } else {
+                    "SM:old text\n"
+                };
+                assert_eq!(bed.read("a.txt"), want, "{way}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_during_a_cut_off_move_stays_when_its_filter_still_runs() {
+        let bed = Bed::new();
+        own_filter(&bed, true);
+        let (local, target) = switched(&bed);
+        started(&bed, &local, &target);
+        bed.write("a.txt", "SM:mine\n");
+        settle_move(&bed.root, &bed.opts).unwrap();
+        assert_eq!(bed.read("a.txt"), "SM:mine\n");
+        assert!(!marked(&bed));
+    }
+
+    /// `main` without a filter, and a target that brings a required one with its scripts and
+    /// changes `z.txt`, which it applies to.
+    #[cfg(unix)]
+    fn filter_comes(bed: &Bed) -> (String, String) {
+        let local = bed.commit(&[("z.txt", Some("old text\n"))]);
+        script(bed, "tools/smudge.sh", "#!/bin/sh\nsed 's/^/SM:/'\n");
+        let target = bed.commit(&[
+            (".gitattributes", Some("z.txt filter=f\n")),
+            ("z.txt", Some("new text\n")),
+        ]);
+        bed.git(&["reset", "-q", "--hard", &local]);
+        bed.git(&["config", "filter.f.smudge", "./tools/smudge.sh"]);
+        bed.git(&["config", "filter.f.clean", "sed 's/^SM://'"]);
+        bed.git(&["config", "filter.f.required", "true"]);
+        (local, target)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_filter_whose_script_comes_with_the_target_does_not_stop_the_proof() {
+        let bed = Bed::new();
+        let (local, target) = filter_comes(&bed);
+        let lock = take_lock(bed.root.join(".git")).unwrap();
+        prove(&bed.root, &lock, &local, &target, &bed.opts).unwrap();
+        // Git's own switch agrees.
+        bed.git(&["switch", "-q", "--detach", &target]);
+        assert_eq!(bed.read("z.txt"), "SM:new text\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_move_that_brings_a_filter_is_undone() {
+        for (brought, text) in [(false, None), (true, None), (true, Some("SM:new te"))] {
+            let bed = Bed::new();
+            let (local, target) = filter_comes(&bed);
+            started(&bed, &local, &target);
+            fs::remove_file(bed.root.join("z.txt")).unwrap();
+            if brought {
+                script(&bed, "tools/smudge.sh", "#!/bin/sh\nsed 's/^/SM:/'\n");
+            }
+            if let Some(text) = text {
+                bed.write("z.txt", text);
+            }
+            settle_move(&bed.root, &bed.opts).unwrap();
+            assert_eq!(bed.read("z.txt"), "old text\n");
+            assert_eq!(bed.status(), "", "{brought}, {text:?}");
+        }
+    }
+
+    // It could be the target's file, cut off, which only the target's script can say.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_only_the_targets_filter_explains_is_named() {
+        let bed = Bed::new();
+        let (local, target) = filter_comes(&bed);
+        started(&bed, &local, &target);
+        bed.write("z.txt", "SM:new te");
+        let text = unfinished(settle_move(&bed.root, &bed.opts));
+        assert!(text.contains("whether you changed z.txt"), "{text}");
+        assert!(marked(&bed));
+        assert_eq!(bed.read("z.txt"), "SM:new te");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_filter_is_told_in_the_words_of_the_person() {
+        let bed = Bed::new();
+        let odd = bed.dir().join("50% it's");
+        fs::rename(&bed.root, &odd).unwrap();
+        let bed = bed.moved_to(odd);
+        own_filter(&bed, true);
+        let (local, target) = switched(&bed);
+        bed.git(&["config", "filter.f=1.smudge", "./tools/none.sh 5%% %f"]);
+        let lock = take_lock(bed.root.join(".git")).unwrap();
+        let text = prove(&bed.root, &lock, &local, &target, &bed.opts).unwrap_err();
+        let git = "external filter './tools/none.sh 5%% %f' failed";
+        assert!(text.contains(git), "{text}");
+        for ours in ["cd '", "exit 1", "unset "] {
+            assert!(!text.contains(ours), "{text}");
         }
     }
 }

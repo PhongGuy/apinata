@@ -1,7 +1,7 @@
 //! The person's filters for git calls whose work tree is another folder. Git starts a filter in its
 //! work tree, where a script of the repository is missing, and goes on without one that fails.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -18,10 +18,22 @@ struct Driver {
 }
 
 impl Driver {
-    fn commands(&self) -> impl Iterator<Item = &[u8]> {
-        [&self.clean, &self.smudge, &self.process]
-            .into_iter()
-            .filter_map(|command| command.as_deref())
+    /// Those of `paths`, which lie in the top folder, that one of the filter's commands names: such
+    /// a file is a script of the repository. With `writing` only the commands that write files count.
+    fn scripts<'p>(&self, paths: &[&'p [u8]], writing: bool) -> Vec<&'p [u8]> {
+        let clean = self.clean.as_ref().filter(|_| !writing);
+        let commands = [clean, self.smudge.as_ref(), self.process.as_ref()];
+        let words: Vec<&[u8]> = (commands.into_iter().flatten())
+            .flat_map(|command| command.split(|b| b" \t\n\"'`;|&()<>=$".contains(b)))
+            .map(|word| word.strip_prefix(b"./").unwrap_or(word))
+            .collect();
+        let named = |path: &&&[u8]| {
+            words.iter().any(|word| {
+                let before = word.strip_suffix(**path);
+                before.is_some_and(|before| before.is_empty() || before.ends_with(b"/"))
+            })
+        };
+        paths.iter().filter(named).copied().collect()
     }
 }
 
@@ -59,23 +71,29 @@ impl Filters {
         Ok(Self(drivers))
     }
 
-    /// Whether the filter `name` has a command that names one of `paths`, which lie in the top
-    /// folder: such a file is a script of the repository.
+    /// Whether the filter `name` runs one of `paths`.
     pub(super) fn runs(&self, name: &[u8], paths: &[&[u8]]) -> bool {
-        let Some(driver) = self.0.get(name) else {
-            return false;
-        };
-        let mut words = driver
-            .commands()
-            .flat_map(|command| command.split(|b| b" \t\n\"'`;|&()<>=$".contains(b)))
-            .map(|word| word.strip_prefix(b"./").unwrap_or(word));
-        words.any(|word| {
-            let is = |path: &&[u8]| {
-                let before = word.strip_suffix(*path);
-                before.is_some_and(|before| before.is_empty() || before.ends_with(b"/"))
-            };
-            paths.iter().any(is)
-        })
+        let driver = self.0.get(name);
+        driver.is_some_and(|driver| !driver.scripts(paths, false).is_empty())
+    }
+
+    /// Whether git runs a command of the filter `name` when it writes a file.
+    pub(super) fn writes(&self, name: &[u8]) -> bool {
+        let driver = self.0.get(name);
+        driver.is_some_and(|driver| driver.smudge.is_some() || driver.process.is_some())
+    }
+
+    /// Those of `paths` that the filter `name` runs when git writes a file.
+    pub(super) fn scripts<'p>(&self, name: &[u8], paths: &[&'p [u8]]) -> Vec<&'p [u8]> {
+        let driver = self.0.get(name);
+        driver.map_or_else(Vec::new, |driver| driver.scripts(paths, true))
+    }
+
+    /// Those of `paths` that any filter runs when git writes a file.
+    pub(super) fn all_scripts<'p>(&self, paths: &[&'p [u8]]) -> HashSet<&'p [u8]> {
+        let each = self.0.values();
+        each.flat_map(|driver| driver.scripts(paths, true))
+            .collect()
     }
 }
 
@@ -84,6 +102,26 @@ impl Filters {
 /// index of the call, so it can't change the person's.
 pub(super) fn at_top(top: &Path, options: &GitOptions) -> Result<GitOptions, String> {
     let filters = Filters::read(top, options)?;
+    let start = start(top, options);
+    let doubled = doubled(&start);
+    let mut config = Vec::new();
+    for (name, driver) in &filters.0 {
+        let commands = [
+            ("clean", &driver.clean, &doubled),
+            ("smudge", &driver.smudge, &doubled),
+            ("process", &driver.process, &start),
+        ];
+        for (key, command, start) in commands {
+            if let Some(command) = command {
+                config.push((full_key(name, key), [start, command.as_slice()].concat()));
+            }
+        }
+    }
+    with_config(options, config)
+}
+
+/// What [`at_top`] puts before a command.
+fn start(top: &Path, options: &GitOptions) -> Vec<u8> {
     let mut start = b"cd '".to_vec();
     for &b in &in_git(top) {
         match b {
@@ -100,25 +138,25 @@ pub(super) fn at_top(top: &Path, options: &GitOptions) -> Result<GitOptions, Str
         }
         .into_bytes(),
     );
-    // Git puts a name in place of `%f` in these two, and there a plain `%` is written twice.
-    let doubled: Vec<u8> = start
+    start
+}
+
+/// `start` for a command where git puts a name in place of `%f`: a plain `%` is written twice there.
+fn doubled(start: &[u8]) -> Vec<u8> {
+    let twice = |&b: &u8| std::iter::repeat_n(b, if b == b'%' { 2 } else { 1 });
+    start.iter().flat_map(twice).collect()
+}
+
+/// Git's `text` about a call with [`at_top`]'s options, with every command as the person wrote it.
+/// `options` are those that `at_top` was given.
+pub(super) fn as_written(text: &str, top: &Path, options: &GitOptions) -> String {
+    let start = start(top, options);
+    // Git and the shell repeat a command in their errors, one before and one after `%` is read.
+    [doubled(&start), start]
         .iter()
-        .flat_map(|&b| std::iter::repeat_n(b, if b == b'%' { 2 } else { 1 }))
-        .collect();
-    let mut config = Vec::new();
-    for (name, driver) in &filters.0 {
-        let commands = [
-            ("clean", &driver.clean, &doubled),
-            ("smudge", &driver.smudge, &doubled),
-            ("process", &driver.process, &start),
-        ];
-        for (key, command, start) in commands {
-            if let Some(command) = command {
-                config.push((full_key(name, key), [start, command.as_slice()].concat()));
-            }
-        }
-    }
-    with_config(options, config)
+        .fold(text.to_owned(), |text, start| {
+            text.replace(&*String::from_utf8_lossy(start), "")
+        })
 }
 
 /// `options` under which a filter that is missing or fails is an error for git, so that no text is

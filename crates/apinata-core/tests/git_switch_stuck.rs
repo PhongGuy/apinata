@@ -830,6 +830,25 @@ fn a_required_filter_in_the_repository_does_not_stop_a_switch() {
     assert!(clean(&sb, &root));
 }
 
+// Git writes the script before the file that needs it.
+#[cfg(unix)]
+#[test]
+fn a_required_filter_that_comes_with_the_branch_does_not_stop_a_switch() {
+    let sb = Sandbox::new();
+    let root = repo(&sb, Stuck::New);
+    sb.git(&root, &["switch", "-q", "feature"]);
+    sb.fake_tool("repo/ro", "smudge.sh", "#!/bin/sh\nsed 's/^/SM:/'\n");
+    write(&root, ".gitattributes", "z.yml filter=f\n");
+    sb.commit_all(&root, "filter");
+    sb.git(&root, &["switch", "-q", "main"]);
+    sb.git(&root, &["config", "filter.f.smudge", "./ro/smudge.sh"]);
+    sb.git(&root, &["config", "filter.f.clean", "sed 's/^SM://'"]);
+    sb.git(&root, &["config", "filter.f.required", "true"]);
+    assert_eq!(to_feature(&root, &sb.options()).unwrap().left, None);
+    assert_eq!(text(&root, "z.yml"), "SM:feature\n");
+    assert!(clean(&sb, &root));
+}
+
 // Git can't make a second record here, so nothing would hold a commit up.
 #[cfg(unix)]
 #[test]
