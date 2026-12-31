@@ -13,6 +13,7 @@ use apinata_core::{
 };
 
 pub const MOVE: &str = "refs/worktree/apinata-move";
+pub const LEFT: &str = "refs/worktree/apinata-left";
 pub const OLD: &str = "old text one\n";
 pub const NEW: &str = "new text two\n";
 
@@ -61,8 +62,9 @@ fn plain_target(c: &Path) {
     fs::remove_file(c.join("gone.yml")).unwrap();
 }
 
+/// Whether a move is open here or still waits for files.
 pub fn marked(sb: &Sandbox, col: &Path) -> bool {
-    !sb.git(col, &["for-each-ref", MOVE]).is_empty()
+    !sb.git(col, &["for-each-ref", MOVE, LEFT]).is_empty()
 }
 
 pub fn text(col: &Path, rel: &str) -> String {
@@ -270,7 +272,7 @@ fn a_users_link_is_not_written_through() {
     };
     assert_eq!(
         told,
-        "A team pull was interrupted, and f is in the way of a file that must come back. \
+        "A pull was interrupted, and f is in the way of a file that must come back. \
          Nothing is lost. Move it away, then try again."
     );
     assert_eq!(text(&outside, "r.yml"), "new te");
@@ -309,7 +311,7 @@ fn a_live_move_is_not_undone() {
     };
     assert_eq!(
         told,
-        "Another Apinata window or command is finishing a team pull here. Try again in a moment."
+        "Another Apinata window or command is finishing a pull here. Try again in a moment."
     );
     assert_eq!(text(&h.col, "f/r.yml"), "new te");
     assert!(marked(&sb, &h.col));
@@ -669,7 +671,7 @@ fn a_failed_undo_commits_nothing() {
     let Err(CommitError::Git(GitError::Unfinished(told))) = got else {
         panic!("git cannot write the file: {got:?}");
     };
-    let start = "A team pull was interrupted, and it could not be undone: ";
+    let start = "A pull was interrupted, and it could not be undone: ";
     assert!(told.starts_with(start), "{told}");
     assert!(
         told.ends_with(" Nothing is lost. Fix this, then try again."),
@@ -762,7 +764,7 @@ fn an_undo_waits_until_my_merge_is_aborted() {
     sb.git(&h.col, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
     assert_eq!(
         told(settle_move(&h.col, &sb.options())),
-        "A team pull was interrupted, and a merge is still open here. Nothing is lost. \
+        "A pull was interrupted, and a merge is still open here. Nothing is lost. \
          Abort the merge instead of committing it, then try again."
     );
     assert!(commit_all(&h.col, "m", &sb.options()).is_err());
@@ -797,7 +799,7 @@ fn an_undo_waits_until_my_conflicts_are_resolved() {
     write(&h.col, "gone.yml", "mine\n");
     assert_eq!(
         told(settle_move(&h.col, &sb.options())),
-        "A team pull was interrupted, and some files still have conflicts from git. Nothing is \
+        "A pull was interrupted, and some files still have conflicts from git. Nothing is \
          lost. Resolve them, then try again."
     );
     assert!(!sb.git(&h.col, &["ls-files", "-u"]).is_empty());

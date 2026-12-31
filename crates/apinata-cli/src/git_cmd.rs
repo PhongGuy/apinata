@@ -581,6 +581,9 @@ fn pull(collection: Option<&Path>, json: bool) -> ExitCode {
                 let noun = if n > 1 { "commits" } else { "commit" };
                 eprintln!("note: {b} is {n} {noun} ahead of {u}");
             }
+            if let Some(left) = &p.left {
+                eprintln!("note: {left}");
+            }
         },
     )
 }

@@ -122,9 +122,11 @@ pub(crate) fn commit_paths(
     if args.message.trim().is_empty() {
         return Err("the commit message is empty".to_owned());
     }
-    // The status decides what may be staged, so a cut-off team pull is undone before it. Any
-    // other failure of git gets its own text from the status.
-    if let Err(e @ GitError::Unfinished(_)) = settle_move(root, options) {
+    // The status decides what may be staged, so a cut-off pull is undone and what a finished one
+    // left is removed before it. Any other failure of git gets its own text from the status.
+    if let Err(e @ (GitError::Unfinished(_) | GitError::NotRemoved { .. })) =
+        settle_move(root, options)
+    {
         return Err(e.to_string());
     }
     let state = collection_status_with(root, options).map_err(|e| e.to_string())?;
@@ -426,6 +428,10 @@ pub(crate) struct PulledDoc {
     to: String,
     /// How many local commits the upstream does not have.
     ahead: usize,
+    /// Names a file the pull could not remove here and says what to do; absent when there is
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<String>,
 }
 
 /// What a push sent.
@@ -500,6 +506,7 @@ pub(crate) fn pull_branch(
         from: done.from,
         to: done.to,
         ahead: done.ahead,
+        left: done.left,
     })
 }
 

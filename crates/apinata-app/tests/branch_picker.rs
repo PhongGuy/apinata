@@ -296,7 +296,7 @@ fn a_branch_without_the_collection_file_closes_the_collection(cx: &mut TestAppCo
     assert!(r.ws.read_with(cx, |w, _| w.collections().is_empty()));
     let events = r.events.borrow();
     assert!(
-        matches!(events.as_slice(), [PickerEvent::CollectionClosed { branch, message }]
+        matches!(events.as_slice(), [PickerEvent::CollectionClosed { branch, message, .. }]
         if branch == "nocol" && message.contains("nocol")),
         "{events:?}"
     );

@@ -90,7 +90,7 @@ pub enum CommitError {
 /// message cleanup. The author and committer are whatever git is configured with, and hooks run
 /// as git runs them, their output returned in `Failed`. Refused with `EmptyMessage`,
 /// `Conflicted`, `StagedOutside`, `NothingStaged` or `NoIdentity` before git commits. A
-/// `Timeout` may still have produced the commit. A team pull that was cut off is undone first,
+/// `Timeout` may still have produced the commit. A pull that was cut off is undone first,
 /// which clears what was staged.
 pub fn commit(
     root: &Path,
@@ -429,7 +429,7 @@ fn run_listed(
 /// run; names are literal, never pathspec patterns. No paths is a no-op. A path gone from disk
 /// whose deletion is already wholly staged is left out, since git would refuse it and with it the
 /// rest; if that leaves nothing the call is a no-op. A path under a symlink is dropped from the
-/// index, since to git it is gone whatever the link's target holds. A team pull that was cut
+/// index, since to git it is gone whatever the link's target holds. A pull that was cut
 /// off is undone first.
 ///
 /// Returns the unmerged files it left out because a folder among `paths` holds them. A path that

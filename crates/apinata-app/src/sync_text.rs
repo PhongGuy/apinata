@@ -22,8 +22,16 @@ pub enum Direction {
     Push,
 }
 
-/// The notification after a pull that finished.
+/// The notification after a pull that finished, with what it could not remove here.
 pub fn pulled(p: &Pulled) -> String {
+    let line = pulled_line(p);
+    match &p.left {
+        Some(left) => format!("{line}. {left}"),
+        None => line,
+    }
+}
+
+fn pulled_line(p: &Pulled) -> String {
     let (b, u) = (&p.branch, &p.upstream);
     if p.from != p.to {
         return format!(
@@ -64,6 +72,8 @@ pub fn pushed(p: &Pushed) -> String {
 pub fn failure(error: &SyncError, direction: Direction) -> String {
     let text = sentence_case(&error.to_string());
     match error {
+        // It starts with a file's name, which may be an ordinary word and keeps its case.
+        SyncError::NotRemoved { .. } => error.to_string(),
         SyncError::Diverged { .. } => {
             format!("{text}; merge or rebase in a terminal, then push.")
         }

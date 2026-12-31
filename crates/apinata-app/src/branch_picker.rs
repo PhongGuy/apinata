@@ -104,11 +104,15 @@ pub enum PickerEvent {
         branch: String,
         /// The notification text.
         message: String,
+        /// Whether the notification stays until it is closed: it names a file a pull left here.
+        stays: bool,
     },
     /// A pull or push finished; what it did.
     Synced {
         /// The notification text.
         message: String,
+        /// Whether the notification stays until it is closed: it names a file a pull left here.
+        stays: bool,
     },
     /// A delete was refused because the branch holds commits on no other branch; forcing it
     /// needs the user's word, given for this `tip` only.
@@ -151,7 +155,8 @@ enum PullStep {
 // What a finished switch or pull announces once the collection has reloaded.
 enum Landing {
     Switched(String),
-    Synced(String),
+    // The notification text, and what the pull could not remove here.
+    Synced(String, Option<String>),
 }
 
 impl EventEmitter<PickerEvent> for BranchPicker {}
@@ -407,16 +412,16 @@ impl BranchPicker {
                     || !self.workspace.read(cx).unsaved(Some(&root), cx).is_empty()
                 {
                     self.release(true, cx);
-                    cx.emit(PickerEvent::Synced { message });
+                    let stays = done.left.is_some();
+                    cx.emit(PickerEvent::Synced { message, stays });
                 } else if collection_survives(&root) {
-                    self.reload_then_land(Landing::Synced(message), cx);
+                    self.reload_then_land(Landing::Synced(message, done.left), cx);
                 } else {
                     let branch = done.branch;
-                    self.close_collection(
-                        branch.clone(),
-                        format!("Closed the collection: {branch} no longer has a collection at its root."),
-                        cx,
+                    let message = format!(
+                        "Closed the collection: {branch} no longer has a collection at its root."
                     );
+                    self.close_collection(branch, message, done.left, cx);
                 }
                 return;
             }
@@ -483,6 +488,7 @@ impl BranchPicker {
                 cx.notify();
                 cx.emit(PickerEvent::Synced {
                     message: sync_text::pushed(&done),
+                    stays: false,
                 });
                 return;
             }
@@ -693,7 +699,7 @@ impl BranchPicker {
                     return;
                 } else {
                     let message = closed_message(&name);
-                    self.close_collection(name, message, cx);
+                    self.close_collection(name, message, None, cx);
                     return;
                 }
             }
@@ -720,6 +726,10 @@ impl BranchPicker {
             self.land(landing, cx);
             return;
         };
+        let left = match &landing {
+            Landing::Synced(_, left) => left.clone(),
+            Landing::Switched(_) => None,
+        };
         // The reload's snapshot has not arrived; finish when it does.
         let mut landing = Some(landing);
         let sub = cx.observe(&self.workspace, move |this, _, cx| {
@@ -733,7 +743,7 @@ impl BranchPicker {
         let timer = cx.background_executor().timer(RELOAD_BOUND);
         self.reload_timer = Some(cx.spawn(async move |this, cx| {
             timer.await;
-            let _ = this.update(cx, |this, cx| this.reload_timed_out(cx));
+            let _ = this.update(cx, |this, cx| this.reload_timed_out(left, cx));
         }));
         cx.notify();
     }
@@ -752,27 +762,41 @@ impl BranchPicker {
         self.release(false, cx);
         cx.emit(match landing {
             Landing::Switched(branch) => PickerEvent::Switched { branch },
-            Landing::Synced(message) => PickerEvent::Synced { message },
+            Landing::Synced(message, left) => PickerEvent::Synced {
+                message,
+                stays: left.is_some(),
+            },
         });
     }
 
     // The collection never answered the reload: let go rather than hold it read-only forever.
-    fn reload_timed_out(&mut self, cx: &mut Context<Self>) {
+    fn reload_timed_out(&mut self, left: Option<String>, cx: &mut Context<Self>) {
         if self.reload_wait.take().is_some() {
             let done = match self.activity {
                 Activity::Pulling => "The pull finished",
                 _ => "The branch switched",
             };
-            self.notice = Some(Notice::Failed(format!(
-                "{done}, but the open tabs were not reloaded"
-            )));
+            let mut text = format!("{done}, but the open tabs were not reloaded");
+            if let Some(left) = left {
+                text = format!("{text}. {left}");
+            }
+            self.notice = Some(Notice::Failed(text));
             self.release(true, cx);
         }
     }
 
-    // Held edits of a file that is gone refuse no switch, so the message names what the close
-    // drops.
-    fn close_collection(&mut self, branch: String, mut message: String, cx: &mut Context<Self>) {
+    // Closes the collection and says `message`, what a pull `left` here, then which held edits
+    // of gone files the close drops: those refuse no switch.
+    fn close_collection(
+        &mut self,
+        branch: String,
+        mut message: String,
+        left: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(left) = &left {
+            message = format!("{message} {left}");
+        }
         let root = self.root.clone();
         let gone = (self.workspace.read(cx).held_for_gone(Some(&root), cx)).pop();
         if let Some(note) = gone.and_then(|(_, gone)| dropped_note(&gone)) {
@@ -780,7 +804,11 @@ impl BranchPicker {
         }
         self.workspace.update(cx, |w, cx| w.close(&root, cx));
         self.release(true, cx);
-        cx.emit(PickerEvent::CollectionClosed { branch, message });
+        cx.emit(PickerEvent::CollectionClosed {
+            branch,
+            message,
+            stays: left.is_some(),
+        });
     }
 
     // Ends the switch or pull: the picker is idle again and the collection takes edits. With

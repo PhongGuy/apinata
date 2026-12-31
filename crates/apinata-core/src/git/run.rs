@@ -236,8 +236,19 @@ pub(super) fn git_paths<S: AsRef<str>>(
     if !out.status.success() {
         return None;
     }
-    let paths = String::from_utf8(out.stdout).ok()?;
-    Some(paths.lines().map(|p| cwd.join(p)).collect())
+    let lines = out.stdout.split_inclusive(|&b| b == b'\n');
+    lines.map(|line| Some(cwd.join(line_path(line)?))).collect()
+}
+
+/// The path in a line that git printed, whatever bytes it holds on Unix; `None` for one that this
+/// system can't have. One line ending goes and no more: a folder's name may end in one too.
+pub(super) fn line_path(line: &[u8]) -> Option<PathBuf> {
+    let path = line.strip_suffix(b"\n").unwrap_or(line);
+    #[cfg(unix)]
+    let path = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path);
+    #[cfg(not(unix))]
+    let path = std::str::from_utf8(path).ok()?;
+    Some(PathBuf::from(path))
 }
 
 /// Why [`spawn`] returned no output: an error, or a timeout that ended in SIGKILL.

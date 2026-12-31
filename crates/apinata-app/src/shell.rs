@@ -1369,8 +1369,9 @@ impl Shell {
         use crate::branch_picker::{Notice, PickerEvent};
         self.refresh_branch(true, cx);
         match event {
-            PickerEvent::CollectionClosed { message, .. } => {
-                window.push_toast(crate::ui::warning_toast(message.clone()), cx);
+            PickerEvent::CollectionClosed { message, stays, .. } => {
+                let toast = ui::warning_toast(message.clone()).autohide(!stays);
+                window.push_toast(toast, cx);
             }
             // The dialog closes on landing, so a note about the branch's upstream becomes a toast.
             PickerEvent::Switched { .. } => {
@@ -1378,8 +1379,8 @@ impl Shell {
                     window.push_toast(ui::info_toast(text.clone()), cx);
                 }
             }
-            PickerEvent::Synced { message } => {
-                window.push_toast(ui::info_toast(message.clone()), cx);
+            PickerEvent::Synced { message, stays } => {
+                window.push_toast(ui::info_toast(message.clone()).autohide(!stays), cx);
             }
             // The dialog asks about an unmerged branch itself.
             PickerEvent::Unmerged { .. } => {}
