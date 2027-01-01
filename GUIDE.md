@@ -182,7 +182,9 @@ repository's git hooks run, and nothing is pushed.
 A folder or `--all` is refused with exit 3 while a file in it has a conflict from
 git, and nothing is staged. Resolve the file, then name it to say so. In the app,
 Stage all in the Changes dialog stages the rest and says which files it left out;
-tick a file's box once it is resolved.
+tick a file's box once it is resolved. Stage all also leaves out a folder that
+is a git repository of its own. Its row is marked "repository", and ticking the row
+adds it.
 
 A folder that is a git repository of its own, such as a submodule somebody
 removed, is left out by a folder or `--all`, and a note names it. Name the folder
@@ -3355,10 +3357,10 @@ Sync also stops when a tracked folder or submodule seems to have been moved into
 a folder, for example because you renamed a folder with a `.git` in it: going on would
 delete it for your team. If you renamed a folder, rename it back, or move its `.git`
 to a folder outside your collection's git repository. Either way, everything in the
-folder is then sent to your team. If you moved files into a repository of your own,
-move them back and leave its `.git` alone. Move a submodule back, then use `git mv`
-to move it. If your team should lose the files or the submodule, stage the deletion in
-Changes.
+folder is then sent to your team, so first move out what should stay yours. If you
+moved files into a repository of your own, move them back and leave its `.git` alone.
+Move a submodule back, then use `git mv` to move it. If your team should lose the files
+or the submodule, stage the deletion in Changes.
 
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
