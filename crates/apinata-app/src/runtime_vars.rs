@@ -497,8 +497,10 @@ impl RuntimeVarsView {
                 }
                 ui::sync_input_text(&input, &text, window, cx);
             }
-            // A value revealed and then emptied stays out of reach once the row is hidden.
-            if force && hidden {
+            // A value revealed and then emptied stays out of reach once the row is hidden. A reveal
+            // leaves the box alone, since text may still be composed in it.
+            let revealed = self.revealed.contains(&(row.kind, row.name.clone()));
+            if force && row.masked && !revealed {
                 ui::forget_undo(&input, window, cx);
             }
         }
