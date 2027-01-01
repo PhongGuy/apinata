@@ -954,6 +954,27 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// Whether the command only rereads the disk or answers a question, so that no work of the
+    /// user is lost with it. A new command counts as work until it is listed here.
+    pub fn only_reads(&self) -> bool {
+        matches!(
+            self,
+            Command::Reload(_)
+                | Command::ReloadAll
+                | Command::Variables { .. }
+                | Command::UndefinedVariables { .. }
+                | Command::MockSource { .. }
+                | Command::FileTexts { .. }
+                | Command::ReadRaw { .. }
+                | Command::ConvertPreview { .. }
+                | Command::UpdateInfo { .. }
+                | Command::RecordedSpec { .. }
+                | Command::UpdateFolders { .. }
+        )
+    }
+}
+
 /// A command numbered by the model and stamped with the last snapshot it had seen.
 pub struct Envelope {
     /// Rises by one per command.
