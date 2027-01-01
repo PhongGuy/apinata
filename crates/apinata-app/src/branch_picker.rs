@@ -356,8 +356,12 @@ impl BranchPicker {
                 "\"{name}\" has a secret that is not stored yet; save it or discard its changes \
                  first"
             )),
+            Waiting::Typing if draft => Notice::Waiting(format!(
+                "\"{name}\" is a draft with text still being typed; save it, or close its tab and \
+                 choose Don't save, first"
+            )),
             Waiting::Typing => Notice::Waiting(format!(
-                "\"{name}\" has text still being typed; press Enter in its box or save it first"
+                "\"{name}\" has text still being typed; save it or discard its changes first"
             )),
         })
     }

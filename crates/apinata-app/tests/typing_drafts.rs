@@ -7,6 +7,7 @@ use crate::support;
 
 use std::time::Duration;
 
+use apinata_app::branch_picker::Notice;
 use apinata_app::closing::{CloseScope, confirm_close_or_keep};
 use apinata_app::command::{Edit, Target};
 use apinata_app::oauth2_editor::OAuth2Field;
@@ -159,10 +160,10 @@ fn not_saving_other_work_leaves_the_draft_with_its_text(cx: &mut TestAppContext)
 }
 
 // The team made the folder read-only after the draft was made, so its text cannot be taken in.
-// Whether or not the snapshot counts that text, it alone never costs the kept draft.
+// The snapshot counts that text, which alone never costs the kept draft.
 #[gpui_kit::test]
 fn text_a_draft_cannot_take_is_asked_about_and_goes_alone(cx: &mut TestAppContext) {
-    for (scope, counted) in SCOPES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+    for scope in SCOPES {
         http_ready(cx);
         let (sb, col) = (Sandbox::new(), collection());
         shared_origin(&sb, col.path());
@@ -174,9 +175,7 @@ fn text_a_draft_cannot_take_is_asked_about_and_goes_alone(cx: &mut TestAppContex
             (s.ws).read_with(cx, |w, _| w.is_team_read_only(&s.root))
         });
         type_here(cx, &s, &boxes()[5]);
-        if counted {
-            count_typing(cx, &s, &item);
-        }
+        assert!(counted(cx, &s, &item), "{scope:?}: not counted");
         close(cx, &s, scope);
         assert!(confirm_open(cx), "{scope:?}: no question asked");
         answer_confirm(cx, "confirm-discard");
@@ -187,10 +186,10 @@ fn text_a_draft_cannot_take_is_asked_about_and_goes_alone(cx: &mut TestAppContex
     }
 }
 
-fn count_typing(cx: &mut TestAppContext, s: &Started, item: &str) {
-    let typing = vec![(s.root.clone(), Target::Request(ip(item)))];
-    s.ws.update(cx, |w, cx| w.set_typing(typing, cx));
-    cx.run_until_parked();
+/// Whether the snapshot counts text typed in the draft `item`.
+fn counted(cx: &mut TestAppContext, s: &Started, item: &str) -> bool {
+    let snapshot = ws_snap(cx, &s.ws, &s.root);
+    snapshot.typing.contains(&Target::Request(ip(item)))
 }
 
 // The folder takes edits again while the question is open, so the draft, which had nothing to
@@ -209,7 +208,7 @@ fn a_draft_edited_first_while_the_question_is_open_is_kept(cx: &mut TestAppConte
             (s.ws).read_with(cx, |w, _| w.is_team_read_only(&s.root))
         });
         type_here(cx, &s, &boxes()[5]);
-        count_typing(cx, &s, &item);
+        assert!(counted(cx, &s, &item), "{scope:?}: not counted");
         close(cx, &s, scope);
         assert!(confirm_open(cx), "{scope:?}: no question asked");
         s.ws.update(cx, |w, cx| w.set_team_role(&s.root, Role::Write, cx));
@@ -233,13 +232,23 @@ fn a_kept_draft_holds_up_a_pull_for_its_typed_text_alone(cx: &mut TestAppContext
     let (item, _, _) = draft(cx, &s);
     wait_save(cx);
     type_here(cx, &s, &boxes()[5]);
-    count_typing(cx, &s, &item);
+    assert!(counted(cx, &s, &item));
     let first = |cx: &mut TestAppContext| {
         let waiting = s.ws.read_with(cx, |w, cx| w.waiting(&s.root, cx));
         waiting.map(|(why, target, _)| (why, target))
     };
     let typed = (Waiting::Typing, Target::Request(ip(&item)));
     assert_eq!(first(cx), Some(typed));
+    // A draft has no Discard changes, so its notice names the way that it has.
+    let name = ws_snap(cx, &s.ws, &s.root).content.requests[&ip(&item)]
+        .name
+        .clone();
+    let text = format!(
+        "\"{name}\" is a draft with text still being typed; save it, or close its tab and choose \
+         Don't save, first"
+    );
+    let notice = crate::typing_waits::pull_refusal(cx, &s.ws, &s.root);
+    assert_eq!(notice, Some(Notice::Waiting(text)));
     // Edits held back come ahead of typed text, a draft's too.
     crate::unsaved_state::hold_back(cx, &s.ws, &s.root, "a.yml");
     let held = (Waiting::Held, Target::Request(ip("a.yml")));

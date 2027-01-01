@@ -3431,7 +3431,8 @@ fn own_target(kind: &TabKind) -> Option<Target> {
 }
 
 /// The unsaved targets of `entry`: its request, its folder's or the collection's settings, or
-/// every unsaved environment for an environments tab. Held edits and unstored secrets count.
+/// every unsaved environment for an environments tab. Held edits, unstored secrets and text still
+/// typed in a box count.
 fn dirty_targets(ws: &Workspace, entry: &TabEntry, cx: &App) -> Vec<Target> {
     let Some(snapshot) = ws.snapshot(&entry.root, cx) else {
         return Vec::new();

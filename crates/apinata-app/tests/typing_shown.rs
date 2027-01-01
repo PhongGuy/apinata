@@ -15,7 +15,7 @@ use apinata_app::branch_dialog;
 use apinata_app::branch_picker::{Activity, BranchPicker, Notice};
 use apinata_app::command::{Command, Target, TreeOp};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection};
-use apinata_app::keymap::SaveActive;
+use apinata_app::keymap::{DiscardChanges, SaveActive};
 use apinata_app::network_section::{CertField, NetworkField};
 use apinata_app::oauth2_editor::OAuth2Field;
 use apinata_app::request_editor::Section;
@@ -260,10 +260,10 @@ fn a_typed_secret_shows_in_no_notice_file_or_store(cx: &mut TestAppContext) {
     let (col, s, store, input) = oauth(cx);
     type_keys(cx, &s, &input, SECRET);
     let notice = pull_refusal(cx, &s.ws, &s.root);
-    assert_eq!(
-        notice.as_ref().map(|n| n.text()),
-        Some("\"a\" has text still being typed; press Enter in its box or save it first")
-    );
+    // No failure here prints what it searched, which could hold the secret.
+    let told = "\"a\" has text still being typed; save it or discard its changes first";
+    let as_expected = notice.as_ref().is_some_and(|n| n.text() == told);
+    assert!(as_expected, "another notice, or none");
     let shown = s.ws.read_with(cx, |w, cx| {
         let typing = w.snapshot(&s.root, cx).expect("open").typing.clone();
         format!(
@@ -279,10 +279,15 @@ fn a_typed_secret_shows_in_no_notice_file_or_store(cx: &mut TestAppContext) {
     });
     // The folder's random name could hold the length by chance.
     let folder = s.root.file_name().expect("a name").to_string_lossy();
-    for text in [&shown, &logged] {
+    for (place, text) in [("Debug text", &shown), ("notice log", &logged)] {
         let text = text.replace(&*folder, "").to_lowercase();
-        for part in [SECRET, "secret", &SECRET.len().to_string()] {
-            assert!(!text.contains(part), "{part}: {text}");
+        let parts = [
+            ("value", SECRET),
+            ("field", "secret"),
+            ("length", &SECRET.len().to_string()),
+        ];
+        for (what, part) in parts {
+            assert!(!text.contains(part), "the {place} tells the {what}");
         }
     }
     assert_eq!(leaks(col.path(), &store, SECRET), Vec::<String>::new());
@@ -398,6 +403,15 @@ fn text_in_a_box_alone_refuses_a_switch_and_a_pull(cx: &mut TestAppContext) {
     }
     assert_eq!(sb.git(&s.root, &["rev-parse", "HEAD"]), head, "not moved");
     assert!(holding(cx, &s), "the text is still in its box");
+    // One of the two ways out that the notice names.
+    act(cx, &s, DiscardChanges);
+    answer_confirm(cx, "confirm-discard");
+    settle(cx);
+    picker.update(cx, |p, cx| p.switch(feature, cx));
+    picker_idle(cx, &picker);
+    assert_eq!(picker.read_with(cx, |p, _| p.notice().cloned()), None);
+    let branch = sb.git(&s.root, &["branch", "--show-current"]);
+    assert_eq!(branch.trim(), "feature");
 }
 
 /// Removes the collection's file on the branch `name` of the origin.

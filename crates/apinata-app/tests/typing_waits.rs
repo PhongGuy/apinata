@@ -71,7 +71,7 @@ fn typing_is_unsaved_work_and_the_last_reason_of_all(cx: &mut TestAppContext) {
     assert_eq!(ws_snap(cx, &ws, &root).waiting(&a()), None);
 }
 
-// Held edits need an answer of their own, so they are named before text that Enter would send.
+// Held edits need an answer of their own, so they are named before typed text.
 #[gpui_kit::test]
 fn held_back_edits_outrank_typing_in_an_earlier_request(cx: &mut TestAppContext) {
     let (_col, _state, ws, root) = typing(cx, &[a()]);
@@ -125,7 +125,7 @@ fn typing_that_does_not_change_wakes_no_reader(cx: &mut TestAppContext) {
 fn typing_refuses_a_pull_and_says_what_to_do(cx: &mut TestAppContext) {
     let (_col, _state, ws, root) = typing(cx, &[a()]);
     let notice = pull_refusal(cx, &ws, &root);
-    let text = "\"a\" has text still being typed; press Enter in its box or save it first";
+    let text = "\"a\" has text still being typed; save it or discard its changes first";
     assert_eq!(notice, Some(Notice::Waiting(text.to_owned())));
     assert!(!ws.read_with(cx, |w, _| w.is_switching(&root)));
 }

@@ -2308,8 +2308,9 @@ impl Workspace {
     }
 
     /// Whether a document of the collection at `root` has unsaved edits, kept drafts aside, or
-    /// a command is not applied yet. Held edits and unstored secrets do not count, so only a
-    /// step that keeps both, the update from a link, may ask this instead of [`Self::unsaved`].
+    /// a command is not applied yet. Held edits, unstored secrets and text still typed in a box do
+    /// not count, so only the update from a link may ask this instead of [`Self::unsaved`]: it
+    /// keeps the first two, and typed text unless it changes that very field.
     pub fn has_unsaved_files(&self, root: &Path, cx: &App) -> bool {
         let Some(entry) = self.entry(root) else {
             return false;
