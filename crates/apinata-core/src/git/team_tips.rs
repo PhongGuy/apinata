@@ -987,7 +987,7 @@ fn made_at(name: &str) -> Option<u64> {
 }
 
 /// Unix seconds; 0 when the clock is before 1970, which makes nothing look old.
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

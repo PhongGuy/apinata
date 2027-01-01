@@ -50,6 +50,10 @@ pub use branch::{
 };
 pub use clone::{CloneError, CloneProgress, CloneRequest, clone_repo};
 pub use stream::CancelFlag;
+// Nothing calls it yet.
+#[allow(dead_code)]
+mod submodules;
+pub use submodules::SubmoduleNotes;
 mod sync;
 mod team_tips;
 pub use team_tips::WayOut;
