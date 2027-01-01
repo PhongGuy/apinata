@@ -1242,10 +1242,11 @@ fn a_named_command_asks_to_push_what_a_submodule_has() {
         assert_eq!(in_its_way(&error), (in_it, in_it));
         let text = error.to_string();
         let push = "\nFirst commit and push what you changed in the submodule sub or in a submodule \
-                    inside it, copy the files there that git ignores to another folder, and run git \
-                    submodule update --init --recursive --checkout in the top folder of your git \
-                    repository: the command would put one or more files in its place, and there may \
-                    be commits that your branch's version lacks.\n";
+                    inside it, copy the files there that git ignores to a folder outside your \
+                    collection's git repository, and run git submodule update --init --recursive \
+                    --checkout in the top folder of your git repository: the command would put one \
+                    or more files in its place, and there may be commits that your branch's version \
+                    lacks.\n";
         // By then nothing of mine is in there that is nowhere else.
         let next = if emptied {
             "Then move everything in sub to"

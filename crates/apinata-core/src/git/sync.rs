@@ -275,9 +275,10 @@ fn move_first_text(paths: &[String], repositories: &[String], submodules: &[Stri
         };
         asks.push(format!(
             "commit and push what you changed in {these} {} or in a submodule inside {them}, copy the \
-             files there that git ignores to another folder, and run git submodule update --init \
-             --recursive --checkout in the top folder of your git repository: the command would put \
-             one or more files in {place}, and there may be commits that your branch's version lacks.",
+             files there that git ignores to a folder outside your collection's git repository, and \
+             run git submodule update --init --recursive --checkout in the top folder of your git \
+             repository: the command would put one or more files in {place}, and there may be commits \
+             that your branch's version lacks.",
             path_list(submodules)
         ));
     }

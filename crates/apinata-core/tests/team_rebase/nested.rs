@@ -545,8 +545,8 @@ fn the_text_about_a_submodule_says_to_push_first() {
             "Nothing was changed: {whose} has one or more files in the place of the submodule \
              a/sub, and the folder a/sub on this computer may have commits that your branch's \
              version of it lacks. Commit and push what you changed in it or in a submodule inside \
-             it. Copy the files there that git ignores to another folder, since the next step may \
-             replace them. Then run git submodule update --init --recursive --checkout in the top \
+             it. Copy the files there that git ignores to a folder outside your collection's git \
+             repository, since the next step may replace them. Then run git submodule update --init --recursive --checkout in the top \
              folder of your git repository, and try again."
         )
     };
