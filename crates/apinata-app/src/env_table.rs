@@ -609,6 +609,7 @@ impl EnvVarTable {
         for ix in twins {
             let row = &self.rows[ix];
             set_text(&row.value, &row.committed.clone(), window, cx);
+            ui::forget_undo(&row.value, window, cx);
         }
         cx.notify();
     }
@@ -1113,9 +1114,8 @@ impl EnvVarTable {
             row.committed = String::new();
             row.shown = false;
             row.confirmed = None;
-            if secret {
-                ui::forget_undo(&row.value, window, cx);
-            }
+            // Both ways: a row made plain would show an earlier secret after an undo.
+            ui::forget_undo(&row.value, window, cx);
             row.value.update(cx, |state, cx| {
                 state.set_masked(secret, window, cx);
                 state.set_placeholder(value_placeholder(secret, true), window, cx);

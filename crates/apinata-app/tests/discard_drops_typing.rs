@@ -421,3 +421,54 @@ fn send_after_a_discard_carries_only_the_saved_secret(cx: &mut TestAppContext) {
         }
     }
 }
+
+// Opens the settings with every saved secret blank, types in the box `input` picks, empties it,
+// discards and undoes: a secret emptied before the discard is dropped like one still there.
+fn undo_after_emptied_and_discarded(
+    cx: &mut TestAppContext,
+    extra: &str,
+    section: ConfigSection,
+    input: impl Fn(&ConfigEditor, &gpui_kit::App) -> Entity<InputState>,
+) {
+    let c = Config::open(cx, &extra.replace("{{old}}", ""), section);
+    let input = c.ed.read_with(cx, |e, cx| input(e, cx));
+    type_then_empty(cx, c.s.win, &input, "first");
+    c.discard(cx, ConfigWay::Button);
+    assert_undo_keeps(cx, c.s.win, &input, "", "discarded");
+}
+
+#[gpui_kit::test]
+fn undo_after_a_discard_brings_back_no_emptied_client_secret(cx: &mut TestAppContext) {
+    undo_after_emptied_and_discarded(cx, OAUTH2, ConfigSection::Auth, |e, cx| {
+        let oauth2 = e.auth().read(cx).oauth2().read(cx);
+        oauth2.input(OAuth2Field::ClientSecret).clone()
+    });
+}
+
+#[gpui_kit::test]
+fn undo_after_a_discard_brings_back_no_emptied_oauth2_password(cx: &mut TestAppContext) {
+    undo_after_emptied_and_discarded(cx, OAUTH2, ConfigSection::Auth, |e, cx| {
+        let oauth2 = e.auth().read(cx).oauth2().read(cx);
+        oauth2.input(OAuth2Field::Password).clone()
+    });
+}
+
+#[gpui_kit::test]
+fn undo_after_a_discard_brings_back_no_emptied_proxy_password(cx: &mut TestAppContext) {
+    undo_after_emptied_and_discarded(cx, PROXY, ConfigSection::Network, |e, cx| {
+        let network = e.network().unwrap().read(cx);
+        network.input(NetworkField::Password).clone()
+    });
+}
+
+#[gpui_kit::test]
+fn undo_after_a_discard_brings_back_no_emptied_passphrase(cx: &mut TestAppContext) {
+    let extra = format!("{PROXY}{CERT}");
+    undo_after_emptied_and_discarded(cx, &extra, ConfigSection::Network, |e, cx| {
+        let network = e.network().unwrap().read(cx);
+        network
+            .cert_input(0, CertField::Passphrase)
+            .unwrap()
+            .clone()
+    });
+}

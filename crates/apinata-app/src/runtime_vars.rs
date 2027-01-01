@@ -497,6 +497,10 @@ impl RuntimeVarsView {
                 }
                 ui::sync_input_text(&input, &text, window, cx);
             }
+            // A value revealed and then emptied stays out of reach once the row is hidden.
+            if force && hidden {
+                ui::forget_undo(&input, window, cx);
+            }
         }
     }
 
