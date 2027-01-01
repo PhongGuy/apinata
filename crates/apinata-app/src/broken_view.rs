@@ -88,7 +88,11 @@ impl BrokenView {
         cx: &mut Context<Self>,
     ) -> Self {
         // YAML lines stay whole and scroll sideways, as the file has them.
-        let raw = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+        let raw = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .soft_wrap(false)
+                .match_brackets(false)
+        });
         let observer = cx.observe(&workspace, |this, _, cx| this.sync(cx));
         let line_numbers = ui::follow_line_numbers(&raw, window, cx);
         let hidden = crate::hidden_inlays::watch(&raw, cx);

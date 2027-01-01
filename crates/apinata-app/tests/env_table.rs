@@ -1855,3 +1855,98 @@ fn a_secret_value_takes_a_token_only_while_it_is_shown(cx: &mut TestAppContext) 
     assert_eq!(value_of(cx, &table, 1), (true, String::new()));
     assert_eq!(hidden_tokens(cx, &value), []);
 }
+
+/// `support::assert_undo_keeps` for the value input of row `ix`.
+fn undo_keeps(
+    cx: &mut TestAppContext,
+    (win, t, ix): (AnyWindowHandle, &Entity<EnvVarTable>, usize),
+    text: &str,
+    what: &str,
+) {
+    let input = t.read_with(cx, |t, _| t.value_input(ix).expect("row").clone());
+    assert_undo_keeps(cx, win, &input, text, what);
+}
+
+/// Types `first` over the value of row `ix`, then `second` over that.
+fn type_twice(cx: &mut TestAppContext, win: AnyWindowHandle, ix: usize, second: &str) {
+    for text in ["first", second] {
+        replace_input(cx, win, None, ("env-value", ix), text);
+        frame(cx, win);
+    }
+}
+
+#[gpui_kit::test]
+fn undo_brings_back_no_secret_typing_the_table_emptied(cx: &mut TestAppContext) {
+    type Empties = fn(&mut EnvVarTable, &mut Window, &mut Context<EnvVarTable>);
+    let ways: [(&str, Empties); 3] = [
+        ("hide", |t, w, cx| t.hide_secret("token", w, cx)),
+        ("reveal with nothing stored", |t, w, cx| {
+            t.show_secret("token", None, w, cx)
+        }),
+        ("discard", |t, w, cx| t.discard_secret_typing(w, cx)),
+    ];
+    for (what, empties) in ways {
+        // The person may have left text, or have emptied the field already.
+        for second in ["second", ""] {
+            let (win, _host, t) = host(cx, rows());
+            type_twice(cx, win, 1, second);
+            cx.update_window(win, |_, w, cx| t.update(cx, |t, cx| empties(t, w, cx)))
+                .unwrap();
+            undo_keeps(cx, (win, &t, 1), "", &format!("{what} after {second:?}"));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn undo_steps_no_further_back_than_the_lock_of_a_new_row(cx: &mut TestAppContext) {
+    let mut plain = rows();
+    plain[0].unsaved = true;
+    let (win, _host, t) = host(cx, plain);
+    type_twice(cx, win, 0, "second");
+    cx.update_window(win, |_, w, cx| w.click(("env-secret", 0usize), cx))
+        .unwrap();
+    frame(cx, win);
+    assert!(t.read_with(cx, |t, cx| t.rows(cx)[0].secret), "locked");
+    undo_keeps(cx, (win, &t, 0), "second", "locked");
+}
+
+// The row is a plain one now, so what undo brought back would show and be saved as plain text.
+#[gpui_kit::test]
+fn undo_steps_no_further_back_than_the_unlock_of_a_new_row(cx: &mut TestAppContext) {
+    let mut secret = rows();
+    secret[1].unsaved = true;
+    let (win, _host, t) = host(cx, secret);
+    type_twice(cx, win, 1, "second");
+    cx.update_window(win, |_, w, cx| w.click(("env-secret", 1usize), cx))
+        .unwrap();
+    frame(cx, win);
+    assert!(!t.read_with(cx, |t, cx| t.rows(cx)[1].secret), "unlocked");
+    undo_keeps(cx, (win, &t, 1), "second", "unlocked");
+}
+
+#[gpui_kit::test]
+fn undo_brings_back_no_secret_of_a_twin_row_put_back(cx: &mut TestAppContext) {
+    let mut twins = rows();
+    twins.push(twins[1].clone());
+    let (win, _host, t) = host(cx, twins);
+    type_twice(cx, win, 1, "");
+    cx.update_window(win, |_, w, cx| {
+        t.update(cx, |t, cx| t.discard_twin_typing(w, cx))
+    })
+    .unwrap();
+    undo_keeps(cx, (win, &t, 1), "", "put back");
+}
+
+#[gpui_kit::test]
+fn undo_brings_back_no_typing_from_before_a_saved_row_became_secret(cx: &mut TestAppContext) {
+    for second in ["second", ""] {
+        let (win, _host, t) = host(cx, rows());
+        type_twice(cx, win, 0, second);
+        let mut secret = rows();
+        secret[0].secret = true;
+        secret[0].value = String::new();
+        cx.update_window(win, |_, w, cx| t.update(cx, |t, cx| t.load(secret, w, cx)))
+            .unwrap();
+        undo_keeps(cx, (win, &t, 0), "", &format!("after {second:?}"));
+    }
+}

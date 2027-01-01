@@ -717,6 +717,11 @@ impl PreferencesView {
             })
     }
 
+    /// The global proxy password's box. It never shows the stored password.
+    pub fn proxy_password(&self) -> &Entity<InputState> {
+        &self.proxy.password
+    }
+
     /// The search box's state; its text filters the sections.
     pub fn search(&self) -> &Entity<InputState> {
         &self.search
@@ -1570,7 +1575,10 @@ impl PreferencesView {
                             .solid_ring(cx)
                             .key_context(ui::DIALOG_FOOTER_CONTEXT)
                             .label("Forget")
-                            .on_click(cx.listener(|this, _, _, cx| this.store_password(None, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                ui::forget_undo(&this.proxy.password, window, cx);
+                                this.store_password(None, cx)
+                            })),
                     ),
             )
             .when(cx.has_global::<VolatileSecrets>(), |el| {

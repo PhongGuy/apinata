@@ -34,6 +34,26 @@ impl From<Option<FocusHandle>> for Before {
     }
 }
 
+/// Keeps the keys alive after any menu whose opener left the window while it was open. The kit
+/// then leaves nothing focused, which the focus repair takes for focus dropped on purpose; the
+/// closed menu's own handle makes it a loss, which is repaired.
+pub fn install(cx: &mut App) {
+    cx.observe_new(|menu: &mut PopupMenu, window, cx| {
+        let Some(window) = window else { return };
+        let closed = menu.focus_handle(cx);
+        // A dropdown drops its menu as it closes, before a subscription made here would run.
+        cx.on_release_in(window, move |_, window, cx| {
+            window.defer(cx, move |window, cx| {
+                if window.focused(cx).is_none() {
+                    closed.focus(window, cx);
+                }
+            });
+        })
+        .detach();
+    })
+    .detach();
+}
+
 /// Settles focus once `menu` closes. `previous` yields what held focus before the menu opened
 /// and `fallback` focuses a drawn element; both run after the dismissal has settled. A dialog
 /// opened by a menu item keeps focus.

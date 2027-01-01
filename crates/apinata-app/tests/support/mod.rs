@@ -3795,3 +3795,67 @@ pub fn drawn_in(w: &gpui_kit::Window, ids: &[gpui_kit::ElementId]) -> Vec<String
         .map(|t| t.text().to_owned())
         .collect()
 }
+
+/// Types `text` in `input`, which must be drawn, then empties it again and leaves focus there.
+pub fn type_then_empty(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    text: &str,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Focusable as _};
+    cx.update_window(win, |_, w, cx| {
+        w.activate_window();
+        input.read(cx).focus_handle(cx).focus(w, cx);
+    })
+    .unwrap();
+    frame(cx, win);
+    let value = |cx: &mut gpui_kit::TestAppContext| input.read_with(cx, |i, _| i.value());
+    cx.update_window(win, |_, w, cx| {
+        w.press(&key("a"), cx);
+        w.press("backspace", cx);
+        w.input(text, cx);
+    })
+    .unwrap();
+    assert_eq!(value(cx), text, "typed");
+    cx.update_window(win, |_, w, cx| {
+        w.press(&key("a"), cx);
+        w.press("backspace", cx);
+    })
+    .unwrap();
+    frame(cx, win);
+    assert_eq!(value(cx), "", "emptied");
+}
+
+/// The texts `input` shows after each of several undos by the kit's own action.
+pub fn texts_undone_to(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+) -> std::collections::BTreeSet<String> {
+    use gpui_kit::{AppContext as _, Focusable as _};
+    let undo = |cx: &mut gpui_kit::TestAppContext| {
+        cx.update_window(win, |_, w, cx| {
+            let focus = input.read(cx).focus_handle(cx);
+            focus.focus(w, cx);
+            focus.dispatch_action(&gpui_kit::component::input::Undo, w, cx);
+        })
+        .unwrap();
+        frame(cx, win);
+        input.read_with(cx, |i, _| i.value().to_string())
+    };
+    (0..8).map(|_| undo(cx)).collect()
+}
+
+/// Checks that no undo changes the `text` that `input` shows.
+pub fn assert_undo_keeps(
+    cx: &mut gpui_kit::TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    text: &str,
+    what: &str,
+) {
+    let seen = texts_undone_to(cx, win, input);
+    assert_eq!(seen, [text.to_owned()].into(), "{what}");
+}

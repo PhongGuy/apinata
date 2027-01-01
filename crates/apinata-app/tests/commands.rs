@@ -500,9 +500,6 @@ fn today() -> Vec<Triple> {
     e.push((secondary("shift-z"), "sidebar::RedoInTree", "Sidebar"));
     #[cfg(not(target_os = "macos"))]
     e.push(("ctrl-y".into(), "sidebar::RedoInTree", "Sidebar"));
-    // The kit's Redo gets Ctrl+Shift+Z off macOS, where it already has Cmd+Shift+Z.
-    #[cfg(not(target_os = "macos"))]
-    e.push(("ctrl-shift-z".into(), "input::Redo", "Input"));
     // The find toggles' chords, off macOS only.
     #[cfg(not(target_os = "macos"))]
     for (k, a) in [

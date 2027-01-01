@@ -778,6 +778,8 @@ impl OAuth2Editor {
         for f in [OAuth2Field::ClientSecret, OAuth2Field::Password] {
             let (input, text) = (self.input(f).clone(), self.committed(f).to_owned());
             self.masks.fill(&input, &text, window, cx);
+            // A field emptied before the discard already shows the text, which keeps its history.
+            ui::forget_undo(&input, window, cx);
         }
         cx.notify();
     }

@@ -591,3 +591,17 @@ fn the_proxy_fields_mark_hidden_characters_and_the_password_never_does(cx: &mut 
     reveal(cx, &s, "global-proxy-pac");
     assert_marks_hidden_ringed(cx, s.win, "global-proxy-pac");
 }
+
+#[gpui_kit::test]
+fn undo_brings_back_no_password_typed_before_forget(cx: &mut TestAppContext) {
+    let col = two_requests();
+    let s = started(cx, &col);
+    let view = open_prefs(cx, &s);
+    choose(cx, &s, "global-proxy-mode", 2);
+    reveal(cx, &s, "global-proxy-password");
+    let input = view.read_with(cx, |p, _| p.proxy_password().clone());
+    type_then_empty(cx, s.win, &input, "first");
+    click(cx, &s, "global-proxy-password-forget");
+    cx.run_until_parked();
+    assert_undo_keeps(cx, s.win, &input, "", "forgotten");
+}

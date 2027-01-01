@@ -379,6 +379,8 @@ pub struct BodyView {
     find_input: Entity<InputState>,
     find_open: bool,
     find_case_sensitive: bool,
+    // Whether the editor outlines the brackets at the caret, as it does only in Edit.
+    brackets_shown: bool,
     find_regex: bool,
     find_whole_word: bool,
     // Why the query's pattern gives no answer, in the label's words.
@@ -571,6 +573,7 @@ impl BodyView {
             EditorState::new(window, cx)
                 .language("json")
                 .searchable(false)
+                .match_brackets(false)
                 .soft_wrap(default_wrap)
         });
         let follow_numbers = ui::follow_line_numbers(&editor, window, cx);
@@ -675,6 +678,7 @@ impl BodyView {
             find_input,
             find_open: false,
             find_case_sensitive: false,
+            brackets_shown: false,
             find_regex: false,
             find_whole_word: false,
             find_problem: None,
@@ -1223,6 +1227,15 @@ impl BodyView {
     // lands after the switch was set cannot be written back.
     fn edit_on(&self) -> bool {
         self.editing && !self.masked()
+    }
+
+    // Every route into and out of Edit ends in a draw, so the outlines follow it from there.
+    fn sync_brackets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.edit_on();
+        if std::mem::replace(&mut self.brackets_shown, shown) != shown {
+            self.editor
+                .update(cx, |e, cx| e.set_match_brackets(shown, window, cx));
+        }
     }
 
     /// Whether the body shows its redacted text, which is read-only: editing and saving the
@@ -4015,6 +4028,7 @@ pub fn code_font_features() -> FontFeatures {
 impl Render for BodyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_chunks(window, cx);
+        self.sync_brackets(window, cx);
         self.overlay_strip = self.overlay_strip(window, cx);
         // The binary and image pairs are segmented tracks; a choice updates this view through
         // a weak handle, since the segment callbacks are plain closures.

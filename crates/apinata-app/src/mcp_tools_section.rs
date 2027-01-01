@@ -43,6 +43,7 @@ impl McpToolsSection {
         let wrap = crate::settings::wrap_editors(cx);
         let schema = cx.new(|cx| {
             EditorState::new(window, cx)
+                .match_brackets(false)
                 .language("json")
                 .soft_wrap(wrap)
         });

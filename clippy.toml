@@ -4,6 +4,7 @@ avoid-breaking-exported-api = false
 disallowed-methods = [
     { path = "gpui_component::WindowExt::open_dialog", reason = "open dialogs with apinata_app::ui::open_dialog, which counts them for tooltips" },
     { path = "gpui_component::WindowExt::open_alert_dialog", reason = "open alerts with apinata_app::ui::open_alert_dialog, which counts them for tooltips" },
+    { path = "gpui_component::dialog::AlertDialog::confirm", reason = "Enter confirms its OK button; ask with apinata_app::confirm::ask, which names what Enter answers" },
     { path = "gpui_component::button::Button::icon", reason = "make buttons that show an icon with apinata_app::ui::IconButton, which shows their name on keyboard focus" },
     { path = "tempfile::NamedTempFile::persist", reason = "on Windows it fails while the target is open; use apinata_core::replace_file, or file_replace::persist_over inside the core" },
     { path = "tempfile::TempPath::persist", reason = "on Windows it fails while the target is open; use apinata_core::replace_file, or file_replace::persist_over inside the core" },

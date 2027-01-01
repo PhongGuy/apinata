@@ -953,15 +953,59 @@ fn off_table_rows_reach_aa_on_both_field_fills() {
     assert!(low.is_empty(), "{low:#?}");
 }
 
-/// A disabled button's label as drawn: the kit's `muted_foreground` at half alpha unless
-/// `disabled_button_text` replaces it. Over every surface a button sits on, and over the
-/// primary tint (15%) a disabled primary button gets, the high-contrast themes must clear
-/// 4.5:1 and the Apinata themes must keep the kit's look.
+/// The fill a disabled primary button paints in the active theme, which the kit decides unless
+/// `lock_filled` names one.
+fn painted_disabled_fill(cx: &mut gpui_kit::TestAppContext) -> gpui_kit::Hsla {
+    use crate::support::Opened as _;
+    use apinata_app::ui::LockButton as _;
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
+        WindowOptions, div, open_window,
+    };
+    struct Host;
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .items_start()
+                .child(Button::new("b").label("Go").primary().lock_filled(true, cx))
+        }
+    }
+    let win = cx
+        .update(|cx| open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Host)))
+        .opened(cx)
+        .unwrap()
+        .0;
+    cx.run_until_parked();
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        let scale = w.scale_factor();
+        let width = w.find("b").bounds().size.width.as_f32() * scale;
+        let fills: Vec<_> = crate::support::whole_quads(w)
+            .into_iter()
+            .filter(|q| (q.bounds.size.width.0 - width).abs() < 1.)
+            .filter_map(|q| q.background.as_solid())
+            .filter(|fill| fill.a > 0.)
+            .collect();
+        assert_eq!(fills.len(), 1, "one fill under the label: {fills:?}");
+        fills[0]
+    })
+    .unwrap()
+}
+
+/// A disabled button's label as drawn: the kit's own faded one unless `disabled_button_text`
+/// replaces it. Over every surface a button sits on, and over the fill a disabled primary
+/// button paints there, the high-contrast themes must clear 4.5:1 and the Apinata themes must
+/// keep the kit's look.
 #[gpui_kit::test]
 fn disabled_buttons_reach_aa_in_high_contrast(cx: &mut gpui_kit::TestAppContext) {
     use apinata_app::theme::{DARK, LIGHT};
     use apinata_app::ui::disabled_button_text;
     use gpui_kit::component::ActiveTheme as _;
+    // Once, up front: it also puts the default theme back.
+    crate::support::init(cx);
     let sets: Vec<Value> = themes().into_iter().map(|(_, t)| t).collect();
     let mut low = Vec::new();
     for name in [LIGHT, DARK, HC_LIGHT, HC_DARK] {
@@ -974,7 +1018,7 @@ fn disabled_buttons_reach_aa_in_high_contrast(cx: &mut gpui_kit::TestAppContext)
         }
         let muted = col(t, "muted.foreground");
         let Some(text) = text else {
-            low.push(format!("{name}: the kit's half-alpha label is kept"));
+            low.push(format!("{name}: the kit's faded label is kept"));
             continue;
         };
         let hex = |h: gpui_kit::Hsla| {
@@ -987,6 +1031,7 @@ fn disabled_buttons_reach_aa_in_high_contrast(cx: &mut gpui_kit::TestAppContext)
             muted.to_uppercase(),
             "{name}"
         );
+        let painted = painted_disabled_fill(cx);
         for surface in [
             "background",
             "sidebar.background",
@@ -994,8 +1039,8 @@ fn disabled_buttons_reach_aa_in_high_contrast(cx: &mut gpui_kit::TestAppContext)
             "secondary.background",
         ] {
             let under = col(t, surface);
-            let tint = over(&format!("{}26", col(t, "primary.background")), &under);
-            for (what, fill) in [("plain", under.clone()), ("primary tint", tint)] {
+            let filled = over(&hex(painted), &under);
+            for (what, fill) in [("plain", under.clone()), ("the primary fill on", filled)] {
                 let r = ratio(&muted, &fill);
                 if r < 4.5 {
                     low.push(format!(
@@ -1010,8 +1055,8 @@ fn disabled_buttons_reach_aa_in_high_contrast(cx: &mut gpui_kit::TestAppContext)
 
 /// A real disabled `Button` as the views build it: in a high-contrast theme its own text
 /// colour is the full-strength `muted_foreground`. The kit replays a button's own style inside
-/// its disabled state (`instance_style` in gpui-component 0.9.0 `button.rs`), so that colour
-/// wins over the kit's half-alpha `muted_foreground`; elsewhere the button carries none.
+/// its disabled state (`instance_style` in its `button.rs`), so that colour
+/// wins over the kit's faded label; elsewhere the button carries none.
 #[gpui_kit::test]
 fn a_disabled_button_draws_the_override_label_in_high_contrast(cx: &mut gpui_kit::TestAppContext) {
     use apinata_app::theme::{DARK, LIGHT};
@@ -1053,7 +1098,7 @@ fn a_disabled_button_draws_the_override_label_in_high_contrast(cx: &mut gpui_kit
 
 /// Every `Button::disabled` call needs the kit's `Disableable` trait in scope, and only `ui.rs`
 /// (which wraps it as `LockButton::lock`) and `ui/icon_button.rs` (which forwards it) may import
-/// it. A view that disables a button directly would draw the kit's half-alpha label, which fails
+/// it. A view that disables a button directly would draw the kit's faded label, which fails
 /// 4.5:1 in high contrast.
 #[test]
 fn only_ui_rs_imports_the_kits_disableable_trait() {

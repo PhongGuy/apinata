@@ -807,3 +807,19 @@ fn a_hidden_character_in_a_runtime_value_is_shown_as_a_token(cx: &mut TestAppCon
     assert_eq!(hidden_tokens(cx, &name), rlo_token());
     assert_eq!(hidden_tokens(cx, &value), rlo_token());
 }
+
+#[gpui_kit::test]
+fn undo_brings_back_no_revealed_value_emptied_before_it_was_hidden(cx: &mut TestAppContext) {
+    let vars = RuntimeVars::new();
+    vars.set_text("apikey", "k-123");
+    let (win, view) = dialog(cx, &vars, &EnvOverlay::new(), &["apikey"]);
+    cx.update_window(win, |_, w, cx| w.click(("runtime-var-reveal", 0usize), cx))
+        .unwrap();
+    frame(cx, win);
+    let input = view.read_with(cx, |v, _| v.captured_input(0).expect("a field").clone());
+    type_then_empty(cx, win, &input, "first");
+    cx.update_window(win, |_, w, cx| w.click(("runtime-var-hide", 0usize), cx))
+        .unwrap();
+    frame(cx, win);
+    assert_undo_keeps(cx, win, &input, "", "hidden again");
+}
