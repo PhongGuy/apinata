@@ -833,8 +833,9 @@ fn staging_a_deletion_in_changes_wakes_a_held_sync(cx: &mut TestAppContext) {
             "api/r.yml is missing from its place, and the same file is in renamed, which is a git \
              repository of its own and is not sent. Going on would delete api/r.yml for your team, \
              so nothing is sent. If you renamed the folder, rename it back, or move renamed/.git \
-             to a folder outside your collection's git repository. If your team should lose the \
-             file, stage its deletion in Changes. Sync goes on by itself."
+             to a folder outside your collection's git repository. Either way, everything in \
+             the folder is part of the next commit, so first move out what should stay yours. If \
+             your team should lose the file, stage its deletion in Changes. Sync goes on by itself."
         ]
     );
     assert!(origin_has(&sb, &bare, "api/r.yml", "http://x/r"));

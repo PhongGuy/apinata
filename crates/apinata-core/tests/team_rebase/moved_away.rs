@@ -47,8 +47,9 @@ fn one_file(path: &str, folder: &str) -> String {
         "{path} is missing from its place, and the same file is in {folder}, which is a git \
          repository of its own and is not sent. Going on would delete {path} for your team, so \
          nothing is sent. If you renamed the folder, rename it back, or move {folder}/.git to a \
-         folder outside your collection's git repository. If your team should lose the file, stage \
-         its deletion in Changes. Sync goes on by itself."
+         folder outside your collection's git repository. Either way, everything in the folder is \
+         part of the next commit, so first move out what should stay yours. If your team should \
+         lose the file, stage its deletion in Changes. Sync goes on by itself."
     )
 }
 
@@ -152,8 +153,9 @@ fn several_files_are_counted() {
         "api/r.yml and 2 more files are missing from their place, and the same files are in \
          renamed, which is a git repository of its own and is not sent. Going on would delete them \
          for your team, so nothing is sent. If you renamed the folder, rename it back, or move \
-         renamed/.git to a folder outside your collection's git repository. If your team should \
-         lose the files, stage their deletions in Changes. Sync goes on by itself."
+         renamed/.git to a folder outside your collection's git repository. Either way, \
+         everything in the folder is part of the next commit, so first move out what should stay \
+         yours. If your team should lose the files, stage their deletions in Changes. Sync goes on by itself."
     );
     fs::remove_file(col.join("renamed/s.yml")).unwrap();
     assert!(told(&sb, &col).starts_with("api/r.yml and 1 more file are missing"));
@@ -335,7 +337,9 @@ fn staging_a_folder_around_both_places_stops() {
                    and the same files are in top/renamed, which is a git repository of its own and \
                    is left out. Going on would stage only that they are gone. If you renamed the \
                    folder, rename it back, or move top/renamed/.git to a folder outside your \
-                   collection's git repository. If the files should go, stage each of them by its \
+                   collection's git repository. Either way, everything in the folder is \
+                   part of the next commit, so first move out what should stay yours. If the \
+                   files should go, stage each of them by its \
                    own name.";
     for path in [".", "top", "./top/"] {
         assert_eq!(not_staged(&sb, &col, &[path]), several, "{path}");
@@ -380,8 +384,9 @@ fn a_path_in_the_moved_folder_does_not_hide_it() {
                 "Nothing was staged: api/r.yml is missing from its place, and the same file is in \
                  renamed, which is a git repository of its own and is left out. Going on would \
                  stage only that it is gone. If you renamed the folder, rename it back, or move \
-                 renamed/.git to a folder outside your collection's git repository. If the file \
-                 should go, stage it by its own name."
+                 renamed/.git to a folder outside your collection's git repository. Either way, \
+                 everything in the folder is part of the next commit, so first move out what \
+                 should stay yours. If the file should go, stage it by its own name."
             );
         }
     }

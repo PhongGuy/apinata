@@ -474,7 +474,8 @@ impl Moved {
         let folder = told(&self.folder);
         format!(
             "If you renamed the folder, rename it back, or move {folder}/.git to a folder outside \
-             your collection's git repository."
+             your collection's git repository. Either way, everything in the folder is part of the \
+             next commit, so first move out what should stay yours."
         )
     }
 }

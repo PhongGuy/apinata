@@ -577,8 +577,9 @@ async fn git_commit_stops_when_a_repository_holds_a_missing_file() {
         "Nothing was staged: users/get.yml is missing from its place, and the same file is in \
          renamed, which is a git repository of its own and is left out. Going on would stage only \
          that it is gone. If you renamed the folder, rename it back, or move renamed/.git to a \
-         folder outside your collection's git repository. If the file should go, stage it by its \
-         own name."
+         folder outside your collection's git repository. Either way, everything in the folder is \
+         part of the next commit, so first move out what should stay yours. If the file should go, \
+         stage it by its own name."
     );
     assert_eq!(sb.git(root, &["ls-files", "-s"]), index);
     assert_eq!(head_subject(&sb, root), "edit");
