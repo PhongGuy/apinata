@@ -926,7 +926,11 @@ impl NetworkSection {
         if self.held_back(cx) && !self.saved_without_host() {
             out.push("Not saved: Proxy: fill in a host to use a custom proxy".into());
         }
-        if self.hosts.iter().any(|slot| slot.draft) {
+        // The boxes, since text still being composed is in them alone; a blank row loses nothing.
+        let filled = |state: &Entity<InputState>| !state.read(cx).value().trim().is_empty();
+        let half_filled =
+            |slot: &HostRow| slot.draft && (filled(&slot.host) || filled(&slot.address));
+        if self.hosts.iter().any(half_filled) {
             out.push("Not saved: Host override: fill in both the host and the address".into());
         }
         out

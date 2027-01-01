@@ -8,11 +8,12 @@ use crate::held_boxes::{
 };
 use crate::support;
 use crate::typing_shown::{SECRET, secret_box, settings, settings_boxes, type_setting};
+use crate::unsaved_state::apply;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use apinata_app::command::{NetworkSlot, Target};
+use apinata_app::command::{Command, Edit, NetworkSlot, Target};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection};
 use apinata_app::keymap::SaveActive;
 use apinata_app::network_section::{CertField, NetworkField, NetworkSection, ProxyChoice};
@@ -725,6 +726,34 @@ fn saving_on_close_tells_of_a_password_without_a_host(cx: &mut TestAppContext) {
     });
     let warning = "Not saved: Proxy: fill in a host to use a custom proxy";
     assert_eq!(told, [warning]);
+}
+
+#[gpui_kit::test]
+fn saving_on_close_tells_only_of_a_host_override_with_something_in_it(cx: &mut TestAppContext) {
+    http_ready(cx);
+    for (host, warnings) in [("", 0), ("fake.test", 1)] {
+        let col = write_tree(&[("opencollection.yml", ROOT)]);
+        let s = started(cx, &col);
+        settings(cx, &s, ConfigSection::Network);
+        let edit = Command::Edit {
+            target: Target::Collection,
+            edit: Edit::Docs("new".into()),
+        };
+        apply(cx, &s.ws, &s.root, edit);
+        cx.update_window(s.win, |_, w, cx| w.click("host-add", cx))
+            .unwrap();
+        type_at_end(cx, s.win, None, ("host-name", 0usize), host);
+        act(cx, &s, CloseTab);
+        answer_confirm(cx, "confirm-save");
+        settle(cx);
+        assert_eq!(tabs(cx, &s), 0, "{host:?}");
+        let told = cx.update(|cx| {
+            let log = apinata_app::notice_log::log(cx);
+            let texts = log.read(cx).records().map(|r| r.text.to_string());
+            texts.filter(|t| t.contains("Host override")).count()
+        });
+        assert_eq!(told, warnings, "{host:?}");
+    }
 }
 
 #[gpui_kit::test]
