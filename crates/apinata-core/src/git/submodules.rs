@@ -345,6 +345,39 @@ pub(super) fn contains(
     run::git(&args, top, options).is_ok_and(|out| out.status.success())
 }
 
+/// Whether the submodule at `path` has one inside it that differs from what its own HEAD has, be it
+/// staged, committed or only edited. True too when git can't tell.
+pub(super) fn changed_inside(top: &Path, path: &[u8], options: &GitOptions) -> bool {
+    let (Some(dir), Ok(rel)) = (git_dir(path), rel_path(path)) else {
+        return true;
+    };
+    let mut tree = OsString::from("--work-tree=");
+    tree.push(rel);
+    let mut args = vec![dir, tree];
+    args.extend(INSIDE.map(OsString::from));
+    let listed = run::git(&args, top, options).ok();
+    let Some(listed) = listed.filter(|out| out.status.success()) else {
+        return true;
+    };
+    // `:<old mode> <new mode> <old id> <new id> <letter>`, then the path.
+    let mut metas = listed.stdout.split(|&b| b == 0).step_by(2);
+    metas.any(|meta| {
+        let mut modes = meta.split(|&b| b == b' ').take(2);
+        modes.any(|mode| mode.ends_with(b"160000"))
+    })
+}
+
+/// Compares the files of a repository with its HEAD, looking into its submodules.
+const INSIDE: [&str; 7] = [
+    "diff-index",
+    "--raw",
+    "-z",
+    "--no-renames",
+    "--ignore-submodules=none",
+    "HEAD",
+    "--",
+];
+
 /// Lists the named submodules at another commit, deleted or replaced, whatever the settings hide.
 /// Only the patch has the commit that a folder is at.
 const DIFFER: [&str; 14] = [

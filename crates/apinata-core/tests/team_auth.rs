@@ -447,8 +447,9 @@ fn only_a_replaced_branch_of_my_own_is_pulled() {
             from: "b".repeat(40),
             merges: false,
         }),
-        paths: Vec::new(),
+        paths: Box::default(),
         repositories: Box::default(),
+        submodules: Box::default(),
     };
     assert_eq!(classify(&rewritten(false)), SyncFailure::NonFastForward);
     let SyncFailure::Other { message } = classify(&rewritten(true)) else {

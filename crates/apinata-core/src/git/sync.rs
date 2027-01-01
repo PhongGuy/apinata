@@ -150,16 +150,22 @@ pub enum SyncError {
         paths: Vec<String>,
     },
     /// The move would put files or a submodule into this folder, which is a git repository of its
-    /// own, or a file in the place of this submodule, whose folder may have a commit that the team's
-    /// lacks; nothing was changed.
+    /// own; nothing was changed.
     #[error("{}", nested::in_the_way_text("your team", path, *submodule, *tracked))]
     RepositoryInTheWay {
         /// Relative to the repository's top folder.
         path: String,
-        /// Whether a submodule would come to the folder itself, not files.
+        /// Whether a submodule would come to the folder itself, not files below it.
         submodule: bool,
         /// Whether git tracks files in the folder, so that only its `.git` has to leave.
         tracked: bool,
+    },
+    /// The move would put a file in the place of this submodule, and its folder, or that of a submodule
+    /// inside it, may have commits that the branch's version lacks; nothing was changed.
+    #[error("{}", nested::submodule_in_the_way_text("your team", path))]
+    SubmoduleInTheWay {
+        /// Relative to the repository's top folder.
+        path: String,
     },
     /// The branch and its upstream share no commit; nothing was changed.
     #[error(
@@ -173,7 +179,7 @@ pub enum SyncError {
     NoIdentity,
     /// The history of `branch` was replaced, and my branch still holds commits it dropped. Nothing was
     /// moved or sent.
-    #[error("{}", rewritten_text(branch, local, way, *other, paths, repositories))]
+    #[error("{}", rewritten_text(branch, local, way, *other, [paths, repositories, submodules]))]
     Rewritten {
         /// The replaced branch. The remote's name is in front only when it is another one than my
         /// branch goes to.
@@ -187,9 +193,12 @@ pub enum SyncError {
         /// Files that git does not track and the command would replace or delete, and a git
         /// repository of its own that it would write into; they have to be moved first. One in a folder
         /// with tracked files is named by its `.git`. Relative to the repository's top folder.
-        paths: Vec<String>,
+        paths: Box<[String]>,
         /// Those of `paths` that are git repositories of their own, which have to be emptied but stay.
         repositories: Box<[String]>,
+        /// Submodules that the command would replace by a file although they, or one inside them, may
+        /// have commits that the branch's version lacks.
+        submodules: Box<[String]>,
         /// Whether the commits come only from other branches than the one my branch is tied to.
         other: bool,
     },
@@ -238,10 +247,10 @@ fn in_the_way_text(paths: &[String]) -> String {
     )
 }
 
-/// What to move before the command may run, one kind to a line. A repository's folder stays: git may
-/// have a submodule there, and would show the folder as deleted. So do the tracked files of a folder
-/// that is named by its `.git`.
-fn move_first_text(paths: &[String], repositories: &[String]) -> String {
+/// What to move or push before the command may run, one kind to a line. A repository's folder stays:
+/// git may have a submodule there, and would show the folder as deleted. So do the tracked files of a
+/// folder that is named by its `.git`.
+fn move_first_text(paths: &[String], repositories: &[String], submodules: &[String]) -> String {
     let (mut files, mut tracked) = (Vec::new(), Vec::new());
     for path in paths.iter().filter(|path| !repositories.contains(path)) {
         match path.strip_suffix("/.git") {
@@ -288,6 +297,19 @@ fn move_first_text(paths: &[String], repositories: &[String]) -> String {
             path_list(repositories)
         )),
     }
+    if !submodules.is_empty() {
+        let (these, them) = match submodules {
+            [_] => ("the submodule", "it"),
+            _ => ("the submodules", "them"),
+        };
+        asks.push(format!(
+            "commit and push what you changed in {these} {} or in a submodule inside {them}, and run \
+             git submodule update --init --recursive in the top folder of your git repository: the \
+             command would replace {them} with a file, and there may be commits that your branch's \
+             version lacks.",
+            path_list(submodules)
+        ));
+    }
     let mut text = "\n".to_owned();
     for (at, ask) in asks.iter().enumerate() {
         let start = if at == 0 { "First" } else { "Then" };
@@ -298,14 +320,14 @@ fn move_first_text(paths: &[String], repositories: &[String]) -> String {
 
 /// What happened to `branch`, the command that takes the dropped commits out of `local`, and what to
 /// mind about it, one item to a line so that the command can be copied. With `other` it blames nobody,
-/// since the person may have replaced that history from here. `paths` come first.
+/// since the person may have replaced that history from here. What is in the way comes first: the
+/// paths, the repositories among them, and the submodules.
 fn rewritten_text(
     branch: &str,
     local: &str,
     way: &WayOut,
     other: bool,
-    paths: &[String],
-    repositories: &[String],
+    in_the_way: [&[String]; 3],
 ) -> String {
     let removed = format!(
         "The history of {branch} was replaced, and {local} still holds commits that were removed \
@@ -332,9 +354,9 @@ fn rewritten_text(
             "To go back to a state without them",
         ),
     };
-    let first = match paths {
-        [] => " ".to_owned(),
-        _ => move_first_text(paths, repositories),
+    let first = match in_the_way {
+        [[], _, []] => " ".to_owned(),
+        [paths, repositories, submodules] => move_first_text(paths, repositories, submodules),
     };
     let mind = match way {
         WayOut::Rebase { merges: false, .. } => {
@@ -1145,9 +1167,9 @@ pub(super) fn from_switch(e: SwitchError) -> SyncError {
         SwitchError::Busy { lock } => SyncError::Busy { lock },
         SwitchError::NotRemoved { path, why } => SyncError::NotRemoved { path, why },
         SwitchError::Failed { stderr } => SyncError::Failed { stderr },
-        e @ (SwitchError::WouldOverwrite { .. } | SwitchError::RepositoryInTheWay { .. }) => {
-            failed(e.to_string())
-        }
+        e @ (SwitchError::WouldOverwrite { .. }
+        | SwitchError::RepositoryInTheWay { .. }
+        | SwitchError::SubmoduleInTheWay { .. }) => failed(e.to_string()),
         SwitchError::Io(e) => SyncError::Io(e),
     }
 }

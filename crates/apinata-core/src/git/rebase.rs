@@ -116,20 +116,22 @@ pub fn rebase_pull(
     cancel: &CancelFlag,
     opts: &GitOptions,
 ) -> Result<RebasePulled, SyncError> {
-    pull_or_stop(root, copies, cancel, opts).map_err(|stop| stop.error)
+    pull_or_stop(root, copies, cancel, opts).map_err(|stop| *stop.error)
 }
 
 /// Why a pull stopped.
 pub(crate) struct PullStop {
-    pub(crate) error: SyncError,
+    pub(crate) error: Box<SyncError>,
     /// The fetch failed, so the error says nothing of what is here.
     pub(crate) fetch: bool,
 }
 
 impl From<SyncError> for PullStop {
     fn from(error: SyncError) -> Self {
-        let fetch = false;
-        Self { error, fetch }
+        Self {
+            error: Box::new(error),
+            fetch: false,
+        }
     }
 }
 
@@ -144,10 +146,7 @@ pub(crate) fn pull_or_stop(
         match pull_once(root, copies, cancel, opts) {
             // Dirty with a clean tree: HEAD moved, for one because another window finished the
             // same pull first. That is no edit of the user's.
-            Err(PullStop {
-                error: SyncError::Dirty,
-                ..
-            }) => {
+            Err(stop) if matches!(*stop.error, SyncError::Dirty) => {
                 branch::ready(root, opts, Untracked::Refuse).map_err(from_switch)?;
             }
             done => return done,
@@ -181,7 +180,7 @@ fn pull_once(
     write_step(&["update-ref", PRE_SYNC, &local], root, opts)?;
     team_tips::remember_last(root, &local, &remote, &tracking, opts);
     branch::fetch_only(root, &remote, cancel, opts).map_err(|e| PullStop {
-        error: from_fetch(e),
+        error: Box::new(from_fetch(e)),
         fetch: true,
     })?;
     if cancel.is_cancelled() {
@@ -1179,7 +1178,7 @@ fn move_under(
             let _ = settle::drop_ref(root, settle::MOVE_REF, &id, opts);
             // An edit git was told not to look at can't be committed, so only git's text helps.
             return Err(match branch::ready(root, opts, Untracked::Refuse) {
-                Ok(()) => failed(redact_url(&done.text())),
+                Ok(_) => failed(redact_url(&done.text())),
                 Err(e) => from_switch(e),
             });
         }

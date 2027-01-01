@@ -2,7 +2,6 @@
 //! everything takes, and what goes on beside them.
 
 use super::half_done::{marked, snapshot, text};
-use super::nested::empty;
 use super::*;
 use crate::git_support::SCRUBBED;
 #[cfg(unix)]
@@ -1124,29 +1123,39 @@ fn a_submodule_i_moved_still_has_to_be_committed_first() {
     assert!(matches!(got, Err(SyncError::Dirty)), "{got:?}");
 }
 
-/// `git submodule update` without `--recursive` leaves the submodules of a submodule where they
-/// were. No commit here could change that.
-#[test]
-fn a_submodule_of_a_submodule_does_not_stop_sync() {
-    let sb = Sandbox::new();
-    let (col, _) = shared_submodule(&sb, "sub");
+/// The team takes the newest commit of `lib`, and so do I, with the submodules inside it if
+/// `recursive`.
+fn newest_lib(sb: &Sandbox, ago: u64, col: &Path, recursive: bool) {
+    let to = rev(sb, &sb.path().join("lib"), "HEAD");
+    sb.git(&sb.path().join("seed/sub"), &["-c", ALLOW, "fetch", "-q"]);
+    team_moves(sb, "sub", &to);
+    pull_by_hand(sb, ago, col);
+    let mut args = vec!["-c", ALLOW, "submodule", "update", "-q", "--init"];
+    args.extend(recursive.then_some("--recursive"));
+    sb.git_ago(ago - 100, col, &args);
+}
+
+/// A clone with the submodule `sub`, which has the submodule `in`. Everything is as the team has it.
+fn with_inner(sb: &Sandbox) -> PathBuf {
+    let (col, _) = shared_submodule(sb, "sub");
     let (lib, inner) = (sb.path().join("lib"), sb.repo("inner"));
     write(&inner, "i.yml", "1\n");
     sb.commit_all(&inner, "one");
     let url = inner.to_str().unwrap();
     sb.git(&lib, &["-c", ALLOW, "submodule", "add", "-q", url, "in"]);
     sb.commit_all(&lib, "with inner");
-    let update = |ago, recursive: bool| {
-        let to = rev(&sb, &lib, "HEAD");
-        sb.git(&sb.path().join("seed/sub"), &["-c", ALLOW, "fetch", "-q"]);
-        team_moves(&sb, "sub", &to);
-        pull_by_hand(&sb, ago, &col);
-        let mut args = vec!["-c", ALLOW, "submodule", "update", "-q", "--init"];
-        args.extend(recursive.then_some("--recursive"));
-        sb.git_ago(ago - 100, &col, &args);
-    };
-    update(7000, true);
-    assert!(clean(&sb, &col));
+    newest_lib(sb, 7000, &col, true);
+    assert!(clean(sb, &col));
+    col
+}
+
+/// `git submodule update` without `--recursive` leaves the submodules of a submodule where they
+/// were. No commit here could change that.
+#[test]
+fn a_submodule_of_a_submodule_does_not_stop_sync() {
+    let sb = Sandbox::new();
+    let col = with_inner(&sb);
+    let (lib, inner) = (sb.path().join("lib"), sb.path().join("inner"));
     write(&inner, "i.yml", "2\n");
     sb.commit_all(&inner, "two");
     sb.git(
@@ -1154,7 +1163,7 @@ fn a_submodule_of_a_submodule_does_not_stop_sync() {
         &["-c", ALLOW, "pull", "-q", "--ff-only", "origin", "main"],
     );
     sb.commit_all(&lib, "inner moved");
-    update(6000, false);
+    newest_lib(&sb, 6000, &col, false);
     assert_eq!(sb.git(&col, &["status", "--porcelain"]), " M sub\n");
     assert!(!is_dirty(&col, &sb.options()).unwrap());
     assert!(
@@ -1214,50 +1223,43 @@ fn a_file_for(sb: &Sandbox, rel: &str, file: &str) -> String {
     tip
 }
 
-/// Every pull, and a switch to a branch at the team's commit.
-const MOVES: [&str; 4] = ["rebase", "pull", "squash", "switch"];
+/// Every pull, and a switch to a branch at the team's commit that is here or only on the server.
+const MOVES: [&str; 5] = ["rebase", "pull", "squash", "switch", "switch to remote"];
 
-/// Goes to the team's commit by `way`. An error is the folder that a refusal names, with what it
-/// says about a submodule coming there and about tracked files.
-fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), (String, bool, bool)> {
-    let (copies, flag, opts) = (
-        sb.path().join("copies"),
-        CancelFlag::new(),
-        sb.options_ago(ago),
-    );
+/// Goes to the team's commit by `way`. An error is the submodule that a refusal names.
+fn go(sb: &Sandbox, way: &str, col: &Path, ago: u64) -> Result<(), String> {
+    let (copies, flag) = (sb.path().join("copies"), CancelFlag::new());
+    let opts = sb.options_ago(ago);
     let done = match way {
         "rebase" => rebase_pull(col, &copies, &flag, &opts).map(drop),
         "pull" => apinata_core::pull(col, &flag, &opts).map(drop),
         "squash" => squash_unpushed(col, "m", &copies, &flag, &opts).map(drop),
         _ => {
-            sb.git(col, &["fetch", "-q"]);
-            sb.git(
-                col,
-                &["branch", "-q", "-f", "--no-track", "next", "origin/main"],
-            );
+            sb.git(col, &["-c", ALLOW, "fetch", "-q"]);
+            let here = way == "switch";
+            if here {
+                let make = ["branch", "-q", "-f", "--no-track", "next", "origin/main"];
+                sb.git(col, &make);
+            } else {
+                let make = ["push", "-q", "origin", "origin/main:refs/heads/next"];
+                sb.git(col, &make);
+            }
             let rows = branches(col, &sb.options()).unwrap();
-            let next = rows
-                .iter()
-                .find(|row| row.local.as_deref() == Some("next"))
-                .unwrap();
-            return match switch_branch(col, next, &opts) {
+            let next = rows.iter().find(|row| match &row.upstream {
+                _ if here => row.local.as_deref() == Some("next"),
+                Some(upstream) => upstream.name == "next",
+                None => false,
+            });
+            return match switch_branch(col, next.unwrap(), &opts) {
                 Ok(_) => Ok(()),
-                Err(SwitchError::RepositoryInTheWay {
-                    path,
-                    submodule,
-                    tracked,
-                }) => Err((path, submodule, tracked)),
-                Err(other) => panic!("{other:?}"),
+                Err(SwitchError::SubmoduleInTheWay { path }) => Err(path),
+                Err(other) => panic!("{way}: {other:?}"),
             };
         }
     };
     match done {
         Ok(()) => Ok(()),
-        Err(SyncError::RepositoryInTheWay {
-            path,
-            submodule,
-            tracked,
-        }) => Err((path, submodule, tracked)),
+        Err(SyncError::SubmoduleInTheWay { path }) => Err(path),
         Err(other) => panic!("{way}: {other:?}"),
     }
 }
@@ -1271,10 +1273,20 @@ fn refused(sb: &Sandbox, way: &str, col: &Path, rel: &str, ago: u64) {
         (status, rev(sb, &col.join(rel), "HEAD"), snapshot(col))
     };
     let before = at();
-    let got = go(sb, way, col, ago);
-    assert_eq!(got, Err((rel.to_owned(), false, false)), "{way}");
+    assert_eq!(go(sb, way, col, ago), Err(rel.to_owned()), "{way}");
     assert_eq!(at(), before, "{way}");
     assert!(!marked(sb, col), "no move was recorded");
+}
+
+/// Sends the commit that the submodule at `sub` is at to a branch of its own.
+fn push_mine(sb: &Sandbox, sub: &Path) {
+    sb.git(sub, &["push", "-q", "origin", "HEAD:refs/heads/mine"]);
+}
+
+/// The command that a refusal names.
+fn update_all(sb: &Sandbox, ago: u64, col: &Path) {
+    let update = ["-c", ALLOW, "submodule", "update", "--init", "--recursive"];
+    sb.git_ago(ago, col, &update);
 }
 
 /// It isn't clear that I moved the submodule, so nothing stops for that. The file would still take
@@ -1295,14 +1307,12 @@ fn a_file_for_a_submodule_with_a_commit_of_mine_is_refused() {
             let tip = a_file_for(&sb, rel, file);
             refused(&sb, way, &col, rel, 5000);
             // What the refusal says to do lets it through.
-            empty(&sb, &sub);
+            push_mine(&sb, &sub);
+            update_all(&sb, 4500, &col);
             go(&sb, way, &col, 4000).unwrap();
             assert_eq!(rev(&sb, &col, "HEAD"), tip);
             assert_eq!(text(&col, file), "theirs\n");
-            assert_eq!(text(&sb.path().join("away"), "s.yml"), "mine\n");
-            let store = col.join(".git/modules").join(rel);
-            let kind = ["--git-dir=.", "--work-tree=.", "cat-file", "-t", &mine];
-            assert_eq!(sb.git(&store, &kind), "commit\n");
+            assert_eq!(rev(&sb, &sb.path().join("lib"), "mine"), mine);
         }
     }
 }
@@ -1341,5 +1351,87 @@ fn a_file_for_a_submodule_that_cannot_be_compared_is_refused() {
         PULLS[0](&sb, &col, &sb.options_ago(6000));
         a_file_for(&sb, "sub", "sub");
         refused(&sb, way, &col, "sub", 5000);
+        update_all(&sb, 4500, &col);
+        go(&sb, way, &col, 4000).unwrap();
+        assert_eq!(text(&col, "sub"), "theirs\n");
     }
+}
+
+/// Only the submodule inside `sub` has a commit of mine, which git deletes with the rest.
+#[test]
+fn a_file_for_a_submodule_with_a_commit_of_mine_further_in_is_refused() {
+    for staged in [false, true] {
+        for way in MOVES {
+            let sb = Sandbox::new();
+            let col = with_inner(&sb);
+            let (sub, inner) = (col.join("sub"), col.join("sub/in"));
+            write(&inner, "i.yml", "mine\n");
+            sb.git_ago(6000, &inner, &["commit", "-q", "-a", "-m", "mine"]);
+            let mine = rev(&sb, &inner, "HEAD");
+            if staged {
+                sb.git(&sub, &["add", "in"]);
+            }
+            let tip = a_file_for(&sb, "sub", "sub");
+            refused(&sb, way, &col, "sub", 5000);
+            assert_eq!(rev(&sb, &inner, "HEAD"), mine);
+            // What the refusal says to do lets it through.
+            if staged {
+                sb.git_ago(4800, &sub, &["commit", "-q", "-m", "mine"]);
+                push_mine(&sb, &sub);
+            }
+            push_mine(&sb, &inner);
+            update_all(&sb, 4500, &col);
+            go(&sb, way, &col, 4000).unwrap();
+            assert_eq!(rev(&sb, &col, "HEAD"), tip);
+            assert_eq!(text(&col, "sub"), "theirs\n");
+            assert_eq!(rev(&sb, &sb.path().join("inner"), "mine"), mine);
+        }
+    }
+}
+
+/// With the setting `submodule.recurse` git moves the folders of submodules along. The team moves
+/// `sub`, or takes it away if `gone`, and mine has to stay as it is.
+fn stays_with_recursion(gone: bool, committed: bool) {
+    for way in MOVES {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        let sub = col.join("sub");
+        if committed {
+            // A file that no other commit has, so git sees no conflict.
+            write(&sub, "mine.yml", "mine\n");
+            sb.git(&sub, &["add", "mine.yml"]);
+            sb.git_ago(7000, &sub, &["commit", "-q", "-m", "mine"]);
+            team_moves(&sb, "sub", &ids[2]);
+            pull_by_hand(&sb, 6000, &col);
+        } else {
+            write(&sub, "s.yml", "mine\n");
+        }
+        let before = (rev(&sb, &sub, "HEAD"), snapshot(&sub));
+        sb.git(&col, &["config", "submodule.recurse", "true"]);
+        if gone {
+            a_file_for(&sb, "sub", "other.yml");
+        } else {
+            team_moves(&sb, "sub", &ids[3]);
+        }
+        go(&sb, way, &col, 5000).unwrap();
+        let tip = rev(&sb, &sb.path().join("seed"), "HEAD");
+        assert_eq!(rev(&sb, &col, "HEAD"), tip, "{way}");
+        assert_eq!((rev(&sb, &sub, "HEAD"), snapshot(&sub)), before, "{way}");
+    }
+}
+
+#[test]
+fn recursion_leaves_a_submodule_with_my_commit_where_it_is() {
+    stays_with_recursion(false, true);
+}
+
+#[test]
+fn recursion_leaves_a_submodule_with_my_commit_that_the_team_took_away() {
+    stays_with_recursion(true, true);
+}
+
+#[test]
+fn recursion_leaves_a_submodule_with_my_edit() {
+    stays_with_recursion(false, false);
+    stays_with_recursion(true, false);
 }

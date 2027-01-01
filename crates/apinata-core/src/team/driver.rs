@@ -877,7 +877,7 @@ impl Driver {
             };
             let (result, fetch) = match result {
                 Ok(done) => (Ok(done), false),
-                Err(stop) => (Err(stop.error), stop.fetch),
+                Err(stop) => (Err(*stop.error), stop.fetch),
             };
             match result {
                 Err(SyncError::Dirty) if writes && tries < DIRTY_RETRIES => tries += 1,

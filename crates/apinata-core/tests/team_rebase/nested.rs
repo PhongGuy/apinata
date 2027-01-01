@@ -539,23 +539,41 @@ fn a_pull_without_one_makes_no_list_for_it() {
 }
 
 #[test]
+fn the_text_about_a_submodule_says_to_push_first() {
+    let want = |whose| {
+        format!(
+            "Nothing was changed: {whose} has a file in the place of the submodule a/sub, and the \
+             folder a/sub on this computer may have commits that your branch's version of it lacks. \
+             Commit and push what you changed in it or in a submodule inside it. Then run git \
+             submodule update --init --recursive in the top folder of your git repository, and try \
+             again."
+        )
+    };
+    let path = || "a/sub".to_owned();
+    let error = SyncError::SubmoduleInTheWay { path: path() };
+    let message = want("your team");
+    assert_eq!(error.to_string(), message);
+    assert_eq!(
+        classify(&error),
+        SyncFailure::RepositoryInTheWay { message }
+    );
+    let error = SwitchError::SubmoduleInTheWay { path: path() };
+    assert_eq!(error.to_string(), want("the branch"));
+}
+
+#[test]
 fn the_text_says_what_the_team_has_and_what_to_do() {
     let start = "but the folder a/sub on this computer is a git repository of its own. Going on \
-                 could change what your team has there";
+                 could change what your team has there.";
     // With `.git` gone first, or inside the same repository, sync would take the rest for new files.
     let all = "Move everything in it to a folder outside your collection's git repository, hidden \
                files too and .git last, and leave a/sub itself empty. Then try again.";
     let only_git = "Move a/sub/.git to a folder outside your collection's git repository and leave \
                     the other files in a/sub where they are. Then try again.";
-    // The files may be below the folder, or one file in its place, which would take it away.
-    let (files, or_mine) = (
-        "one or more files in the place of",
-        " or what you have in that folder",
-    );
-    for (submodule, tracked, has, mine, advice) in [
-        (false, false, files, or_mine, all),
-        (true, false, "a submodule at", "", all),
-        (true, true, "a submodule at", "", only_git),
+    for (submodule, tracked, has, advice) in [
+        (false, false, "files in", all),
+        (true, false, "a submodule at", all),
+        (true, true, "a submodule at", only_git),
     ] {
         let path = || "a/sub".to_owned();
         let error = SyncError::RepositoryInTheWay {
@@ -563,8 +581,7 @@ fn the_text_says_what_the_team_has_and_what_to_do() {
             submodule,
             tracked,
         };
-        let want =
-            format!("Nothing was changed: your team has {has} a/sub, {start}{mine}. {advice}");
+        let want = format!("Nothing was changed: your team has {has} a/sub, {start} {advice}");
         assert_eq!(error.to_string(), want);
         let message = want;
         assert_eq!(
@@ -576,8 +593,7 @@ fn the_text_says_what_the_team_has_and_what_to_do() {
             submodule,
             tracked,
         };
-        let want =
-            format!("Nothing was changed: the branch has {has} a/sub, {start}{mine}. {advice}");
+        let want = format!("Nothing was changed: the branch has {has} a/sub, {start} {advice}");
         assert_eq!(error.to_string(), want);
     }
 }
@@ -680,7 +696,7 @@ fn a_named_command_says_to_move_my_repository_first() {
     repository(&sb, &col, "own");
     let got = crate::rewritten_history::hand(&sb, &col);
     assert!(
-        matches!(&got, Err(SyncError::Rewritten { paths, .. }) if *paths == ["own"]),
+        matches!(&got, Err(SyncError::Rewritten { paths, .. }) if **paths == ["own"]),
         "{got:?}"
     );
 }

@@ -12,15 +12,15 @@ use super::branch::{self, Untracked};
 use super::dotenv::printed;
 use super::nested;
 use super::settle::{self, shown};
-use super::submodules::contains;
+use super::submodules::{changed_inside, contains};
 use super::sync::{failed, from_git, from_switch};
 use super::twins::{self, Entry};
 use super::{GitOptions, SwitchError, SyncError, run};
 
 /// `InTheWay` when moving the files from `local` to `target` would replace a file of the person's
 /// that git does not track here, `RepositoryInTheWay` when it would write into a git repository of
-/// its own or replace a submodule that may have a commit of the person's; `Dirty` when git also
-/// shows changes. Changes nothing.
+/// its own, `SubmoduleInTheWay` when it would replace a submodule that may have a commit of the
+/// person's; `Dirty` when git also shows changes. Changes nothing.
 pub(super) fn refuse_own(
     root: &Path,
     local: &str,
@@ -42,6 +42,7 @@ pub(super) fn refuse_own(
             submodule,
             tracked,
         },
+        Stop::Submodule(path) => SyncError::SubmoduleInTheWay { path },
         Stop::Files(own) => {
             let paths: BTreeSet<String> = own.into_iter().map(|own| own.name).collect();
             SyncError::InTheWay {
@@ -57,6 +58,8 @@ pub(super) struct Lost {
     pub(super) paths: Vec<String>,
     /// The folders among them that are git repositories of their own.
     pub(super) repositories: Vec<String>,
+    /// Submodules that a file would replace although they may have commits that the branch lacks.
+    pub(super) submodules: Vec<String>,
 }
 
 /// The files that a command in a terminal would replace or delete although git does not track them
@@ -142,17 +145,20 @@ pub(super) fn lost_to_a_command(
     };
     paths.retain(outside);
     repositories.retain(outside);
+    let mut submodules = replaced_submodules(&top, &moved, opts)?;
+    submodules.retain(|path| outside(path) && !all.contains(path));
     paths.extend(repositories.iter().cloned());
     Ok(Lost {
         paths: paths.into_iter().collect(),
         repositories: repositories.into_iter().collect(),
+        submodules,
     })
 }
 
 /// `WouldOverwrite` when a switch from HEAD to `target` would replace a file that git does not
 /// track here, which git itself does without a word in and around submodules, and
-/// `RepositoryInTheWay` when it would write into a git repository of its own or replace a submodule
-/// that may have a commit of the person's. Changes nothing.
+/// `RepositoryInTheWay` when it would write into a git repository of its own. `SubmoduleInTheWay`
+/// when it would replace a submodule that may have a commit of the person's. Changes nothing.
 pub(super) fn refuse_switch(
     root: &Path,
     target: &str,
@@ -181,6 +187,7 @@ pub(super) fn refuse_switch(
             submodule,
             tracked,
         }),
+        Some(Stop::Submodule(path)) => Err(SwitchError::SubmoduleInTheWay { path }),
         Some(Stop::Files(own)) => Err(SwitchError::WouldOverwrite {
             paths: own.into_iter().map(|own| own.name).collect(),
         }),
@@ -208,10 +215,13 @@ enum Stop {
     Repository(Mixed),
     /// At least one file.
     Files(BTreeSet<Own>),
+    /// Its commits would go out of sight.
+    Submodule(String),
 }
 
 /// What moving from `local` to `target` would mix or replace. The repository is told first, since
-/// emptying it also moves the files in it out of the way.
+/// emptying it also moves the files in it out of the way. Files come before a submodule, since what
+/// is told about that one may replace an edited file.
 fn stopped_by(
     root: &Path,
     local: &str,
@@ -225,11 +235,14 @@ fn stopped_by(
         return Ok(Some(Stop::Repository(mixed)));
     }
     let own = in_the_way(&top, &moved, by, opts)?;
-    Ok((!own.is_empty()).then_some(Stop::Files(own)))
+    if !own.is_empty() {
+        return Ok(Some(Stop::Files(own)));
+    }
+    let replaced = replaced_submodules(&top, &moved, opts)?;
+    Ok(replaced.into_iter().next().map(Stop::Submodule))
 }
 
-/// A git repository of its own in the way of a move: files would go below it or replace it, or a
-/// submodule would come to it.
+/// A git repository of its own in the way of a move: files would go below it, or a submodule to it.
 struct Mixed {
     path: String,
     submodule: bool,
@@ -237,8 +250,7 @@ struct Mixed {
     tracked: bool,
 }
 
-/// The git repositories of their own that the move would put files below or a submodule at, and the
-/// submodules that a file would replace although they may have a commit that the team's lacks. Files
+/// The git repositories of their own that the move would put files below or a submodule at. Files
 /// may go into one that git ignores and into a tracked folder with a `.git`, so git is asked for its
 /// list, but only when a `.git` lies above something new.
 fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>, SyncError> {
@@ -276,15 +288,6 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
             }
         }
     }
-    for old in &moved.left {
-        // Without a file in its place the folder stays, and with it what was committed there.
-        if is_repository(top, &old.rel)?
-            && is_replaced(top, &old.rel, &moved.new)?
-            && !contains(top, &old.name, &old.commit, "HEAD", opts)
-        {
-            found.push(mixed(&old.rel, false));
-        }
-    }
     for new in &moved.new {
         let Some(commit) = &new.arrives else {
             continue;
@@ -302,6 +305,27 @@ fn mixed_with(top: &Path, moved: &Moved, opts: &GitOptions) -> Result<Vec<Mixed>
         if tracked || in_place()?.as_ref() != Some(commit) {
             let mixed = mixed(&new.rel, true);
             found.push(Mixed { tracked, ..mixed });
+        }
+    }
+    Ok(found)
+}
+
+/// The submodules that a file would replace although they, or one inside them, may have a commit
+/// that the branch's version lacks.
+fn replaced_submodules(
+    top: &Path,
+    moved: &Moved,
+    opts: &GitOptions,
+) -> Result<Vec<String>, SyncError> {
+    let mut found = Vec::new();
+    for old in &moved.left {
+        // Without a file in its place the folder stays, and with it what was committed there.
+        if is_repository(top, &old.rel)?
+            && is_replaced(top, &old.rel, &moved.new)?
+            && (!contains(top, &old.name, &old.commit, "HEAD", opts)
+                || changed_inside(top, &old.name, opts))
+        {
+            found.push(shown(&old.rel));
         }
     }
     Ok(found)

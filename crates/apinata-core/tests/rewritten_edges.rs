@@ -1218,3 +1218,40 @@ fn a_backup_branch_does_not_end_the_protection_of_main() {
         assert!(!main.contains(SECRET), "{days}");
     }
 }
+
+/// The command would delete the folder, and moved elsewhere it would lose its git folder.
+#[test]
+fn a_named_command_asks_to_push_what_a_submodule_has() {
+    let sb = Sandbox::new();
+    let col = with_submodule(&sb);
+    let seed = sb.path().join("seed");
+    edit(&sb, &seed, &[("s.yml", Some("token: sk-live-7f3a\n"))]);
+    sb.git(&seed, &["push", "-q", "origin", "main"]);
+    hand(&sb, &col).unwrap();
+    local_commit(&sb, &col, "mine.txt");
+    write(&col, "sub/s.yml", "mine\n");
+    sb.commit_all(&col.join("sub"), "mine");
+    sb.git(&seed, &["reset", "-q", "--hard", "HEAD~1"]);
+    sb.git(&seed, &["push", "-q", "--force", "origin", "main"]);
+    remove_submodule(&sb, &[("sub", Some("theirs\n"))]);
+
+    let error = hand(&sb, &col).unwrap_err();
+    assert_eq!(in_its_way(&error), (&[][..], &[][..]));
+    let text = error.to_string();
+    let asks = "\nFirst commit and push what you changed in the submodule sub or in a submodule \
+                inside it, and run git submodule update --init --recursive in the top folder of \
+                your git repository: the command would replace it with a file, and there may be \
+                commits that your branch's version lacks.\nTo take over";
+    assert!(text.contains(asks), "{text}");
+
+    let push = ["push", "-q", "origin", "HEAD:refs/heads/mine"];
+    sb.git(&col.join("sub"), &push);
+    let allow = "protocol.file.allow=always";
+    let update = ["-c", allow, "submodule", "update", "--init", "--recursive"];
+    sb.git(&col, &update);
+    let error = hand(&sb, &col).unwrap_err();
+    asks_to_move(&error.to_string(), "");
+    let (way, _) = refused::<()>(Err(error));
+    run_named(&sb, &col, &way);
+    assert_eq!(fs::read_to_string(col.join("sub")).unwrap(), "theirs\n");
+}

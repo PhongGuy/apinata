@@ -2,7 +2,6 @@
 
 use super::case_pairs::{ignores_case, pulled, squashed, theirs, there_and_back};
 use super::half_done::{marked, snapshot, text};
-use super::nested::empty;
 use super::*;
 
 use std::collections::BTreeMap;
@@ -379,14 +378,13 @@ fn a_commit_in_a_submodule_survives() {
         }
         let got = pulled(&sb, &col);
         assert!(
-            matches!(&got, Err(SyncError::RepositoryInTheWay { path, submodule: false, tracked: false })
-                if path == "sub"),
+            matches!(&got, Err(SyncError::SubmoduleInTheWay { path }) if path == "sub"),
             "{got:?}"
         );
         assert_eq!(at(), before);
         assert!(!marked(&sb, &col), "no move was recorded");
     }
-    empty(&sb, &col.join("sub"));
+    sb.git(&col.join("sub"), &["checkout", "-q", "--detach", "HEAD~1"]);
     pulled(&sb, &col).unwrap();
     assert_eq!(text(&col, "sub"), "a\n");
     let kept = sb.path().join("sub.git");
