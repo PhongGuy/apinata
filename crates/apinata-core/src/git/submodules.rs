@@ -435,7 +435,7 @@ fn history(
 
 /// Whether only the person can have added a submodule that no entry has: HEAD is the newest entry and
 /// nothing is open that stages other people's work. Gives a branch without a commit or a log its
-/// one empty entry.
+/// one empty entry, if the repository has no ref at all.
 fn by_hand(top: &Path, history: &mut History, options: &GitOptions) -> Result<bool, GitError> {
     let tree = full_id(top, "HEAD^{tree}", options)?;
     let paths = run::git_paths(top, options, &STATE).unwrap_or_default();
@@ -451,6 +451,11 @@ fn by_hand(top: &Path, history: &mut History, options: &GitOptions) -> Result<bo
         return Ok(history.entries.first().is_some_and(|last| last.id == tree));
     }
     if there(head_log) {
+        return Ok(false);
+    }
+    // With the logs switched off, a branch started without a commit beside others looks new too.
+    let refs = run::git(&["for-each-ref", "--count=1"], top, options)?;
+    if !(refs.status.success() && refs.stdout.is_empty() && refs.stderr.is_empty()) {
         return Ok(false);
     }
     let id = EMPTY_TREE.to_owned();
@@ -490,7 +495,8 @@ fn commits(out: &[u8]) -> Result<HashMap<(String, Vec<u8>), String>, GitError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, KEPT, chosen, commits, differing};
+    use super::super::testbed::Bed;
+    use super::{Entry, KEPT, chosen, commits, differing, look, team_tips};
 
     /// Ids and times, newest first.
     type Log<'a> = &'a [(&'a str, u64)];
@@ -640,5 +646,48 @@ mod tests {
         );
         assert_eq!((at("t2", b"a"), at("t3", b"a")), (None, Some(C.into())));
         assert_eq!(at("t3", b"b"), None, "a file");
+    }
+
+    /// With the logs switched off, a branch without a commit looks the same whether the repository
+    /// is new or the submodule came from another branch.
+    #[test]
+    fn without_a_log_only_a_new_repository_never_had_a_submodule() {
+        for new in [true, false] {
+            let mut bed = Bed::new();
+            let now = team_tips::now();
+            let mut git = |ago: u64, args: &[&str]| {
+                let date = format!("{} +0000", now - ago);
+                bed.opts = bed.opts.clone().env("GIT_COMMITTER_DATE", date);
+                bed.git(args)
+            };
+            git(9000, &["config", "core.logAllRefUpdates", "false"]);
+            git(9000, &["init", "-q", "sub"]);
+            git(9000, &["-C", "sub", "config", "user.name", "Test"]);
+            git(
+                9000,
+                &["-C", "sub", "config", "user.email", "t@example.com"],
+            );
+            for ago in [9000, 8000] {
+                let commit = ["-C", "sub", "commit", "-q", "--allow-empty", "-m", "x"];
+                git(ago, &commit);
+            }
+            let team = git(8000, &["-C", "sub", "rev-parse", "HEAD"]);
+            let entry = format!("160000,{},sub", team.trim());
+            git(7000, &["update-index", "--add", "--cacheinfo", &entry]);
+            if !new {
+                git(7000, &["commit", "-q", "-m", "the team's"]);
+            }
+            git(5000, &["-C", "sub", "checkout", "-q", "HEAD^"]);
+            if !new {
+                git(4000, &["checkout", "-q", "--orphan", "other"]);
+            }
+            assert!(!bed.root.join(".git/logs/HEAD").exists());
+            let look = look(&bed.root, &[b"sub".to_vec()], &bed.opts).unwrap();
+            let moved: Vec<_> = look.moved.iter().map(|one| one.path.as_slice()).collect();
+            match new {
+                true => assert_eq!((moved, look.left.len()), (vec![&b"sub"[..]], 0)),
+                false => assert_eq!((moved, look.left), (vec![], vec![b"sub".to_vec()])),
+            }
+        }
     }
 }
