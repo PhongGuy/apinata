@@ -154,6 +154,7 @@ fn settings_are_marked_while_a_box_holds_text(cx: &mut TestAppContext) {
     let folder = Target::Folder(ip("sub"));
     assert_eq!(waiting(cx, &s, &folder), Some(Waiting::Typing));
     assert!(marked(cx, &s));
+    assert!(present(cx, s.win, marker_id("dirty", &row("sub"))));
     for (n, (extra, _)) in settings_boxes().into_iter().enumerate() {
         let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{extra}"))]);
         let s = started(cx, &col);
@@ -161,6 +162,7 @@ fn settings_are_marked_while_a_box_holds_text(cx: &mut TestAppContext) {
         let now = waiting(cx, &s, &Target::Collection);
         assert_eq!(now, Some(Waiting::Typing), "{n}");
         assert!(marked(cx, &s), "{n}");
+        assert!(present(cx, s.win, marker_id("dirty", &row(""))), "{n}");
     }
 }
 

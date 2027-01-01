@@ -3860,7 +3860,7 @@ impl Render for Sidebar {
                                     };
                                     // Like a folder's run button, the actions show on hover or on the
                                     // selected row of a focused tree, and float at rest so the name
-                                    // runs to the edge; beside a roll-up dot they keep their room.
+                                    // runs to the edge; beside a dot they keep their room.
                                     let rolled = rollup.contains(&n.id) && !n.expanded;
                                     let actions = h_flex()
                                         .items_center()
@@ -3900,7 +3900,10 @@ impl Render for Sidebar {
                                     let over = hovered.as_ref() == Some(&id);
                                     let slot =
                                         run_slot(actions, selected && tree_focused).hovered(over);
-                                    let actions = if rolled { slot } else { slot.overlay() };
+                                    let actions = match rolled || n.dirty {
+                                        true => slot,
+                                        false => slot.overlay(),
+                                    };
                                     let hover_view = view.clone();
                                     let hover_id = id.clone();
                                     item.on_hover(move |&entered, _, cx| {
@@ -3952,6 +3955,11 @@ impl Render for Sidebar {
                                                         ui::rollup_dot(
                                                             marker_id("rollup", &n.id).into(),
                                                         )
+                                                    }))
+                                                    .children(n.dirty.then(|| {
+                                                        ui::dirty_dot(marker_id("dirty", &n.id))
+                                                            .test_support()
+                                                            .when(rolled, |d| d.ml(style::SPACE_2))
                                                     }))
                                                     .child(actions),
                                             ),
@@ -5128,9 +5136,7 @@ fn rolled_up(nodes: &[Node], git: &HashMap<PathBuf, Arc<GitChanges>>) -> HashSet
             if inside && n.kind != NodeKind::Request {
                 out.insert(n.id.clone());
             }
-            // A collection's own flag is its settings file, which has no row of its own.
-            let own = n.kind != NodeKind::Collection && (n.dirty || git_change(git, n).is_some());
-            any |= inside || own;
+            any |= inside || n.dirty || git_change(git, n).is_some();
         }
         any
     }
