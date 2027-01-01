@@ -20,6 +20,7 @@ use crate::team_rebase::moved_away::renamed;
 use crate::team_rebase::nested::{
     empty, remove_submodule, repository, tracked_for_a_submodule, with_submodule,
 };
+use crate::team_rebase::submodules::{shared_submodule, team_moves};
 use crate::team_rebase::{base_with, teammate};
 
 use std::path::{Path, PathBuf};
@@ -936,6 +937,50 @@ fn a_repository_of_its_own_is_named_and_sync_goes_on() {
     std::fs::rename(a.join("own"), sb.path().join("away")).unwrap();
     sync.changed();
     wait("the end of it", || sync.status().left_out.is_empty());
+}
+
+#[test]
+fn a_renamed_submodule_left_behind_is_named() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    team_moves(&sb, "sub", &ids[2]);
+    sb.git_ago(6000, &col, &["pull", "-q", "--ff-only"]);
+    sb.git(&col, &["mv", "sub", "renamed"]);
+    let sync = start(config(&sb, &col, Role::Write).base_options(sb.options_ago(50)));
+    wait("the name", || {
+        sync.status().submodules.left_out == ["renamed"]
+    });
+    let top = std::fs::canonicalize(sync.status().submodules.top).unwrap();
+    assert_eq!(top, std::fs::canonicalize(&col).unwrap());
+}
+
+/// I took the submodule back to an older commit. That stays told when a save during the fetch makes
+/// the pull commit once more before anything is shown.
+#[cfg(unix)]
+#[test]
+fn a_submodule_set_back_is_told_even_if_a_save_races_the_pull() {
+    for (raced, name) in [(false, "sub"), (true, "sub"), (false, "renamed")] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        sb.git_ago(5000, &col.join("sub"), &["checkout", "-q", &ids[0]]);
+        if name != "sub" {
+            sb.git(&col, &["mv", "sub", name]);
+        }
+        let save = "[ -e \"$dir/once\" ] || { : > \"$dir/once\"; echo r > raced.yml; }";
+        let (opts, _) = wrapped(&sb, "races", "fetch", if raced { save } else { ":" }, "");
+        let opts = opts.env("GIT_AUTHOR_DATE", sb.date(50));
+        let opts = opts.env("GIT_COMMITTER_DATE", sb.date(50));
+        let sync = start(config(&sb, &col, Role::Write).base_options(opts));
+        wait("the submodule there", || {
+            origin(&sb, &["rev-parse", &format!("main:{name}")])
+                .is_some_and(|at| at.trim() == ids[0])
+                && settled(&sync)
+        });
+        assert_eq!(origin_has(&sb, "raced.yml", "r"), raced);
+        let told = sync.status().submodules;
+        assert_eq!(told.behind, [name], "raced: {raced}");
+        assert!(told.left_out.is_empty() && told.top.is_dir(), "{told:?}");
+    }
 }
 
 #[cfg(unix)]

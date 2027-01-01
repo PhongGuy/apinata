@@ -176,8 +176,29 @@ struct Shared {
     /// What the latest commit left out, for the next `publish`. Put into `status` right away it
     /// would look published already, and nobody would be told.
     left_out: LeftOut,
+    /// Whether `publish` has shown `left_out`.
+    told: bool,
     queued: usize,
     in_flight: bool,
+}
+
+impl Shared {
+    /// Takes what a commit left out. A submodule that an earlier one set back is kept until it was
+    /// shown, since a pull may commit more than once before that.
+    fn leave_out(&mut self, latest: LeftOut) {
+        let before = std::mem::replace(&mut self.left_out, latest).submodules;
+        let told = std::mem::replace(&mut self.told, false);
+        if told || before.behind.is_empty() {
+            return;
+        }
+        let now = &mut self.left_out.submodules;
+        now.top = before.top;
+        for name in before.behind {
+            if !now.behind.contains(&name) {
+                now.behind.push(name);
+            }
+        }
+    }
 }
 
 type SharedState = Arc<(Mutex<Shared>, Condvar)>;
@@ -335,6 +356,7 @@ impl TeamSync {
             Mutex::new(Shared {
                 status,
                 left_out: LeftOut::default(),
+                told: true,
                 queued: 0,
                 in_flight: false,
             }),
@@ -801,7 +823,7 @@ impl Driver {
     fn commit(&self) -> Result<bool, Outcome> {
         let event = match commit_all_naming(&self.config.root, COMMIT_MESSAGE, &self.opts) {
             Ok((made, left_out)) => {
-                lock(&self.shared).left_out = left_out;
+                lock(&self.shared).leave_out(left_out);
                 // The named command would take this commit out with nothing pointing at it.
                 if made.is_some()
                     && !self.settled
@@ -992,6 +1014,7 @@ impl Driver {
             }
             guard.status.left_out = guard.left_out.folders.clone();
             guard.status.submodules = guard.left_out.submodules.clone();
+            guard.told = true;
             if let Some(count) = count {
                 guard.status.unpushed = count;
             }
