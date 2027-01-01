@@ -1,8 +1,19 @@
 //! Boxes that hold their text back until Enter or until they are left, such as a title or a
 //! secret: the one way to watch such a box, so all of them send and wait by the same rule.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, Context, Entity, Subscription, Window};
+
+/// Has the open tabs tell again which of them hold text. Deferred by its callers, since it reads
+/// every open editor.
+pub(crate) fn publish(cx: &mut App) {
+    for area in crate::closing::tab_areas(cx) {
+        area.update(cx, |a, cx| a.publish_typing(cx));
+    }
+}
 
 /// Whether the text typed in a box of this view has to stay there, because its folder takes no
 /// edits now; the person hears of it as for any edit refused so.
@@ -34,22 +45,33 @@ pub(crate) fn watch<V: 'static>(
     held: impl Fn(&V, &App) -> bool + 'static,
     commit: impl Fn(&mut V, &Entity<InputState>, &mut Window, &mut Context<V>) + 'static,
 ) -> Subscription {
+    // Enter tells of a change as well. A publish then could find the box empty and its edit not
+    // sent yet, so one starts only behind the commit and what the views in between pass on.
+    let committing = Rc::new(Cell::new(false));
     cx.subscribe_in(
         input,
         window,
         move |view, input, event: &InputEvent, window, cx| {
             match event {
+                InputEvent::Change if committing.get() => {}
                 InputEvent::Change => {
                     if held(view, cx) {
                         keep_tab(cx);
                     }
+                    cx.defer(publish);
                 }
                 InputEvent::Blur if crate::closing::asking(window, cx) => {}
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {
                     if held(view, cx) && refused(cx) {
                         return;
                     }
+                    committing.set(true);
                     commit(view, input, window, cx);
+                    let committing = Rc::clone(&committing);
+                    cx.defer(move |cx| {
+                        committing.set(false);
+                        cx.defer(publish);
+                    });
                 }
                 _ => return,
             }

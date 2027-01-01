@@ -16,14 +16,14 @@ use std::path::Path;
 use std::sync::Arc;
 use support::*;
 
-const REQUEST_OAUTH2: &str = "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: http://127.0.0.1:9/a\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: http://127.0.0.1:9/token\n    credentials:\n      clientId: svc\n      clientSecret: \"{{old}}\"\n";
+pub(crate) const REQUEST_OAUTH2: &str = "info:\n  name: a\n  type: http\n  seq: 1\nhttp:\n  method: GET\n  url: http://127.0.0.1:9/a\n  auth:\n    type: oauth2\n    flow: client_credentials\n    accessTokenUrl: http://127.0.0.1:9/token\n    credentials:\n      clientId: svc\n      clientSecret: \"{{old}}\"\n";
 const OAUTH2: &str = "request:\n  auth:\n    type: oauth2\n    flow: resource_owner_password_credentials\n    accessTokenUrl: http://127.0.0.1:9/token\n    credentials:\n      clientId: svc\n      clientSecret: \"{{old}}\"\n    resourceOwner:\n      username: u\n      password: \"{{old}}\"\n";
-const PROXY: &str = "config:\n  proxy:\n    inherit: false\n    config:\n      protocol: http\n      hostname: 127.0.0.1\n      port: \"3128\"\n      auth:\n        username: u\n        password: \"{{old}}\"\n      bypassProxy: \"\"\n";
-const CERT: &str = "  clientCertificates:\n    - domain: a.test\n      type: pem\n      certificateFilePath: a.pem\n      privateKeyFilePath: a.key\n      passphrase: \"{{old}}\"\n";
+pub(crate) const PROXY: &str = "config:\n  proxy:\n    inherit: false\n    config:\n      protocol: http\n      hostname: 127.0.0.1\n      port: \"3128\"\n      auth:\n        username: u\n        password: \"{{old}}\"\n      bypassProxy: \"\"\n";
+pub(crate) const CERT: &str = "  clientCertificates:\n    - domain: a.test\n      type: pem\n      certificateFilePath: a.pem\n      privateKeyFilePath: a.key\n      passphrase: \"{{old}}\"\n";
 const HOSTS: &str = "extensions:\n  apinata:\n    hostOverrides:\n      - host: api.test\n        address: 127.0.0.1\n";
 
 // Every place `typed` could have landed: a file under the collection or the keychain store.
-fn leaks(dir: &Path, store: &MemoryStore, typed: &str) -> Vec<String> {
+pub(crate) fn leaks(dir: &Path, store: &MemoryStore, typed: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
@@ -60,7 +60,12 @@ fn type_uncommitted(cx: &mut TestAppContext, s: &Started, input: &Entity<InputSt
 }
 
 // Types `text` at the end of `input` keystroke by keystroke and leaves the focus there.
-fn type_keys(cx: &mut TestAppContext, s: &Started, input: &Entity<InputState>, text: &str) {
+pub(crate) fn type_keys(
+    cx: &mut TestAppContext,
+    s: &Started,
+    input: &Entity<InputState>,
+    text: &str,
+) {
     cx.update_window(s.win, |_, w, cx| {
         w.activate_window();
         input.read(cx).focus_handle(cx).focus(w, cx);

@@ -9,7 +9,9 @@ use crate::support::*;
 use apinata_app::command::{Command, Edit, MOVE_SLOT, Target};
 use apinata_app::oauth2_editor::OAuth2Field;
 use apinata_app::request_editor::Section;
+use apinata_app::shell::Shell;
 use apinata_app::sidebar::UndoDelete;
+use apinata_app::snapshot::Waiting;
 use apinata_core::{AuthSpec, OAuth2Flow, OAuth2Spec};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
@@ -139,9 +141,20 @@ fn held_back_edits_are_asked_about(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn text_still_in_a_box_is_asked_about(cx: &mut TestAppContext) {
     let (h, bin) = shell(cx, range_files());
-    let typing = vec![(h.root.clone(), Target::Request(ip("f/z.yml")))];
-    h.ws.update(cx, |w, cx| w.set_typing(typing, cx));
-    cx.run_until_parked();
+    let tab = open_tab(cx, &h.ws, &h.root, "f/z.yml");
+    frame(cx, h.win);
+    let ed = cx
+        .update_window(h.win, |_, w, cx| {
+            let root = w.root::<gpui_kit::base::Root>().flatten()?;
+            let shell = root.read(cx).view().clone().downcast::<Shell>().ok()?;
+            shell.read(cx).tab_area().read(cx).editor(tab).cloned()
+        })
+        .unwrap()
+        .expect("an editor");
+    crate::held_boxes::put_tag_in(cx, h.win, &ed);
+    let z = Target::Request(ip("f/z.yml"));
+    let why = ws_snap(cx, &h.ws, &h.root).waiting(&z);
+    assert_eq!(why, Some(Waiting::Typing));
     deleting_f_asks(cx, &h, &bin);
 }
 

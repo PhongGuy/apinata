@@ -14,6 +14,7 @@ use apinata_app::request_editor::RequestEditor;
 use apinata_app::snapshot::Waiting;
 use apinata_core::team::Role;
 use apinata_core::{ItemPath, RequestKind};
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use support::team::*;
@@ -260,7 +261,10 @@ fn typed_secret(cx: &mut TestAppContext) -> (tempfile::TempDir, Started, ItemPat
         oauth2.read(cx).input(OAuth2Field::ClientSecret).clone()
     });
     cx.update_window(s.win, |_, w, cx| {
-        secret.update(cx, |i, cx| i.set_value(SECRET, w, cx))
+        secret.update(cx, |i, cx| {
+            i.set_value(SECRET, w, cx);
+            cx.emit(InputEvent::Change);
+        })
     })
     .unwrap();
     cx.run_until_parked();

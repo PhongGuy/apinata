@@ -1045,6 +1045,8 @@ impl TabArea {
     // and rebuilt on the new path; request editors follow their tab by id and are kept. Runner
     // views are made at once, so a run can start before the tab is first drawn.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Deferred, since the editors take in the same change and may empty a box by it.
+        cx.defer(crate::held_text::publish);
         let ws = self.workspace.read(cx);
         // Runs on every notify, so it is one id compare and acts only on a real switch: the
         // Compare tab of the request left behind closes.
@@ -2375,6 +2377,12 @@ impl TabArea {
             .filter(|e| self.holds_unsent(e.id, cx))
             .filter_map(|e| Some((e.root.clone(), own_target(&e.kind)?)))
             .collect()
+    }
+
+    /// Tells the workspace which targets hold text now, in place of the ones it knew.
+    pub fn publish_typing(&self, cx: &mut Context<Self>) {
+        let typing = self.unsent_targets(None, cx);
+        self.workspace.update(cx, |w, cx| w.set_typing(typing, cx));
     }
 
     // Whether tab `id`'s request or settings editor holds text it has not sent.

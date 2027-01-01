@@ -953,6 +953,7 @@ mod typing_drafts;
 mod typing_keys;
 mod typing_preview;
 mod typing_read_only;
+mod typing_shown;
 mod typing_waits;
 mod ui_checkbox;
 mod ui_primitives;

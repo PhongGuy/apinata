@@ -828,6 +828,7 @@ impl ConfigEditor {
             self.send(Edit::Tags(tags), None, cx);
             sent = true;
         }
+        cx.defer(crate::held_text::publish);
         sent
     }
 

@@ -871,6 +871,8 @@ impl RequestEditor {
                         }
                         // A user pick supersedes any draft; undo refreshes leave it alone.
                         this.empty_custom_method(window, cx);
+                        // Emptying the field tells of no change, here and on Escape.
+                        cx.defer(crate::held_text::publish);
                         this.set_method(method, window, cx);
                     }
                 },
@@ -2071,6 +2073,7 @@ impl RequestEditor {
     /// Closes the custom method field without changing the method (Escape).
     pub fn cancel_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.empty_custom_method(window, cx);
+        cx.defer(crate::held_text::publish);
         self.custom_open = false;
         self.method_focus(cx).focus(window, cx);
         cx.notify();
@@ -2654,7 +2657,9 @@ impl RequestEditor {
             return false;
         }
         let secret = self.commit_pending_secret(cx);
-        self.commit_typed(cx) || secret
+        let typed = self.commit_typed(cx);
+        cx.defer(crate::held_text::publish);
+        typed || secret
     }
 
     /// As [`Self::commit_unsent`], but leaves a typed secret in its box.
@@ -2679,6 +2684,7 @@ impl RequestEditor {
                 (self.dispatch(edit, None, item, cx)).map(|command| SentMethod { command, text });
             sent |= self.custom_sent.is_some();
         }
+        cx.defer(crate::held_text::publish);
         self.commit_held_title(cx) || sent
     }
 
