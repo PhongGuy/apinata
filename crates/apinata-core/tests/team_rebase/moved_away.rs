@@ -641,7 +641,7 @@ fn git_is_asked_for_missing_files_only_beside_a_repository() {
         let asked = log.lines().filter(|l| l.contains(" diff-files "));
         assert_eq!(asked.count(), usize::from(beside), "{log}");
         assert!(
-            !log.contains("hash-object") && !log.contains("cat-file -e"),
+            !log.contains("hash-object") && !log.contains("cat-file"),
             "{log}"
         );
     }
