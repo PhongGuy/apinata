@@ -227,8 +227,11 @@ impl Render for ContractSection {
             .solid_ring(cx)
             .label("Fetch again")
             // A click does not blur the box, so the link shown is committed first: what is
-            // fetched is what the person sees.
+            // fetched is what the person sees. Where it has to stay in the box nothing is fetched.
             .on_click(cx.listener(|this, _, _, cx| {
+                if this.owed(cx).is_some() && held_text::refused(cx) {
+                    return;
+                }
                 this.commit(cx);
                 cx.emit(ContractRefetch);
             }));

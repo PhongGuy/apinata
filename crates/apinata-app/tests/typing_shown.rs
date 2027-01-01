@@ -1,7 +1,7 @@
 //! While a box holds text its tab and its sidebar row show the unsaved mark, a pull by key is
 //! refused, and nothing of a secret gets out.
 
-use crate::discard_drops_typing::{CERT, PROXY, REQUEST_OAUTH2, leaks, type_keys};
+use crate::discard_drops_typing::{CERT, OAUTH2, PROXY, REQUEST_OAUTH2, leaks, type_keys};
 use crate::git_support::{Sandbox, path_with, write};
 use crate::held_boxes::{act, boxes, folder_tag, holding, typed};
 use crate::support;
@@ -45,7 +45,11 @@ fn marked(cx: &mut TestAppContext, s: &Started) -> bool {
 }
 
 /// The settings of the collection at `s`, open on `section`.
-fn settings(cx: &mut TestAppContext, s: &Started, section: ConfigSection) -> Entity<ConfigEditor> {
+pub(crate) fn settings(
+    cx: &mut TestAppContext,
+    s: &Started,
+    section: ConfigSection,
+) -> Entity<ConfigEditor> {
     let tab = (s.ws).update(cx, |w, cx| {
         w.open_settings(&s.root, TabKind::Collection, cx)
     });
@@ -449,9 +453,8 @@ fn a_tag_being_composed_counts_as_typed(cx: &mut TestAppContext) {
     assert!(!holding(cx, &s), "sent, yet still counted");
 }
 
-// The edit that takes the box away is refused, so no snapshot follows it.
 #[gpui_kit::test]
-fn a_removed_certificate_takes_its_mark_along_in_a_read_only_folder(cx: &mut TestAppContext) {
+fn a_certificate_keeps_its_row_and_mark_in_a_read_only_folder(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let text = format!("{ROOT}config:\n{CERT}");
     let col = write_tree(&[("opencollection.yml", &text)]);
@@ -468,7 +471,15 @@ fn a_removed_certificate_takes_its_mark_along_in_a_read_only_folder(cx: &mut Tes
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(!holding(cx, &s), "the row is gone");
+    let row = network.read_with(cx, |n, cx| {
+        let box_ = n.cert_input(0, CertField::Passphrase);
+        box_.is_some_and(|i| *i.read(cx).value() == *"{{old}}x")
+    });
+    assert!(row, "the row or its text is gone");
+    assert_eq!(waiting(cx, &s, &Target::Collection), Some(Waiting::Typing));
+    cx.simulate_keystrokes(s.win, "backspace");
+    cx.run_until_parked();
+    assert!(!holding(cx, &s), "typed back, yet still counted");
     assert_eq!(waiting(cx, &s, &Target::Collection), None);
 }
 
@@ -506,6 +517,67 @@ fn a_refused_auth_type_leaves_the_text_and_its_mark(cx: &mut TestAppContext) {
     assert_eq!(mode, Some(AuthMode::OAuth2));
     assert!(holding(cx, &s), "the text is lost");
     assert_eq!(waiting(cx, &s, &a), Some(Waiting::Typing));
+}
+
+// A refused edit brings no snapshot, so the marks told anew with it are what has the settings
+// show the file's auth type again.
+#[gpui_kit::test]
+fn a_refused_auth_type_of_the_settings_is_undone_too(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let text = format!("{ROOT}{OAUTH2}");
+    let col = write_tree(&[("opencollection.yml", &text)]);
+    let (s, _store) = read_only(cx, &sb, &col);
+    let ed = settings(cx, &s, ConfigSection::Auth);
+    let auth = ed.read_with(cx, |e, _| e.auth().clone());
+    let input = auth.read_with(cx, |a, cx| {
+        let oauth2 = a.oauth2().read(cx);
+        oauth2.input(OAuth2Field::ClientSecret).clone()
+    });
+    type_keys(cx, &s, &input, "x");
+    cx.update_window(s.win, |_, w, cx| {
+        auth.update(cx, |a, cx| a.set_mode(AuthMode::Basic, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    let mode = auth.read_with(cx, |a, _| a.mode());
+    assert_eq!(mode, Some(AuthMode::OAuth2));
+    assert!(holding(cx, &s), "the text is lost");
+    assert_eq!(waiting(cx, &s, &Target::Collection), Some(Waiting::Typing));
+}
+
+// With a tag typed too the request stays marked, so nothing undoes the pick before the redraw
+// takes the caret out of the secret's box.
+#[gpui_kit::test]
+fn a_refused_auth_type_leaves_a_secret_typed_beside_a_tag(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", REQUEST_OAUTH2)]);
+    let (s, _store) = read_only(cx, &sb, &col);
+    let tag = &boxes()[4];
+    crate::held_boxes::show(cx, &s, tag);
+    pick_method(cx, &s, "POST");
+    crate::held_boxes::type_in(cx, &s, tag);
+    let input = secret_box(cx, &s);
+    type_keys(cx, &s, &input, "x");
+    let tab = s.ws.read_with(cx, |w, _| w.tabs().active().unwrap().id);
+    let ed = editor_of(cx, &s, tab);
+    let auth = ed.read_with(cx, |e, _| e.auth().clone());
+    cx.update_window(s.win, |_, w, cx| {
+        auth.update(cx, |a, cx| a.set_mode(AuthMode::Basic, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    frame(cx, s.win);
+    s.ws.update(cx, |_, cx| cx.notify());
+    frame(cx, s.win);
+    let mode = auth.read_with(cx, |a, _| a.mode());
+    assert_eq!(mode, Some(AuthMode::OAuth2));
+    let kept = input.read_with(cx, |i, _| *i.value() == *"{{old}}x");
+    assert!(kept, "the secret is lost");
+    let secret = ed.read_with(cx, |e, cx| e.holds_secret_typing(cx));
+    assert!(secret, "the secret is no longer counted");
+    crate::held_boxes::show(cx, &s, tag);
+    assert_eq!(drawn_text(cx, s.win, tag.id.clone()), tag.typed);
 }
 
 #[gpui_kit::test]

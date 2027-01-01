@@ -2416,7 +2416,7 @@ impl TabArea {
             .find(|e| {
                 (self.editors.get(&e.id)).is_some_and(|(_, tab)| match tab {
                     TabView::Request(ed) => ed.entity_id() == view || ed.read(cx).has(view, cx),
-                    TabView::Config(ed) => ed.read(cx).has(view),
+                    TabView::Config(ed) => ed.read(cx).has(view, cx),
                     _ => false,
                 })
             })

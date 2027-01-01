@@ -856,8 +856,12 @@ impl OAuth2Editor {
         cx.notify();
     }
 
-    // A secret typed but not yet committed goes first, since a click does not blur it.
+    // A secret typed but not yet committed goes first, since a click does not blur it; where it
+    // has to stay in its box nothing moves.
     fn move_secrets(&mut self, cx: &mut Context<Self>) {
+        if self.has_pending_secrets(cx) && held_text::refused(cx) {
+            return;
+        }
         self.commit_secret(OAuth2Field::ClientSecret, cx);
         self.commit_secret(OAuth2Field::Password, cx);
         cx.emit(OAuth2MoveSecrets);

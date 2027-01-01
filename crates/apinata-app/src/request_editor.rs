@@ -2618,8 +2618,12 @@ impl RequestEditor {
     }
 
     /// Sends the edit an OAuth secret still focused owes, as its blur would, so a save or
-    /// send after it finds the secret moved to `.env`; true when one went out.
+    /// send after it finds the secret moved to `.env`; true when one went out. Where the folder
+    /// takes no edits it stays in its box.
     pub fn commit_pending_secret(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.keeps_typing(cx) {
+            return false;
+        }
         let Some(edit) = self.auth.update(cx, |a, cx| a.take_pending(cx)) else {
             return false;
         };
@@ -2702,6 +2706,7 @@ impl RequestEditor {
             self.sio_messages.entity_id(),
             self.grpc_messages.entity_id(),
             self.mcp_calls.entity_id(),
+            self.auth.read(cx).oauth2().entity_id(),
         ]
         .contains(&view)
     }
