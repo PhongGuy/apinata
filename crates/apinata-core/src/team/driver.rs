@@ -10,13 +10,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::git::{
-    PullStop, commit_all_naming, is_locked_out, keep_unsent, left_text, not_removed_text,
+    LeftOut, PullStop, commit_all_naming, is_locked_out, keep_unsent, left_text, not_removed_text,
     pre_sync_tip, pull_or_stop, switch_waits,
 };
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
-    SyncError, discard_changes, exclude_dotenv, is_dirty, push, redact_url, remote_tip,
-    settle_move, squash_unpushed, switch_files, tracking_tip, unpushed,
+    SubmoduleNotes, SyncError, discard_changes, exclude_dotenv, is_dirty, push, redact_url,
+    remote_tip, settle_move, squash_unpushed, switch_files, tracking_tip, unpushed,
 };
 
 use super::{
@@ -143,6 +143,8 @@ pub struct TeamStatus {
     /// Folders the latest commit left out because they are repositories of their own, relative to
     /// the repository's top folder, without a `/` at the end. Empty for a reader, who sends nothing.
     pub left_out: Vec<String>,
+    /// Submodules that the latest commit left out or may have set back. Empty for a reader.
+    pub submodules: SubmoduleNotes,
 }
 
 impl TeamStatus {
@@ -154,6 +156,7 @@ impl TeamStatus {
             conflicts,
             replaced: None,
             left_out: Vec::new(),
+            submodules: SubmoduleNotes::default(),
         }
     }
 }
@@ -172,7 +175,7 @@ struct Shared {
     status: TeamStatus,
     /// What the latest commit left out, for the next `publish`. Put into `status` right away it
     /// would look published already, and nobody would be told.
-    left_out: Vec<String>,
+    left_out: LeftOut,
     queued: usize,
     in_flight: bool,
 }
@@ -326,11 +329,12 @@ impl TeamSync {
             conflicts: Vec::new(),
             replaced: replaced.pending(),
             left_out: Vec::new(),
+            submodules: SubmoduleNotes::default(),
         };
         let shared: SharedState = Arc::new((
             Mutex::new(Shared {
                 status,
-                left_out: Vec::new(),
+                left_out: LeftOut::default(),
                 queued: 0,
                 in_flight: false,
             }),
@@ -981,12 +985,13 @@ impl Driver {
             let mut guard = lock(&self.shared);
             let before = guard.status.clone();
             guard.status.state = self.machine.state().clone();
-            // Nothing of a reader's is sent, and a later commit names the folders anew. The role is the
+            // Nothing of a reader's is sent, and a later commit names all of it anew. The role is the
             // machine's, since a refused push changes it too.
             if self.machine.role() == Role::Read {
-                guard.left_out.clear();
+                guard.left_out = LeftOut::default();
             }
-            guard.status.left_out = guard.left_out.clone();
+            guard.status.left_out = guard.left_out.folders.clone();
+            guard.status.submodules = guard.left_out.submodules.clone();
             if let Some(count) = count {
                 guard.status.unpushed = count;
             }

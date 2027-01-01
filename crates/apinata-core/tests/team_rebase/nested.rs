@@ -842,7 +842,7 @@ fn a_submodule_added_on_purpose_is_committed_and_followed() {
     assert!(commits(&sb, &col));
     assert!(has(&sb, &col, "own") && !has(&sb, &col, "other"));
     write(&own, "n.yml", "2\n");
-    sb.commit_all(&own, "two");
+    sb.git_ago(100, &own, &["commit", "-q", "-a", "-m", "two"]);
     assert!(commits(&sb, &col));
     let at = sb.git(&col, &["ls-tree", "HEAD", "own"]);
     assert!(at.contains(&rev(&sb, &own, "HEAD")), "{at}");

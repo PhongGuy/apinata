@@ -37,7 +37,8 @@ pub(super) fn only_repositories(root: &Path, options: &GitOptions) -> Result<boo
     Ok(names.all(|name| name.ends_with(b"/")))
 }
 
-/// `add -A` for the whole repository without the folders `left`, named as [`repositories`] does.
+/// `add -A` for the whole repository without the folders `left`: repositories, named as
+/// [`repositories`] does, and submodules, without a `/` at the end.
 pub(super) fn add_all_but(
     left: &[Vec<u8>],
     root: &Path,

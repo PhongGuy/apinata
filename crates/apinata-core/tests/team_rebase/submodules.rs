@@ -3,9 +3,13 @@
 
 use super::*;
 use crate::git_support::SCRUBBED;
+#[cfg(unix)]
+use crate::git_sync::{logged, wrapped};
 
 use std::io::Write as _;
 use std::process::{Command, Output, Stdio};
+
+use apinata_core::{GitOptions, commit_all, squash_unpushed};
 
 const ALLOW: &str = "protocol.file.allow=always";
 
@@ -292,4 +296,425 @@ fn git_answers_about_a_submodules_repository() {
     let sub = dir(&["--git-dir=sub/.git", "rev-parse", "--absolute-git-dir"]);
     assert!(sub.starts_with(top.join("modules")), "{sub:?}");
     assert!(col.join("sub/.git").is_file());
+}
+
+type Pull = fn(&Sandbox, &Path, &GitOptions);
+
+/// Every way the app pulls.
+const PULLS: [Pull; 3] = [
+    |sb, col, opts| {
+        rebase_pull(col, &sb.path().join("copies"), &CancelFlag::new(), opts).unwrap();
+    },
+    |_, col, opts| {
+        apinata_core::pull(col, &CancelFlag::new(), opts).unwrap();
+    },
+    |sb, col, opts| {
+        let copies = sb.path().join("copies");
+        squash_unpushed(col, "m", &copies, &CancelFlag::new(), opts).unwrap();
+    },
+];
+
+/// Saves a new file and commits everything.
+fn save(sb: &Sandbox, ago: u64, top: &Path) {
+    let name = format!("mine-{ago}.yml");
+    write(top, &name, "m\n");
+    let made = commit_all(top, "m", &sb.options_ago(ago)).unwrap();
+    assert!(made.is_some());
+    assert!(!rev(sb, top, &format!("HEAD:{name}")).is_empty());
+}
+
+fn pull_by_hand(sb: &Sandbox, ago: u64, col: &Path) {
+    // Git also fetches a submodule whose new commit isn't here yet.
+    sb.git_ago(ago, col, &["-c", ALLOW, "pull", "-q", "--ff-only"]);
+}
+
+#[test]
+fn a_commit_after_a_pull_keeps_the_teams_submodule() {
+    for hidden in [false, true] {
+        for pull in PULLS {
+            let sb = Sandbox::new();
+            let (col, ids) = shared_submodule(&sb, "sub");
+            if hidden {
+                sb.git(&col, &["config", "submodule.sub.ignore", "all"]);
+            }
+            team_moves(&sb, "sub", &ids[2]);
+            pull(&sb, &col, &sb.options_ago(6000));
+            save(&sb, 5000, &col);
+            assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+            assert_eq!(
+                rev(&sb, &col.join("sub"), "HEAD"),
+                ids[1],
+                "the folder is mine"
+            );
+            // With nothing else to commit there is no commit.
+            assert!(
+                commit_all(&col, "m", &sb.options_ago(4900))
+                    .unwrap()
+                    .is_none()
+            );
+            // What only touches the log is no move.
+            sb.git_ago(4800, &col.join("sub"), &["reset", "-q", "--hard", "HEAD"]);
+            save(&sb, 4700, &col);
+            assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+        }
+    }
+}
+
+#[test]
+fn a_submodule_i_moved_is_still_committed() {
+    for hidden in [false, true] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        let sub = col.join("sub");
+        if hidden {
+            sb.git(&col, &["config", "submodule.sub.ignore", "all"]);
+        }
+        team_moves(&sb, "sub", &ids[2]);
+        pull_by_hand(&sb, 7000, &col);
+        // Past the team's commit, back to it, and back to where the folder was before.
+        for (ago, to) in [(6000, &ids[3]), (5000, &ids[2]), (4000, &ids[1])] {
+            checkout(&sb, ago, &sub, to);
+            save(&sb, ago - 100, &col);
+            assert_eq!(rev(&sb, &col, "HEAD:sub"), *to);
+        }
+    }
+}
+
+#[test]
+fn my_own_commit_in_a_submodule_left_behind_is_committed() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    team_moves(&sb, "sub", &ids[2]);
+    pull_by_hand(&sb, 6000, &col);
+    write(&col, "sub/s.yml", "mine\n");
+    sb.git_ago(
+        5000,
+        &col.join("sub"),
+        &["commit", "-q", "-a", "-m", "mine"],
+    );
+    save(&sb, 4000, &col);
+    assert_eq!(
+        rev(&sb, &col, "HEAD:sub"),
+        rev(&sb, &col.join("sub"), "HEAD")
+    );
+}
+
+#[test]
+fn a_submodule_i_deleted_or_replaced_is_committed_so() {
+    for replaced in [false, true] {
+        let sb = Sandbox::new();
+        let (col, _) = shared_submodule(&sb, "sub");
+        fs::remove_dir_all(col.join("sub")).unwrap();
+        if replaced {
+            write(&col, "sub", "a file\n");
+        }
+        save(&sb, 5000, &col);
+        let entry = sb.git(&col, &["ls-tree", "HEAD", "sub"]);
+        assert!(
+            if replaced {
+                entry.starts_with("100644 ")
+            } else {
+                entry.is_empty()
+            },
+            "{entry}"
+        );
+    }
+}
+
+/// The team sets my committed move back. The folder is then at a commit the branch had since.
+#[test]
+fn a_teammates_revert_of_my_move_stays() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    checkout(&sb, 7000, &col.join("sub"), &ids[2]);
+    save(&sb, 6900, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+    sb.git(&col, &["push", "-q"]);
+    team_moves(&sb, "sub", &ids[1]);
+    pull_by_hand(&sb, 6000, &col);
+    save(&sb, 5000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[1]);
+}
+
+/// Both moved it. Which one is meant isn't clear, so the team's stays. So does it when the pull and
+/// my move share a second.
+#[test]
+fn an_unclear_move_is_left_out() {
+    for (moved, pulled) in [(7000, 6000), (6000, 6000)] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        team_moves(&sb, "sub", &ids[2]);
+        if moved > pulled {
+            checkout(&sb, moved, &col.join("sub"), &ids[3]);
+            pull_by_hand(&sb, pulled, &col);
+        } else {
+            pull_by_hand(&sb, pulled, &col);
+            checkout(&sb, moved, &col.join("sub"), &ids[3]);
+        }
+        save(&sb, 5000, &col);
+        assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+    }
+}
+
+#[test]
+fn without_a_log_nothing_is_guessed() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    sb.git(&col, &["config", "core.logAllRefUpdates", "false"]);
+    fs::remove_dir_all(col.join(".git/logs")).unwrap();
+    checkout(&sb, 6000, &col.join("sub"), &ids[2]);
+    save(&sb, 5000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[1]);
+}
+
+/// Another branch has another commit, also in a linked worktree, which has a log of its own.
+#[test]
+fn a_switch_moves_past_a_submodule_and_back() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    sb.git(&col, &["branch", "-q", "old"]);
+    team_moves(&sb, "sub", &ids[2]);
+    pull_by_hand(&sb, 7000, &col);
+    checkout(&sb, 6000, &col.join("sub"), &ids[3]);
+    sb.git_ago(5000, &col, &["switch", "-q", "old"]);
+    save(&sb, 4900, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[1], "not where I moved it");
+    sb.git_ago(4000, &col, &["switch", "-q", "main"]);
+    save(&sb, 3900, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[3], "where I moved it");
+
+    let other = sb.path().join("other");
+    let add = [
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "other",
+        other.to_str().unwrap(),
+        "origin/main",
+    ];
+    sb.git_ago(3000, &col, &add);
+    sb.git_ago(
+        2900,
+        &other,
+        &["-c", ALLOW, "submodule", "update", "-q", "--init"],
+    );
+    sb.git_ago(2800, &other, &["reset", "-q", "--keep", "old"]);
+    save(&sb, 2700, &other);
+    assert_eq!(rev(&sb, &other, "HEAD:sub"), ids[1]);
+}
+
+/// The index has the team's commit during a merge, and HEAD still the old one.
+#[test]
+fn an_open_merge_keeps_the_teams_submodule() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    save(&sb, 7000, &col);
+    team_moves(&sb, "sub", &ids[2]);
+    sb.git(&col, &["fetch", "-q"]);
+    let merge = ["merge", "-q", "--no-commit", "--no-ff", "origin/main"];
+    sb.git_ago(6000, &col, &merge);
+    save(&sb, 5000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+}
+
+/// Nobody else can have put it there, whether or not the branch has a commit yet.
+#[test]
+fn a_submodule_i_added_is_committed_at_the_tag_i_chose() {
+    for unborn in [false, true] {
+        let sb = Sandbox::new();
+        let (lib, ids) = sb.lib(3);
+        let col = match unborn {
+            true => crate::git_sync::unborn(&sb),
+            false => base_with(&sb, &[]),
+        };
+        let add = [
+            "-c",
+            ALLOW,
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            "sub",
+        ];
+        sb.git_ago(6000, &col, &add);
+        checkout(&sb, 5000, &col.join("sub"), &ids[0]);
+        save(&sb, 4000, &col);
+        assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[0], "unborn: {unborn}");
+    }
+}
+
+/// The branch's log has it, so the ordinary rule answers, and the branch had none when I moved it.
+#[test]
+fn a_submodule_the_branch_lost_and_i_added_again_is_left_out() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    sb.git(&col, &["rm", "-q", "--cached", "sub"]);
+    sb.git_ago(7000, &col, &["commit", "-q", "-m", "without it"]);
+    sb.git(&col, &["add", "sub"]);
+    checkout(&sb, 6000, &col.join("sub"), &ids[2]);
+    save(&sb, 5000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[1]);
+}
+
+/// My branch never had it, but the merge staged it and not I.
+#[test]
+fn a_submodule_an_open_merge_brings_in_is_left_out() {
+    for how in [&["--no-commit", "--no-ff"][..], &["--squash"]] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        sb.git(&col, &["branch", "-q", "plain", "HEAD^"]);
+        let mine = sb.path().join("mine");
+        let (from, to) = (col.to_str().unwrap(), mine.to_str().unwrap());
+        sb.git(sb.path(), &["clone", "-q", "-b", "plain", from, to]);
+        sb.git_ago(
+            8000,
+            &mine,
+            &[&["merge", "-q"][..], how, &["origin/main"]].concat(),
+        );
+        sb.git_ago(
+            7000,
+            &mine,
+            &["-c", ALLOW, "submodule", "update", "-q", "--init"],
+        );
+        checkout(&sb, 6000, &mine.join("sub"), &ids[3]);
+        save(&sb, 5000, &mine);
+        assert_eq!(rev(&sb, &mine, "HEAD:sub"), ids[1], "{how:?}");
+    }
+}
+
+/// The person ran the update, so where it put the folder counts as their move.
+#[test]
+fn a_submodule_updated_in_a_merge_that_was_aborted_is_committed() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    write(&col, "a.txt", "mine\n");
+    sb.git_ago(7000, &col, &["commit", "-q", "-a", "-m", "mine"]);
+    teammate(&sb, &[("a.txt", Some("theirs\n"))]);
+    team_moves(&sb, "sub", &ids[2]);
+    sb.git(&col, &["fetch", "-q"]);
+    sb.git_fails(&col, &["merge", "origin/main"]);
+    sb.git_ago(6000, &col, &["-c", ALLOW, "submodule", "update", "-q"]);
+    sb.git_ago(5000, &col, &["merge", "--abort"]);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[1]);
+    save(&sb, 4000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+}
+
+#[test]
+fn a_submodule_with_an_odd_name_follows_the_same_rule() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "d/a [b]");
+    write(&col, "d/a b", "an ordinary file\n");
+    team_moves(&sb, "d/a [b]", &ids[2]);
+    pull_by_hand(&sb, 6000, &col);
+    save(&sb, 5000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:d/a [b]"), ids[2]);
+    assert!(!rev(&sb, &col, "HEAD:d/a b").is_empty());
+    checkout(&sb, 4000, &col.join("d/a [b]"), &ids[3]);
+    save(&sb, 3000, &col);
+    assert_eq!(rev(&sb, &col, "HEAD:d/a [b]"), ids[3]);
+}
+
+#[cfg(unix)]
+#[test]
+fn git_is_asked_only_as_much_as_needed() {
+    // Each commit has its time, or the branch's log would run backwards.
+    let counts = |sb: &Sandbox, col: &Path, dir: &str, ago: u64| {
+        write(col, &format!("{dir}.yml"), "n\n");
+        let (opts, log) = wrapped(sb, dir, "none", ":", "");
+        let opts = opts.env("GIT_AUTHOR_DATE", sb.date(ago));
+        let opts = opts.env("GIT_COMMITTER_DATE", sb.date(ago));
+        assert!(commit_all(col, "m", &opts).unwrap().is_some());
+        let log = logged(&log);
+        let count = |what: &str| log.lines().filter(|line| line.contains(what)).count();
+        [" diff-files ", " log -g ", " diff-tree --stdin "].map(count)
+    };
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    assert_eq!(counts(&sb, &col, "without", 7000), [0, 0, 0]);
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    assert_eq!(counts(&sb, &col, "same", 7000), [1, 0, 0]);
+    checkout(&sb, 5000, &col.join("sub"), &ids[2]);
+    assert_eq!(counts(&sb, &col, "differs", 4000), [1, 2, 1]);
+    // Without a usable move in the submodule's own log the branch's isn't read.
+    checkout(&sb, 3_000_000, &col.join("sub"), &ids[3]);
+    assert_eq!(counts(&sb, &col, "old", 3000), [1, 1, 0]);
+    // The commit before took my move, and this one left the folder out.
+    assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[2]);
+}
+
+/// A clone of the branch `plain` whose refs, logs and open cherry-pick are in one store instead of
+/// files. `None` when git says that it doesn't know the option.
+fn reftable_clone(sb: &Sandbox, from: &Path) -> Option<PathBuf> {
+    const FORMAT: &str = "--ref-format=reftable";
+    let mut ask = Command::new("git");
+    ask.args(["init", "-q", FORMAT, "asked"]);
+    ask.current_dir(sb.path()).envs(sb.env()).env("LC_ALL", "C");
+    for name in SCRUBBED {
+        ask.env_remove(name);
+    }
+    let out = ask.output().unwrap();
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("unknown option `ref-format"), "{said}");
+        return None;
+    }
+    let from = from.to_str().unwrap();
+    let clone = ["clone", "-q", FORMAT, "-b", "plain", from, "mine"];
+    sb.git_ago(7000, sb.path(), &clone);
+    let mine = sb.path().join("mine");
+    let format = sb.git(&mine, &["rev-parse", "--show-ref-format"]);
+    assert_eq!(format, "reftable\n");
+    Some(mine)
+}
+
+/// The folder is where another branch had it. No file shows that here, neither HEAD's log nor what
+/// is open, so nothing may pass for the person's own.
+#[test]
+fn with_reftable_storage_the_teams_submodule_stays() {
+    for orphan in [true, false] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        let (first, plain) = (rev(&sb, &col, "HEAD"), rev(&sb, &col, "HEAD^"));
+        // The clone starts there, so that its log never has the submodule.
+        sb.git(&col, &["push", "-q", "origin", "HEAD^:refs/heads/plain"]);
+        teammate(&sb, &[("a.txt", Some("theirs\n"))]);
+        team_moves(&sb, "sub", &ids[2]);
+        let Some(mine) = reftable_clone(&sb, &sb.path().join("origin.git")) else {
+            return;
+        };
+        let update = ["-c", ALLOW, "submodule", "update", "-q", "--init"];
+        if orphan {
+            sb.git_ago(6000, &mine, &["checkout", "-q", &first]);
+            sb.git_ago(5000, &mine, &update);
+            sb.git_ago(4000, &mine, &["checkout", "-q", "origin/main"]);
+            sb.git_ago(3000, &mine, &["checkout", "-q", "--orphan", "fresh"]);
+        } else {
+            // The team's whole work as one commit, on a base without the submodule.
+            let whole = [
+                "commit-tree",
+                "-p",
+                &plain,
+                "-m",
+                "all",
+                "origin/main^{tree}",
+            ];
+            let whole = sb.git(&mine, &whole);
+            sb.git_ago(6000, &mine, &["cherry-pick", "-n", &first]);
+            sb.git_ago(5000, &mine, &update);
+            sb.git_ago(4500, &mine, &["reset", "-q", "--hard"]);
+            write(&mine, "a.txt", "mine\n");
+            sb.git_ago(4000, &mine, &["commit", "-q", "-a", "-m", "mine"]);
+            sb.git_fails(&mine, &["cherry-pick", whole.trim()]);
+            write(&mine, "a.txt", "both\n");
+            sb.git(&mine, &["add", "a.txt"]);
+            rev(&sb, &mine, "CHERRY_PICK_HEAD");
+        }
+        assert_eq!(rev(&sb, &mine, ":sub"), ids[2]);
+        assert_eq!(rev(&sb, &mine.join("sub"), "HEAD"), ids[1]);
+        save(&sb, 1000, &mine);
+        assert_eq!(rev(&sb, &mine, "HEAD:sub"), ids[2], "orphan: {orphan}");
+    }
 }
