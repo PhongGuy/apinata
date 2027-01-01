@@ -217,12 +217,21 @@ impl TagField {
         cx.notify();
     }
 
-    /// Removes the chip at `ix` and emits the new tags.
+    /// Removes the chip at `ix` and emits the new tags; where the folder takes no edits the chip
+    /// stays.
     pub fn remove(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.model.remove(ix) {
-            cx.emit(TagsChanged(self.model.chips().to_vec()));
-            cx.notify();
+        self.take_chip(|m| m.remove(ix), cx);
+    }
+
+    // Tried on a copy first, so that only a chip that would go asks whether it may.
+    fn take_chip(&mut self, take: impl FnOnce(&mut TagChips) -> bool, cx: &mut Context<Self>) {
+        let mut next = self.model.clone();
+        if !take(&mut next) || held_text::refused(cx) {
+            return;
         }
+        self.model = next;
+        cx.emit(TagsChanged(self.model.chips().to_vec()));
+        cx.notify();
     }
 
     /// The input's input state, for focusing it and typing in tests.
@@ -237,13 +246,8 @@ impl TagField {
     // Backspace in an empty input takes the last chip back, as in a token field.
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let empty = self.input.read(cx).value().is_empty();
-        if e.keystroke.key == "backspace"
-            && !e.keystroke.modifiers.modified()
-            && empty
-            && self.model.backspace()
-        {
-            cx.emit(TagsChanged(self.model.chips().to_vec()));
-            cx.notify();
+        if e.keystroke.key == "backspace" && !e.keystroke.modifiers.modified() && empty {
+            self.take_chip(TagChips::backspace, cx);
         }
     }
 }

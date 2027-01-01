@@ -706,3 +706,92 @@ fn another_proxy_choice_is_refused_at_once(cx: &mut TestAppContext) {
         assert_eq!(fields, shown == ProxyChoice::Custom);
     }
 }
+
+// A save takes the other settings along and closes the tab, so the password has to be named.
+#[gpui_kit::test]
+fn saving_on_close_tells_of_a_password_without_a_host(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{PROXY}"))]);
+    let s = started(cx, &col);
+    password_without_host(cx, &s, true);
+    act(cx, &s, CloseTab);
+    answer_confirm(cx, "confirm-save");
+    settle(cx);
+    assert_eq!(tabs(cx, &s), 0);
+    let told = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        let texts = log.read(cx).records().map(|r| r.text.to_string());
+        texts.filter(|t| t.contains("Proxy")).collect::<Vec<_>>()
+    });
+    let warning = "Not saved: Proxy: fill in a host to use a custom proxy";
+    assert_eq!(told, [warning]);
+}
+
+#[gpui_kit::test]
+fn a_custom_proxy_never_sent_can_be_left_again_when_nothing_is_typed(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), write_tree(&[("opencollection.yml", ROOT)]));
+    shared_origin(&sb, col.path());
+    let (s, _) = team_started(cx, &sb, &col, |_, _| {});
+    start_team_as(cx, &sb, &s, Role::Write, Duration::from_millis(50));
+    let ed = settings(cx, &s, ConfigSection::Network);
+    let network = ed.read_with(cx, |e, _| e.network().expect("a network").clone());
+    let pick = |cx: &mut TestAppContext, choice: usize| {
+        cx.update_window(s.win, |_, w, cx| w.within("proxy-mode").click(choice, cx))
+            .unwrap();
+        frame(cx, s.win);
+        network.read_with(cx, |n, _| n.choice())
+    };
+    assert_eq!(pick(cx, 2), ProxyChoice::Custom);
+    (s.ws).update(cx, |w, cx| w.set_team_role(&s.root, Role::Read, cx));
+    wait_for(cx, "the folder to refuse edits", |cx| {
+        (s.ws).read_with(cx, |w, _| w.is_team_read_only(&s.root))
+    });
+    assert_eq!(pick(cx, 1), ProxyChoice::Custom, "the file has no Off");
+    let password = network.read_with(cx, |n, _| n.input(NetworkField::Password).clone());
+    type_keys(cx, &s, &password, "x");
+    assert_eq!(pick(cx, 0), ProxyChoice::Custom, "a password is typed");
+    assert!(holding(cx, &s), "the password is lost");
+    type_keys(cx, &s, &password, "");
+    cx.simulate_keystrokes(s.win, "backspace");
+    frame(cx, s.win);
+    assert_eq!(pick(cx, 0), ProxyChoice::Inherit, "as the file has it");
+    assert_eq!(settings_waiting(cx, &s), None);
+}
+
+// The method stays typed meanwhile: the mark then does not change, and nothing else would put the
+// tags back.
+#[gpui_kit::test]
+fn a_tag_that_cannot_be_removed_stays_shown(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let path = col.path().join("a.yml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let tags = "  seq: 1\n  tags:\n    - slow\n    - kept\n";
+    std::fs::write(&path, text.replacen("  seq: 1\n", tags, 1)).unwrap();
+    let (s, _) = read_only(cx, &sb, &col);
+    type_in(cx, &s, &boxes()[5]);
+    show(cx, &s, &boxes()[4]);
+    let chips = |cx: &mut TestAppContext| {
+        (0..4usize)
+            .filter(|&ix| present(cx, s.win, ("tag-chip", ix)))
+            .count()
+    };
+    let remove = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.click(("tag-remove", 0usize), cx))
+            .unwrap();
+        frame(cx, s.win);
+    };
+    let mut shown = vec![chips(cx)];
+    for _ in 0..2 {
+        remove(cx);
+        shown.push(chips(cx));
+    }
+    type_at_end(cx, s.win, None, "tag-text", "");
+    press_key(cx, s.win, "backspace");
+    shown.push(chips(cx));
+    assert_eq!(shown, [2; 4], "at first, two clicks, Backspace");
+    assert!(holding(cx, &s), "the method is lost");
+    allow_edits(cx, &s);
+    remove(cx);
+    assert_eq!(chips(cx), 1);
+}

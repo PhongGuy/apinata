@@ -891,6 +891,8 @@ impl TabArea {
         let saving: Vec<TabId> = dirty.iter().map(|e| e.id).collect();
         self.save_check(&saving, window, cx, move |go, area, window, cx| {
             if go {
+                // Named before the tabs close, which takes what could not be saved with them.
+                area.warn_unsaved(&typed, window, cx);
                 let owed = area.store_pending_secrets(&typed, true, cx);
                 area.send_and_close(clean, dirty, drafts, owed, window, cx);
             }

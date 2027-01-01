@@ -841,8 +841,10 @@ impl NetworkSection {
     /// Shows `choice` and sends the proxy it describes; where the folder takes no edits the choice
     /// stays.
     pub fn set_choice(&mut self, choice: ProxyChoice, window: &mut Window, cx: &mut Context<Self>) {
-        // Shown until the next load, a refused choice would take a password typed since with it.
-        if (self.choice != choice || self.holds_pending(cx)) && held_text::refused(cx) {
+        // Shown until the next load, a refused choice would take a password typed since with it. The
+        // file's own choice sends nothing, so a custom proxy never sent can always be left.
+        let edits = self.choice != choice && choice != self.filed;
+        if (edits || self.holds_pending(cx)) && held_text::refused(cx) {
             return;
         }
         // A typed password goes out under the old choice first; the blur the focus move causes
