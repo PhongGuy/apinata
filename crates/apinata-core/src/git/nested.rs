@@ -17,15 +17,16 @@ pub(super) fn in_the_way_text(whose: &str, path: &str, submodule: bool, tracked:
         true => "a submodule at",
         false => "files in",
     };
-    // Without its `.git`, or inside the collection, the rest would count as new files of the
-    // collection, and sync may run halfway.
+    // Without its `.git`, or elsewhere in the same repository, the rest would count as new files
+    // there, and sync may run halfway.
     let advice = match tracked {
         true => format!(
-            "Move {path}/.git to another folder and leave the other files in {path} where they are."
+            "Move {path}/.git to a folder outside your collection's git repository and leave the \
+             other files in {path} where they are."
         ),
         false => format!(
-            "Move everything in it to a folder outside the collection, hidden files too and .git \
-             last, and leave {path} itself empty."
+            "Move everything in it to a folder outside your collection's git repository, hidden \
+             files too and .git last, and leave {path} itself empty."
         ),
     };
     format!(

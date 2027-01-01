@@ -23,6 +23,11 @@ pub fn repository(sb: &Sandbox, root: &Path, rel: &str) -> PathBuf {
 
 /// A clone with the submodule `sub` on disk, which holds `s.yml`. Its `.git` is a file.
 pub fn with_submodule(sb: &Sandbox) -> PathBuf {
+    with_submodule_at(sb, "sub")
+}
+
+/// [`with_submodule`], at `rel`.
+fn with_submodule_at(sb: &Sandbox, rel: &str) -> PathBuf {
     let col = base_with(sb, &[]);
     let lib = sb.repo("lib");
     write(&lib, "s.yml", "s\n");
@@ -31,7 +36,7 @@ pub fn with_submodule(sb: &Sandbox) -> PathBuf {
     let allow = "protocol.file.allow=always";
     let url = lib.to_str().unwrap();
     sb.git(&seed, &["switch", "-q", "main"]);
-    sb.git(&seed, &["-c", allow, "submodule", "add", "-q", url, "sub"]);
+    sb.git(&seed, &["-c", allow, "submodule", "add", "-q", url, rel]);
     sb.commit_all(&seed, "add sub");
     sb.git(&seed, &["push", "-q", "origin", "main"]);
     sb.git(&col, &["pull", "-q", "--ff-only"]);
@@ -101,6 +106,26 @@ fn a_submodule_replaced_by_a_folder_stops_the_pull_until_it_is_emptied() {
         assert_eq!(rev(&sb, &col, "HEAD"), tip);
         assert_eq!(text(&col, "sub/new.yml"), "theirs\n");
         assert!(clean(&sb, &col));
+        assert_eq!(text(&sb.path().join("away"), "s.yml"), "s\n");
+    }
+}
+
+/// Git looks at the whole repository, so what leaves the submodule has to leave that too.
+#[test]
+fn a_submodule_of_a_collection_in_a_subfolder_leaves_the_whole_repository() {
+    for go in EVERY_PULL {
+        let sb = Sandbox::new();
+        let repo = with_submodule_at(&sb, "team/sub");
+        let col = repo.join("team");
+        sb.git(&sb.path().join("seed"), &["rm", "-q", "team/sub"]);
+        let tip = teammate(&sb, &[("team/sub/new.yml", Some("theirs\n"))]);
+        refused(go, &sb, &col, "team/sub", false);
+        empty(&sb, &col.join("sub"));
+        assert!(!commits(&sb, &col) && clean(&sb, &repo));
+        go(&sb, &col).unwrap();
+        assert_eq!(rev(&sb, &repo, "HEAD"), tip);
+        assert_eq!(text(&col, "sub/new.yml"), "theirs\n");
+        assert!(clean(&sb, &repo) && !commits(&sb, &col));
         assert_eq!(text(&sb.path().join("away"), "s.yml"), "s\n");
     }
 }
@@ -514,11 +539,11 @@ fn a_pull_without_one_makes_no_list_for_it() {
 fn the_text_says_what_the_team_has_and_what_to_do() {
     let start = "but the folder a/sub on this computer is a git repository of its own. Going on \
                  could change what your team has there.";
-    // With `.git` gone first, or inside the collection, sync would take the rest for new files.
-    let all = "Move everything in it to a folder outside the collection, hidden files too and .git \
-               last, and leave a/sub itself empty. Then try again.";
-    let only_git = "Move a/sub/.git to another folder and leave the other files in a/sub where they \
-                    are. Then try again.";
+    // With `.git` gone first, or inside the same repository, sync would take the rest for new files.
+    let all = "Move everything in it to a folder outside your collection's git repository, hidden \
+               files too and .git last, and leave a/sub itself empty. Then try again.";
+    let only_git = "Move a/sub/.git to a folder outside your collection's git repository and leave \
+                    the other files in a/sub where they are. Then try again.";
     for (submodule, tracked, has, advice) in [
         (false, false, "files in", all),
         (true, false, "a submodule at", all),

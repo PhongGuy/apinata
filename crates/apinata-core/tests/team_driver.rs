@@ -915,7 +915,8 @@ fn the_git_of_a_tracked_folder_leaves_and_nothing_is_sent() {
             let sb = Sandbox::new();
             let (col, tip) = tracked_for_a_submodule(&sb, at_mine);
             let sync = start(config(&sb, &col, role));
-            let asks = "Move api/.git to another folder and leave the other files in api where";
+            let asks =
+                "Move api/.git to a folder outside your collection's git repository and leave";
             wait("the refusal", || {
                 matches!(sync.status().state, TeamState::Blocked(Block::InTheWay { message })
                     if message.contains(asks))

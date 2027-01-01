@@ -758,7 +758,7 @@ fn a_named_command_asks_to_empty_the_submodules_the_team_replaced_by_folders() {
     let text = error.to_string();
     let asks = "\nFirst move .env to another folder: git does not track it, and the command would \
                 write there.\nThen move everything in each of these folders to a folder of its own \
-                outside the collection, hidden files too and .git last, and leave the folders \
+                outside your collection's git repository, hidden files too and .git last, and leave the folders \
                 themselves empty: sub, two. Each \
                 is a git repository of its own, and the command would write there.\nTo take over";
     assert!(text.contains(asks), "{text}");
@@ -796,9 +796,9 @@ fn a_named_command_asks_to_empty_a_repository_that_a_file_would_replace() {
     assert_eq!(paths, ["own"]);
     assert_eq!(repositories, ["own"]);
     let text = error.to_string();
-    let asks = "\nFirst move everything in own to a folder outside the collection, hidden files \
-                too and .git last, and leave own itself empty: it is a git repository of its own, and the command would write \
-                there.\nTo take over";
+    let asks = "\nFirst move everything in own to a folder outside your collection's git \
+                repository, hidden files too and .git last, and leave own itself empty: it is a \
+                git repository of its own, and the command would write there.\nTo take over";
     assert!(text.contains(asks), "{text}");
     empty(&sb, &col.join("own"));
     let (way, _) = refused::<()>(Err(hand(&sb, &col).unwrap_err()));
@@ -838,8 +838,8 @@ fn a_named_command_asks_only_for_the_git_of_a_tracked_folder() {
         assert!(repositories.is_empty(), "{repositories:?}");
         let text = error.to_string();
         let asks = format!(
-            "{start} move api/.git to another folder and leave the other files in api where they \
-             are: api is a git repository of its own, and the command would write there.\nTo take"
+            "{start} move api/.git to a folder outside your collection's git repository and leave \
+             the other files in api where they are: api is a git repository of its own, and the command would write there.\nTo take"
         );
         assert!(text.contains(&asks), "{text}");
 

@@ -260,28 +260,30 @@ fn move_first_text(paths: &[String], repositories: &[String]) -> String {
     match &tracked[..] {
         [] => {}
         [one] => asks.push(format!(
-            "move {one}/.git to another folder and leave the other files in {one} where they are: \
-             {one} is a git repository of its own, and the command would write there."
+            "move {one}/.git to a folder outside your collection's git repository and leave the \
+             other files in {one} where they are: {one} is a git repository of its own, and the \
+             command would write there."
         )),
         _ => asks.push(format!(
-            "move the .git in each of these folders to a folder of its own and leave their other \
-             files where they are: {}. Each is a git repository of its own, and the command would \
-             write there.",
+            "move the .git in each of these folders to a folder of its own outside your \
+             collection's git repository and leave their other files where they are: {}. Each is a \
+             git repository of its own, and the command would write there.",
             path_list(&tracked)
         )),
     }
     match repositories {
         [] => {}
         [one] => asks.push(format!(
-            "move everything in {one} to a folder outside the collection, hidden files too and .git \
-             last, and leave {one} itself empty: it is a git repository of its own, and the command \
-             would write there."
+            "move everything in {one} to a folder outside your collection's git repository, hidden \
+             files too and .git last, and leave {one} itself empty: it is a git repository of its \
+             own, and the command would write there."
         )),
         // In one folder together their `.git` would collide.
         _ => asks.push(format!(
-            "move everything in each of these folders to a folder of its own outside the collection, \
-             hidden files too and .git last, and leave the folders themselves empty: {}. Each is a \
-             git repository of its own, and the command would write there.",
+            "move everything in each of these folders to a folder of its own outside your \
+             collection's git repository, hidden files too and .git last, and leave the \
+             folders themselves empty: {}. Each is a git repository of its own, and the command \
+             would write there.",
             path_list(repositories)
         )),
     }
