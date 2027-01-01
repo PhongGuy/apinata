@@ -1,7 +1,7 @@
 //! The app's view of a collection's git status: app-owned mirrors of core's status types, the
 //! letters and words the sidebar, tabs and Changes dialog show, and what a refresh leaves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -124,6 +124,9 @@ pub struct GitChanges {
     pub kept_at: BTreeMap<PathBuf, PathBuf>,
     /// The other file a staged path gone from disk now opens through a link, when core knows.
     pub opens_at: BTreeMap<PathBuf, PathBuf>,
+    /// The untracked paths in `files` that are repositories of their own; git takes one only by
+    /// name.
+    pub repositories: BTreeSet<PathBuf>,
 }
 
 impl GitChanges {
@@ -151,6 +154,7 @@ impl GitChanges {
                 branch: repo.branch.clone(),
                 kept_at: repo.kept_at.clone(),
                 opens_at: repo.opens_at.clone(),
+                repositories: repo.repositories.clone(),
             }),
             _ => None,
         }

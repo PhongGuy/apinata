@@ -71,7 +71,7 @@ pub use url::{
 mod win_stop;
 mod write;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
@@ -135,6 +135,10 @@ pub struct RepoStatus {
     /// alongside `kept_at`, for the paths it checks; no entry says nothing about the disk.
     #[serde(skip)]
     pub opens_at: BTreeMap<PathBuf, PathBuf>,
+    /// The untracked paths in `files` that are repositories of their own; git takes one only by
+    /// name.
+    #[serde(skip)]
+    pub repositories: BTreeSet<PathBuf>,
 }
 
 /// Where a changed file's change sits relative to the index.

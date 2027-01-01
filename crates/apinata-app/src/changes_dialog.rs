@@ -75,6 +75,10 @@ const GONE_UNSTAGE: &str = "Unstaging drops the staged copy, and nothing is left
 const SECRETS_BADGE: &str = "secrets";
 const SECRETS_NOTE: &str = "Holds secret values; Stage all leaves it out";
 
+// The badge of a row that is a git repository of its own, and what it says on hover.
+const REPOSITORY_BADGE: &str = "repository";
+const REPOSITORY_NOTE: &str = "A git repository of its own; Stage all leaves it out";
+
 // Whether the file at `path` is a `.env`, which holds secret values.
 fn holds_secrets(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == ".env")
@@ -633,16 +637,23 @@ impl ChangesView {
         .detach();
     }
 
-    // The `.env` rows nothing of is staged, which Stage all leaves out.
+    // Whether the row at `path` is an untracked git repository of its own.
+    fn is_repository(&self, path: &Path) -> bool {
+        (self.seen.as_ref()).is_some_and(|changes| changes.repositories.contains(path))
+    }
+
+    // The `.env` rows nothing of is staged and the repositories, which Stage all leaves out.
     fn held_out(&self) -> Vec<PathBuf> {
         (self.files.iter().zip(&self.stages))
-            .filter(|((path, _), stage)| holds_secrets(path) && **stage == GitStage::Unstaged)
+            .filter(|((path, _), stage)| {
+                **stage == GitStage::Unstaged && (holds_secrets(path) || self.is_repository(path))
+            })
             .map(|((path, _), _)| path.clone())
             .collect()
     }
 
     // Whether every row Stage all takes is wholly staged, so the bulk button unstages. It takes
-    // neither the `.env` rows held out nor a conflict.
+    // neither the rows held out nor a conflict.
     fn all_staged(&self) -> bool {
         let held = self.held_out();
         let mut taken = (self.files.iter().zip(&self.stages))
@@ -655,7 +666,10 @@ impl ChangesView {
     // staged copy of each gone row.
     fn toggle_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let all = vec![PathBuf::from(".")];
-        let held = self.held_out();
+        // Staging `.` passes a repository over by itself. Held out here it would be unstaged too,
+        // which takes back a deletion staged at or below its path.
+        let mut held = self.held_out();
+        held.retain(|path| !self.is_repository(path));
         let (op, action) = match self.all_staged() {
             true => (GitWrite::Unstage(all), "Unstage all"),
             false if held.is_empty() => (GitWrite::Stage(all), "Stage all"),
@@ -1045,6 +1059,7 @@ impl ChangesView {
             };
             let gone = self.stages.get(ix) == Some(&GitStage::StagedGone);
             let secrets = holds_secrets(Path::new(&path));
+            let repository = self.is_repository(Path::new(&path));
             let note = match self.stages.get(ix) {
                 Some(GitStage::Both) => Some(("changes-partly", "partly staged".to_owned())),
                 Some(GitStage::StagedGone) => {
@@ -1164,6 +1179,22 @@ impl ChangesView {
                                                 SECRETS_NOTE,
                                             ))
                                             .child(Tag::warning().small().child(SECRETS_BADGE)),
+                                    )
+                                })
+                                .when(repository, |line| {
+                                    line.child(
+                                        div()
+                                            .id(("changes-repository", ix))
+                                            .test_support()
+                                            .flex_none()
+                                            .aria_label(REPOSITORY_NOTE)
+                                            .tooltip(ui::text_tooltip(
+                                                "changes-repository-tooltip",
+                                                REPOSITORY_NOTE,
+                                            ))
+                                            .child(
+                                                Tag::secondary().small().child(REPOSITORY_BADGE),
+                                            ),
                                     )
                                 }),
                         )
