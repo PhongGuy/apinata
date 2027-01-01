@@ -580,6 +580,74 @@ fn a_renamed_submodule_keeps_the_teams_commit_when_another_takes_its_name() {
     assert_eq!(rev(&sb, &col, "HEAD:sub"), ids[3]);
 }
 
+/// The index can have the team's commit at a name that the branch never had without a sign of how it
+/// got there. The folder was never at that commit, so the person can't have added it from there.
+#[test]
+fn a_submodule_staged_at_a_commit_its_folder_never_had_is_left_out() {
+    let mut failed = Vec::new();
+    for how in [
+        "added again",
+        "staged, then renamed",
+        "checkout",
+        "merge --quit",
+    ] {
+        let sb = Sandbox::new();
+        let (col, ids) = shared_submodule(&sb, "sub");
+        let first = rev(&sb, &col, "HEAD");
+        team_moves(&sb, "sub", &ids[2]);
+        let lib = sb.path().join("lib");
+        let fork = ["-c", ALLOW, "submodule", "add", "-q", "--name", "fork"];
+        let fork = [&fork[..], &[lib.to_str().unwrap(), "sub"]].concat();
+        let (top, name) = match how {
+            "added again" => {
+                pull_by_hand(&sb, 6000, &col);
+                sb.git(&col, &["mv", "sub", "old"]);
+                sb.git_ago(5500, &col, &fork);
+                checkout(&sb, 5400, &col.join("sub"), &ids[2]);
+                sb.git(&col, &["add", "sub"]);
+                (col, "old")
+            }
+            "staged, then renamed" => {
+                sb.git(&col, &["fetch", "-q"]);
+                sb.git(&col, &["checkout", "-q", "origin/main", "--", "sub"]);
+                sb.git(&col, &["mv", "sub", "old"]);
+                sb.git_ago(5500, &col, &fork);
+                (col, "old")
+            }
+            _ => {
+                // A branch that never had it. The folder is left from a pick that was given up.
+                sb.git(&col, &["push", "-q", "origin", "HEAD^:refs/heads/plain"]);
+                let clone = ["clone", "-q", "-b", "plain", "origin.git", "mine"];
+                sb.git_ago(7000, sb.path(), &clone);
+                let mine = sb.path().join("mine");
+                sb.git_ago(6000, &mine, &["cherry-pick", "-n", &first]);
+                let update = ["-c", ALLOW, "submodule", "update", "-q", "--init"];
+                sb.git_ago(5000, &mine, &update);
+                sb.git_ago(4500, &mine, &["reset", "-q", "--hard"]);
+                if how == "checkout" {
+                    let take = ["checkout", "-q", "origin/main", "--", ".gitmodules", "sub"];
+                    sb.git(&mine, &take);
+                } else {
+                    let merge = ["merge", "-q", "--no-commit", "--no-ff", "origin/main"];
+                    sb.git(&mine, &merge);
+                    sb.git(&mine, &["merge", "--quit"]);
+                }
+                (mine, "sub")
+            }
+        };
+        assert_eq!(rev(&sb, &top, &format!(":{name}")), ids[2], "{how}");
+        assert_eq!(rev(&sb, &top.join(name), "HEAD"), ids[1], "{how}");
+        save(&sb, 1000, &top);
+        // All of them are tried, so that one failure doesn't hide the next.
+        let kept = rev(&sb, &top, &format!("HEAD:{name}")) == ids[2];
+        failed.extend((!kept).then_some(how));
+    }
+    assert!(
+        failed.is_empty(),
+        "the team's commit was sent back: {failed:?}"
+    );
+}
+
 /// The staged update is no rename, as the new one isn't at the commit that the other had.
 #[test]
 fn a_submodule_i_added_beside_a_staged_update_is_committed() {
@@ -767,7 +835,8 @@ fn with_reftable_storage_the_teams_submodule_stays() {
         // The clone starts there, so that its log never has the submodule.
         sb.git(&col, &["push", "-q", "origin", "HEAD^:refs/heads/plain"]);
         teammate(&sb, &[("a.txt", Some("theirs\n"))]);
-        team_moves(&sb, "sub", &ids[2]);
+        // The folder was cloned at this commit, so its own log has it too.
+        team_moves(&sb, "sub", &ids[3]);
         let Some(mine) = reftable_clone(&sb, &sb.path().join("origin.git")) else {
             return;
         };
@@ -798,9 +867,9 @@ fn with_reftable_storage_the_teams_submodule_stays() {
             sb.git(&mine, &["add", "a.txt"]);
             rev(&sb, &mine, "CHERRY_PICK_HEAD");
         }
-        assert_eq!(rev(&sb, &mine, ":sub"), ids[2]);
+        assert_eq!(rev(&sb, &mine, ":sub"), ids[3]);
         assert_eq!(rev(&sb, &mine.join("sub"), "HEAD"), ids[1]);
         save(&sb, 1000, &mine);
-        assert_eq!(rev(&sb, &mine, "HEAD:sub"), ids[2], "orphan: {orphan}");
+        assert_eq!(rev(&sb, &mine, "HEAD:sub"), ids[3], "orphan: {orphan}");
     }
 }

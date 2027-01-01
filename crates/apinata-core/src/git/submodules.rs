@@ -189,8 +189,10 @@ pub(super) fn look(
         // It may be one of these under a new name. What the branch had is then under the old one.
         let renamed = |old: &&Changed| never && old.id == one.index;
         let old: Vec<&Changed> = changed.iter().filter(renamed).collect();
+        // A folder that was never at the index's commit isn't where that was added from.
+        let from_here = own.iter().any(|had| had.id == one.index);
         let (path, added) = match old.as_slice() {
-            [] => (&one.path, added),
+            [] => (&one.path, added && from_here),
             [old] => (&old.path, false),
             _ => (&one.path, false),
         };
