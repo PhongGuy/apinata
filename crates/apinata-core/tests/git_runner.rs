@@ -12,7 +12,7 @@ use git_support::Sandbox;
 
 /// Records each call's argv and environment beside itself, answers `rev-parse` with `col/`
 /// and `status` with the two branch headers of an empty repository; `ls-files` lists two
-/// paths and `check-attr` keeps what it reads on stdin.
+/// untracked paths and `check-attr` keeps what it reads on stdin.
 const RECORDER: &str = r#"#!/bin/sh
 dir=${0%/*}
 for a in "$@"; do printf '%s\n' "$a"; done >> "$dir/args"
@@ -21,7 +21,7 @@ env >> "$dir/env"
 case "$*" in
   *rev-parse*) printf 'col/\n' ;;
   *status*) printf '# branch.oid (initial)\000'; printf '# branch.head main\000' ;;
-  *ls-files*) printf 'a b.yml\000*\000' ;;
+  *ls-files*) printf '? a b.yml\000? *\000' ;;
   *check-attr*) cat > "$dir/stdin" ;;
 esac
 exit 0
@@ -197,12 +197,13 @@ fn a_write_call_carries_literal_pathspecs_and_the_same_environment() {
     ]);
     // check-ignore refuses every pathspec magic, `--literal-pathspecs` included.
     let ignore = call(&["check-ignore", "--no-index"]);
-    // No `--eol`: the walk lists paths without reading any file's content.
+    // No `--eol`: the walk lists paths and index entries without reading any file's content.
     let walk = call(&[
         "--literal-pathspecs",
         "ls-files",
         "-z",
-        "-c",
+        "-t",
+        "-s",
         "-o",
         "--exclude-standard",
     ]);

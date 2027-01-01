@@ -9,7 +9,7 @@ use crate::git_sync::{logged, wrapped};
 use std::io::Write as _;
 use std::process::{Command, Output, Stdio};
 
-use apinata_core::{GitOptions, commit_all, squash_unpushed};
+use apinata_core::{GitOptions, commit_all, squash_unpushed, stage};
 
 const ALLOW: &str = "protocol.file.allow=always";
 
@@ -876,4 +876,159 @@ fn with_reftable_storage_the_teams_submodule_stays() {
         save(&sb, 1000, &mine);
         assert_eq!(rev(&sb, &mine, "HEAD:sub"), ids[3], "orphan: {orphan}");
     }
+}
+
+/// What the next commit would change, hidden submodules included.
+fn staged(sb: &Sandbox, col: &Path) -> Vec<String> {
+    let args = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "--ignore-submodules=none",
+    ];
+    sb.git(col, &args).lines().map(str::to_owned).collect()
+}
+
+/// A clone whose submodule `rel` the branch has moved past, with a new file `d/new.yml`.
+fn passed(sb: &Sandbox, rel: &str) -> (PathBuf, Vec<String>) {
+    let (col, ids) = shared_submodule(sb, rel);
+    team_moves(sb, rel, &ids[2]);
+    pull_by_hand(sb, 6000, &col);
+    write(&col, "d/new.yml", "n\n");
+    (col, ids)
+}
+
+#[test]
+fn stage_all_leaves_a_passed_submodule_out_and_its_name_takes_it() {
+    let sb = Sandbox::new();
+    let (col, _) = passed(&sb, "d/sub");
+    let opts = sb.options_ago(5000);
+    for folder in [".", "d"] {
+        let done = stage(&col, &[folder], &opts).unwrap();
+        assert_eq!(done.submodules.left_out, ["d/sub"]);
+        assert!(done.submodules.behind.is_empty());
+        let top = sb.git(&col, &["rev-parse", "--show-toplevel"]);
+        assert_eq!(done.submodules.top, Path::new(top.trim_end()));
+        assert!(done.repositories.is_empty() && done.conflicts.is_empty());
+        assert_eq!(staged(&sb, &col), ["d/new.yml"]);
+        sb.git_ago(5000, &col, &["reset", "-q"]);
+    }
+    for given in [&["d/sub"][..], &["./d/sub", "."], &[".", "d/sub"]] {
+        let done = stage(&col, given, &opts).unwrap();
+        assert_eq!(done.submodules, Default::default(), "{given:?}");
+        assert!(staged(&sb, &col).contains(&"d/sub".to_owned()), "{given:?}");
+        sb.git_ago(5000, &col, &["reset", "-q"]);
+    }
+    // One that is staged stays so, and is no longer named.
+    stage(&col, &["d/sub"], &opts).unwrap();
+    let done = stage(&col, &["."], &opts).unwrap();
+    assert!(done.submodules.left_out.is_empty());
+    assert_eq!(staged(&sb, &col), ["d/new.yml", "d/sub"]);
+}
+
+#[test]
+fn stage_all_takes_a_submodule_i_moved() {
+    for hidden in [false, true] {
+        let sb = Sandbox::new();
+        let (col, ids) = passed(&sb, "d/sub");
+        if hidden {
+            sb.git(&col, &["config", "submodule.d/sub.ignore", "all"]);
+        }
+        // Past the team's commit, then back to one that lacks it.
+        for (ago, to, behind) in [(5000, 3, &[][..]), (4000, 0, &["d/sub"][..])] {
+            checkout(&sb, ago, &col.join("d/sub"), &ids[to]);
+            let done = stage(&col, &["."], &sb.options_ago(ago - 100)).unwrap();
+            assert!(done.submodules.left_out.is_empty());
+            assert_eq!(done.submodules.behind, behind);
+            assert_eq!(staged(&sb, &col), ["d/new.yml", "d/sub"]);
+            // Git writes this into HEAD's log, so it needs its time too.
+            sb.git_ago(ago - 100, &col, &["reset", "-q"]);
+        }
+    }
+}
+
+#[test]
+fn stage_all_in_a_subfolder_names_the_submodule_from_the_top() {
+    let sb = Sandbox::new();
+    let (top, _) = passed(&sb, "d/sub");
+    let done = stage(&top.join("d"), &["."], &sb.options_ago(5000)).unwrap();
+    assert_eq!(done.submodules.left_out, ["d/sub"]);
+    assert_eq!(staged(&sb, &top), ["d/new.yml"]);
+}
+
+#[test]
+fn a_conflict_a_repository_and_a_submodule_are_named_apart() {
+    let sb = Sandbox::new();
+    let (col, _) = passed(&sb, "d/sub");
+    sb.git_ago(5900, &col, &["switch", "-q", "-c", "side"]);
+    write(&col, "a.txt", "side\n");
+    sb.git_ago(5800, &col, &["commit", "-q", "-m", "side", "a.txt"]);
+    sb.git_ago(5700, &col, &["switch", "-q", "main"]);
+    write(&col, "a.txt", "main\n");
+    sb.git_ago(5600, &col, &["commit", "-q", "-m", "main", "a.txt"]);
+    sb.git_fails(&col, &["merge", "side"]);
+    super::nested::repository(&sb, &col, "own");
+    let done = stage(&col, &["."], &sb.options_ago(5000)).unwrap();
+    assert_eq!(done.conflicts, [Path::new("a.txt")]);
+    assert_eq!(done.repositories, [Path::new("own")]);
+    assert_eq!(done.submodules.left_out, ["d/sub"]);
+    assert!(staged(&sb, &col).contains(&"d/new.yml".to_owned()));
+}
+
+// Windows has no tab in a name.
+#[cfg(unix)]
+#[test]
+fn a_file_named_like_a_submodules_line_is_staged() {
+    let sb = Sandbox::new();
+    let (col, ids) = shared_submodule(&sb, "sub");
+    let odd = format!("160000 {} 0\ta.txt", ids[0]);
+    write(&col, &odd, "odd\n");
+    write(&col, "a.txt", "changed\n");
+    let done = stage(&col, &["."], &sb.options_ago(5000)).unwrap();
+    assert_eq!(done.submodules, Default::default());
+    let args = ["diff", "--cached", "--name-only", "-z"];
+    let got = sb.git(&col, &args);
+    assert_eq!(
+        got.split_terminator('\0').collect::<Vec<_>>(),
+        [odd.as_str(), "a.txt"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_without_a_submodule_asks_nothing_more() {
+    let sb = Sandbox::new();
+    let col = base_with(&sb, &[]);
+    write(&col, "new.yml", "n\n");
+    let (opts, log) = wrapped(&sb, "looking", "none", ":", "");
+    stage(&col, &["."], &opts).unwrap();
+    let log = logged(&log);
+    for call in ["diff-files", "log -g", "--show-toplevel", "ls-files -z -m"] {
+        assert!(!log.contains(call), "{call}: {log}");
+    }
+    assert!(
+        log.lines().any(|line| line.ends_with(" add -A -- .")),
+        "{log}"
+    );
+}
+
+#[test]
+fn stage_all_says_nothing_about_a_submodule_i_added() {
+    let sb = Sandbox::new();
+    let (lib, ids) = sb.lib(3);
+    let col = base_with(&sb, &[]);
+    let add = [
+        "-c",
+        ALLOW,
+        "submodule",
+        "add",
+        "-q",
+        lib.to_str().unwrap(),
+        "sub",
+    ];
+    sb.git_ago(6000, &col, &add);
+    checkout(&sb, 5000, &col.join("sub"), &ids[0]);
+    let done = stage(&col, &["."], &sb.options_ago(4000)).unwrap();
+    assert_eq!(done.submodules, Default::default());
 }

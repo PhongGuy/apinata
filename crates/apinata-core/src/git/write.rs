@@ -9,9 +9,10 @@ use serde::Serialize;
 
 use super::dotenv::printed;
 use super::settle::{top_folder, unmerged_among, unmerged_paths};
+use super::submodules::{self, Look};
 use super::{
-    FileStatus, GitError, GitOptions, StageState, check_root, is_not_a_repo, nested, run,
-    settle_move, show_prefix, status,
+    FileStatus, GitError, GitOptions, StageState, SubmoduleNotes, check_root, is_not_a_repo,
+    nested, run, settle_move, show_prefix, status,
 };
 
 /// The most paths `CommitError::StagedOutside` lists.
@@ -33,7 +34,8 @@ pub struct CommitOutcome {
     pub subject: String,
 }
 
-/// What [`stage`] left out because a folder among its paths holds it, relative to the collection.
+/// What [`stage`] left out because a folder among its paths holds it, relative to the collection,
+/// and what it has to tell about submodules.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Staged {
@@ -41,6 +43,9 @@ pub struct Staged {
     pub conflicts: Vec<PathBuf>,
     /// Folders that are repositories of their own, without a `/` at the end.
     pub repositories: Vec<PathBuf>,
+    /// Submodules that a folder among the paths holds and that are at another commit than the index.
+    /// Named from the repository's top folder, unlike the other lists.
+    pub submodules: SubmoduleNotes,
 }
 
 /// Why [`commit`] did not record a commit.
@@ -453,9 +458,11 @@ fn run_listed(
 ///
 /// Leaves out the unmerged files and the untracked repositories that a folder among `paths` holds,
 /// and returns them. A path that names one exactly stages it, which tells git that the file is
-/// resolved. `Unfinished`, with nothing staged, when one folder among `paths` holds such a
-/// repository and a tracked path that is missing while the repository has the same. When something
-/// is left out and git fails on a file, part of the paths may be staged.
+/// resolved. A submodule in such a folder that is at another commit than the index is staged only
+/// if it is clear that the person moved it there; otherwise it is left out and returned too, unless
+/// a path names it exactly. `Unfinished`, with nothing staged, when one folder among `paths` holds
+/// such a repository and a tracked path that is missing while the repository has the same. When
+/// something is left out and git fails on a file, part of the paths may be staged.
 pub fn stage(
     root: &Path,
     paths: &[impl AsRef<Path>],
@@ -468,6 +475,7 @@ pub fn stage(
     let mut done = Staged {
         conflicts: conflicts_under(root, paths, options)?,
         repositories: Vec::new(),
+        submodules: SubmoduleNotes::default(),
     };
     let gone = |path: &Path| {
         matches!(root.join(path).symlink_metadata(),
@@ -517,7 +525,8 @@ pub fn stage(
             "--literal-pathspecs",
             "ls-files",
             "-z",
-            "-c",
+            "-t",
+            "-s",
             "-o",
             "--exclude-standard",
             "--",
@@ -527,13 +536,14 @@ pub fn stage(
         let asked: Vec<PathBuf> = specs.iter().map(|spec| plain(Path::new(spec))).collect();
         let widest = specs.iter().filter(|spec| !below(spec, &asked));
         args.extend(widest.cloned());
-        let listed = run::git(&args, root, options)?;
+        let walked = run::git(&args, root, options)?;
         // Without the list nobody knows which folders have to stay out.
-        if !listed.status.success() {
-            return Err(listed.failed(&args));
+        if !walked.status.success() {
+            return Err(walked.failed(&args));
         }
+        let mut listed = submodules::listed(&walked.stdout)?;
         let given: Vec<PathBuf> = paths.iter().map(|p| plain(p.as_ref())).collect();
-        let mut repositories = nested::repositories(&listed.stdout);
+        let mut repositories = nested::repositories(&listed.untracked);
         let folders: Vec<PathBuf> = repositories.iter().map(|name| os_path(name)).collect();
         let (inside, specs): (Vec<OsString>, Vec<OsString>) =
             specs.into_iter().partition(|spec| below(spec, &folders));
@@ -547,22 +557,34 @@ pub fn stage(
             .iter()
             .map(|folder| plain(&os_path(folder)))
             .collect();
+        listed
+            .submodules
+            .retain(|name| !given.contains(&os_path(name)));
+        // A folder among the paths holds the rest. One that is named is staged as it is.
+        let found = match listed.submodules.is_empty() {
+            true => None,
+            false => Some(submodules_inside(root, &listed.submodules, options)?),
+        };
         run::git_input(
             &["check-attr", "-a", "--stdin", "-z"],
-            listed.stdout,
+            listed.names,
             root,
             options,
         )?;
         // Alone these stage nothing and a wrong one is refused. Beside the repository's own name git
         // could pass that over.
         run_listed(&["add", "-A"], &inside, root, options)?;
-        let left = [&done.conflicts[..], &done.repositories].concat();
+        let out = found.as_ref().map_or(&[][..], |found| &found.out);
+        let left = [&done.conflicts[..], &done.repositories, out].concat();
         if left.is_empty() {
             let mut args: Vec<OsString> = vec!["add".into(), "-A".into(), "--".into()];
             args.extend(specs);
             run_write(&args, root, options)?;
         } else {
             linked.extend(stage_beside(root, specs, &left, options)?);
+        }
+        if let Some(found) = found {
+            done.submodules = submodules::notes(&found.top, &found.look, true, options);
         }
     }
     if !linked.is_empty() {
@@ -573,6 +595,45 @@ pub fn stage(
         run_write(&args, root, options)?;
     }
     Ok(done)
+}
+
+/// The submodules that the folders among the paths of [`stage`] hold.
+struct Inside {
+    /// The repository's top folder.
+    top: PathBuf,
+    look: Look,
+    /// All but those the person moved, deleted or replaced, relative to the collection.
+    out: Vec<PathBuf>,
+}
+
+/// Look who moved each of `submodules`, which git listed from `root`.
+fn submodules_inside(
+    root: &Path,
+    submodules: &[Vec<u8>],
+    options: &GitOptions,
+) -> Result<Inside, GitError> {
+    let top = top_folder(root, options)?;
+    let prefix = raw_prefix(root, options)?;
+    let named = submodules.iter().map(|name| [&prefix[..], name].concat());
+    let named: Vec<Vec<u8>> = named.collect();
+    let look = submodules::look(&top, &named, options)?;
+    let out = look.left_out_of(named);
+    let out = out.iter().map(|path| os_path(&path[prefix.len()..]));
+    Ok(Inside {
+        out: out.collect(),
+        top,
+        look,
+    })
+}
+
+/// The path of `root` from the repository's top folder in git's own bytes, with a `/` at the end;
+/// empty at the top.
+fn raw_prefix(root: &Path, options: &GitOptions) -> Result<Vec<u8>, GitError> {
+    let mut prefix = printed(&["rev-parse", "--show-prefix"], root, options)?;
+    if prefix.last() == Some(&b'\n') {
+        prefix.pop();
+    }
+    Ok(prefix)
 }
 
 /// Refuse when one of the paths `given` holds a tracked path that is missing and also one of
@@ -587,8 +648,8 @@ fn refuse_moved(
     // Comparing contents may run filters, so the write's limit applies.
     let options = &options.clone().timeout(write_timeout(options.timeout));
     let top = top_folder(root, options)?;
-    let prefix = printed(&["rev-parse", "--show-prefix"], root, options)?;
-    let prefix = prefix.strip_suffix(b"\n").unwrap_or(&prefix);
+    let prefix = raw_prefix(root, options)?;
+    let prefix = prefix.as_slice();
     let mut missing = nested::missing(&top, options)?;
     let here = |path: &[u8]| path.strip_prefix(prefix).map(os_path);
     missing.retain(|gone| here(&gone.path).is_some_and(|path| !given.contains(&path)));

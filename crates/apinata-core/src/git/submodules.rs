@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::dotenv::printed;
 use super::settle::{full_id, rel_path};
-use super::{GitError, GitOptions, run, team_tips};
+use super::{GitError, GitOptions, nested, run, team_tips};
 
 /// What a commit or stage did with submodules that are at another commit than the branch has. Names
 /// start at the repository's top folder.
@@ -33,9 +33,9 @@ struct Entry {
 }
 
 /// A submodule whose folder is at another commit than the index has.
-pub(super) struct Moved {
+struct Moved {
     /// Git's own bytes, from the repository's top folder.
-    pub(super) path: Vec<u8>,
+    path: Vec<u8>,
     /// The commit that the index has.
     index: String,
     /// The commit that the folder is at.
@@ -48,8 +48,8 @@ pub(super) struct Moved {
 #[derive(Default)]
 pub(super) struct Look {
     /// The branch moved past these, or it can't be told who moved.
-    pub(super) left: Vec<Vec<u8>>,
-    pub(super) moved: Vec<Moved>,
+    left: Vec<Vec<u8>>,
+    moved: Vec<Moved>,
     /// Deleted, or replaced by something else.
     gone: Vec<Vec<u8>>,
 }
@@ -125,11 +125,8 @@ pub(super) fn index(top: &Path, options: &GitOptions) -> Result<Index, GitError>
     let listed = printed(&["ls-files", "-s", "-z"], top, options)?;
     let (mut unmerged, mut submodules) = (Vec::new(), Vec::new());
     for line in listed.split(|&b| b == 0).filter(|line| !line.is_empty()) {
-        // `<mode> <id> <stage>`, a tab, then the path. An unmerged file has a line per side.
-        let mut halves = line.splitn(2, |&b| b == b'\t');
-        let (Some(meta), Some(path)) = (halves.next(), halves.next()) else {
-            return Err(unknown());
-        };
+        // An unmerged file has a line per side.
+        let (meta, path) = staged(line)?;
         if !meta.ends_with(b" 0") {
             unmerged.push(path.to_vec());
         } else if meta.starts_with(b"160000 ") {
@@ -141,6 +138,46 @@ pub(super) fn index(top: &Path, options: &GitOptions) -> Result<Index, GitError>
         unmerged,
         submodules,
     })
+}
+
+/// Takes `<mode> <id> <stage>`, a tab and a path apart: what is before the tab, and the path.
+fn staged(line: &[u8]) -> Result<(&[u8], &[u8]), GitError> {
+    let tab = line.iter().position(|&b| b == b'\t').ok_or_else(unknown)?;
+    Ok((&line[..tab], &line[tab + 1..]))
+}
+
+/// What `ls-files -t -s -o -z` printed, taken apart.
+#[derive(Default)]
+pub(super) struct Listed {
+    /// Every name, each followed by a NUL, as git reads them from stdin.
+    pub(super) names: Vec<u8>,
+    /// The untracked ones, in the same form.
+    pub(super) untracked: Vec<u8>,
+    /// The submodules in the index, conflicts aside.
+    pub(super) submodules: Vec<Vec<u8>>,
+}
+
+/// Takes the output of `ls-files -t -s -o -z` apart. Only the tag tells an untracked file from a
+/// line of the index, since its name may look like one.
+pub(super) fn listed(out: &[u8]) -> Result<Listed, GitError> {
+    let mut listed = Listed::default();
+    for line in out.split(|&b| b == 0).filter(|line| !line.is_empty()) {
+        let (tag, rest) = line.split_at_checked(2).ok_or_else(unknown)?;
+        let path = if tag == b"? " {
+            listed.untracked.extend_from_slice(rest);
+            listed.untracked.push(0);
+            rest
+        } else {
+            let (meta, path) = staged(rest)?;
+            if meta.starts_with(b"160000 ") && meta.ends_with(b" 0") {
+                listed.submodules.push(path.to_vec());
+            }
+            path
+        };
+        listed.names.extend_from_slice(path);
+        listed.names.push(0);
+    }
+    Ok(listed)
 }
 
 /// Tells for each of `submodules`, named from `top`, who moved it. None of them is unmerged.
@@ -216,8 +253,27 @@ impl Look {
     }
 }
 
+/// What to tell about the submodules that a commit or stage looked at; `taken` says that the moved
+/// ones are now committed or staged.
+pub(super) fn notes(top: &Path, look: &Look, taken: bool, options: &GitOptions) -> SubmoduleNotes {
+    let behind = match taken {
+        true => behind(top, &look.moved, options),
+        false => Vec::new(),
+    };
+    let left_out: Vec<String> = look.left.iter().map(|path| nested::plain(path)).collect();
+    let top = match left_out.is_empty() && behind.is_empty() {
+        true => PathBuf::new(),
+        false => top.to_owned(),
+    };
+    SubmoduleNotes {
+        top,
+        left_out,
+        behind,
+    }
+}
+
 /// Those of `moved` whose commit doesn't contain the one the index had, or can't be compared.
-pub(super) fn behind(top: &Path, moved: &[Moved], options: &GitOptions) -> Vec<String> {
+fn behind(top: &Path, moved: &[Moved], options: &GitOptions) -> Vec<String> {
     let mut behind = Vec::new();
     // One that the branch never had lacks no update of the team's.
     for one in moved.iter().filter(|one| !one.new) {

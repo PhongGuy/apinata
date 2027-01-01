@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::branch::{self, Untracked};
 use super::dotenv::{
@@ -107,28 +107,9 @@ pub(crate) fn commit_all_naming(
             .iter()
             .map(|name| nested::plain(name))
             .collect(),
-        submodules: notes(top, &look, made.is_some(), opts),
+        submodules: submodules::notes(top, &look, made.is_some(), opts),
     };
     Ok((made, left_out))
-}
-
-/// What to tell about the submodules that [`commit_all`] looked at; `made` says that it committed.
-fn notes(top: &Path, look: &Look, made: bool, opts: &GitOptions) -> SubmoduleNotes {
-    let plain = |path: &Vec<u8>| nested::plain(path);
-    let behind = match made {
-        true => submodules::behind(top, &look.moved, opts),
-        false => Vec::new(),
-    };
-    let left_out: Vec<String> = look.left.iter().map(plain).collect();
-    let top = match left_out.is_empty() && behind.is_empty() {
-        true => PathBuf::new(),
-        false => top.to_owned(),
-    };
-    SubmoduleNotes {
-        top,
-        left_out,
-        behind,
-    }
 }
 
 /// Answers `Twins` while HEAD holds two names that are one file on this disk: `add -A` would then
