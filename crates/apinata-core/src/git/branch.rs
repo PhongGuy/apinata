@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::nested;
 use super::own_files::{named, path_list, refuse_switch};
 use super::rebase::refused;
 use super::redact_url;
@@ -334,8 +335,9 @@ pub fn branches(root: &Path, opts: &GitOptions) -> Result<Vec<Branch>, GitError>
 /// branch nothing tracks goes through [`switch_to_remote`]. Changes to tracked files, a held lock
 /// or a branch gone since the listing refuse the switch before git writes anything, and so does an
 /// untracked file, ignored or not, that the branch would replace: [`SwitchError::WouldOverwrite`].
-/// A switch that stops halfway is undone, by the next call if need be, and a file that could not
-/// be removed or written is told in [`Switched::left`].
+/// A git repository of its own that the branch would write into is
+/// [`SwitchError::RepositoryInTheWay`]. A switch that stops halfway is undone, by the next
+/// call if need be, and a file that could not be removed or written is told in [`Switched::left`].
 pub fn switch_branch(
     root: &Path,
     row: &Branch,
@@ -647,7 +649,8 @@ fn delete_from_git(e: GitError) -> DeleteError {
 }
 
 /// Whether [`ready`] lets untracked files through. A switch does, since git carries them over
-/// and refuses one it would overwrite; a pull, rebase or squash does not.
+/// and refuses one it would overwrite; a pull, rebase or squash does not, except for git
+/// repositories of their own, which no commit here would take.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Untracked {
     Allow,
@@ -656,10 +659,12 @@ pub(super) enum Untracked {
 
 /// The checks every switch, pull, rebase and squash makes first, after undoing a pull that
 /// was cut off: `root` is in a repository and nothing in it changed, untracked files aside when
-/// `untracked` allows them. Porcelain v1 reports the whole repository, so a change outside `root`
-/// also counts. An `add -N` path gone from disk and missing from `HEAD` is no change: git switches
-/// over it, and refuses in its own words if the target holds that path. A staged new file gone from
-/// disk (`AD`) is a change with a row in the status, so it counts.
+/// `untracked` allows them. An untracked folder that is a git repository of its own is no change
+/// either; whether the move would write into it is the caller's to check. Porcelain v1 reports the
+/// whole repository, so a change outside `root` also counts. An `add -N` path gone from disk and
+/// missing from `HEAD` is no change: git switches over it, and refuses in its own words if the
+/// target holds that path. A staged new file gone from disk (`AD`) is a change with a row in the
+/// status, so it counts.
 pub(super) fn ready(
     root: &Path,
     opts: &GitOptions,
@@ -679,11 +684,20 @@ pub(super) fn ready(
     }
     // Only ` D` can be excused, so any other entry ends the scan before a rename's second field.
     let mut gone: Vec<&[u8]> = Vec::new();
+    let mut folders = false;
     for entry in status.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         if untracked == Untracked::Allow && entry.starts_with(b"?? ") {
             continue;
         }
+        if new_folder(entry) {
+            folders = true;
+            continue;
+        }
         gone.push(entry.strip_prefix(b" D ").ok_or(SwitchError::Dirty)?);
+    }
+    // A folder of new files looks the same in the status.
+    if folders && !nested::only_repositories(root, opts).map_err(from_git)? {
+        return Err(SwitchError::Dirty);
     }
     if gone.is_empty() {
         return Ok(());
@@ -697,6 +711,11 @@ pub(super) fn ready(
         true => Err(SwitchError::Dirty),
         false => Ok(()),
     }
+}
+
+/// Whether `entry` of a porcelain v1 status is an untracked folder.
+pub(super) fn new_folder(entry: &[u8]) -> bool {
+    entry.starts_with(b"?? ") && entry.ends_with(b"/")
 }
 
 /// Why [`switch_branch`] or [`switch_to_remote`] did not switch.
@@ -713,6 +732,17 @@ pub enum SwitchError {
         /// The untracked files in the way, ignored ones included; for a folder that a file would
         /// replace, the first untracked file in it.
         paths: Vec<String>,
+    },
+    /// The move would put files or a submodule into this folder, which is a git repository of its
+    /// own; nothing was changed.
+    #[error("{}", nested::in_the_way_text("the branch", path, *submodule, *tracked))]
+    RepositoryInTheWay {
+        /// Relative to the repository's top folder.
+        path: String,
+        /// Whether a submodule would come to the folder itself, not files below it.
+        submodule: bool,
+        /// Whether git tracks files in the folder, so that only its `.git` has to leave.
+        tracked: bool,
     },
     /// Another git process holds the repository's lock file at `lock`.
     #[error("{}", busy_message(lock))]

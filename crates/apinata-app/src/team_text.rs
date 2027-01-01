@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use apinata_core::own_repositories_text;
 use apinata_core::team::{
     Block, ClashError, Finding, ServerUrl, TeamError, TeamState, TeamStatus, escape_hidden,
 };
@@ -186,8 +187,8 @@ pub fn replaced_text(files: usize) -> String {
 
 /// What the sync dialog says about `status` with `clashes` unsettled and `renames` secrets to
 /// move, one line each. Offline, read-only and blocked folders end with how many local commits
-/// wait for the server; a folder whose workspace is gone counts them among its own lines. A
-/// history that the team replaced comes last, in every state.
+/// wait for the server; a folder whose workspace is gone counts them among its own lines. The
+/// repositories left out and a history that the team replaced come last, in every state.
 pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let waits = match &status.state {
@@ -238,6 +239,8 @@ pub fn problem_lines(status: &TeamStatus, clashes: usize, renames: usize) -> Vec
             n => format!("{n} local commits are not on the server yet."),
         });
     }
+    let left_out: Vec<String> = status.left_out.iter().map(|f| escape_hidden(f)).collect();
+    lines.extend(own_repositories_text(&left_out, true));
     lines.extend(status.replaced.as_ref().map(|r| replaced_text(r.files)));
     lines
 }
@@ -364,7 +367,7 @@ pub fn sync_status(
             Block::Hook { .. } => "commit hook refused",
             Block::Failed { .. } => "sync failed",
             Block::Held { .. } => "waiting for you",
-            Block::InTheWay { .. } => "your file is in the way",
+            Block::InTheWay { .. } => "something is in the way",
             Block::NotRemoved { .. } => "a file could not be removed",
             Block::NotWritten { .. } => "a branch switch is not finished",
             _ => "sync stopped",
@@ -394,7 +397,7 @@ pub fn problem_toast(name: &str, block: &Block) -> String {
         Block::Hook { .. } => "a commit hook refused the commit",
         Block::Failed { .. } => "git failed",
         Block::Held { .. } => "something in git is waiting for you",
-        Block::InTheWay { .. } => "your file is in the way",
+        Block::InTheWay { .. } => "something is in the way",
         Block::NotRemoved { .. } => "an old file could not be removed here",
         Block::NotWritten { .. } => "a branch switch is not finished here",
         _ => "it needs you",

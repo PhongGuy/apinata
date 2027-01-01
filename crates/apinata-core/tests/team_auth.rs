@@ -441,13 +441,14 @@ fn only_a_replaced_branch_of_my_own_is_pulled() {
         branch: "main".into(),
         local: "topic".into(),
         other,
-        bases: vec!["b".repeat(40)],
+        bases: ["b".repeat(40)].into(),
         way: Box::new(WayOut::Rebase {
             onto: "a".repeat(40),
             from: "b".repeat(40),
             merges: false,
         }),
         paths: Vec::new(),
+        repositories: Box::default(),
     };
     assert_eq!(classify(&rewritten(false)), SyncFailure::NonFastForward);
     let SyncFailure::Other { message } = classify(&rewritten(true)) else {

@@ -2165,9 +2165,10 @@ impl ApinataServer {
                        already staged. Refused when `paths` is given and other files are \
                        already staged. A folder is refused while a file in it has a conflict; \
                        name the file itself once it is resolved, beside the folder if the rest \
-                       should go in too. The repository's git hooks run, and a hook failure is \
-                       returned as the error. Returns the new commit's `short_id` and \
-                       `subject`.",
+                       should go in too. A folder that is a git repository of its own is left \
+                       out and named in `left_out`; its exact path adds it. The repository's \
+                       git hooks run, and a hook failure is returned as the error. Returns \
+                       the new commit's `short_id` and `subject`.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn git_commit(
@@ -2199,7 +2200,9 @@ impl ApinataServer {
                        as `<remote>/<name>`, which gets a local branch tracking it. Refused \
                        while a tracked file has uncommitted changes. Untracked files, \
                        ignored ones included, are carried over, and the switch is refused \
-                       with their names when the branch holds one of them; nothing is stashed \
+                       with their names when the branch holds one of them, or when it would \
+                       put files or a submodule into an untracked folder that is a git \
+                       repository of its own and that git does not ignore; nothing is stashed \
                        or forced. `left` in the answer names files that could not be removed \
                        or written here yet; commits, pulls and switches wait for them.",
         annotations(destructive_hint = false, open_world_hint = false)
@@ -2216,9 +2219,10 @@ impl ApinataServer {
     #[tool(
         description = "Fetch the current branch's upstream and fast-forward to it. Refused \
                        with uncommitted changes, when the branches have diverged, or when it \
-                       would replace a file that git does not track; never merges or \
-                       rebases. `left` in the answer names a file that the pull could not \
-                       remove. A remote on a host that is not local needs that host trusted \
+                       would replace a file that git does not track or put files or a \
+                       submodule into an untracked folder that is a git repository of its own \
+                       and that git does not ignore; never merges or rebases. `left` in the \
+                       answer names a file that the pull could not remove. A remote on a host that is not local needs that host trusted \
                        for the collection, as sends do; otherwise the user is asked in the \
                        Apinata app and nothing is pulled.",
         annotations(

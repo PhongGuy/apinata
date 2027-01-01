@@ -87,6 +87,92 @@ fn stage_all_and_unstage_all_flip_on_one_button(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn stage_all_leaves_a_repository_out_and_ticking_it_stages_it(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    write(col.path(), "own/n.txt", "n\n");
+    let own = col.path().join("own");
+    sb.git(&own, &["init", "-q", "-b", "main"]);
+    sb.commit_all(&own, "own");
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    assert!(present(cx, s.win, ("changes-repository", 2usize)));
+    assert!(!present(cx, s.win, ("changes-repository", 1usize)));
+    assert_eq!(
+        label(cx, &s, ("changes-repository", 2usize)).as_deref(),
+        Some("A git repository of its own; Stage all leaves it out")
+    );
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "the rest staged", |cx| {
+        stages(cx) == [Staged, Staged, Unstaged]
+    });
+    assert_eq!(cached(&sb, &col), "a.yml,new.yml");
+    // All that Stage all takes is staged, so it now unstages.
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "nothing staged", |cx| {
+        stages(cx) == [Unstaged, Unstaged, Unstaged]
+    });
+    click(cx, &s, ("changes-stage", 2usize));
+    idle(cx, &s);
+    wait_for(cx, "the folder staged", |_| cached(&sb, &col) == "own");
+}
+
+#[gpui_kit::test]
+fn stage_all_keeps_what_was_staged_under_a_repository(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    write(col.path(), "own/n.txt", "n\n");
+    sb.git(col.path(), &["add", "own"]);
+    sb.git(col.path(), &["commit", "-q", "-m", "own", "--", "own"]);
+    sb.git(&col.path().join("own"), &["init", "-q", "-b", "main"]);
+    // The team is to lose the folder; the person keeps it as a repository.
+    sb.git(col.path(), &["rm", "-q", "-r", "--cached", "own"]);
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    assert_eq!(stages(cx), [Unstaged, Unstaged, Unstaged, Staged]);
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "the rest staged", |_| {
+        cached(&sb, &col).contains("a.yml")
+    });
+    assert_eq!(cached(&sb, &col), "a.yml,new.yml,own/n.txt");
+    wait_for(cx, "the rows", |cx| {
+        stages(cx) == [Staged, Staged, Unstaged, Staged]
+    });
+}
+
+#[gpui_kit::test]
+fn stage_all_says_why_it_stops_at_a_moved_folder(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    write(col.path(), "api/r.yml", &request("r", "http://x/r"));
+    sb.git(col.path(), &["add", "api"]);
+    sb.git(col.path(), &["commit", "-q", "-m", "api", "--", "api"]);
+    std::fs::rename(col.path().join("api"), col.path().join("renamed")).unwrap();
+    let renamed = col.path().join("renamed");
+    sb.git(&renamed, &["init", "-q", "-b", "main"]);
+    let index = sb.git(col.path(), &["ls-files", "-s"]);
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    assert_eq!(
+        label(cx, &s, "changes-notice").as_deref(),
+        Some(
+            "Nothing was staged: api/r.yml is missing from its place, and the same file is in \
+             renamed, which is a git repository of its own and is left out. Going on would stage \
+             only that it is gone. If you renamed the folder, rename it back, or move \
+             renamed/.git to a folder outside your collection's git repository. Either way, \
+             everything in the folder is part of the next commit, so first move out what should \
+             stay yours. If the file should go, stage it by its own name."
+        )
+    );
+    assert_eq!(sb.git(col.path(), &["ls-files", "-s"]), index);
+}
+
+#[gpui_kit::test]
 fn a_second_toggle_while_one_runs_is_ignored(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let col = changed(&sb);

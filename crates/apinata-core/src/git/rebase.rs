@@ -105,10 +105,11 @@ pub enum ConflictKind {
 /// from before is kept at `refs/apinata/pre-sync`. When the team replaced its history, only what came
 /// after the last commit shared with the old one is replayed, which is `Rewritten`; old histories that
 /// disagree, and commits that only another branch dropped, are the error of that name. A file in the
-/// way that git does not track here is `InTheWay`, and nothing is moved. Neither is it without a commit
-/// in common, which is `NoSharedCommit`, nor when the fallback would drop a file of the team's for a
-/// file or folder of mine, which is `FileAgainstFolder`. When another program moves the branch
-/// meanwhile, the pull starts over once.
+/// way that git does not track here is `InTheWay`, a git repository of its own that would be written
+/// into is `RepositoryInTheWay`, and nothing is moved. Neither is it without a commit in common,
+/// which is `NoSharedCommit`, nor when the fallback would drop a file of the team's for a file or
+/// folder of mine, which is `FileAgainstFolder`. When another program moves the branch meanwhile, the
+/// pull starts over once.
 pub fn rebase_pull(
     root: &Path,
     copies: &Path,
@@ -1002,7 +1003,8 @@ pub(super) fn clear_folders(dir: &Path, prefix: &str) {
 /// Move `branch` and the user's files from `local` to `target`, or leave both as they were. A
 /// save, a commit or a switch in the way is `Dirty`; an edit that `status` does not show, or a
 /// merge the user has open, is `Failed`; two names in `target` that are one file here are `Twins`; a
-/// file in the way that git does not track here is `InTheWay`.
+/// file in the way that git does not track here is `InTheWay`, a git repository of its own that would
+/// be written into is `RepositoryInTheWay`.
 fn move_to(
     root: &Path,
     branch: &str,
@@ -1230,7 +1232,8 @@ fn refused_signature(line: &str) -> bool {
 /// After a merge or a replay that stopped: copy out each conflicted path's local bytes, and only once
 /// they are all on disk move to `remote`, with every other local change in one commit on top. `Twins`
 /// when that holds two names that are one file here, `FileAgainstFolder` when one of mine takes the
-/// place of something on `remote`, `InTheWay` when it would replace a file that git does not track.
+/// place of something on `remote`, `InTheWay` when it would replace a file that git does not track,
+/// `RepositoryInTheWay` when it would write into a git repository of its own.
 /// An error leaves the copies as they were. What is local and what is the remote's counts from
 /// the last commit of the `old` history, or without one from every merge base. With a replay in
 /// `old`, what only I changed is a conflict too where the replay left it different: it can hold what

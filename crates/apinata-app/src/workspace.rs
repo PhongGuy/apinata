@@ -17,8 +17,8 @@ use apinata_core::{
     CommitError, DiscardError, DotenvGit, DraftSnapshot, EnvOverlay, EnvVariable, GIT_TIMEOUT,
     GitError, GitOptions, GitState, GlobalEnvironments, IdentityScope, ItemPath, OpenError,
     PullRange, RequestKind, RuntimeVars, ScriptPhase, SecretName, SecretRenames, SecretStore,
-    StageState, WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv, init_repo,
-    is_workspace_dir, set_identity, stage, undo_discard, unstage,
+    StageState, Staged, WorkspaceFile, collection_status_with, commit, discard, ignore_dotenv,
+    init_repo, is_workspace_dir, set_identity, stage, undo_discard, unstage,
 };
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 
@@ -196,6 +196,14 @@ pub enum WorkspaceEvent {
     TeamReplaced {
         /// The collection's root.
         root: PathBuf,
+    },
+    /// Team sync of the collection at `root` leaves these folders out, since each is a repository
+    /// of its own, and nobody was told yet in this run of the app.
+    TeamLeftOut {
+        /// The collection's root.
+        root: PathBuf,
+        /// As in `TeamStatus::left_out`.
+        folders: Vec<String>,
     },
     /// The read-only team collection at `root` refused its first edit or write of this loop,
     /// or a replace, kind conversion or environment import.
@@ -685,10 +693,10 @@ pub enum GitWriteDone {
 }
 
 // How a stage ended, with the conflicted files it left out.
-fn staged_done(staged: Result<Vec<PathBuf>, apinata_core::GitError>) -> GitWriteDone {
+fn staged_done(staged: Result<Staged, GitError>) -> GitWriteDone {
     match staged {
-        Ok(left) if left.is_empty() => GitWriteDone::Done,
-        Ok(left) => GitWriteDone::LeftOut(left),
+        Ok(done) if done.conflicts.is_empty() => GitWriteDone::Done,
+        Ok(done) => GitWriteDone::LeftOut(done.conflicts),
         Err(e) => GitWriteDone::Failed(e.to_string()),
     }
 }
@@ -755,6 +763,9 @@ pub struct Workspace {
     team_reruns: HashSet<PathBuf>,
     // Loops of closed collections still pushing, so a reopen waits for them and a quit too.
     team_closing: HashMap<PathBuf, Arc<TeamSync>>,
+    // The collection and folder of each left-out repository told in this run of the app. Not kept
+    // in `Team`, which a new sign-in or role replaces.
+    told_left_out: HashSet<(PathBuf, String)>,
     session: Entity<Persisted<Session>>,
     collections: Vec<CollectionEntry>,
     tabs: Tabs,
@@ -867,6 +878,7 @@ impl Workspace {
             team_resumes: HashSet::new(),
             team_reruns: HashSet::new(),
             team_closing: HashMap::new(),
+            told_left_out: HashSet::new(),
             session,
             collections: Vec::new(),
             tabs: Tabs::new(),
@@ -3149,7 +3161,7 @@ impl Workspace {
                     let staged = stage(&dir, &[Path::new(".")], &options);
                     // Also after a failed stage, which may have taken some of `kept` in by then.
                     let freed = unstage(&dir, &kept, &options);
-                    staged_done(staged.and_then(|left| freed.map(|()| left)))
+                    staged_done(staged.and_then(|done| freed.map(|()| done)))
                 }
                 GitWrite::Commit(message) => commit_done(&dir, &message, &options),
                 GitWrite::Init => init_repo(&dir, &options)
@@ -3623,7 +3635,7 @@ impl Workspace {
     }
 
     /// Every team collection's `TeamSync::flush(GIT_TIMEOUT)`, off the main thread. Only for a window
-    /// that closes: no team tells of a replaced history from here on.
+    /// that closes: no team tells of a replaced history or a left-out repository from here on.
     pub fn flush_teams(&mut self, cx: &mut Context<Self>) -> Task<()> {
         for team in self.collections.iter_mut().filter_map(|c| c.team.as_mut()) {
             team.closing = true;
@@ -3716,6 +3728,10 @@ impl Workspace {
         if replaced {
             team.told.clone_from(&status.replaced);
         }
+        let left_out = match team.closing {
+            true => Vec::new(),
+            false => status.left_out.clone(),
+        };
         team.status = status;
         let settled = !rewriting(&team.status.state);
         let ask = settled && std::mem::take(&mut team.ask_renames);
@@ -3740,6 +3756,14 @@ impl Workspace {
         if replaced {
             cx.emit(WorkspaceEvent::TeamReplaced {
                 root: root.to_path_buf(),
+            });
+        }
+        let mut folders = left_out;
+        folders.retain(|f| self.told_left_out.insert((root.to_path_buf(), f.clone())));
+        if !folders.is_empty() {
+            cx.emit(WorkspaceEvent::TeamLeftOut {
+                root: root.to_path_buf(),
+                folders,
             });
         }
         cx.notify();

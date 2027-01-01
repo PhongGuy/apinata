@@ -623,7 +623,7 @@ fn a_file_in_the_way_shows_its_own_text() {
     };
     assert_eq!(
         problem_toast("api", &block),
-        "Sync of api stopped: your file is in the way."
+        "Sync of api stopped: something is in the way."
     );
     let status = TeamStatus::new(TeamState::Blocked(block), 0, vec![]);
     assert_eq!(
@@ -634,7 +634,7 @@ fn a_file_in_the_way_shows_its_own_text() {
         sync_status(&status, false, 0, 0),
         (
             SyncKind::Problem,
-            "problem: your file is in the way".to_owned()
+            "problem: something is in the way".to_owned()
         )
     );
 }
@@ -652,6 +652,25 @@ fn a_replaced_history_says_what_changed_and_where_the_old_files_are() {
     let mut status = TeamStatus::new(TeamState::Idle, 0, Vec::new());
     status.replaced = Some(Replaced::new(3, "a1".into()));
     assert_eq!(problem_lines(&status, 0, 0), ["In sync.".to_owned(), text]);
+}
+
+#[test]
+fn a_repository_left_out_has_a_line_before_a_replaced_history() {
+    let mut status = TeamStatus::new(TeamState::Idle, 0, Vec::new());
+    status.left_out = vec!["sub".into()];
+    status.replaced = Some(Replaced::new(3, "a1".into()));
+    let line = "sub is a git repository of its own, so it is not committed or sent to your team. \
+                Your copy stays here. To add it on purpose, use git submodule add.";
+    let want = ["In sync.".to_owned(), line.to_owned(), replaced_text(3)];
+    assert_eq!(problem_lines(&status, 0, 0), want);
+}
+
+#[test]
+fn a_hidden_character_in_a_left_out_name_is_shown() {
+    let mut status = TeamStatus::new(TeamState::Idle, 0, Vec::new());
+    status.left_out = vec!["a\u{202e}b".into()];
+    let lines = problem_lines(&status, 0, 0);
+    assert!(lines[1].starts_with("a\\u{202E}b is a git"), "{lines:?}");
 }
 
 #[test]

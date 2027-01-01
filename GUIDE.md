@@ -144,6 +144,10 @@ replaced, both can stop with exit code 3 and name
 [the command to go on](#when-a-team-replaces-its-history). A pull that would
 replace your own file stops with exit code 3: it names one that git ignores, and a
 new one counts as an uncommitted change. A switch stops too and names both kinds.
+An untracked folder that is a git repository of its own, and that git does not
+ignore, stops neither, unless files or a submodule would be put into it. Then
+nothing is changed, and the message says what to move. The same happens when
+files would replace a submodule you still have.
 If a switch can't write a file, for example because another program has it open, it
 says so and exits with 0. The next pull, commit or switch writes the file first and
 stops while that still fails. If a pull could not remove a file that your team
@@ -178,7 +182,17 @@ repository's git hooks run, and nothing is pushed.
 A folder or `--all` is refused with exit 3 while a file in it has a conflict from
 git, and nothing is staged. Resolve the file, then name it to say so. In the app,
 Stage all in the Changes dialog stages the rest and says which files it left out;
-tick a file's box once it is resolved.
+tick a file's box once it is resolved. Stage all also leaves out a folder that
+is a git repository of its own. Its row is marked "repository", and ticking the row
+adds it.
+
+A folder that is a git repository of its own, such as a submodule somebody
+removed, is left out by a folder or `--all`, and a note names it. Name the folder
+itself to add it, or better use `git submodule add`, so that others can fetch it.
+If a tracked folder or submodule seems to have been moved there, for example
+because you renamed a folder with a `.git` in it, a folder or `--all` that covers
+both places is refused with exit 3. Nothing is staged then, and the message says
+what to do.
 
 ```sh
 apinata git commit -m "Fix the users URL" users/get-user.yml
@@ -3325,6 +3339,32 @@ own, or no branch is checked out, and the Team sync dialog says what it waits
 for. Resolve the file, then stage it in Changes or run `git add`, and sync goes
 on by itself.
 
+A folder in the collection that is a git repository of its own, and that git doesn't
+track yet, is not committed or sent to your team, for example a submodule a teammate
+removed while your copy still holds its files. The app tells you once each time it
+runs, and the Team sync dialog lists the folder as long as it is there. Your copy
+stays on your disk. To share it on purpose, use `git submodule add`. With read-only
+access nothing of yours is sent, so the app doesn't name these folders.
+
+If your team puts files or a submodule in the same place, sync stops and changes
+nothing, so that the two are not mixed. The dialog says what to move. If git tracks
+files of your team in the folder, move only its `.git` to a folder outside your
+collection's git repository, and leave the other files where they are. Otherwise move
+everything in it there, hidden files too and `.git` last, and leave the folder itself
+empty.
+
+Sync also stops when a tracked folder or submodule seems to have been moved into such
+a folder, for example because you renamed a folder with a `.git` in it: going on would
+delete it for your team. If you renamed a folder, rename it back, or move its `.git`
+to a folder outside your collection's git repository. Either way, everything in the
+folder is then sent to your team, so first move out what should stay yours. If you
+moved files into a repository of your own, move them back and leave its `.git` alone.
+Move a submodule back, then use `git mv` to move it. If your team should lose the files,
+stage the deletion in Changes. Changes lists no submodules: if your team should lose one,
+run `git rm --cached` with its old path in the top folder of your collection's git
+repository. If git asks you to stage `.gitmodules`, do that first. Sync then goes on by
+itself.
+
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
 so. Remove the secrets or fix what it names, save, then choose Retry.
@@ -3806,7 +3846,7 @@ Environments:
 Git:
 
 - `git_status` and `git_diff`: the changed files, and one file's changed sections and line diff since the last commit.
-- `git_commit`: commit collection changes locally. A folder is refused while a file in it has a conflict.
+- `git_commit`: commit collection changes locally. A folder is refused while a file in it has a conflict, and a git repository of its own inside it is left out and named in `left_out`.
 - `git_branches`, `git_switch_branch`, `git_pull` and `git_push`: list and switch branches, and sync with the upstream.
 
 The agent can also work with branches and the remote. `git_branches` lists the
@@ -3814,7 +3854,9 @@ local branches and the remote branches as of the last fetch, and never fetches.
 `git_switch_branch` switches to a local branch, or to a remote one as
 `<remote>/<name>`, and is refused while a tracked file has uncommitted changes.
 Untracked files are carried over, unless the branch holds one of them; then the
-switch is refused with the files named. `git_pull`
+switch is refused with the files named. A switch or pull that would put files or a
+submodule into an untracked folder that is a git repository of its own, and that git
+does not ignore, is refused too, and changes nothing. `git_pull`
 fast-forwards the current branch to its upstream, and `git_push` pushes it to
 its existing upstream, never forced and never setting a new upstream. Both stop
 when the team replaced the history of the branch. `left` in the answer of

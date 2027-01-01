@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use apinata_core::{
-    CommitError, CommitOutcome, FileStatus, GitError, GitOptions, GitState, StageState,
+    CommitError, CommitOutcome, FileStatus, GitError, GitOptions, GitState, StageState, Staged,
     collection_status_with, commit, conflict_refusal, conflicts_under, stage, unstage,
 };
 use git_support::{Sandbox, assert_no_ambient_identity, write};
@@ -762,7 +762,7 @@ mod pipes {
 
     // Git waits on a pipe where it reads attributes or ignore rules; the stage ends at the
     // configured limit, not the longer one a write is given.
-    fn stage_under_a_pipe(rel: &str) -> Result<Vec<PathBuf>, GitError> {
+    fn stage_under_a_pipe(rel: &str) -> Result<Staged, GitError> {
         let sb = Sandbox::new();
         let (repo, col) = committed(&sb);
         write(&col, "a.yml", "changed\n");
@@ -1059,7 +1059,7 @@ fn staging_a_folder_leaves_conflicts_out_and_names_them() {
     write(&col, "b.yml", "changed\n");
     fs::remove_file(col.join("c.yml")).unwrap();
     write(&col, "sub/new.yml", "new\n");
-    let left = stage(&col, &["."], &sb.options()).expect("stage");
+    let left = stage(&col, &["."], &sb.options()).expect("stage").conflicts;
     assert_eq!(left, paths(&["a.yml", "sub/x.yml"]));
     assert_eq!(unmerged(&sb, &col), ["a.yml", "sub/x.yml"]);
     assert_eq!(staged(&sb, &col), ["b.yml", "c.yml", "sub/new.yml"]);
@@ -1072,7 +1072,9 @@ fn a_folder_with_nothing_but_a_conflict_stages_nothing() {
     let sb = Sandbox::new();
     let (repo, col) = committed(&sb);
     conflict_in(&sb, &repo, &col, &["sub/x.yml"]);
-    let left = stage(&col, &["sub"], &sb.options()).expect("stage");
+    let left = stage(&col, &["sub"], &sb.options())
+        .expect("stage")
+        .conflicts;
     assert_eq!(left, paths(&["sub/x.yml"]));
     assert_eq!(unmerged(&sb, &col), ["sub/x.yml"]);
     assert_eq!(staged(&sb, &col), [""; 0]);
@@ -1085,7 +1087,7 @@ fn staging_a_conflicted_file_by_name_resolves_it() {
         let (repo, col) = committed(&sb);
         conflict_in(&sb, &repo, &col, &["a.yml"]);
         write(&col, "a.yml", "both\n");
-        let left = stage(&col, &named, &sb.options()).expect("stage");
+        let left = stage(&col, &named, &sb.options()).expect("stage").conflicts;
         assert_eq!(left, paths(&[]), "{named:?}");
         assert_eq!(unmerged(&sb, &col), [""; 0], "{named:?}");
         assert_eq!(staged(&sb, &col), ["a.yml"], "{named:?}");
@@ -1098,10 +1100,14 @@ fn a_conflicted_deletion_is_skipped_in_bulk_and_staged_by_name() {
     let (repo, col) = committed(&sb);
     conflict_in(&sb, &repo, &col, &["d.yml"]);
     fs::remove_file(col.join("d.yml")).unwrap();
-    let left = stage(&col, &["."], &sb.options()).expect("in bulk");
+    let left = stage(&col, &["."], &sb.options())
+        .expect("in bulk")
+        .conflicts;
     assert_eq!(left, paths(&["d.yml"]));
     assert_eq!(unmerged(&sb, &col), ["d.yml"]);
-    let left = stage(&col, &["d.yml"], &sb.options()).expect("by name");
+    let left = stage(&col, &["d.yml"], &sb.options())
+        .expect("by name")
+        .conflicts;
     assert_eq!(left, paths(&[]));
     assert_eq!(unmerged(&sb, &col), [""; 0]);
     assert_eq!(staged(&sb, &col), ["d.yml"]);
@@ -1113,7 +1119,7 @@ fn a_name_with_glob_characters_is_skipped_literally() {
     let (repo, col) = committed(&sb);
     conflict_in(&sb, &repo, &col, &["x[1].yml"]);
     write(&col, "x1.yml", "new\n");
-    let left = stage(&col, &["."], &sb.options()).expect("stage");
+    let left = stage(&col, &["."], &sb.options()).expect("stage").conflicts;
     assert_eq!(left, paths(&["x[1].yml"]));
     assert_eq!(unmerged(&sb, &col), ["x[1].yml"]);
     assert_eq!(staged(&sb, &col), ["x1.yml"]);
@@ -1161,7 +1167,7 @@ fn a_link_over_a_conflict_is_left_out() {
     fs::remove_dir_all(col.join("sub")).unwrap();
     write(&col, "real/x.yml", "elsewhere\n");
     std::os::unix::fs::symlink("real", col.join("sub")).unwrap();
-    let left = stage(&col, &["."], &sb.options()).expect("stage");
+    let left = stage(&col, &["."], &sb.options()).expect("stage").conflicts;
     assert_eq!(left, paths(&["sub/x.yml"]));
     assert_eq!(unmerged(&sb, &col), ["sub/x.yml"]);
     assert_eq!(staged(&sb, &col), ["real/x.yml"]);
@@ -1181,7 +1187,7 @@ fn a_tracked_file_in_an_ignored_folder_stages_beside_a_conflict() {
     fs::remove_file(col.join("ig/gone.yml")).unwrap();
     write(&col, "ig/.env", "KEY=secret\n");
     write(&col, "new.yml", "new\n");
-    let left = stage(&col, &["."], &sb.options()).expect("stage");
+    let left = stage(&col, &["."], &sb.options()).expect("stage").conflicts;
     assert_eq!(left, paths(&["a.yml"]));
     assert_eq!(unmerged(&sb, &col), ["a.yml"]);
     assert_eq!(staged(&sb, &col), ["ig/gone.yml", "ig/t.yml", "new.yml"]);
@@ -1211,7 +1217,7 @@ fn a_file_ignored_after_the_listing_is_not_forced_in() {
     assert_eq!(unmerged(&sb, &col), ["a.yml"]);
     // The tracked files went in before; the same call again completes the work.
     assert_eq!(staged(&sb, &col), ["b.yml"]);
-    let left = stage(&col, &["."], &sb.options()).expect("again");
+    let left = stage(&col, &["."], &sb.options()).expect("again").conflicts;
     assert_eq!(left, paths(&["a.yml"]));
     assert_eq!(staged(&sb, &col), [".gitignore", "b.yml"]);
 }
@@ -1232,10 +1238,14 @@ fn a_conflict_whose_name_is_not_utf8_is_left_out_and_can_be_named() {
     sb.commit_all(&repo, "main");
     sb.git_fails(&repo, &["merge", "side"]);
     write(&col, "b.yml", "changed\n");
-    let left = stage(&col, &["."], &sb.options()).expect("in bulk");
+    let left = stage(&col, &["."], &sb.options())
+        .expect("in bulk")
+        .conflicts;
     assert_eq!(left, [odd.to_path_buf()]);
     assert_eq!(staged(&sb, &col), ["b.yml"]);
-    let left = stage(&col, &[odd], &sb.options()).expect("by name");
+    let left = stage(&col, &[odd], &sb.options())
+        .expect("by name")
+        .conflicts;
     assert_eq!(left, paths(&[]));
     assert_eq!(sb.git(&col, &["ls-files", "-u"]), "");
 }
@@ -1365,7 +1375,9 @@ fn a_decomposed_folder_under_a_link_keeps_its_conflict_open() {
     std::os::unix::fs::symlink("real", col.join("sub")).unwrap();
     let index = sb.git(&col, &["ls-files", "-s"]);
     let given = format!("sub/{decomposed}");
-    let left = stage(&col, &[&given], &composing(&sb)).expect("stage");
+    let left = stage(&col, &[&given], &composing(&sb))
+        .expect("stage")
+        .conflicts;
     assert_eq!(sb.git(&col, &["ls-files", "-s"]), index);
     assert_eq!(left, paths(&[&file]));
 }

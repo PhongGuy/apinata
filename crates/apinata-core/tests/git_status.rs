@@ -720,3 +720,23 @@ mod head_lookup {
         assert_eq!(lookups(&calls), 1);
     }
 }
+
+#[test]
+fn an_untracked_repository_is_told_from_a_folder() {
+    let sb = Sandbox::new();
+    let repo = committed(&sb, &["keep.yml"]);
+    let col = repo.join("col");
+    for at in ["col/own", "col/deep/own", "beside"] {
+        write(&repo, &format!("{at}/n.yml"), "n\n");
+        sb.git(&repo.join(at), &["init", "-q"]);
+    }
+    write(&repo, "col/plain/n.yml", "n\n");
+    let want = ["deep/own", "own"].map(PathBuf::from);
+    let status = status_of(&sb, &col);
+    assert_eq!(status.repositories, want.clone().into());
+    let files: Vec<_> = status.files.into_keys().collect();
+    assert_eq!(
+        files,
+        [&want[0], &want[1], &PathBuf::from("plain/n.yml")].map(Clone::clone)
+    );
+}

@@ -1923,6 +1923,13 @@ impl Shell {
                     workspace.team_replaced_told(root, &replaced);
                 }
             }
+            WorkspaceEvent::TeamLeftOut { root, folders } => {
+                if let Some(text) = apinata_core::own_repositories_text(folders, true) {
+                    let text = format!("{}: {text}", display_name(root));
+                    // It stays until it is closed: nothing else says it without being asked.
+                    window.push_toast(ui::info_toast(text).autohide(false), cx);
+                }
+            }
             WorkspaceEvent::SecretRenames { root } => {
                 let note = renamed_secrets_toast(&self.workspace, root, cx);
                 window.push_toast(note, cx);

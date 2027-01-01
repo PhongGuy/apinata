@@ -16,6 +16,10 @@ use crate::rewritten_history::{
 use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
+use crate::team_rebase::moved_away::renamed;
+use crate::team_rebase::nested::{
+    empty, remove_submodule, repository, tracked_for_a_submodule, with_submodule,
+};
 use crate::team_rebase::{base_with, teammate};
 
 use std::path::{Path, PathBuf};
@@ -847,6 +851,282 @@ fn a_refusal_does_not_wake_itself() {
     }
 }
 
+/// The team's `new.yml` would go into the repository `folder` of `col`: sync stops, sends nothing
+/// and doesn't try again by itself until the folder is empty.
+fn stops_once_and_goes_on(sb: &Sandbox, col: &Path, folder: &str, role: Role) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let tip = rev(sb, &sb.path().join("origin.git"), "main");
+    let pulls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&pulls);
+    let seen = move |status: &apinata_core::team::TeamStatus| {
+        if status.state == TeamState::Pulling {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    };
+    let sync = TeamSync::start(config(sb, col, role), Box::new(seen));
+    let names_it =
+        format!("but the folder {folder} on this computer is a git repository of its own");
+    let stopped = || {
+        matches!(sync.status().state, TeamState::Blocked(Block::InTheWay { message })
+            if message.contains(&names_it))
+    };
+    wait("the refusal", stopped);
+    let before = pulls.load(Ordering::SeqCst);
+    sync.remote_moved(Some(tip));
+    sync.poll();
+    // Longer than several debounces, so a loop would show.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(pulls.load(Ordering::SeqCst), before, "{role:?}");
+    let head = rev(sb, col, "HEAD");
+    if role == Role::Write {
+        write(col, "mine.txt", "mine\n");
+        sync.changed();
+        wait("my save, kept here", || {
+            rev(sb, col, "HEAD") != head && stopped()
+        });
+        assert!(!origin_has(sb, "mine.txt", "mine"));
+    }
+    empty(sb, &col.join(folder));
+    sync.changed();
+    wait("the pull", || col.join(folder).join("new.yml").is_file());
+    wait("rest", || at_rest(&sync));
+    if role == Role::Write {
+        wait("my save there", || origin_has(sb, "mine.txt", "mine"));
+        let sent = origin(sb, &["ls-tree", "-r", "--name-only", "main", folder]).unwrap();
+        assert_eq!(sent, format!("{folder}/new.yml\n"));
+    }
+}
+
+#[test]
+fn a_repository_in_the_way_stops_sync_once_and_goes_on() {
+    for role in [Role::Write, Role::Read] {
+        let sb = Sandbox::new();
+        let col = with_submodule(&sb);
+        remove_submodule(&sb, &[("sub/new.yml", Some("theirs\n"))]);
+        stops_once_and_goes_on(&sb, &col, "sub", role);
+
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        repository(&sb, &col, "own");
+        teammate(&sb, &[("own/new.yml", Some("theirs\n"))]);
+        stops_once_and_goes_on(&sb, &col, "own", role);
+    }
+}
+
+#[test]
+fn a_repository_of_its_own_is_named_and_sync_goes_on() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("rest", || settled(&sync));
+    assert_eq!(sync.status().left_out, ["own"]);
+    write(&a, "mine.txt", "mine\n");
+    sync.changed();
+    wait("my change there", || origin_has(&sb, "mine.txt", "mine"));
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.remote_moved(None);
+    wait("their change here", || {
+        a.join("x.txt").is_file() && settled(&sync)
+    });
+    assert_eq!(sync.status().left_out, ["own"]);
+    let sent = origin(&sb, &["ls-tree", "--name-only", "main"]).unwrap();
+    assert!(!sent.lines().any(|path| path == "own"), "{sent}");
+    std::fs::rename(a.join("own"), sb.path().join("away")).unwrap();
+    sync.changed();
+    wait("the end of it", || sync.status().left_out.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_left_out_is_told_while_a_lock_holds_the_pull_up() {
+    use std::sync::{Arc, Mutex};
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    // The commit comes before the fetch, which stands still until the lock is taken.
+    let hold = ": > \"$dir/in\"; while [ ! -e \"$dir/go\" ]; do sleep 0.05; done";
+    let (opts, log) = wrapped(&sb, "slow", "fetch", hold, "");
+    let bin = log.parent().unwrap().to_path_buf();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&told);
+    // Sync names a lock that stays for 40 debounces and then stops trying. At this length a slow
+    // machine doesn't get there before the unlock.
+    let config = config(&sb, &a, Role::Write).base_options(opts);
+    let sync = TeamSync::start(
+        config.debounce_unclamped(Duration::from_secs(1)),
+        Box::new(move |status| {
+            let now = (status.state.clone(), status.left_out.clone());
+            seen.lock().unwrap().push(now);
+        }),
+    );
+    wait("the fetch", || bin.join("in").exists());
+    let lock = std::fs::File::create(a.join(".git/apinata-move.lock")).unwrap();
+    lock.try_lock().unwrap();
+    std::fs::write(bin.join("go"), "").unwrap();
+    let want = (TeamState::Pulling, vec!["own".to_owned()]);
+    wait("the notice", || told.lock().unwrap().contains(&want));
+    assert!(!a.join("x.txt").exists(), "the lock held the pull up");
+    lock.unlock().unwrap();
+    wait("the pull", || a.join("x.txt").is_file() && settled(&sync));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_is_not_dirty_for_a_repository_of_its_own() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    let (sync, paused) = reader(config(&sb, &a, Role::Read), 50);
+    sync.changed();
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.remote_moved(None);
+    wait("the pull", || {
+        a.join("x.txt").is_file() && read_only(&sync, false)
+    });
+    assert!(!*paused.lock().unwrap());
+    assert!(sync.status().left_out.is_empty());
+}
+
+/// Nothing of a reader's is sent, so no folder is named as left out, and none from before comes back.
+#[test]
+fn a_writer_made_a_reader_has_no_folders_left_out() {
+    use std::sync::{Arc, Mutex};
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&told);
+    let sync = TeamSync::start(
+        config(&sb, &a, Role::Write),
+        Box::new(move |status| seen.lock().unwrap().push(status.left_out.clone())),
+    );
+    wait("rest", || settled(&sync));
+    assert_eq!(sync.status().left_out, ["own"]);
+    sync.set_role(Role::Read);
+    wait("the read role", || read_only(&sync, false));
+    assert!(sync.status().left_out.is_empty());
+    std::fs::rename(a.join("own"), sb.path().join("away")).unwrap();
+    told.lock().unwrap().clear();
+    sync.set_role(Role::Write);
+    wait("the write role", || settled(&sync));
+    let told = told.lock().unwrap().clone();
+    assert!(
+        !told.is_empty() && told.iter().all(Vec::is_empty),
+        "{told:?}"
+    );
+    repository(&sb, &a, "own");
+    sync.changed();
+    wait("the name again", || sync.status().left_out == ["own"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_writer_whose_push_is_forbidden_has_no_folders_left_out() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    let refuses = "echo \"fatal: unable to access 'http://x/': The requested URL returned error: 403\" >&2; exit 128";
+    let (opts, _) = wrapped(&sb, "refuses", "push", refuses, "");
+    let sync = start(config(&sb, &a, Role::Write).base_options(opts));
+    wait("rest", || settled(&sync));
+    assert_eq!(sync.status().left_out, ["own"]);
+    write(&a, "mine.txt", "mine\n");
+    sync.changed();
+    wait("the read role", || read_only(&sync, false));
+    assert_eq!(sync.status().unpushed, 1);
+    assert!(sync.status().left_out.is_empty());
+}
+
+/// A commit that is held up says nothing new about the folders, so the list stays.
+#[test]
+fn a_held_commit_keeps_the_folders_left_out() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[("api/r.yml", Some("r\n"))]);
+    repository(&sb, &a, "own");
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("rest", || settled(&sync));
+    repository(&sb, &a, "second");
+    std::fs::rename(a.join("api/r.yml"), a.join("own/r.yml")).unwrap();
+    sync.changed();
+    wait("the hold", || {
+        matches!(sync.status().state, TeamState::Blocked(Block::Held { .. }))
+    });
+    assert_eq!(sync.status().left_out, ["own"]);
+    std::fs::rename(a.join("own/r.yml"), a.join("api/r.yml")).unwrap();
+    sync.changed();
+    wait("both", || sync.status().left_out == ["own", "second"]);
+}
+
+/// The folder's new place is not sent, so sync would only delete the old one for the team.
+#[test]
+fn a_renamed_repository_stops_sync_once_and_goes_on() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for back in [true, false] {
+        let sb = Sandbox::new();
+        let col = renamed(&sb, true);
+        write(&col, "c.txt", "c\n");
+        let commits = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&commits);
+        let seen = move |status: &apinata_core::team::TeamStatus| {
+            if status.state == TeamState::Committing {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let sync = TeamSync::start(config(&sb, &col, Role::Write), Box::new(seen));
+        let held = || {
+            matches!(sync.status().state, TeamState::Blocked(Block::Held { message })
+                if message.starts_with("api/r.yml is missing from its place"))
+        };
+        wait("the hold", held);
+        let before = commits.load(Ordering::SeqCst);
+        // Longer than several debounces, so a loop would show.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(commits.load(Ordering::SeqCst), before);
+        assert!(held() && !origin_has(&sb, "c.txt", "c"));
+        assert!(origin_has(&sb, "api/r.yml", "r"));
+        if back {
+            std::fs::rename(col.join("renamed"), col.join("api")).unwrap();
+        } else {
+            let gone = [PathBuf::from("api/r.yml")];
+            apinata_core::stage(&col, &gone, &sb.options()).unwrap();
+        }
+        sync.changed();
+        wait("the push", || origin_has(&sb, "c.txt", "c"));
+        wait("rest", || at_rest(&sync));
+        assert_eq!(origin_has(&sb, "api/r.yml", "r"), back);
+    }
+}
+
+/// Sync would send it as a deletion if the tracked files left the folder, so only `.git` goes.
+#[test]
+fn the_git_of_a_tracked_folder_leaves_and_nothing_is_sent() {
+    for role in [Role::Write, Role::Read] {
+        for at_mine in [false, true] {
+            let sb = Sandbox::new();
+            let (col, tip) = tracked_for_a_submodule(&sb, at_mine);
+            let sync = start(config(&sb, &col, role));
+            let asks =
+                "Move api/.git to a folder outside your collection's git repository and leave";
+            wait("the refusal", || {
+                matches!(sync.status().state, TeamState::Blocked(Block::InTheWay { message })
+                    if message.contains(asks))
+            });
+            assert!(col.join("api/r.yml").is_file());
+            std::fs::rename(col.join("api/.git"), sb.path().join("api.git")).unwrap();
+            sync.changed();
+            wait("the pull", || rev(&sb, &col, "HEAD") == tip);
+            wait("rest", || at_rest(&sync));
+            assert_eq!(rev(&sb, &sb.path().join("origin.git"), "main"), tip);
+            assert_eq!(rev(&sb, &col, "HEAD"), tip);
+            assert!(crate::git_sync::clean(&sb, &col));
+        }
+    }
+}
+
 #[test]
 fn a_replaced_history_is_followed_and_told_and_nothing_dropped_is_sent() {
     for role in [Role::Write, Role::Read] {
@@ -932,7 +1212,7 @@ fn own_refs(sb: &Sandbox, col: &Path) -> Vec<String> {
 fn refused_for_a_replaced_history(sync: &TeamSync) -> bool {
     matches!(&sync.status().state, TeamState::Blocked(Block::Failed { message })
         if message.contains("only yours")
-            && message.contains("\nFirst move your own .env to another folder: ")
+            && message.contains("\nFirst move .env to another folder: ")
             && message.contains("git reset --keep "))
 }
 

@@ -668,14 +668,26 @@ fn a_failing_add_still_takes_my_rename_out() {
         return;
     }
     sb.git(&col, &["config", "add.ignoreErrors", "true"]);
-    // Git can't add a repository without a commit.
-    sb.git(&col, &["init", "-q", "empty"]);
+    write(&col, "shut.txt", "shut\n");
+    #[cfg(unix)]
+    let shut = crate::common::ModeGuard::set(col.join("shut.txt"), 0);
+    #[cfg(windows)]
+    let shut = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let mut options = fs::OpenOptions::new();
+        options
+            .read(true)
+            .share_mode(0)
+            .open(col.join("shut.txt"))
+            .unwrap()
+    };
     let before = kept(&sb, &col);
     respell(&col, UPPER, LOWER);
     let said = told(commit_all(&col, "m", &sb.options()));
-    assert!(said.contains("empty/"), "{said}");
+    assert!(said.contains("shut.txt"), "{said}");
     assert_eq!(kept(&sb, &col), before);
-    fs::remove_dir_all(col.join("empty")).unwrap();
+    drop(shut);
+    fs::remove_file(col.join("shut.txt")).unwrap();
     let said = told(commit_all(&col, "m", &sb.options()));
     assert_eq!(said, own_rename(UPPER, LOWER));
     respell(&col, LOWER, "third.yml");

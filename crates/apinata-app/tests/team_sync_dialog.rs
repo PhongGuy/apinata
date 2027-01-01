@@ -809,6 +809,101 @@ fn a_held_sync_says_why_and_offers_retry(cx: &mut TestAppContext) {
     assert!(shown(cx, s.win, "team-retry"));
 }
 
+/// Staging writes only git's own files, and nobody presses Retry.
+#[gpui_kit::test]
+fn staging_a_deletion_in_changes_wakes_a_held_sync(cx: &mut TestAppContext) {
+    use apinata_app::workspace::GitWrite;
+    let (sb, col) = (Sandbox::new(), collection());
+    write(col.path(), "api/r.yml", &request("r", "http://x/r"));
+    let bare = shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    sb.git(&col.path().join("api"), &["init", "-q"]);
+    std::fs::rename(col.path().join("api"), col.path().join("renamed")).unwrap();
+    wait_for(cx, "the hold", |cx| {
+        matches!(state(cx, &s), Some(TeamState::Blocked(Block::Held { .. })))
+    });
+    // What the watcher still had to say about the rename is over by then.
+    std::thread::sleep(Duration::from_millis(500));
+    settle(cx);
+    let view = open(cx, &s);
+    assert_eq!(
+        lines(cx, &view),
+        [
+            "api/r.yml is missing from its place, and the same file is in renamed, which is a git \
+             repository of its own and is not sent. Going on would delete api/r.yml for your team, \
+             so nothing is sent. If you renamed the folder, rename it back, or move renamed/.git \
+             to a folder outside your collection's git repository. Either way, everything in \
+             the folder is part of the next commit, so first move out what should stay yours. If \
+             your team should lose the file, stage its deletion in Changes. Sync goes on by itself."
+        ]
+    );
+    assert!(origin_has(&sb, &bare, "api/r.yml", "http://x/r"));
+    let deletion = GitWrite::Stage(vec!["api/r.yml".into()]);
+    s.ws.update(cx, |w, cx| {
+        w.run_git_write(&s.root, deletion, cx)
+            .expect("git is on")
+            .detach();
+    });
+    let left_out = apinata_core::own_repositories_text(&["renamed".to_owned()], true).unwrap();
+    let want = ["In sync.".to_owned(), left_out];
+    wait_for(cx, "in sync", |cx| lines(cx, &view) == want);
+    assert!(!origin_has(&sb, &bare, "api/r.yml", "http://x/r"));
+    assert!(col.path().join("renamed/r.yml").is_file());
+}
+
+/// A command in a terminal writes only git's own files too. Changes has no row for a submodule.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_command_for_a_moved_submodule_wakes_a_held_sync(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let lib = sb.repo("lib");
+    write(&lib, "s.yml", "s\n");
+    sb.commit_all(&lib, "lib");
+    sb.git(col.path(), &["init", "-q", "-b", "main"]);
+    let allow = "protocol.file.allow=always";
+    let add = ["-c", allow, "submodule", "add", "-q"];
+    let place = [lib.to_str().unwrap(), "d/my sub"];
+    sb.git(col.path(), &[&add[..], &place].concat());
+    let bare = shared_origin(&sb, col.path());
+    let s = app(cx, &sb, &col);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    std::fs::rename(col.path().join("d"), col.path().join("e")).unwrap();
+    wait_for(cx, "the hold", |cx| {
+        matches!(state(cx, &s), Some(TeamState::Blocked(Block::Held { .. })))
+    });
+    // What the watcher still had to say about the rename is over by then.
+    std::thread::sleep(Duration::from_millis(500));
+    settle(cx);
+    let view = open(cx, &s);
+    assert_eq!(
+        lines(cx, &view),
+        [
+            "The submodule d/my sub is missing from its place, and its repository is in e/my sub. \
+             Going on would remove it for your team, so nothing is sent. Move it back to d/my sub, \
+             then use git mv to move it. If your team should lose it, run git rm --cached \
+             'd/my sub' in the top folder of your collection's git repository. If git asks you to \
+             stage .gitmodules, do that first. Sync goes on by itself."
+        ]
+    );
+    let sent = || sb.git(&bare, &["ls-tree", "-r", "--name-only", "main"]);
+    assert!(sent().contains("d/my sub"));
+    let mut sh = std::process::Command::new("sh");
+    sh.args(["-c", "git rm -q --cached 'd/my sub'"]);
+    assert!(
+        sh.current_dir(col.path())
+            .envs(sb.env())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let left_out = apinata_core::own_repositories_text(&["e/my sub".to_owned()], true).unwrap();
+    let want = ["In sync.".to_owned(), left_out];
+    wait_for(cx, "in sync", |cx| lines(cx, &view) == want);
+    assert!(!sent().contains("my sub"));
+    assert!(col.path().join("e/my sub/s.yml").is_file());
+}
+
 #[gpui_kit::test]
 fn a_file_in_the_way_is_named_and_sync_goes_on_once_it_is_away(cx: &mut TestAppContext) {
     use apinata_app::open_external::{self, FileOpener};

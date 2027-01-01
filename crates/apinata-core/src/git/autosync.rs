@@ -24,22 +24,34 @@ use super::team_tips::{self, Excuses, has_merges};
 use super::twins::{self, Pair};
 use super::{
     CommitError, CommitOutcome, GitError, GitOptions, RebasePulled, SyncError, check_root, commit,
-    redact_url, run, settle_move,
+    nested, redact_url, run, settle_move,
 };
 
 /// Stage every change in the repository (`add -A`, so ignored files stay out) and commit it with
-/// git's own identity and hooks. `None` when nothing was left to commit. A `.env` that HEAD does
-/// not have is never committed: git is made to ignore it, and where that fails nothing is
-/// committed and the error is `Unfinished`. While a file has an unresolved conflict, or no branch
-/// is checked out, nothing is staged or written either, and the error is `Held`. Nor is it while
-/// HEAD holds two names that are one file on this disk, which is `Twins`, or the index already
-/// does, as after a merge, which is `Unfinished`. A rename of the user's that git takes for a
-/// second name of one file is unstaged again and is `Unfinished` too.
+/// git's own identity and hooks. `None` when nothing was left to commit. An untracked folder that
+/// is a git repository of its own is left out; a submodule that git tracks is not. A `.env` that
+/// HEAD does not have is never committed: git is made to ignore it, and where that fails nothing
+/// is committed and the error is `Unfinished`. While a file has an unresolved conflict, or no
+/// branch is checked out, nothing is staged or written either, and the error is `Held`. So it is
+/// when a tracked file or submodule is missing from its place and a folder that is left out holds
+/// the same. Nothing is staged while HEAD holds two names that are one file on this disk, which is
+/// `Twins`, or the index already does, as after a merge, which is `Unfinished`. A rename of the
+/// user's that git takes for a second name of one file is unstaged again and is `Unfinished` too.
 pub fn commit_all(
     root: &Path,
     message: &str,
     opts: &GitOptions,
 ) -> Result<Option<CommitOutcome>, CommitError> {
+    commit_all_naming(root, message, opts).map(|(made, _)| made)
+}
+
+/// [`commit_all`], which also names the folders it left out, relative to the repository's top
+/// folder and without a `/` at the end. They are named when nothing was left to commit, too.
+pub(crate) fn commit_all_naming(
+    root: &Path,
+    message: &str,
+    opts: &GitOptions,
+) -> Result<(Option<CommitOutcome>, Vec<String>), CommitError> {
     check_root(root)?;
     // `add -A` would take in whatever a cut-off pull left half written.
     settle_move(root, opts)?;
@@ -47,10 +59,20 @@ pub fn commit_all(
     no_pair_in_head(top, opts)?;
     let before = no_pair_in_index(top, opts)?;
     waits_for_the_person(top, opts)?;
-    hide_dotenv(top, opts).map_err(uncommitted)?;
+    let repositories = hide_dotenv(top, opts).map_err(uncommitted)?;
+    // Its new place is left out, so the commit would only delete it for the team.
+    if !repositories.is_empty() {
+        let missing = nested::missing(top, opts)?;
+        if let Some(moved) = nested::moved_into(&missing, &repositories, top, opts)? {
+            return Err(CommitError::Held(moved.held_text()));
+        }
+    }
     // All three run before an error counts, since an `add` that fails may have written the index: a
     // pair of ours left staged would pass for one that git staged from then on.
-    let staged = write(&["add", "-A"], root, opts);
+    let staged = match repositories.is_empty() {
+        true => write(&["add", "-A"], root, opts),
+        false => nested::add_all_but(&repositories, root, opts),
+    };
     let secrets = unstage_dotenv(top, opts);
     let twins = twins::unstage_twins(top, before.as_ref(), opts);
     staged?;
@@ -59,11 +81,13 @@ pub fn commit_all(
     // Exit 1 from a quiet cached diff is the only sign that something is staged.
     let args = ["diff", "--cached", "--quiet"];
     let out = run::git(&args, root, opts)?;
-    match out.status.code() {
-        Some(0) => Ok(None),
-        Some(1) => commit(root, message, opts).map(Some),
-        _ => Err(out.failed(&args).into()),
-    }
+    let made = match out.status.code() {
+        Some(0) => None,
+        Some(1) => Some(commit(root, message, opts)?),
+        _ => return Err(out.failed(&args).into()),
+    };
+    let left_out = repositories.iter().map(|name| nested::plain(name));
+    Ok((made, left_out.collect()))
 }
 
 /// Answers `Twins` while HEAD holds two names that are one file on this disk: `add -A` would then
@@ -465,17 +489,26 @@ fn new_files_left(why: &str, advice: &str) -> GitError {
     ))
 }
 
-/// Whether `status --porcelain` lists any change; ignored files do not count.
+/// Whether `status --porcelain` lists any change that [`commit_all`] would take; ignored files and
+/// untracked folders that are git repositories of their own do not count.
 pub fn is_dirty(root: &Path, opts: &GitOptions) -> Result<bool, GitError> {
     check_root(root)?;
     // Untracked files are named explicitly so a user's `status.showUntrackedFiles=no` cannot hide
     // files that the commit's `add -A` would still pick up.
-    let args = ["status", "--porcelain", "--untracked-files=normal"];
+    let args = ["status", "--porcelain", "-z", "--untracked-files=normal"];
     let out = run::git(&args, root, opts)?;
     if !out.status.success() {
         return Err(out.failed(&args));
     }
-    Ok(!out.stdout.is_empty())
+    let mut entries = out.stdout.split(|&b| b == 0).filter(|e| !e.is_empty());
+    match entries.next() {
+        None => Ok(false),
+        // Git names a folder of new files and one that only holds such a repository alike.
+        Some(first) if branch::new_folder(first) && entries.all(branch::new_folder) => {
+            Ok(!nested::only_repositories(root, opts)?)
+        }
+        Some(_) => Ok(true),
+    }
 }
 
 /// One call that changes the repository, its failure carrying git's text.

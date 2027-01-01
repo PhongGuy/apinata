@@ -186,10 +186,24 @@ fn a_pull_and_a_switch_leave_my_ignored_file_alone() {
 
 #[test]
 fn a_switch_leaves_my_files_around_a_submodule_alone() {
-    // Where the submodule is, the file the branch has in its place, my ignored file.
-    for (at, file, mine) in [
-        ("d/sub", "d", "d/sub/w.log"),
-        ("sub", "sub/x", "sub/x/f.log"),
+    // Where the submodule is, the file the branch has in its place, my ignored file, what is said.
+    for (at, file, mine, told) in [
+        (
+            "d/sub",
+            "d",
+            "d/sub/w.log",
+            "error: Switching would overwrite the untracked file d/sub/w.log. Move it, then switch \
+             again.\n",
+        ),
+        (
+            "sub",
+            "sub/x",
+            "sub/x/f.log",
+            "error: Nothing was changed: the branch has files in sub, but the folder sub on this \
+             computer is a git repository of its own. Going on could change what your team has \
+             there. Move everything in it to a folder outside your collection's git repository, \
+             hidden files too and .git last, and leave sub itself empty. Then try again.\n",
+        ),
     ] {
         let sb = Sandbox::new();
         let col = cloned(&sb);
@@ -217,11 +231,7 @@ fn a_switch_leaves_my_files_around_a_submodule_alone() {
 
         let before = head(&sb, &col);
         let err = fails(&sb, &col, &["git", "switch", "topic"]);
-        let told = format!(
-            "error: Switching would overwrite the untracked file {mine}. Move it, then switch \
-             again.\n"
-        );
-        assert!(err.contains(&told), "{err}");
+        assert!(err.contains(told), "{err}");
         assert_eq!(head(&sb, &col), before);
         let text = std::fs::read_to_string(col.join(mine)).unwrap();
         assert_eq!(text, "mine\n");

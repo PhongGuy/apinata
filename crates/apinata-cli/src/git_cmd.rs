@@ -732,9 +732,18 @@ fn commit(
             return ExitCode::from(EXIT_USAGE);
         }
     }
-    if let Err(e) = apinata_core::stage(&root, &specs, &options) {
-        eprintln!("error: {e}");
-        return ExitCode::from(EXIT_USAGE);
+    let staged = match apinata_core::stage(&root, &specs, &options) {
+        Ok(staged) => staged,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    // Told before the commit, since a folder left out can be why there is nothing to commit.
+    let folders = staged.repositories.iter();
+    let folders: Vec<String> = folders.map(|f| f.display().to_string()).collect();
+    if let Some(left_out) = apinata_core::own_repositories_text(&folders, false) {
+        eprintln!("note: {left_out}");
     }
     match apinata_core::commit(&root, message, &options) {
         Ok(done) if json => print_json(&done),

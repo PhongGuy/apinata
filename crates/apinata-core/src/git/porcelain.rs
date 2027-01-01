@@ -1,6 +1,6 @@
 //! Parse `git status --porcelain=v2 -z --branch` output into a [`RepoStatus`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use super::{FileStatus, GitError, RepoStatus, StageState};
@@ -29,6 +29,7 @@ pub(crate) fn parse(
     let mut moved_away: Vec<(&str, &[u8])> = Vec::new();
     let mut kept_at: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut gone_empty: Vec<(PathBuf, &[u8])> = Vec::new();
+    let mut repositories: BTreeSet<PathBuf> = BTreeSet::new();
     let mut records = out.split(|&b| b == 0).filter(|r| !r.is_empty());
     while let Some(record) = records.next() {
         match record[0] {
@@ -141,7 +142,8 @@ pub(crate) fn parse(
                     .strip_prefix(b"? ")
                     .ok_or_else(|| malformed("git status untracked record has no path"))?;
                 // An untracked nested repository is reported as a directory, `col/nested/`.
-                let path = path.strip_suffix(b"/").unwrap_or(path);
+                let folder = path.strip_suffix(b"/");
+                let path = folder.unwrap_or(path);
                 let Some(rel) = utf8(path).and_then(|p| inside(prefix, p)) else {
                     continue;
                 };
@@ -149,7 +151,12 @@ pub(crate) fn parse(
                     Some(FileStatus::Deleted) => (FileStatus::Modified, StageState::Both),
                     // A nested repository on the path leaves the index's copy gone from disk.
                     Some(_) if stage.get(&rel) == Some(&StageState::StagedGone) => continue,
-                    _ => (FileStatus::Untracked, StageState::Unstaged),
+                    _ => {
+                        if folder.is_some() {
+                            repositories.insert(rel.clone());
+                        }
+                        (FileStatus::Untracked, StageState::Unstaged)
+                    }
                 };
                 stage.insert(rel.clone(), at);
                 files.insert(rel, status);
@@ -203,6 +210,7 @@ pub(crate) fn parse(
         files = files.into_iter().take(cap).collect();
         stage = stage.into_iter().take(cap).collect();
         kept_at.retain(|rel, _| files.contains_key(rel));
+        repositories.retain(|rel| files.contains_key(rel));
     }
     Ok(RepoStatus {
         branch,
@@ -212,6 +220,7 @@ pub(crate) fn parse(
         truncated,
         kept_at,
         opens_at: BTreeMap::new(),
+        repositories,
     })
 }
 
@@ -752,6 +761,14 @@ mod tests {
             over.files.keys().next_back(),
             Some(&PathBuf::from(format!("f{:05}.yml", GIT_FILE_CAP - 1)))
         );
+    }
+
+    #[test]
+    fn a_repository_past_the_cap_is_not_named() {
+        let out = header() + &untracked("col/z/") + &untracked("col/a/");
+        let s = parse(out.as_bytes(), "col/", 1).expect("parses");
+        assert!(s.truncated);
+        assert_eq!(s.repositories, [PathBuf::from("a")].into());
     }
 
     #[test]

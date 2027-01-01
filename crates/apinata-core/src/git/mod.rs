@@ -6,6 +6,7 @@
 mod advice;
 pub use advice::{Advice, advised, failure_advice};
 mod autosync;
+pub(crate) use autosync::commit_all_naming;
 pub use autosync::{
     commit_all, discard_changes, is_dirty, remote_tip, squash_unpushed, tracking_tip, unpushed,
 };
@@ -22,6 +23,8 @@ pub(crate) use diff::hunks_within;
 pub use diff::text_hunks;
 pub use dotenv::{DotenvGit, exclude_dotenv, ignore_dotenv};
 pub use init::{InitCheck, InitError, Initialized, init_check, init_repo};
+mod nested;
+pub use nested::own_repositories_text;
 mod own_files;
 pub(crate) use own_files::path_list;
 mod porcelain;
@@ -68,7 +71,7 @@ pub use url::{
 mod win_stop;
 mod write;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
@@ -78,7 +81,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 pub use write::{
-    CommitError, CommitOutcome, IdentityScope, commit, conflict_refusal, conflicts_under,
+    CommitError, CommitOutcome, IdentityScope, Staged, commit, conflict_refusal, conflicts_under,
     set_identity, stage, unstage,
 };
 
@@ -132,6 +135,10 @@ pub struct RepoStatus {
     /// alongside `kept_at`, for the paths it checks; no entry says nothing about the disk.
     #[serde(skip)]
     pub opens_at: BTreeMap<PathBuf, PathBuf>,
+    /// The untracked paths in `files` that are repositories of their own; git takes one only by
+    /// name.
+    #[serde(skip)]
+    pub repositories: BTreeSet<PathBuf>,
 }
 
 /// Where a changed file's change sits relative to the index.
