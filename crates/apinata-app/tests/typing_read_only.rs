@@ -1,7 +1,7 @@
 //! Text typed in a folder the team has read-only: nothing can be sent there, so the box keeps the
 //! text and its tab the mark until it can be saved, or Discard or closing drops it.
 
-use crate::discard_drops_typing::{CERT, REQUEST_OAUTH2, leaks, type_keys};
+use crate::discard_drops_typing::{CERT, PROXY, REQUEST_OAUTH2, leaks, type_keys};
 use crate::git_support::Sandbox;
 use crate::held_boxes::{
     act, boxes, collection, file, holding, show, tabs, type_folder_tag, type_in, typed,
@@ -15,7 +15,7 @@ use std::time::Duration;
 use apinata_app::command::{NetworkSlot, Target};
 use apinata_app::config_editor::{ConfigEditor, ConfigSection};
 use apinata_app::keymap::SaveActive;
-use apinata_app::network_section::{CertField, NetworkSection, ProxyChoice};
+use apinata_app::network_section::{CertField, NetworkField, NetworkSection, ProxyChoice};
 use apinata_app::snapshot::Waiting;
 use apinata_app::tab_area::CloseTab;
 use apinata_app::workspace::WorkspaceEvent;
@@ -574,4 +574,135 @@ fn an_added_certificate_leaves_a_typed_passphrase_and_is_saved_later(cx: &mut Te
     act(cx, &s, SaveActive);
     let text = std::fs::read_to_string(s.root.join("opencollection.yml")).unwrap();
     assert!(text.contains("domain: c.test"), "the new one is not saved");
+}
+
+// Nothing else is typed, so the new row alone has to hold the save and the close.
+#[gpui_kit::test]
+fn a_filled_in_certificate_counts_until_it_is_removed_or_saved(cx: &mut TestAppContext) {
+    for save in [false, true] {
+        let sb = Sandbox::new();
+        let (_col, s, network) = two_certificates(cx, &sb);
+        cx.update_window(s.win, |_, w, cx| {
+            network.update(cx, |n, cx| n.add_certificate(w, cx))
+        })
+        .unwrap();
+        frame(cx, s.win);
+        type_cert(cx, &s, &network, (2, CertField::Domain), "c.test");
+        type_cert(cx, &s, &network, (2, CertField::Certificate), "c.pem");
+        assert_eq!(settings_waiting(cx, &s), None, "not complete yet");
+        type_cert(cx, &s, &network, (2, CertField::Key), "k");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+        cx.simulate_keystrokes(s.win, "backspace");
+        cx.run_until_parked();
+        assert_eq!(settings_waiting(cx, &s), None, "incomplete again");
+        type_cert(cx, &s, &network, (2, CertField::Key), "k");
+        type_cert(cx, &s, &network, (2, CertField::Passphrase), "x");
+        cx.simulate_keystrokes(s.win, "enter");
+        frame(cx, s.win);
+        act(cx, &s, SaveActive);
+        let shown = domains(cx, &s, &network);
+        assert_eq!(shown, ["a.test", "b.test", "c.test"]);
+        let kept = network.read_with(cx, |n, cx| {
+            let input = n.cert_input(2, CertField::Passphrase);
+            input.is_some_and(|i| *i.read(cx).value() == *"x")
+        });
+        assert!(kept, "the passphrase is lost");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+        act(cx, &s, CloseTab);
+        assert!(confirm_open(cx), "no question asked");
+        answer_confirm(cx, "confirm-cancel");
+        cx.run_until_parked();
+        if save {
+            allow_edits(cx, &s);
+            act(cx, &s, SaveActive);
+            let text = std::fs::read_to_string(s.root.join("opencollection.yml")).unwrap();
+            assert!(text.contains("domain: c.test"), "not saved");
+        } else {
+            cx.update_window(s.win, |_, w, cx| {
+                network.update(cx, |n, cx| n.remove_certificate(2, w, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert!(!holding(cx, &s), "{save}: still counted");
+        assert_eq!(settings_waiting(cx, &s), None, "{save}");
+    }
+}
+
+/// Types `x` in the proxy password and empties the host, in the order given.
+fn password_without_host(cx: &mut TestAppContext, s: &Started, host_first: bool) {
+    settings(cx, s, ConfigSection::Network);
+    if host_first {
+        replace_input(cx, s.win, None, "proxy-host", "");
+    }
+    type_setting(cx, s, 1);
+    if !host_first {
+        replace_input(cx, s.win, None, "proxy-host", "");
+    }
+    frame(cx, s.win);
+}
+
+#[gpui_kit::test]
+fn a_proxy_password_counts_without_a_host_too(cx: &mut TestAppContext) {
+    for host_first in [false, true] {
+        let sb = Sandbox::new();
+        let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{PROXY}"))]);
+        let (s, _) = read_only(cx, &sb, &col);
+        password_without_host(cx, &s, host_first);
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+        let input = open_settings(cx, &s).read_with(cx, |e, cx| {
+            let network = e.network().expect("a network").read(cx);
+            network.input(NetworkField::Password).clone()
+        });
+        type_keys(cx, &s, &input, "");
+        cx.simulate_keystrokes(s.win, "enter");
+        frame(cx, s.win);
+        act(cx, &s, SaveActive);
+        s.ws.update(cx, |_, cx| cx.notify());
+        frame(cx, s.win);
+        let kept = input.read_with(cx, |i, _| *i.value() == *"{{old}}x");
+        assert!(kept, "{host_first}: the password is lost");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+        act(cx, &s, CloseTab);
+        assert!(confirm_open(cx), "{host_first}: no question asked");
+    }
+}
+
+#[gpui_kit::test]
+fn a_save_leaves_no_mark_for_a_password_without_a_host(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{PROXY}"))]);
+    let s = started(cx, &col);
+    password_without_host(cx, &s, true);
+    assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+    act(cx, &s, SaveActive);
+    assert!(!holding(cx, &s), "still counted after the save");
+    assert_eq!(settings_waiting(cx, &s), None);
+    act(cx, &s, CloseTab);
+    assert!(!confirm_open(cx), "asks again after the save");
+    assert_eq!(tabs(cx, &s), 0);
+}
+
+#[gpui_kit::test]
+fn another_proxy_choice_is_refused_at_once(cx: &mut TestAppContext) {
+    let inherited = PROXY.replace("inherit: false", "inherit: true");
+    for (text, picked, shown) in [
+        (inherited.as_str(), 2, ProxyChoice::Inherit),
+        (PROXY, 1, ProxyChoice::Custom),
+    ] {
+        let sb = Sandbox::new();
+        let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{text}"))]);
+        let (s, _) = read_only(cx, &sb, &col);
+        let ed = settings(cx, &s, ConfigSection::Network);
+        let network = ed.read_with(cx, |e, _| e.network().expect("a network").clone());
+        assert_eq!(network.read_with(cx, |n, _| n.choice()), shown);
+        cx.update_window(s.win, |_, w, cx| {
+            w.within("proxy-mode").click(picked as usize, cx)
+        })
+        .unwrap();
+        frame(cx, s.win);
+        assert_eq!(network.read_with(cx, |n, _| n.choice()), shown);
+        let fields = present(cx, s.win, "proxy-password");
+        assert_eq!(fields, shown == ProxyChoice::Custom);
+    }
 }

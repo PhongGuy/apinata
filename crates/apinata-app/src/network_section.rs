@@ -656,6 +656,8 @@ impl NetworkSection {
                 None => self.focus.focus(window, cx),
             }
             if draft {
+                // A filled-in one counted as typed text, and no edit tells that it is gone.
+                cx.defer(held_text::publish);
                 cx.notify();
             } else {
                 self.emit_certificates(cx);
@@ -712,11 +714,13 @@ impl NetworkSection {
 
     // Sends the list after row `ix` changed from `before`; a draft stays local until complete.
     // Where the folder takes no edits the row goes back to `before`: the next load would take it
-    // for another certificate and drop a passphrase typed in it or in another row.
+    // for another certificate and drop a passphrase typed in it or in another row. Neither case
+    // sends an edit, so each tells anew whether the row counts as typed text.
     fn settle_cert(&mut self, ix: usize, before: ClientCertificate, cx: &mut Context<Self>) {
         let row = &self.certs[ix];
         let completed = row.draft && is_complete(&row.cert);
         if row.draft && !completed {
+            cx.defer(held_text::publish);
             cx.notify();
             return;
         }
@@ -726,6 +730,7 @@ impl NetworkSection {
         // Edits collected for a save were asked about by the editor that takes them.
         if self.outbox.is_none() && held_text::refused(cx) {
             self.certs[ix].cert = before;
+            cx.defer(held_text::publish);
             cx.notify();
             return;
         }
@@ -784,19 +789,23 @@ impl NetworkSection {
         }
     }
 
-    /// Whether a password or passphrase still being typed would send an edit on Enter or blur,
-    /// so a close asks to save it as it does for other unsent secrets.
+    /// Whether a password or passphrase is still being typed, or an added certificate is filled in
+    /// and could not be sent yet, so a close asks to save it as it does for other unsent secrets.
+    /// A password counts without a proxy host too, though none is sent until there is one.
     pub fn holds_pending(&self, cx: &App) -> bool {
         let password = self.password.read(cx).value();
-        let proxy = self.choice == ProxyChoice::Custom
-            && !self.held_back(cx)
-            && *password != *self.password_committed;
+        let proxy = self.choice == ProxyChoice::Custom && *password != *self.password_committed;
         proxy
-            || self.certs.iter().filter(|row| !row.draft).any(|row| {
-                let typed = row.inputs.0[CertField::Passphrase as usize]
-                    .read(cx)
-                    .value();
-                *typed != *row.cert.passphrase
+            || self.certs.iter().any(|row| {
+                let text = |f: CertField| row.inputs.0[f as usize].read(cx).value();
+                if !row.draft {
+                    return *text(CertField::Passphrase) != *row.cert.passphrase;
+                }
+                // The boxes, since a refused row's value stays as it was before.
+                let mut typed = row.cert.clone();
+                typed.domain = text(CertField::Domain).to_string();
+                typed.kind = typed_kind(&row.inputs, is_pem(&row.cert), cx);
+                is_complete(&typed)
             })
     }
 
@@ -829,9 +838,11 @@ impl NetworkSection {
         self.choice
     }
 
-    /// Shows `choice` and sends the proxy it describes.
+    /// Shows `choice` and sends the proxy it describes; where the folder takes no edits the choice
+    /// stays.
     pub fn set_choice(&mut self, choice: ProxyChoice, window: &mut Window, cx: &mut Context<Self>) {
-        if self.holds_pending(cx) && held_text::refused(cx) {
+        // Shown until the next load, a refused choice would take a password typed since with it.
+        if (self.choice != choice || self.holds_pending(cx)) && held_text::refused(cx) {
             return;
         }
         // A typed password goes out under the old choice first; the blur the focus move causes

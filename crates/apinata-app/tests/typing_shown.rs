@@ -580,6 +580,27 @@ fn a_refused_auth_type_leaves_a_secret_typed_beside_a_tag(cx: &mut TestAppContex
     assert_eq!(drawn_text(cx, s.win, tag.id.clone()), tag.typed);
 }
 
+// The token status asked for with the pick brings the file's type back, before a secret could be
+// typed in a box that goes away.
+#[gpui_kit::test]
+fn a_refused_pick_of_oauth2_shows_no_box_to_type_in(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let plain = request("a", "http://127.0.0.1:9/a");
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &plain)]);
+    let (s, _store) = read_only(cx, &sb, &col);
+    secret_box(cx, &s);
+    pick_method(cx, &s, "POST");
+    let tab = s.ws.read_with(cx, |w, _| w.tabs().active().unwrap().id);
+    let auth = editor_of(cx, &s, tab).read_with(cx, |e, _| e.auth().clone());
+    let before = auth.read_with(cx, |a, _| a.mode());
+    for id in ["auth-mode", "auth-mode-option-oauth2"] {
+        cx.update_window(s.win, |_, w, cx| w.click(id, cx)).unwrap();
+        frame(cx, s.win);
+    }
+    assert_eq!(auth.read_with(cx, |a, _| a.mode()), before);
+    assert!(!present(cx, s.win, "oauth2-client-secret"));
+}
+
 #[gpui_kit::test]
 fn another_method_picked_drops_the_mark_in_a_read_only_folder(cx: &mut TestAppContext) {
     for picked in ["POST", "GET"] {
