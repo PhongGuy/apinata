@@ -2793,10 +2793,14 @@ answer it: the edits stay until you choose.
 A dot on a tab or a sidebar row means something there is not saved yet: an edit,
 edits held back, text still typed in a box, or a secret that has not reached the
 keychain or `.env`. On a collection's row it stands for the collection's settings.
-Some boxes keep what you type until you press Enter, leave them or save: the title of
-a message or call, a tag, a custom method, an OAuth 2.0 secret, the proxy password, a
-certificate's passphrase and the link to an API description. The dot shows from the
-first key you type there.
+A paler dot on a closed folder or collection means that something inside it is not
+saved yet or has changed in git.
+
+In a request or settings, some boxes keep what you type until you press Enter, leave
+them or save: the title of a message or call, a tag, a custom method, an OAuth 2.0
+secret, the proxy password, a certificate's passphrase and the link to an API
+description. The dot shows from the first key you type there. For a certificate you
+are adding, it shows once its other boxes are filled in.
 
 Closing asks about edits, about secrets of requests and settings, and about text still
 typed in one of those boxes; Cancel leaves the text where it is. A secret typed in an
@@ -3199,9 +3203,10 @@ In a team collection the app tells git on this computer to ignore every `.env`,
 in `.git/info/exclude`. Saving a secret there therefore doesn't change
 `.gitignore`, and your teammates don't get that rule from you.
 
-With read-only access, the app takes no edits. Text typed in a box that waits for
-Enter, such as a tag or a secret, stays there and the dot stays with it. Save it once
-you are allowed to edit, or drop it with Discard changes or by closing the tab.
+With read-only access, the app takes no edits. In a request or settings, text typed in
+a box that waits for Enter, such as a tag or an OAuth 2.0 secret, stays there and the
+dot stays with it. Save it once you are allowed to edit, or drop it with Discard
+changes or by closing the tab.
 
 With read-only access, files you changed hold back updates. Discard in the Team
 sync dialog undoes your edits and deletes your new files, without the trash. It
