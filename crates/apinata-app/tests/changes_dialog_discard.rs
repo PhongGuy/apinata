@@ -332,9 +332,6 @@ fn a_file_with_text_still_in_a_box_is_refused_and_says_so(cx: &mut TestAppContex
     open_tab(cx, &s.ws, &s.root, "a.yml");
     frame(cx, s.win);
     crate::held_boxes::put_tag(cx, &s);
-    let a = apinata_app::command::Target::Request(ip("a.yml"));
-    let typing = vec![(s.root.clone(), a)];
-    s.ws.update(cx, |w, cx| w.set_typing(typing, cx));
     open_on(cx, &s, col.path());
     assert_eq!(
         refusal(cx, &s, "a.yml"),

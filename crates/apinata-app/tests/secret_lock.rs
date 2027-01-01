@@ -2446,15 +2446,16 @@ mod oauth {
         answer_confirm(cx, CANCEL);
         cx.run_until_parked();
         assert!(!closed(cx, &s, close));
-        assert_eq!((read(&col, file_of(tab)), read(&col, "b.yml")), before);
+        let after = (read(&col, file_of(tab)), read(&col, "b.yml"));
+        assert!(after == before, "a file was written");
         let env = read(&col, ".env");
-        assert!(!env.contains("typed-s3cret"), "{env}");
+        assert!(!env.contains("typed-s3cret"), "stored in .env");
         let unsaved = cx.update(|cx| s.ws.read(cx).unsaved(None, cx));
         let targets: Vec<Target> = unsaved.into_iter().flat_map(|u| u.targets).collect();
         assert_eq!(targets, typing_and(tab, other));
         let snapshot = ws_snap(cx, &s.ws, &s.root);
         assert_eq!(snapshot.waiting(&target_of(tab)), Some(Waiting::Typing));
-        assert_eq!(shown(cx, &s, tab), "typed-s3cret");
+        assert!(shown(cx, &s, tab) == "typed-s3cret", "the typing is lost");
     }
 
     // Don't save closes with nothing written and nothing in `.env`.
@@ -2551,15 +2552,16 @@ mod oauth {
         answer_confirm(cx, CANCEL);
         cx.run_until_parked();
         assert_eq!(tabs_open(cx, &s), open);
-        assert_eq!((read(&col, file_of(tab)), read(&col, "b.yml")), before);
+        let after = (read(&col, file_of(tab)), read(&col, "b.yml"));
+        assert!(after == before, "a file was written");
         let env = read(&col, ".env");
-        assert!(!env.contains("typed-s3cret"), "{env}");
+        assert!(!env.contains("typed-s3cret"), "stored in .env");
         let unsaved = cx.update(|cx| s.ws.read(cx).unsaved(None, cx));
         let targets: Vec<Target> = unsaved.into_iter().flat_map(|u| u.targets).collect();
         assert_eq!(targets, typing_and(tab, other));
         let snapshot = ws_snap(cx, &s.ws, &s.root);
         assert_eq!(snapshot.waiting(&target_of(tab)), Some(Waiting::Typing));
-        assert_eq!(shown(cx, &s, tab), "typed-s3cret");
+        assert!(shown(cx, &s, tab) == "typed-s3cret", "the typing is lost");
     }
 
     // Don't save at a tab close closes with nothing written and nothing stored.

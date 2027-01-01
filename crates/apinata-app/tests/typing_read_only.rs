@@ -725,7 +725,8 @@ fn saving_on_close_tells_of_a_password_without_a_host(cx: &mut TestAppContext) {
         texts.filter(|t| t.contains("Proxy")).collect::<Vec<_>>()
     });
     let warning = "Not saved: Proxy: fill in a host to use a custom proxy";
-    assert_eq!(told, [warning]);
+    // The log could hold the password, so a failure prints only how much it has.
+    assert!(told == [warning], "{} notices, not as expected", told.len());
 }
 
 #[gpui_kit::test]
