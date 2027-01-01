@@ -952,8 +952,11 @@ fn a_folder_left_out_is_told_while_a_lock_holds_the_pull_up() {
     let bin = log.parent().unwrap().to_path_buf();
     let told = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&told);
+    // Sync names a lock that stays for 40 debounces and then stops trying. At this length a slow
+    // machine doesn't get there before the unlock.
+    let config = config(&sb, &a, Role::Write).base_options(opts);
     let sync = TeamSync::start(
-        config(&sb, &a, Role::Write).base_options(opts),
+        config.debounce_unclamped(Duration::from_secs(1)),
         Box::new(move |status| {
             let now = (status.state.clone(), status.left_out.clone());
             seen.lock().unwrap().push(now);
@@ -984,6 +987,56 @@ fn a_reader_is_not_dirty_for_a_repository_of_its_own() {
         a.join("x.txt").is_file() && read_only(&sync, false)
     });
     assert!(!*paused.lock().unwrap());
+    assert!(sync.status().left_out.is_empty());
+}
+
+/// Nothing of a reader's is sent, so no folder is named as left out, and none from before comes back.
+#[test]
+fn a_writer_made_a_reader_has_no_folders_left_out() {
+    use std::sync::{Arc, Mutex};
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&told);
+    let sync = TeamSync::start(
+        config(&sb, &a, Role::Write),
+        Box::new(move |status| seen.lock().unwrap().push(status.left_out.clone())),
+    );
+    wait("rest", || settled(&sync));
+    assert_eq!(sync.status().left_out, ["own"]);
+    sync.set_role(Role::Read);
+    wait("the read role", || read_only(&sync, false));
+    assert!(sync.status().left_out.is_empty());
+    std::fs::rename(a.join("own"), sb.path().join("away")).unwrap();
+    told.lock().unwrap().clear();
+    sync.set_role(Role::Write);
+    wait("the write role", || settled(&sync));
+    let told = told.lock().unwrap().clone();
+    assert!(
+        !told.is_empty() && told.iter().all(Vec::is_empty),
+        "{told:?}"
+    );
+    repository(&sb, &a, "own");
+    sync.changed();
+    wait("the name again", || sync.status().left_out == ["own"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_writer_whose_push_is_forbidden_has_no_folders_left_out() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    let refuses = "echo \"fatal: unable to access 'http://x/': The requested URL returned error: 403\" >&2; exit 128";
+    let (opts, _) = wrapped(&sb, "refuses", "push", refuses, "");
+    let sync = start(config(&sb, &a, Role::Write).base_options(opts));
+    wait("rest", || settled(&sync));
+    assert_eq!(sync.status().left_out, ["own"]);
+    write(&a, "mine.txt", "mine\n");
+    sync.changed();
+    wait("the read role", || read_only(&sync, false));
+    assert_eq!(sync.status().unpushed, 1);
     assert!(sync.status().left_out.is_empty());
 }
 

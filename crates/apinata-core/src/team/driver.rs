@@ -141,7 +141,7 @@ pub struct TeamStatus {
     /// through later pulls.
     pub replaced: Option<Replaced>,
     /// Folders the latest commit left out because they are repositories of their own, relative to
-    /// the repository's top folder, without a `/` at the end.
+    /// the repository's top folder, without a `/` at the end. Empty for a reader, who sends nothing.
     pub left_out: Vec<String>,
 }
 
@@ -981,6 +981,11 @@ impl Driver {
             let mut guard = lock(&self.shared);
             let before = guard.status.clone();
             guard.status.state = self.machine.state().clone();
+            // Nothing of a reader's is sent, and a later commit names the folders anew. The role is the
+            // machine's, since a refused push changes it too.
+            if self.machine.role() == Role::Read {
+                guard.left_out.clear();
+            }
             guard.status.left_out = guard.left_out.clone();
             if let Some(count) = count {
                 guard.status.unpushed = count;
