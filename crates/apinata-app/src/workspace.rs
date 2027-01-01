@@ -2274,9 +2274,14 @@ impl Workspace {
 
     /// What keeps the collection at `root` from being switched or pulled, with the item and its
     /// name. A changed document or a command not applied yet comes before the other two, but a
-    /// draft with a held secret counts as `Secret`. A command alone names the collection.
+    /// draft with a held secret counts as `Secret`. A command alone names the collection. A
+    /// reload or a question not answered yet holds no work and keeps nothing waiting.
     pub fn waiting(&self, root: &Path, cx: &App) -> Option<(Waiting, Target, String)> {
         let unsaved = self.unsaved(Some(root), cx).pop()?;
+        let pending = self.entry(root)?.model.read(cx).pending_work();
+        if unsaved.targets.is_empty() && pending == 0 {
+            return None;
+        }
         let snapshot = self.snapshot(root, cx);
         // A draft always reads as changed, so its secret has to be looked for first.
         let why = |target: &Target| {
@@ -2291,7 +2296,7 @@ impl Workspace {
         let (why, target) = (unsaved.targets.into_iter())
             .filter_map(|t| Some((why(&t)?, t)))
             .min_by_key(|(why, _)| *why != Waiting::Edits)
-            .filter(|(why, _)| *why == Waiting::Edits || unsaved.pending == 0)
+            .filter(|(why, _)| *why == Waiting::Edits || pending == 0)
             .unwrap_or((Waiting::Edits, Target::Collection));
         let name = target_name(&unsaved.root, snapshot.as_deref(), &target);
         Some((why, target, name))

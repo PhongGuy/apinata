@@ -1267,3 +1267,194 @@ fn a_collection_that_waits_at_the_start_stays_in_the_session(cx: &mut TestAppCon
     assert_eq!(open_again(cx, &r), WorkspaceEvent::Opened(root.clone()));
     assert_eq!(open(cx), [root]);
 }
+
+thread_local! {
+    // The held git and the repository that the next published snapshot waits out.
+    static GIT_ENDS_FIRST: RefCell<Option<(std::path::PathBuf, std::path::PathBuf)>> =
+        const { RefCell::new(None) };
+}
+
+// A publish hook for a reload slower than git: it lets the held git finish while the reload is
+// still unanswered. The actor runs on the test's own thread, so each test sees only its own.
+fn git_ends_first(_: u64) {
+    let Some((bin, root)) = GIT_ENDS_FIRST.take() else {
+        return;
+    };
+    release_git(&bin);
+    // The app holds this lock until git is done, and hands the result over right after.
+    let lock = std::fs::File::open(root.join(".git/apinata.lock")).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while lock.try_lock().is_err() {
+        assert!(std::time::Instant::now() < end, "git never finished");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    lock.unlock().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+}
+
+/// A rig under `git`, with `r.yml` on both branches and [`git_ends_first`] on its actor.
+fn slow_reload_rig(
+    cx: &mut TestAppContext,
+    git: impl FnOnce(&Sandbox) -> std::path::PathBuf,
+) -> (Rig, std::path::PathBuf) {
+    let sb = Sandbox::new();
+    let bin = git(&sb);
+    let options = sb.options().env("PATH", path_with(&bin));
+    let faults = apinata_app::actor::Faults {
+        publish: Some(git_ends_first),
+        ..Default::default()
+    };
+    let r = rig_with(cx, sb, options, faults, |sb| {
+        let seed = sb.path().join("seed");
+        write(&seed, "r.yml", &request("r", "http://feature/"));
+        sb.commit_all(&seed, "r on feature");
+        sb.git(&seed, &["push", "-q", "origin", "feature"]);
+        sb.git(&seed, &["switch", "-q", "main"]);
+        write(&seed, "r.yml", &request("r", "http://main/"));
+        sb.commit_all(&seed, "r on main");
+        sb.git(&seed, &["push", "-q", "origin", "main"]);
+    });
+    let root = r.dir.path().to_path_buf();
+    r.ws.update(cx, |w, cx| w.open_item(&root, ip("r.yml"), false, cx));
+    cx.run_until_parked();
+    (r, bin)
+}
+
+// Asks for the reload a change of `r.yml` on disk brings, as the watcher does; nothing has
+// applied it when this returns.
+fn reload(cx: &mut TestAppContext, r: &Rig) {
+    let root = r.dir.path().to_path_buf();
+    let sent = r.ws.update(cx, |w, cx| {
+        w.send(&root, Command::Reload(vec![root.join("r.yml")]), cx)
+    });
+    assert!(sent.is_some());
+}
+
+fn url(cx: &mut TestAppContext, r: &Rig) -> Option<String> {
+    let root = r.dir.path();
+    r.ws.read_with(cx, |w, cx| {
+        w.request(root, &ip("r.yml"), cx).map(|v| v.url.clone())
+    })
+}
+
+fn notice(cx: &mut TestAppContext, r: &Rig) -> Option<Notice> {
+    r.picker.read_with(cx, |p, _| p.notice().cloned())
+}
+
+#[gpui_kit::test]
+fn a_reload_still_running_when_git_ends_does_not_keep_the_old_tabs(cx: &mut TestAppContext) {
+    let (r, bin) = slow_reload_rig(cx, latched_git);
+    start_held_switch(cx, &r, &bin, "feature");
+    GIT_ENDS_FIRST.set(Some((bin, r.dir.path().to_path_buf())));
+    reload(cx, &r);
+    idle(cx, &r);
+    assert!(
+        GIT_ENDS_FIRST.take().is_none(),
+        "the reload was the slow one"
+    );
+    assert_eq!(notice(cx, &r), None);
+    assert_eq!(url(cx, &r).as_deref(), Some("http://feature/"));
+    assert_eq!(
+        *r.events.borrow(),
+        [PickerEvent::Switched {
+            branch: "feature".into(),
+            left: None,
+        }]
+    );
+}
+
+#[gpui_kit::test]
+fn a_reload_still_running_does_not_refuse_a_switch(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let feature = find(cx, &r, "feature");
+    let root = r.dir.path().to_path_buf();
+    r.ws.update(cx, |w, cx| w.send(&root, Command::ReloadAll, cx));
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    assert_eq!(notice(cx, &r), None);
+    idle(cx, &r);
+    assert_eq!(notice(cx, &r), None);
+    assert_eq!(
+        *r.events.borrow(),
+        [PickerEvent::Switched {
+            branch: "feature".into(),
+            left: None,
+        }]
+    );
+}
+
+// An open tab asks for its variables after every reload, so such a question is often on its way.
+#[gpui_kit::test]
+fn a_question_not_answered_yet_does_not_refuse_a_switch(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let feature = find(cx, &r, "feature");
+    let root = r.dir.path().to_path_buf();
+    let (reply, _answer) = async_channel::bounded(1);
+    let item = ip("r.yml");
+    r.ws.update(cx, |w, cx| {
+        w.send(&root, Command::Variables { item, reply }, cx)
+    });
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    assert_eq!(notice(cx, &r), None);
+    idle(cx, &r);
+    assert_eq!(
+        *r.events.borrow(),
+        [PickerEvent::Switched {
+            branch: "feature".into(),
+            left: None,
+        }]
+    );
+}
+
+// The edit is not in any snapshot yet, and a reload waits behind it.
+#[gpui_kit::test]
+fn an_edit_not_applied_yet_refuses_a_switch(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let options = sb.options();
+    let r = rig(cx, sb, options, |_| {});
+    let feature = find(cx, &r, "feature");
+    let root = r.dir.path().to_path_buf();
+    assert!(edit_docs(&r, cx).is_some());
+    r.ws.update(cx, |w, cx| w.send(&root, Command::ReloadAll, cx));
+    r.picker.update(cx, |p, cx| p.switch(feature, cx));
+    assert_eq!(notice(cx, &r), Some(Notice::Unsaved));
+    idle(cx, &r);
+    assert!(r.events.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_reload_still_running_neither_refuses_a_pull_nor_keeps_its_old_tabs(cx: &mut TestAppContext) {
+    let (r, bin) = slow_reload_rig(cx, crate::git_sync::merge_latch);
+    let pulled = request("r", "http://pulled/");
+    crate::git_sync::advance(&r.sb, "r.yml", &pulled);
+    reload(cx, &r);
+    r.picker.update(cx, |p, cx| p.pull(cx));
+    assert_eq!(notice(cx, &r), None);
+    wait_for(cx, "git to reach the merge", |_| {
+        bin.join("reached").is_file()
+    });
+    // Read as soon as the pull is announced, before anything else can reload.
+    let seen = Rc::new(RefCell::new(None));
+    let (sink, ws, root) = (seen.clone(), r.ws.clone(), r.dir.path().to_path_buf());
+    cx.update(|cx| {
+        cx.subscribe(&r.picker, move |_, e: &PickerEvent, cx| {
+            if matches!(e, PickerEvent::Synced { .. }) {
+                let view = ws.read(cx).request(&root, &ip("r.yml"), cx);
+                *sink.borrow_mut() = view.map(|v| v.url.clone());
+            }
+        })
+        .detach()
+    });
+    GIT_ENDS_FIRST.set(Some((bin, r.dir.path().to_path_buf())));
+    reload(cx, &r);
+    idle(cx, &r);
+    assert!(
+        GIT_ENDS_FIRST.take().is_none(),
+        "the reload was the slow one"
+    );
+    assert_eq!(notice(cx, &r), None);
+    assert_eq!(seen.borrow().as_deref(), Some("http://pulled/"));
+}

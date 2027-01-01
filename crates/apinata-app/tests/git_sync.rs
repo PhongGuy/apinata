@@ -40,7 +40,7 @@ fn rev(sb: &Sandbox, repo: &Path, name: &str) -> String {
 }
 
 /// Commits `file` with `text` on origin's `main` from the seed work tree; returns the new tip.
-fn advance(sb: &Sandbox, file: &str, text: &str) -> String {
+pub fn advance(sb: &Sandbox, file: &str, text: &str) -> String {
     let seed = sb.path().join("seed");
     sb.git(&seed, &["switch", "-q", "main"]);
     write(&seed, file, text);
@@ -363,7 +363,7 @@ fn watcher_reloads_wait_for_the_pull(cx: &mut TestAppContext) {
 
 /// A git whose `merge` blocks until `release` appears in the returned folder; `reached` appears
 /// once it waits.
-fn merge_latch(sb: &Sandbox) -> std::path::PathBuf {
+pub fn merge_latch(sb: &Sandbox) -> std::path::PathBuf {
     const BODY: &str = r#"#!/bin/sh
 dir=${0%/*}
 case " $* " in

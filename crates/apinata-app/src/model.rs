@@ -33,6 +33,13 @@ const IMPORTED_FIELDS: [Field; 7] = [
     Field::Settings,
 ];
 
+// A command sent to the actor that no snapshot has acknowledged yet.
+struct Unacked {
+    id: u64,
+    // Whether it may carry the user's own work.
+    work: bool,
+}
+
 /// One open collection as the UI sees it.
 pub struct CollectionModel {
     sender: Sender<Envelope>,
@@ -52,7 +59,7 @@ pub struct CollectionModel {
     /// Ids of sent commands other than `Plan`, `WsPrepare`, `SioPrepare`, `McpPrepare`,
     /// `GrpcPrepare`, `SecretValues`, `Search`, `RevealSecret` and the orphan commands that no
     /// snapshot has acknowledged yet.
-    unacked: VecDeque<u64>,
+    unacked: VecDeque<Unacked>,
     /// The last command id that wrote each field, while above `acked`.
     fields: HashMap<(Target, Field), u64>,
     /// Post-response captures for this open, shared with the actor's contexts.
@@ -204,6 +211,7 @@ impl CollectionModel {
                 | Command::ContractRetry
                 | Command::ContractAnswerRemoved(_)
         );
+        let work = !command.only_reads();
         let fields = match &command {
             Command::Edit { target, edit } => vec![(target.clone(), edit.field())],
             Command::ApplyImport { item, .. } => IMPORTED_FIELDS
@@ -239,7 +247,7 @@ impl CollectionModel {
             return id;
         }
         if counted {
-            self.unacked.push_back(id);
+            self.unacked.push_back(Unacked { id, work });
         }
         for key in fields {
             self.fields.insert(key, id);
@@ -294,6 +302,12 @@ impl CollectionModel {
         self.unacked.len() as u64
     }
 
+    /// How many of the [`pending`](Self::pending) commands may carry the user's own work: all
+    /// but the reloads and questions of [`Command::only_reads`].
+    pub fn pending_work(&self) -> u64 {
+        self.unacked.iter().filter(|sent| sent.work).count() as u64
+    }
+
     /// How many snapshots have arrived, the opening one included.
     pub fn snapshots_received(&self) -> u64 {
         self.received
@@ -327,7 +341,7 @@ impl CollectionModel {
                 self.received += 1;
                 self.notices.extend(s.notices.iter().cloned());
                 let acked = s.acked;
-                while self.unacked.front().is_some_and(|&id| id <= acked) {
+                while self.unacked.front().is_some_and(|sent| sent.id <= acked) {
                     self.unacked.pop_front();
                 }
                 self.fields.retain(|_, &mut id| id > acked);
