@@ -274,7 +274,11 @@ fn stage_all_names_the_conflict_it_left_out(cx: &mut TestAppContext) {
     wait_for(cx, "b.yml staged", |cx| stages(cx) == [Unstaged, Staged]);
     assert!(is_unmerged(&sb, &col, "a.yml"));
     let notice = view(cx).read_with(cx, |v, _| v.notice().cloned());
-    assert_eq!(notice, Some(Notice::LeftOut(vec!["a.yml".into()])));
+    let want = Notice::LeftOut {
+        conflicts: vec!["a.yml".into()],
+        submodules: None,
+    };
+    assert_eq!(notice, Some(want));
     assert_eq!(
         label(cx, &s, "changes-notice").as_deref(),
         Some(
@@ -287,6 +291,24 @@ fn stage_all_names_the_conflict_it_left_out(cx: &mut TestAppContext) {
     wait_for(cx, "both staged", |cx| stages(cx) == [Staged, Staged]);
     assert!(!is_unmerged(&sb, &col, "a.yml"));
     assert_eq!(view(cx).read_with(cx, |v, _| v.notice().cloned()), None);
+}
+
+#[gpui_kit::test]
+fn stage_all_names_the_submodule_it_left_out(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = changed(&sb);
+    sb.left_behind_submodule(col.path(), "sub");
+    let s = git_started(cx, &sb, &col);
+    open_on(cx, &s, col.path());
+    click(cx, &s, "changes-toggle-all");
+    idle(cx, &s);
+    wait_for(cx, "the files staged", |cx| stages(cx) == [Staged, Staged]);
+    assert_eq!(cached(&sb, &col), "a.yml,new.yml");
+    let text = label(cx, &s, "changes-notice").unwrap();
+    assert!(
+        text.starts_with("Left out: sub. This submodule is at another commit"),
+        "{text}"
+    );
 }
 
 #[gpui_kit::test]

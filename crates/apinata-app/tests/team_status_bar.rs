@@ -319,6 +319,64 @@ fn a_repository_of_its_own_is_told_once_and_stays_in_the_dialog(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn a_submodule_left_out_is_told_once_and_stays_in_the_dialog(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let bare = shared_origin(&sb, col.path());
+    let ids = sb.left_behind_submodule(col.path(), "sub");
+    let s = app(cx, &sb, &col);
+    let seen = events(cx, &s.ws);
+    let before = toasts(cx, &s);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    wait_for(cx, "the notice", |cx| toasts(cx, &s) > before);
+    save(cx, &sb, &bare, &s, "b.yml");
+    // A new sign-in or role replaces the loop.
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    settle(cx);
+    assert_eq!(toasts(cx, &s), before + 1);
+    let told = |e: &WorkspaceEvent| match e {
+        WorkspaceEvent::TeamSubmodules { notes, .. } => Some(notes.clone()),
+        _ => None,
+    };
+    let told: Vec<_> = seen.borrow().iter().filter_map(told).collect();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].left_out, ["sub"]);
+    let (ws, root) = (s.ws.clone(), s.root.clone());
+    let view = cx
+        .update_window(s.win, |_, w, cx| {
+            apinata_app::team_sync_dialog::open(&ws, root, w, cx)
+        })
+        .unwrap();
+    let lines = view.read_with(cx, |v, cx| v.lines(cx));
+    assert_eq!(lines.last(), told[0].left_out_text().as_ref(), "{lines:?}");
+    assert_eq!(sb.git(&bare, &["rev-parse", "main:sub"]).trim(), ids[1]);
+}
+
+#[gpui_kit::test]
+fn a_submodule_set_back_is_told(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    shared_origin(&sb, col.path());
+    let ids = sb.left_behind_submodule(col.path(), "sub");
+    // Two moves of my own after the team's update, which end behind it.
+    sb.git_ago(5000, &col.path().join("sub"), &["checkout", "-q", &ids[2]]);
+    sb.git_ago(4000, &col.path().join("sub"), &["checkout", "-q", &ids[0]]);
+    let s = app(cx, &sb, &col);
+    let seen = events(cx, &s.ws);
+    let before = toasts(cx, &s);
+    start_team_as(cx, &sb, &s, Role::Write, FAST);
+    wait_for(cx, "the notice", |cx| toasts(cx, &s) > before);
+    settle(cx);
+    assert_eq!(toasts(cx, &s), before + 1);
+    let told = |e: &WorkspaceEvent| match e {
+        WorkspaceEvent::TeamSubmodules { notes, .. } => Some(notes.clone()),
+        _ => None,
+    };
+    let told: Vec<_> = seen.borrow().iter().filter_map(told).collect();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].behind, ["sub"]);
+    assert!(told[0].left_out.is_empty(), "{told:?}");
+}
+
+#[gpui_kit::test]
 fn a_later_repository_is_told_without_the_one_told_before(cx: &mut TestAppContext) {
     let (sb, col) = (Sandbox::new(), collection());
     let bare = shared_origin(&sb, col.path());

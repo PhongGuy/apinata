@@ -1013,3 +1013,57 @@ fn commit_all_names_every_repository_it_leaves_out() {
         "?? col/own/\n?? col/users/two/\n"
     );
 }
+
+/// A clean collection `col/` with the submodule `col/sub` that the branch has moved past, and its
+/// commits.
+fn passed_submodule(sb: &Sandbox) -> (PathBuf, Vec<String>) {
+    let col = clean(sb);
+    let ids = sb.left_behind_submodule(col.parent().unwrap(), "col/sub");
+    write(&col, "fresh.yml", "info:\n  name: fresh\n");
+    (col, ids)
+}
+
+#[test]
+fn commit_all_leaves_a_passed_submodule_out_and_its_name_takes_it() {
+    let sb = Sandbox::new();
+    let (col, ids) = passed_submodule(&sb);
+    let commit = |rest: &[&str]| {
+        let args = [&["git", "commit", "-m", "m"][..], rest].concat();
+        cli(&sb, &col).args(args).assert().code(0)
+    };
+    let at = || {
+        sb.git(&col, &["rev-parse", "HEAD:col/sub"])
+            .trim()
+            .to_owned()
+    };
+    let top = sb.git(&col, &["rev-parse", "--show-toplevel"]);
+    let note = format!(
+        "note: Left out: col/sub. This submodule is at another commit than your branch has, and it \
+         isn't clear that you chose that. To get your branch's version, run `git submodule update \
+         --init --recursive --checkout` in {}. If you made commits in it, put them on a branch first. To \
+         commit your version instead, run `git add` with its name.\n",
+        top.trim_end()
+    );
+    assert_eq!(stderr(&commit(&["--all"])), note);
+    assert_eq!(at(), ids[1]);
+    assert_eq!(stderr(&commit(&["sub"])), "");
+    assert_eq!(at(), ids[0]);
+}
+
+#[test]
+fn commit_all_says_when_a_submodule_may_lack_the_teams_update() {
+    let sb = Sandbox::new();
+    let (col, ids) = passed_submodule(&sb);
+    let lack = "note: Committed col/sub at your version, which may not include your team's last \
+                update of it.\n";
+    for (ago, to, want) in [(5000, 2, ""), (4000, 0, lack)] {
+        sb.git_ago(ago, &col.join("sub"), &["checkout", "-q", &ids[to]]);
+        let out = cli(&sb, &col)
+            .env("GIT_COMMITTER_DATE", sb.date(ago - 100))
+            .args(["git", "commit", "-m", "m", "--all"])
+            .assert()
+            .code(0);
+        assert_eq!(stderr(&out), want);
+        assert_eq!(sb.git(&col, &["rev-parse", "HEAD:col/sub"]).trim(), ids[to]);
+    }
+}

@@ -12,7 +12,8 @@ use std::io::Write as _;
 use std::process::{Command, Output, Stdio};
 
 use apinata_core::{
-    GitOptions, SwitchError, branches, commit_all, is_dirty, squash_unpushed, stage, switch_branch,
+    GitOptions, SubmoduleNotes, SwitchError, branches, commit_all, is_dirty, squash_unpushed,
+    stage, switch_branch,
 };
 
 const ALLOW: &str = "protocol.file.allow=always";
@@ -1609,4 +1610,38 @@ fn recursion_leaves_a_submodule_with_my_commit_that_the_team_took_away() {
 fn recursion_leaves_a_submodule_with_my_edit() {
     stays_with_recursion(false, false);
     stays_with_recursion(true, false);
+}
+
+#[test]
+fn the_texts_say_what_happened_and_what_to_do() {
+    let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let mut notes = SubmoduleNotes::default();
+    assert_eq!((notes.left_out_text(), notes.behind_text()), (None, None));
+    notes.top = PathBuf::from("/repo");
+    notes.left_out = names(&["sub"]);
+    notes.behind = names(&["lib"]);
+    assert_eq!(
+        notes.left_out_text().unwrap(),
+        "Left out: sub. This submodule is at another commit than your branch has, and it isn't \
+         clear that you chose that. To get your branch's version, run `git submodule update --init \
+         --recursive --checkout` in /repo. If you made commits in it, put them on a branch first. To commit \
+         your version instead, run `git add` with its name."
+    );
+    assert_eq!(
+        notes.behind_text().unwrap(),
+        "Committed lib at your version, which may not include your team's last update of it."
+    );
+    notes.left_out = names(&["a", "b"]);
+    notes.behind = names(&["c", "d"]);
+    assert_eq!(
+        notes.left_out_text().unwrap(),
+        "Left out: a, b. These submodules are at other commits than your branch has, and it isn't \
+         clear that you chose that. To get your branch's versions, run `git submodule update \
+         --init --recursive --checkout` in /repo. If you made commits in them, put them on a branch first. To \
+         commit your version of one instead, run `git add` with its name."
+    );
+    assert_eq!(
+        notes.behind_text().unwrap(),
+        "Committed c, d at your versions, which may not include your team's last updates of them."
+    );
 }

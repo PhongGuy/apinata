@@ -739,13 +739,21 @@ fn commit(
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    // Told before the commit, since a folder left out can be why there is nothing to commit.
+    // Told before the commit, since what was left out can be why there is nothing to commit.
     let folders = staged.repositories.iter();
     let folders: Vec<String> = folders.map(|f| f.display().to_string()).collect();
     if let Some(left_out) = apinata_core::own_repositories_text(&folders, false) {
         eprintln!("note: {left_out}");
     }
-    match apinata_core::commit(&root, message, &options) {
+    if let Some(left_out) = staged.submodules.left_out_text() {
+        eprintln!("note: {left_out}");
+    }
+    let done = apinata_core::commit(&root, message, &options);
+    // Only a commit that worked has taken a submodule.
+    if let (Ok(_), Some(behind)) = (&done, staged.submodules.behind_text()) {
+        eprintln!("note: {behind}");
+    }
+    match done {
         Ok(done) if json => print_json(&done),
         Ok(done) => {
             outln!("{} {}", done.short_id, done.subject);

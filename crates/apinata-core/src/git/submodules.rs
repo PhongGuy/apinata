@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::dotenv::printed;
+use super::own_files::path_list;
 use super::settle::{full_id, rel_path, top_folder};
 use super::{GitError, GitOptions, nested, run, team_tips};
 
@@ -21,6 +22,49 @@ pub struct SubmoduleNotes {
     pub left_out: Vec<String>,
     /// Taken, though the commit may not contain the one the branch had.
     pub behind: Vec<String>,
+}
+
+impl SubmoduleNotes {
+    /// Says which submodules were left out and what to do. `None` without any.
+    pub fn left_out_text(&self) -> Option<String> {
+        let (these, versions, them, yours) = match self.left_out.len() {
+            0 => return None,
+            1 => (
+                "This submodule is at another commit",
+                "version",
+                "it",
+                "your version",
+            ),
+            _ => (
+                "These submodules are at other commits",
+                "versions",
+                "them",
+                "your version of one",
+            ),
+        };
+        // With `--checkout`, since the person's settings can make a plain update merge or do nothing.
+        Some(format!(
+            "Left out: {}. {these} than your branch has, and it isn't clear that you chose that. To \
+             get your branch's {versions}, run `git submodule update --init --recursive --checkout` \
+             in {}. If you made commits in {them}, put them on a branch first. To commit {yours} \
+             instead, run `git add` with its name.",
+            path_list(&self.left_out),
+            self.top.display()
+        ))
+    }
+
+    /// Says which ones may lack the team's last update. `None` without any.
+    pub fn behind_text(&self) -> Option<String> {
+        let (version, update) = match self.behind.len() {
+            0 => return None,
+            1 => ("version", "update of it"),
+            _ => ("versions", "updates of them"),
+        };
+        Some(format!(
+            "Committed {} at your {version}, which may not include your team's last {update}.",
+            path_list(&self.behind)
+        ))
+    }
 }
 
 /// Git may drop the entries of commits that nothing leads to after this many seconds, so an older

@@ -1930,6 +1930,14 @@ impl Shell {
                     window.push_toast(ui::info_toast(text).autohide(false), cx);
                 }
             }
+            WorkspaceEvent::TeamSubmodules { root, notes } => {
+                for text in [notes.left_out_text(), notes.behind_text()] {
+                    let Some(text) = text else { continue };
+                    let text = format!("{}: {text}", display_name(root));
+                    // It stays until it is closed, as the one about repositories does.
+                    window.push_toast(ui::info_toast(text).autohide(false), cx);
+                }
+            }
             WorkspaceEvent::SecretRenames { root } => {
                 let note = renamed_secrets_toast(&self.workspace, root, cx);
                 window.push_toast(note, cx);
