@@ -131,7 +131,7 @@ self-replace = { workspace = true, optional = true }
 # Tells whether two open handles are one file or folder.
 same-file = "1"
 # The gentle git stop: a thread injected into git and the processes it started.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
