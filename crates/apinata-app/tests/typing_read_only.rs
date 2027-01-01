@@ -1,22 +1,29 @@
 //! Text typed in a folder the team has read-only: nothing can be sent there, so the box keeps the
-//! text until it can be saved, or Discard or closing drops it.
+//! text and its tab the mark until it can be saved, or Discard or closing drops it.
 
+use crate::discard_drops_typing::{CERT, PROXY, REQUEST_OAUTH2, leaks, type_keys};
 use crate::git_support::Sandbox;
 use crate::held_boxes::{
     act, boxes, collection, file, holding, show, tabs, type_folder_tag, type_in, typed,
 };
 use crate::support;
+use crate::typing_shown::{SECRET, secret_box, settings, settings_boxes, type_setting};
+use crate::unsaved_state::apply;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use apinata_app::command::{Command, Edit, NetworkSlot, Target};
+use apinata_app::config_editor::{ConfigEditor, ConfigSection};
 use apinata_app::keymap::SaveActive;
+use apinata_app::network_section::{CertField, NetworkField, NetworkSection, ProxyChoice};
+use apinata_app::snapshot::Waiting;
 use apinata_app::tab_area::CloseTab;
 use apinata_app::workspace::WorkspaceEvent;
 use apinata_core::MemoryStore;
 use apinata_core::team::Role;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, ElementId, ScrollDelta, TestAppContext, point, px};
+use gpui_kit::{AppContext as _, ElementId, Entity, ScrollDelta, TestAppContext, point, px};
 use support::team::*;
 use support::*;
 
@@ -323,4 +330,498 @@ fn a_type_that_is_refused_is_not_shown(cx: &mut TestAppContext) {
     .unwrap();
     frame(cx, s.win);
     assert!(!present(cx, s.win, "ws-message-beautify"), "shown as JSON");
+}
+
+fn waiting(cx: &mut TestAppContext, s: &Started, file: &str) -> Option<Waiting> {
+    ws_snap(cx, &s.ws, &s.root).waiting(&Target::Request(ip(file)))
+}
+
+fn settings_waiting(cx: &mut TestAppContext, s: &Started) -> Option<Waiting> {
+    ws_snap(cx, &s.ws, &s.root).waiting(&Target::Collection)
+}
+
+#[gpui_kit::test]
+fn the_mark_stays_as_long_as_the_text(cx: &mut TestAppContext) {
+    for held in boxes() {
+        let (sb, col) = (Sandbox::new(), collection());
+        let (s, _) = read_only(cx, &sb, &col);
+        type_in(cx, &s, &held);
+        cx.simulate_keystrokes(s.win, "enter");
+        act(cx, &s, SaveActive);
+        assert_eq!(waiting(cx, &s, held.file), Some(Waiting::Typing));
+        act(cx, &s, CloseTab);
+        answer_confirm(cx, "confirm-discard");
+        settle(cx);
+        assert_eq!(waiting(cx, &s, held.file), None, "{}", held.id);
+    }
+}
+
+#[gpui_kit::test]
+fn a_secret_stays_in_its_box_and_out_of_every_file(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", REQUEST_OAUTH2)]);
+    let (s, store) = read_only(cx, &sb, &col);
+    let input = secret_box(cx, &s);
+    cx.update_window(s.win, |_, w, cx| {
+        input.update(cx, |i, cx| i.set_value("", w, cx))
+    })
+    .unwrap();
+    type_keys(cx, &s, &input, SECRET);
+    cx.simulate_keystrokes(s.win, "enter");
+    frame(cx, s.win);
+    act(cx, &s, SaveActive);
+    let kept = input.read_with(cx, |i, _| *i.value() == *SECRET);
+    assert!(kept, "the secret left its box");
+    assert_eq!(waiting(cx, &s, "a.yml"), Some(Waiting::Typing));
+    assert_eq!(leaks(col.path(), &store, SECRET), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn the_boxes_of_the_settings_keep_their_text_too(cx: &mut TestAppContext) {
+    for (n, (extra, _)) in settings_boxes().into_iter().enumerate() {
+        let sb = Sandbox::new();
+        let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{extra}"))]);
+        let (s, _) = read_only(cx, &sb, &col);
+        type_setting(cx, &s, n);
+        cx.simulate_keystrokes(s.win, "enter");
+        frame(cx, s.win);
+        act(cx, &s, SaveActive);
+        assert!(holding(cx, &s), "{n}");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing), "{n}");
+    }
+}
+
+/// The settings tab open in `s`.
+fn open_settings(cx: &mut TestAppContext, s: &Started) -> Entity<ConfigEditor> {
+    let area = s.shell.read_with(cx, |sh, _| sh.tab_area().clone());
+    area.read_with(cx, |a, cx| {
+        let tab = s.ws.read(cx).tabs().active().expect("a tab").id;
+        a.config_editor(tab).cloned().expect("the settings")
+    })
+}
+
+// These buttons send what a box holds ahead of their own work, without the box being left.
+#[gpui_kit::test]
+fn a_button_that_sends_the_text_first_leaves_it_too(cx: &mut TestAppContext) {
+    for (n, step) in [(0, "fetch"), (1, "off"), (1, "move"), (2, "move")] {
+        let sb = Sandbox::new();
+        let extra = settings_boxes()[n].0.clone();
+        let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{extra}"))]);
+        let (s, _) = read_only(cx, &sb, &col);
+        type_setting(cx, &s, n);
+        let ed = open_settings(cx, &s);
+        cx.update_window(s.win, |_, w, cx| {
+            let network = ed.read(cx).network().expect("a network").clone();
+            match (n, step) {
+                (0, _) => w.within("config-contract").click("contract-refetch", cx),
+                (_, "off") => network.update(cx, |t, cx| t.set_choice(ProxyChoice::Off, w, cx)),
+                (1, _) => network.update(cx, |t, cx| t.move_secret(NetworkSlot::ProxyPassword, cx)),
+                _ => network.update(cx, |t, cx| t.move_secret(NetworkSlot::Passphrase(0), cx)),
+            }
+        })
+        .unwrap();
+        frame(cx, s.win);
+        assert!(holding(cx, &s), "{n} {step}");
+        let now = settings_waiting(cx, &s);
+        assert_eq!(now, Some(Waiting::Typing), "{n} {step}");
+    }
+}
+
+#[gpui_kit::test]
+fn moving_a_plain_secret_leaves_the_one_typed_over_it(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let plain = REQUEST_OAUTH2.replace("{{old}}", "plain");
+    let col = write_tree(&[("opencollection.yml", ROOT), ("a.yml", &plain)]);
+    let (s, _) = read_only(cx, &sb, &col);
+    let input = secret_box(cx, &s);
+    type_keys(cx, &s, &input, "x");
+    cx.update_window(s.win, |_, w, cx| w.click("oauth2-move-secrets", cx))
+        .unwrap();
+    frame(cx, s.win);
+    let kept = input.read_with(cx, |i, _| *i.value() == *"plainx");
+    assert!(kept, "the secret left its box");
+    assert_eq!(waiting(cx, &s, "a.yml"), Some(Waiting::Typing));
+}
+
+/// A read-only collection with the certificates `a.test` and `b.test`, its network settings open.
+fn two_certificates(
+    cx: &mut TestAppContext,
+    sb: &Sandbox,
+) -> (tempfile::TempDir, Started, Entity<NetworkSection>) {
+    let row = CERT.replace("  clientCertificates:\n", "");
+    let text = format!("{ROOT}config:\n{CERT}{}", row.replace("a.test", "b.test"));
+    let col = write_tree(&[("opencollection.yml", &text)]);
+    let (s, _) = read_only(cx, sb, &col);
+    let ed = settings(cx, &s, ConfigSection::Network);
+    let network = ed.read_with(cx, |e, _| e.network().expect("a network").clone());
+    (col, s, network)
+}
+
+/// Types `text` at the end of a box of certificate `row`.
+fn type_cert(
+    cx: &mut TestAppContext,
+    s: &Started,
+    network: &Entity<NetworkSection>,
+    (row, field): (usize, CertField),
+    text: &str,
+) {
+    let input = network.read_with(cx, |n, _| n.cert_input(row, field).cloned());
+    type_keys(cx, s, &input.expect("a row"), text);
+    frame(cx, s.win);
+}
+
+/// The domains shown, after the next change of the workspace has refreshed the settings.
+fn domains(cx: &mut TestAppContext, s: &Started, network: &Entity<NetworkSection>) -> Vec<String> {
+    s.ws.update(cx, |_, cx| cx.notify());
+    frame(cx, s.win);
+    network.read_with(cx, |n, cx| {
+        (0..4)
+            .filter_map(|row| n.cert_input(row, CertField::Domain))
+            .map(|i| i.read(cx).value().to_string())
+            .collect()
+    })
+}
+
+/// Whether the passphrase of certificate `row` still has the `x` typed after it.
+fn passphrase_typed(cx: &mut TestAppContext, network: &Entity<NetworkSection>, row: usize) -> bool {
+    network.read_with(cx, |n, cx| {
+        let input = n.cert_input(row, CertField::Passphrase);
+        input.is_some_and(|i| *i.read(cx).value() == *"{{old}}x")
+    })
+}
+
+#[gpui_kit::test]
+fn a_certificate_that_cannot_be_removed_leaves_a_typed_passphrase(cx: &mut TestAppContext) {
+    for removed in [0, 1] {
+        let sb = Sandbox::new();
+        let (_col, s, network) = two_certificates(cx, &sb);
+        let seen = events(cx, &s.ws);
+        type_cert(cx, &s, &network, (1, CertField::Passphrase), "x");
+        cx.update_window(s.win, |_, w, cx| {
+            network.update(cx, |n, cx| n.remove_certificate(removed, w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(domains(cx, &s, &network), ["a.test", "b.test"], "{removed}");
+        assert!(passphrase_typed(cx, &network, 1), "{removed}: lost");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing), "{removed}");
+        let told = (seen.borrow().iter())
+            .filter(|e| matches!(e, WorkspaceEvent::TeamReadOnly { .. }))
+            .count();
+        assert_eq!(told, 1, "{removed}");
+        allow_edits(cx, &s);
+        act(cx, &s, SaveActive);
+        assert!(!holding(cx, &s), "{removed}: not saved");
+    }
+}
+
+// Rows the file still has would come back at the next change, in place of a passphrase typed
+// since.
+#[gpui_kit::test]
+fn a_passphrase_typed_after_a_refused_remove_stays(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (_col, s, network) = two_certificates(cx, &sb);
+    cx.update_window(s.win, |_, w, cx| {
+        network.update(cx, |n, cx| n.remove_certificate(1, w, cx))
+    })
+    .unwrap();
+    type_cert(cx, &s, &network, (0, CertField::Passphrase), "x");
+    assert_eq!(domains(cx, &s, &network), ["a.test", "b.test"]);
+    assert!(passphrase_typed(cx, &network, 0), "the passphrase is lost");
+}
+
+#[gpui_kit::test]
+fn another_change_of_a_certificate_leaves_its_typed_passphrase(cx: &mut TestAppContext) {
+    for kind in [false, true] {
+        let sb = Sandbox::new();
+        let (_col, s, network) = two_certificates(cx, &sb);
+        type_cert(cx, &s, &network, (0, CertField::Passphrase), "x");
+        if kind {
+            cx.update_window(s.win, |_, w, cx| w.click("cert-type-0", cx))
+                .unwrap();
+            frame(cx, s.win);
+            click_menu(cx, s.win, "PKCS#12");
+            frame(cx, s.win);
+        } else {
+            type_cert(cx, &s, &network, (0, CertField::Domain), "z");
+        }
+        assert_eq!(domains(cx, &s, &network), ["a.test", "b.test"], "{kind}");
+        assert!(passphrase_typed(cx, &network, 0), "type {kind}: lost");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing), "{kind}");
+    }
+}
+
+#[gpui_kit::test]
+fn an_added_certificate_leaves_a_typed_passphrase_and_is_saved_later(cx: &mut TestAppContext) {
+    let sb = Sandbox::new();
+    let (_col, s, network) = two_certificates(cx, &sb);
+    type_cert(cx, &s, &network, (0, CertField::Passphrase), "x");
+    cx.update_window(s.win, |_, w, cx| {
+        network.update(cx, |n, cx| n.add_certificate(w, cx))
+    })
+    .unwrap();
+    frame(cx, s.win);
+    for (field, text) in [
+        (CertField::Domain, "c.test"),
+        (CertField::Certificate, "c.pem"),
+        (CertField::Key, "c.key"),
+    ] {
+        type_cert(cx, &s, &network, (2, field), text);
+    }
+    let shown = domains(cx, &s, &network);
+    assert_eq!(shown, ["a.test", "b.test", "c.test"]);
+    assert!(passphrase_typed(cx, &network, 0), "the passphrase is lost");
+    allow_edits(cx, &s);
+    act(cx, &s, SaveActive);
+    let text = std::fs::read_to_string(s.root.join("opencollection.yml")).unwrap();
+    assert!(text.contains("domain: c.test"), "the new one is not saved");
+}
+
+// Nothing else is typed, so the new row alone has to hold the save and the close.
+#[gpui_kit::test]
+fn a_filled_in_certificate_counts_until_it_is_removed_or_saved(cx: &mut TestAppContext) {
+    for save in [false, true] {
+        let sb = Sandbox::new();
+        let (_col, s, network) = two_certificates(cx, &sb);
+        cx.update_window(s.win, |_, w, cx| {
+            network.update(cx, |n, cx| n.add_certificate(w, cx))
+        })
+        .unwrap();
+        frame(cx, s.win);
+        type_cert(cx, &s, &network, (2, CertField::Domain), "c.test");
+        type_cert(cx, &s, &network, (2, CertField::Certificate), "c.pem");
+        assert_eq!(settings_waiting(cx, &s), None, "not complete yet");
+        type_cert(cx, &s, &network, (2, CertField::Key), "k");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+        cx.simulate_keystrokes(s.win, "backspace");
+        cx.run_until_parked();
+        assert_eq!(settings_waiting(cx, &s), None, "incomplete again");
+        type_cert(cx, &s, &network, (2, CertField::Key), "k");
+        type_cert(cx, &s, &network, (2, CertField::Passphrase), "x");
+        cx.simulate_keystrokes(s.win, "enter");
+        frame(cx, s.win);
+        act(cx, &s, SaveActive);
+        let shown = domains(cx, &s, &network);
+        assert_eq!(shown, ["a.test", "b.test", "c.test"]);
+        let kept = network.read_with(cx, |n, cx| {
+            let input = n.cert_input(2, CertField::Passphrase);
+            input.is_some_and(|i| *i.read(cx).value() == *"x")
+        });
+        assert!(kept, "the passphrase is lost");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+        act(cx, &s, CloseTab);
+        assert!(confirm_open(cx), "no question asked");
+        answer_confirm(cx, "confirm-cancel");
+        cx.run_until_parked();
+        if save {
+            allow_edits(cx, &s);
+            act(cx, &s, SaveActive);
+            let text = std::fs::read_to_string(s.root.join("opencollection.yml")).unwrap();
+            assert!(text.contains("domain: c.test"), "not saved");
+        } else {
+            cx.update_window(s.win, |_, w, cx| {
+                network.update(cx, |n, cx| n.remove_certificate(2, w, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert!(!holding(cx, &s), "{save}: still counted");
+        assert_eq!(settings_waiting(cx, &s), None, "{save}");
+    }
+}
+
+/// Types `x` in the proxy password and empties the host, in the order given.
+fn password_without_host(cx: &mut TestAppContext, s: &Started, host_first: bool) {
+    settings(cx, s, ConfigSection::Network);
+    if host_first {
+        replace_input(cx, s.win, None, "proxy-host", "");
+    }
+    type_setting(cx, s, 1);
+    if !host_first {
+        replace_input(cx, s.win, None, "proxy-host", "");
+    }
+    frame(cx, s.win);
+}
+
+#[gpui_kit::test]
+fn a_proxy_password_counts_without_a_host_too(cx: &mut TestAppContext) {
+    for host_first in [false, true] {
+        let sb = Sandbox::new();
+        let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{PROXY}"))]);
+        let (s, _) = read_only(cx, &sb, &col);
+        password_without_host(cx, &s, host_first);
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+        let input = open_settings(cx, &s).read_with(cx, |e, cx| {
+            let network = e.network().expect("a network").read(cx);
+            network.input(NetworkField::Password).clone()
+        });
+        type_keys(cx, &s, &input, "");
+        cx.simulate_keystrokes(s.win, "enter");
+        frame(cx, s.win);
+        act(cx, &s, SaveActive);
+        s.ws.update(cx, |_, cx| cx.notify());
+        frame(cx, s.win);
+        let kept = input.read_with(cx, |i, _| *i.value() == *"{{old}}x");
+        assert!(kept, "{host_first}: the password is lost");
+        assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+        act(cx, &s, CloseTab);
+        assert!(confirm_open(cx), "{host_first}: no question asked");
+    }
+}
+
+#[gpui_kit::test]
+fn a_save_leaves_no_mark_for_a_password_without_a_host(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{PROXY}"))]);
+    let s = started(cx, &col);
+    password_without_host(cx, &s, true);
+    assert_eq!(settings_waiting(cx, &s), Some(Waiting::Typing));
+    act(cx, &s, SaveActive);
+    assert!(!holding(cx, &s), "still counted after the save");
+    assert_eq!(settings_waiting(cx, &s), None);
+    act(cx, &s, CloseTab);
+    assert!(!confirm_open(cx), "asks again after the save");
+    assert_eq!(tabs(cx, &s), 0);
+}
+
+#[gpui_kit::test]
+fn another_proxy_choice_is_refused_at_once(cx: &mut TestAppContext) {
+    let inherited = PROXY.replace("inherit: false", "inherit: true");
+    for (text, picked, shown) in [
+        (inherited.as_str(), 2, ProxyChoice::Inherit),
+        (PROXY, 1, ProxyChoice::Custom),
+    ] {
+        let sb = Sandbox::new();
+        let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{text}"))]);
+        let (s, _) = read_only(cx, &sb, &col);
+        let ed = settings(cx, &s, ConfigSection::Network);
+        let network = ed.read_with(cx, |e, _| e.network().expect("a network").clone());
+        assert_eq!(network.read_with(cx, |n, _| n.choice()), shown);
+        cx.update_window(s.win, |_, w, cx| {
+            w.within("proxy-mode").click(picked as usize, cx)
+        })
+        .unwrap();
+        frame(cx, s.win);
+        assert_eq!(network.read_with(cx, |n, _| n.choice()), shown);
+        let fields = present(cx, s.win, "proxy-password");
+        assert_eq!(fields, shown == ProxyChoice::Custom);
+    }
+}
+
+// A save takes the other settings along and closes the tab, so the password has to be named.
+#[gpui_kit::test]
+fn saving_on_close_tells_of_a_password_without_a_host(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let col = write_tree(&[("opencollection.yml", &format!("{ROOT}{PROXY}"))]);
+    let s = started(cx, &col);
+    password_without_host(cx, &s, true);
+    act(cx, &s, CloseTab);
+    answer_confirm(cx, "confirm-save");
+    settle(cx);
+    assert_eq!(tabs(cx, &s), 0);
+    let told = cx.update(|cx| {
+        let log = apinata_app::notice_log::log(cx);
+        let texts = log.read(cx).records().map(|r| r.text.to_string());
+        texts.filter(|t| t.contains("Proxy")).collect::<Vec<_>>()
+    });
+    let warning = "Not saved: Proxy: fill in a host to use a custom proxy";
+    // The log could hold the password, so a failure prints only how much it has.
+    assert!(told == [warning], "{} notices, not as expected", told.len());
+}
+
+#[gpui_kit::test]
+fn saving_on_close_tells_only_of_a_host_override_with_something_in_it(cx: &mut TestAppContext) {
+    http_ready(cx);
+    for (host, warnings) in [("", 0), ("fake.test", 1)] {
+        let col = write_tree(&[("opencollection.yml", ROOT)]);
+        let s = started(cx, &col);
+        settings(cx, &s, ConfigSection::Network);
+        let edit = Command::Edit {
+            target: Target::Collection,
+            edit: Edit::Docs("new".into()),
+        };
+        apply(cx, &s.ws, &s.root, edit);
+        cx.update_window(s.win, |_, w, cx| w.click("host-add", cx))
+            .unwrap();
+        type_at_end(cx, s.win, None, ("host-name", 0usize), host);
+        act(cx, &s, CloseTab);
+        answer_confirm(cx, "confirm-save");
+        settle(cx);
+        assert_eq!(tabs(cx, &s), 0, "{host:?}");
+        let told = cx.update(|cx| {
+            let log = apinata_app::notice_log::log(cx);
+            let texts = log.read(cx).records().map(|r| r.text.to_string());
+            texts.filter(|t| t.contains("Host override")).count()
+        });
+        assert_eq!(told, warnings, "{host:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_custom_proxy_never_sent_can_be_left_again_when_nothing_is_typed(cx: &mut TestAppContext) {
+    http_ready(cx);
+    let (sb, col) = (Sandbox::new(), write_tree(&[("opencollection.yml", ROOT)]));
+    shared_origin(&sb, col.path());
+    let (s, _) = team_started(cx, &sb, &col, |_, _| {});
+    start_team_as(cx, &sb, &s, Role::Write, Duration::from_millis(50));
+    let ed = settings(cx, &s, ConfigSection::Network);
+    let network = ed.read_with(cx, |e, _| e.network().expect("a network").clone());
+    let pick = |cx: &mut TestAppContext, choice: usize| {
+        cx.update_window(s.win, |_, w, cx| w.within("proxy-mode").click(choice, cx))
+            .unwrap();
+        frame(cx, s.win);
+        network.read_with(cx, |n, _| n.choice())
+    };
+    assert_eq!(pick(cx, 2), ProxyChoice::Custom);
+    (s.ws).update(cx, |w, cx| w.set_team_role(&s.root, Role::Read, cx));
+    wait_for(cx, "the folder to refuse edits", |cx| {
+        (s.ws).read_with(cx, |w, _| w.is_team_read_only(&s.root))
+    });
+    assert_eq!(pick(cx, 1), ProxyChoice::Custom, "the file has no Off");
+    let password = network.read_with(cx, |n, _| n.input(NetworkField::Password).clone());
+    type_keys(cx, &s, &password, "x");
+    assert_eq!(pick(cx, 0), ProxyChoice::Custom, "a password is typed");
+    assert!(holding(cx, &s), "the password is lost");
+    type_keys(cx, &s, &password, "");
+    cx.simulate_keystrokes(s.win, "backspace");
+    frame(cx, s.win);
+    assert_eq!(pick(cx, 0), ProxyChoice::Inherit, "as the file has it");
+    assert_eq!(settings_waiting(cx, &s), None);
+}
+
+// The method stays typed meanwhile: the mark then does not change, and nothing else would put the
+// tags back.
+#[gpui_kit::test]
+fn a_tag_that_cannot_be_removed_stays_shown(cx: &mut TestAppContext) {
+    let (sb, col) = (Sandbox::new(), collection());
+    let path = col.path().join("a.yml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let tags = "  seq: 1\n  tags:\n    - slow\n    - kept\n";
+    std::fs::write(&path, text.replacen("  seq: 1\n", tags, 1)).unwrap();
+    let (s, _) = read_only(cx, &sb, &col);
+    type_in(cx, &s, &boxes()[5]);
+    show(cx, &s, &boxes()[4]);
+    let chips = |cx: &mut TestAppContext| {
+        (0..4usize)
+            .filter(|&ix| present(cx, s.win, ("tag-chip", ix)))
+            .count()
+    };
+    let remove = |cx: &mut TestAppContext| {
+        cx.update_window(s.win, |_, w, cx| w.click(("tag-remove", 0usize), cx))
+            .unwrap();
+        frame(cx, s.win);
+    };
+    let mut shown = vec![chips(cx)];
+    for _ in 0..2 {
+        remove(cx);
+        shown.push(chips(cx));
+    }
+    type_at_end(cx, s.win, None, "tag-text", "");
+    press_key(cx, s.win, "backspace");
+    shown.push(chips(cx));
+    assert_eq!(shown, [2; 4], "at first, two clicks, Backspace");
+    assert!(holding(cx, &s), "the method is lost");
+    allow_edits(cx, &s);
+    remove(cx);
+    assert_eq!(chips(cx), 1);
 }

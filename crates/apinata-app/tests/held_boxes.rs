@@ -377,19 +377,28 @@ fn active_editor(cx: &mut TestAppContext, s: &Started) -> Entity<RequestEditor> 
 
 /// Puts `slow` in the tag box of the active request without moving the caret there, which would
 /// send the text of the box it leaves.
-fn put_tag(cx: &mut TestAppContext, s: &Started) {
+pub(crate) fn put_tag(cx: &mut TestAppContext, s: &Started) {
     let ed = active_editor(cx, s);
+    put_tag_in(cx, s.win, &ed);
+}
+
+/// [`put_tag`] in the tag box of `ed`, an editor in the window `win`.
+pub(crate) fn put_tag_in(
+    cx: &mut TestAppContext,
+    win: gpui_kit::AnyWindowHandle,
+    ed: &Entity<RequestEditor>,
+) {
     let input = ed.read_with(cx, |e, cx| {
         e.settings().read(cx).tags().read(cx).input().clone()
     });
-    cx.update_window(s.win, |_, w, cx| {
+    cx.update_window(win, |_, w, cx| {
         input.update(cx, |i, cx| {
             i.set_value("slow", w, cx);
             cx.emit(InputEvent::Change);
         })
     })
     .unwrap();
-    frame(cx, s.win);
+    frame(cx, win);
 }
 
 // A WebSocket or an MCP request shows no tag box, but its editor has one, and a request whose

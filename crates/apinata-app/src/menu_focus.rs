@@ -88,6 +88,11 @@ pub fn watch_built(
     ));
 }
 
+// Whether `handle` was drawn in the last frame where the app's keys work.
+fn is_drawn(handle: &FocusHandle, window: &Window, cx: &App) -> bool {
+    window.is_action_available_in(&OpenCommandPalette, handle, cx)
+}
+
 /// Settles focus after the menu holding `menu` closed: back to `previous` when focus is still
 /// on the closed menu, or to `fallback` when what held focus is gone or focus sits outside the
 /// app's keys. Focus a menu item moved elsewhere stays.
@@ -102,6 +107,17 @@ pub fn settle(
     if window.has_active_dialog(cx) {
         return;
     }
+    // A box can go away once the press sent its text. Its handle is then as good as gone, unless
+    // a menu item has moved focus on.
+    let previous = match previous {
+        Before::Held(held) if !is_drawn(&held, window, cx) => {
+            match window.focused(cx).as_ref() == Some(&held) {
+                true => Before::Gone,
+                false => Before::Nothing,
+            }
+        }
+        previous => previous,
+    };
     // Focus still on the closed menu is settled by identity: the action check below would
     // read the stale frame and call it live.
     if window.focused(cx).as_ref() == Some(menu) {

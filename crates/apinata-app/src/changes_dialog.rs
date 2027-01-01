@@ -534,9 +534,9 @@ impl ChangesView {
         .detach();
     }
 
-    // Why the file at `path` is not discarded: unsaved edits, held edits or a secret not stored
-    // yet in a tab on it or on a rename's old path, a conflict, or a file the last commit lacks
-    // with no trash to keep it in.
+    // Why the file at `path` is not discarded: unsaved edits, held edits, a secret not stored yet
+    // or text still typed in a tab on it or on a rename's old path, a conflict, or a file the last
+    // commit lacks with no trash to keep it in.
     fn discard_refusal(
         &self,
         path: &Path,
@@ -569,6 +569,9 @@ impl ChangesView {
                 Waiting::Secret => format!(
                     "{shown} has a secret that is not stored yet; save it or discard its changes \
                      in its tab first"
+                ),
+                Waiting::Typing => format!(
+                    "{shown} has text still being typed in its tab; save or discard it there first"
                 ),
             });
         }

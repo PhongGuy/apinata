@@ -277,3 +277,81 @@ fn an_environment_with_held_back_edits_offers_save_and_discard(cx: &mut TestAppC
     assert!(!held(cx));
     assert_eq!(offered(cx), (false, false));
 }
+
+#[gpui_kit::test]
+fn unsaved_settings_mark_the_row_of_their_collection_or_folder(cx: &mut TestAppContext) {
+    for (target, id) in [
+        (Target::Collection, row("")),
+        (Target::Folder(ip("f")), row("f")),
+    ] {
+        let h = open_sidebar_with(
+            cx,
+            vec![
+                ("opencollection.yml", ROOT.to_owned()),
+                ("f/folder.yml", folder("F")),
+                ("f/z.yml", request("Z", "http://x/0")),
+            ],
+        );
+        let (dot, rolled) = (marker_id("dirty", &id), marker_id("rollup", &id));
+        assert!(!shown(cx, h.win, dot.clone()), "{id}: saved");
+        let edit = Command::Edit {
+            target: target.clone(),
+            edit: Edit::Docs("new".into()),
+        };
+        apply(cx, &h.ws, &h.root, edit);
+        assert_eq!(
+            label(cx, h.win, dot.clone()).as_deref(),
+            Some(LABEL),
+            "{id}"
+        );
+        assert!(!shown(cx, h.win, rolled), "{id}: nothing inside is unsaved");
+        apply(cx, &h.ws, &h.root, Command::Save(target));
+        assert!(!shown(cx, h.win, dot), "{id}: saved again");
+    }
+}
+
+#[gpui_kit::test]
+fn the_buttons_of_a_marked_collection_leave_its_dot_free(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(cx, vec![("opencollection.yml", ROOT.to_owned())]);
+    let edit = Command::Edit {
+        target: Target::Collection,
+        edit: Edit::Docs("new".into()),
+    };
+    apply(cx, &h.ws, &h.root, edit);
+    frame(cx, h.win);
+    cx.update_window(h.win, |_, w, cx| {
+        w.hover(row(""), cx);
+        w.render_frame(cx);
+        let dot = w.find(marker_id("dirty", &row(""))).bounds();
+        let button = w.find(("new-request", 0usize)).bounds();
+        assert!(!dot.intersects(&button), "{dot:?} {button:?}");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_two_dots_of_a_closed_collection_stay_apart(cx: &mut TestAppContext) {
+    let h = open_sidebar_with(
+        cx,
+        vec![
+            ("opencollection.yml", ROOT.to_owned()),
+            ("a.yml", request("a", "http://x/0")),
+        ],
+    );
+    for target in [Target::Collection, a()] {
+        let edit = Command::Edit {
+            target,
+            edit: Edit::Docs("new".into()),
+        };
+        apply(cx, &h.ws, &h.root, edit);
+    }
+    cx.update_window(h.win, |_, w, cx| w.click(row(""), cx))
+        .unwrap();
+    frame(cx, h.win);
+    cx.update_window(h.win, |_, w, _| {
+        let inside = w.find(marker_id("rollup", &row(""))).bounds();
+        let own = w.find(marker_id("dirty", &row(""))).bounds();
+        assert!(inside.right() < own.left(), "{inside:?} {own:?}");
+    })
+    .unwrap();
+}

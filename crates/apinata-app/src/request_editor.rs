@@ -2071,6 +2071,7 @@ impl RequestEditor {
     /// Closes the custom method field without changing the method (Escape).
     pub fn cancel_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.empty_custom_method(window, cx);
+        cx.defer(crate::held_text::publish);
         self.custom_open = false;
         self.method_focus(cx).focus(window, cx);
         cx.notify();
@@ -2617,8 +2618,12 @@ impl RequestEditor {
     }
 
     /// Sends the edit an OAuth secret still focused owes, as its blur would, so a save or
-    /// send after it finds the secret moved to `.env`; true when one went out.
+    /// send after it finds the secret moved to `.env`; true when one went out. Where the folder
+    /// takes no edits it stays in its box.
     pub fn commit_pending_secret(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.keeps_typing(cx) {
+            return false;
+        }
         let Some(edit) = self.auth.update(cx, |a, cx| a.take_pending(cx)) else {
             return false;
         };
@@ -2635,7 +2640,7 @@ impl RequestEditor {
 
     // The same without the secret.
     fn holds_typed(&self, cx: &App) -> bool {
-        self.settings.read(cx).tags().read(cx).holds_tag()
+        self.settings.read(cx).tags().read(cx).holds_tag(cx)
             || self.held_method(cx).is_some()
             || match self.kind(cx) {
                 RequestKind::Websocket => self.ws_messages.read(cx).holds_title(cx),
@@ -2654,7 +2659,9 @@ impl RequestEditor {
             return false;
         }
         let secret = self.commit_pending_secret(cx);
-        self.commit_typed(cx) || secret
+        let typed = self.commit_typed(cx);
+        cx.defer(crate::held_text::publish);
+        typed || secret
     }
 
     /// As [`Self::commit_unsent`], but leaves a typed secret in its box.
@@ -2679,6 +2686,7 @@ impl RequestEditor {
                 (self.dispatch(edit, None, item, cx)).map(|command| SentMethod { command, text });
             sent |= self.custom_sent.is_some();
         }
+        cx.defer(crate::held_text::publish);
         self.commit_held_title(cx) || sent
     }
 
@@ -2698,6 +2706,7 @@ impl RequestEditor {
             self.sio_messages.entity_id(),
             self.grpc_messages.entity_id(),
             self.mcp_calls.entity_id(),
+            self.auth.read(cx).oauth2().entity_id(),
         ]
         .contains(&view)
     }
@@ -2965,6 +2974,8 @@ impl RequestEditor {
             .workspace
             .update(cx, |w, cx| w.send_from(&root, command, basis, cx));
         self.history.bind(id);
+        // A refused edit changes no snapshot, and the control behind it may have dropped a box.
+        cx.defer(crate::held_text::publish);
         if let (Some(id), Some(section)) = (id, section) {
             self.sent.insert(id, section);
         }

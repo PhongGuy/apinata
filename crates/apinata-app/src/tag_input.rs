@@ -7,8 +7,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, Entity, EventEmitter, Focusable, KeyDownEvent, Subscription, TestSupportExt,
-    Window, div,
+    AnyWindowHandle, App, Entity, EventEmitter, Focusable, KeyDownEvent, Subscription,
+    TestSupportExt, Window, div,
 };
 
 use crate::held_text;
@@ -142,8 +142,9 @@ impl TagField {
                 &input,
                 window,
                 cx,
-                |t: &Self, _| t.holds_tag(),
-                |this: &mut Self, _, window, cx| {
+                Self::holds_tag,
+                |this: &mut Self, input, window, cx| {
+                    this.model.hold(input.read(cx).value().to_string());
                     let changed = this.model.enter();
                     this.show_pending(window, cx);
                     if changed {
@@ -177,16 +178,20 @@ impl TagField {
     }
 
     /// Whether the text typed would add a tag; a blank one or a tag already there would not.
-    pub fn holds_tag(&self) -> bool {
-        self.model.clone().blur()
+    pub fn holds_tag(&self, cx: &App) -> bool {
+        // Read from the box: text an input method still composes is not in the model yet.
+        let mut shown = self.model.clone();
+        shown.hold(self.input.read(cx).value().to_string());
+        shown.blur()
     }
 
     /// Makes the text typed a chip and returns all the tags, for the caller to send ahead of a
     /// save; `None`, with the text left alone, when it would add none.
     pub fn take_tag(&mut self, cx: &mut Context<Self>) -> Option<Vec<String>> {
-        if !self.holds_tag() {
+        if !self.holds_tag(cx) {
             return None;
         }
+        self.model.hold(self.input.read(cx).value().to_string());
         self.model.enter();
         let (field, window) = (cx.entity(), self.window);
         cx.defer(move |cx| {
@@ -212,12 +217,21 @@ impl TagField {
         cx.notify();
     }
 
-    /// Removes the chip at `ix` and emits the new tags.
+    /// Removes the chip at `ix` and emits the new tags; where the folder takes no edits the chip
+    /// stays.
     pub fn remove(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.model.remove(ix) {
-            cx.emit(TagsChanged(self.model.chips().to_vec()));
-            cx.notify();
+        self.take_chip(|m| m.remove(ix), cx);
+    }
+
+    // Tried on a copy first, so that only a chip that would go asks whether it may.
+    fn take_chip(&mut self, take: impl FnOnce(&mut TagChips) -> bool, cx: &mut Context<Self>) {
+        let mut next = self.model.clone();
+        if !take(&mut next) || held_text::refused(cx) {
+            return;
         }
+        self.model = next;
+        cx.emit(TagsChanged(self.model.chips().to_vec()));
+        cx.notify();
     }
 
     /// The input's input state, for focusing it and typing in tests.
@@ -232,13 +246,8 @@ impl TagField {
     // Backspace in an empty input takes the last chip back, as in a token field.
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let empty = self.input.read(cx).value().is_empty();
-        if e.keystroke.key == "backspace"
-            && !e.keystroke.modifiers.modified()
-            && empty
-            && self.model.backspace()
-        {
-            cx.emit(TagsChanged(self.model.chips().to_vec()));
-            cx.notify();
+        if e.keystroke.key == "backspace" && !e.keystroke.modifiers.modified() && empty {
+            self.take_chip(TagChips::backspace, cx);
         }
     }
 }

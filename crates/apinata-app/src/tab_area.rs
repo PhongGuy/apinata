@@ -891,6 +891,8 @@ impl TabArea {
         let saving: Vec<TabId> = dirty.iter().map(|e| e.id).collect();
         self.save_check(&saving, window, cx, move |go, area, window, cx| {
             if go {
+                // Named before the tabs close, which takes what could not be saved with them.
+                area.warn_unsaved(&typed, window, cx);
                 let owed = area.store_pending_secrets(&typed, true, cx);
                 area.send_and_close(clean, dirty, drafts, owed, window, cx);
             }
@@ -1045,6 +1047,8 @@ impl TabArea {
     // and rebuilt on the new path; request editors follow their tab by id and are kept. Runner
     // views are made at once, so a run can start before the tab is first drawn.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Deferred, since the editors take in the same change and may empty a box by it.
+        cx.defer(crate::held_text::publish);
         let ws = self.workspace.read(cx);
         // Runs on every notify, so it is one id compare and acts only on a real switch: the
         // Compare tab of the request left behind closes.
@@ -2377,6 +2381,12 @@ impl TabArea {
             .collect()
     }
 
+    /// Tells the workspace which targets hold text now, in place of the ones it knew.
+    pub fn publish_typing(&self, cx: &mut Context<Self>) {
+        let typing = self.unsent_targets(None, cx);
+        self.workspace.update(cx, |w, cx| w.set_typing(typing, cx));
+    }
+
     // Whether tab `id`'s request or settings editor holds text it has not sent.
     fn holds_unsent(&self, id: TabId, cx: &App) -> bool {
         match self.editors.get(&id).map(|(_, view)| view) {
@@ -2408,7 +2418,7 @@ impl TabArea {
             .find(|e| {
                 (self.editors.get(&e.id)).is_some_and(|(_, tab)| match tab {
                     TabView::Request(ed) => ed.entity_id() == view || ed.read(cx).has(view, cx),
-                    TabView::Config(ed) => ed.read(cx).has(view),
+                    TabView::Config(ed) => ed.read(cx).has(view, cx),
                     _ => false,
                 })
             })
@@ -3421,7 +3431,8 @@ fn own_target(kind: &TabKind) -> Option<Target> {
 }
 
 /// The unsaved targets of `entry`: its request, its folder's or the collection's settings, or
-/// every unsaved environment for an environments tab. Held edits and unstored secrets count.
+/// every unsaved environment for an environments tab. Held edits, unstored secrets and text still
+/// typed in a box count.
 fn dirty_targets(ws: &Workspace, entry: &TabEntry, cx: &App) -> Vec<Target> {
     let Some(snapshot) = ws.snapshot(&entry.root, cx) else {
         return Vec::new();

@@ -2236,6 +2236,7 @@ impl Actor {
             dotenv_held: Arc::new(self.held_by_target()),
             env_held: Arc::new(self.held_env.keys().map(|(t, _)| t.clone()).collect()),
             secrets_unsaved: Arc::new(self.secrets_unsaved()),
+            typing: Default::default(),
             network_notice: self.network_notice(),
             network_own: self.network_own.clone(),
             stale: Arc::clone(&self.stale),

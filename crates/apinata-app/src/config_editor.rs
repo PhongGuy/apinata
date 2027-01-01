@@ -787,8 +787,12 @@ impl ConfigEditor {
     }
 
     /// Sends the edits an OAuth secret, proxy password or certificate passphrase still focused
-    /// owes, as its blur would; true when one went out.
+    /// owes, as its blur would; true when one went out. Where the folder takes no edits they stay
+    /// in their boxes.
     pub fn commit_pending_secret(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.keeps_typing(cx) {
+            return false;
+        }
         let mut sent = false;
         if let Some(edit) = self.auth.update(cx, |a, cx| a.take_pending(cx)) {
             self.send(edit, Some(ConfigSection::Auth), cx);
@@ -828,6 +832,7 @@ impl ConfigEditor {
             self.send(Edit::Tags(tags), None, cx);
             sent = true;
         }
+        cx.defer(crate::held_text::publish);
         sent
     }
 
@@ -837,13 +842,16 @@ impl ConfigEditor {
             && (self.workspace).update(cx, |w, cx| w.refuses_edits(&self.root, cx))
     }
 
-    /// Whether `view` is the tag field of these settings.
-    pub(crate) fn has(&self, view: EntityId) -> bool {
-        (self.tags.as_ref()).is_some_and(|t| t.entity_id() == view)
+    /// Whether `view` is a part of this editor with a box that holds its text back.
+    pub(crate) fn has(&self, view: EntityId, cx: &App) -> bool {
+        self.auth.read(cx).oauth2().entity_id() == view
+            || (self.tags.as_ref()).is_some_and(|t| t.entity_id() == view)
+            || (self.network.as_ref()).is_some_and(|n| n.entity_id() == view)
+            || (self.contract.as_ref()).is_some_and(|c| c.entity_id() == view)
     }
 
     fn holds_tag(&self, cx: &App) -> bool {
-        (self.tags.as_ref()).is_some_and(|t| t.read(cx).holds_tag())
+        (self.tags.as_ref()).is_some_and(|t| t.read(cx).holds_tag(cx))
     }
 
     /// Whether what is shown differs from the saved file, counting text a box still holds back,
@@ -986,6 +994,8 @@ impl ConfigEditor {
             .workspace
             .update(cx, |w, cx| w.send_from(&root, command, basis, cx));
         self.history.bind(id);
+        // A refused edit changes no snapshot, and the control behind it may have dropped a box.
+        cx.defer(crate::held_text::publish);
         if let (Some(id), Some(section)) = (id, section) {
             self.sent.insert(id, section);
         }
