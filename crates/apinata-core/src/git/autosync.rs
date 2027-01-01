@@ -42,6 +42,16 @@ pub fn commit_all(
     message: &str,
     opts: &GitOptions,
 ) -> Result<Option<CommitOutcome>, CommitError> {
+    commit_all_naming(root, message, opts).map(|(made, _)| made)
+}
+
+/// [`commit_all`], which also names the folders it left out, relative to the repository's top
+/// folder and without a `/` at the end. They are named when nothing was left to commit, too.
+pub(crate) fn commit_all_naming(
+    root: &Path,
+    message: &str,
+    opts: &GitOptions,
+) -> Result<(Option<CommitOutcome>, Vec<String>), CommitError> {
     check_root(root)?;
     // `add -A` would take in whatever a cut-off pull left half written.
     settle_move(root, opts)?;
@@ -71,11 +81,13 @@ pub fn commit_all(
     // Exit 1 from a quiet cached diff is the only sign that something is staged.
     let args = ["diff", "--cached", "--quiet"];
     let out = run::git(&args, root, opts)?;
-    match out.status.code() {
-        Some(0) => Ok(None),
-        Some(1) => commit(root, message, opts).map(Some),
-        _ => Err(out.failed(&args).into()),
-    }
+    let made = match out.status.code() {
+        Some(0) => None,
+        Some(1) => Some(commit(root, message, opts)?),
+        _ => return Err(out.failed(&args).into()),
+    };
+    let left_out = repositories.iter().map(|name| nested::plain(name));
+    Ok((made, left_out.collect()))
 }
 
 /// Answers `Twins` while HEAD holds two names that are one file on this disk: `add -A` would then

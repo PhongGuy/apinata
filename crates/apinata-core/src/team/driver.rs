@@ -10,12 +10,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::git::{
-    PullStop, is_locked_out, keep_unsent, left_text, not_removed_text, pre_sync_tip, pull_or_stop,
-    switch_waits,
+    PullStop, commit_all_naming, is_locked_out, keep_unsent, left_text, not_removed_text,
+    pre_sync_tip, pull_or_stop, switch_waits,
 };
 use crate::{
     CancelFlag, CommitError, ConflictPath, GitError, GitOptions, PullRange, RebasePulled,
-    SyncError, commit_all, discard_changes, exclude_dotenv, is_dirty, push, redact_url, remote_tip,
+    SyncError, discard_changes, exclude_dotenv, is_dirty, push, redact_url, remote_tip,
     settle_move, squash_unpushed, switch_files, tracking_tip, unpushed,
 };
 
@@ -140,6 +140,9 @@ pub struct TeamStatus {
     /// The latest time a pull changed or removed files because the team replaced its history; kept
     /// through later pulls.
     pub replaced: Option<Replaced>,
+    /// Folders the latest commit left out because they are repositories of their own, relative to
+    /// the repository's top folder, without a `/` at the end.
+    pub left_out: Vec<String>,
 }
 
 impl TeamStatus {
@@ -150,6 +153,7 @@ impl TeamStatus {
             unpushed,
             conflicts,
             replaced: None,
+            left_out: Vec::new(),
         }
     }
 }
@@ -166,6 +170,9 @@ enum Input {
 /// The status plus what `flush` waits on: inputs sent but not yet read, and one being handled.
 struct Shared {
     status: TeamStatus,
+    /// What the latest commit left out, for the next `publish`. Put into `status` right away it
+    /// would look published already, and nobody would be told.
+    left_out: Vec<String>,
     queued: usize,
     in_flight: bool,
 }
@@ -318,10 +325,12 @@ impl TeamSync {
             unpushed: 0,
             conflicts: Vec::new(),
             replaced: replaced.pending(),
+            left_out: Vec::new(),
         };
         let shared: SharedState = Arc::new((
             Mutex::new(Shared {
                 status,
+                left_out: Vec::new(),
                 queued: 0,
                 in_flight: false,
             }),
@@ -786,8 +795,9 @@ impl Driver {
     /// `NotWritten` while a branch switch waits for files, or `CommitHeld` while git waits for the
     /// person.
     fn commit(&self) -> Result<bool, Outcome> {
-        let event = match commit_all(&self.config.root, COMMIT_MESSAGE, &self.opts) {
-            Ok(made) => {
+        let event = match commit_all_naming(&self.config.root, COMMIT_MESSAGE, &self.opts) {
+            Ok((made, left_out)) => {
+                lock(&self.shared).left_out = left_out;
                 // The named command would take this commit out with nothing pointing at it.
                 if made.is_some()
                     && !self.settled
@@ -971,6 +981,7 @@ impl Driver {
             let mut guard = lock(&self.shared);
             let before = guard.status.clone();
             guard.status.state = self.machine.state().clone();
+            guard.status.left_out = guard.left_out.clone();
             if let Some(count) = count {
                 guard.status.unpushed = count;
             }

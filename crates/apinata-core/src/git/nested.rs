@@ -390,6 +390,11 @@ fn told(name: &[u8]) -> String {
     shown_list(&[bare(name)])
 }
 
+/// The name of `folder` for a list, read lossily and without the `/` at its end.
+pub(super) fn plain(folder: &[u8]) -> String {
+    String::from_utf8_lossy(&bare(folder)).into_owned()
+}
+
 /// `folder` as git listed it, without the `/` at its end.
 fn bare(folder: &[u8]) -> Vec<u8> {
     folder.strip_suffix(b"/").unwrap_or(folder).to_vec()

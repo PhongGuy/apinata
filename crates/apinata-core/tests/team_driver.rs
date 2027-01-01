@@ -914,6 +914,99 @@ fn a_repository_in_the_way_stops_sync_once_and_goes_on() {
     }
 }
 
+#[test]
+fn a_repository_of_its_own_is_named_and_sync_goes_on() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("rest", || settled(&sync));
+    assert_eq!(sync.status().left_out, ["own"]);
+    write(&a, "mine.txt", "mine\n");
+    sync.changed();
+    wait("my change there", || origin_has(&sb, "mine.txt", "mine"));
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.remote_moved(None);
+    wait("their change here", || {
+        a.join("x.txt").is_file() && settled(&sync)
+    });
+    assert_eq!(sync.status().left_out, ["own"]);
+    let sent = origin(&sb, &["ls-tree", "--name-only", "main"]).unwrap();
+    assert!(!sent.lines().any(|path| path == "own"), "{sent}");
+    std::fs::rename(a.join("own"), sb.path().join("away")).unwrap();
+    sync.changed();
+    wait("the end of it", || sync.status().left_out.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_left_out_is_told_while_a_lock_holds_the_pull_up() {
+    use std::sync::{Arc, Mutex};
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    // The commit comes before the fetch, which stands still until the lock is taken.
+    let hold = ": > \"$dir/in\"; while [ ! -e \"$dir/go\" ]; do sleep 0.05; done";
+    let (opts, log) = wrapped(&sb, "slow", "fetch", hold, "");
+    let bin = log.parent().unwrap().to_path_buf();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&told);
+    let sync = TeamSync::start(
+        config(&sb, &a, Role::Write).base_options(opts),
+        Box::new(move |status| {
+            let now = (status.state.clone(), status.left_out.clone());
+            seen.lock().unwrap().push(now);
+        }),
+    );
+    wait("the fetch", || bin.join("in").exists());
+    let lock = std::fs::File::create(a.join(".git/apinata-move.lock")).unwrap();
+    lock.try_lock().unwrap();
+    std::fs::write(bin.join("go"), "").unwrap();
+    let want = (TeamState::Pulling, vec!["own".to_owned()]);
+    wait("the notice", || told.lock().unwrap().contains(&want));
+    assert!(!a.join("x.txt").exists(), "the lock held the pull up");
+    lock.unlock().unwrap();
+    wait("the pull", || a.join("x.txt").is_file() && settled(&sync));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_is_not_dirty_for_a_repository_of_its_own() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[]);
+    repository(&sb, &a, "own");
+    let (sync, paused) = reader(config(&sb, &a, Role::Read), 50);
+    sync.changed();
+    teammate(&sb, &[("x.txt", Some("x\n"))]);
+    sync.remote_moved(None);
+    wait("the pull", || {
+        a.join("x.txt").is_file() && read_only(&sync, false)
+    });
+    assert!(!*paused.lock().unwrap());
+    assert!(sync.status().left_out.is_empty());
+}
+
+/// A commit that is held up says nothing new about the folders, so the list stays.
+#[test]
+fn a_held_commit_keeps_the_folders_left_out() {
+    let sb = Sandbox::new();
+    let a = base_with(&sb, &[("api/r.yml", Some("r\n"))]);
+    repository(&sb, &a, "own");
+    let sync = start(config(&sb, &a, Role::Write));
+    wait("rest", || settled(&sync));
+    repository(&sb, &a, "second");
+    std::fs::rename(a.join("api/r.yml"), a.join("own/r.yml")).unwrap();
+    sync.changed();
+    wait("the hold", || {
+        matches!(sync.status().state, TeamState::Blocked(Block::Held { .. }))
+    });
+    assert_eq!(sync.status().left_out, ["own"]);
+    std::fs::rename(a.join("own/r.yml"), a.join("api/r.yml")).unwrap();
+    sync.changed();
+    wait("both", || sync.status().left_out == ["own", "second"]);
+}
+
 /// The folder's new place is not sent, so sync would only delete the old one for the team.
 #[test]
 fn a_renamed_repository_stops_sync_once_and_goes_on() {

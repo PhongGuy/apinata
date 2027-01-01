@@ -6,6 +6,7 @@
 mod advice;
 pub use advice::{Advice, advised, failure_advice};
 mod autosync;
+pub(crate) use autosync::commit_all_naming;
 pub use autosync::{
     commit_all, discard_changes, is_dirty, remote_tip, squash_unpushed, tracking_tip, unpushed,
 };
