@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::settle::{self, rel_path, sync_folder};
 use super::{
-    GitError, GitOptions, check_root, is_not_a_repo, run, settle_move, show_prefix, twins,
+    GitError, GitOptions, check_root, is_not_a_repo, nested, run, settle_move, show_prefix, twins,
 };
 use crate::collection::{add_last_rule, append_dotenv_rule, refuse_special_file};
 
@@ -95,17 +95,18 @@ pub(super) struct Exposed {
 
 /// Have git ignore every untracked `.env` in the repository at `top`. A missing rule goes into the
 /// repository's own `info/exclude`, which no commit and no pull changes; without a `.env` that
-/// needs one nothing is written.
-pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Exposed> {
-    let mut open = open_dotenv(top, options).map_err(unknown)?;
+/// needs one nothing is written. Returns the untracked folders that are repositories of their own,
+/// which the last look listed too.
+pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, Exposed> {
+    let mut found = look(top, options).map_err(unknown)?;
     // The second round is for names in capitals, which `.env` misses when git minds case.
     for own_names in [false, true] {
-        let Some(file) = open.first() else {
-            return Ok(());
+        let Some(file) = found.open.first() else {
+            return Ok(found.repositories);
         };
         let rules = match own_names {
             false => BTreeSet::from([&b".env"[..]]),
-            true => open.iter().map(|path| last_name(path)).collect(),
+            true => found.open.iter().map(|path| last_name(path)).collect(),
         };
         for rule in rules {
             exclude(top, &shown(rule), options).map_err(|why| Exposed {
@@ -119,10 +120,10 @@ pub(super) fn hide_dotenv(top: &Path, options: &GitOptions) -> Result<(), Expose
             })?;
         }
         // Asked anew, not taken for granted: this is exactly what `add -A` would take in.
-        open = open_dotenv(top, options).map_err(unknown)?;
+        found = look(top, options).map_err(unknown)?;
     }
-    match open.first() {
-        None => Ok(()),
+    match found.open.first() {
+        None => Ok(found.repositories),
         Some(file) => Err(Exposed {
             what: format!(
                 "git would still take in {}, which may hold secrets, because a rule that starts \
@@ -715,17 +716,33 @@ fn unknown(why: GitError) -> Exposed {
     }
 }
 
-/// Every `.env` below `top` that git neither tracks nor ignores. Git does not look into another
-/// repository's folder, and no setting of `status` hides a file here.
-fn open_dotenv(top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
-    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
-    dotenv_among(&args, top, options)
+/// What [`look`] found among the paths that git neither tracks nor ignores.
+struct Look {
+    /// Every `.env`.
+    open: Vec<Vec<u8>>,
+    /// The folders that are repositories of their own, as git printed them.
+    repositories: Vec<Vec<u8>>,
 }
 
-/// The paths named `.env` that the git call `args` lists, in any case where the disk ignores it.
-/// They stay git's own bytes, since a folder above may have a name that is no UTF-8.
+/// Look at everything below `top`. Git does not look into another repository's folder, and no
+/// setting of `status` hides a file here.
+fn look(top: &Path, options: &GitOptions) -> Result<Look, GitError> {
+    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let listed = printed(&args, top, options)?;
+    Ok(Look {
+        open: dotenv_in(&listed, top, options)?,
+        repositories: nested::repositories(&listed),
+    })
+}
+
+/// The paths named `.env` that the git call `args` lists, as [`dotenv_in`] tells them.
 fn dotenv_among(args: &[&str], top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
-    let listed = printed(args, top, options)?;
+    dotenv_in(&printed(args, top, options)?, top, options)
+}
+
+/// The paths named `.env` in git's list, in any case where the disk ignores it. They stay git's own
+/// bytes, since a folder above may have a name that is no UTF-8.
+fn dotenv_in(listed: &[u8], top: &Path, options: &GitOptions) -> Result<Vec<Vec<u8>>, GitError> {
     let mut found: Vec<Vec<u8>> = listed
         .split(|&b| b == 0)
         .filter(|path| last_name(path).eq_ignore_ascii_case(b".env"))

@@ -17,7 +17,7 @@ use crate::secret_renames::{env, env_with_host, names, row};
 use crate::team_auth::TOKEN;
 use crate::team_rebase::half_done::{NEW, plain, text};
 use crate::team_rebase::nested::{
-    empty, remove_submodule, tracked_for_a_submodule, with_submodule,
+    empty, remove_submodule, repository, tracked_for_a_submodule, with_submodule,
 };
 use crate::team_rebase::{base_with, teammate};
 
@@ -904,6 +904,12 @@ fn a_repository_in_the_way_stops_sync_once_and_goes_on() {
         let col = with_submodule(&sb);
         remove_submodule(&sb, &[("sub/new.yml", Some("theirs\n"))]);
         stops_once_and_goes_on(&sb, &col, "sub", role);
+
+        let sb = Sandbox::new();
+        let col = base_with(&sb, &[]);
+        repository(&sb, &col, "own");
+        teammate(&sb, &[("own/new.yml", Some("theirs\n"))]);
+        stops_once_and_goes_on(&sb, &col, "own", role);
     }
 }
 
