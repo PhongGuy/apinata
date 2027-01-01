@@ -204,6 +204,12 @@ pub fn sync_input_text(input: &Entity<InputState>, text: &str, window: &mut Wind
     });
 }
 
+/// Drops what `input` could undo or redo and keeps its text, so a secret typed before this
+/// point stays gone. The caret moves to the end.
+pub fn forget_undo(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    input.update(cx, |s, cx| s.set_value(s.value(), window, cx));
+}
+
 /// [`sync_input_text`], returning the text the box then holds: a single-line box drops the line
 /// breaks and tabs of `text`, so it can differ.
 pub fn fill_input(
@@ -316,8 +322,9 @@ fn full_strength(cx: &App) -> bool {
     crate::theme::disabled_text_alpha(cx.theme().theme_name()) >= 1.0
 }
 
-/// The text colour a disabled button takes over the kit's own, or `None` to keep the kit's
-/// `muted_foreground` at half alpha. The high-contrast themes need full strength to reach 4.5:1.
+/// The text colour a disabled button takes over the kit's own, or `None` to keep the kit's,
+/// which fades the enabled look by half. The high-contrast themes need `muted_foreground` at
+/// full strength to reach 4.5:1.
 pub fn disabled_button_text(theme: &gpui_kit::component::Theme) -> Option<Hsla> {
     (crate::theme::disabled_text_alpha(theme.theme_name()) >= 1.0).then_some(theme.muted_foreground)
 }
@@ -373,7 +380,7 @@ pub fn disabled_edge(cx: &App) -> Hsla {
     t.input.blend(t.background.opacity(0.25))
 }
 
-/// A button that can be disabled without the kit's half-alpha label.
+/// A button that can be disabled without the kit's faded label.
 pub trait LockButton: Sized {
     /// `self` disabled or not, with [`disabled_button_text`] and, in High Contrast, the
     /// [`disabled_edge`] colour applied while it is disabled. The `locked` marker child it adds
@@ -381,10 +388,14 @@ pub trait LockButton: Sized {
     /// only without children.
     fn lock(self, disabled: bool, cx: &App) -> Self;
 
-    /// [`LockButton::lock`] for a filled, borderless button such as a primary: while disabled
-    /// in High Contrast it also draws a 1px inset edge in the [`disabled_edge`] colour.
+    /// [`LockButton::lock`] for a primary button: while disabled in High Contrast it also draws
+    /// a faint fill and a 1px inset edge in the [`disabled_edge`] colour.
     fn lock_filled(self, disabled: bool, cx: &App) -> Self;
 }
+
+/// How much of the primary colour a disabled primary button keeps in High Contrast. The kit
+/// keeps half, on which the muted label would fall under 4.5:1.
+const DISABLED_FILL: f32 = 0.15;
 
 impl LockButton for Button {
     fn lock(self, disabled: bool, cx: &App) -> Self {
@@ -404,7 +415,9 @@ impl LockButton for Button {
             let edge = BoxShadow::new(px(0.), px(0.), disabled_edge(cx))
                 .spread_radius(px(1.))
                 .inset();
-            button.shadow(vec![edge])
+            button
+                .bg(cx.theme().button_primary.opacity(DISABLED_FILL))
+                .shadow(vec![edge])
         })
     }
 }
@@ -2254,6 +2267,12 @@ impl Notice {
         self
     }
 
+    /// Closes the toast by itself after `timeout` instead of the kit's five seconds.
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.note = self.note.timeout(Some(timeout));
+        self
+    }
+
     /// Draws `content` under the toast's text; a second call replaces the first.
     pub fn content(
         mut self,
@@ -2401,11 +2420,10 @@ pub fn strip_overflow(
     strip_chevron(
         square_button(chevron, strip_button(settings::density(cx))).dropdown_menu_with_anchor(
             Anchor::TopRight,
-            move |mut menu, window, cx| {
+            move |mut menu, window, _| {
                 let height = window.window_bounds().get_bounds().size.height;
                 menu = menu.scrollable(menu_may_overflow(labels.len(), height, window.rem_size()));
                 menu = checks_right(menu);
-                start_on(&menu, selected, window, cx);
                 for (ix, label) in labels.iter().enumerate() {
                     let on_pick = Rc::clone(&on_pick);
                     menu = menu.item(
@@ -2500,12 +2518,11 @@ pub fn select(
                         .test_support(),
                 ),
         )
-        .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, window, cx| {
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, window, _| {
             // A list that fits never scrolls, so moving to the checked row cannot cut the first.
             let height = window.window_bounds().get_bounds().size.height;
             let scrolls = menu_may_overflow(labels.len(), height, window.rem_size());
             menu = checks_right(menu.scrollable(scrolls));
-            start_on(&menu, selected, window, cx);
             for (ix, label) in labels.iter().enumerate() {
                 let on_pick = Rc::clone(&on_pick);
                 menu = menu.item(
@@ -2516,18 +2533,6 @@ pub fn select(
             }
             menu
         })
-}
-
-/// Highlights item `selected` of a dropdown `menu` being built, so the first Down moves past
-/// the checked item. The kit builds the menu while rendering and keeps its cursor private, so
-/// once that frame is drawn, the kit's own Down steps the cursor there on the menu alone.
-pub(crate) fn start_on(menu: &PopupMenu, selected: usize, window: &mut Window, cx: &mut App) {
-    let handle = menu.focus_handle(cx);
-    window.defer(cx, move |window, cx| {
-        for _ in 0..=selected {
-            handle.dispatch_action(&gpui_kit::base::actions::SelectDown, window, cx);
-        }
-    });
 }
 
 /// Whether the strip `scroll` tracks was wider than its box when last laid out.

@@ -359,6 +359,8 @@ impl JoinView {
             return;
         };
         let (secrets, file) = (Arc::clone(&state.secrets), state.team.clone());
+        // The form unlocks again after a refusal, and undo must not reach an earlier password.
+        ui::forget_undo(&self.password, window, cx);
         self.phase = JoinPhase::Signing;
         self.error = None;
         cx.notify();
@@ -399,6 +401,7 @@ impl JoinView {
             return;
         };
         let (secrets, file) = (Arc::clone(&state.secrets), state.team.clone());
+        ui::forget_undo(&self.password, window, cx);
         self.phase = JoinPhase::Browser;
         self.error = None;
         self.sso_url = None;

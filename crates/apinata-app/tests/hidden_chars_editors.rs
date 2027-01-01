@@ -422,9 +422,11 @@ fn show_next_is_the_tab_stop_after_the_editor_and_enter_presses_it(cx: &mut Test
     assert_eq!(selection(cx, &o), 1..4);
 }
 
-// A hint fetch that finds what is already drawn must not redraw the editor.
+// The kit redraws an editor once after every hint fetch, since a hint's colour may have changed.
+// The scan adds no redraw of its own to a fetch that finds what is already drawn, and that one
+// redraw asks for no further fetch.
 #[gpui_kit::test]
-fn a_fetch_that_changes_no_frame_does_not_redraw_the_editor(cx: &mut TestAppContext) {
+fn a_fetch_that_changes_no_frame_redraws_the_editor_once_and_then_rests(cx: &mut TestAppContext) {
     use std::cell::Cell;
     use std::rc::Rc;
     for text in ["abc", RLO] {
@@ -442,12 +444,20 @@ fn a_fetch_that_changes_no_frame_does_not_redraw_the_editor(cx: &mut TestAppCont
             .unwrap();
         frame(cx, o.win);
         let before = framed(cx, &o);
+        let scans = Rc::new(Cell::new(0));
+        let told = Rc::clone(&scans);
+        let _scan = cx.update(|cx| cx.observe(&o.scan, move |_, _| told.set(told.get() + 1)));
         let redraws = Rc::new(Cell::new(0));
         let seen = Rc::clone(&redraws);
         let _sub = cx.update(|cx| cx.observe(&o.editor, move |_, _| seen.set(seen.get() + 1)));
         hinted(cx, o.win);
         assert_eq!(framed(cx, &o), before);
-        assert_eq!(redraws.get(), 0, "for {text:?}");
+        assert_eq!(scans.get(), 0, "the scan reports nothing new for {text:?}");
+        assert!(redraws.take() <= 1, "for {text:?}");
+        for _ in 0..3 {
+            hinted(cx, o.win);
+        }
+        assert_eq!(redraws.get(), 0, "the editor rests for {text:?}");
     }
 }
 

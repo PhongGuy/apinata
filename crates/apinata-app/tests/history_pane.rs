@@ -513,6 +513,24 @@ fn menu_and_first(
     .unwrap()
 }
 
+/// Whether the open menu paints a scrollbar's thumb. The kit lays a scrollbar over every menu
+/// and paints it only once the rows overflow; it is set to show at rest, so only that decides.
+fn paints_a_thumb(cx: &mut TestAppContext, win: gpui_kit::AnyWindowHandle) -> bool {
+    use gpui_kit::component::scroll::ScrollbarMode;
+    use gpui_kit::component::{ActiveTheme as _, Theme};
+    cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    frame(cx, win);
+    cx.update_window(win, |_, w, cx| {
+        w.render_frame(cx);
+        let menu = w.find("popup-menu").bounds().scale(w.scale_factor());
+        let thumb = cx.theme().scrollbar_thumb;
+        w.painted_quads()
+            .iter()
+            .any(|q| q.background.as_solid() == Some(thumb) && menu.contains(&q.bounds.center()))
+    })
+    .unwrap()
+}
+
 #[gpui_kit::test]
 fn three_runs_open_without_a_scrollbar_and_keep_the_top_padding(cx: &mut TestAppContext) {
     let (win, _col) = viewing_oldest_of(cx, 3, 800.);
@@ -521,8 +539,10 @@ fn three_runs_open_without_a_scrollbar_and_keep_the_top_padding(cx: &mut TestApp
         first.top() > menu.top(),
         "the first row {first:?} keeps the padding under the menu's top {menu:?}"
     );
-    let bar = gpui_kit::VisualTestContext::from_window(win, cx).debug_bounds("scrollbar-overlay");
-    assert_ne!(bar, Some(menu), "a list that fits draws no scrollbar");
+    assert!(
+        !paints_a_thumb(cx, win),
+        "a list that fits draws no scrollbar"
+    );
 }
 
 // The kit draws a row's check 12 px after the row and 12 px wide.
@@ -533,7 +553,11 @@ fn a_scrolling_menu_keeps_the_checks_clear_of_its_scrollbar(cx: &mut TestAppCont
     let (win, _col) = viewing_oldest_of(cx, 20, 500.);
     let menu = menu_and_first(cx, win).0;
     let bar = gpui_kit::VisualTestContext::from_window(win, cx).debug_bounds("scrollbar-overlay");
-    assert_eq!(bar, Some(menu), "twenty runs in a short window scroll");
+    assert_eq!(bar, Some(menu), "the scrollbar covers the whole menu");
+    assert!(
+        paints_a_thumb(cx, win),
+        "twenty runs in a short window scroll"
+    );
     let rows: Vec<_> = cx
         .update_window(win, |_, w, cx| {
             w.render_frame(cx);

@@ -411,6 +411,9 @@ impl EnvVarTable {
             }
             set_text(&existing.name, &row.name, window, cx);
             set_text(&existing.value, &text, window, cx);
+            if row.secret {
+                ui::forget_undo(&existing.value, window, cx);
+            }
             existing.named = row.name;
             existing.value.update(cx, |state, cx| {
                 state.set_masked(row.secret, window, cx);
@@ -458,6 +461,8 @@ impl EnvVarTable {
         for row in self.rows.iter_mut().filter(|row| row.meta.secret) {
             focused |= row.value.read(cx).focus_handle(cx).is_focused(window);
             set_text(&row.value, "", window, cx);
+            // Setting a text the field already shows keeps its history.
+            ui::forget_undo(&row.value, window, cx);
             row.value.update(cx, |state, cx| {
                 state.set_masked(true, window, cx);
                 state.set_placeholder(value_placeholder(true, true), window, cx);
@@ -781,6 +786,7 @@ impl EnvVarTable {
         for row in &mut self.rows {
             if row.meta.secret && row.name.read(cx).value() == name {
                 set_text(&row.value, &text, window, cx);
+                ui::forget_undo(&row.value, window, cx);
                 row.value.update(cx, |state, cx| {
                     state.set_masked(masked, window, cx);
                     state.set_placeholder(value_placeholder(true, masked), window, cx);
@@ -1107,6 +1113,9 @@ impl EnvVarTable {
             row.committed = String::new();
             row.shown = false;
             row.confirmed = None;
+            if secret {
+                ui::forget_undo(&row.value, window, cx);
+            }
             row.value.update(cx, |state, cx| {
                 state.set_masked(secret, window, cx);
                 state.set_placeholder(value_placeholder(secret, true), window, cx);

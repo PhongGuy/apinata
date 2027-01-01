@@ -89,6 +89,7 @@ pub fn init_kit(cx: &mut App) {
     gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
     gpui_kit::init(cx);
     crate::key_hold::install(cx);
+    crate::menu_focus::install(cx);
 }
 
 /// Loads the files at `paths`, opens the main window and reopens the session's

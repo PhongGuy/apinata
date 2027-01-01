@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use apinata_core::export::{ExportNote, ExportNoteKind};
 use apinata_core::{Collection, GlobalEnvironments, IgnorePolicy, OpenOptions};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, PathPromptOptions, Window};
 
 use crate::notice_log::NoticeAction;
@@ -153,7 +152,7 @@ fn count(notes: &[ExportNote], kind: ExportNoteKind) -> usize {
     notes.iter().filter(|n| n.kind == kind).count()
 }
 
-/// How long a toast for an export with a report shows, three times the kit's own timeout.
+/// How long a toast for an export with a report shows, three times as long as others.
 pub const EXPORT_TOAST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The id type of every export's toast; its key counts the session's exports.
@@ -195,7 +194,7 @@ pub fn open_last_report(window: &mut Window, cx: &mut App) {
 }
 
 // Toasts a finished export and keeps its report for the palette. A toast with a report stays
-// longer than the kit's fixed timeout allows, so it turns that off and a timer closes it.
+// longer, so there is time to open it.
 fn show_exported(path: &Path, notes: Vec<ExportNote>, window: &mut Window, cx: &mut App) {
     let report = (!notes.is_empty()).then(|| (report_summary(path, &notes), report_groups(&notes)));
     let last = cx.default_global::<LastExport>();
@@ -203,24 +202,9 @@ fn show_exported(path: &Path, notes: Vec<ExportNote>, window: &mut Window, cx: &
     last.report = report.clone();
     let key = gpui_kit::ElementId::from(last.count as usize);
     window.push_toast(
-        exported_toast(
-            path,
-            exported_message(path, &notes),
-            report.clone(),
-            key.clone(),
-        ),
+        exported_toast(path, exported_message(path, &notes), report, key),
         cx,
     );
-    if report.is_none() {
-        return;
-    }
-    window
-        .spawn(cx, async move |cx| {
-            cx.background_executor().timer(EXPORT_TOAST_TIMEOUT).await;
-            cx.update(|window, cx| window.remove_notification1::<ExportToast>(key, cx))
-                .ok();
-        })
-        .detach();
 }
 
 // The toast after a collection export, with a button that shows the file in its folder. When
@@ -232,9 +216,11 @@ fn exported_toast(
     details: Option<Report>,
     key: gpui_kit::ElementId,
 ) -> crate::ui::Notice {
-    let toast = ui::info_toast(message)
-        .id1::<ExportToast>(key)
-        .autohide(details.is_none());
+    let toast = ui::info_toast(message).id1::<ExportToast>(key);
+    let toast = match details {
+        Some(_) => toast.timeout(EXPORT_TOAST_TIMEOUT),
+        None => toast,
+    };
     let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let details = details.map(|(summary, groups)| {
         NoticeAction::new("export-details", "Show details", move |window, cx, _| {

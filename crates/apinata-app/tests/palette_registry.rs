@@ -14,8 +14,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::{AppContext as _, AsKeystroke as _, TestAppContext};
 use support::secondary;
 
-// The kit's editor Redo only gains a second chord here, and its Go to Definition only an F12 key
-// in the query editor; neither is an app command.
+// The kit's Go to Definition only gains an F12 key in the query editor, so it is no app command.
 // Context-specific saves go through Save, positional tab keys through next, previous and
 // last, the breadcrumb's rename through Rename, and the palette does not list itself.
 // `NoAction` only masks a key, so it is no command, and the Emacs and Sublime keys are editor
@@ -44,7 +43,6 @@ const NOT_LISTED: &[&str] = &[
     "apinata::ClearPreferencesSearch",
     "apinata::FocusNextControl",
     "apinata::FocusPreviousControl",
-    "input::Redo",
     "input::GoToDefinition",
     "dialog_select::OpenSelect",
     "ui::Confirm",

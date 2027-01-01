@@ -112,11 +112,6 @@ actions!(
 /// of its targets, then the fixed bindings no command owns.
 pub fn bindings_with(overrides: &Overrides, cx: &App) -> Vec<KeyBinding> {
     let mut b = Vec::new();
-    // The kit binds Redo to Ctrl+Y off macOS and Cmd+Shift+Z on it; Ctrl+Shift+Z joins
-    // Ctrl+Y so every code editor redoes as in most editors. It comes before the commands
-    // because a later binding wins a tie, and the table cells' redo must beat it.
-    #[cfg(not(target_os = "macos"))]
-    b.push(KeyBinding::new("ctrl-shift-z", EditorRedo, Some("Input")));
     for cmd in registry() {
         for chord in effective(&cmd, overrides) {
             for target in &cmd.targets {

@@ -115,6 +115,52 @@ fn a_wrong_password_stays_on_the_form_and_stores_nothing(cx: &mut TestAppContext
     assert!(!team_file(&s).exists());
 }
 
+// The form locks while it signs in, and a refused sign-in unlocks it with the password still there.
+#[gpui_kit::test]
+fn undo_after_a_refused_sign_in_brings_back_no_earlier_password(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    http_ready(cx);
+    let server = potluck_server(cx);
+    answer(cx, &server, "GET", "/api/v1/server", info(true));
+    let denied =
+        ResponseTemplate::new(401).set_body_json(error("unauthenticated", "Wrong password.", None));
+    answer(cx, &server, "POST", "/api/v1/session", denied);
+    let (_col, s, _secrets) = team_app(cx, |_, _| {});
+    let view = open_join(cx, &s);
+    fill(cx, &s, &view, &server.uri(), "ada", "");
+    for text in ["first", "second"] {
+        replace_input(cx, s.win, None, "team-join-password", text);
+        frame(cx, s.win);
+    }
+    submit(cx, &s);
+    wait_for(cx, "the error", |cx| {
+        view.read_with(cx, |v, _| v.error().is_some())
+    });
+    frame(cx, s.win);
+    for _ in 0..8 {
+        cx.update_window(s.win, |_, w, cx| {
+            w.click("team-join-password", cx);
+            w.press(&key("z"), cx);
+        })
+        .unwrap();
+        frame(cx, s.win);
+    }
+    submit(cx, &s);
+    wait_for(cx, "the second answer", |cx| {
+        view.read_with(cx, |v, _| v.error().is_some())
+    });
+    let handle = cx.update(|cx| apinata_app::tokio_bridge::handle(cx));
+    let sent = handle
+        .block_on(server.received_requests())
+        .expect("recorded");
+    let bodies: Vec<_> = (sent.iter())
+        .filter(|r| r.url.path() == "/api/v1/session")
+        .map(|r| &r.body)
+        .collect();
+    assert_eq!(bodies.len(), 2, "the form still held a password");
+    assert!(bodies[0] == bodies[1], "another password was sent");
+}
+
 #[gpui_kit::test]
 fn empty_fields_are_named_before_anything_is_sent(cx: &mut TestAppContext) {
     http_ready(cx);

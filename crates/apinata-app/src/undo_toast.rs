@@ -131,8 +131,8 @@ fn show(
     let hover = Rc::new(Hover::default());
     let watch = Rc::downgrade(&hover);
     window.push_toast(undo_toast(kind, message, key.clone(), undo, hover), cx);
-    // The kit's own timeout is fixed at five seconds, so the toast stays up and this timer
-    // closes it. A pointer on the toast holds it open, and one that came by restarts the
+    // This timer closes the toast, not the kit's timeout, which resumes a paused countdown
+    // where it stopped. A pointer on the toast holds it open, and one that came by restarts the
     // countdown; the toast only holds `hover`, so once it is gone the timer stops.
     window
         .spawn(cx, async move |cx| {
