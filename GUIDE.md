@@ -3337,24 +3337,28 @@ own, or no branch is checked out, and the Team sync dialog says what it waits
 for. Resolve the file, then stage it in Changes or run `git add`, and sync goes
 on by itself.
 
-A folder in the collection that is a git repository of its own is not committed or
-sent to your team, for example a submodule a teammate removed while your copy still
-holds its files. The app says so once, and the Team sync dialog lists the folder as
-long as it is there. Your copy stays on your disk. To share it on purpose, use
-`git submodule add`. With read-only access nothing of yours is sent, so the app
-doesn't name these folders.
+A folder in the collection that is a git repository of its own, and that git doesn't
+track yet, is not committed or sent to your team, for example a submodule a teammate
+removed while your copy still holds its files. The app tells you once each time it
+runs, and the Team sync dialog lists the folder as long as it is there. Your copy
+stays on your disk. To share it on purpose, use `git submodule add`. With read-only
+access nothing of yours is sent, so the app doesn't name these folders.
 
 If your team puts files or a submodule in the same place, sync stops and changes
-nothing, so that the two are not mixed. The dialog says what to move. Usually that is
-everything in the folder: move it to a folder outside your collection's git
-repository, hidden files too and `.git` last, and leave the folder itself empty. If
-git tracks files of your team there, move only its `.git`.
+nothing, so that the two are not mixed. The dialog says what to move. If git tracks
+files of your team in the folder, move only its `.git` to a folder outside your
+collection's git repository, and leave the other files where they are. Otherwise move
+everything in it there, hidden files too and `.git` last, and leave the folder itself
+empty.
 
 Sync also stops when a tracked folder or submodule seems to have been moved into such
 a folder, for example because you renamed a folder with a `.git` in it: going on would
-delete it for your team. Rename the folder back, or move its `.git` to a folder outside
-your collection's git repository. Move a submodule back, then use `git mv` to move it.
-If your team should lose the files or the submodule, stage the deletion in Changes.
+delete it for your team. If you renamed a folder, rename it back, or move its `.git`
+to a folder outside your collection's git repository. Either way, everything in the
+folder is then sent to your team. If you moved files into a repository of your own,
+move them back and leave its `.git` alone. Move a submodule back, then use `git mv`
+to move it. If your team should lose the files or the submodule, stage the deletion in
+Changes.
 
 When the server refuses a push, the dialog says "The server refused the push"
 and lists each finding with its file and git ref; when it found secrets, it says
